@@ -411,7 +411,7 @@ owner = "crates/engine/src/model_routing.rs"
 [[feature]]
 id = "model-catalog-refresh"
 name = "Model catalog refresh"
-summary = "Refresh model facts and exact provider rosters; selection is fenced to the account and endpoint."
+summary = "Codewhale checks its website for new models and signed provider updates without changing your selection."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.3"
@@ -709,7 +709,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "The local API serves threads, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status."
+summary = "The local API serves threads, approvals, provider and model catalogs, Fleet receipts, MCP tools and plugin access."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"

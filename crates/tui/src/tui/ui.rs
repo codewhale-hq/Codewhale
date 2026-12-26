@@ -1032,6 +1032,24 @@ pub(crate) use overlays::*;
 pub(crate) use provider_routes::*;
 pub(crate) use session_state::*;
 
+fn poll_open_model_picker(app: &mut App, config: &Config, last: &mut Option<(u64, u64)>) -> bool {
+    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
+        *last = None;
+        return false;
+    }
+    let revision = codewhale_engine::provider_lake::catalog_revision();
+    match last.replace(revision) {
+        None => {
+            codewhale_engine::models_dev_live::spawn_picker_refresh(
+                config.catalog_auto_refresh_enabled(),
+            );
+            false
+        }
+        Some(previous) if previous == revision => false,
+        Some(_) => handlers::refresh_open_model_picker(app, config, None),
+    }
+}
+
 #[cfg(test)]
 fn spawn_external_url_command(mut command: Command) -> Result<()> {
     command

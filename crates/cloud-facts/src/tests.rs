@@ -62,6 +62,7 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
 fn settings(dir: &tempfile::TempDir, url: Option<String>) -> Settings {
     Settings {
         enabled: true,
+        registry_enabled: true,
         channel: "stable".into(),
         url,
         ttl_secs: 3600,

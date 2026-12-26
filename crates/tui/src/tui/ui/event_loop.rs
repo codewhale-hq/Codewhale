@@ -2315,6 +2315,7 @@ pub(crate) async fn run_event_loop(
         app.balance_initiated = true;
     }
 
+    let mut model_picker_revision = None;
     let mut pending_subagent_list_refresh = false;
     let mut session_save_health_seen = 0u64;
 
@@ -2818,6 +2819,9 @@ pub(crate) async fn run_event_loop(
         }
 
         if drain_remote_control_events(app, config, &engine_handle).await? {
+            app.needs_redraw = true;
+        }
+        if poll_open_model_picker(app, config, &mut model_picker_revision) {
             app.needs_redraw = true;
         }
         if crate::tui::external_agent::poll_external_agent_discovery(app, config) {

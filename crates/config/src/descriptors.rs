@@ -84,6 +84,15 @@ pub struct ProviderCompatibility {
     pub default_model: &'static str,
 }
 
+impl ProviderCompatibility {
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        crate::cloud_facts::overlay::pulled_registry()
+            .and_then(|registry| registry.compiled.provider_labels.get(self.id).cloned())
+            .unwrap_or_else(|| self.label.to_owned())
+    }
+}
+
 /// Released presentation rows in the descriptor owner's stable order.
 #[must_use]
 pub fn provider_compatibility() -> &'static [ProviderCompatibility] {
@@ -253,6 +262,9 @@ pub fn active_provider_descriptors() -> Vec<ProviderDescriptor> {
     let mut out = bundled_provider_descriptors().to_vec();
     if let Some(admitted) = crate::cloud_facts::overlay::pulled_registry() {
         for row in &mut out {
+            if let Some(label) = admitted.compiled.provider_labels.get(&row.id) {
+                row.label.clone_from(label);
+            }
             if let Some(default_model) = admitted.compiled.descriptor_defaults.get(&row.id) {
                 row.default_model.clone_from(default_model);
             }

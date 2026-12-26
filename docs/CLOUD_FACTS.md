@@ -1,8 +1,8 @@
 # Signed cloud facts
 
-Cloud facts are an optional signed overlay for model metadata and unset provider
-model defaults. They are **off by default**: a client fetches nothing unless the
-setting is turned on.
+The app checks the signed provider list by default. Other signed cloud facts,
+including model metadata and unset provider defaults, remain opt-in. Each
+download must pass the checks below before it can affect the app.
 
 One production key, `cwf-2026-09`, is pinned in the Rust and website trust
 tables with the `founder` role. This document and the source it describes do
@@ -19,12 +19,14 @@ Related: [models and providers](MODELS_AND_PROVIDERS.md), [catalog refresh](CATA
 
 ```toml
 [cloud_facts]
-enabled = false
+# enabled = false
 channel = "stable"
 ttl_hours = 6
 ```
 
-`CODEWHALE_CLOUD_FACTS=1|0` overrides the setting;
+Omitting `enabled` downloads only the signed registry. An explicit `false`
+disables both channels. An explicit `true` enables both.
+`CODEWHALE_CLOUD_FACTS=1|0` overrides the setting and
 `CODEWHALE_DISABLE_CLOUD_FACTS=1` is the hard disable. Channel, URL and local
 signed-envelope overrides are `CODEWHALE_CLOUD_FACTS_CHANNEL`,
 `CODEWHALE_CLOUD_FACTS_URL` (optional `{channel}` placeholder) and
@@ -241,8 +243,8 @@ precedence, and pulled-provider admission rules live in
 
 Envelope and transport rules shared with cloud facts:
 
-- Follows `[cloud_facts]` opt-in (`enabled = false` by default) and
-  `CODEWHALE_DISABLE_CLOUD_FACTS=1` hard disable; CI suppresses network pulls.
+- Checks for signed providers about hourly by default. Explicit opt-outs,
+  CI and the hard disable suppress automatic network checks.
   When enabled, the source defaults to
   `https://codewhale.net/api/facts/v1/registry` (or `CODEWHALE_CLOUD_FACTS_URL`
   when templated with `{channel}`), overridable via `CODEWHALE_REGISTRY_URL` or

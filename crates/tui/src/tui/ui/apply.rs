@@ -10,6 +10,8 @@ use super::observer_hooks::{
 use super::task_projection::refresh_active_task_panel;
 use super::*;
 
+mod provider_refresh;
+
 pub(super) fn apply_approve_auto_review_retry(
     app: &mut App,
     engine_handle: &EngineHandle,
@@ -2543,7 +2545,7 @@ async fn apply_command_result_inner(
             }
             AppAction::RefreshModelsDevCatalog => {
                 app.show_command_result(
-                    "Refreshing Models.dev catalog...".to_string(),
+                    "Checking for new models...".to_string(),
                     StatusToastLevel::Info,
                 );
                 let refresh = codewhale_engine::models_dev_live::refresh(true).await;
@@ -2561,14 +2563,14 @@ async fn apply_command_result_inner(
                             status.source_label.as_str()
                         };
                         format!(
-                            "Models.dev catalog refreshed: {count} offerings ({:?}, source {source})",
+                            "Model list refreshed with {count} offerings ({:?}, source {source})",
                             status.freshness
                         )
                     }
                     Err(err) => {
                         let status = codewhale_engine::models_dev_live::status();
                         format!(
-                            "Models.dev refresh failed ({err}); keeping prior/bundled rows ({} offerings, {:?})",
+                            "Could not refresh the model list ({err}). Keeping the previous list ({} offerings, {:?})",
                             status.offering_count, status.freshness
                         )
                     }
@@ -2577,25 +2579,8 @@ async fn apply_command_result_inner(
                     content: message.clone(),
                 });
                 app.show_command_result(message, level);
-                // `/model refresh` also forces the cloud facts overlay when the
-                // (off-by-default) channel is enabled.
-                let cloud_settings = config.cloud_facts_config().settings();
-                codewhale_cloud_facts::configure(&cloud_settings);
-                if cloud_settings.enabled {
-                    let now = codewhale_config::catalog::now_unix();
-                    let cloud = match codewhale_cloud_facts::refresh(&cloud_settings, true).await {
-                        Ok(outcome) => {
-                            format!(
-                                "Cloud facts refreshed: {outcome:?} ({})",
-                                codewhale_cloud_facts::status().label(now)
-                            )
-                        }
-                        Err(err) => format!(
-                            "Cloud facts refresh failed ({err}); {}",
-                            codewhale_cloud_facts::status().label(now)
-                        ),
-                    };
-                    app.add_message(HistoryCell::System { content: cloud });
+                if let Some(content) = provider_refresh::refresh(config).await {
+                    app.add_message(HistoryCell::System { content });
                 }
                 if sync_active_session_after_catalog_refresh(app, config) {
                     apply_model_and_compaction_update(

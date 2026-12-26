@@ -18,7 +18,7 @@ RFC [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](../rfcs/UNIFIED_PROVIDER_LOGIN.md)。
 | 问题 | 回答 |
 |---|---|
 | 用户想刷新模型，需要一个专门的模型吗？ | **不需要。** |
-| Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新**，数据来自 [Models.dev](https://models.dev/catalog.json)，TTL 约 24 小时。 |
+| Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新**，大约每小时检查 [Codewhale 网站](https://codewhale.net/api/models/catalog.json)，必要时直接从 [Models.dev](https://models.dev/catalog.json) 读取。 |
 | 离线内置种子会自动刷新吗？ | **会，通过 PR。** `.github/workflows/catalog-refresh.yml` 每天运行，重新生成种子并打开一个 PR，由维护者审阅合并，不会直接推送到 `main`。手工改动仍会被 CI 拒绝（`seed render --check`）。 |
 | 应该让 LLM 重写目录 JSON 吗？ | **不要。** 数据摄取是确定性的公开 JSON。LLM 能*审阅* PR，不能当事实来源。 |
 
@@ -83,20 +83,14 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 
 ## 已经自动更新的部分（运行时）
 
-TUI/运行时启动时（且未被禁用）：
+启动时先使用已保存的目录或内置数据，无需等候网络。应用在后台大约每小时检查一次
+Codewhale 网站。打开模型选择器时，如果距上次检查已超过 15 分钟，也会检查更新。
+请求使用各自缓存的 ETag，不携带凭据。
 
-1. 若**磁盘缓存**存在，先用它预填模型选择器（哪怕缓存已过期）。
-2. 缓存缺失或超过 **24 小时**时，在**后台抓取** Models.dev
-   （15 秒超时、显式的 Codewhale user-agent、**不带任何凭据**）。
-3. 成功时：原子写入 `~/.codewhale/catalog/models-dev-catalog.json`，
-   并把结果行以 `CatalogSource::ModelsDevLive` 发布到 ProviderLake——第 10 层，
-   不带端点指纹。Models.dev 是描述模型的公开目录，所以刷新出来的行，和它
-   取代的第 0 层种子一视同仁，仍然可以被第 15 层修正。`CatalogSource::Live`
-   保留给提供商自己、按凭据范围返回的 `/models` 应答，位于第 20 层。
-4. 失败时：保留原有缓存，或退回**内置**种子。Models.dev 宕机
-   绝不会让模型选择直接失败。
-5. 运行时保持打开期间，每 15 分钟重新检查一次。成功快照仍遵守原有的
-   24 小时 TTL；网络刷新失败后会短暂退避，显式刷新可跳过 TTL 和退避。
+网站无法访问、返回的数据无效或超过 24 小时没有刷新时，应用可以直接请求 Models.dev。
+网站列表在刷新后的六小时内优先，此后采用时间较新的有效副本。下载失败时保留已有模型。
+刷新不会改变当前选择。签名的提供商列表单独验证。在 `[catalog]` 中设置
+`auto_refresh = false` 可停止自动检查。
 
 ### 手动强制刷新
 
@@ -144,9 +138,9 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 
 默认值：
 
-- 目录 URL：`https://models.dev/catalog.json`
-- TTL：`24 * 60 * 60` 秒（`DEFAULT_MODELS_DEV_TTL_SECS`）
-- 缓存文件名：Codewhale `catalog` 状态目录下的 `models-dev-catalog.json`
+- 网站列表和 Models.dev 备用列表分别保存在 `catalog/codewhale-models.json` 和
+  `catalog/models-dev-catalog.json`，各自保留 ETag。
+- 数据超过 24 小时后标为过期。
 
 暴露给界面 / 状态标签的新鲜度取值：`bundled` | `live` | `stale` | `failed`。
 
@@ -174,7 +168,7 @@ Models.dev 的新行；离线的新克隆、CI 的封闭运行，以及没有缓
 
 网站部署后，定时任务每四小时从 Models.dev 刷新一次
 `/api/models/catalog.json`，每 15 分钟检查一次主分支的
-`web/data/early-models.json`。这项网站改动不会自动切换已安装客户端的数据源。
+`web/data/early-models.json`。只支持 Models.dev 的旧客户端需要更新引擎。
 
 网站模型页可按模型名称、模型 ID 和提供商搜索。展开结果即可比较各提供商列出的
 上下文和最大输出限制。页面显示已知提供商及兼容提供商模板中的文本对话模型。

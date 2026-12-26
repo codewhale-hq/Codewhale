@@ -117,6 +117,7 @@ base64 = "0.23.1"
 clap.workspace = true
 encoding_rs.workspace = true
 fd-lock = "4.0.4"
+flate2 = "1.1"
 dirs.workspace = true
 futures-util = "0.3.31"
 oauth2 = { version = "5", default-features = false }

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "e3abf812dd4dd79a837557a2aaef7711ca819c546a4e712e63354cd9fd981f7a"
+    "sha256": "3627c99978cd7eedad445852e193c2bc940399d574913a9c1eb0f3677e0de754"
   },
   "features": [
     {
@@ -499,7 +499,7 @@
     {
       "id": "model-catalog-refresh",
       "name": "Model catalog refresh",
-      "summary": "Refresh model facts and exact provider rosters; selection is fenced to the account and endpoint.",
+      "summary": "Codewhale checks its website for new models and signed provider updates without changing your selection.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -935,7 +935,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "The local API serves threads, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status.",
+      "summary": "The local API serves threads, approvals, provider and model catalogs, Fleet receipts, MCP tools and plugin access.",
       "status": "stable",
       "surfaces": {
         "api": "stable"

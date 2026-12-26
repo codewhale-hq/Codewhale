@@ -1311,6 +1311,7 @@ dependencies = [
  "dirs 7.0.0",
  "encoding_rs",
  "fd-lock",
+ "flate2",
  "futures-util",
  "globset",
  "hex",

@@ -3649,6 +3649,12 @@ client probed `/v1/models`, `/v1/runtime/models`, and `/v1/runtime/providers`
 
 ### `GET /v1/providers`
 
+The response includes `catalog_revision` and `public_catalog`. When the
+revision changes, reload the provider names and the model pages for each
+connected route. The Engine checks codewhale.net for new model listings
+and verifies signed provider updates separately. Use `id` and
+`model_provider_id` for selection even if a display name changes.
+
 ```json
 {
   "current": "modelstudio-token-plan",

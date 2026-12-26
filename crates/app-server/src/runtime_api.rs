@@ -2285,9 +2285,7 @@ pub(crate) fn open_runtime_threads_for_host(
     {
         codewhale_runtime::logging::warn(format!("Failed to install system skills: {error}"));
     }
-    // Publish the same exact endpoint-scoped catalog as interactive startup
-    // before the server admits turns. A cached model list alone does not make
-    // its capabilities available to route resolution.
+    // Publish the saved lists before turns: route resolution needs their facts.
     codewhale_engine::models_dev_live::maybe_load_persisted_cache();
     codewhale_engine::provider_catalog_live::maybe_load_persisted_cache_for_config(config);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2308,7 +2306,9 @@ pub(crate) fn open_runtime_threads_for_host(
             config,
         );
     }
-    codewhale_engine::models_dev_live::spawn_background_refresh();
+    codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
+        config.catalog_auto_refresh_enabled(),
+    );
     Ok((manager, workshop_activation))
 }
 
@@ -15567,7 +15567,7 @@ pub(crate) fn runtime_chat_relay_catalog(
         "providers": [{
             "id": provider.as_str(),
             "modelProviderId": model_provider_id,
-            "displayName": identity.compatibility().map(|row| row.label).unwrap_or(identity.key.as_str()),
+            "displayName": identity.compatibility().map(|row| row.display_label()).unwrap_or_else(|| identity.key.to_string()),
             "defaultModel": default_model,
             "credentialState": credential_state,
             "models": models.into_iter().map(|model| {
@@ -15625,7 +15625,7 @@ fn provider_entry_for_api(
         model_provider_id: identity.persisted_id().map(str::to_string),
         display_name: identity
             .compatibility()
-            .map(|row| row.label.to_string())
+            .map(|row| row.display_label())
             .unwrap_or_else(|| format!("{} (custom)", identity.key)),
         default_model: provider_default_model_for_api(config, identity),
         has_model_catalog: !provider_models_for_api(config, identity).is_empty(),
@@ -15869,7 +15869,10 @@ async fn refresh_provider_models(
         Ok(Json(runtime.block_on(async {
             let before = public_catalog_status();
             let (public_result, provider) = tokio::join!(
-                codewhale_engine::models_dev_live::refresh(params.force_catalog),
+                codewhale_engine::models_dev_live::refresh_if_enabled(
+                    params.force_catalog,
+                    config.catalog_auto_refresh_enabled(),
+                ),
                 codewhale_engine::provider_lake::update_provider_catalog(&config, &identity),
             );
             let mut public_catalog = public_catalog_status();
@@ -15883,16 +15886,8 @@ async fn refresh_provider_models(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    use codewhale_engine::models_dev_live::ModelsDevRefreshError;
                     public_catalog.outcome = "failed";
-                    public_catalog.error = Some(match error {
-                        ModelsDevRefreshError::Disabled => "fetch_disabled",
-                        ModelsDevRefreshError::Network(_) => "network",
-                        ModelsDevRefreshError::HttpStatus(_) => "http_status",
-                        ModelsDevRefreshError::InvalidResponse(_) => "invalid_response",
-                        ModelsDevRefreshError::EmptyCatalog => "empty_catalog",
-                        ModelsDevRefreshError::Io(_) => "cache_io",
-                    });
+                    public_catalog.error = Some(error.code());
                 }
             }
             RefreshProviderModelsResponse {

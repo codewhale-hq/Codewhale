@@ -4657,6 +4657,9 @@ impl RuntimeThreadManager {
             new_config.workshop.as_ref(),
         );
         codewhale_runtime::config::initialize_cloud_facts(&new_config);
+        crate::models_dev_live::spawn_background_refresh_if_enabled(
+            new_config.catalog_auto_refresh_enabled(),
+        );
         crate::provider_catalog_live::maybe_load_persisted_cache_for_config(&new_config);
         let workflow_table = new_config.workflow_config();
         {

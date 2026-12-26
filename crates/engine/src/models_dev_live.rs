@@ -1,38 +1,40 @@
-//! Live Models.dev catalog fetch + secret-free disk cache (#4187).
+//! Live public model list: conditional fetch + secret-free disk cache (#4187).
 //!
-//! OpenCode-style producer that:
-//! - reads a stale/fresh disk cache on startup (never blocks model selection),
-//! - fetches `https://models.dev/catalog.json` in the background with a bounded
-//!   timeout and explicit user-agent (no credentials),
-//! - writes the cache atomically via temp file + rename,
-//! - compiles parsed rows into `CatalogOffering`s and publishes them into
-//!   [`crate::provider_lake`],
-//! - falls back to the prior cache or the bundled snapshot on any failure.
+//! Codewhale's own copy at `https://codewhale.net/api/models/catalog.json` is
+//! asked first; Models.dev answers directly when that address is unreachable,
+//! invalid, or has not refreshed for a day. Both serve the Models.dev catalog
+//! shape and carry the same trust. Neither source decides a provider's
+//! address, key, sign-in, or the user's selection.
+//!
+//! - Startup and pickers read the saved lists and never wait for the network.
+//! - Each source keeps its own cache file and `ETag`; our list is shown while
+//!   its last refresh is under 6 hours old, otherwise the newer one.
 //!
 //! Override knobs (tests / dogfood):
-//! - `CODEWHALE_MODELS_DEV_URL` — base URL (appends `/catalog.json`) or a full
-//!   `*.json` URL.
-//! - `CODEWHALE_MODELS_DEV_PATH` — local file path; skips the network.
-//! - `CODEWHALE_DISABLE_MODELS_DEV_FETCH` — when truthy, never hits the network.
+//! - `CODEWHALE_MODELS_DEV_URL`: base URL (appends `/catalog.json`) or a full
+//!   `*.json` URL; replaces both default sources.
+//! - `CODEWHALE_MODELS_DEV_PATH`: local file path; skips the network.
+//! - `CODEWHALE_DISABLE_MODELS_DEV_FETCH`: when truthy, never hits the network.
 
-#[cfg(test)]
-use codewhale_runtime::catalog_cache::CACHE_FILE;
-use codewhale_runtime::catalog_cache::cache_path;
-use std::path::Path;
-use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use codewhale_runtime::catalog_cache::{CACHE_FILE, cache_path};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use codewhale_config::catalog::{
-    CatalogSnapshot, base_url_fingerprint, live_offerings_from_models_dev, now_unix,
+    CatalogOffering, CatalogSnapshot, base_url_fingerprint, live_offerings_from_models_dev,
+    now_unix,
 };
-use codewhale_config::models_dev::{MODELS_DEV_CATALOG_URL, ModelsDevCatalog};
+use codewhale_config::models_dev::{
+    CODEWHALE_MODELS_CATALOG_URL, MODELS_DEV_CATALOG_URL, ModelsDevCatalog,
+};
 use codewhale_config::persistence::atomic_write;
 use serde::{Deserialize, Serialize};
 
-/// Default TTL for a live Models.dev snapshot (24h, #4187 / #4114).
+/// Age past which a shown model list is reported as stale (24h, #4187 / #4114).
 pub const DEFAULT_MODELS_DEV_TTL_SECS: u64 = 24 * 60 * 60;
 
-/// Bounded HTTP timeout for the Models.dev fetch.
+/// Bounded HTTP timeout for one model-list request.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Explicit user-agent; no credentials, no session cookies.
@@ -45,26 +47,147 @@ pub const ENV_MODELS_DEV_PATH: &str = "CODEWHALE_MODELS_DEV_PATH";
 /// Env: disable network fetch entirely (`1`/`true`/`yes`/`on`).
 pub const ENV_DISABLE_FETCH: &str = "CODEWHALE_DISABLE_MODELS_DEV_FETCH";
 
+const SITE_CACHE_FILE: &str = "codewhale-models.json";
+const CHECK_FILE: &str = "models-list-check";
+const UPDATED_HEADER: &str = "x-codewhale-models-updated";
+const SITE_LIST_GRACE_SECS: u64 = 6 * 60 * 60;
+const BACKGROUND_WAKE_SECS: u64 = 5 * 60;
+const MIN_PUBLIC_PROVIDERS: usize = 200;
+const MIN_PUBLIC_OFFERINGS: usize = 5_000;
+const MIN_PUBLIC_MODELS: usize = 400;
+
+#[derive(Debug, Clone, Copy)]
+struct CheckSpacing {
+    after_success: u64,
+    after_failure: u64,
+}
+
+const STARTUP_SPACING: CheckSpacing = CheckSpacing {
+    after_success: 60 * 60,
+    after_failure: 15 * 60,
+};
+const PICKER_SPACING: CheckSpacing = CheckSpacing {
+    after_success: 15 * 60,
+    after_failure: 60,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckRecord {
+    checked_at: u64,
+    ok: bool,
+    scope: String,
+}
+
+impl CheckRecord {
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = text.split_ascii_whitespace();
+        let checked_at = fields.next()?.parse().ok()?;
+        let ok = match fields.next()? {
+            "ok" => true,
+            "failed" => false,
+            _ => return None,
+        };
+        let scope = fields.next()?.to_string();
+        Some(Self {
+            checked_at,
+            ok,
+            scope,
+        })
+    }
+
+    fn render(&self) -> String {
+        format!(
+            "{} {} {}\n",
+            self.checked_at,
+            if self.ok { "ok" } else { "failed" },
+            self.scope
+        )
+    }
+
+    fn is_recent(&self, spacing: CheckSpacing, now: u64) -> bool {
+        let wait = if self.ok {
+            spacing.after_success
+        } else {
+            spacing.after_failure
+        };
+        self.checked_at <= now.saturating_add(MAX_CACHE_CLOCK_SKEW_SECS)
+            && now.saturating_sub(self.checked_at) < wait
+    }
+}
+
 struct RefreshAttempt {
-    source: String,
-    completed_at: Instant,
-    result: Result<usize, ModelsDevRefreshError>,
+    record: CheckRecord,
+    error: Option<ModelsDevRefreshError>,
 }
 
 static REFRESH_ATTEMPT: tokio::sync::Mutex<Option<RefreshAttempt>> =
     tokio::sync::Mutex::const_new(None);
+
+#[derive(Debug, Clone)]
+struct PublishedList {
+    source_label: String,
+    digest: u64,
+    etag: Option<String>,
+    rows_as_of: u64,
+    as_of: u64,
+}
+
+static PUBLISHED: RwLock<Option<PublishedList>> = RwLock::new(None);
+
+pub(crate) fn forget_published() {
+    if let Ok(mut guard) = PUBLISHED.write() {
+        *guard = None;
+    }
+}
+
+fn published() -> Option<PublishedList> {
+    PUBLISHED.read().ok().and_then(|guard| guard.clone())
+}
+
+fn published_from(sources: &[ListSource]) -> Option<PublishedList> {
+    published().filter(|shown| {
+        sources
+            .iter()
+            .any(|source| source.label == shown.source_label)
+    })
+}
+
+fn list_as_of(updated_at: Option<u64>, fetched_at: u64, now: u64) -> u64 {
+    let as_of = updated_at.unwrap_or(fetched_at);
+    if as_of > now.saturating_add(MAX_CACHE_CLOCK_SKEW_SECS) {
+        0
+    } else {
+        as_of
+    }
+}
+
+fn standing(sources: &[ListSource], label: &str, as_of: u64, now: u64) -> (bool, u64) {
+    let ours = sources.len() > 1 && sources[0].label == label;
+    (
+        ours && now.saturating_sub(as_of) <= SITE_LIST_GRACE_SECS,
+        as_of,
+    )
+}
+
+fn body_digest(body: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    body.hash(&mut hasher);
+    hasher.finish()
+}
 
 const CACHE_SCHEMA_VERSION: u32 = 1;
 /// Largest catalog body accepted from the network, an override file, or the
 /// disk cache. The public catalog is a few MiB; anything past this is refused
 /// instead of being read whole into memory.
 const MAX_CATALOG_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CACHE_HEADER_BYTES: u64 = 64 * 1024;
 /// Clock skew tolerated on a cache timestamp. A `fetched_at` further in the
 /// future than this is not "age zero": it is untrustworthy, so the cache is
 /// published as stale and the next refresh fetches.
 const MAX_CACHE_CLOCK_SKEW_SECS: u64 = 5 * 60;
 
-/// Provenance / freshness of the Models.dev live layer for UI chips (#4187).
+/// Provenance / freshness of the public model list for UI chips (#4187).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelsDevFreshness {
@@ -133,8 +256,28 @@ struct PersistedModelsDevCache {
     source_fingerprint: String,
     /// Human-readable source label (URL or `file:…`); never a secret.
     source_label: String,
-    /// Raw Models.dev catalog JSON body (secret-free by construction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
+    /// Raw Models.dev-shaped catalog JSON body (secret-free by construction).
     body: String,
+}
+
+impl PersistedModelsDevCache {
+    fn as_of(&self, now: u64) -> u64 {
+        list_as_of(self.updated_at, self.fetched_at, now)
+    }
+
+    fn is_shown(&self) -> bool {
+        published().is_some_and(|shown| {
+            shown.source_label == self.source_label && shown.digest == body_digest(&self.body)
+        })
+    }
+
+    fn usable(&self) -> bool {
+        self.is_shown() || compile(&self.body, self.as_of(now_unix()), &self.source_label).is_ok()
+    }
 }
 
 /// Metadata header for the v2 cache format.
@@ -152,9 +295,20 @@ struct PersistedModelsDevCacheV2 {
     fetched_at: u64,
     source_fingerprint: String,
     source_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
 }
 
-/// Why a Models.dev refresh did not publish new rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelsDevRefreshReport {
+    pub offering_count: usize,
+    pub source: String,
+    pub changed: bool,
+}
+
+/// Why a model-list refresh did not publish new rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelsDevRefreshError {
     Disabled,
@@ -165,10 +319,24 @@ pub enum ModelsDevRefreshError {
     Io(String),
 }
 
+impl ModelsDevRefreshError {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Disabled => "fetch_disabled",
+            Self::Network(_) => "network",
+            Self::HttpStatus(_) => "http_status",
+            Self::InvalidResponse(_) => "invalid_response",
+            Self::EmptyCatalog => "empty_catalog",
+            Self::Io(_) => "cache_io",
+        }
+    }
+}
+
 impl std::fmt::Display for ModelsDevRefreshError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Disabled => write!(f, "Models.dev fetch disabled"),
+            Self::Disabled => write!(f, "model list fetch disabled"),
             Self::Network(msg) => write!(f, "network: {msg}"),
             Self::HttpStatus(code) => write!(f, "HTTP {code}"),
             Self::InvalidResponse(msg) => write!(f, "invalid response: {msg}"),
@@ -181,18 +349,24 @@ impl std::fmt::Display for ModelsDevRefreshError {
 /// Current quiet status (for UI / slash-command feedback).
 #[must_use]
 pub fn status() -> ModelsDevStatus {
+    status_at(now_unix())
+}
+
+fn status_at(now: u64) -> ModelsDevStatus {
     let mut current = STATUS.read().map(|guard| guard.clone()).unwrap_or_default();
     if current.freshness == ModelsDevFreshness::Live
-        && current
-            .fetched_at
-            .is_none_or(|timestamp| !within_ttl(timestamp, now_unix()))
+        && published()
+            .filter(|list| list.source_label == current.source_label)
+            .map(|list| list.as_of)
+            .or(current.fetched_at)
+            .is_none_or(|timestamp| !within_ttl(timestamp, now))
     {
         current.freshness = ModelsDevFreshness::Stale;
     }
     honor_bundled_staleness(
         current,
         codewhale_config::catalog::reviewed::bundled_source_fetched_at()
-            .is_none_or(|fetched_at| !within_ttl(fetched_at, now_unix())),
+            .is_none_or(|fetched_at| !within_ttl(fetched_at, now)),
     )
 }
 
@@ -222,150 +396,537 @@ fn env_truthy(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolve the catalog URL from env override or the Models.dev default.
+fn override_path() -> Option<PathBuf> {
+    let raw = std::env::var(ENV_MODELS_DEV_PATH).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
 #[must_use]
 pub fn resolve_catalog_url() -> String {
-    match std::env::var(ENV_MODELS_DEV_URL) {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                MODELS_DEV_CATALOG_URL.to_string()
-            } else if trimmed.ends_with(".json") {
-                trimmed.to_string()
-            } else {
-                format!("{}/catalog.json", trimmed.trim_end_matches('/'))
-            }
-        }
-        Err(_) => MODELS_DEV_CATALOG_URL.to_string(),
+    override_url().unwrap_or_else(|| CODEWHALE_MODELS_CATALOG_URL.to_string())
+}
+
+fn override_url() -> Option<String> {
+    let raw = std::env::var(ENV_MODELS_DEV_URL).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.ends_with(".json") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("{}/catalog.json", trimmed.trim_end_matches('/')))
     }
 }
 
-/// Seed ProviderLake from the on-disk Models.dev cache before any picker read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListSource {
+    label: String,
+    cache_file: &'static str,
+}
+
+impl ListSource {
+    fn new(label: impl Into<String>, cache_file: &'static str) -> Self {
+        Self {
+            label: label.into(),
+            cache_file,
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        base_url_fingerprint(&self.label)
+    }
+}
+
+#[cfg(test)]
+static TEST_DEFAULT_SOURCES: RwLock<Option<[String; 2]>> = RwLock::new(None);
+
+fn default_source_urls() -> [String; 2] {
+    #[cfg(test)]
+    {
+        let urls = TEST_DEFAULT_SOURCES
+            .read()
+            .ok()
+            .and_then(|urls| urls.clone());
+        if let Some(urls) = urls {
+            return urls;
+        }
+    }
+    [
+        CODEWHALE_MODELS_CATALOG_URL.to_string(),
+        MODELS_DEV_CATALOG_URL.to_string(),
+    ]
+}
+
+fn catalog_sources() -> Vec<ListSource> {
+    if let Some(path) = override_path() {
+        return vec![ListSource::new(
+            format!("file:{}", path.display()),
+            CACHE_FILE,
+        )];
+    }
+    if let Some(url) = override_url() {
+        return vec![ListSource::new(url, CACHE_FILE)];
+    }
+    let [site, models_dev] = default_source_urls();
+    vec![
+        ListSource::new(site, SITE_CACHE_FILE),
+        ListSource::new(models_dev, CACHE_FILE),
+    ]
+}
+
+fn source_name(label: &str) -> String {
+    url::Url::parse(label)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| label.trim_start_matches("file:").to_string())
+}
+
+struct SavedLists {
+    lists: Vec<Option<PersistedModelsDevCache>>,
+    foreign: bool,
+}
+
+fn load_saved_lists(sources: &[ListSource], cache: Option<&Path>) -> SavedLists {
+    let mut foreign = false;
+    let lists = sources
+        .iter()
+        .map(|source| {
+            let list = load_cache_file(&cache?.with_file_name(source.cache_file))?;
+            if list.source_label == source.label && list.source_fingerprint == source.fingerprint()
+            {
+                return Some(list);
+            }
+            foreign = true;
+            None
+        })
+        .collect();
+    SavedLists { lists, foreign }
+}
+
+async fn saved_headers(sources: &[ListSource]) -> Vec<PersistedModelsDevCacheV2> {
+    let Some(cache) = cache_path() else {
+        return Vec::new();
+    };
+    let owned = sources.to_vec();
+    tokio::task::spawn_blocking(move || {
+        owned
+            .iter()
+            .filter_map(|source| {
+                let file = std::fs::File::open(cache.with_file_name(source.cache_file)).ok()?;
+                load_cache_header(file).filter(|header| {
+                    header.source_label == source.label
+                        && header.source_fingerprint == source.fingerprint()
+                })
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+async fn saved_lists(sources: &[ListSource]) -> Vec<Option<PersistedModelsDevCache>> {
+    let cache = cache_path();
+    let owned = sources.to_vec();
+    tokio::task::spawn_blocking(move || load_saved_lists(&owned, cache.as_deref()).lists)
+        .await
+        .unwrap_or_else(|_| sources.iter().map(|_| None).collect())
+}
+
+/// Seed ProviderLake from the saved lists before any picker read.
 ///
-/// Missing / corrupt / empty caches are a no-op — bundled rows remain available.
-/// Stale caches still publish (freshness = Stale) so offline startups keep the
-/// last-known live rows.
+/// Missing / corrupt / empty caches are a no-op, so bundled rows remain
+/// available. Stale caches still publish (freshness = Stale) so offline
+/// startups keep the last-known live rows.
 pub fn maybe_load_persisted_cache() {
     let Some(path) = cache_path() else {
         return;
     };
-    let Some(cache) = load_cache_file(&path) else {
-        return;
-    };
-    // The cache belongs to the selected source. Another mirror or override
-    // cannot supply fallback facts for this selection.
-    if cache.source_fingerprint != current_source_fingerprint() {
-        mark_failed(ModelsDevRefreshError::InvalidResponse(
-            "cached catalog belongs to a different source".into(),
-        ));
+    let sources = catalog_sources();
+    let saved = load_saved_lists(&sources, Some(&path));
+    let lists: Vec<CheckedList> = saved.lists.into_iter().flatten().map(Into::into).collect();
+    if lists.is_empty() {
+        // A cache belongs to its source. Another mirror or override cannot
+        // supply fallback facts for this selection.
+        if saved.foreign {
+            mark_failed(ModelsDevRefreshError::InvalidResponse(
+                "cached catalog belongs to a different source".into(),
+            ));
+        }
         return;
     }
-    let freshness = if within_ttl(cache.fetched_at, now_unix()) {
-        ModelsDevFreshness::Live
-    } else {
-        ModelsDevFreshness::Stale
-    };
-    if let Err(err) = publish_from_body(
-        &cache.body,
-        cache.fetched_at,
-        cache.source_label.as_str(),
-        freshness,
-        ModelsDevProvenance::Cache,
-    ) {
+    if let Err(err) = publish_newest(lists, &sources, ModelsDevProvenance::Cache) {
         tracing::debug!(
             target: "models_dev_live",
             error = %err,
-            "persisted Models.dev cache failed to publish; keeping bundled"
+            "persisted model list failed to publish; keeping bundled"
         );
     }
 }
 
-/// Force a refresh: prefer `CODEWHALE_MODELS_DEV_PATH`, else network fetch.
+/// Check for a newer list: always when `force_network`, else only when no
+/// process on this computer has checked for a while.
 ///
 /// On success, publishes to ProviderLake and updates the disk cache. On
 /// failure, keeps any prior live/bundled rows and records a quiet Failed
 /// status. A cache write that fails after a successful publish keeps the fresh
 /// rows and reports only the persistence error.
 pub async fn refresh(force_network: bool) -> Result<usize, ModelsDevRefreshError> {
-    let mut previous = REFRESH_ATTEMPT.lock().await;
-    let source = current_source_fingerprint();
-    if !force_network
-        && std::env::var(ENV_MODELS_DEV_PATH)
-            .ok()
-            .is_none_or(|path| path.trim().is_empty())
-        && let Some(attempt) = previous.as_ref()
-        && attempt.source == source
-        && attempt.completed_at.elapsed() < Duration::from_secs(60)
-        && attempt.result.is_err()
-        && !matches!(attempt.result, Err(ModelsDevRefreshError::Disabled))
-    {
-        return attempt.result.clone();
-    }
-    let result = refresh_inner(force_network).await;
-    *previous = Some(RefreshAttempt {
-        source,
-        completed_at: Instant::now(),
-        result: result.clone(),
-    });
-    result
+    refresh_report(force_network)
+        .await
+        .map(|report| report.offering_count)
 }
 
-async fn refresh_inner(force_network: bool) -> Result<usize, ModelsDevRefreshError> {
-    if let Ok(path) = std::env::var(ENV_MODELS_DEV_PATH) {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return refresh_from_path(Path::new(trimmed)).await;
-        }
-    }
+pub async fn refresh_report(
+    force_network: bool,
+) -> Result<ModelsDevRefreshReport, ModelsDevRefreshError> {
+    check((!force_network).then_some(PICKER_SPACING)).await
+}
 
+pub async fn refresh_if_enabled(
+    force_network: bool,
+    auto_refresh: bool,
+) -> Result<usize, ModelsDevRefreshError> {
+    if !force_network && !env_truthy(ENV_DISABLE_FETCH) && background_fetch_disabled(auto_refresh) {
+        return Ok(status().offering_count);
+    }
+    refresh(force_network).await
+}
+
+async fn check(
+    spacing: Option<CheckSpacing>,
+) -> Result<ModelsDevRefreshReport, ModelsDevRefreshError> {
+    let mut attempt = REFRESH_ATTEMPT.lock().await;
+    if let Some(path) = override_path() {
+        return refresh_from_path(&path).await;
+    }
     if env_truthy(ENV_DISABLE_FETCH) {
         mark_failed(ModelsDevRefreshError::Disabled);
         return Err(ModelsDevRefreshError::Disabled);
     }
 
-    if !force_network {
-        let current = status();
-        if current.freshness == ModelsDevFreshness::Live
-            && current.source_label == resolve_catalog_url()
-            && current
-                .fetched_at
-                .is_some_and(|ts| within_ttl(ts, now_unix()))
-        {
-            return Ok(current.offering_count);
+    let sources = catalog_sources();
+    let scope = sources[0].fingerprint();
+    let turn = CheckTurn::begin().await;
+    if let Some(spacing) = spacing {
+        let last = turn
+            .last
+            .iter()
+            .chain(attempt.as_ref().map(|attempt| &attempt.record))
+            .filter(|record| record.scope == scope)
+            .max_by_key(|record| record.checked_at)
+            .filter(|record| record.is_recent(spacing, now_unix()));
+        if turn.busy || last.is_some() {
+            let confirmed = last.is_some_and(|last| last.ok);
+            let has_list = show_newer_saved_list(&sources, confirmed).await;
+            if let Some(last) = last.filter(|last| !last.ok)
+                && let Some(error) = attempt
+                    .as_ref()
+                    .filter(|attempt| attempt.record == *last)
+                    .and_then(|attempt| attempt.error.clone())
+            {
+                return Err(error);
+            }
+            if turn.busy || has_list || !confirmed {
+                return Ok(current_report(false));
+            }
         }
     }
 
-    let url = resolve_catalog_url();
-    let body = match fetch_catalog_body(&url).await {
-        Ok(body) => body,
-        Err(err) => {
-            mark_failed(err.clone());
-            return Err(err);
-        }
+    let result = check_sources(&sources).await;
+    let record = CheckRecord {
+        checked_at: now_unix(),
+        ok: result.is_ok(),
+        scope,
     };
-    let fetched_at = now_unix();
-    let fingerprint = base_url_fingerprint(&url);
-    let count = publish_from_body(
-        &body,
-        fetched_at,
-        &url,
-        ModelsDevFreshness::Live,
-        ModelsDevProvenance::Live,
-    )?;
-    if let Some(path) = cache_path() {
-        save_cache_file(
-            &path,
-            &PersistedModelsDevCache {
-                schema_version: CACHE_SCHEMA_VERSION,
-                fetched_at,
-                source_fingerprint: fingerprint,
-                source_label: url,
-                body,
-            },
-        )
-        .inspect_err(note_persistence_error)?;
+    turn.finish(&record).await;
+    *attempt = Some(RefreshAttempt {
+        record,
+        error: result.as_ref().err().cloned(),
+    });
+    result
+}
+
+#[derive(Default)]
+struct CheckTurn {
+    file: Option<std::fs::File>,
+    busy: bool,
+    last: Option<CheckRecord>,
+}
+
+impl CheckTurn {
+    async fn begin() -> Self {
+        let Some(path) = cache_path().map(|path| path.with_file_name(CHECK_FILE)) else {
+            return Self::default();
+        };
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read as _;
+
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let Ok(mut file) = crate::session_manager::open_private_lock_file(&path) else {
+                return Self::default();
+            };
+            if let Err(err) = codewhale_util::lock::try_lock_exclusive(&file) {
+                return Self {
+                    busy: codewhale_util::lock::is_contention(&err),
+                    ..Self::default()
+                };
+            }
+            let mut text = String::new();
+            let last = (&mut file)
+                .take(codewhale_util::lock::OWNER_LOCK_HOLDER_MAX_BYTES)
+                .read_to_string(&mut text)
+                .ok()
+                .and_then(|_| CheckRecord::parse(&text));
+            Self {
+                file: Some(file),
+                busy: false,
+                last,
+            }
+        })
+        .await
+        .unwrap_or_default()
     }
-    Ok(count)
+
+    async fn finish(self, record: &CheckRecord) {
+        let Some(mut file) = self.file else {
+            return;
+        };
+        let text = record.render();
+        let _ = tokio::task::spawn_blocking(move || {
+            use std::io::{Seek as _, Write as _};
+
+            file.rewind()?;
+            file.write_all(text.as_bytes())?;
+            file.set_len(text.len() as u64)
+        })
+        .await;
+    }
+}
+
+struct CheckedList {
+    list: PersistedModelsDevCache,
+    offerings: Option<Vec<CatalogOffering>>,
+    save_error: Option<ModelsDevRefreshError>,
+}
+
+impl From<PersistedModelsDevCache> for CheckedList {
+    fn from(list: PersistedModelsDevCache) -> Self {
+        Self {
+            list,
+            offerings: None,
+            save_error: None,
+        }
+    }
+}
+
+async fn check_sources(
+    sources: &[ListSource],
+) -> Result<ModelsDevRefreshReport, ModelsDevRefreshError> {
+    let saved = saved_lists(sources).await;
+    let mut lists = Vec::with_capacity(sources.len());
+    let mut error = None;
+    let mut reached = false;
+    let mut fresh = false;
+    let mut keep_saved = false;
+    for (index, (source, saved)) in sources.iter().zip(saved).enumerate() {
+        if fresh || keep_saved {
+            lists.extend(saved.map(CheckedList::from));
+            continue;
+        }
+        let now = now_unix();
+        match check_source(source, saved.clone()).await {
+            Ok(checked) => {
+                reached = true;
+                fresh = within_ttl(checked.list.as_of(now), now);
+                lists.push(checked);
+            }
+            Err(err) => {
+                tracing::debug!(
+                    target: "models_dev_live",
+                    source = %source.label,
+                    error = %err,
+                    "model list source did not answer"
+                );
+                keep_saved = index + 1 < sources.len()
+                    && saved.as_ref().is_some_and(|list| {
+                        now.saturating_sub(list.as_of(now)) <= SITE_LIST_GRACE_SECS && list.usable()
+                    });
+                error.get_or_insert(err);
+                lists.extend(saved.map(CheckedList::from));
+            }
+        }
+    }
+
+    if !reached {
+        let err = error.unwrap_or(ModelsDevRefreshError::EmptyCatalog);
+        show_newer_saved_list(sources, false).await;
+        if keep_saved {
+            note_error(&err);
+        } else {
+            mark_failed(err.clone());
+        }
+        return Err(err);
+    }
+    let save_error = lists.iter_mut().find_map(|list| list.save_error.take());
+    let changed = publish_newest(lists, sources, ModelsDevProvenance::Live)?;
+    if !fresh {
+        let err = error.unwrap_or_else(|| {
+            ModelsDevRefreshError::InvalidResponse("model list is stale".into())
+        });
+        note_error(&err);
+        return Err(err);
+    }
+    if let Some(err) = save_error {
+        note_error(&err);
+        return Err(err);
+    }
+    Ok(current_report(changed))
+}
+
+async fn check_source(
+    source: &ListSource,
+    mut saved: Option<PersistedModelsDevCache>,
+) -> Result<CheckedList, ModelsDevRefreshError> {
+    loop {
+        let etag = saved.as_ref().and_then(|list| list.etag.clone());
+        match fetch_catalog(source, etag.as_deref()).await? {
+            FetchedCatalog::NotModified { updated_at } => {
+                let Some(mut list) = saved.take() else {
+                    return Err(ModelsDevRefreshError::HttpStatus(304));
+                };
+                let now = now_unix();
+                let updated_at = updated_at.max(list.updated_at);
+                let save = updated_at != list.updated_at
+                    || now.abs_diff(list.fetched_at) > DEFAULT_MODELS_DEV_TTL_SECS / 2;
+                list.updated_at = updated_at;
+                list.fetched_at = now;
+                let offerings = if list.is_shown() {
+                    None
+                } else {
+                    match compile(&list.body, list.as_of(now), &list.source_label) {
+                        Ok(offerings) => Some(offerings),
+                        Err(_) => continue,
+                    }
+                };
+                return Ok(if save {
+                    save_list(source, list, offerings).await
+                } else {
+                    CheckedList {
+                        list,
+                        offerings,
+                        save_error: None,
+                    }
+                });
+            }
+            FetchedCatalog::Body {
+                body,
+                etag,
+                updated_at,
+            } => return accept_body(source, saved, body, etag, updated_at).await,
+        }
+    }
+}
+
+async fn accept_body(
+    source: &ListSource,
+    saved: Option<PersistedModelsDevCache>,
+    body: String,
+    etag: Option<String>,
+    updated_at: Option<u64>,
+) -> Result<CheckedList, ModelsDevRefreshError> {
+    let fetched_at = now_unix();
+    let as_of = list_as_of(updated_at, fetched_at, fetched_at);
+    let offerings = compile(&body, as_of, &source.label)?;
+    if let Some(saved) = saved
+        && let (Some(received), Some(held)) = (updated_at, saved.updated_at)
+        && received < held
+        && saved.usable()
+    {
+        return Ok(saved.into());
+    }
+    let list = PersistedModelsDevCache {
+        schema_version: CACHE_SCHEMA_VERSION,
+        fetched_at,
+        source_fingerprint: source.fingerprint(),
+        source_label: source.label.clone(),
+        etag,
+        updated_at,
+        body,
+    };
+    Ok(save_list(source, list, Some(offerings)).await)
+}
+
+async fn save_list(
+    source: &ListSource,
+    list: PersistedModelsDevCache,
+    offerings: Option<Vec<CatalogOffering>>,
+) -> CheckedList {
+    let Some(path) = cache_path().map(|path| path.with_file_name(source.cache_file)) else {
+        return CheckedList {
+            list,
+            offerings,
+            save_error: None,
+        };
+    };
+    let list = Arc::new(list);
+    let saved = Arc::clone(&list);
+    let save_error = match tokio::task::spawn_blocking(move || save_cache_file(&path, &saved)).await
+    {
+        Ok(result) => result.err(),
+        Err(error) => Some(ModelsDevRefreshError::Io(error.to_string())),
+    };
+    CheckedList {
+        list: Arc::unwrap_or_clone(list),
+        offerings,
+        save_error,
+    }
+}
+
+async fn show_newer_saved_list(sources: &[ListSource], confirmed: bool) -> bool {
+    let now = now_unix();
+    let shown = published_from(sources);
+    let recovered = confirmed && status().freshness == ModelsDevFreshness::Failed;
+    if let Some(shown) = shown.as_ref().filter(|_| !recovered) {
+        let held = standing(sources, &shown.source_label, shown.as_of, now);
+        let best = saved_headers(sources)
+            .await
+            .into_iter()
+            .map(|header| {
+                let as_of = list_as_of(header.updated_at, header.fetched_at, now);
+                (
+                    standing(sources, &header.source_label, as_of, now),
+                    header.etag,
+                )
+            })
+            .max_by_key(|(standing, _)| *standing);
+        if best.is_none_or(|(standing, etag)| {
+            standing < held || (standing == held && etag == shown.etag)
+        }) {
+            return true;
+        }
+    }
+    let lists: Vec<CheckedList> = saved_lists(sources)
+        .await
+        .into_iter()
+        .flatten()
+        .map(Into::into)
+        .collect();
+    if lists.is_empty() {
+        return shown.is_some();
+    }
+    publish_newest(lists, sources, ModelsDevProvenance::Cache).is_ok()
+}
+
+fn current_report(changed: bool) -> ModelsDevRefreshReport {
+    let current = status();
+    ModelsDevRefreshReport {
+        offering_count: current.offering_count,
+        source: source_name(&current.source_label),
+        changed,
+    }
 }
 
 /// Whether a payload fetched at `fetched_at` is still inside the TTL at
@@ -376,19 +937,7 @@ fn within_ttl(fetched_at: u64, now: u64) -> bool {
     if fetched_at > now.saturating_add(MAX_CACHE_CLOCK_SKEW_SECS) {
         return false;
     }
-    now.saturating_sub(fetched_at) <= DEFAULT_MODELS_DEV_TTL_SECS
-}
-
-/// Fingerprint of the source a refresh would read right now: the override
-/// file when `CODEWHALE_MODELS_DEV_PATH` is set, else the catalog URL. Same
-/// derivation `refresh` stores in the cache.
-fn current_source_fingerprint() -> String {
-    match std::env::var(ENV_MODELS_DEV_PATH) {
-        Ok(path) if !path.trim().is_empty() => {
-            base_url_fingerprint(&format!("file:{}", Path::new(path.trim()).display()))
-        }
-        _ => base_url_fingerprint(&resolve_catalog_url()),
-    }
+    now.saturating_sub(fetched_at) < DEFAULT_MODELS_DEV_TTL_SECS
 }
 
 const CI_ENV_VARS: &[&str] = &[
@@ -419,7 +968,7 @@ fn is_ci_env() -> bool {
 }
 
 pub fn background_fetch_disabled(auto_refresh: bool) -> bool {
-    if std::env::var(ENV_MODELS_DEV_PATH).is_ok_and(|p| !p.trim().is_empty()) {
+    if override_path().is_some() {
         return false;
     }
     !auto_refresh
@@ -428,94 +977,186 @@ pub fn background_fetch_disabled(auto_refresh: bool) -> bool {
         || codewhale_config::do_not_track()
 }
 
+fn jitter(limit: u64) -> u64 {
+    (uuid::Uuid::new_v4().as_u128() % u128::from(limit.max(1))) as u64
+}
+
 pub fn spawn_background_refresh() {
     spawn_background_refresh_if_enabled(true);
 }
 
+struct BackgroundWorker {
+    sources: Vec<ListSource>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+static BACKGROUND_WORKER: Mutex<Option<BackgroundWorker>> = Mutex::new(None);
+
 pub fn spawn_background_refresh_if_enabled(auto_refresh: bool) {
-    if background_fetch_disabled(auto_refresh) {
+    let mut worker = BACKGROUND_WORKER
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let enabled = auto_refresh && !background_fetch_disabled(auto_refresh);
+    let sources = catalog_sources();
+    if enabled
+        && worker
+            .as_ref()
+            .is_some_and(|running| running.sources == sources && !running.task.is_finished())
+    {
+        return;
+    }
+    if let Some(previous) = worker.take() {
+        previous.task.abort();
+    }
+    if !enabled {
+        if !auto_refresh && override_path().is_some() {
+            spawn_picker_refresh(false);
+        }
         return;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    handle.spawn(async {
-        loop {
-            match refresh(false).await {
-                Ok(count) => {
-                    tracing::debug!(
-                        target: "models_dev_live",
-                        offering_count = count,
-                        "Models.dev live catalog refreshed"
-                    );
-                }
-                Err(err) => {
-                    tracing::debug!(
-                        target: "models_dev_live",
-                        error = %err,
-                        "Models.dev live catalog refresh skipped"
-                    );
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+    let task = handle.spawn(async move {
+        let later = CheckSpacing {
+            after_success: STARTUP_SPACING.after_success + jitter(10 * 60),
+            after_failure: STARTUP_SPACING.after_failure + jitter(5 * 60),
+        };
+        let mut spacing = STARTUP_SPACING;
+        while !background_fetch_disabled(true) {
+            log_check(&check(Some(spacing)).await);
+            spacing = later;
+            tokio::time::sleep(Duration::from_secs(BACKGROUND_WAKE_SECS + jitter(60))).await;
         }
     });
+    *worker = Some(BackgroundWorker { sources, task });
 }
 
-async fn refresh_from_path(path: &Path) -> Result<usize, ModelsDevRefreshError> {
-    let body = match read_catalog_file(path).await {
-        Ok(body) => body,
-        Err(mapped) => {
-            mark_failed(mapped.clone());
-            return Err(mapped);
-        }
-    };
-    let fetched_at = now_unix();
-    let label = format!("file:{}", path.display());
-    let fingerprint = base_url_fingerprint(&label);
-    let count = publish_from_body(
-        &body,
-        fetched_at,
-        &label,
-        ModelsDevFreshness::Live,
-        ModelsDevProvenance::File,
-    )?;
-    if let Some(cache) = cache_path() {
-        save_cache_file(
-            &cache,
-            &PersistedModelsDevCache {
-                schema_version: CACHE_SCHEMA_VERSION,
-                fetched_at,
-                source_fingerprint: fingerprint,
-                source_label: label,
-                body,
-            },
-        )
-        .inspect_err(note_persistence_error)?;
+pub fn spawn_picker_refresh(auto_refresh: bool) {
+    if background_fetch_disabled(auto_refresh) {
+        return;
     }
-    Ok(count)
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async { log_check(&check(Some(PICKER_SPACING)).await) });
+    }
 }
 
-async fn fetch_catalog_body(url: &str) -> Result<String, ModelsDevRefreshError> {
+fn log_check(result: &Result<ModelsDevRefreshReport, ModelsDevRefreshError>) {
+    match result {
+        Ok(report) => tracing::debug!(
+            target: "models_dev_live",
+            offering_count = report.offering_count,
+            source = %report.source,
+            changed = report.changed,
+            "model list checked"
+        ),
+        Err(err) => tracing::debug!(
+            target: "models_dev_live",
+            error = %err,
+            "model list check skipped"
+        ),
+    }
+}
+
+async fn refresh_from_path(path: &Path) -> Result<ModelsDevRefreshReport, ModelsDevRefreshError> {
+    let source = ListSource::new(format!("file:{}", path.display()), CACHE_FILE);
+    let body = read_catalog_file(path)
+        .await
+        .inspect_err(|err| mark_failed(err.clone()))?;
+    let list = PersistedModelsDevCache {
+        schema_version: CACHE_SCHEMA_VERSION,
+        fetched_at: now_unix(),
+        source_fingerprint: source.fingerprint(),
+        source_label: source.label.clone(),
+        etag: None,
+        updated_at: None,
+        body,
+    };
+    let already_shown = list.is_shown();
+    let changed = publish(&list, None, ModelsDevProvenance::File)
+        .inspect_err(|err| mark_failed(err.clone()))?;
+    if !already_shown && let Some(err) = save_list(&source, list, None).await.save_error {
+        note_error(&err);
+        return Err(err);
+    }
+    Ok(current_report(changed))
+}
+
+enum FetchedCatalog {
+    NotModified {
+        updated_at: Option<u64>,
+    },
+    Body {
+        body: String,
+        etag: Option<String>,
+        updated_at: Option<u64>,
+    },
+}
+
+async fn fetch_catalog(
+    source: &ListSource,
+    etag: Option<&str>,
+) -> Result<FetchedCatalog, ModelsDevRefreshError> {
+    use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, ETAG, IF_NONE_MATCH};
+
     let client = crate::platform_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(FETCH_TIMEOUT)
         .connect_timeout(Duration::from_secs(10))
         .user_agent(USER_AGENT)
         .build()
         .map_err(|err| ModelsDevRefreshError::Network(err.to_string()))?;
 
-    let response = client
-        .get(url)
+    let mut request = client.get(&source.label).header(ACCEPT_ENCODING, "gzip");
+    if let Some(etag) = etag {
+        request = request.header(IF_NONE_MATCH, etag);
+    }
+    let response = request
         .send()
         .await
         .map_err(|err| ModelsDevRefreshError::Network(err.to_string()))?;
 
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 256)
+            .map(str::to_string)
+    };
+    let updated_at = header(UPDATED_HEADER)
+        .and_then(|value| codewhale_config::cloud_facts::verify::parse_rfc3339_utc(&value))
+        .filter(|updated_at| *updated_at <= now_unix().saturating_add(MAX_CACHE_CLOCK_SKEW_SECS));
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED && etag.is_some() {
+        return Ok(FetchedCatalog::NotModified { updated_at });
+    }
     if !status.is_success() {
         return Err(ModelsDevRefreshError::HttpStatus(status.as_u16()));
     }
 
-    read_catalog_response(response, MAX_CATALOG_BYTES).await
+    if (source.cache_file == SITE_CACHE_FILE || source.label == CODEWHALE_MODELS_CATALOG_URL)
+        && updated_at.is_none()
+    {
+        return Err(ModelsDevRefreshError::InvalidResponse(
+            "missing or invalid website refresh time".into(),
+        ));
+    }
+    let etag = header(ETAG.as_str());
+    let gzip = header(CONTENT_ENCODING.as_str())
+        .is_some_and(|encoding| encoding.eq_ignore_ascii_case("gzip"));
+    let mut bytes = read_catalog_response(response, MAX_CATALOG_BYTES).await?;
+    if gzip {
+        bytes = gunzip_catalog(&bytes, MAX_CATALOG_BYTES)?;
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|_| ModelsDevRefreshError::InvalidResponse("catalog is not UTF-8".into()))?;
+    Ok(FetchedCatalog::Body {
+        body,
+        etag,
+        updated_at,
+    })
 }
 
 fn oversized_catalog(limit: usize) -> ModelsDevRefreshError {
@@ -526,7 +1167,7 @@ fn oversized_catalog(limit: usize) -> ModelsDevRefreshError {
 async fn read_catalog_response(
     mut response: reqwest::Response,
     limit: usize,
-) -> Result<String, ModelsDevRefreshError> {
+) -> Result<Vec<u8>, ModelsDevRefreshError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
@@ -544,8 +1185,21 @@ async fn read_catalog_response(
         }
         bytes.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes)
-        .map_err(|_| ModelsDevRefreshError::InvalidResponse("catalog is not UTF-8".into()))
+    Ok(bytes)
+}
+
+fn gunzip_catalog(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelsDevRefreshError> {
+    use std::io::Read as _;
+
+    let mut expanded = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut expanded)
+        .map_err(|err| ModelsDevRefreshError::InvalidResponse(err.to_string()))?;
+    if expanded.len() > limit {
+        return Err(oversized_catalog(limit));
+    }
+    Ok(expanded)
 }
 
 /// Read an override catalog file, refusing one larger than the catalog limit.
@@ -567,43 +1221,158 @@ async fn read_catalog_file(path: &Path) -> Result<String, ModelsDevRefreshError>
         .map_err(|_| ModelsDevRefreshError::InvalidResponse("catalog is not UTF-8".into()))
 }
 
-fn publish_from_body(
-    body: &str,
-    fetched_at: u64,
-    source_label: &str,
-    freshness: ModelsDevFreshness,
-    provenance: ModelsDevProvenance,
-) -> Result<usize, ModelsDevRefreshError> {
-    let catalog = ModelsDevCatalog::parse_json(body).map_err(|err| {
-        let mapped = ModelsDevRefreshError::InvalidResponse(err.to_string());
-        mark_failed(mapped.clone());
-        mapped
-    })?;
-    // The source fingerprint scopes the *disk cache*, not the rows: a
-    // models.dev row describes a model, not an endpoint (`ModelsDevLive`).
-    let offerings = live_offerings_from_models_dev(&catalog, fetched_at);
-    if offerings.is_empty() {
-        let err = ModelsDevRefreshError::EmptyCatalog;
-        mark_failed(err.clone());
-        return Err(err);
+fn check_public_catalog(catalog: &ModelsDevCatalog) -> Result<(), ModelsDevRefreshError> {
+    let mut providers = 0;
+    let mut offerings = 0;
+    for (key, provider) in &catalog.providers {
+        if key.trim().is_empty() || key != &provider.id {
+            continue;
+        }
+        let count = provider
+            .models
+            .iter()
+            .filter(|(id, model)| {
+                !id.trim().is_empty() && id.as_str() == model.id && model.supports_text_chat()
+            })
+            .count();
+        if count > 0 {
+            providers += 1;
+            offerings += count;
+        }
     }
-    let count = offerings.len();
-    crate::provider_lake::set_live_snapshot(
-        CatalogSnapshot { offerings },
-        crate::provider_lake::LiveSource::ModelsDev,
-    );
-    set_status(ModelsDevStatus {
-        freshness,
-        provenance,
-        offering_count: count,
-        fetched_at: Some(fetched_at),
-        source_label: source_label.to_string(),
-        last_error: None,
-    });
-    Ok(count)
+    let models = catalog
+        .models
+        .iter()
+        .filter(|(id, model)| !id.trim().is_empty() && id.as_str() == model.id)
+        .count();
+    if providers < MIN_PUBLIC_PROVIDERS
+        || offerings < MIN_PUBLIC_OFFERINGS
+        || models < MIN_PUBLIC_MODELS
+    {
+        return Err(ModelsDevRefreshError::InvalidResponse(format!(
+            "incomplete public catalog ({providers} providers, {offerings} text offerings, {models} base models)"
+        )));
+    }
+    Ok(())
 }
 
-fn note_persistence_error(err: &ModelsDevRefreshError) {
+fn compile(
+    body: &str,
+    as_of: u64,
+    source: &str,
+) -> Result<Vec<CatalogOffering>, ModelsDevRefreshError> {
+    let catalog = ModelsDevCatalog::parse_json(body)
+        .map_err(|err| ModelsDevRefreshError::InvalidResponse(err.to_string()))?;
+    if matches!(
+        source,
+        CODEWHALE_MODELS_CATALOG_URL | MODELS_DEV_CATALOG_URL
+    ) {
+        check_public_catalog(&catalog)?;
+    }
+    // The source fingerprint scopes the *disk cache*, not the rows: a
+    // models.dev row describes a model, not an endpoint (`ModelsDevLive`).
+    let mut offerings = live_offerings_from_models_dev(&catalog, as_of);
+    for row in &mut offerings {
+        row.default_for_provider = false;
+        row.provider_api = None;
+        if let Some(transport) = &mut row.transport {
+            transport.api = None;
+            transport.headers = None;
+            transport.body = None;
+            transport.shape = None;
+        }
+    }
+    if offerings.is_empty() {
+        return Err(ModelsDevRefreshError::EmptyCatalog);
+    }
+    Ok(offerings)
+}
+
+fn publish_newest(
+    mut lists: Vec<CheckedList>,
+    sources: &[ListSource],
+    provenance: ModelsDevProvenance,
+) -> Result<bool, ModelsDevRefreshError> {
+    let now = now_unix();
+    let rank = |list: &PersistedModelsDevCache| {
+        standing(sources, &list.source_label, list.as_of(now), now)
+    };
+    if let Some(shown) = published_from(sources) {
+        let held = standing(sources, &shown.source_label, shown.as_of, now);
+        lists.retain(|checked| rank(&checked.list) >= held || checked.list.is_shown());
+        if lists.is_empty() {
+            return Ok(false);
+        }
+    }
+    lists.sort_by_key(|checked| std::cmp::Reverse(rank(&checked.list)));
+    let mut error = ModelsDevRefreshError::EmptyCatalog;
+    for checked in lists {
+        match publish(&checked.list, checked.offerings, provenance) {
+            Ok(changed) => return Ok(changed),
+            Err(err) => error = err,
+        }
+    }
+    mark_failed(error.clone());
+    Err(error)
+}
+
+fn publish(
+    list: &PersistedModelsDevCache,
+    offerings: Option<Vec<CatalogOffering>>,
+    provenance: ModelsDevProvenance,
+) -> Result<bool, ModelsDevRefreshError> {
+    let now = now_unix();
+    let as_of = list.as_of(now);
+    let shown = published();
+    let same_list = list.is_shown();
+    let rows_current = same_list
+        && shown.as_ref().is_some_and(|shown| {
+            as_of >= shown.rows_as_of
+                && as_of - shown.rows_as_of <= DEFAULT_MODELS_DEV_TTL_SECS / 2
+                && within_ttl(shown.rows_as_of, now) == within_ttl(as_of, now)
+        });
+    let offering_count = if rows_current {
+        status().offering_count
+    } else {
+        let offerings = match offerings {
+            Some(offerings) => offerings,
+            None => compile(&list.body, as_of, &list.source_label)?,
+        };
+        let count = offerings.len();
+        crate::provider_lake::set_live_snapshot(
+            CatalogSnapshot { offerings },
+            crate::provider_lake::LiveSource::ModelsDev,
+        );
+        count
+    };
+    if let Ok(mut guard) = PUBLISHED.write() {
+        *guard = Some(PublishedList {
+            source_label: list.source_label.clone(),
+            digest: body_digest(&list.body),
+            etag: list.etag.clone(),
+            rows_as_of: match shown.filter(|_| rows_current) {
+                Some(shown) => shown.rows_as_of,
+                None => as_of,
+            },
+            as_of,
+        });
+    }
+    set_status(ModelsDevStatus {
+        freshness: if within_ttl(as_of, now) {
+            ModelsDevFreshness::Live
+        } else {
+            ModelsDevFreshness::Stale
+        },
+        provenance,
+        offering_count,
+        fetched_at: Some(list.fetched_at),
+        source_label: list.source_label.clone(),
+        last_error: None,
+    });
+    Ok(!same_list)
+}
+
+fn note_error(err: &ModelsDevRefreshError) {
     let mut next = status();
     next.last_error = Some(err.to_string());
     set_status(next);
@@ -618,17 +1387,30 @@ fn mark_failed(err: ModelsDevRefreshError) {
     set_status(next);
 }
 
-/// Load the on-disk Models.dev cache.
+fn load_cache_header(file: std::fs::File) -> Option<PersistedModelsDevCacheV2> {
+    use std::io::{BufRead as _, Read as _};
+
+    let mut line = Vec::new();
+    std::io::BufReader::new(file)
+        .take(MAX_CACHE_HEADER_BYTES)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    serde_json::from_slice::<PersistedModelsDevCacheV2>(&line)
+        .ok()
+        .filter(|header| header.schema_version == CACHE_SCHEMA_VERSION_V2)
+}
+
+/// Load one source's on-disk cache.
 ///
 /// Reads v2 (single-parse: one header line + raw body) and v1 (JSON envelope
 /// with an escaped body) formats. Returns metadata and the *unescaped* body
-/// without copying it in the v2 path.
+/// after validating their size.
 fn load_cache_file(path: &Path) -> Option<PersistedModelsDevCache> {
     use std::io::Read as _;
 
     // Header line plus body; a larger file is not ours to trust or to read
     // whole, so the bundled rows stand instead.
-    const MAX_CACHE_FILE_BYTES: u64 = MAX_CATALOG_BYTES as u64 + 64 * 1024;
+    const MAX_CACHE_FILE_BYTES: u64 = MAX_CATALOG_BYTES as u64 + MAX_CACHE_HEADER_BYTES;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
@@ -639,12 +1421,13 @@ fn load_cache_file(path: &Path) -> Option<PersistedModelsDevCache> {
         return None;
     }
     // v2: single-line JSON header terminated by a newline, then the verbatim
-    // catalog body. One small parse, zero body copies.
+    // catalog body. Only the header needs a metadata parse.
     if bytes.first() == Some(&b'{') && bytes.contains(&b'\n') {
         let split = bytes.iter().position(|b| *b == b'\n')?;
         if let Ok(header) = serde_json::from_slice::<PersistedModelsDevCacheV2>(&bytes[..split])
             && header.schema_version == CACHE_SCHEMA_VERSION_V2
-            && !bytes[split + 1..].is_empty()
+            && split < MAX_CACHE_HEADER_BYTES as usize
+            && (1..=MAX_CATALOG_BYTES).contains(&bytes[split + 1..].len())
         {
             let body = String::from_utf8(bytes[split + 1..].to_vec()).ok()?;
             return Some(PersistedModelsDevCache {
@@ -652,6 +1435,8 @@ fn load_cache_file(path: &Path) -> Option<PersistedModelsDevCache> {
                 fetched_at: header.fetched_at,
                 source_fingerprint: header.source_fingerprint,
                 source_label: header.source_label,
+                etag: header.etag,
+                updated_at: header.updated_at,
                 body,
             });
         }
@@ -661,7 +1446,7 @@ fn load_cache_file(path: &Path) -> Option<PersistedModelsDevCache> {
     if cache.schema_version != CACHE_SCHEMA_VERSION {
         return None;
     }
-    if cache.body.trim().is_empty() {
+    if cache.body.len() > MAX_CATALOG_BYTES || cache.body.trim().is_empty() {
         return None;
     }
     Some(cache)
@@ -677,6 +1462,8 @@ fn save_cache_file(
         fetched_at: cache.fetched_at,
         source_fingerprint: cache.source_fingerprint.clone(),
         source_label: cache.source_label.clone(),
+        etag: cache.etag.clone(),
+        updated_at: cache.updated_at,
     };
     let mut header_line =
         serde_json::to_vec(&header).map_err(|err| ModelsDevRefreshError::Io(err.to_string()))?;
@@ -692,9 +1479,11 @@ fn save_cache_file(
 pub fn offerings_from_json_for_test(
     body: &str,
 ) -> Result<Vec<codewhale_config::catalog::CatalogOffering>, String> {
-    let catalog = ModelsDevCatalog::parse_json(body).map_err(|e| e.to_string())?;
-    Ok(live_offerings_from_models_dev(&catalog, 1_700_000_000))
+    compile(body, 1_700_000_000, "file:test").map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+mod source_tests;
 
 #[cfg(test)]
 mod tests {
@@ -779,16 +1568,47 @@ mod tests {
     }
 
     #[test]
-    fn resolve_catalog_url_defaults_and_overrides() {
+    fn our_list_leads_and_an_override_replaces_both_defaults() {
         let _lock = lock_test_env();
+        let _path = EnvVarGuard::remove(ENV_MODELS_DEV_PATH);
         let _url = EnvVarGuard::remove(ENV_MODELS_DEV_URL);
-        assert_eq!(resolve_catalog_url(), MODELS_DEV_CATALOG_URL);
+        assert_eq!(
+            catalog_sources(),
+            [
+                ListSource::new(CODEWHALE_MODELS_CATALOG_URL, SITE_CACHE_FILE),
+                ListSource::new(MODELS_DEV_CATALOG_URL, CACHE_FILE),
+            ]
+        );
+        assert_eq!(source_name(CODEWHALE_MODELS_CATALOG_URL), "codewhale.net");
+        assert_eq!(resolve_catalog_url(), CODEWHALE_MODELS_CATALOG_URL);
 
-        let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, "https://example.test");
-        assert_eq!(resolve_catalog_url(), "https://example.test/catalog.json");
+        for (raw, label) in [
+            ("https://example.test", "https://example.test/catalog.json"),
+            (
+                "https://example.test/api.json",
+                "https://example.test/api.json",
+            ),
+        ] {
+            let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, raw);
+            assert_eq!(catalog_sources(), [ListSource::new(label, CACHE_FILE)]);
+            assert_eq!(resolve_catalog_url(), label);
+        }
+    }
 
-        let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, "https://example.test/api.json");
-        assert_eq!(resolve_catalog_url(), "https://example.test/api.json");
+    #[test]
+    fn a_check_record_survives_the_file_and_never_trusts_the_future() {
+        let record = CheckRecord {
+            checked_at: 2_000_000_000,
+            ok: false,
+            scope: base_url_fingerprint(CODEWHALE_MODELS_CATALOG_URL),
+        };
+        let text = record.render();
+        assert!(text.len() as u64 <= codewhale_util::lock::OWNER_LOCK_HOLDER_MAX_BYTES);
+        assert_eq!(CheckRecord::parse(&text), Some(record.clone()));
+        assert_eq!(CheckRecord::parse("2000000000 ok"), None);
+        assert!(record.is_recent(PICKER_SPACING, record.checked_at + 59));
+        assert!(!record.is_recent(PICKER_SPACING, record.checked_at + 61));
+        assert!(!record.is_recent(STARTUP_SPACING, record.checked_at - 24 * 60 * 60));
     }
 
     #[test]
@@ -920,6 +1740,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let _home = EnvVarGuard::set("CODEWHALE_HOME", &home);
+        let _path = EnvVarGuard::remove(ENV_MODELS_DEV_PATH);
+        let mirror = "https://fixture.test/catalog.json";
+        let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, mirror);
 
         let cache_dir = home.join("catalog");
         std::fs::create_dir_all(&cache_dir).expect("mkdir");
@@ -927,8 +1750,10 @@ mod tests {
         let stale = PersistedModelsDevCache {
             schema_version: CACHE_SCHEMA_VERSION,
             fetched_at: 1, // far in the past → stale
-            source_fingerprint: current_source_fingerprint(),
-            source_label: "https://models.dev/catalog.json".into(),
+            source_fingerprint: base_url_fingerprint(mirror),
+            source_label: mirror.into(),
+            etag: None,
+            updated_at: None,
             body: FIXTURE.into(),
         };
         save_cache_file(&cache, &stale).expect("save");
@@ -960,7 +1785,8 @@ mod tests {
         let home = dir.path().join("home");
         let _home = EnvVarGuard::set("CODEWHALE_HOME", &home);
         let _path = EnvVarGuard::remove(ENV_MODELS_DEV_PATH);
-        let _url = EnvVarGuard::remove(ENV_MODELS_DEV_URL);
+        let mirror = "https://fixture.test/catalog.json";
+        let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, mirror);
         let cache_dir = home.join("catalog");
         std::fs::create_dir_all(&cache_dir).expect("mkdir");
         let cache = cache_dir.join(CACHE_FILE);
@@ -971,6 +1797,8 @@ mod tests {
             fetched_at: now_unix(),
             source_fingerprint: base_url_fingerprint("https://mirror.example/catalog.json"),
             source_label: "https://mirror.example/catalog.json".into(),
+            etag: None,
+            updated_at: None,
             body: FIXTURE.into(),
         };
         save_cache_file(&cache, &foreign).expect("save");
@@ -980,8 +1808,8 @@ mod tests {
         // From the current source, but stamped far in the future.
         let future = PersistedModelsDevCache {
             fetched_at: now_unix() + 30 * 24 * 60 * 60,
-            source_fingerprint: base_url_fingerprint(MODELS_DEV_CATALOG_URL),
-            source_label: MODELS_DEV_CATALOG_URL.into(),
+            source_fingerprint: base_url_fingerprint(mirror),
+            source_label: mirror.into(),
             ..foreign.clone()
         };
         save_cache_file(&cache, &future).expect("save");
