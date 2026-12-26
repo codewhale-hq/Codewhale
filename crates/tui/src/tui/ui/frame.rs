@@ -1510,7 +1510,7 @@ pub(crate) fn append_streaming_text(app: &mut App, index: usize, text: &str) {
         // either skip the update entirely (now that the global
         // history_version is no longer fanned out across every cell) or fall
         // back to a full re-wrap of the entire transcript every chunk.
-        app.bump_history_cell(index);
+        app.bump_streaming_assistant_cell(index);
     }
     let Some(content_len) = content_len else {
         return;

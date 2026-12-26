@@ -19,6 +19,7 @@ async-trait.workspace = true
 codewhale-config = { path = "../config", version = "0.10.6" }
 codewhale-runtime = { path = "../runtime", version = "0.10.6" }
 codewhale-util = { path = "../util", version = "0.10.6" }
+futures-util = "0.3.31"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

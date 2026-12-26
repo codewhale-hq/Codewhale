@@ -1,7 +1,7 @@
-# 提供商快速上手：从装好到收到第一个回答
+# 提供商快速引导：从装好到收到第一个回答
 
-> 本页为中文新手入门页，内容摘自英文文档 [PROVIDERS.md](../PROVIDERS.md)、[INSTALL.md](../INSTALL.md) 等；如有出入，以英文原版为准。
-> 最后核对日期：2026-11-10。
+> 英文原文：本页没有对应的英文原文，它是 `docs/zh_hans/` 的中文原创引导页；内容摘自 [PROVIDERS.md](../PROVIDERS.md)、[INSTALL.md](../INSTALL.md) 等，如有出入，以英文原版为准。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 本页只讲一件事：Codewhale 装好以后，怎么连上一个模型，让它回答你的第一句话。
 其他配置都不用现在学。看完本页，再按最后一节去读完整参考。
@@ -12,7 +12,7 @@
 
 ## 1. 先弄懂三个词
 
-- **提供商（provider）**：提供模型服务的公司或平台，例如 DeepSeek、Kimi（月之暗面）、硅基流动；也可以是你电脑上的本地程序，例如 Ollama。你平时说的「渠道」，在 Codewhale 里就叫提供商。每个提供商有一个英文 ID（如 `deepseek`、`moonshot`），命令和配置文件里都用这个 ID。
+- **提供商（provider）**：提供模型服务的公司或平台，例如 DeepSeek、Kimi（月之暗面）、硅基流动；也可以是你电脑上的本地程序，例如 Ollama。你平时说的「渠道」，在 Codewhale 里就叫提供商。每个提供商有一个英文 ID，例如 `deepseek`、`moonshot`，命令和配置文件里都用这个 ID。
 - **模型（model）**：真正回答问题的 AI。一个提供商通常有好几个模型，每个模型有自己的模型 ID（如 `deepseek-flash`、`deepseek-v4-pro`）。
 - **API 密钥（API key）**：你在提供商网站上创建的一串字符。Codewhale 带着它去调用模型，费用由提供商直接向你收取。本地模型不需要密钥。
 
@@ -89,7 +89,7 @@ Codewhale 默认连接 `http://localhost:11434/v1`。想确认 Codewhale 能不�
 
 1. 先把这个平台的密钥放进一个环境变量（方法见第 5 节），例如 `MY_GATEWAY_API_KEY`。
 2. 打开 `/provider`，选 **Custom (OpenAI-compatible)**。
-3. 依次填写：`Name`（自己起的名字，如 `my-gateway`）、基础 URL（平台文档给的地址）、默认模型（可选）、`API key env`（第 1 步的变量名，可选）。这个表单只保存变量名，不保存密钥本身。
+3. 依次填写四项：`Name` 是自己起的名字，如 `my-gateway`；基础 URL 用平台文档给的地址；默认模型可选；`API key env` 填第 1 步的变量名，也可选。这个表单只保存变量名，不保存密钥本身。
 
 也可以直接写进配置文件（`api_key_env` 填的是变量名，不是密钥）：
 
@@ -143,7 +143,12 @@ codewhale
 列表里有某个模型，不代表你的账号一定能调用它。每次都报同一个错时，换一个模型试试。有的提供商第一次调用还没加载的模型，要等 90 到 150 秒；不要急着判断「模型坏了」，可以调大 `[stream].open_timeout_secs`（默认 180 秒，最多 600 秒）。模型列表过旧时，运行 `codewhale models --update` 刷新。
 
 **5. 网络连不上**
-如果报 `Network error: SSE stream request failed …`，通常是连不到提供商的服务器。可以用 `curl -sI https://api.deepseek.com` 检查（返回 `401` 也正常，说明连得上）。如果你通过代理服务器上网，确认已经设置了 `HTTPS_PROXY`。也可以运行 `codewhale doctor --probe-api` 检查：连接失败时第一行是 `✗ API connection failed`（超时则是 `✗ API check got no answer in time`），下一行会给出具体原因，例如 `Invalid API key`（密钥无效）、`API key lacks permissions`（密钥没有权限）、`DNS resolution failed`（域名解析失败）或 `Connection failed`（连不上），按提示对照上面几条处理。
+如果报 `Network error: SSE stream request failed …`，通常是连不到提供商的服务器。
+可以用 `curl -sI https://api.deepseek.com` 检查。返回 `401` 也正常，说明连得上。
+如果你通过代理服务器上网，确认已经设置了 `HTTPS_PROXY`。
+也可以运行 `codewhale doctor --probe-api` 检查。连接失败时第一行是 `✗ API connection failed`，超时则是 `✗ API check got no answer in time`。
+下一行给出具体原因，例如 `Invalid API key`（密钥无效）、`API key lacks permissions`（密钥没有权限）。
+也可能是 `DNS resolution failed`（域名解析失败）或 `Connection failed`（连不上）。按提示对照上面几条处理。
 
 ## 7. 下一步读什么
 

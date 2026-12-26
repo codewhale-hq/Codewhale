@@ -6,8 +6,8 @@
 ## 翻译规则
 
 - 保留命令、配置键、环境变量、文件路径、按键名、模型名、提供商名称、JSON 字段、错误码和 `{named}` 占位符。不要把可执行示例中的标识符翻译成中文。
-- 产品模式保留 `Plan`、`Work`、`Operate`，权限档位保留 `Ask`、`Auto-Review`、`Full Access`，团队功能保留 `Fleet`。文档首次出现时可以加中文释义；界面已有本地化标签时使用对应的统一译法。
-- 面向用户使用“智能体”；只有说明父子关系、代码结构或协议时才使用“子智能体”。`worker`、`subagent`、`lane` 等标识符按源码保留。
+- 产品模式保留 `Plan`、`Work`、`Operate`，权限姿态保留 `Ask`、`Auto-Review`、`Full Access`，团队功能保留 `Fleet`。文档首次出现时可以加中文释义；界面已有本地化标签时使用对应的统一译法。
+- 面向用户使用“智能体”；只有说明父子关系、代码结构或协议时才使用“子智能体”。`subagent`、`lane` 等标识符按源码保留英文。
 - 简体与繁体分别审校，不把字符转换当作完整翻译。繁体语言包仍待母语者审核；键和占位符检查通过不代表自然度或地区用语已经合格。
 - 同一概念在同一文档内使用同一译法。根据上下文区分模型 token 与认证令牌、会话与对话、凭据与回执、智能体与网络代理。
 - 本表与正文冲突时以本表为准；修译法时同一次改动内改完同义异形，并同步正文中指向被改标题的锚点链接。
@@ -20,11 +20,14 @@
 | --- | --- | --- | --- |
 | Codewhale | Codewhale | Codewhale | 保留产品名。 |
 | Agent | 智能体 | 代理 | 网络 proxy 另译为代理服务器／代理伺服器。 |
-| Sub-agent | 子智能体 | 子代理 | 仅在需要说明父子关系时使用。 |
+| Worker | worker | worker | 保留英文；与 Agent 是两个概念。 |
+| Subagent（源码标识符） | subagent | subagent | 保留英文。 |
+| Sub-agent（产品词汇） | 子智能体 | 子代理 | 说明父子关系时使用。 |
 | Fleet | Fleet | Fleet | 首次可释为“智能体团队”／“代理團隊”；不要以“舰队”或泛称“团队”替代产品名。 |
 | Plan / Work / Operate | Plan / Work / Operate | Plan / Work / Operate | `Act`、`Agent`、`yolo` 等旧配置值按兼容性契约保留，不把它们当作当前模式名称。 |
-| Ask | 询问 | 詢問 | 权限档位的中文释义。 |
+| Ask | 询问 | 詢問 | 权限姿态的中文释义；不用“权限档位”“权限级别”。 |
 | Auto-Review | 自动审核 | 自動審核 | 文档保留英文产品标签。 |
+| Reviewer | 审查者 | 審查者 | 审查代码的角色；Auto-Review 判定工具调用的模型作“审核者”。 |
 | Full Access | 完全访问 | 完整存取 | 不代表绕过显式拒绝、仓库保护规则或执行沙箱。 |
 | Coordinator | 协调者 | 協調者 | 协调 Fleet 的会话。 |
 | Advisor | 顾问 | 顧問 | 提供第二意见的模型。 |
@@ -39,44 +42,45 @@
 | Always for this command | 此命令始终允许 | 此命令一律允許 | 只保存这条命令，不扩大到其他仓库。 |
 | Don't allow | 不允许 | 不允許 | 拒绝是执行结果，不必作为按钮名称。 |
 | Stop | 停止 | 停止 | 不把停止回合误译为删除会话。 |
+| Second person | 你 | 你 | 面称读者一律用“你”。 |
 
 ## 运行时与数据
 
-| 英文 | 简体中文 | 繁体中文 |
-| --- | --- | --- |
-| Engine | 引擎 | 引擎 |
-| Runtime | 运行时 | 執行階段 |
-| Session | 会话 | 工作階段 |
-| Conversation | 对话 | 對話 |
+| 英文 | 简体中文 | 繁体中文 | 说明 |
+| --- | --- | --- | --- |
+| Engine | 引擎 | 引擎 |  |
+| Runtime | 运行时 | 執行階段 |  |
+| Session | 会话 | 工作階段 |  |
+| Conversation | 对话 | 對話 |  |
 | Turn | 回合 | 回合 | 一次请求—响应循环；不要译为“轮次”。 |
 | Pass | 轮次 | 輪次 | 同一任务的多遍评审或生成（如 `--max-passes`），与 Turn 分开计数。 |
-| Provider | 提供商 | 供應商 |
-| Model route | 模型路由 | 模型路由 |
-| Context window | 上下文窗口 | 上下文視窗 |
-| Compaction | 压缩 | 壓縮 |
-| Token（模型用量） | token | token |
-| Token（认证） | 令牌 | 權杖 |
-| Skill | 技能 | 技能 |
-| Plugin | 插件 | 外掛 |
-| Extension（编辑器等） | 扩展 | 擴充功能 |
-| Hook | 钩子 | 掛鉤 |
-| Workflow | 工作流 | 工作流程 |
-| Receipt（执行或审查记录） | 回执 | 回執 |
-| Approval（名词） | 审批 | 核准 |
-| Approve（动词） | 批准 | 核准 |
-| Authorization | 授权 | 授權 |
-| Sandbox | 沙箱 | 沙箱 |
-| Credential | 凭据 | 憑證 |
-| API key | API 密钥 | API 金鑰 |
-| Trust | 信任 | 信任 |
-| Memory（智能体笔记） | 记忆 | 記憶 |
-| Memory（RAM） | 内存 | 記憶體 |
-| Repository / repo | 仓库 | 儲存庫 |
-| Worktree | 工作树 | 工作樹 |
-| Usage（token／费用） | 用量 | 用量 |
-| Diff | diff | diff |
+| Provider | 提供商 | 供應商 |  |
+| Model route | 模型路由 | 模型路由 |  |
+| Context window | 上下文窗口 | 上下文視窗 |  |
+| Compaction | 压缩 | 壓縮 |  |
+| Token（模型用量） | token | token |  |
+| Token（认证） | 令牌 | 權杖 |  |
+| Skill | 技能 | 技能 |  |
+| Plugin | 插件 | 外掛 |  |
+| Extension（编辑器等） | 扩展 | 擴充功能 |  |
+| Hook | 钩子 | 掛鉤 |  |
+| Workflow | 工作流 | 工作流程 |  |
+| Receipt（执行或审查记录） | 回执 | 回執 |  |
+| Approval（名词） | 审批 | 核准 |  |
+| Approve（动词） | 批准 | 核准 |  |
+| Authorization | 授权 | 授權 |  |
+| Sandbox | 沙箱 | 沙箱 |  |
+| Credential | 凭据 | 憑證 |  |
+| API key | API 密钥 | API 金鑰 |  |
+| Trust | 信任 | 信任 |  |
+| Memory（智能体笔记） | 记忆 | 記憶 |  |
+| Memory（RAM） | 内存 | 記憶體 |  |
+| Repository / repo | 仓库 | 儲存庫 |  |
+| Worktree | 工作树 | 工作樹 |  |
+| Usage（token／费用） | 用量 | 用量 |  |
+| Diff | diff | diff |  |
 | Account | 账号 | 帳號 | 不用“账户”“帐号”。 |
-| Gate | 门禁 | 門禁 | 准入或验证的关卡，不用“关卡”“闸门”；通知的 attention gate 另作“门控”。 |
+| Gate | 门禁 | 門禁 | 准入或验证的检查点；不用“关卡”“闸门”；通知的 attention gate 另作“门控”。 |
 | Posture（权限） | 姿态 | 姿態 | 与 permission 连用；不用“档位”（档位留给 Thinking tier 等分级）。 |
 | Artifact | 产物 | 產物 | 不用“工件”“制品”。 |
 | Transcript | 对话记录 | 對話記錄 | 语音转写仍是“转录”。 |
@@ -104,6 +108,11 @@
 | Registry | 注册表 | 註冊表 | 不用“登记表”。 |
 | Digest（哈希） | 摘要 | 摘要 | 文件哈希时才用“指纹”。 |
 | Slot | 槽位 | 槽位 | 并发位、Fleet 位置。 |
+| Offload（上下文） | 转存 | 轉存 | 不要与 archive、uninstall 共用一个词。 |
+| Purge（上下文） | 清理 | 清理 | 命令总称；删减历史那一步见下条。 |
+| Prune（上下文） | 修剪 | 修剪 | 只指删减历史那一步，不作命令总称。 |
+| Checkout | 检出 | 檢出 | `git checkout -b` 这类命令原样保留；check in 另作“检入”。 |
+| Usage counting / usage reporting | 使用统计 | 使用統計 | counting 与 reporting 同作“使用统计”，不要拆成“计数”“统计”。 |
 
 “回执”指关于执行结果的记录，不是付款收据。“凭据”指认证材料，不是执行证据。
 

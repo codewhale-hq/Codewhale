@@ -1714,6 +1714,7 @@ pub struct App {
     pub paused_goal_objective: Option<String>,
     pub history: Vec<HistoryCell>,
     pub history_version: u64,
+    pub(crate) streaming_text_history_bumps: u64,
     /// Bumped when destructive reindexing could make a cached Space owner name
     /// a different cell before redraw; ordinary streaming revisions preserve it.
     pub(crate) transcript_identity_epoch: u64,
@@ -5776,6 +5777,7 @@ impl App {
     /// Invalidate only committed live rows. The translation placeholder path
     /// already bumps the whole active-cell cache when it changes, so the UI
     /// uses this narrower path to avoid bumping that revision twice.
+    #[cfg(test)]
     pub(crate) fn mark_live_history_motion_updated(&mut self) {
         self.mark_live_motion_updated_inner(false);
     }
@@ -5822,15 +5824,11 @@ impl App {
             }
         }
 
-        let active_has_live_motion = self
-            .active_cell
-            .as_ref()
-            .is_some_and(|active| active.entries().iter().any(HistoryCell::has_live_motion));
-        if invalidate_active_cell && active_has_live_motion {
+        if invalidate_active_cell
+            && let Some(active) = self.active_cell.as_mut()
+            && active.bump_live_motion_entries()
+        {
             self.active_cell_revision = self.active_cell_revision.wrapping_add(1);
-            if let Some(active) = self.active_cell.as_mut() {
-                active.bump_revision();
-            }
         }
 
         self.history_version = self.history_version.wrapping_add(1);
@@ -6466,10 +6464,11 @@ impl App {
 
     /// Bump the active-cell revision counter and request a redraw.
     ///
-    /// Use this whenever an entry inside `active_cell` is mutated. The
-    /// transcript cache combines this counter with `history_version` to
-    /// produce a per-cell revision so the synthetic active-cell row can be
-    /// re-rendered without invalidating committed history cells.
+    /// Use this whenever an entry inside `active_cell` is mutated or structural
+    /// active-cell state changes. Each active entry carries its own revision
+    /// counter for transcript-cache invalidation, while `active_cell_revision`
+    /// invalidates the tool-run collapse projection without disturbing
+    /// committed history rows.
     pub fn bump_active_cell_revision(&mut self) {
         self.active_cell_revision = self.active_cell_revision.wrapping_add(1);
         if let Some(active) = self.active_cell.as_mut() {

@@ -873,3 +873,136 @@ async fn an_unauthenticated_runtime_answers_only_its_own_and_listed_pages() -> R
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_turn_is_refused_when_the_reviewed_files_changed() -> Result<()> {
+    use codewhale_dependencies::{ExternalTool as _, Git};
+
+    let tmp = tempfile::tempdir()?;
+    let server_workspace = tmp.path().join("server");
+    let workspace = tmp.path().join("workspace");
+    fs::create_dir_all(&server_workspace)?;
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("notes.txt"), "one\n")?;
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "runtime-api@example.test"],
+        &["config", "user.name", "Runtime API Test"],
+        &["config", "core.autocrlf", "false"],
+        &["add", "notes.txt"],
+        &["commit", "-m", "initial"],
+    ] {
+        assert!(Git::output(args, &workspace)?.status.success(), "{args:?}");
+    }
+    let Some((addr, runtime_threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        Some("revision-token".to_string()),
+        false,
+        server_workspace,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}");
+    let info: Value = client
+        .get(format!("{base}/v1/runtime/info"))
+        .bearer_auth("revision-token")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["thread_turn_expected_revision"], true);
+    let thread: Value = client
+        .post(format!("{base}/v1/threads"))
+        .bearer_auth("revision-token")
+        .json(&json!({ "workspace": workspace }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("thread id")?.to_string();
+    let _harness = install_mock_engine(&runtime_threads, &thread_id).await;
+    let read = async || -> Result<String> {
+        let detail: Value = client
+            .get(format!("{base}/v1/git?thread_id={thread_id}"))
+            .bearer_auth("revision-token")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(detail["revision"].as_str().context("revision")?.to_string())
+    };
+    let send = async |body: Value| -> Result<(StatusCode, Value)> {
+        let response = client
+            .post(format!("{base}/v1/threads/{thread_id}/turns"))
+            .bearer_auth("revision-token")
+            .json(&body)
+            .send()
+            .await?;
+        Ok((response.status(), response.json().await?))
+    };
+    let turns = || -> Result<usize> {
+        Ok(runtime_threads
+            .test_store()
+            .list_turns_for_thread(&thread_id)?
+            .len())
+    };
+
+    let reviewed = read().await?;
+    fs::write(workspace.join("notes.txt"), "two\n")?;
+    let (status, refused) =
+        send(json!({ "prompt": "change line 1", "expected_revision": reviewed })).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "workspace_revision_changed");
+    assert_eq!(turns()?, 0);
+
+    let (status, refused) =
+        send(json!({ "prompt": "change line 1", "expectedRevision": reviewed })).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let (status, _) = send(json!({
+        "prompt": "change line 1",
+        "operation_key": " padded ",
+        "expected_revision": read().await?,
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(turns()?, 0);
+
+    for invalid in [Value::Null, json!("head"), json!(7)] {
+        let (status, _) =
+            send(json!({ "prompt": "change line 1", "expected_revision": invalid })).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(turns()?, 0);
+
+    let body = json!({
+        "prompt": "change line 1",
+        "operation_key": "feedback-1",
+        "expected_revision": read().await?,
+    });
+    let (status, first) = send(body.clone()).await?;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    fs::write(workspace.join("notes.txt"), "three\n")?;
+    let (status, replay) = send(body).await?;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["turn"]["id"], first["turn"]["id"]);
+    assert_eq!(turns()?, 1);
+
+    fs::remove_dir_all(&workspace)?;
+    let (status, gone) =
+        send(json!({ "prompt": "change line 1", "expected_revision": reviewed })).await?;
+    assert!(status.is_client_error(), "{gone}");
+    assert_eq!(
+        gone["error"]["code"], "thread_workspace_unavailable",
+        "{status} {gone}"
+    );
+    assert_eq!(turns()?, 1);
+    handle.abort();
+    Ok(())
+}

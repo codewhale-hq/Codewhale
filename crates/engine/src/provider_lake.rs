@@ -18,7 +18,6 @@ use std::sync::{Arc, RwLock};
 
 use codewhale_config::catalog::{
     CatalogOffering, CatalogSnapshot, CatalogSource, CatalogStatus, base_url_fingerprint,
-    bundled_catalog_offerings,
 };
 use codewhale_config::route::{ProviderModelOffering, RouteResolver, bundled_offerings};
 
@@ -29,7 +28,8 @@ use codewhale_runtime::config::{
     Config, ProviderIdentity, model_completion_names_for_provider, opencode_go_model_id,
 };
 
-static BUNDLED_SNAPSHOT: std::sync::OnceLock<SharedSnapshot> = std::sync::OnceLock::new();
+mod bundled;
+use bundled::bundled_snapshot;
 
 /// A catalog layer whose rows are reference-counted so the merged view can
 /// share them instead of deep-cloning every offering.
@@ -213,14 +213,6 @@ pub struct RuntimeCatalogResolver {
     pub endpoint_catalog_authoritative: bool,
 }
 
-fn bundled_snapshot() -> &'static SharedSnapshot {
-    BUNDLED_SNAPSHOT.get_or_init(|| {
-        SharedSnapshot::from_owned(CatalogSnapshot {
-            offerings: bundled_catalog_offerings(),
-        })
-    })
-}
-
 /// Remove catalog rows that cannot use the selected provider's wire protocol.
 ///
 /// OpenCode Go publishes one `/models` roster for both Chat Completions and
@@ -387,9 +379,9 @@ fn replace_provider_live_snapshot_for_owner(owner: LivePartitionOwner, snapshot:
     }
 }
 
-/// Clear all live snapshots (both Models.dev and per-provider partitions).
-/// Used by tests and shutdown paths that need a full reset.
+/// Clear both Models.dev and per-provider live rows, for a full reset.
 pub fn clear_live_snapshot() {
+    crate::models_dev_live::forget_published();
     if let Ok(mut guard) = LIVE_SNAPSHOT.write() {
         guard.models_dev = None;
         guard.per_provider.clear();
@@ -687,7 +679,7 @@ static SOURCE_ROWS_CACHE: RwLock<BTreeMap<String, SourceRowsCacheEntry>> =
 const MAX_SOURCE_ROWS_CACHE_ENTRIES: usize = 32;
 
 type SourceRowsCacheEntry = (
-    (u64, u64, bool),
+    (u64, u64, bool, bool),
     Arc<BTreeMap<(String, String), CatalogOffering>>,
 );
 
@@ -704,7 +696,11 @@ fn source_rows_for_provider(
 ) -> Arc<BTreeMap<(String, String), CatalogOffering>> {
     let generation = (
         live_generation,
-        cloud.map_or(u64::MAX, |cloud| cloud.generation),
+        cloud.map_or_else(
+            || codewhale_config::cloud_facts::overlay::snapshot().generation,
+            |cloud| cloud.generation,
+        ),
+        cloud.is_some(),
         models_dev.is_some(),
     );
     if let Ok(cache) = SOURCE_ROWS_CACHE.read()

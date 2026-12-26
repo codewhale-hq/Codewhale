@@ -1,0 +1,145 @@
+{
+  "refresh_requested": null,
+  "accept_large_change_until": null,
+  "models": [
+    {
+      "provider": "deepinfra",
+      "added": "2026-12-26",
+      "source": "https://deepinfra.com/inclusionAI/Ling-3.3-flash",
+      "row": {
+        "id": "inclusionAI/Ling-3.3-flash",
+        "name": "Ant Ling 3.3 Flash",
+        "release_date": "2026-12-25",
+        "attachment": true,
+        "reasoning": true,
+        "tool_call": true,
+        "structured_output": true,
+        "open_weights": true,
+        "modalities": { "input": ["text", "image", "video"], "output": ["text"] },
+        "limit": { "context": 262144 }
+      }
+    },
+    {
+      "provider": "trustedrouter",
+      "added": "2026-12-26",
+      "source": "https://api.trustedrouter.com/v1/models",
+      "row": {
+        "id": "inclusionai/ling-3.3-flash",
+        "name": "Ant Ling 3.3 Flash",
+        "release_date": "2026-12-25",
+        "attachment": true,
+        "reasoning": true,
+        "tool_call": true,
+        "structured_output": true,
+        "open_weights": true,
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "limit": { "context": 262144 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "tencent/hy4.1-flash",
+        "name": "Tencent Hy4.1 Flash",
+        "release_date": "2026-12-24",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": true,
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "limit": { "context": 1048576, "output": 64000 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "anthropic/claude-opus-5.6",
+        "name": "Claude Opus 5.6",
+        "release_date": "2026-12-21",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": false,
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "limit": { "context": 1000000, "output": 128000 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "anthropic/claude-sonnet-5.6",
+        "name": "Claude Sonnet 5.6",
+        "release_date": "2026-12-21",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": false,
+        "modalities": { "input": ["text", "image"], "output": ["text"] },
+        "limit": { "context": 1000000, "output": 128000 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "meituan/longcat-2.6-flash-preview",
+        "name": "LongCat-2.6-Flash-Preview",
+        "release_date": "2026-12-18",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": false,
+        "modalities": { "input": ["text", "image", "video"], "output": ["text"] },
+        "limit": { "context": 1048576, "output": 131072 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "google/gemini-helium",
+        "name": "Gemini Helium",
+        "release_date": "2026-12-18",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": false,
+        "modalities": { "input": ["audio", "file", "image", "text", "video"], "output": ["text"] },
+        "limit": { "context": 1048576, "output": 1048576 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "mistralai/mistral-5-flash",
+        "name": "Mistral 5 Flash",
+        "release_date": "2026-12-17",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": true,
+        "modalities": { "input": ["image", "text"], "output": ["text"] },
+        "limit": { "context": 256000, "output": 256000 }
+      }
+    },
+    {
+      "provider": "zenmux",
+      "added": "2026-12-26",
+      "source": "https://zenmux.ai/api/v1/models",
+      "row": {
+        "id": "mistralai/mistral-5-nano",
+        "name": "Mistral 5 Nano",
+        "release_date": "2026-12-17",
+        "attachment": true,
+        "reasoning": true,
+        "open_weights": true,
+        "modalities": { "input": ["image", "text"], "output": ["text"] },
+        "limit": { "context": 1048576, "output": 262144 }
+      }
+    }
+  ]
+}

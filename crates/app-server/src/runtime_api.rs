@@ -25,15 +25,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
 use codewhale_app_server_protocol::runtime::{
-    DynamicToolCallResult, FleetProfileDocument, FleetProfileDocumentKind, RUNTIME_API_VERSION,
-    RUNTIME_EVENT_ENVELOPE_SCHEMA_VERSION, RuntimeCapabilities, RuntimeEventEnvelope,
-    RuntimeExperimentalCapabilities,
+    DynamicToolCallResult, RUNTIME_API_VERSION, RUNTIME_EVENT_ENVELOPE_SCHEMA_VERSION,
+    RuntimeCapabilities, RuntimeEventEnvelope, RuntimeExperimentalCapabilities,
 };
 #[cfg(unix)]
 use codewhale_paths::daemon_socket::default_socket_path;
 use codewhale_protocol::agent_mail::{
     AgentMailDeliveryMode, AgentMailEnvelope, AgentMailMessageId, AgentMailSendRequest,
-    AgentMailSendResponse, MissionMailEvent,
+    AgentMailSendResponse,
 };
 use codewhale_secrets::account::RuntimeAccountInfo;
 #[cfg(not(test))]
@@ -42,6 +41,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use snapshot_restore::{expected_hash_is_well_formed, revert_file_from_snapshot};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -50,8 +50,11 @@ use tower_http::cors::CorsLayer;
 mod constitution;
 mod notification_delivery;
 mod owner_calls;
+mod thread_reports;
+mod turn_revision;
 mod whale_soul;
 mod whales;
+use thread_reports::{close_child_outcome, list_child_outcomes, put_thread_pull_request};
 
 #[cfg(test)]
 use codewhale_dependencies::ExternalTool;
@@ -65,19 +68,15 @@ use codewhale_engine::automation_manager::{
     DelayedTriggerRecord, DelayedTriggerStatus, SharedAutomationManager, UpdateAutomationRequest,
     spawn_scheduler,
 };
-use codewhale_engine::fleet::NativeFleetExecutor;
-use codewhale_engine::fleet::executor::{FleetExecutor, configured_codewhale_binary};
+use codewhale_engine::fleet::executor::configured_codewhale_binary;
+#[cfg(test)]
 use codewhale_engine::fleet::ledger::{
-    FleetEventReplayError, FleetLedgerState, FleetTaskLedgerStatus, fleet_ledger_path,
-    subscribe_fleet_ledger_appends,
+    FleetTaskLedgerStatus, fleet_ledger_path, subscribe_fleet_ledger_appends,
 };
+#[cfg(test)]
 use codewhale_engine::fleet::manager::{
-    FleetManager, FleetStatusSnapshot, FleetWorkerInspection, FleetWorkerRuntimeProjection,
-    ManagedFleetRunDescriptor,
+    FleetManager, FleetWorkerInspection, FleetWorkerRuntimeProjection, ManagedFleetRunDescriptor,
 };
-use codewhale_engine::fleet::profile::canonical_public_role_name;
-use codewhale_engine::fleet::task_spec::FleetTaskSpecDocument;
-use codewhale_engine::fleet::worker_runtime::fleet_write_roots;
 use codewhale_engine::mcp::McpPool;
 use codewhale_engine::runtime_threads::{
     MAX_RUNTIME_EVENT_REPLAY_TAIL, ThreadRecord, TurnRecord, manager::CompactThreadRequest,
@@ -108,10 +107,9 @@ use codewhale_engine::tools::subagent::{
 };
 #[cfg(test)]
 pub(super) use codewhale_models::{ContentBlock, Message};
+#[cfg(test)]
 use codewhale_protocol::fleet::{
-    FleetArtifactKind, FleetEventReplay, FleetRun, FleetRunId, FleetRuntimeEvent,
-    FleetRuntimeTarget, FleetSecurityPolicy, FleetTaskSpec, FleetWorkerEventPayload,
-    FleetWorkerSpec, FleetWorkerStatus, FleetWorkflowDescriptor, FleetWorkflowKind,
+    FleetArtifactKind, FleetEventReplay, FleetRun, FleetRunId, FleetTaskSpec, FleetWorkerStatus,
 };
 use codewhale_runtime::skill_state::SkillStateStore;
 
@@ -131,6 +129,7 @@ pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
 };
 mod desktop_connectors;
+mod fleet;
 mod git;
 mod jobs;
 pub mod listener;
@@ -148,6 +147,7 @@ mod plugins;
 mod remote_pairings;
 pub(crate) mod review;
 mod secrets;
+mod snapshot_restore;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
 pub(crate) mod sessions;
 mod targets;
@@ -163,6 +163,22 @@ use self::auth::ResolvedRuntimeAuth;
 use self::auth::{
     require_runtime_token, resolve_runtime_auth, runtime_auth_status_lines,
     runtime_request_is_authorized,
+};
+#[cfg(test)]
+use self::fleet::{
+    FLEET_SSE_FALLBACK_POLL, fleet_interrupt_error, fleet_receipt_json, fleet_run_detail_json,
+    fleet_thread_is_addressable, fleet_worker_json, load_fleet_event_replay,
+    reject_parallel_write_collisions, replay_live_fleet_events,
+};
+use self::fleet::{
+    build_fleet_run, compare_fleet_builds, create_fleet_run, get_fleet_profile_document,
+    get_fleet_run, get_fleet_run_membership, get_fleet_run_receipt, get_fleet_worker,
+    inspect_fleet_run_receipt_evidence, interrupt_fleet_worker, list_fleet_builds,
+    list_fleet_profiles, list_fleet_run_receipts, list_fleet_run_workers, list_fleet_runs,
+    list_mission_mail, list_thread_fleet_runs, open_fleet_manager, patch_fleet_worker,
+    post_mission_mail, replay_fleet_events, restart_fleet_worker, restore_fleet_build,
+    revive_fleet_worker, start_fleet_run, stop_fleet_run, stop_fleet_worker, stream_fleet_events,
+    stream_mission_mail,
 };
 use self::sessions::{
     create_session_from_thread, delete_session, get_session, get_session_repair,
@@ -1423,6 +1439,8 @@ struct ThreadSummary {
     origin: Option<codewhale_engine::runtime_threads::ThreadOrigin>,
     latest_turn_id: Option<String>,
     latest_turn_status: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    latest_turn_imported: bool,
     /// Pending approvals plus pending user-input requests in the canonical
     /// thread snapshot. Clients use this typed fact for attention grouping;
     /// lifecycle prose and turn-status strings are not an authority signal.
@@ -1777,6 +1795,8 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         threads: true,
         thread_graph: true,
         thread_child_outcomes: true,
+        thread_child_outcome_close: true,
+        thread_turn_expected_revision: true,
         thread_pull_request_refs: true,
         thread_create_idempotency: true,
         exact_route_thread_create: true,
@@ -2111,57 +2131,6 @@ struct ThreadEventsQuery {
     progress: bool,
 }
 
-const DEFAULT_FLEET_EVENT_REPLAY_LIMIT: usize = 250;
-const MAX_FLEET_EVENT_REPLAY_LIMIT: usize = 1_000;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateFleetRunRequest {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    coordinator_thread_id: Option<String>,
-    target: FleetRuntimeTarget,
-    roles: Vec<ManagedFleetRoleRequest>,
-    workflow: ManagedFleetWorkflowRequest,
-    #[serde(default, alias = "workers")]
-    worker_specs: Vec<FleetWorkerSpec>,
-    #[serde(default)]
-    labels: BTreeMap<String, String>,
-    #[serde(default)]
-    security_policy: Option<FleetSecurityPolicy>,
-    #[serde(default)]
-    max_workers: Option<usize>,
-    /// Optional run-wide usage ceiling (R6, #5567).
-    #[serde(default)]
-    usage_ceiling: Option<codewhale_protocol::fleet::FleetUsageCeiling>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ManagedFleetRoleRequest {
-    name: String,
-    #[serde(default)]
-    agent_profile: Option<String>,
-    #[serde(default)]
-    expected_revision: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ManagedFleetWorkflowRequest {
-    id: String,
-    kind: FleetWorkflowKind,
-    #[serde(alias = "task_specs")]
-    tasks: Vec<FleetTaskSpec>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FleetEventsQuery {
-    after: Option<String>,
-    limit: Option<usize>,
-}
-
 #[derive(Debug, Serialize)]
 struct StartTurnResponse {
     thread: ThreadRecord,
@@ -2278,9 +2247,7 @@ pub(crate) fn open_runtime_threads_for_host(
     {
         codewhale_runtime::logging::warn(format!("Failed to install system skills: {error}"));
     }
-    // Publish the same exact endpoint-scoped catalog as interactive startup
-    // before the server admits turns. A cached model list alone does not make
-    // its capabilities available to route resolution.
+    // Publish the saved lists before turns: route resolution needs their facts.
     codewhale_engine::models_dev_live::maybe_load_persisted_cache();
     codewhale_engine::provider_catalog_live::maybe_load_persisted_cache_for_config(config);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2301,7 +2268,9 @@ pub(crate) fn open_runtime_threads_for_host(
             config,
         );
     }
-    codewhale_engine::models_dev_live::spawn_background_refresh();
+    codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
+        config.catalog_auto_refresh_enabled(),
+    );
     Ok((manager, workshop_activation))
 }
 
@@ -2669,8 +2638,8 @@ pub async fn run_http_server(
     // for it. See [`RuntimeThreadStore::ensure_item_index`].
     let warm_threads = runtime_threads.clone();
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = warm_threads.warm_item_index() {
-            tracing::warn!(%error, "thread item index warm-up failed");
+        if let Err(error) = warm_threads.warm_thread_indexes() {
+            tracing::warn!(%error, "thread index warm-up failed");
         }
     });
 
@@ -3310,6 +3279,11 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route(
             "/v1/threads/{id}/pull-request",
             axum::routing::put(put_thread_pull_request),
+        )
+        .route("/v1/child-outcomes", get(list_child_outcomes))
+        .route(
+            "/v1/threads/{id}/outcomes/{item_id}/close",
+            post(close_child_outcome),
         )
         .route(
             "/v1/fleet/runs/{run_id}/workers",
@@ -4714,6 +4688,7 @@ async fn list_threads_summary(
             origin: thread.origin,
             latest_turn_id: thread.latest_turn_id,
             latest_turn_status: latest_status,
+            latest_turn_imported: facts.is_some_and(|facts| facts.latest_turn_imported),
             pending_attention_count,
             last_read_item_id,
             unread,
@@ -4889,26 +4864,6 @@ const AGENT_RUN_CANCEL_SETTLE: Duration = Duration::from_secs(3);
 struct AgentRunFollowUpRequest {
     #[serde(alias = "prompt")]
     text: String,
-}
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReviveFleetWorkerRequest {
-    #[serde(default, alias = "text")]
-    prompt: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct UpdateFleetWorkerRequest {
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    model_provider: Option<String>,
-    #[serde(default)]
-    model_provider_id: Option<String>,
-    #[serde(default)]
-    route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
 }
 
 const AGENT_RUN_FOLLOWUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -5209,1019 +5164,6 @@ async fn cancel_agent_run(
     }
 }
 
-async fn read_fleet_profiles<T: Send + 'static>(
-    state: RuntimeApiState,
-    read: impl FnOnce(
-        &RuntimeApiState,
-        &codewhale_engine::fleet::roster::FleetRoster,
-    ) -> Result<T, ApiError>
-    + Send
-    + 'static,
-) -> Result<T, ApiError> {
-    #[cfg(any(test, feature = "test-support"))]
-    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        state
-            .workspace_scope
-            .validate_sync()
-            .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
-        let plugins = state
-            .plugin_discovery
-            .registry_for_workspace(&state.workspace);
-        let roster = codewhale_engine::fleet::identity::load_effective_roster(
-            &state.config.read().fleet_config(),
-            &state.workspace,
-            Some(plugins.as_ref()),
-        );
-        let result = read(&state, &roster);
-        state
-            .workspace_scope
-            .validate_sync()
-            .map_err(|_| ApiError::conflict("selected workspace identity changed"))?;
-        result
-    })
-    .await
-    .map_err(|_| ApiError::internal("Fleet profiles could not be read"))?
-}
-
-async fn list_fleet_profiles(
-    State(state): State<RuntimeApiState>,
-) -> Result<Json<Value>, ApiError> {
-    read_fleet_profiles(state, |_, roster| {
-        let profiles = roster
-            .members()
-            .iter()
-            .map(|member| {
-                json!({
-                    "id": member.id,
-                    "display_name": member.display_name,
-                    "description": member.description,
-                    "origin": member.origin.to_string(),
-                })
-            })
-            .collect::<Vec<_>>();
-        Ok(Json(
-            json!({"profiles": profiles, "load_error": roster.load_error()}),
-        ))
-    })
-    .await
-}
-
-async fn get_fleet_profile_document(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-) -> Result<Json<FleetProfileDocument>, ApiError> {
-    if id.len() > 160 {
-        return Err(ApiError::bad_request("Profile identity is too long"));
-    }
-    read_fleet_profiles(state, move |state, roster| {
-        use codewhale_engine::fleet::profile::{
-            FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, agent_profile_dir_for_scope,
-            parse_agent_profile_document, read_agent_profile_source_document,
-        };
-        use codewhale_engine::fleet::roster::ProfileOrigin;
-        if let Some(error) = roster.load_error() {
-            return Err(ApiError::conflict(error));
-        }
-        let member = roster.get(&id).filter(|member| member.id == id)
-            .ok_or_else(|| ApiError::not_found("Profile is not in the effective roster"))?;
-        let (kind, path, text, reason) = if matches!(member.origin, ProfileOrigin::Workspace | ProfileOrigin::Personal) {
-            let scope = if member.origin == ProfileOrigin::Workspace { FleetProfileScope::Project } else { FleetProfileScope::Personal };
-            let text = read_agent_profile_source_document(scope, &state.workspace, &member.source)
-                .map_err(|error| ApiError::conflict(error.to_string()))?
-                .ok_or_else(|| ApiError::conflict("Profile source disappeared; read the roster again"))?;
-            let path = member.source.to_str().ok_or_else(|| ApiError::conflict("Profile source path is not UTF-8"))?.to_owned();
-            let directory = agent_profile_dir_for_scope(scope, &state.workspace)
-                .map_err(|error| ApiError::conflict(error.to_string()))?;
-            let kind = if member.source.parent() == Some(directory.as_path()) {
-                let (parsed, saved_whale) = parse_agent_profile_document(&member.source, &text)
-                    .map_err(|error| ApiError::conflict(error.to_string()))?;
-                if saved_whale {
-                    return Err(ApiError::not_found("Profile is not in the effective roster"));
-                }
-                if parsed.id != id {
-                    return Err(ApiError::conflict("Profile identity changed; read the roster again"));
-                }
-                FleetProfileDocumentKind::Profile
-            } else {
-                let fleet = codewhale_engine::fleet::store::FleetFile::parse(&text)
-                    .map_err(|error| ApiError::conflict(error.to_string()))?;
-                if fleet.member(&id).is_none() {
-                    return Err(ApiError::conflict("Fleet member changed; read the roster again"));
-                }
-                FleetProfileDocumentKind::Fleet
-            };
-            (kind, Some(path), text, "Edit this profile or Fleet in the terminal.".to_owned())
-        } else {
-            if let Some(authority) = &member.plugin_authority {
-                codewhale_plugins::registry::verify_plugin_authority(authority)
-                    .map_err(ApiError::conflict)?;
-            }
-            if member.profile.role.instructions.as_ref().map_or(0, String::len)
-                .saturating_add(member.profile.role.description.as_ref().map_or(0, String::len))
-                > MAX_PROFILE_DOCUMENT_BYTES
-            {
-                return Err(ApiError::payload_too_large("Effective profile exceeds the one MiB reading limit"));
-            }
-            let text = toml::to_string_pretty(&member.profile)
-                .map_err(|_| ApiError::internal("Effective profile could not be rendered"))?;
-            let reason = match member.origin {
-                ProfileOrigin::BuiltIn => "Effective built-in profile; save a personal profile in the terminal to customize this role.",
-                ProfileOrigin::Config => "Effective configuration profile; edit its defining configuration.",
-                ProfileOrigin::Plugin => "Effective plugin profile; edit its reviewed plugin source.",
-                ProfileOrigin::ClaudeCode => "Effective Codewhale profile from Claude Code; edit its original agent file.",
-                _ => return Err(ApiError::internal("Profile origin changed while reading")),
-            };
-            (FleetProfileDocumentKind::Profile, None, text, reason.to_owned())
-        };
-        if text.len() > MAX_PROFILE_DOCUMENT_BYTES {
-            return Err(ApiError::payload_too_large("Profile document exceeds the one MiB editing limit"));
-        }
-        let origin = member.origin.to_string();
-        let revision_bytes = serde_json::to_vec(&(&id, kind, &origin, &path, &text))
-            .map_err(|_| ApiError::internal("Profile revision could not be rendered"))?;
-        let revision = format!("profile-document-v1-{}", codewhale_runtime::hashing::sha256_hex(revision_bytes));
-        Ok(Json(FleetProfileDocument { id, kind, origin, path, text, revision,
-            writable: false, refusal_reason: Some(reason) }))
-    }).await
-}
-
-async fn require_fleet_trust(state: &RuntimeApiState) -> Result<(), ApiError> {
-    let workspace = state.workspace.clone();
-    codewhale_runtime::runtime_control::owner_work(move || {
-        FleetManager::require_workspace_trust(&workspace)
-    })
-    .await
-    .map_err(|error| ApiError::forbidden(error.to_string()).with_code("workspace_trust_required"))
-}
-
-async fn create_fleet_run(
-    State(state): State<RuntimeApiState>,
-    headers: HeaderMap,
-    Json(request): Json<CreateFleetRunRequest>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    require_fleet_trust(&state).await?;
-    let uses_saved_whale = request
-        .roles
-        .iter()
-        .filter_map(|role| role.agent_profile.as_deref())
-        .chain(
-            request
-                .workflow
-                .tasks
-                .iter()
-                .filter_map(|task| task.worker.as_ref()?.agent_profile.as_deref()),
-        )
-        .any(|selector| selector.trim_start().starts_with("whale:"));
-    if uses_saved_whale
-        && !state
-            .runtime_token
-            .as_deref()
-            .is_some_and(|token| auth::headers_have_runtime_token(&headers, token))
-    {
-        return Err(ApiError::forbidden(
-            "Saved whale selection requires the Runtime host token",
-        ));
-    }
-    if state.config.read().session_provider_keys_only {
-        return Err(ApiError::conflict(
-            "External Fleet workers are unavailable under session-only provider key policy; use in-process subagents",
-        ));
-    }
-    if request.target != FleetRuntimeTarget::ThisComputer {
-        return Err(ApiError::not_implemented(format!(
-            "Fleet target {:?} is not available in this local Runtime; choose this_computer",
-            request.target
-        )));
-    }
-    if let Some(id) = &request.coordinator_thread_id {
-        require_fleet_coordinator_in_workspace(&state, id).await?;
-    }
-    let (document, descriptor, max_workers) = prepare_managed_fleet_run(request)?;
-    let manager = open_fleet_manager(&state)?;
-    let (report, run, detail) = codewhale_runtime::runtime_control::owner_work(move || {
-        let report =
-            match manager.create_queued_run_with_descriptor(document, max_workers, descriptor) {
-                Ok(report) => report,
-                Err(error) => {
-                    if error
-                        .chain()
-                        .any(|cause| cause.is::<codewhale_engine::saved_whales::Stale>())
-                    {
-                        return Ok(Err(ApiError::conflict(format!(
-                            "Saved whale changed before mission creation: {error}"
-                        ))
-                        .with_code("saved_whale_revision_mismatch")));
-                    }
-                    return Ok(Err(ApiError::bad_request(format!(
-                        "Failed to create Fleet run: {error}"
-                    ))));
-                }
-            };
-        let ledger_state = match manager.rebuild_state() {
-            Ok(state) => state,
-            Err(error) => {
-                return Ok(Err(ApiError::internal(format!(
-                    "Failed to rebuild Fleet state: {error}"
-                ))));
-            }
-        };
-        let Some(run) = ledger_state.runs.get(&report.run_id.0) else {
-            return Ok(Err(ApiError::internal(
-                "Created Fleet run was missing from its ledger",
-            )));
-        };
-        let detail = match fleet_run_detail_json(&manager, run, &ledger_state) {
-            Ok(detail) => detail,
-            Err(err) => return Ok(Err(err)),
-        };
-        Ok::<_, anyhow::Error>(Ok((report, run.clone(), detail)))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet run creation task failed: {error}")))??;
-    ensure_fleet_coordinator(&state, &run).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "execution": "awaiting_start",
-            "run": detail,
-            "warnings": report.warnings,
-        })),
-    ))
-}
-
-async fn require_fleet_coordinator_in_workspace(
-    state: &RuntimeApiState,
-    id: &str,
-) -> Result<ThreadRecord, ApiError> {
-    let thread = state
-        .runtime_threads
-        .get_thread(id)
-        .await
-        .map_err(map_thread_err)?;
-    if thread.archived || thread.workspace != state.workspace {
-        return Err(ApiError::bad_request(
-            "The coordinator must be an active thread in the Fleet workspace",
-        ));
-    }
-    Ok(thread)
-}
-
-async fn ensure_fleet_coordinator(state: &RuntimeApiState, run: &FleetRun) -> Result<(), ApiError> {
-    let Some(id) = run.coordinator_thread_id.as_deref() else {
-        return Ok(());
-    };
-    if id != FleetManager::reserved_coordinator_thread_id(&state.workspace, &run.id) {
-        require_fleet_coordinator_in_workspace(state, id).await?;
-        return Ok(());
-    }
-    let operation = format!("fleet-coordinator-{id}");
-    let pending = |error| {
-        ApiError::internal(format!(
-            "Fleet run {} has a pending coordinator: {error}",
-            run.id.0
-        ))
-        .with_code("fleet_coordinator_pending")
-    };
-    let resumed = state
-        .runtime_threads
-        .recover_reserved_thread_create(&operation, id)
-        .await
-        .map_err(pending)?;
-    let thread = if let Some(thread) = resumed {
-        thread
-    } else {
-        refresh_local_default_catalog(state, None, None, None).await;
-        state
-            .runtime_threads
-            .create_thread_with_reserved_id(
-                CreateThreadRequest {
-                    operation_key: Some(operation),
-                    workspace: Some(state.workspace.clone()),
-                    mode: Some("agent".into()),
-                    allow_shell: Some(false),
-                    origin: Some(codewhale_engine::runtime_threads::ThreadOrigin::FleetCoordinator),
-                    run_id: Some(run.id.0.clone()),
-                    ..Default::default()
-                },
-                state.config_path.as_deref(),
-                state.config_profile.as_deref(),
-                Some(id.to_owned()),
-            )
-            .await
-            .map_err(pending)?
-    };
-    if thread.id != id || thread.archived || thread.workspace != state.workspace {
-        return Err(ApiError::conflict("Fleet coordinator identity changed"));
-    }
-    Ok(())
-}
-
-fn prepare_managed_fleet_run(
-    request: CreateFleetRunRequest,
-) -> Result<(FleetTaskSpecDocument, ManagedFleetRunDescriptor, usize), ApiError> {
-    if request.security_policy.is_some() {
-        return Err(ApiError::not_implemented(
-            "Managed Fleet security_policy overrides are not executable yet; use named roles and bounded task workspace/tool scopes",
-        ));
-    }
-    if !request.worker_specs.is_empty() {
-        return Err(ApiError::not_implemented(
-            "Managed Fleet custom worker_specs are not available yet; local Runtime worker IDs are generated per run so worker controls cannot collide across Fleets",
-        ));
-    }
-    if request.roles.is_empty() {
-        return Err(ApiError::bad_request(
-            "roles must declare at least one named Fleet role",
-        ));
-    }
-    if request.roles.len() > 128 {
-        return Err(ApiError::bad_request(
-            "roles cannot contain more than 128 entries",
-        ));
-    }
-    if request.workflow.tasks.len() > 64 {
-        return Err(ApiError::bad_request(
-            "workflow.tasks cannot contain more than 64 entries",
-        ));
-    }
-    let workflow_id = managed_fleet_token("workflow.id", &request.workflow.id)?;
-    let workflow_kind = request.workflow.kind;
-    let name = request
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(workflow_id.as_str())
-        .to_string();
-    if name.len() > 256 || name.chars().any(char::is_control) {
-        return Err(ApiError::bad_request(
-            "name must be one printable line no longer than 256 bytes",
-        ));
-    }
-
-    let mut roles = BTreeMap::new();
-    for role in request.roles {
-        let normalized = canonical_public_role_name(&managed_fleet_token("role.name", &role.name)?);
-        let agent_profile = role
-            .agent_profile
-            .as_deref()
-            .map(|profile| {
-                if codewhale_engine::saved_whales::fleet_selector_identity(profile).is_some() {
-                    Ok(profile.to_owned())
-                } else {
-                    managed_fleet_token("role.agent_profile", profile)
-                }
-            })
-            .transpose()?;
-        let expected_revision = role
-            .expected_revision
-            .as_deref()
-            .map(|rev| managed_fleet_token("role.expected_revision", rev))
-            .transpose()?;
-        if expected_revision.is_some()
-            && !agent_profile
-                .as_deref()
-                .is_some_and(|profile| profile.trim_start().starts_with("whale:"))
-        {
-            return Err(ApiError::bad_request(format!(
-                "Fleet role '{normalized}' sets expected_revision without a saved whale agent_profile"
-            )));
-        }
-        if roles
-            .insert(normalized.clone(), (agent_profile, expected_revision))
-            .is_some()
-        {
-            return Err(ApiError::bad_request(format!(
-                "duplicate Fleet role '{normalized}'"
-            )));
-        }
-    }
-
-    let mut tasks = request.workflow.tasks;
-    let mut used_roles = BTreeSet::new();
-    for task in &mut tasks {
-        let worker = task.worker.as_mut().ok_or_else(|| {
-            ApiError::bad_request(format!(
-                "Fleet task '{}' must select one named role through worker.role",
-                task.id
-            ))
-        })?;
-        let role = worker.role.as_deref().ok_or_else(|| {
-            ApiError::bad_request(format!(
-                "Fleet task '{}' must select one named role through worker.role",
-                task.id
-            ))
-        })?;
-        let role = canonical_public_role_name(&managed_fleet_token("task.worker.role", role)?);
-        let (declared_profile, declared_revision) = roles.get(&role).ok_or_else(|| {
-            ApiError::bad_request(format!(
-                "Fleet task '{}' references undeclared role '{role}'",
-                task.id
-            ))
-        })?;
-        if let Some(profile) = declared_profile {
-            match worker.agent_profile.as_deref() {
-                Some(task_profile) if task_profile != profile => {
-                    return Err(ApiError::bad_request(format!(
-                        "Fleet task '{}' overrides role '{role}' agent_profile '{profile}' with '{task_profile}'",
-                        task.id
-                    )));
-                }
-                None => worker.agent_profile = Some(profile.clone()),
-                Some(_) => {}
-            }
-        }
-        if let Some(task_revision) = worker.expected_revision.as_deref() {
-            worker.expected_revision = Some(managed_fleet_token(
-                "task.worker.expected_revision",
-                task_revision,
-            )?);
-        }
-        if let Some(role_revision) = declared_revision {
-            match worker.expected_revision.as_deref() {
-                Some(task_revision) if task_revision != role_revision => {
-                    return Err(ApiError::bad_request(format!(
-                        "Fleet task '{}' overrides role '{role}' expected_revision '{role_revision}' with '{task_revision}'",
-                        task.id
-                    )));
-                }
-                None => worker.expected_revision = Some(role_revision.clone()),
-                Some(_) => {}
-            }
-        }
-        if worker.expected_revision.is_some()
-            && !worker
-                .agent_profile
-                .as_deref()
-                .is_some_and(|profile| profile.trim_start().starts_with("whale:"))
-        {
-            return Err(ApiError::bad_request(format!(
-                "Fleet task '{}' sets worker.expected_revision without a saved whale agent_profile",
-                task.id
-            )));
-        }
-        worker.role = Some(role.clone());
-        used_roles.insert(role);
-    }
-    let unused_roles = roles
-        .keys()
-        .filter(|role| !used_roles.contains(*role))
-        .cloned()
-        .collect::<Vec<_>>();
-    if !unused_roles.is_empty() {
-        return Err(ApiError::bad_request(format!(
-            "Every declared Fleet role must own a Workflow task; unused roles: {}",
-            unused_roles.join(", ")
-        )));
-    }
-    reject_parallel_write_collisions(&tasks)?;
-
-    let default_workers = roles.len().min(tasks.len()).max(1);
-    let max_workers = request.max_workers.unwrap_or(default_workers);
-    if !(1..=128).contains(&max_workers) {
-        return Err(ApiError::bad_request(
-            "max_workers must be between 1 and 128",
-        ));
-    }
-    let role_names = roles.into_keys().collect::<Vec<_>>();
-    Ok((
-        FleetTaskSpecDocument {
-            name: Some(name),
-            labels: request.labels,
-            security_policy: None,
-            workers: Vec::new(),
-            tasks,
-            usage_ceiling: request.usage_ceiling,
-        },
-        ManagedFleetRunDescriptor {
-            coordinator_thread_id: request.coordinator_thread_id,
-            target: Some(request.target),
-            workflow: Some(FleetWorkflowDescriptor {
-                id: workflow_id,
-                kind: workflow_kind,
-            }),
-            roles: role_names,
-        },
-        max_workers,
-    ))
-}
-
-fn managed_fleet_token(field: &str, value: &str) -> Result<String, ApiError> {
-    let value = value.trim();
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    {
-        return Err(ApiError::bad_request(format!(
-            "{field} must be a simple ASCII token no longer than 128 bytes"
-        )));
-    }
-    Ok(value.to_string())
-}
-
-fn reject_parallel_write_collisions(tasks: &[FleetTaskSpec]) -> Result<(), ApiError> {
-    let mut claims = Vec::new();
-    for task in tasks {
-        let write_roots = fleet_write_roots(task).map_err(|error| {
-            ApiError::bad_request(format!(
-                "Fleet task '{}' has an invalid write scope: {error}",
-                task.id
-            ))
-        })?;
-        for normalized in write_roots {
-            claims.push((task.id.as_str(), normalized));
-        }
-    }
-    claims.sort_unstable_by(|(_, left), (_, right)| {
-        (left.as_str() != ".")
-            .cmp(&(right.as_str() != "."))
-            .then_with(|| left.split('/').cmp(right.split('/')))
-    });
-    let mut covering: Option<(&str, &str)> = None;
-    for (owner, path) in &claims {
-        if let Some((existing_owner, existing)) = covering
-            && managed_paths_overlap(existing, path)
-        {
-            if existing_owner != *owner {
-                return Err(ApiError::bad_request(format!(
-                    "Parallel Workflow write scope collision: tasks '{existing_owner}' and '{owner}' both claim overlapping paths"
-                )));
-            }
-        } else {
-            covering = Some((*owner, path.as_str()));
-        }
-    }
-    Ok(())
-}
-
-fn managed_paths_overlap(left: &str, right: &str) -> bool {
-    // `normalize_fleet_relative_path` collapses the workspace root to ".", so
-    // a task claiming the whole tree presents as "." rather than as a textual
-    // prefix of its siblings. String containment alone never matched it, and
-    // two workers could be admitted to write the same tree in parallel.
-    if left == "." || right == "." {
-        return true;
-    }
-    left == right
-        || left
-            .strip_prefix(right)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-        || right
-            .strip_prefix(left)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FleetBuildRequest {
-    expected_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CompareFleetBuilds {
-    before: String,
-    after: String,
-}
-
-async fn list_fleet_builds(
-    State(state): State<RuntimeApiState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    if !peer.ip().is_loopback() {
-        return Err(ApiError::forbidden("Fleet history is local only"));
-    }
-    require_fleet_trust(&state).await?;
-    let builds = crate::fleet_preview::list_builds(state.workspace, Some(run_id))
-        .await
-        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
-    Ok(Json(json!({"builds":builds})))
-}
-
-async fn compare_fleet_builds(
-    State(state): State<RuntimeApiState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(run_id): Path<String>,
-    Json(request): Json<CompareFleetBuilds>,
-) -> Result<Json<crate::fleet_preview::BuildComparison>, ApiError> {
-    if !peer.ip().is_loopback() {
-        return Err(ApiError::forbidden("Fleet history is local only"));
-    }
-    require_fleet_trust(&state).await?;
-    let comparison =
-        crate::fleet_preview::compare_builds(state.workspace, request.before, request.after)
-            .await
-            .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
-    if comparison.before.run_id != run_id || comparison.after.run_id != run_id {
-        return Err(ApiError::conflict("Choose two builds from this mission"));
-    }
-    Ok(Json(comparison))
-}
-
-async fn restore_fleet_build(
-    State(state): State<RuntimeApiState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(run_id): Path<String>,
-    Json(request): Json<FleetBuildRequest>,
-) -> Result<Json<crate::fleet_preview::Preview>, ApiError> {
-    if !peer.ip().is_loopback() {
-        return Err(ApiError::forbidden("Fleet history is local only"));
-    }
-    require_fleet_trust(&state).await?;
-    let id = request
-        .expected_id
-        .ok_or_else(|| ApiError::bad_request("Enter a full build ID"))?;
-    crate::fleet_preview::restore_for_run(state.workspace, id, Some(run_id))
-        .await
-        .map(Json)
-        .map_err(|err| ApiError::conflict(format!("{err:#}")))
-}
-
-async fn build_fleet_run(
-    State(state): State<RuntimeApiState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(run_id): Path<String>,
-    Json(request): Json<FleetBuildRequest>,
-) -> Result<Json<crate::fleet_preview::Preview>, ApiError> {
-    if !peer.ip().is_loopback() {
-        return Err(ApiError::forbidden("Fleet preview is local only"));
-    }
-    require_fleet_trust(&state).await?;
-    let serve = request.expected_id.is_some();
-    crate::fleet_preview::prepare(state.workspace, run_id, request.expected_id, serve)
-        .await
-        .map(Json)
-        .map_err(|err| ApiError::conflict(format!("{err:#}")))
-}
-
-async fn start_fleet_run(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    require_fleet_trust(&state).await?;
-    let open_state = state.clone();
-    let (manager, durable) = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&open_state)?;
-        let durable = manager.rebuild_state().map_err(|error| {
-            ApiError::internal(format!("Failed to rebuild Fleet state: {error}"))
-        })?;
-        Ok::<_, ApiError>((manager, durable))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet run start task failed: {error}")))??;
-    let run = durable
-        .runs
-        .get(&run_id)
-        .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
-    match run.target {
-        Some(FleetRuntimeTarget::ThisComputer) => {}
-        Some(target) => {
-            return Err(ApiError::not_implemented(format!(
-                "Fleet target {target:?} is not available in this local Runtime"
-            )));
-        }
-        None => {
-            return Err(ApiError::bad_request(
-                "Fleet run has no explicit Runtime target and cannot be started through the managed API",
-            ));
-        }
-    }
-    if run.workflow.is_none() || run.roles.is_empty() {
-        return Err(ApiError::bad_request(
-            "Fleet run has no managed Workflow/role descriptor and cannot be started through the managed API",
-        ));
-    }
-    ensure_fleet_coordinator(&state, run).await?;
-    let run_id = FleetRunId::from(run_id);
-    let activation_manager = manager.clone();
-    let activation_run = run_id.clone();
-    let report = codewhale_runtime::runtime_control::owner_work(move || {
-        activation_manager.activate_run(&activation_run)
-    })
-    .await
-    .map_err(|error| {
-        let message = format!("Failed to start Fleet run '{}': {error}", run_id.0);
-        if message.contains("already terminal") {
-            ApiError::conflict(message)
-        } else {
-            ApiError::bad_request(message)
-        }
-    })?;
-    let coordinator_thread_id = run.coordinator_thread_id.clone();
-    let max_workers = durable
-        .runs
-        .get(&run_id.0)
-        .and_then(|run| run.max_workers)
-        .unwrap_or_else(|| report.worker_ids.len().max(1));
-    let workspace = state.workspace.clone();
-    let codewhale_binary = state.fleet_codewhale_binary.clone();
-    let sessions_dir = state.sessions_dir.clone();
-    let runtime_threads = state.runtime_threads.clone();
-    let execution_run_id = run_id.clone();
-    let workspace_scope = state.workspace_scope.clone();
-    tokio::spawn(async move {
-        let _workspace_scope = workspace_scope;
-        let subprocess = FleetExecutor::new(&workspace).with_sessions_dir(sessions_dir);
-        let executor = NativeFleetExecutor::new(
-            &workspace,
-            runtime_threads,
-            coordinator_thread_id,
-            subprocess,
-        );
-        if let Err(error) = manager
-            .run_to_completion_with_launcher(
-                &execution_run_id,
-                max_workers,
-                executor,
-                &codewhale_binary,
-                None,
-                Duration::from_millis(250),
-            )
-            .await
-        {
-            tracing::error!(
-                run_id = %execution_run_id.0,
-                error = %error,
-                "Runtime API Fleet manager exited with an error"
-            );
-        }
-    });
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "action": "start",
-            "execution": "scheduled",
-            "run_id": run_id.0,
-            "target": "this_computer",
-            "leased": report.leased,
-            "queued": report.queued,
-            "worker_ids": report.worker_ids,
-        })),
-    ))
-}
-
-async fn replay_fleet_events(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-    Query(query): Query<FleetEventsQuery>,
-) -> Result<Json<FleetEventReplay>, ApiError> {
-    let (after, limit) = validate_fleet_events_query(query)?;
-    let replay = load_fleet_event_replay(state, FleetRunId::from(run_id), after, limit)
-        .await
-        .map_err(map_fleet_replay_error)?;
-    Ok(Json(replay))
-}
-
-async fn stream_fleet_events(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-    Query(query): Query<FleetEventsQuery>,
-) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
-    let (after, limit) = validate_fleet_events_query(query)?;
-    let run_id = FleetRunId::from(run_id);
-    // Subscribe before the initial load so no append between the load and the
-    // first wait is missed for longer than the fallback poll (#6211 R7b).
-    let appends = subscribe_fleet_ledger_appends(&fleet_ledger_path(&state.workspace));
-    let wake = Box::pin(appends.clone().notified_owned());
-    let initial = load_fleet_event_replay(state.clone(), run_id.clone(), after.clone(), limit)
-        .await
-        .map_err(map_fleet_replay_error)?;
-    let event_stream =
-        replay_live_fleet_events(state, run_id, after, limit, initial, appends, wake);
-    Ok(Sse::new(event_stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keepalive"),
-    ))
-}
-
-/// Fallback re-poll when no ledger-append wake arrives. Wakes cover every
-/// in-process append; the fallback heals missed wakes, out-of-process
-/// writers, and ledger compaction, which replaces rather than appends.
-const FLEET_SSE_FALLBACK_POLL: Duration = Duration::from_secs(5);
-
-fn replay_live_fleet_events(
-    state: RuntimeApiState,
-    run_id: FleetRunId,
-    mut after: Option<String>,
-    limit: usize,
-    initial: FleetEventReplay,
-    appends: std::sync::Arc<tokio::sync::Notify>,
-    mut wake: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
-) -> impl futures_util::Stream<Item = Result<SseEvent, Infallible>> {
-    stream! {
-        let mut page = initial;
-        loop {
-            if page.history_truncated {
-                yield Ok(sse_json(
-                    "fleet.replay.truncated",
-                    json!({
-                        "run_id": run_id.0.clone(),
-                        "reload_projection": true,
-                    }),
-                ));
-            }
-            for event in page.events {
-                after = Some(event.cursor.clone());
-                yield Ok(fleet_sse_event(&event));
-            }
-            if !page.has_more {
-                tokio::select! {
-                    _ = &mut wake => {}
-                    _ = tokio::time::sleep(FLEET_SSE_FALLBACK_POLL) => {}
-                }
-            }
-            // Register interest before each read so an append racing it
-            // still wakes the next wait (#6211 R7b).
-            wake = Box::pin(appends.clone().notified_owned());
-            match load_fleet_event_replay(
-                state.clone(),
-                run_id.clone(),
-                after.clone(),
-                limit,
-            )
-            .await
-            {
-                Ok(next) => page = next,
-                Err(FleetEventReplayError::CursorUnavailable { .. }) => {
-                    yield Ok(sse_json(
-                        "fleet.replay.cursor_unavailable",
-                        json!({
-                            "run_id": run_id.0.clone(),
-                            "reload_projection": true,
-                        }),
-                    ));
-                    return;
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        run_id = %run_id.0,
-                        error = %error,
-                        "Fleet event stream stopped while reading durable history"
-                    );
-                    yield Ok(sse_json(
-                        "fleet.stream.error",
-                        json!({ "retryable": true }),
-                    ));
-                    return;
-                }
-            }
-        }
-    }
-}
-
-async fn load_fleet_event_replay(
-    state: RuntimeApiState,
-    run_id: FleetRunId,
-    after: Option<String>,
-    limit: usize,
-) -> std::result::Result<FleetEventReplay, FleetEventReplayError> {
-    tokio::task::spawn_blocking(move || {
-        let manager =
-            open_fleet_manager(&state).map_err(|error| FleetEventReplayError::Storage {
-                message: error.message,
-            })?;
-        manager.replay_events(&run_id, after.as_deref(), limit)
-    })
-    .await
-    .map_err(|error| FleetEventReplayError::Storage {
-        message: format!("Fleet replay worker failed: {error}"),
-    })?
-}
-
-fn validate_fleet_events_query(
-    query: FleetEventsQuery,
-) -> Result<(Option<String>, usize), ApiError> {
-    let after = query
-        .after
-        .map(|cursor| cursor.trim().to_string())
-        .filter(|cursor| !cursor.is_empty());
-    if after.as_deref().is_some_and(|cursor| {
-        cursor.len() > 96
-            || !cursor.starts_with("fev1_")
-            || !cursor
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    }) {
-        return Err(ApiError::bad_request(
-            "after is not a valid Fleet event cursor",
-        ));
-    }
-    let limit = query.limit.unwrap_or(DEFAULT_FLEET_EVENT_REPLAY_LIMIT);
-    if !(1..=MAX_FLEET_EVENT_REPLAY_LIMIT).contains(&limit) {
-        return Err(ApiError::bad_request(format!(
-            "limit must be between 1 and {MAX_FLEET_EVENT_REPLAY_LIMIT}"
-        )));
-    }
-    Ok((after, limit))
-}
-
-fn map_fleet_replay_error(error: FleetEventReplayError) -> ApiError {
-    let message = error.to_string();
-    match error {
-        FleetEventReplayError::UnknownRun { .. } => ApiError::not_found(message),
-        FleetEventReplayError::CursorUnavailable { .. } => ApiError::conflict(message),
-        FleetEventReplayError::Storage { .. } => ApiError::internal(message),
-    }
-}
-
-fn fleet_sse_event(event: &FleetRuntimeEvent) -> SseEvent {
-    let data = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string());
-    SseEvent::default()
-        .id(event.cursor.clone())
-        .event(event.event.clone())
-        .data(data)
-}
-
-async fn list_fleet_runs(State(state): State<RuntimeApiState>) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        if !codewhale_engine::fleet::ledger::fleet_ledger_path(&state.workspace)
-            .try_exists()
-            .map_err(|error| {
-                ApiError::internal(format!("Failed to inspect Fleet ledger: {error}"))
-            })?
-        {
-            return Ok(json!({
-                "status": fleet_status_json(&FleetStatusSnapshot::default()),
-                "runs": [],
-            }));
-        }
-        let manager = open_fleet_manager(&state)?;
-        let ledger_state = manager
-            .rebuild_state()
-            .map_err(|err| ApiError::internal(format!("Failed to rebuild Fleet state: {err}")))?;
-        let runs: Vec<_> = ledger_state
-            .runs
-            .values()
-            .map(|run| fleet_run_summary_json(&manager, run, &ledger_state))
-            .collect::<Result<Vec<_>, _>>()?;
-        let status = manager
-            .status()
-            .map_err(|err| ApiError::internal(format!("Failed to read Fleet status: {err}")))?;
-        Ok::<_, ApiError>(json!({
-            "status": fleet_status_json(&status),
-            "runs": runs,
-        }))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet run listing task failed: {error}")))??;
-    Ok(Json(response))
-}
-
-async fn get_fleet_run(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let detail = tokio::task::spawn_blocking(move || {
-        let ledger_state = inspect_fleet_state(&state)?;
-        let run = ledger_state
-            .runs
-            .get(&run_id)
-            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
-        let manager = open_fleet_manager(&state)?;
-        fleet_run_detail_json(&manager, run, &ledger_state)
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet run read task failed: {error}")))??;
-    Ok(Json(detail))
-}
-
-async fn get_fleet_run_membership(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        let ledger = inspect_fleet_state(&state)?;
-        let threads = state
-            .runtime_threads
-            .read_active_thread_records()
-            .map_err(map_thread_err)?;
-        let run = ledger
-            .runs
-            .get(&run_id)
-            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
-        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
-            state.sessions_dir.clone(),
-        )
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-        Ok(Json(fleet_run_membership(
-            run,
-            &ledger,
-            &threads,
-            sessions.as_ref(),
-            &state,
-        )))
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
-}
-
 #[derive(Debug, Deserialize)]
 struct ThreadGraphQuery {
     #[serde(default)]
@@ -6255,1377 +5197,6 @@ async fn get_thread_graph(
         .map_err(|err| ApiError::internal(format!("Failed to build thread graph: {err}")))?
         .ok_or_else(|| ApiError::not_found(format!("Thread '{id}' not found")))?;
     Ok(Json(graph))
-}
-
-async fn list_thread_fleet_runs(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        let thread = state
-            .runtime_threads
-            .read_thread_record(&id)
-            .map_err(map_thread_err)?;
-        let ledger = inspect_fleet_state(&state)?;
-        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
-            state.sessions_dir.clone(),
-        )
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-        let mut runs: Vec<_> = ledger
-            .runs
-            .values()
-            .filter(|run| {
-                fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), &id, &thread)
-            })
-            .map(|run| run.id.0.as_str())
-            .collect();
-        runs.sort_unstable();
-        Ok(Json(json!({"thread_id": id, "run_ids": runs})))
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
-}
-
-#[derive(Deserialize)]
-struct MissionMailQuery {
-    #[serde(default)]
-    after: u64,
-    limit: Option<usize>,
-}
-
-#[derive(Serialize)]
-struct MissionMailPage {
-    run_id: String,
-    events: Vec<MissionMailEvent>,
-    next_after: u64,
-    has_more: bool,
-}
-
-impl MissionMailQuery {
-    fn limits(self, headers: Option<&HeaderMap>) -> Result<(u64, usize), ApiError> {
-        let after = match headers.and_then(|headers| headers.get("last-event-id")) {
-            Some(value) => value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .ok_or_else(|| ApiError::bad_request("Invalid mission mail event cursor"))?,
-            None => self.after,
-        };
-        let limit = self.limit.unwrap_or(50);
-        if after > i64::MAX as u64 || !(1..=100).contains(&limit) {
-            return Err(ApiError::bad_request(
-                "Invalid mission mail cursor or limit",
-            ));
-        }
-        Ok((after, limit))
-    }
-}
-
-async fn validate_mission_mail_run(state: RuntimeApiState, run_id: String) -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(move || {
-        if !inspect_fleet_state(&state)?.runs.contains_key(&run_id) {
-            return Err(ApiError::not_found(format!(
-                "Fleet run '{run_id}' not found"
-            )));
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
-}
-
-async fn read_mission_mail_page(
-    state: &RuntimeApiState,
-    run_id: &str,
-    after: u64,
-    limit: usize,
-) -> Result<MissionMailPage, ApiError> {
-    let mut events = state
-        .runtime_threads
-        .mission_agent_mail_events(state.workspace.clone(), run_id.to_owned(), after, limit + 1)
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    let has_more = events.len() > limit;
-    events.truncate(limit);
-    Ok(MissionMailPage {
-        run_id: run_id.to_owned(),
-        next_after: events.last().map_or(after, |event| event.sequence),
-        events,
-        has_more,
-    })
-}
-
-async fn list_mission_mail(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-    Query(query): Query<MissionMailQuery>,
-) -> Result<Json<MissionMailPage>, ApiError> {
-    let (after, limit) = query.limits(None)?;
-    validate_mission_mail_run(state.clone(), run_id.clone()).await?;
-    read_mission_mail_page(&state, &run_id, after, limit)
-        .await
-        .map(Json)
-}
-
-async fn stream_mission_mail(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-    headers: HeaderMap,
-    Query(query): Query<MissionMailQuery>,
-) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
-    let (after, limit) = query.limits(Some(&headers))?;
-    validate_mission_mail_run(state.clone(), run_id.clone()).await?;
-    let events = stream! {
-        let updates = state.runtime_threads.mission_agent_mail_updates();
-        let mut after = after;
-        loop {
-            let updated = updates.notified();
-            let page = match read_mission_mail_page(&state, &run_id, after, limit).await {
-                Ok(page) => page,
-                Err(error) => {
-                    tracing::warn!(message = %error.message, "Mission Agent Mail stream read failed");
-                    yield Ok(sse_json("fleet.mail.error", json!({"retryable": true})));
-                    return;
-                }
-            };
-            after = page.next_after;
-            for event in page.events {
-                yield Ok(sse_json("fleet.mail", json!(event)).id(event.sequence.to_string()));
-            }
-            if !page.has_more {
-                tokio::select! {
-                    _ = updated => {}
-                    _ = tokio::time::sleep(FLEET_SSE_FALLBACK_POLL) => {}
-                }
-            }
-        }
-    };
-    Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
-}
-
-async fn post_mission_mail(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-    Json(request): Json<AgentMailSendRequest>,
-) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
-    require_fleet_trust(&state).await?;
-    request
-        .validate()
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let source_id = request.source_thread_id.clone();
-    let destination_id = request.destination_thread_id.clone();
-    let admission_state = state.clone();
-    let admission_run = run_id.clone();
-    let (source, destination) = tokio::task::spawn_blocking(move || {
-        let state = admission_state;
-        let ledger = inspect_fleet_state(&state)?;
-        let run = ledger
-            .runs
-            .get(&admission_run)
-            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{admission_run}' not found")))?;
-        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
-            state.sessions_dir.clone(),
-        )
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-        let member = |id: &str| -> Result<ThreadRecord, ApiError> {
-            let thread = state
-                .runtime_threads
-                .read_thread_record(id)
-                .map_err(map_thread_err)?;
-            if !fleet_run_has_thread(&state, run, &ledger, sessions.as_ref(), id, &thread) {
-                return Err(ApiError::forbidden(
-                    "Agent Mail address is outside this Fleet run",
-                ));
-            }
-            Ok(thread)
-        };
-        Ok::<_, ApiError>((member(&source_id)?, member(&destination_id)?))
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))??;
-    let response = state
-        .runtime_threads
-        .queue_mission_agent_mail(&state.workspace, &run_id, &source, &destination, request)
-        .await
-        .map_err(map_agent_mail_err)?;
-    finish_agent_mail_send(&state, response).await
-}
-
-fn inspect_fleet_state(state: &RuntimeApiState) -> Result<FleetLedgerState, ApiError> {
-    codewhale_engine::fleet::ledger::FleetLedger::inspect_existing_state(&state.workspace)
-        .map_err(|error| ApiError::internal(error.to_string()))
-}
-
-fn fleet_thread_is_addressable(requested_id: &str, thread: &ThreadRecord) -> bool {
-    !thread.archived && thread.id == requested_id
-}
-
-fn fleet_run_has_thread(
-    state: &RuntimeApiState,
-    run: &FleetRun,
-    ledger: &FleetLedgerState,
-    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
-    requested_id: &str,
-    thread: &ThreadRecord,
-) -> bool {
-    if !fleet_thread_is_addressable(requested_id, thread) {
-        return false;
-    }
-    if run.coordinator_thread_id.as_deref() == Some(thread.id.as_str())
-        && thread.workspace == state.workspace
-    {
-        return true;
-    }
-    let is_reserved = |worker: &str| {
-        FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, worker) == thread.id
-    };
-    let task_prefix = format!("{}:", run.id.0);
-    let reserved_worker = run.worker_specs.iter().any(|spec| is_reserved(&spec.id))
-        || ledger
-            .tasks
-            .range(task_prefix.clone()..)
-            .take_while(|(key, _)| key.starts_with(&task_prefix))
-            .any(|(_, task)| {
-                task.entry.run_id == run.id && task.leased_to.as_deref().is_some_and(is_reserved)
-            });
-    if reserved_worker
-        && (thread.workspace == state.workspace
-            || workspace::canonical_workspace(&state.workspace)
-                .ok()
-                .zip(workspace::canonical_workspace(&thread.workspace).ok())
-                .is_some_and(|(root, workspace)| workspace.starts_with(root)))
-    {
-        return true;
-    }
-    thread.session_id.as_deref().is_some_and(|session_id| {
-        run.task_specs.iter().any(|task| {
-            fleet_worker_receipt(run, ledger, task)
-                .and_then(|receipt| receipt.saved_session_id.as_deref())
-                == Some(session_id)
-                && fleet_worker_session(state, sessions, task, session_id, true)
-                    .and_then(|(_, holder)| holder)
-                    .as_deref()
-                    == Some(thread.id.as_str())
-        })
-    })
-}
-
-fn fleet_worker_receipt<'a>(
-    run: &FleetRun,
-    ledger: &'a FleetLedgerState,
-    task: &codewhale_protocol::fleet::FleetTaskSpec,
-) -> Option<&'a codewhale_protocol::fleet::FleetReceipt> {
-    ledger.task_result(&run.id, &task.id)
-}
-
-fn fleet_worker_session<'a>(
-    state: &RuntimeApiState,
-    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
-    task: &codewhale_protocol::fleet::FleetTaskSpec,
-    session_id: &'a str,
-    check_holder: bool,
-) -> Option<(&'a str, Option<String>)> {
-    let sessions = sessions?;
-    let workspace =
-        codewhale_engine::fleet::manager::resolve_task_cwd(&state.workspace, task).ok()?;
-    let binding = state.runtime_threads.session_store_binding();
-    let owns_session = |metadata: &codewhale_engine::session_manager::SessionMetadata| {
-        metadata.workspace == workspace
-            && metadata
-                .runtime_store
-                .as_ref()
-                .is_none_or(|owner| owner == &binding)
-    };
-    let metadata = sessions.load_session_metadata_by_id(session_id).ok()?;
-    if !owns_session(&metadata) {
-        return None;
-    }
-    let thread_id = check_holder
-        .then(|| {
-            let snapshot = sessions
-                .inspect_session_snapshot_bounded(
-                    session_id,
-                    codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
-                )
-                .ok()?;
-            if !owns_session(&snapshot.metadata) {
-                return None;
-            }
-            state
-                .runtime_threads
-                .thread_holding_session_read_only(&snapshot)
-                .map(|thread| thread.id)
-        })
-        .flatten();
-    Some((session_id, thread_id))
-}
-
-fn fleet_run_membership(
-    run: &FleetRun,
-    ledger: &FleetLedgerState,
-    threads: &[ThreadRecord],
-    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
-    state: &RuntimeApiState,
-) -> Value {
-    let coordinator = run.coordinator_thread_id.as_ref().map(|id| {
-        let thread = threads.iter().find(|thread| {
-            thread.id == *id && !thread.archived && thread.workspace == state.workspace
-        });
-        json!({
-            "assigned_thread_id": id,
-            "thread_id": thread.map(|thread| thread.id.as_str()),
-            "saved_session_id": thread.and_then(|thread| thread.session_id.as_deref()),
-            "availability": if thread.is_some() { "thread" } else { "unavailable" }
-        })
-    });
-    let workers = run.task_specs.iter().map(|task| {
-        let key = format!("{}:{}", run.id.0, task.id);
-        let receipt = fleet_worker_receipt(run, ledger, task);
-        let task_state = ledger
-            .tasks
-            .get(&key)
-            .filter(|state| state.entry.run_id == run.id);
-        let attempt = task_state.map(|state| state.entry.attempts).unwrap_or(0);
-        let worker_id = task_state
-            .and_then(|state| state.leased_to.as_deref())
-            .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));
-        let state_workspace_canon = state.workspace.canonicalize().ok();
-        let native_thread = worker_id.and_then(|id| {
-            let expected_id = FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, id);
-            threads.iter().find(|thread| {
-                !thread.archived
-                    && (thread.workspace == state.workspace
-                        || state_workspace_canon
-                            .as_ref()
-                            .zip(thread.workspace.canonicalize().ok())
-                            .is_some_and(|(s, w)| w == *s || w.starts_with(s)))
-                    && ((run.coordinator_thread_id.is_some()
-                        && thread.parent_thread_id.as_deref()
-                            == run.coordinator_thread_id.as_deref()
-                        && thread.parent_edge_kind
-                            == Some(codewhale_engine::runtime_threads::ThreadEdgeKind::Coordinates)
-                        && thread.task_id.as_deref() == Some(task.id.as_str()))
-                        || thread.id == expected_id)
-            })
-        });
-        let (saved_session_id, thread_id) = if let Some(thread) = native_thread {
-            (
-                thread.session_id.as_deref(),
-                Some(thread.id.clone()),
-            )
-        } else {
-            let address = receipt.and_then(|receipt| receipt.saved_session_id.as_deref()).and_then(|session_id| {
-                let has_active_thread = threads.iter().any(|thread| thread.session_id.as_deref() == Some(session_id));
-                fleet_worker_session(state, sessions, task, session_id, has_active_thread)
-            });
-            match address {
-                Some((session_id, thread_id)) => (Some(session_id), thread_id),
-                None => (None, None),
-            }
-        };
-        let live_thread = native_thread.is_some();
-        let view = worker_id
-            .map(|id| codewhale_engine::fleet::manager::present_worker(ledger, id));
-        let scope = task
-            .workspace
-            .as_ref()
-            .map(|workspace| workspace.writable_paths.iter().take(8).map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let title = if scope.is_empty() { task.name.clone() } else { format!("{} · {}", task.name, scope.join(", ")) };
-        let lifecycle = match task_state.map(|state| state.status) {
-            Some(FleetTaskLedgerStatus::Leased) => view.as_ref().map_or("starting", |view| view.lifecycle),
-            Some(FleetTaskLedgerStatus::Completed) => "finished",
-            Some(FleetTaskLedgerStatus::Failed) => "failed",
-            Some(FleetTaskLedgerStatus::Cancelled) => "interrupted",
-            Some(FleetTaskLedgerStatus::Enqueued) | None => "waiting",
-        };
-        let display_name = view.as_ref().map(|view| view.display_name.clone());
-        let availability = if thread_id.is_some() { "thread" } else if saved_session_id.is_some() { "saved_session" } else { "unavailable" };
-        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability, "attempt": attempt, "live_thread": live_thread, "title": title, "file_scope": scope, "display_name": display_name, "lifecycle": lifecycle})
-    }).collect::<Vec<_>>();
-    json!({"run_id": run.id.0, "coordinator": coordinator, "workers": workers})
-}
-
-async fn list_fleet_run_workers(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        let ledger_state = inspect_fleet_state(&state)?;
-        let run = ledger_state
-            .runs
-            .get(&run_id)
-            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
-        let manager = open_fleet_manager(&state)?;
-        let workers = run
-            .worker_specs
-            .iter()
-            .map(|worker| {
-                manager
-                    .inspect_worker(&worker.id)
-                    .map(|inspection| {
-                        let mut value = fleet_worker_json(&inspection, Some(&ledger_state));
-                        if value["run_id"].is_null() {
-                            value["run_id"] = json!(run_id);
-                        }
-                        value
-                    })
-                    .map_err(|err| {
-                        ApiError::internal(format!(
-                            "Failed to inspect Fleet worker {}: {err}",
-                            worker.id
-                        ))
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok::<_, ApiError>(json!({
-            "run_id": run_id,
-            "workers": workers,
-        }))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet worker listing task failed: {error}")))??;
-    Ok(Json(response))
-}
-
-async fn get_fleet_worker(
-    State(state): State<RuntimeApiState>,
-    Path(worker_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        if !codewhale_engine::fleet::ledger::fleet_ledger_path(&state.workspace)
-            .try_exists()
-            .map_err(|error| {
-                ApiError::internal(format!("Failed to inspect Fleet ledger: {error}"))
-            })?
-        {
-            return Err(ApiError::not_found(format!(
-                "Fleet worker '{worker_id}' not found"
-            )));
-        }
-        let manager = open_fleet_manager(&state)?;
-        let inspection = manager.inspect_worker(&worker_id).map_err(|err| {
-            ApiError::not_found(format!("Fleet worker '{worker_id}' not found: {err}"))
-        })?;
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, ApiError>(fleet_worker_json(&inspection, ledger_state.as_ref()))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet worker read task failed: {error}")))??;
-    Ok(Json(response))
-}
-
-fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::Error) -> ApiError {
-    use codewhale_engine::fleet::manager::FleetControlError;
-
-    let message = format!("Failed to {action} Fleet worker '{worker_id}': {err}");
-    match err.downcast_ref::<FleetControlError>() {
-        Some(FleetControlError::NoActiveTask { .. } | FleetControlError::LeaseChanged { .. }) => {
-            ApiError::conflict(message)
-        }
-        _ => ApiError::bad_request(message),
-    }
-}
-
-async fn interrupt_fleet_worker(
-    State(state): State<RuntimeApiState>,
-    Path(worker_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let inspection = manager
-            .interrupt_worker(&worker_id)
-            .map_err(|err| fleet_interrupt_error("interrupt", &worker_id, err))?;
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, ApiError>(json!({
-            "action": "interrupt",
-            "worker": fleet_worker_json(&inspection, ledger_state.as_ref()),
-        }))
-    })
-    .await
-    .map_err(|error| {
-        ApiError::internal(format!("Fleet worker interrupt task failed: {error}"))
-    })??;
-    Ok(Json(response))
-}
-
-async fn stop_fleet_worker(
-    State(state): State<RuntimeApiState>,
-    Path(worker_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let inspection = manager
-            .interrupt_worker(&worker_id)
-            .map_err(|err| fleet_interrupt_error("stop", &worker_id, err))?;
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, ApiError>(json!({
-            "action": "stop",
-            "worker": fleet_worker_json(&inspection, ledger_state.as_ref()),
-        }))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet worker stop task failed: {error}")))??;
-    Ok(Json(response))
-}
-
-async fn resolve_native_fleet_worker_thread(
-    state: &RuntimeApiState,
-    worker_id: &str,
-    external_code: &'static str,
-    external_message: &str,
-) -> Result<codewhale_engine::runtime_threads::ThreadRecord, ApiError> {
-    let manager = open_fleet_manager(state)?;
-    let inspect_id = worker_id.to_string();
-    let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-        let inspection = match manager.inspect_worker(&inspect_id) {
-            Ok(inspection) => inspection,
-            Err(err) => {
-                return Ok(Err(ApiError::not_found(format!(
-                    "Fleet worker '{inspect_id}' not found: {err}"
-                ))));
-            }
-        };
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, anyhow::Error>(Ok((inspection, ledger_state)))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet worker lookup task failed: {error}")))??;
-    if inspection.status == codewhale_protocol::fleet::FleetWorkerStatus::Retired {
-        return Err(
-            ApiError::conflict(format!("Fleet worker '{worker_id}' is retired"))
-                .with_code("worker_retired"),
-        );
-    }
-    let is_external_or_remote = fleet_worker_external_agent(ledger_state.as_ref(), &inspection)
-        .0
-        .is_some()
-        || inspection
-            .host
-            .as_deref()
-            .is_some_and(|host| !host.eq_ignore_ascii_case("local"));
-    if is_external_or_remote {
-        return Err(ApiError::conflict(external_message.to_string()).with_code(external_code));
-    }
-    let expected_thread_id = inspection
-        .current_run_id
-        .as_ref()
-        .map(|run_id| FleetManager::reserved_worker_thread_id(&state.workspace, run_id, worker_id));
-    let thread = if let Some(expected_id) = expected_thread_id.as_deref() {
-        state.runtime_threads.get_thread(expected_id).await.ok()
-    } else {
-        state.runtime_threads.get_thread(worker_id).await.ok()
-    };
-    let Some(thread) = thread else {
-        return Err(ApiError::conflict(format!(
-            "Fleet worker '{worker_id}' has no provable native thread checkpoint"
-        ))
-        .with_code("worker_unprovable"));
-    };
-    if thread.executor.is_some() {
-        return Err(ApiError::conflict(external_message.to_string()).with_code(external_code));
-    }
-    if thread.archived {
-        return Err(
-            ApiError::conflict(format!("Fleet worker '{worker_id}' is retired"))
-                .with_code("worker_retired"),
-        );
-    }
-    Ok(thread)
-}
-
-async fn revive_fleet_worker(
-    State(state): State<RuntimeApiState>,
-    Path(worker_id): Path<String>,
-    body: Option<Json<ReviveFleetWorkerRequest>>,
-) -> Result<Json<Value>, ApiError> {
-    require_fleet_trust(&state).await?;
-    let prompt = body
-        .and_then(|Json(req)| req.prompt)
-        .map(|prompt| prompt.trim().to_string())
-        .filter(|prompt| !prompt.is_empty())
-        .unwrap_or_else(|| "Continue from checkpoint.".to_string());
-    let thread = resolve_native_fleet_worker_thread(
-        &state,
-        &worker_id,
-        "worker_unprovable",
-        &format!(
-            "Fleet worker '{worker_id}' is not a native local thread worker and has no provable checkpoint"
-        ),
-    )
-    .await?;
-    let thread_id = thread.id;
-    state
-        .runtime_threads
-        .ensure_checkpoint_continuable(&thread_id)
-        .await
-        .map_err(map_fleet_revive_err)?;
-    tokio::spawn(async move {
-        let revive_state = state.clone();
-        let revive_worker_id = worker_id.clone();
-        let (manager, lease) = codewhale_runtime::runtime_control::owner_work(move || {
-            let manager =
-                open_fleet_manager(&revive_state).map_err(|err| anyhow::anyhow!(err.message))?;
-            let lease = manager.begin_native_revive(&revive_worker_id)?;
-            Ok((manager, lease))
-        })
-        .await
-        .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
-        let started = state
-            .runtime_threads
-            .continue_thread_from_checkpoint(
-                &thread_id,
-                codewhale_engine::runtime_threads::manager::StartTurnRequest {
-                    prompt,
-                    ..Default::default()
-                },
-            )
-            .await;
-        let turn = match started {
-            Ok(turn) => turn,
-            Err(err) => {
-                if !state
-                    .runtime_threads
-                    .fleet_attempt_has_active_turn(&thread_id, &lease.task_id, lease.attempt)
-                    .await
-                    && let Err(error) = codewhale_runtime::runtime_control::owner_work(move || {
-                        manager.withdraw_native_revive(&lease)
-                    })
-                    .await
-                {
-                    tracing::error!(
-                        %worker_id,
-                        %error,
-                        "Fleet revive did not start and its earlier result could not be restored"
-                    );
-                }
-                return Err(map_fleet_revive_err(err));
-            }
-        };
-        let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-            let inspection = manager.confirm_native_revive(&lease)?;
-            let ledger_state = manager.rebuild_state().ok();
-            Ok((inspection, ledger_state))
-        })
-        .await
-        .map_err(|err| {
-            ApiError::internal(format!(
-                "Fleet worker '{worker_id}' started a turn, but its status could not be saved: {err}"
-            ))
-        })?;
-        let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
-        Ok::<_, ApiError>(Json(json!({
-            "action": "revive",
-            "worker_id": worker_id,
-            "thread_id": thread_id,
-            "runtime_thread_id": thread_id,
-            "input_source": turn.input_source,
-            "turn": turn,
-            "worker": worker,
-        })))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet worker revive task failed: {error}")))?
-}
-
-fn map_fleet_revive_err(err: anyhow::Error) -> ApiError {
-    if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>() {
-        ApiError::conflict(err.to_string()).with_code("worker_retired")
-    } else if err
-        .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
-    {
-        ApiError::conflict(err.to_string()).with_code("worker_unprovable")
-    } else {
-        map_thread_err(err)
-    }
-}
-
-async fn patch_fleet_worker(
-    State(state): State<RuntimeApiState>,
-    Path(worker_id): Path<String>,
-    Json(req): Json<UpdateFleetWorkerRequest>,
-) -> Result<Json<Value>, ApiError> {
-    require_fleet_trust(&state).await?;
-    if req.model.is_none()
-        && req.model_provider.is_none()
-        && req.model_provider_id.is_none()
-        && req.route_selection.is_none()
-    {
-        return Err(ApiError::bad_request(
-            "At least one of model, model_provider, model_provider_id, or route_selection is required",
-        ));
-    }
-    let thread = resolve_native_fleet_worker_thread(
-        &state,
-        &worker_id,
-        "external_worker_unsupported",
-        &format!(
-            "Fleet worker '{worker_id}' is an external or remote worker and does not support model hot-switch"
-        ),
-    )
-    .await?;
-    let update_req = codewhale_engine::runtime_threads::manager::UpdateThreadRequest {
-        model: req.model,
-        model_provider: req.model_provider,
-        model_provider_id: req.model_provider_id,
-        route_selection: req.route_selection,
-        ..Default::default()
-    };
-    let updated = state
-        .runtime_threads
-        .update_fleet_worker_thread_model(&thread.id, update_req)
-        .await
-        .map_err(|err| {
-            let message = err.to_string();
-            if message.contains("worker pool") {
-                ApiError::bad_request(message).with_code("worker_pool_disallowed")
-            } else {
-                map_thread_err(err)
-            }
-        })?;
-    Ok(Json(json!({
-        "worker_id": worker_id,
-        "runtime_thread_id": updated.id,
-        "thread_id": updated.id,
-        "model": updated.model,
-        "model_provider": updated.model_provider,
-        "model_provider_id": updated.model_provider_id,
-        "thread": updated,
-    })))
-}
-
-async fn restart_fleet_worker(
-    State(state): State<RuntimeApiState>,
-    Path(worker_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    require_fleet_trust(&state).await?;
-    let open_state = state.clone();
-    let manager = tokio::task::spawn_blocking(move || open_fleet_manager(&open_state))
-        .await
-        .map_err(|error| {
-            ApiError::internal(format!("Fleet worker restart open task failed: {error}"))
-        })??;
-    let restart_manager = manager.clone();
-    let restart_worker = worker_id.clone();
-    let (report, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-        let report = restart_manager.restart_worker(&restart_worker)?;
-        let ledger_state = restart_manager.rebuild_state().ok();
-        Ok::<_, anyhow::Error>((report, ledger_state))
-    })
-    .await
-    .map_err(|err| {
-        let message = format!("Failed to restart Fleet worker '{worker_id}': {err}");
-        if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
-            ApiError::conflict(message)
-        } else {
-            ApiError::bad_request(message)
-        }
-    })?;
-    let worker = fleet_worker_json(&report.inspection, ledger_state.as_ref());
-    let run_id = report.run_id.clone();
-    let max_workers = report.max_workers;
-    let workspace = state.workspace.clone();
-    let codewhale_binary = state.fleet_codewhale_binary.clone();
-    let sessions_dir = state.sessions_dir.clone();
-    let workspace_scope = state.workspace_scope.clone();
-    tokio::spawn(async move {
-        let _workspace_scope = workspace_scope;
-        let executor = FleetExecutor::new(&workspace).with_sessions_dir(sessions_dir);
-        if let Err(err) = manager
-            .run_to_completion(
-                &run_id,
-                max_workers,
-                executor,
-                &codewhale_binary,
-                None,
-                Duration::from_millis(250),
-            )
-            .await
-        {
-            tracing::error!(
-                run_id = %run_id.0,
-                error = %err,
-                "Runtime API Fleet restart manager exited with an error"
-            );
-        }
-    });
-    Ok(Json(json!({
-        "action": "restart",
-        "execution": "scheduled",
-        "run_id": report.run_id.0,
-        "worker": worker,
-    })))
-}
-
-async fn stop_fleet_run(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let run_id = FleetRunId::from(run_id);
-        let stopped = manager.stop_run(&run_id).map_err(|err| {
-            ApiError::bad_request(format!("Failed to stop Fleet run '{}': {err}", run_id.0))
-        })?;
-        let status = manager
-            .run_status(&run_id)
-            .map_err(|err| ApiError::internal(format!("Failed to read Fleet run status: {err}")))?;
-        Ok::<_, ApiError>(json!({
-            "action": "stop",
-            "run_id": run_id.0,
-            "stopped": stopped,
-            "status": fleet_status_json(&status),
-        }))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet run stop task failed: {error}")))??;
-    Ok(Json(response))
-}
-
-/// Maximum bytes read from a receipt evidence file for the inspection endpoint.
-const MAX_RECEIPT_EVIDENCE_READ_BYTES: u64 = 65_536;
-
-async fn list_fleet_run_receipts(
-    State(state): State<RuntimeApiState>,
-    Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        let ledger_state = inspect_fleet_state(&state)?;
-        let Some(run) = ledger_state.runs.get(&run_id) else {
-            return Err(ApiError::not_found(format!(
-                "Fleet run '{run_id}' not found"
-            )));
-        };
-        let run_id_parsed = FleetRunId::from(run_id.clone());
-        let receipts: Vec<Value> = run
-            .task_specs
-            .iter()
-            .filter_map(|task| ledger_state.task_result(&run_id_parsed, &task.id))
-            .map(fleet_receipt_json)
-            .collect();
-        Ok::<_, ApiError>(json!({
-            "run_id": run_id,
-            "receipts": receipts,
-        }))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet receipt listing task failed: {error}")))??;
-    Ok(Json(response))
-}
-
-async fn get_fleet_run_receipt(
-    State(state): State<RuntimeApiState>,
-    Path((run_id, task_id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    let receipt = tokio::task::spawn_blocking(move || {
-        let ledger_state = inspect_fleet_state(&state)?;
-        let run_id_parsed = FleetRunId::from(run_id.clone());
-        let receipt = ledger_state
-            .task_result(&run_id_parsed, &task_id)
-            .ok_or_else(|| {
-                ApiError::not_found(format!(
-                    "no receipt found for run '{run_id}' task '{task_id}'"
-                ))
-            })?;
-        Ok::<_, ApiError>(fleet_receipt_json(receipt))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("Fleet receipt read task failed: {error}")))??;
-    Ok(Json(receipt))
-}
-
-async fn inspect_fleet_run_receipt_evidence(
-    State(state): State<RuntimeApiState>,
-    Path((run_id, task_id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || {
-        let ledger_state = inspect_fleet_state(&state)?;
-        let run_id_parsed = FleetRunId::from(run_id.clone());
-        let receipt = ledger_state
-            .task_result(&run_id_parsed, &task_id)
-            .ok_or_else(|| {
-                ApiError::not_found(format!(
-                    "no receipt found for run '{run_id}' task '{task_id}'"
-                ))
-            })?;
-        // Locate the most recent Receipt-kind artifact.
-        let receipt_artifact = receipt
-            .artifacts
-            .iter()
-            .rfind(|a| a.kind == FleetArtifactKind::Receipt)
-            .ok_or_else(|| {
-                ApiError::not_found(format!(
-                    "no verifier evidence file for run '{run_id}' task '{task_id}'"
-                ))
-            })?;
-        // Receipt artifacts are workspace-relative paths recorded by the verifier;
-        // reject absolute paths and `..` escapes before joining onto the workspace.
-        // An EMPTY recorded path is not a path at all: joining it would resolve
-        // to the workspace directory itself and read it as a file.
-        if receipt_artifact.path.as_os_str().is_empty() {
-            return Err(ApiError::not_found(format!(
-                "no verifier evidence file recorded for run '{run_id}' task '{task_id}'"
-            )));
-        }
-        if !codewhale_engine::fleet::artifacts::path_is_confined(&receipt_artifact.path) {
-            return Err(ApiError::bad_request(format!(
-                "evidence path for run '{run_id}' task '{task_id}' escapes the workspace"
-            )));
-        }
-        let (raw, size_bytes) = codewhale_engine::fleet::artifacts::read_verified(
-            &state.workspace,
-            receipt_artifact,
-            MAX_RECEIPT_EVIDENCE_READ_BYTES,
-        )
-        .map_err(|err| {
-            ApiError::bad_request(format!("Receipt evidence could not be verified: {err}"))
-        })?;
-        let truncated = size_bytes > MAX_RECEIPT_EVIDENCE_READ_BYTES;
-        // Parse as JSON if possible; fall back to a raw string representation.
-        let content: Value = serde_json::from_slice(&raw)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()));
-        Ok::<_, ApiError>(json!({
-            "run_id": run_id,
-            "task_id": task_id,
-            "path": receipt_artifact.path,
-            "checksum": receipt_artifact.checksum,
-            "size_bytes": size_bytes,
-            "truncated": truncated,
-            "content": content,
-        }))
-    })
-    .await
-    .map_err(|error| {
-        ApiError::internal(format!("Fleet receipt evidence read task failed: {error}"))
-    })??;
-    Ok(Json(response))
-}
-
-fn open_fleet_manager(state: &RuntimeApiState) -> Result<FleetManager, ApiError> {
-    let (exec_config, fleet_config, session_model, route_config) = {
-        let config = state.config.read();
-        let exec_config = config
-            .fleet
-            .as_ref()
-            .map(|fleet| fleet.exec.clone())
-            .unwrap_or_default();
-        // The active session route is the operator: workers without a
-        // task/profile model pin inherit the model the user picked in /model.
-        (
-            exec_config,
-            config.fleet_config(),
-            runtime_request_model(&config, None).ok(),
-            config.clone(),
-        )
-    };
-    FleetManager::open(&state.workspace)
-        .map(|manager| {
-            let manager = manager
-                .with_exec_config(exec_config)
-                .with_fleet_config(fleet_config)
-                .with_sub_agent_manager(state.sub_agent_manager.clone())
-                .with_route_health(state.runtime_threads.provider_readiness_handle())
-                .with_route_config(route_config);
-            match session_model {
-                Some(model) => manager.with_session_model(model),
-                None => manager,
-            }
-        })
-        .map_err(|err| ApiError::internal(format!("Failed to open Fleet manager: {err}")))
-}
-
-fn fleet_run_summary_json(
-    manager: &FleetManager,
-    run: &FleetRun,
-    ledger_state: &FleetLedgerState,
-) -> Result<Value, ApiError> {
-    let status = manager
-        .run_status(&run.id)
-        .map_err(|err| ApiError::internal(format!("Failed to read Fleet run status: {err}")))?;
-    let task_statuses = ledger_state
-        .tasks
-        .values()
-        .filter(|task| task.entry.run_id == run.id)
-        .map(|task| {
-            json!({
-                "task_id": task.entry.task_id.clone(),
-                "name": run
-                    .task_specs
-                    .iter()
-                    .find(|spec| spec.id == task.entry.task_id)
-                    .map(|spec| spec.name.clone()),
-                "status": fleet_task_status_label(task.status),
-                "leased_to": task.leased_to.clone(),
-                "attempts": task.entry.attempts,
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut agents = std::collections::BTreeMap::new();
-    for worker_id in run
-        .worker_specs
-        .iter()
-        .map(|worker| worker.id.as_str())
-        .chain(
-            ledger_state
-                .tasks
-                .values()
-                .filter(|task| task.entry.run_id == run.id)
-                .filter_map(|task| task.leased_to.as_deref()),
-        )
-    {
-        agents.entry(worker_id).or_insert_with(|| {
-            codewhale_engine::fleet::manager::present_worker(ledger_state, worker_id)
-        });
-    }
-    let active_agents = agents.values().filter(|agent| agent.is_active()).count();
-    let available_agents = agents
-        .values()
-        .filter(|agent| agent.lifecycle == "waiting" && agent.status == FleetWorkerStatus::Online)
-        .count();
-    Ok(json!({
-        "id": run.id.0.clone(),
-        "name": run.name.clone(),
-        "lifecycle_status": ledger_state
-            .run_status_overrides
-            .get(&run.id.0)
-            .unwrap_or(&run.status),
-        "status": fleet_status_json(&status),
-        "target": run.target,
-        "workflow": run.workflow.clone(),
-        "roles": run.roles.clone(),
-        "coordinator_thread_id": run.coordinator_thread_id.as_deref(),
-        "task_count": run.task_specs.len(),
-        "worker_count": run.worker_specs.len(),
-        "agent_counts": {
-            "total": agents.len(),
-            "active": active_agents,
-            "available": available_agents,
-        },
-        "tasks": task_statuses,
-        "labels": run.labels.clone(),
-        "created_at": run.created_at.clone(),
-        "updated_at": run.updated_at.clone(),
-        "completed_at": run.completed_at.clone(),
-    }))
-}
-
-fn fleet_run_detail_json(
-    manager: &FleetManager,
-    run: &FleetRun,
-    ledger_state: &FleetLedgerState,
-) -> Result<Value, ApiError> {
-    let mut value = fleet_run_summary_json(manager, run, ledger_state)?;
-    if let Some(map) = value.as_object_mut() {
-        let mut task_specs = run.task_specs.clone();
-        for task in &mut task_specs {
-            task.metadata
-                .remove(codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY);
-        }
-        map.insert("task_specs".to_string(), json!(task_specs));
-        map.insert("worker_specs".to_string(), json!(run.worker_specs.clone()));
-    }
-    Ok(value)
-}
-
-fn fleet_status_json(status: &FleetStatusSnapshot) -> Value {
-    json!({
-        "runs": status.runs,
-        "queued": status.queued,
-        "running": status.running,
-        "completed": status.completed,
-        "checks": {
-            "passed": status.checks.passed,
-            "failed": status.checks.failed,
-            "unchecked": status.checks.unchecked,
-        },
-        "partial": status.partial,
-        "failed": status.failed,
-        "restarted": status.restarted,
-        "escalated": status.escalated,
-        "transport_failed": status.transport_failed,
-        "task_failed": status.task_failed,
-        "verifier_failed": status.verifier_failed,
-        "cancelled": status.cancelled,
-        "stale": status.stale,
-        "workers": status
-            .workers
-            .iter()
-            .map(|(worker_id, status)| {
-                (
-                    worker_id.clone(),
-                    Value::String(worker_status_label(status).to_string()),
-                )
-            })
-            .collect::<serde_json::Map<String, Value>>(),
-    })
-}
-
-fn fleet_worker_external_agent(
-    ledger_state: Option<&codewhale_engine::fleet::ledger::FleetLedgerState>,
-    inspection: &FleetWorkerInspection,
-) -> (Option<String>, Option<String>) {
-    let (Some(ledger), Some(run_id), Some(task_id)) = (
-        ledger_state,
-        inspection.current_run_id.as_ref(),
-        inspection.current_task_id.as_deref(),
-    ) else {
-        return (None, None);
-    };
-    let receipt_key = format!("{}:{task_id}", run_id.0);
-    if let Some(route) = ledger
-        .receipts
-        .get(&receipt_key)
-        .and_then(|receipt| receipt.resolved_route.as_ref())
-        && route.external_agent.is_some()
-    {
-        return (
-            route.external_agent.clone(),
-            route.external_agent_transport.clone(),
-        );
-    }
-    if let Some(task_spec) = ledger
-        .runs
-        .get(&run_id.0)
-        .and_then(|run| run.task_specs.iter().find(|task| task.id == task_id))
-    {
-        return codewhale_engine::fleet::worker_runtime::fleet_worker_launch_external_agent(
-            task_spec,
-            &[],
-        );
-    }
-    (None, None)
-}
-
-fn fleet_worker_json(
-    inspection: &FleetWorkerInspection,
-    ledger_state: Option<&codewhale_engine::fleet::ledger::FleetLedgerState>,
-) -> Value {
-    let (external_agent, external_agent_transport) =
-        fleet_worker_external_agent(ledger_state, inspection);
-    json!({
-        "worker_id": inspection.worker_id.clone(),
-        "status": worker_status_label(&inspection.status),
-        "run_id": inspection.current_run_id.as_ref().map(|run_id| run_id.0.clone()),
-        "task_id": inspection.current_task_id.clone(),
-        "objective": inspection.objective.clone(),
-        "objective_kind": "brief",
-        "display_name": inspection.presentation.display_name.clone(),
-        "assignment_name": inspection.presentation.assignment_name.clone(),
-        "file_scope": inspection.presentation.file_scope.clone(),
-        "title": inspection.presentation.title.clone(),
-        "lifecycle": inspection.presentation.lifecycle,
-        "role": inspection.role.clone(),
-        "host": inspection.host.clone(),
-        "external_agent": external_agent,
-        "external_agent_transport": external_agent_transport,
-        "latest_heartbeat_at": inspection.latest_heartbeat_at.clone(),
-        "latest_event": inspection.latest_event.as_ref().map(fleet_event_json),
-        "artifacts": inspection.artifacts.iter().map(fleet_artifact_json).collect::<Vec<_>>(),
-        "last_error": inspection.last_error.clone(),
-        "alert_state": inspection.alert_state.clone(),
-        "runtime_state": inspection.runtime_state.as_ref().map(fleet_worker_runtime_json),
-    })
-}
-
-fn fleet_worker_runtime_json(runtime: &FleetWorkerRuntimeProjection) -> Value {
-    json!({
-        "agent_status": runtime.agent_status.clone(),
-        "steps_taken": runtime.steps_taken,
-        "latest_message": runtime.latest_message.clone(),
-        "error": runtime.error.clone(),
-        "result_summary": runtime.result_summary.clone(),
-        "has_session": runtime.has_session,
-    })
-}
-
-fn fleet_artifact_json(artifact: &codewhale_protocol::fleet::FleetArtifactRef) -> Value {
-    json!({
-        "kind": artifact_kind_label(&artifact.kind),
-        "path": artifact.path.clone(),
-        "checksum": artifact.checksum.clone(),
-        "mime_type": artifact.mime_type.clone(),
-        "size_bytes": artifact.size_bytes,
-    })
-}
-
-fn fleet_receipt_json(receipt: &codewhale_protocol::fleet::FleetReceipt) -> Value {
-    use codewhale_protocol::fleet::{FleetTaskFailureKind, FleetTaskResult};
-
-    let result_label = match receipt.result {
-        FleetTaskResult::Pass => "pass",
-        FleetTaskResult::Partial => "partial",
-        FleetTaskResult::Fail => "fail",
-        FleetTaskResult::Skip => "skip",
-        FleetTaskResult::Timeout => "timeout",
-    };
-    let (failure_kind_label, failure_class, retry_eligible) = match receipt.failure_kind.as_ref() {
-        Some(FleetTaskFailureKind::Transport) => (
-            Some("transport"),
-            Some("Infrastructure or network failure during task transport"),
-            true,
-        ),
-        Some(FleetTaskFailureKind::Task) => (
-            Some("task"),
-            Some("Task logic exited unsuccessfully"),
-            false,
-        ),
-        Some(FleetTaskFailureKind::Verifier) => (
-            Some("verifier"),
-            Some("Verifier rejected the task output; manual review or code change required"),
-            false,
-        ),
-        None => (None, None, false),
-    };
-    let evidence_available = receipt
-        .artifacts
-        .iter()
-        .any(|a| a.kind == FleetArtifactKind::Receipt);
-    let score_json = receipt.score.as_ref().map(|s| {
-        json!({
-            "value": s.value,
-            "max": s.max,
-            "notes": s.notes,
-        })
-    });
-    json!({
-        "run_id": receipt.run_id.0.clone(),
-        "task_id": receipt.task_id.clone(),
-        "worker_id": receipt.worker_id.clone(),
-        "attempt": receipt.attempt,
-        "terminal_seq": receipt.terminal_seq,
-        "outcome": receipt.outcome.as_ref(),
-        "completed_at": receipt.completed_at.clone(),
-        "result": result_label,
-        "failure_kind": failure_kind_label,
-        "failure_class": failure_class,
-        "retry_eligible": retry_eligible,
-        "score": score_json,
-        "artifacts": receipt.artifacts.iter().map(fleet_artifact_json).collect::<Vec<_>>(),
-        "resolved_route": receipt.resolved_route.as_ref(),
-        "saved_session_id": receipt.saved_session_id.clone(),
-        "evidence_available": evidence_available,
-    })
-}
-
-fn fleet_event_json(event: &codewhale_protocol::fleet::FleetWorkerEvent) -> Value {
-    json!({
-        "seq": event.seq,
-        "run_id": event.run_id.0.clone(),
-        "worker_id": event.worker_id.clone(),
-        "task_id": event.task_id.clone(),
-        "timestamp": event.timestamp.clone(),
-        "label": fleet_event_label(&event.payload),
-        "payload": event.payload.clone(),
-    })
-}
-
-fn worker_status_label(status: &FleetWorkerStatus) -> &'static str {
-    match status {
-        FleetWorkerStatus::Unknown => "unknown",
-        FleetWorkerStatus::Online => "online",
-        FleetWorkerStatus::Busy => "busy",
-        FleetWorkerStatus::Offline => "offline",
-        FleetWorkerStatus::Unhealthy => "unhealthy",
-        FleetWorkerStatus::Draining => "draining",
-        FleetWorkerStatus::Retired => "retired",
-    }
-}
-
-fn fleet_task_status_label(status: FleetTaskLedgerStatus) -> &'static str {
-    match status {
-        FleetTaskLedgerStatus::Enqueued => "enqueued",
-        FleetTaskLedgerStatus::Leased => "leased",
-        FleetTaskLedgerStatus::Completed => "completed",
-        FleetTaskLedgerStatus::Failed => "failed",
-        FleetTaskLedgerStatus::Cancelled => "cancelled",
-    }
-}
-
-fn artifact_kind_label(kind: &FleetArtifactKind) -> String {
-    match kind {
-        FleetArtifactKind::Log => "log".to_string(),
-        FleetArtifactKind::Patch => "patch".to_string(),
-        FleetArtifactKind::TestResult => "test_result".to_string(),
-        FleetArtifactKind::Report => "report".to_string(),
-        FleetArtifactKind::Checkpoint => "checkpoint".to_string(),
-        FleetArtifactKind::Receipt => "receipt".to_string(),
-        FleetArtifactKind::Other(value) => value.clone(),
-    }
-}
-
-/// Bound on the `Completed.summary` excerpt inside a lifecycle event label.
-const FLEET_EVENT_LABEL_SUMMARY_CHARS: usize = 160;
-
-fn fleet_event_label(payload: &FleetWorkerEventPayload) -> String {
-    match payload {
-        FleetWorkerEventPayload::Queued => "queued".to_string(),
-        FleetWorkerEventPayload::Leased { .. } => "leased".to_string(),
-        FleetWorkerEventPayload::Starting => "starting".to_string(),
-        FleetWorkerEventPayload::Running => "running".to_string(),
-        FleetWorkerEventPayload::ModelWait { model } => model
-            .as_ref()
-            .map(|model| format!("model_wait model={model}"))
-            .unwrap_or_else(|| "model_wait".to_string()),
-        FleetWorkerEventPayload::RunningTool { tool, call_id } => call_id
-            .as_ref()
-            .map(|call_id| format!("running_tool tool={tool} call_id={call_id}"))
-            .unwrap_or_else(|| format!("running_tool tool={tool}")),
-        FleetWorkerEventPayload::WorkflowEvent {
-            workflow_run_id,
-            event,
-        } => event
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .map(|kind| format!("workflow_event run_id={workflow_run_id} type={kind}"))
-            .unwrap_or_else(|| format!("workflow_event run_id={workflow_run_id}")),
-        FleetWorkerEventPayload::Heartbeat { .. } => "heartbeat".to_string(),
-        FleetWorkerEventPayload::UsageReport {
-            input_tokens,
-            output_tokens,
-        } => format!("usage_report input={input_tokens} output={output_tokens}"),
-        FleetWorkerEventPayload::Artifact(artifact) => {
-            format!("artifact kind={}", artifact_kind_label(&artifact.kind))
-        }
-        // `summary` may carry the worker's bounded final-answer excerpt (up
-        // to a few thousand chars); the label is a one-line status surface,
-        // so it gets a short excerpt while `payload` keeps the full text.
-        FleetWorkerEventPayload::Completed { exit_code, summary } => match (
-            exit_code,
-            summary
-                .as_deref()
-                .map(|summary| truncate_text(summary, FLEET_EVENT_LABEL_SUMMARY_CHARS)),
-        ) {
-            (Some(code), Some(summary)) => format!("completed exit_code={code} {summary}"),
-            (Some(code), None) => format!("completed exit_code={code}"),
-            (None, Some(summary)) => format!("completed {summary}"),
-            (None, None) => "completed".to_string(),
-        },
-        FleetWorkerEventPayload::Failed {
-            reason,
-            recoverable,
-        } => {
-            format!("failed recoverable={recoverable} reason={reason}")
-        }
-        FleetWorkerEventPayload::Cancelled { cancelled_by } => cancelled_by
-            .as_ref()
-            .map(|by| format!("cancelled by={by}"))
-            .unwrap_or_else(|| "cancelled".to_string()),
-        FleetWorkerEventPayload::Interrupted { signal } => signal
-            .as_ref()
-            .map(|signal| format!("interrupted signal={signal}"))
-            .unwrap_or_else(|| "interrupted".to_string()),
-        FleetWorkerEventPayload::Stale { last_heartbeat_at } => last_heartbeat_at
-            .as_ref()
-            .map(|ts| format!("stale last_heartbeat_at={ts}"))
-            .unwrap_or_else(|| "stale".to_string()),
-        FleetWorkerEventPayload::Restarted { restart_count } => {
-            format!("restarted count={restart_count}")
-        }
-        FleetWorkerEventPayload::Escalated { channel, alert_id } => alert_id
-            .as_ref()
-            .map(|alert_id| format!("escalated channel={channel} alert_id={alert_id}"))
-            .unwrap_or_else(|| format!("escalated channel={channel}")),
-    }
 }
 
 /// One entry in the served slash-command catalog (`GET /v1/commands`, #6178).
@@ -11491,42 +9062,6 @@ async fn update_thread(
     authority::update_thread(state, authority, id, req).await
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ThreadPullRequestBody {
-    url: String,
-    #[serde(default)]
-    repository: Option<String>,
-    #[serde(default)]
-    number: Option<u64>,
-    #[serde(default)]
-    state: Option<codewhale_engine::runtime_threads::ThreadPullRequestState>,
-    #[serde(default)]
-    head_sha: Option<String>,
-}
-
-async fn put_thread_pull_request(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-    Json(body): Json<ThreadPullRequestBody>,
-) -> Result<Json<ThreadRecord>, ApiError> {
-    let pull_request = codewhale_engine::runtime_threads::ThreadPullRequestRef::from_github_url(
-        &body.url,
-        body.repository.as_deref(),
-        body.number,
-        body.state
-            .unwrap_or(codewhale_engine::runtime_threads::ThreadPullRequestState::Open),
-        body.head_sha.as_deref(),
-    )
-    .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let thread = state
-        .runtime_threads
-        .set_thread_pull_request(&id, pull_request)
-        .await
-        .map_err(map_thread_err)?;
-    Ok(Json(thread))
-}
-
 async fn resume_thread(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
@@ -12179,6 +9714,7 @@ fn patch_undo_workspace_files_impl(
     // Every path a dropped file-tool call declared must be one the snapshots
     // hold; otherwise its change is invisible to them and cannot be undone.
     let mut not_snapshotted = std::collections::BTreeSet::new();
+    let mut declared: std::collections::BTreeMap<PathBuf, Vec<&String>> = Default::default();
     for turn in dropped_turns.iter().filter(|turn| turn.may_change_files) {
         let receipt_writes = turn
             .snapshots
@@ -12197,18 +9733,22 @@ fn patch_undo_workspace_files_impl(
             .chain(&turn.delegated_writes)
             .chain(receipt_writes)
         {
-            let covered = match declared_write_path(workspace, raw) {
-                Some(rel) => !repo.path_is_excluded(&rel).map_err(|e| {
-                    ApiError::internal(format!(
-                        "Failed to check snapshot coverage; conversation preserved: {e}"
-                    ))
-                })?,
-                None => false,
-            };
-            if !covered {
+            if let Some(rel) = declared_write_path(workspace, raw) {
+                declared.entry(rel).or_default().push(raw);
+            } else {
                 not_snapshotted.insert(raw.clone());
             }
         }
+    }
+    let excluded = repo
+        .excluded_paths(&declared.keys().cloned().collect::<Vec<_>>())
+        .map_err(|e| {
+            ApiError::internal(format!(
+                "Failed to check snapshot coverage; conversation preserved: {e}"
+            ))
+        })?;
+    for rel in &excluded {
+        not_snapshotted.extend(declared[rel].iter().map(|raw| raw.to_string()));
     }
     if !not_snapshotted.is_empty() {
         return Err(ApiError::conflict(format!(
@@ -12310,17 +9850,23 @@ fn patch_undo_workspace_files_impl(
     // changed since by someone else (refuse — never clobber later work).
     let mut to_restore = Vec::new();
     let mut changed_since = Vec::new();
-    for (path, (before, after)) in &plan {
-        if repo
-            .path_matches_snapshot(before, path)
-            .map_err(compare_err)?
-        {
-            continue;
-        }
-        if repo
-            .path_matches_snapshot(after, path)
-            .map_err(compare_err)?
-        {
+    let pairs: Vec<_> = plan
+        .iter()
+        .map(|(path, (before, _))| (before, path.as_path()))
+        .collect();
+    let restored = repo.paths_match_snapshots(&pairs).map_err(compare_err)?;
+    let pending: Vec<_> = plan
+        .iter()
+        .zip(restored)
+        .filter_map(|(entry, restored)| (!restored).then_some(entry))
+        .collect();
+    let pairs: Vec<_> = pending
+        .iter()
+        .map(|(path, (_, after))| (after, path.as_path()))
+        .collect();
+    let untouched = repo.paths_match_snapshots(&pairs).map_err(compare_err)?;
+    for ((path, (before, after)), untouched) in pending.into_iter().zip(untouched) {
+        if untouched {
             to_restore.push((path.clone(), before.clone(), after.clone()));
         } else {
             changed_since.push(path.display().to_string());
@@ -12379,8 +9925,14 @@ fn patch_undo_workspace_files_impl(
         .restore_path_plan(&restore_plan, &format!("pre-restore:{short}"), true, || {
             // Re-verify immediately before the first mutation, after the
             // safety snapshot: a write that landed meanwhile is refused.
-            for (path, _, after) in &to_restore {
-                if !repo.path_matches_snapshot(after, path)? {
+            let pairs: Vec<_> = to_restore
+                .iter()
+                .map(|(path, _, after)| (after, path.as_path()))
+                .collect();
+            for ((path, _, _), matches) in
+                to_restore.iter().zip(repo.paths_match_snapshots(&pairs)?)
+            {
+                if !matches {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::WouldBlock,
                         format!(
@@ -12507,120 +10059,6 @@ async fn revert_thread_file(
 
 fn snapshot_id_is_well_formed(id: &str) -> bool {
     codewhale_snapshot::SnapshotId::is_well_formed(id)
-}
-
-fn expected_hash_is_well_formed(hash: &str) -> bool {
-    hash == "absent"
-        || hash.strip_prefix("sha256:").is_some_and(|digest| {
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-}
-
-fn revert_file_from_snapshot(
-    workspace: &FsPath,
-    owned: &[codewhale_snapshot::WorkspaceSnapshotRef],
-    req: &RevertThreadFileRequest,
-) -> Result<RevertThreadFileResponse, ApiError> {
-    // Every caller-supplied path passes through this one gate. It accepts a
-    // workspace-relative path or an absolute path inside the workspace and
-    // rejects everything else (`..`, empty, or outside the work tree). The
-    // name is used literally: brackets, spaces and glob characters are part
-    // of the filename, never a pattern.
-    let rel =
-        codewhale_snapshot::workspace_relative_path(workspace, &req.path).ok_or_else(|| {
-            ApiError::bad_request(format!(
-                "path must name a regular file inside the thread workspace {}; got '{}'",
-                workspace.display(),
-                req.path
-            ))
-        })?;
-    if !workspace.is_dir() {
-        return Err(ApiError::conflict(format!(
-            "Workspace directory {} is not available; mount or restore it before restoring files.",
-            workspace.display()
-        )));
-    }
-    let repo = codewhale_snapshot::SnapshotRepo::open_or_init(workspace)
-        .map_err(|e| ApiError::internal(format!("Snapshot repo unavailable: {e}")))?;
-    repo.validate_restore_file(&rel)
-        .map_err(map_file_restore_err)?;
-    let snapshots = repo
-        .list(usize::MAX)
-        .map_err(|e| ApiError::internal(format!("Failed to list snapshots: {e}")))?;
-    // Exact identity only: the snapshot must still exist, be a tool/pre-turn
-    // restore point recorded on one of this thread's turns, and still carry
-    // the session tag it was recorded with. The client may name it by the
-    // commit id `GET /v1/snapshots` lists now, or by the `snapshot_id` or
-    // `tree_id` its turn record holds (a prune rewrites commit ids but keeps
-    // trees). A foreign, unrecorded or pruned id is a conflict the client
-    // resolves by refreshing its change record.
-    let restore_points: Vec<&codewhale_snapshot::WorkspaceSnapshotRef> = owned
-        .iter()
-        .filter(|receipt| {
-            matches!(
-                receipt.kind,
-                codewhale_snapshot::WorkspaceSnapshotKind::Tool
-                    | codewhale_snapshot::WorkspaceSnapshotKind::PreTurn
-            )
-        })
-        .collect();
-    let target = match snapshots
-        .iter()
-        .find(|snapshot| snapshot.id.as_str() == req.snapshot_id)
-    {
-        Some(listed) => restore_points
-            .iter()
-            .any(|receipt| receipt.matches(listed))
-            .then_some(listed),
-        None => restore_points
-            .iter()
-            .find(|receipt| {
-                receipt.snapshot_id == req.snapshot_id || receipt.tree_id == req.snapshot_id
-            })
-            .and_then(|receipt| snapshots.iter().find(|listed| receipt.matches(listed))),
-    }
-    .ok_or_else(|| {
-        ApiError::conflict(
-            "Selected restore point is unavailable or belongs to another thread; refresh the change record and select the change again.",
-        )
-    })?;
-
-    if !repo
-        .path_differs_from_snapshot(&target.id, &rel)
-        .map_err(map_file_restore_err)?
-    {
-        return Err(ApiError::conflict(format!(
-            "'{}' already matches snapshot '{}'; nothing to revert.",
-            rel.display(),
-            target.label
-        )));
-    }
-    let outcomes = repo
-        .restore_file_if_unchanged(&target.id, &rel, &req.expected_hash)
-        .map_err(map_file_restore_err)?;
-    let outcome = outcomes
-        .into_iter()
-        .next()
-        .ok_or_else(|| ApiError::conflict("Nothing was restored."))?;
-    Ok(RevertThreadFileResponse {
-        path: outcome.path.to_string_lossy().into_owned(),
-        action: outcome.action.as_str().to_string(),
-        snapshot_id: target.id.as_str().to_string(),
-        snapshot_label: target.label.clone(),
-    })
-}
-
-fn map_file_restore_err(error: std::io::Error) -> ApiError {
-    if error.kind() == std::io::ErrorKind::InvalidInput {
-        ApiError::bad_request(error.to_string())
-    } else if error.kind() == std::io::ErrorKind::WouldBlock {
-        ApiError::conflict(error.to_string())
-    } else {
-        ApiError::internal(format!("File restore failed: {error}"))
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -12803,10 +10241,11 @@ fn turn_caller_is_owner_composer(
 async fn start_thread_turn_for_caller(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
-    Json(value): Json<Value>,
+    Json(mut value): Json<Value>,
     owner_composer: bool,
     scope: Option<remote_pairings::RemoteSessionScope>,
 ) -> Result<(StatusCode, Json<StartTurnResponse>), ApiError> {
+    let expected_revision = turn_revision::take_expected(&mut value)?;
     if value.as_object().is_some_and(|object| {
         [
             "watch_event",
@@ -12848,6 +10287,9 @@ async fn start_thread_turn_for_caller(
         .get_thread(&id)
         .await
         .map_err(map_thread_err)?;
+    if let Some(expected) = expected_revision {
+        turn_revision::require(&state, &target.id, req.operation_key.as_deref(), expected).await?;
+    }
     req.user_command = expand_user_command(&state, &target.workspace, &req.prompt).await?;
     let user_command = req
         .user_command
@@ -12936,21 +10378,10 @@ async fn get_thread_turn_operation(
     State(state): State<RuntimeApiState>,
     Path((id, operation_key)): Path<(String, String)>,
 ) -> Result<Json<RuntimeTurnOperationReceipt>, ApiError> {
-    use codewhale_engine::runtime_threads::manager::RuntimeTurnOperationLookupError;
-    let manager = state.runtime_threads.clone();
-    let turn = codewhale_runtime::runtime_control::owner_work(move || {
-        Ok(manager.lookup_turn_operation_receipt(&id, &operation_key))
-    })
-    .await
-    .map_err(|_| ApiError::internal("Turn operation lookup unavailable"))?
-    .map_err(|error| match error {
-        RuntimeTurnOperationLookupError::InvalidRequest => ApiError::bad_request(error.to_string()),
-        RuntimeTurnOperationLookupError::Incomplete
-        | RuntimeTurnOperationLookupError::RequestMismatch => ApiError::conflict(error.to_string()),
-        RuntimeTurnOperationLookupError::Unavailable => ApiError::internal(error.to_string()),
-    })?
-    .ok_or_else(|| ApiError::not_found("Turn operation not found"))?;
-    Ok(Json(turn))
+    turn_revision::accepted_turn(&state, id, operation_key)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("Turn operation not found"))
 }
 
 #[derive(Debug, Serialize)]
@@ -15672,7 +13103,7 @@ pub(crate) fn runtime_chat_relay_catalog(
         "providers": [{
             "id": provider.as_str(),
             "modelProviderId": model_provider_id,
-            "displayName": identity.compatibility().map(|row| row.label).unwrap_or(identity.key.as_str()),
+            "displayName": identity.compatibility().map(|row| row.display_label()).unwrap_or_else(|| identity.key.to_string()),
             "defaultModel": default_model,
             "credentialState": credential_state,
             "models": models.into_iter().map(|model| {
@@ -15730,7 +13161,7 @@ fn provider_entry_for_api(
         model_provider_id: identity.persisted_id().map(str::to_string),
         display_name: identity
             .compatibility()
-            .map(|row| row.label.to_string())
+            .map(|row| row.display_label())
             .unwrap_or_else(|| format!("{} (custom)", identity.key)),
         default_model: provider_default_model_for_api(config, identity),
         has_model_catalog: !provider_models_for_api(config, identity).is_empty(),
@@ -15974,7 +13405,10 @@ async fn refresh_provider_models(
         Ok(Json(runtime.block_on(async {
             let before = public_catalog_status();
             let (public_result, provider) = tokio::join!(
-                codewhale_engine::models_dev_live::refresh(params.force_catalog),
+                codewhale_engine::models_dev_live::refresh_if_enabled(
+                    params.force_catalog,
+                    config.catalog_auto_refresh_enabled(),
+                ),
                 codewhale_engine::provider_lake::update_provider_catalog(&config, &identity),
             );
             let mut public_catalog = public_catalog_status();
@@ -15988,16 +13422,8 @@ async fn refresh_provider_models(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    use codewhale_engine::models_dev_live::ModelsDevRefreshError;
                     public_catalog.outcome = "failed";
-                    public_catalog.error = Some(match error {
-                        ModelsDevRefreshError::Disabled => "fetch_disabled",
-                        ModelsDevRefreshError::Network(_) => "network",
-                        ModelsDevRefreshError::HttpStatus(_) => "http_status",
-                        ModelsDevRefreshError::InvalidResponse(_) => "invalid_response",
-                        ModelsDevRefreshError::EmptyCatalog => "empty_catalog",
-                        ModelsDevRefreshError::Io(_) => "cache_io",
-                    });
+                    public_catalog.error = Some(error.code());
                 }
             }
             RefreshProviderModelsResponse {
@@ -18157,6 +15583,7 @@ fn map_thread_err(err: anyhow::Error) -> ApiError {
     let lower = message.to_ascii_lowercase();
     if (lower.starts_with("thread '") && lower.ends_with("' not found"))
         || lower.starts_with("thread not found:")
+        || lower.starts_with("outcome not found:")
     {
         ApiError::not_found(message)
     } else if message.starts_with("shell commands are restricted by ") {

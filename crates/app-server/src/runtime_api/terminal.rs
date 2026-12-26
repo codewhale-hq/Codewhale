@@ -402,7 +402,7 @@ pub(super) async fn terminal_input(
         request.encoding.as_deref().unwrap_or("base64"),
     )?;
     let (thread, workspace) = thread_workspace(&state, &thread_id).await?;
-    if !thread.allow_shell {
+    if !state.runtime_threads.thread_allows_shell(&thread) {
         return Err(
             ApiError::forbidden("this thread does not allow shell commands")
                 .with_code("thread_shell_disabled"),

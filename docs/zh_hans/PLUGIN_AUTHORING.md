@@ -188,7 +188,7 @@ ESM 插件包，不需要安装依赖或运行编译器。它注册 `mod_counter
 技能包加入现有的 Rust 技能目录；其 disposer 会撤销该根目录，禁用、撤销信任和宿主退出
 同样会撤销。发现或加载 skill 时 Rust 会重新检查 Native 审查凭据、文件哈希和当前注册；
 进程或宿主重启后，先前保存的 Native 选择失效。路径规则与数量/字节上限见
-[技能根目录契约](./EXTENSIONS.md#注册技能目录)。该 API 只增加
+[技能根目录契约](./EXTENSIONS.md#技能根目录)。该 API 只增加
 指令，工具权限仍由共享引擎掌握。
 
 下文的 DSH 导入器既能转换可移植的声明式组件，也能为封闭的包准备一份经审查的 Native
@@ -413,4 +413,4 @@ Bundle patch 的语义已对照 DSH
 
 本指南回应了 [giancarlocp 在讨论 #5827 中提出的插件编写指南与 OpenCode
 转换需求](https://github.com/codewhale-hq/Codewhale/discussions/5827)。
-简体中文版本遵循 [SparkofSpike 在 issue #5482 中提出的中文文档工作方向](https://github.com/codewhale-hq/Codewhale/issues/5482)。
+简体中文版当年依据 [SparkofSpike 在 issue #5482 中提出的中文文档工作方向](https://github.com/codewhale-hq/Codewhale/issues/5482)推进；该 issue 现已关闭。

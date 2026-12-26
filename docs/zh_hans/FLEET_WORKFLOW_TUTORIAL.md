@@ -1,7 +1,7 @@
 # Fleet + 工作流教程
 
 > 英文原文：[FLEET_WORKFLOW_TUTORIAL.md](../FLEET_WORKFLOW_TUTORIAL.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 Fleet 和工作流设计上要配合使用，但解决的是问题的不同部分：
 
@@ -17,8 +17,7 @@ Fleet 和工作流设计上要配合使用，但解决的是问题的不同部�
 输入框依然可用，普通的多智能体工作也不需要工作流文件。详见：
 [自动工作流](AUTOMATIC_WORKFLOWS.md)。
 
-本教程讲的是**手动**的 fleet 任务规范 / 入库工作流路径，面向需要持久宿主
-worker 和可审阅规范的运维者。一句话的请求仍然不应该悄悄生成 `tasks.json`；
+本教程讲的是**手动**的 fleet 任务规范 / 入库工作流路径，面向需要持久宿主 worker 和可审阅规范的运维者。一句话的请求仍然不应该悄悄生成 `tasks.json`；
 worker 卡片和权限姿态让派发过程可见，又不必暴露编写机制。
 
 示例使用 `codewhale fleet` 和 `/fleet`。磁盘路径、配置键和工作流的
@@ -153,7 +152,7 @@ codewhale fleet init
 | `objective`, `instructions` | worker 的目标和确切的操作指令。 |
 | `worker.role` | 内置或自定义的角色意图，例如 `reviewer`、`builder`、`read-only` 或 `smoke-runner`。 |
 | `worker.profile` / `worker.agent_profile` | 已保存的 fleet 名册配置，从项目 `.codewhale/agents/`、个人 `$CODEWHALE_HOME/agents/` 或 `[fleet.profiles]` 解析。 |
-| `worker.tools` | 该任务期望 worker 使用的工具名。 |
+| `worker.tools` | 期望该任务里的 worker 使用哪些工具。 |
 | `worker.model` | 首选的显式模型固定项。提供商/模型的校验仍由路由解析负责。 |
 | `worker.model_class`, `worker.loadout` | 面向旧任务规范的兼容路由提示；新规范请优先用 `worker.profile` 加已保存配置里的路由固定项。 |
 | `workspace.required_files` | 任务启动前必须存在的文件。 |
@@ -195,7 +194,7 @@ codewhale fleet stop --all
 ```
 
 `resume` 用于 manager 退出、笔记本休眠或租约过期之后的重启恢复。它会回放账本，
-把过期的工作对账处理掉，但不会创建新的运行。
+核清并清理掉过期的工作，但不会创建新的运行。
 
 ## 4. 编写工作流
 

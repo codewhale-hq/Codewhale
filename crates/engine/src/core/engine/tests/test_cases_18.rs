@@ -747,7 +747,9 @@ async fn post_edit_hook_injects_diagnostics_message_before_next_request() {
 
     // Simulate the success path of an edit_file tool call.
     let input = json!({ "path": "src/main.rs", "search": "0", "replace": "\"not a number\"" });
-    engine.run_post_edit_lsp_hook("edit_file", &input).await;
+    engine
+        .run_post_edit_lsp_hook(&[("edit_file", &input)])
+        .await;
     assert_eq!(engine.pending_lsp_blocks.len(), 1);
 
     // Flush prepares the synthetic message.
@@ -798,7 +800,9 @@ async fn post_edit_hook_is_silent_when_lsp_disabled() {
     let (mut engine, _handle) = Engine::new(engine_config, &Config::default());
 
     let input = json!({ "path": "src/main.rs", "search": "x", "replace": "y" });
-    engine.run_post_edit_lsp_hook("edit_file", &input).await;
+    engine
+        .run_post_edit_lsp_hook(&[("edit_file", &input)])
+        .await;
     assert!(engine.pending_lsp_blocks.is_empty());
 
     let messages_before = engine.session.messages.len();
@@ -830,9 +834,175 @@ async fn post_edit_hook_skips_unknown_tool_names() {
         .await;
 
     let input = json!({ "path": "src/main.rs" });
-    engine.run_post_edit_lsp_hook("read_file", &input).await;
+    engine
+        .run_post_edit_lsp_hook(&[("read_file", &input)])
+        .await;
     assert!(engine.pending_lsp_blocks.is_empty());
     assert_eq!(fake.call_count(), 0);
+}
+
+#[tokio::test]
+async fn post_edit_hook_shares_one_deadline_across_the_tool_call_and_its_nested_edits() {
+    use codewhale_lsp::{Language, LspTransport, client::DiagnosticPublication};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct SilentTransport(Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl LspTransport for SilentTransport {
+        async fn diagnostics_for(
+            &self,
+            _path: &Path,
+            text: &str,
+            wait: Duration,
+        ) -> anyhow::Result<DiagnosticPublication> {
+            self.0.lock().unwrap().push(text.to_string());
+            tokio::time::sleep(wait).await;
+            anyhow::bail!("LSP diagnostics timed out")
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    let tmp = tempdir().expect("tempdir");
+    for name in ["a", "b", "c", "d", "e"] {
+        fs::write(tmp.path().join(format!("{name}.rs")), name).unwrap();
+    }
+    let engine_config = EngineConfig {
+        workspace: tmp.path().to_path_buf(),
+        lsp_config: Some(codewhale_lsp::LspConfig {
+            poll_after_edit_ms: 1_000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (mut engine, _handle) = Engine::new(engine_config, &Config::default());
+    let silent = Arc::new(SilentTransport::default());
+    engine
+        .lsp_manager
+        .install_test_transport(Language::Rust, silent.clone())
+        .await;
+
+    let patch = ["a", "b", "c"]
+        .map(|name| format!("--- a/{name}.rs\n+++ b/{name}.rs\n@@ -1 +1 @@\n-old\n+{name}\n"))
+        .concat();
+    let started = Instant::now();
+    engine
+        .run_post_edit_lsp_hook(&[
+            ("apply_patch", &json!({ "patch": patch })),
+            ("edit_file", &json!({ "path": "d.rs" })),
+            ("write_file", &json!({ "path": "e.rs" })),
+        ])
+        .await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(*silent.0.lock().unwrap(), ["a", "b", "c", "d", "e"]);
+    assert!(elapsed < Duration::from_millis(1_900), "{elapsed:?}");
+    assert!(engine.pending_lsp_blocks.is_empty());
+}
+
+#[tokio::test]
+async fn turn_sends_a_tool_call_and_its_nested_edits_to_diagnostics_as_one_batch() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::spec::{ApprovalRequirement, ToolCapability, ToolSpec};
+    use codewhale_lsp::{Language, LspTransport, client::DiagnosticPublication};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct NestedEditTool;
+
+    #[async_trait::async_trait]
+    impl ToolSpec for NestedEditTool {
+        fn name(&self) -> &str {
+            "edit_file"
+        }
+        fn description(&self) -> &str {
+            "Report nested edits beside the outer edit."
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            Vec::new()
+        }
+        fn approval_requirement(&self) -> ApprovalRequirement {
+            ApprovalRequirement::Auto
+        }
+        async fn execute(&self, _: Value, _: &ToolContext) -> Result<ToolResult, ToolError> {
+            Ok(ToolResult::success("edited").with_metadata(json!({
+                "nested_edited_calls": [
+                    {"name": "write_file", "input": {"path": "b.rs"}},
+                    {"name": "edit_file", "input": {"path": "c.rs"}},
+                ]
+            })))
+        }
+    }
+
+    #[derive(Default)]
+    struct BatchTransport(Mutex<Vec<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl LspTransport for BatchTransport {
+        async fn diagnostics_for(
+            &self,
+            _path: &Path,
+            text: &str,
+            _wait: Duration,
+        ) -> anyhow::Result<DiagnosticPublication> {
+            self.0.lock().unwrap().push(vec![text.to_string()]);
+            Ok(Vec::<codewhale_lsp::Diagnostic>::new().into())
+        }
+
+        async fn diagnostics_for_documents(
+            &self,
+            documents: &[(&Path, &str)],
+            _wait: Duration,
+        ) -> Vec<anyhow::Result<DiagnosticPublication>> {
+            let texts = documents.iter().map(|(_, text)| text.to_string());
+            self.0.lock().unwrap().push(texts.collect());
+            documents
+                .iter()
+                .map(|_| Ok(Vec::<codewhale_lsp::Diagnostic>::new().into()))
+                .collect()
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    let tmp = tempdir().expect("tempdir");
+    for name in ["a", "b", "c"] {
+        fs::write(tmp.path().join(format!("{name}.rs")), name).unwrap();
+    }
+    let mock = Arc::new(MockLlmClient::new(vec![
+        canned::tool_call_turn("call-edit", "edit_file", r#"{"path":"a.rs"}"#),
+        canned::simple_text_turn("done"),
+    ]));
+    let engine_config = EngineConfig {
+        lsp_config: Some(codewhale_lsp::LspConfig::default()),
+        ..deterministic_engine_config(tmp.path())
+    };
+    let (mut engine, _handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), mock);
+    engine.session.auto_approve = true;
+    let transport = Arc::new(BatchTransport::default());
+    engine
+        .lsp_manager
+        .install_test_transport(Language::Rust, transport.clone())
+        .await;
+    let mut registry = crate::tools::ToolRegistry::new(ToolContext::new(tmp.path()));
+    registry.register(Arc::new(NestedEditTool));
+    let tools = Some(registry.to_api_tools_with_cache(true));
+    let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
+    let mut turn = crate::core::turn::TurnContext::new(4);
+
+    let (status, error) = engine.run_turn(&mut turn, surface, None, None).await;
+
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(*transport.0.lock().unwrap(), [["a", "b", "c"]]);
 }
 
 #[test]
@@ -1197,6 +1367,695 @@ async fn reload_mcp_op_recovers_from_invalid_initial_config_in_process() {
 #[tokio::test]
 async fn mcp_boot_reports_ready_server_before_stalled_server_finishes() {
     assert_incremental_mcp_boot(false).await;
+}
+
+fn mcp_7909_fixture_servers(
+    servers: &[(&str, &str)],
+) -> Option<(
+    tempfile::TempDir,
+    PathBuf,
+    Arc<crate::extension_host::ExtensionHostManager>,
+    crate::extension_host::TestManagerGuard,
+)> {
+    let node = test_node_binary()?;
+    let tmp = tempdir().expect("tempdir");
+    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
+        crate::extension_host::ExtensionHostOptions {
+            root: Some(tmp.path().join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let guard = crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let server = tmp.path().join("server.mjs");
+    fs::write(
+        &server,
+        r#"import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+const dir = process.argv[2];
+const name = process.argv[3];
+const mode = process.argv[4];
+fs.appendFileSync(path.join(dir, 'spawns-' + name + '.log'), process.pid + '\n');
+readline.createInterface({ input: process.stdin }).on('line', async line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  if (request.method === 'initialize') {
+    fs.writeFileSync(path.join(dir, 'init-' + name + '-' + process.pid), '1');
+    if (mode === 'gate' || mode === 'gate-fail') {
+      while (!fs.existsSync(path.join(dir, 'release-' + name))) {
+        await new Promise(r => setTimeout(r, 15));
+      }
+      if (mode === 'gate-fail') {
+        process.stderr.write('fixture boom\n');
+        process.exit(1);
+      }
+    }
+    fs.writeFileSync(path.join(dir, 'answered-' + name + '-' + process.pid), '1');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name, version: '1' } } }) + '\n');
+    return;
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { tools: [{ name: 'ready', inputSchema: { type: 'object' } }] } }) + '\n');
+});"#,
+    )
+    .unwrap();
+    let mut server_entries = serde_json::Map::new();
+    for (name, mode) in servers {
+        server_entries.insert(
+            (*name).to_string(),
+            json!({
+                "command": node,
+                "args": [server, tmp.path(), name, mode],
+                "lazy": true
+            }),
+        );
+    }
+    let config_path = tmp.path().join("mcp.json");
+    fs::write(
+        &config_path,
+        serde_json::to_vec(&json!({
+            "timeouts": { "connect_timeout": 30 },
+            "servers": server_entries
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    Some((tmp, config_path, fixture_manager, guard))
+}
+
+fn mcp_7909_fixture(
+    mode: &str,
+) -> Option<(
+    tempfile::TempDir,
+    PathBuf,
+    Arc<crate::extension_host::ExtensionHostManager>,
+    crate::extension_host::TestManagerGuard,
+)> {
+    mcp_7909_fixture_servers(&[("slow", mode)])
+}
+
+async fn mcp_7909_pool_names(engine: &Engine) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let pool = engine.mcp_pool.as_ref().expect("pool").lock().await;
+    let connecting = pool.connecting_servers();
+    let connected = pool
+        .connected_servers()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let tools = pool.to_api_tools().into_iter().map(|t| t.name).collect();
+    (connecting, connected, tools)
+}
+
+fn mcp_7909_spawn_and_answer_counts(dir: &std::path::Path, name: &str) -> (usize, usize) {
+    let spawns = fs::read_to_string(dir.join(format!("spawns-{name}.log")))
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    let prefix = format!("answered-{name}-");
+    let answered = fs::read_dir(dir)
+        .expect("read fixture dir")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .count();
+    (spawns, answered)
+}
+
+async fn mcp_7909_wait_for_init(dir: &std::path::Path, name: &str) {
+    let prefix = format!("init-{name}-");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let started = fs::read_dir(dir)
+                .expect("read fixture dir")
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix));
+            if started {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("fixture process must reach initialize");
+}
+
+async fn mcp_7909_wait_for_session_boot(
+    handle: &EngineHandle,
+    mut ready: impl FnMut(&crate::mcp::McpManagerSnapshot, &[String], bool) -> bool,
+) -> (crate::mcp::McpManagerSnapshot, Vec<String>, bool) {
+    let mut events = handle.rx_event.write().await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(event) = events.recv().await {
+            if let Event::McpSessionBoot {
+                snapshot,
+                connecting,
+                finished,
+                ..
+            } = event
+                && ready(&snapshot, &connecting, finished)
+            {
+                return (snapshot, connecting, finished);
+            }
+        }
+        panic!("engine event channel closed");
+    })
+    .await
+    .expect("MCP session boot event timeout")
+}
+
+#[tokio::test]
+async fn explicit_slow_mcp_7909_connects_once_in_background_for_later_turn() {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate") else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    let allowed = Some(vec!["mcp_slow_ready".to_string()]);
+    let t1 = std::time::Instant::now();
+    engine
+        .wait_for_explicit_mcp_boot(allowed.as_deref(), &[])
+        .await;
+    let d1 = t1.elapsed();
+    let (connecting, connected, _) = mcp_7909_pool_names(&engine).await;
+    assert!(
+        d1 >= Duration::from_millis(4800),
+        "turn 1 should wait up to the 5s UI bound, got {d1:?}"
+    );
+    assert!(connecting.contains(&"slow".to_string()));
+    assert!(connected.is_empty());
+
+    engine.mcp_boot_in_flight = true;
+    let again = std::time::Instant::now();
+    engine
+        .wait_for_explicit_mcp_boot(allowed.as_deref(), &[])
+        .await;
+    engine.mcp_boot_in_flight = false;
+    assert!(
+        again.elapsed() < Duration::from_secs(2),
+        "turn 2 must not re-pay the 5s wait while background connect is pending"
+    );
+
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (_, _, tools) = mcp_7909_pool_names(&engine).await;
+            if tools.iter().any(|name| name == "mcp_slow_ready") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background handshake should store tools into pool");
+
+    engine.session.pending_prefix_change_reason = None;
+    let engine_tools = engine.mcp_tools().await;
+    assert!(engine_tools.iter().any(|t| t.name == "mcp_slow_ready"));
+    assert_eq!(
+        engine.session.pending_prefix_change_reason.as_deref(),
+        Some("mcp-session-boot")
+    );
+
+    let (connecting2, connected2, _) = mcp_7909_pool_names(&engine).await;
+    let (spawns, answered) = mcp_7909_spawn_and_answer_counts(tmp.path(), "slow");
+    assert_eq!(spawns, 1, "slow server must be started once, not per turn");
+    assert_eq!(answered, 1);
+    assert!(connecting2.is_empty());
+    assert_eq!(connected2, vec!["slow".to_string()]);
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_background_success_emits_session_boot_event() {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate") else {
+        return;
+    };
+    let (mut engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    engine
+        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .await;
+    let (_, connecting_detached, finished_detached) =
+        mcp_7909_wait_for_session_boot(&handle, |_, connecting, _| {
+            connecting.contains(&"slow".to_string())
+        })
+        .await;
+    assert!(connecting_detached.contains(&"slow".to_string()));
+    assert!(!finished_detached);
+
+    let task = tokio::spawn(async move { engine.run().await });
+    mcp_7909_wait_for_init(tmp.path(), "slow").await;
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    let (snapshot, connecting, finished) =
+        mcp_7909_wait_for_session_boot(&handle, |snapshot, connecting, finished| {
+            finished
+                && connecting.is_empty()
+                && snapshot
+                    .servers
+                    .iter()
+                    .any(|server| server.name == "slow" && server.connected)
+        })
+        .await;
+    let slow = snapshot
+        .servers
+        .iter()
+        .find(|server| server.name == "slow")
+        .expect("slow server row");
+    assert!(slow.connected);
+    assert!(slow.error.is_none());
+    assert!(connecting.is_empty());
+    assert!(finished);
+    handle.send(Op::Shutdown).await.expect("shutdown");
+    task.await.expect("engine task");
+    let (spawns, answered) = mcp_7909_spawn_and_answer_counts(tmp.path(), "slow");
+    assert_eq!(spawns, 1);
+    assert_eq!(answered, 1);
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_background_failure_emits_session_boot_event() {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate-fail") else {
+        return;
+    };
+    let (mut engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    engine
+        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .await;
+    let task = tokio::spawn(async move { engine.run().await });
+    mcp_7909_wait_for_init(tmp.path(), "slow").await;
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    let (snapshot, connecting, finished) =
+        mcp_7909_wait_for_session_boot(&handle, |snapshot, connecting, finished| {
+            finished
+                && connecting.is_empty()
+                && snapshot
+                    .servers
+                    .iter()
+                    .any(|server| server.name == "slow" && server.error.is_some())
+        })
+        .await;
+    let slow = snapshot
+        .servers
+        .iter()
+        .find(|server| server.name == "slow")
+        .expect("slow server row");
+    assert!(!slow.connected);
+    assert!(slow.error.is_some());
+    assert!(connecting.is_empty());
+    assert!(finished);
+    handle.send(Op::Shutdown).await.expect("shutdown");
+    task.await.expect("engine task");
+    let (spawns, answered) = mcp_7909_spawn_and_answer_counts(tmp.path(), "slow");
+    assert_eq!(spawns, 1);
+    assert_eq!(answered, 0);
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_cancel_and_pool_lifecycle_stop_attempts() {
+    let Some((tmp_inline, config_inline, fm_inline, _guard_inline)) = mcp_7909_fixture("gate")
+    else {
+        return;
+    };
+    let (mut engine_inline, _handle1) = Engine::new(
+        EngineConfig {
+            workspace: tmp_inline.path().to_path_buf(),
+            mcp_config_path: config_inline,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine_inline.ensure_mcp_pool().await.expect("pool");
+    let cancel_inline = engine_inline.cancel_token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel_inline.cancel();
+    });
+    let t_inline = std::time::Instant::now();
+    engine_inline
+        .wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()]), &[])
+        .await;
+    assert!(t_inline.elapsed() < Duration::from_secs(2));
+    let (connecting_inline, connected_inline, _) = mcp_7909_pool_names(&engine_inline).await;
+    assert!(connecting_inline.is_empty());
+    assert!(connected_inline.is_empty());
+    engine_inline.drop_mcp_pool();
+    fm_inline.shutdown().await;
+
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate") else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    engine
+        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .await;
+    mcp_7909_wait_for_init(tmp.path(), "slow").await;
+    let pool = engine.mcp_pool.as_ref().unwrap().clone();
+    {
+        let mut guard = pool.lock().await;
+        let _handoff = guard.retire_for_handoff();
+        assert!(guard.connecting_servers().is_empty());
+    }
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(pool.lock().await.connected_servers().is_empty());
+    pool.lock().await.shutdown_all().await;
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_reload_during_background_connect_rejects_stale_result() {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate") else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path.clone(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    engine
+        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .await;
+    mcp_7909_wait_for_init(tmp.path(), "slow").await;
+    let (connecting1, _, _) = mcp_7909_pool_names(&engine).await;
+    assert!(connecting1.contains(&"slow".to_string()));
+
+    let (old_gen, reloaded, new_gen) = {
+        let old_gen = engine
+            .mcp_pool
+            .as_ref()
+            .unwrap()
+            .lock()
+            .await
+            .current_catalog_generation();
+        let mut config_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        config_json["servers"]["aux"] =
+            json!({ "command": "codewhale-missing-aux-7909", "lazy": true });
+        fs::write(
+            &config_path,
+            serde_json::to_vec_pretty(&config_json).unwrap(),
+        )
+        .unwrap();
+        let mut pool = engine.mcp_pool.as_ref().unwrap().lock().await;
+        let reloaded = pool.reload_if_config_changed().await.expect("reload");
+        let new_gen = pool.current_catalog_generation();
+        (old_gen, reloaded, new_gen)
+    };
+    assert!(reloaded);
+    assert_ne!(old_gen, new_gen);
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (connecting2, connected2, tools2) = mcp_7909_pool_names(&engine).await;
+    assert!(connecting2.is_empty());
+    assert!(connected2.is_empty());
+    assert!(!tools2.iter().any(|name| name == "mcp_slow_ready"));
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_always_failing_server_records_failure_and_explicit_retry_bypasses_cooldown()
+ {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate-fail") else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path.clone(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    engine
+        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .await;
+    mcp_7909_wait_for_init(tmp.path(), "slow").await;
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (connecting, _, _) = mcp_7909_pool_names(&engine).await;
+            if !connecting.contains(&"slow".to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("failing background attempt should clear connecting mark");
+
+    let (connected2, snapshot_error, pending_len, errors_len) = {
+        let mut pool = engine.mcp_pool.as_ref().unwrap().lock().await;
+        let connected = pool
+            .connected_servers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let snapshot = pool.manager_snapshot(&config_path, false, &HashMap::new());
+        let error = snapshot
+            .servers
+            .iter()
+            .find(|s| s.name == "slow")
+            .and_then(|s| s.error.clone());
+        let (pending, errors) = pool.take_pending_connects_for(&["slow".to_string()]);
+        pool.cancel_connecting(&HashSet::from(["slow".to_string()]));
+        (connected, error, pending.len(), errors.len())
+    };
+    assert!(connected2.is_empty());
+    assert!(snapshot_error.is_some());
+    assert_eq!(pending_len, 1);
+    assert_eq!(errors_len, 0);
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_non_detaching_discovery_and_withdraw_stop_attempts() {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate") else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    let names = ["slow".to_string()];
+    engine
+        .wait_for_named_mcp_boot(&names, Duration::from_millis(200), None)
+        .await;
+    let (connecting_nodetach, _, _) = mcp_7909_pool_names(&engine).await;
+    assert!(connecting_nodetach.is_empty());
+
+    let withdraw = tokio_util::sync::CancellationToken::new();
+    engine
+        .wait_for_named_mcp_boot_with_detach(&names, Duration::from_millis(200), Some(&withdraw), true)
+        .await;
+    let (connecting1, _, _) = mcp_7909_pool_names(&engine).await;
+    assert!(connecting1.contains(&"slow".to_string()));
+    withdraw.cancel();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (connecting, _, _) = mcp_7909_pool_names(&engine).await;
+            if connecting.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("withdraw after deadline should stop background attempt");
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (_, connected2, _) = mcp_7909_pool_names(&engine).await;
+    assert!(connected2.is_empty());
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_security_boundaries_abort_background_connects() {
+    let Some((tmp, config_path, fixture_manager, _guard)) = mcp_7909_fixture("gate") else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    let names = ["slow".to_string()];
+
+    engine
+        .wait_for_named_mcp_boot_with_detach(&names, Duration::from_millis(200), None, true)
+        .await;
+    mcp_7909_wait_for_init(tmp.path(), "slow").await;
+    engine
+        .mcp_pool
+        .as_ref()
+        .unwrap()
+        .lock()
+        .await
+        .drop_connection_for_auth_change("slow");
+    assert!(mcp_7909_pool_names(&engine).await.0.is_empty());
+
+    engine
+        .wait_for_named_mcp_boot_with_detach(&names, Duration::from_millis(200), None, true)
+        .await;
+    engine
+        .apply_change_mode(AppMode::Plan, false, false, false, ApprovalMode::Suggest, None)
+        .await;
+    assert!(mcp_7909_pool_names(&engine).await.0.is_empty());
+
+    fs::write(tmp.path().join("release-slow"), "1").unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(mcp_7909_pool_names(&engine).await.1.is_empty());
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_retry_race_and_multi_server_batch_preserve_live_state() {
+    let Some((tmp, config_path, fixture_manager, _guard)) =
+        mcp_7909_fixture_servers(&[("alpha", "gate"), ("beta", "gate")])
+    else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    let names = ["alpha".to_string(), "beta".to_string()];
+    engine
+        .wait_for_named_mcp_boot_with_detach(&names, Duration::from_millis(200), None, true)
+        .await;
+    mcp_7909_wait_for_init(tmp.path(), "alpha").await;
+    mcp_7909_wait_for_init(tmp.path(), "beta").await;
+
+    fs::write(tmp.path().join("release-alpha"), "1").unwrap();
+    engine.retry_mcp_server("alpha").await.expect("retry alpha");
+    let (connecting_mid, connected_mid, _) = mcp_7909_pool_names(&engine).await;
+    assert!(connected_mid.contains(&"alpha".to_string()));
+    assert!(connecting_mid.contains(&"beta".to_string()));
+
+    fs::write(tmp.path().join("release-beta"), "1").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (connecting, connected, _) = mcp_7909_pool_names(&engine).await;
+            if connecting.is_empty() && connected.contains(&"beta".to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("beta should settle without disrupting alpha");
+
+    let (connecting_end, connected_end, _) = mcp_7909_pool_names(&engine).await;
+    assert!(connecting_end.is_empty());
+    assert!(connected_end.contains(&"alpha".to_string()));
+    assert!(connected_end.contains(&"beta".to_string()));
+    assert!(!engine.mcp_connection_errors.contains_key("alpha"));
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_mcp_7909_another_servers_auth_change_keeps_this_connect() {
+    let Some((tmp, config_path, fixture_manager, _guard)) =
+        mcp_7909_fixture_servers(&[("alpha", "gate")])
+    else {
+        return;
+    };
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("pool");
+    engine
+        .wait_for_named_mcp_boot_with_detach(
+            &["alpha".to_string()],
+            Duration::from_millis(200),
+            None,
+            true,
+        )
+        .await;
+    mcp_7909_wait_for_init(tmp.path(), "alpha").await;
+    engine
+        .mcp_pool
+        .as_ref()
+        .unwrap()
+        .lock()
+        .await
+        .drop_connection_for_auth_change("unrelated");
+
+    fs::write(tmp.path().join("release-alpha"), "1").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !mcp_7909_pool_names(&engine).await.0.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("alpha should settle");
+    assert!(
+        mcp_7909_pool_names(&engine)
+            .await
+            .1
+            .contains(&"alpha".to_string())
+    );
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
 }
 
 fn test_node_binary() -> Option<String> {

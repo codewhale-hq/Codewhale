@@ -1,9 +1,9 @@
 # Auto-Review
 
 > 英文原文：[AUTO_REVIEW.md](../AUTO_REVIEW.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-21。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
-Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用，而不是来问你。安全的调用直接运行，危险的调用被阻断并给出原因，拿不准的调用交给第二个模型单独判断这一次调用。只有少数确实需要人来决定的事才会问你。
+Auto-Review 是一种权限姿态：Codewhale 自己审核每一次工具调用，而不是来问你。安全的调用直接运行，危险的调用被阻断并给出原因，拿不准的调用交给第二个模型单独判断这一次调用。只有少数确实需要人来决定的事才会问你。
 
 它是[模式与权限姿态](MODES.md#权限姿态)中所述权限拨盘的一档，也是[授权顺序](AUTHORIZATION_ORDER.md)中的一层。它不会绕过工具准入、仓库保护规则或[沙箱](SANDBOX.md)。
 
@@ -21,11 +21,11 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 
 ### 第一层：确定性底线
 
-底线由你配置的阻断规则加上内置安全底线组成。它从不经过模型审查，在无人值守的工作中也不会等待审批卡片。它对一次调用做三件事之一。
+底线由你配置的阻断规则加上内置安全底线组成。它从不经过模型审核，在无人值守的工作中也不会等待审批卡片。它对一次调用做三件事之一。
 
 **放行**它能够证明安全的调用。这包括明确属于例行范围的工作区测试与构建命令，也包括带末尾 `2>&1` 或 `>/dev/null` 以及单个 `head`、`tail` 或字面 `grep` 过滤的同类命令。不包括 `cargo run`、非例行的 `make` 目标、`git add`、`git commit`、丢弃改动的标志，以及你自己的阻断规则点名的任何东西。
 
-只有整条参数都被识别时，命令才会放行：程序以不带路径的名称书写，每个选项都是底线认识的，写入的每个路径从运行目录算起都留在工作区内。底线按真实工具的方式解读选项，包括目标目录的各种写法。以下情况交给审查者：
+只有整条参数都被识别时，命令才会放行：程序以不带路径的名称书写，每个选项都是底线认识的，写入的每个路径从运行目录算起都留在工作区内。底线按真实工具的方式解读选项，包括目标目录的各种写法。以下情况交给审核者：
 
 - 软件包安装与项目构建工具：`pip install`、`npm install`、`npm ci`、`npm update`、`npm outdated`、`cmake` 和 `ninja`。
 - 会运行程序或写入文件的选项。
@@ -63,7 +63,7 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 被拦下的调用交给一次性的守护者模型。它返回风险级别、允许或拒绝，以及理由。
 
 - **用哪个模型。** 设置了 `auto_review.reviewer_model` 时用它。否则在会话当前启用的提供商路由上选择有能力的模型（若匹配），再否则用会话模型。它从不切换提供商或账号。
-- **它有什么。** 没有工具，也不记此前的规则。它发出一次请求，在超时或传输失败后重试一次，两者都在 90 秒预算之内。仍然无法完成的审查（超时、传输失败、输出格式错误或不完整，或上下文超出预算）属于审查失败，而不是安全拒绝：在有所有者在场、且所有者可被提示的回合（不是子智能体 worker）中，它会为这次确切的调用弹出正常的审批卡片，且不计为一次阻断或一次不可用检查；否则该调用以失败关闭（fail closed）的方式被拒绝，并给出审查失败的消息。取消总是失败关闭。
+- **它有什么。** 没有工具，也不记此前的规则。它发出一次请求，在超时或传输失败后重试一次，两者都在 90 秒预算之内。一次仍然无法完成的审核属于审核失败，而不是安全拒绝。触发条件有四个：超时、传输失败、输出格式错误或不完整、上下文超出预算。若该回合有所有者在场、且所有者可被提示，审批卡片会由会话按常规为这次确切的调用弹出，且不计为一次阻断，也不计为一次不可用检查。子智能体 worker 不适用这条，直接走失败关闭。其余情形下，该调用以失败关闭的方式被拒绝，并给出审核失败的消息。取消总是失败关闭。
 - **高风险或严重风险**不能自动运行，除非你批准对这次确切调用的一次性重试。即使有这次批准，守护者明确的拒绝仍会阻断。
 - **软规则拦截**会在拦截、阻断原因和回执中写出规则名称。它们需要你对该操作提出明确请求，而不是一句宽泛的指示。
 
@@ -81,7 +81,7 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 
 它从不收到附带的 `@file` 正文、技能正文、展开的上下文、工具输出或助手散文。
 
-上下文上限为 64 KiB。当前请求与确切提议的调用从不截断；如果它们本身就超出上限，审查以不可用的方式失败关闭。预算紧张时，先裁剪仓库指令，再裁剪用户指令，然后裁剪中间最旧的 `person_messages`，同时保留最早输入的限值与最新的请求。
+上下文上限为 64 KiB。当前请求与确切提议的调用从不截断；如果它们本身就超出上限，审核以不可用的方式失败关闭。预算紧张时，先裁剪仓库指令，再裁剪用户指令，然后裁剪中间最旧的 `person_messages`，同时保留最早输入的限值与最新的请求。
 
 ## 调用被阻断时
 
@@ -96,10 +96,10 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 
 | 运行 | 阈值 | 结果 |
 | --- | --- | --- |
-| 你在场，且这不是子智能体 worker | 连续 3 次阻断、对话中累计 20 次阻断，或连续 3 次审查不可用 | 权限切换为 Ask（`AutoReviewPaused`），工作继续在 Ask 下进行。切回 Auto-Review 会重置计数。 |
-| 无人值守 | 累计 20 次阻断，或连续 10 次审查不可用 | 运行绝不回退到 Ask。它会越过阻断继续，并以“已中断”结束，附上被阻断动作的摘要。 |
+| 你在场，且这不是子智能体 worker | 连续 3 次阻断、对话中累计 20 次阻断，或连续 3 次审核不可用 | 权限切换为 Ask（`AutoReviewPaused`），工作继续在 Ask 下进行。切回 Auto-Review 会重置计数。 |
+| 无人值守 | 累计 20 次阻断，或连续 10 次审核不可用 | 运行绝不回退到 Ask。它会越过阻断继续，并以“已中断”结束，附上被阻断动作的摘要。 |
 
-一次放行的审查会重置连续阻断与不可用计数。守护者明确的拒绝会重置连续不可用计数。
+一次放行的审核会重置连续阻断与不可用计数。守护者明确的拒绝会重置连续不可用计数。
 
 ## 有人值守与无人值守的运行
 
@@ -132,11 +132,11 @@ Auto-Review 父级下的 worker 遵循同一策略：
 - 它无法证明安全的拦截交给同一个一次性守护者，使用该子智能体自己的会话客户端。
 - 绝不为子智能体弹出提示。守护者不可用时拒绝。
 
-当一个子智能体在运行过一次或多次工具调用后回到 Auto-Review 父级时，守护者会检查一次子智能体的已执行动作列表。它只看到工具名称以及经压缩、脱敏的调用入参，绝不看工具结果或子智能体的报告正文，并将它们与根所有者的消息（`person_messages`）、已批准的计划和固定的项目指令相对照。如果它标记出疑虑，或无法运行（不可用、超时、取消或超出上下文预算），引擎会在交付给父级的报告顶部放置一条经过清洗的 `[Auto-Review warning: ...]` 横幅。
+当一个子智能体在运行过一次或多次工具调用后回到 Auto-Review 父级时，守护者会检查一次子智能体的已执行动作列表。它只看到工具的名称以及经压缩、脱敏的调用入参，绝不看工具结果或子智能体的报告正文，并将它们与根所有者的消息（`person_messages`）、已批准的计划和固定的项目指令相对照。如果它标记出疑虑，或无法运行（不可用、超时、取消或超出上下文预算），引擎会在交付给父级的报告顶部放置一条经过清洗的 `[Auto-Review warning: ...]` 横幅。
 
-来自子调用的阻断与来自返回审查的阻断，都会以 `[sub-agent <id>]` 条目的形式记录在父级的已阻断动作列表中（`/permissions blocked` 与 `GET /v1/threads/{id}/auto-review/blocks`）。它们不能获批重试（`approvable: false`）。
+来自子调用的阻断与来自返回审核的阻断，都会以 `[sub-agent <id>]` 条目的形式记录在父级的已阻断动作列表中（`/permissions blocked` 与 `GET /v1/threads/{id}/auto-review/blocks`）。它们不能获批重试（`approvable: false`）。
 
-子智能体在其他权限设置下的行为见[模式与权限姿态](MODES.md#子智能体sub-agents-与-fleet-worker)。
+子智能体在其他权限姿态下的行为见[模式与权限姿态](MODES.md#子智能体sub-agents-与-fleet-worker)。
 
 ## 配置
 
@@ -144,8 +144,8 @@ Auto-Review 父级下的 worker 遵循同一策略：
 
 ## 设计参考
 
-LLM 守护者最接近 OpenAI Codex 在提交 [`6fc6b9d6d2580d62622fc9884b5f5707f6505a5e`](https://github.com/openai/codex/tree/6fc6b9d6d2580d62622fc9884b5f5707f6505a5e) 中的实验性 Auto-Review。Codex 的[守护者入口点](https://github.com/openai/codex/blob/6fc6b9d6d2580d62622fc9884b5f5707f6505a5e/codex-rs/core/src/guardian/mod.rs)会重建完整对话记录并运行一个专门的审查会话。Codewhale 只传入 Rust 记录的所有者 `person_messages`、可选的已批准计划文本、经脱敏的此前非只读动作、会话固定的指令、确定性观察，以及在 64 KiB 上限内的确切 `proposed_tool_call`，并配套 90 秒截止时间、失败关闭的结果与按回合的拒绝熔断。它排除助手散文与工具输出，也不复制 Codex 的对话记录重建、用户授权评分、守护者工具、重试、持久审查会话或拒绝台账。
+LLM 守护者最接近 OpenAI Codex 在提交 [`6fc6b9d6d2580d62622fc9884b5f5707f6505a5e`](https://github.com/openai/codex/tree/6fc6b9d6d2580d62622fc9884b5f5707f6505a5e) 中的实验性 Auto-Review。Codex 的[守护者入口点](https://github.com/openai/codex/blob/6fc6b9d6d2580d62622fc9884b5f5707f6505a5e/codex-rs/core/src/guardian/mod.rs)会重建完整对话记录并运行一个专门的审核会话。Codewhale 只传入 Rust 记录的所有者 `person_messages`、可选的已批准计划文本、经脱敏的此前非只读动作、会话固定的指令、确定性观察，以及在 64 KiB 上限内的确切 `proposed_tool_call`，并配套 90 秒截止时间、失败关闭的结果与按回合的拒绝熔断。它排除助手散文与工具输出，也不复制 Codex 的对话记录重建、用户授权评分、守护者工具、重试、持久审核会话或拒绝台账。
 
 Kimi Code 在提交 [`1414d4602898f406e540b23342cb18db23ff9efc`](https://github.com/MoonshotAI/kimi-code/tree/1414d4602898f406e540b23342cb18db23ff9efc) 中同样没有 LLM 守护者。它按序的[权限策略](https://github.com/MoonshotAI/kimi-code/blob/1414d4602898f406e540b23342cb18db23ff9efc/packages/agent-core-v2/src/agent/permissionPolicy/permissionPolicyService.ts)先应用显式拒绝规则，然后由其 [Auto 策略](https://github.com/MoonshotAI/kimi-code/blob/1414d4602898f406e540b23342cb18db23ff9efc/packages/agent-core-v2/src/agent/permissionPolicy/policies/auto-mode-approve.ts)直接返回 `approve`。Codewhale 使用上文所述的确定性底线与守护者，同时保留有意的用户提问。
 
-沙箱与升级基线以 DeepSeek Harness `0.1.0-rc.5`（提交 [`47f943859bef60e4160492346772ded9b24f765a`](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a)）为基础：它的[沙箱契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/docs/subsystems/sandbox.md)按调用定义 `read-only`、`workspace-write` 与 `danger-full-access` 边界，并禁止静默的无约束回退；它的[审批契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/docs/subsystems/approval.md)只授予 `allowed-once`，并在拒绝、取消或应答方不可用时失败关闭；它的[沙箱结果契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/shell/bash-sandbox/README.md)要求模型在被拒绝的命令上，只以最窄的更宽模式加一条理由重试一次。DeepSeek Harness 没有在这条路径上加入 LLM 守护者。Codewhale 的自主姿态只增加上文所述的那一次无状态守护者请求；确定性的硬阻断在会审查的姿态中仍然不可绕过。
+沙箱与升级基线以 DeepSeek Harness `0.1.0-rc.5`（提交 [`47f943859bef60e4160492346772ded9b24f765a`](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a)）为基础：它的[沙箱契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/docs/subsystems/sandbox.md)按调用定义 `read-only`、`workspace-write` 与 `danger-full-access` 边界，并禁止静默的无约束回退；它的[审批契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/docs/subsystems/approval.md)只授予 `allowed-once`，并在拒绝、取消或应答方不可用时失败关闭；它的[沙箱结果契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/shell/bash-sandbox/README.md)要求模型在被拒绝的命令上，只以最窄的更宽模式加一条理由重试一次。DeepSeek Harness 没有在这条路径上加入 LLM 守护者。Codewhale 的自主姿态只增加上文所述的那一次无状态守护者请求；确定性的硬阻断在会审核的姿态中仍然不可绕过。

@@ -6,7 +6,6 @@ use super::wire::{
 };
 use super::*;
 use super::{http::HttpTransport, http_client::McpHttpAuth};
-use codewhale_mcp::config::{default_connect_timeout, default_read_timeout};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -3303,35 +3302,9 @@ fn test_server_config() -> McpServerConfig {
 }
 
 fn test_connection(transport: Box<dyn McpTransport>) -> McpConnection {
-    McpConnection {
-        workspace_generation: None,
-        auth_context: process_mcp_auth_context(),
-        name: "mock".to_string(),
-        transport,
-        tools: Vec::new(),
-        resources: Vec::new(),
-        resource_templates: Vec::new(),
-        prompts: Vec::new(),
-        skills: Vec::new(),
-        skills_extension: false,
-        request_id: AtomicU64::new(1),
-        state: ConnectionState::Ready,
-        config: test_server_config(),
-        runtime_registration: None,
-        server_capabilities: None,
-        instructions: None,
-        discovery_timeout: Duration::from_secs(default_connect_timeout()),
-        read_timeout_secs: default_read_timeout(),
-        cancel_token: tokio_util::sync::CancellationToken::new(),
-        authority_revocation_reason: Arc::new(std::sync::Mutex::new(None)),
-        authority_watch: None,
-        catalog_generation: 0,
-        catalog_revision: 0,
-        catalog_fresh_until: None,
-        catalog_stale: false,
-        decision_key: None,
-        call_lane: None,
-    }
+    let mut connection = McpConnection::ready_for_tests("mock", test_server_config());
+    connection.transport = transport;
+    connection
 }
 
 #[cfg(unix)]

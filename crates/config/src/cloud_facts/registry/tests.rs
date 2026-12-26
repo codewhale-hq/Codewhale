@@ -109,6 +109,45 @@ fn admitted(providers: Value) -> AdmittedRegistry {
 }
 
 #[test]
+fn signed_provider_names_require_exact_bundled_ids_and_origins() {
+    let signer = Signer::new("cwf-founder-reg");
+    let payload = registry(
+        5,
+        json!([
+            { "id": "deepseek", "origin": "builtin", "label": "Current Display Name" },
+            { "id": "tencent", "origin": "descriptor", "label": "Current Template" },
+            { "id": "openai", "origin": "descriptor", "label": "Wrong Origin" },
+            { "id": "custom", "origin": "builtin", "label": "Private Gateway" },
+            { "id": "anthropic", "origin": "builtin", "label": "Invalid\u{202e}Label" },
+            { "id": "google", "origin": "builtin", "label": "Invalid\u{061c}Label" },
+            { "id": "mistral", "origin": "builtin", "label": "Invalid\u{2028}Label" },
+            { "id": "openrouter", "origin": "builtin", "label": "Invalid\u{2060}Label" },
+            { "id": " xai ", "origin": "builtin", "label": "Invalid ID" },
+            { "id": "new-service", "origin": "descriptor", "label": "Unavailable" }
+        ]),
+    );
+    let verified = verify_registry_envelope(
+        &signer.envelope(&payload),
+        None,
+        &[signer.key(KeyRole::Founder)],
+        NOW,
+    )
+    .expect("verified");
+    let admitted = admit_registry(verified, &BuiltinNames::bundled());
+    assert!(admitted.providers.is_empty());
+    assert_eq!(
+        admitted.compiled.provider_labels,
+        BTreeMap::from([
+            ("deepseek".to_owned(), "Current Display Name".to_owned()),
+            ("tencent".to_owned(), "Current Template".to_owned()),
+        ])
+    );
+    assert!(admitted.compiled.provider_defaults.is_empty());
+    assert!(admitted.compiled.descriptor_defaults.is_empty());
+    assert!(admitted.compiled.naming.is_empty());
+}
+
+#[test]
 fn founder_signed_registry_verifies_and_admits_a_new_openai_compatible_provider() {
     let admitted = admitted(json!([acme()]));
     assert_eq!(admitted.revision, 5);
@@ -856,6 +895,10 @@ fn founder_signed_registry_admits_new_provider_discovers_it_and_clears_on_disabl
         |_| {}
     ));
 
+    let snapshot = overlay::snapshot();
+    let same = overlay::pulled_registry().expect("current registry");
+    assert!(overlay::publish_registry(&ticket, Some(same), |_| {}));
+    assert_eq!(snapshot.generation, overlay::snapshot().generation);
     let desc = provider_descriptor("acme-cloud").expect("acme-cloud discoverable");
     assert_eq!(desc.label, "Acme Cloud");
     assert_eq!(desc.base_url, "https://api.acme-cloud.example/v1");

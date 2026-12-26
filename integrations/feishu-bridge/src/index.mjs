@@ -9,6 +9,7 @@ import {
   isAllowed,
   latestRunningTurn,
   pairingRefusalText,
+  postHasGroupPrefix,
   parseBool,
   parseCommand,
   parseList,
@@ -90,6 +91,7 @@ const FEISHU_SYSTEM_PROMPT =
 
 const threadStore = await ThreadStore.open(config.threadMapPath);
 const activeTurnTasks = new Map();
+const seenReplyOnlyMessages = new Set();
 await settleLegacyOwners(
   threadStore,
   runtimeJson,
@@ -121,33 +123,67 @@ async function handleIncomingMessage(event) {
   const identity = incomingIdentity(event);
   if (!identity.chatId || !identity.messageId) return;
 
-  if (identity.messageType && identity.messageType !== "text") {
-    await sendText(identity.chatId, "Only text messages are supported in this first bridge.");
+  const isNonText = Boolean(identity.messageType && identity.messageType !== "text");
+  let scoped = null;
+  if (isNonText) {
+    if (identity.chatType !== "p2p") {
+      if (!config.allowGroups) return;
+      const hasPrefix = identity.messageType === "post" &&
+        postHasGroupPrefix(event.message?.content, config.groupPrefix);
+      if (config.requirePrefixInGroup && !hasPrefix) return;
+    }
+  } else {
+    const rawText = parseTextContent(event.message?.content || "");
+    scoped = stripGroupPrefix(rawText, {
+      chatType: identity.chatType,
+      requirePrefix: config.requirePrefixInGroup,
+      prefix: config.groupPrefix
+    });
+    if (!scoped.accepted) return;
+  }
+
+  const replyOptions = { replyToMessageId: identity.messageId };
+  const sendReplyOnly = async (text) => {
+    const legacyInflight = Boolean(
+      threadStore?.data?.inflight && Object.hasOwn(threadStore.data.inflight, identity.messageId)
+    );
+    if (!legacyInflight && threadStore?.data?.messages?.includes(identity.messageId)) return;
+    const seen = typeof seenReplyOnlyMessages !== "undefined" ? seenReplyOnlyMessages : null;
+    if (seen?.has(identity.messageId)) return;
+    seen?.add(identity.messageId);
+    if (seen && seen.size > 500) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    try {
+      await sendText(identity.chatId, text, replyOptions);
+      if (legacyInflight && typeof threadStore.completeMessage === "function") {
+        await threadStore.completeMessage(identity.messageId);
+      }
+    } catch (error) {
+      seen?.delete(identity.messageId);
+      throw error;
+    }
+  };
+
+  if (identity.chatType !== "p2p" && !config.allowGroups) {
+    await sendReplyOnly(
+      "Group chat control is disabled for this bridge. DM the bot, or set FEISHU_ALLOW_GROUPS=true and allowlist this chat."
+    );
     return;
   }
 
-  const rawText = parseTextContent(event.message?.content || "");
-  const scoped = stripGroupPrefix(rawText, {
-    chatType: identity.chatType,
-    requirePrefix: config.requirePrefixInGroup,
-    prefix: config.groupPrefix
-  });
-  if (!scoped.accepted) return;
+  if (!isAllowed(identity, config.allowlist, config.allowUnlisted)) {
+    await sendReplyOnly(pairingRefusalText(identity));
+    return;
+  }
+
+  if (isNonText) {
+    await sendReplyOnly("Only text messages are supported in this first bridge.");
+    return;
+  }
 
   await threadStore.handleMessageOnce(identity.messageId, async () => {
-    if (identity.chatType !== "p2p" && !config.allowGroups) {
-      await sendText(
-        identity.chatId,
-        "Group chat control is disabled for this bridge. DM the bot, or set FEISHU_ALLOW_GROUPS=true and allowlist this chat."
-      );
-      return;
-    }
-
-    if (!isAllowed(identity, config.allowlist, config.allowUnlisted)) {
-      await sendText(identity.chatId, pairingRefusalText(identity));
-      return;
-    }
-
     // Only an admitted sender may change delivery/recovery provenance.
     const { chatId, chatType, openId, unionId, userId } = identity;
     await threadStore.patchChat(chatId, {
@@ -161,9 +197,13 @@ async function handleIncomingMessage(event) {
       await handleCommand(identity.chatId, command, identity);
     } catch (error) {
       if (!(error instanceof ThreadOwnershipError)) throw error;
-      await sendText(identity.chatId, THREAD_NOT_OWNED_MESSAGE);
+      await sendText(identity.chatId, THREAD_NOT_OWNED_MESSAGE, replyOptions);
     }
-  }, () => sendText(identity.chatId, "The bridge was interrupted while handling this message. Check /status before sending it again."));
+  }, () => sendText(
+    identity.chatId,
+    "The bridge was interrupted while handling this message. Check /status before sending it again.",
+    replyOptions
+  ));
 }
 
 async function handleCommand(chatId, command, identity) {
@@ -190,7 +230,7 @@ async function handleCommand(chatId, command, identity) {
       await interruptActiveTurn(chatId);
       return;
     case "compact":
-      await compactThread(chatId);
+      await compactThread(chatId, identity);
       return;
     case "approval":
       await decideApproval(chatId, action, identity);
@@ -206,7 +246,7 @@ async function handleCommand(chatId, command, identity) {
   }
 }
 
-async function ensureThread(chatId, { forceNew = false } = {}) {
+async function ensureThread(chatId, { forceNew = false, signal = null, task = null } = {}) {
   const existing = await threadStore.getChat(chatId);
   if (existing?.threadId && !forceNew) {
     threadStore.requireOwnedThread(chatId, existing.threadId);
@@ -219,6 +259,7 @@ async function ensureThread(chatId, { forceNew = false } = {}) {
 
   const thread = await runtimeJson("/v1/threads", {
     method: "POST",
+    ...(signal ? { signal } : {}),
     body: {
       model: effectiveModel,
       workspace: config.workspace,
@@ -230,6 +271,7 @@ async function ensureThread(chatId, { forceNew = false } = {}) {
       system_prompt: FEISHU_SYSTEM_PROMPT
     }
   });
+  if (signal?.aborted) return null;
 
   const state = {
     ...preservedChatStateFields(existing),
@@ -241,6 +283,20 @@ async function ensureThread(chatId, { forceNew = false } = {}) {
     updatedAt: new Date().toISOString()
   };
   await threadStore.recordThreadOwner(chatId, thread.id);
+  if (signal?.aborted) return null;
+  const previousTask = forceNew && typeof activeTurnTasks !== "undefined"
+    ? activeTurnTasks.get(chatId)
+    : null;
+  if (previousTask) {
+    previousTask.controller?.abort();
+    if (activeTurnTasks.get(chatId) === previousTask) {
+      activeTurnTasks.delete(chatId);
+    }
+  }
+  if (task && !forceNew) {
+    task.threadId = thread.id;
+    task.observing = true;
+  }
   await threadStore.setChat(chatId, state);
   return state;
 }
@@ -269,10 +325,13 @@ async function runPrompt(chatId, prompt, identity) {
     );
     return;
   }
-  const task = { chatId };
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const task = { chatId, threadId: null, observing: false, controller };
   if (hasTasks) activeTurnTasks.set(chatId, task);
   try {
-    const state = await ensureThread(chatId);
+    const state = await ensureThread(chatId, { signal: controller?.signal || null, task });
+    if (!state || controller?.signal.aborted) return;
+    task.threadId = state.threadId;
     const turnReplyToMessageId = replyTarget || state?.replyToMessageId || null;
     const deliveryOptions = { replyToMessageId: turnReplyToMessageId };
     if (state?.activeTurnId) {
@@ -287,7 +346,12 @@ async function runPrompt(chatId, prompt, identity) {
     // creation model if the user ran /model after the thread was created).
     // / 使用 per-chat 模型执行本轮对话（如果用户在创建线程后切换过模型）。
     const effectiveModel = state?.model || config.model;
-    const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
+    task.observing = true;
+    const detail = await runtimeJson(
+      `/v1/threads/${encodeURIComponent(state.threadId)}`,
+      controller ? { signal: controller.signal } : undefined
+    );
+    if (controller?.signal.aborted) return;
     const activeBlock = activeTurnBlock(detail, state);
     if (activeBlock) {
       await sendText(chatId, activeBlock.message, deliveryOptions);
@@ -295,28 +359,49 @@ async function runPrompt(chatId, prompt, identity) {
     }
     const sinceSeq = Number(detail.latest_seq || state.lastSeq || 0);
 
-    const turnResponse = await runtimeJson(
-      `/v1/threads/${encodeURIComponent(state.threadId)}/turns`,
-      {
-        method: "POST",
-        body: {
-          prompt,
-          input_summary: prompt.slice(0, 200),
-          model: effectiveModel,
-          mode: config.mode,
-          allow_shell: config.allowShell,
-          trust_mode: config.trustMode,
-          auto_approve: config.autoApprove
+    let turnResponse;
+    try {
+      turnResponse = await runtimeJson(
+        `/v1/threads/${encodeURIComponent(state.threadId)}/turns`,
+        {
+          method: "POST",
+          ...(controller ? { signal: controller.signal } : {}),
+          body: {
+            prompt,
+            input_summary: prompt.slice(0, 200),
+            model: effectiveModel,
+            mode: config.mode,
+            allow_shell: config.allowShell,
+            trust_mode: config.trustMode,
+            auto_approve: config.autoApprove
+          }
         }
+      );
+    } catch (error) {
+      if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
+        if (controller?.signal.aborted) return;
+        await sendText(
+          chatId,
+          "This thread is busy with another turn or command. Wait for it to finish, then resend your message.",
+          deliveryOptions
+        );
+        return;
       }
-    );
+      throw error;
+    }
 
     const turnId = turnResponse.turn?.id;
+    const isCurrentTask = () =>
+      !controller?.signal.aborted &&
+      (!hasTasks || activeTurnTasks.get(chatId) === task) &&
+      (threadStore.data?.chats?.[chatId]?.threadId ?? state.threadId) === state.threadId;
+    if (!isCurrentTask()) return;
     // A turn the Runtime accepted keeps streaming even when its origin cannot be
     // recorded; its approvals then fail closed and are decided from the TUI.
     if (turnId && actorId) {
       await threadStore.recordTurnOrigin(chatId, state.threadId, turnId, actorId);
     }
+    if (!isCurrentTask()) return;
     await threadStore.patchChat(chatId, {
       activeTurnId: turnId || null,
       activeReplyToMessageId: turnReplyToMessageId,
@@ -324,22 +409,28 @@ async function runPrompt(chatId, prompt, identity) {
       responseText: "",
       updatedAt: new Date().toISOString()
     });
+    if (!isCurrentTask()) return;
     try {
       await sendText(chatId, `Started turn ${turnId || "(unknown)"}`, deliveryOptions);
     } catch (error) {
       console.error("failed to send Feishu turn start notice", errorText(error));
     }
 
-    if (await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq, deliveryOptions)) {
+    if (!isCurrentTask()) return;
+    if (await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq, { ...deliveryOptions, ...(controller ? { signal: controller.signal } : {}) })) {
       await threadStore.finishObservedTurn(chatId, state.threadId, turnId);
     }
+  } catch (error) {
+    const aborted = error?.name === "AbortError" || error?.cause?.name === "AbortError";
+    if (!controller?.signal.aborted || !aborted) throw error;
   } finally {
     if (hasTasks && activeTurnTasks.get(chatId) === task) activeTurnTasks.delete(chatId);
   }
 }
 
-async function reattachActiveTurns(onlyThreadIds = null) {
+async function reattachActiveTurns(onlyThreadIds = null, noticePrefix = "Bridge restarted. ") {
   const tasks = typeof activeTurnTasks === "undefined" ? null : activeTurnTasks;
+  const recoveries = [];
   for (const [chatId, state] of threadStore.listChats()) {
     if (!state?.threadId || !state.activeTurnId) continue;
     if (onlyThreadIds && !onlyThreadIds.has(state.threadId)) continue;
@@ -350,10 +441,14 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         !isAllowed(identity, config.allowlist, config.allowUnlisted)) continue;
     if (threadStore.ownershipPending(chatId, state.threadId)) continue;
     if (!threadStore.ownsThread(chatId, state.threadId)) {
-      await patchTurnCursor(threadStore, chatId, state.threadId, state.activeTurnId, {
-        activeTurnId: null,
-        activeReplyToMessageId: null
-      });
+      recoveries.push(
+        patchTurnCursor(threadStore, chatId, state.threadId, state.activeTurnId, {
+          activeTurnId: null,
+          activeReplyToMessageId: null
+        }).catch((error) => {
+          console.error(`failed to clear unowned Feishu turn ${state.activeTurnId} for ${chatId}`, errorText(error));
+        })
+      );
       continue;
     }
     if (tasks?.has(chatId)) continue;
@@ -363,67 +458,83 @@ async function reattachActiveTurns(onlyThreadIds = null) {
     const sinceSeq = Number(state.lastSeq || 0);
     const replyToMessageId = state.activeReplyToMessageId ?? state.replyToMessageId ?? null;
     const deliveryOptions = { replyToMessageId };
-    const task = { threadId, turnId };
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const task = { threadId, turnId, observing: true, controller };
     tasks?.set(chatId, task);
-    try {
-      const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(threadId)}`);
-      const turns = Array.isArray(detail?.turns) ? detail.turns : null;
-      const savedTurn = turns ? turns.find((turn) => turn?.id === turnId) || null : null;
-      if (turns && !savedTurn) {
-        await sendText(
-          chatId,
-          `Bridge restarted. Recorded turn ${turnId} was not found on ${threadId}.`,
-          deliveryOptions
+    recoveries.push((async () => {
+      try {
+        const detail = await runtimeJson(
+          `/v1/threads/${encodeURIComponent(threadId)}`,
+          controller ? { signal: controller.signal } : undefined
         );
-        await patchTurnCursor(threadStore, chatId, threadId, turnId, {
-          activeTurnId: null,
-          activeReplyToMessageId: null,
-          lastSeq: Number(detail.latest_seq || sinceSeq || 0),
-          responseText: ""
-        });
-        continue;
-      }
-
-      const isRunning = !savedTurn || ["queued", "in_progress"].includes(savedTurn.status);
-      if (isRunning) {
-        await sendText(
-          chatId,
-          `Bridge restarted. Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
-          deliveryOptions
-        );
-      }
-
-      const latestSeq = detail?.latest_seq != null ? Number(detail.latest_seq) : null;
-      const hasReplayEvents = isRunning || latestSeq === null || latestSeq > sinceSeq;
-      let completed = false;
-      if (hasReplayEvents) {
-        completed = await streamTurnEvents(chatId, threadId, turnId, sinceSeq, deliveryOptions);
-      }
-      if (!completed && savedTurn && !isRunning) {
-        const current = await threadStore.getChat(chatId);
-        if (current?.threadId === threadId && current?.activeTurnId === turnId) {
-          const fallbackText = turnOutcomeText({
-            status: savedTurn.status,
-            text: current.responseText || "",
-            error: savedTurn.error || ""
+        if (controller?.signal.aborted) return;
+        const turns = Array.isArray(detail?.turns) ? detail.turns : null;
+        const savedTurn = turns ? turns.find((turn) => turn?.id === turnId) || null : null;
+        if (turns && !savedTurn) {
+          await sendText(
+            chatId,
+            `${noticePrefix}Recorded turn ${turnId} was not found on ${threadId}.`,
+            deliveryOptions
+          );
+          await patchTurnCursor(threadStore, chatId, threadId, turnId, {
+            activeTurnId: null,
+            activeReplyToMessageId: null,
+            lastSeq: Number(detail.latest_seq || sinceSeq || 0),
+            responseText: ""
           });
-          await sendText(chatId, fallbackText, deliveryOptions);
-          completed = true;
+          return;
         }
+
+        const isRunning = !savedTurn || ["queued", "in_progress"].includes(savedTurn.status);
+        if (isRunning) {
+          await sendText(
+            chatId,
+            `${noticePrefix}Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
+            deliveryOptions
+          );
+          if (controller?.signal.aborted) return;
+        }
+
+        const latestSeq = detail?.latest_seq != null ? Number(detail.latest_seq) : null;
+        const hasReplayEvents = isRunning || latestSeq === null || latestSeq > sinceSeq;
+        let completed = false;
+        if (hasReplayEvents) {
+          completed = await streamTurnEvents(chatId, threadId, turnId, sinceSeq, {
+            ...deliveryOptions,
+            ...(controller ? { signal: controller.signal } : {})
+          });
+          if (controller?.signal.aborted) return;
+        }
+        if (!completed && savedTurn && !isRunning) {
+          const current = await threadStore.getChat(chatId);
+          if (current?.threadId === threadId && current?.activeTurnId === turnId) {
+            const fallbackText = turnOutcomeText({
+              status: savedTurn.status,
+              text: current.responseText || "",
+              error: savedTurn.error || ""
+            });
+            await sendText(chatId, fallbackText, deliveryOptions);
+            completed = true;
+          }
+        }
+        if (completed) {
+          await patchTurnCursor(threadStore, chatId, threadId, turnId, {
+            activeTurnId: null,
+            activeReplyToMessageId: null,
+            responseText: ""
+          });
+        }
+      } catch (error) {
+        const aborted = error?.name === "AbortError" || error?.cause?.name === "AbortError";
+        if (!controller?.signal.aborted || !aborted) {
+          console.error(`failed to reattach Feishu turn ${turnId} for ${chatId}`, errorText(error));
+        }
+      } finally {
+        if (tasks?.get(chatId) === task) tasks.delete(chatId);
       }
-      if (completed) {
-        await patchTurnCursor(threadStore, chatId, threadId, turnId, {
-          activeTurnId: null,
-          activeReplyToMessageId: null,
-          responseText: ""
-        });
-      }
-    } catch (error) {
-      console.error(`failed to reattach Feishu turn ${turnId} for ${chatId}`, errorText(error));
-    } finally {
-      if (tasks?.get(chatId) === task) tasks.delete(chatId);
-    }
+    })());
   }
+  await Promise.all(recoveries);
 }
 
 async function streamTurnEvents(chatId, threadId, turnId, sinceSeq, options = {}) {
@@ -438,58 +549,95 @@ async function streamTurnEvents(chatId, threadId, turnId, sinceSeq, options = {}
     current?.threadId === threadId && current?.activeTurnId === turnId
       ? (current.responseText || "")
       : "";
-  return observeTurn({
-    fetchEvents: (seq, signal) => fetch(
-      `${config.runtimeUrl}/v1/threads/${encodeURIComponent(threadId)}/events?since_seq=${seq}`,
-      { headers: authHeaders(), signal }
-    ),
-    threadId,
-    turnId,
-    sinceSeq,
-    responseText: initialResponseText,
-    timeoutMs: config.turnTimeoutMs,
-    saveCursor: (cursor) => patchTurnCursor(
-      threadStore,
-      chatId,
+  const externalSignal = options.signal || null;
+  let cleanupSignal = null;
+  try {
+    return await observeTurn({
+      fetchEvents: (seq, signal) => {
+        cleanupSignal?.();
+        cleanupSignal = null;
+        let fetchSignal = signal;
+        if (externalSignal && typeof AbortController === "function") {
+          const combined = new AbortController();
+          const abortCombined = () => combined.abort();
+          if (signal.aborted || externalSignal.aborted) {
+            combined.abort();
+          } else {
+            signal.addEventListener("abort", abortCombined, { once: true });
+            externalSignal.addEventListener("abort", abortCombined, { once: true });
+            cleanupSignal = () => {
+              signal.removeEventListener("abort", abortCombined);
+              externalSignal.removeEventListener("abort", abortCombined);
+            };
+          }
+          fetchSignal = combined.signal;
+        }
+        return fetch(
+          `${config.runtimeUrl}/v1/threads/${encodeURIComponent(threadId)}/events?since_seq=${seq}`,
+          {
+            headers: authHeaders(),
+            signal: fetchSignal
+          }
+        );
+      },
       threadId,
       turnId,
-      terminalDelivered
-        ? { ...cursor, activeTurnId: null, activeReplyToMessageId: null }
-        : cursor
-    ),
-    onDelta: async (text) => {
-      const now = Date.now();
-      if (text.length <= config.maxReplyChars || now - sentProgressAt <= 15000) return text;
-      const [head, rest] = splitAtCodePoint(text, config.maxReplyChars);
-      await sendText(chatId, head, deliveryOptions);
-      sentProgressAt = now;
-      return rest;
-    },
-    onApproval: (approval) => sendText(
-      chatId,
-      [
-        "Approval required",
-        `tool=${approval.tool_name || "unknown"}`,
-        `approval_id=${approval.approval_id || approval.id}`,
-        approval.description || "",
-        "",
-        `Reply /allow ${approval.approval_id || approval.id}`,
-        `Reply /deny ${approval.approval_id || approval.id}`
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      deliveryOptions
-    ),
-    onTerminal: async (outcome) => {
-      await sendText(chatId, turnOutcomeText(outcome), deliveryOptions);
-      terminalDelivered = true;
-    },
-    onTimeout: () => sendText(
-      chatId,
-      `Turn observation timed out after ${Math.round(config.turnTimeoutMs / 1000)}s.`,
-      deliveryOptions
-    )
-  });
+      sinceSeq,
+      responseText: initialResponseText,
+      timeoutMs: config.turnTimeoutMs,
+      saveCursor: (cursor) => patchTurnCursor(
+        threadStore,
+        chatId,
+        threadId,
+        turnId,
+        terminalDelivered
+          ? { ...cursor, activeTurnId: null, activeReplyToMessageId: null }
+          : cursor
+      ),
+      onDelta: async (text) => {
+        if (externalSignal?.aborted) return text;
+        const now = Date.now();
+        if (text.length <= config.maxReplyChars || now - sentProgressAt <= 15000) return text;
+        const [head, rest] = splitAtCodePoint(text, config.maxReplyChars);
+        await sendText(chatId, head, deliveryOptions);
+        sentProgressAt = now;
+        return rest;
+      },
+      onApproval: (approval) => {
+        if (externalSignal?.aborted) return;
+        return sendText(
+          chatId,
+          [
+            "Approval required",
+            `tool=${approval.tool_name || "unknown"}`,
+            `approval_id=${approval.approval_id || approval.id}`,
+            approval.description || "",
+            "",
+            `Reply /allow ${approval.approval_id || approval.id}`,
+            `Reply /deny ${approval.approval_id || approval.id}`
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          deliveryOptions
+        );
+      },
+      onTerminal: async (outcome) => {
+        if (externalSignal?.aborted) return;
+        await sendText(chatId, turnOutcomeText(outcome), deliveryOptions);
+        terminalDelivered = true;
+      },
+      onTimeout: () => {
+        if (externalSignal?.aborted) return;
+        return sendText(
+          chatId,
+          `Turn observation timed out after ${Math.round(config.turnTimeoutMs / 1000)}s.`,
+          deliveryOptions
+        );
+      }
+    });
+  } finally {
+    cleanupSignal?.();
+  }
 }
 
 async function sendStatus(chatId) {
@@ -544,6 +692,19 @@ async function resumeThread(chatId, args) {
   }
   const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(threadId)}`);
   const existing = await threadStore.getChat(chatId);
+  const previousTask = typeof activeTurnTasks !== "undefined"
+    ? activeTurnTasks.get(chatId)
+    : null;
+  if (existing?.threadId === threadId && previousTask?.observing && previousTask.threadId === threadId) {
+    await sendText(chatId, `Resumed thread ${threadId}`);
+    return;
+  }
+  if (previousTask) {
+    previousTask.controller?.abort();
+    if (activeTurnTasks.get(chatId) === previousTask) {
+      activeTurnTasks.delete(chatId);
+    }
+  }
   await threadStore.setChat(chatId, {
     ...preservedChatStateFields(existing),
     threadId,
@@ -570,23 +731,83 @@ async function interruptActiveTurn(chatId) {
     await sendText(chatId, "No active turn recorded for this chat.");
     return;
   }
-  await runtimeJson(
-    `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(
-      turnId
-    )}/interrupt`,
-    { method: "POST" }
-  );
+  try {
+    await runtimeJson(
+      `/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(
+        turnId
+      )}/interrupt`,
+      { method: "POST" }
+    );
+  } catch (error) {
+    if (error?.status !== 409 || !/No active turn|is not active|is not loaded/i.test(String(error.message || ""))) {
+      throw error;
+    }
+    let unconfirmed = false;
+    if (state.activeTurnId) {
+      if (!activeTurnTasks.has(chatId)) await reattachActiveTurns(new Set([state.threadId]), "");
+      const chat = await threadStore.getChat(chatId);
+      if (chat?.threadId !== state.threadId) return;
+      unconfirmed = chat.activeTurnId === turnId;
+    }
+    let unchecked = false;
+    if (!unconfirmed) {
+      try {
+        const latest = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
+        unconfirmed = latestRunningTurn(latest)?.id === turnId;
+      } catch (readError) {
+        console.warn(`failed to check Feishu turn ${turnId} after an interrupt conflict`, errorText(readError));
+        unchecked = true;
+      }
+      if ((await threadStore.getChat(chatId))?.threadId !== state.threadId) return;
+    }
+    await sendText(
+      chatId,
+      unchecked
+        ? `Turn ${turnId} could not be interrupted, and the runtime could not be checked just now. Send /interrupt to try again.`
+        : unconfirmed
+        ? `Turn ${turnId} could not be interrupted, and its result is not confirmed yet. Send /interrupt to try again, or /new to start over.`
+        : `Turn ${turnId} is no longer running.`,
+      { replyToMessageId: state.replyToMessageId || null }
+    );
+    return;
+  }
   await patchTurnCursor(threadStore, chatId, state.threadId, turnId, {});
   await sendText(chatId, `Interrupt requested for ${turnId}`);
 }
 
-async function compactThread(chatId) {
-  const state = await ensureThread(chatId);
-  const result = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/compact`, {
-    method: "POST",
-    body: { reason: "phone bridge request" }
-  });
-  await sendText(chatId, `Compaction started: ${result.turn?.id || "unknown turn"}`);
+async function compactThread(chatId, identity = null) {
+  const deliveryOptions = identity?.messageId ? { replyToMessageId: identity.messageId } : undefined;
+  const current = await threadStore.getChat(chatId);
+  if ((typeof activeTurnTasks !== "undefined" && activeTurnTasks.has(chatId)) || current?.activeTurnId) {
+    await sendText(
+      chatId,
+      "This chat already has an active turn or pending reply delivery. Wait for it to finish or send /interrupt.",
+      deliveryOptions
+    );
+    return;
+  }
+  if (!current?.threadId) {
+    await sendText(chatId, "No runtime thread recorded for this chat.", deliveryOptions);
+    return;
+  }
+  threadStore.requireOwnedThread(chatId, current.threadId);
+  try {
+    const result = await runtimeJson(`/v1/threads/${encodeURIComponent(current.threadId)}/compact`, {
+      method: "POST",
+      body: { reason: "phone bridge request" }
+    });
+    await sendText(chatId, `Compaction started: ${result.turn?.id || "unknown turn"}`, deliveryOptions);
+  } catch (error) {
+    if (error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
+      await sendText(
+        chatId,
+        "This thread is busy with another turn or command. Wait for it to finish, then send /compact again.",
+        deliveryOptions
+      );
+      return;
+    }
+    throw error;
+  }
 }
 
 async function decideApproval(chatId, action, identity) {
@@ -652,7 +873,8 @@ async function sendText(chatId, text, options = {}) {
   }
 
   let canReply = Boolean(replyMessage);
-  for (const chunk of splitMessage(text, config.maxReplyChars)) {
+  const chunks = splitMessage(text, config.maxReplyChars).filter((chunk) => chunk.trim().length > 0);
+  for (const chunk of chunks) {
     const body = {
       msg_type: "text",
       content: JSON.stringify({ text: chunk })

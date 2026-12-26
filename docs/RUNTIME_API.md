@@ -1583,10 +1583,14 @@ Engine's environment adds a `fixture` agent for end-to-end proofs.
 Agent View. `search` matches thread `id`, `title`, and `model` (and, when the
 title is unset, the latest turn's input summary — the displayed title). It
 does not scan turn or item bodies: `preview` is filled only after a match, so
-a dashboard keystroke is not a whole-store read per thread. Each item includes
+a dashboard keystroke is not a whole-store read per thread. After the indexes
+warm up, the API looks up the turns for each matching thread directly. If the
+latest completed prompt lacks a timestamp, its time stays unknown even when an
+older prompt has a timestamp. Each item includes
 `id`, `title`, `preview`, `model`, `mode`, `archived`, `updated_at`,
 `latest_turn_id`, `latest_turn_status`, `parent_thread_id` when the thread
 was forked from another (absent on threads forked before the field existed),
+`latest_turn_imported: true` when the latest turn was copied from earlier work,
 and optional `last_prompt_at` with the RFC 3339 timestamp of the latest
 recorded user prompt or accepted steer. The bounded lookup skips turns
 without indexed message items and omits the field when it cannot establish a
@@ -1689,9 +1693,22 @@ reads `Session "<title>" finished` (or `failed`, `stopped`, `interrupted`) and
   "pull_request_lookup": "skipped",
   "origin_turn_id": "turn_…",
   "terminal_seq": 17,
-  "finished_at": "2026-12-13T10:00:00Z"
+  "finished_at": "2026-12-13T10:00:00Z",
+  "workspace": "/repo/.codewhale-worktrees/widgets/codex-agent-parser-1a2b",
+  "branch": "codex/agent-parser-1a2b",
+  "base_revision": "0123456789abcdef0123456789abcdef01234567",
+  "head_revision": "89abcdef0123456789abcdef0123456789abcdef"
 }
 ```
+
+`workspace`, `branch`, `base_revision` and `head_revision` are present only when
+the child worked in a folder of its own. `base_revision` is the commit the
+folder started from, or the later commit it now shares with the parent after a
+rebase, so a diff against it shows the child's committed and uncommitted
+changes; it is `null` when neither is known.
+`head_revision` is the commit that folder was on when the outcome was saved; it
+does not cover uncommitted changes. The folder can be removed later, so a client
+checks it before offering it.
 
 `state` is `completed`, `failed`, `cancelled`, `interrupted` or
 `budget_exhausted`. `child_thread_id`, `pull_request` and `origin_turn_id` may
@@ -1712,6 +1729,21 @@ lookup. When `thread_pull_request_refs` is `true`, `PUT
 pull request that agrees with `repository` and `number`. `state` is `open`
 (default), `draft`, `merged` or `closed`. Summary rows and the thread record
 carry it as `pull_request`. Forks do not inherit it.
+
+When `thread_child_outcome_close` is `true`, an outcome stays open until a
+person closes it. Finishing, approving, merging a pull request or reconnecting
+never closes one.
+
+- `GET /v1/child-outcomes` returns `{"outcomes": [{"thread_id", "item"}],
+  "closed_agent_ids": []}`: each child's latest open outcome, newest first and
+  at most 200, and the children whose outcome was closed, the most recent 1024.
+  Open outcomes of archived or deleted homes are left out, as are open outcomes
+  posted before this capability existed; those can still be closed.
+- `POST /v1/threads/{id}/outcomes/{item_id}/close` sets
+  `metadata.child_outcome.closed_at`, emits `item.completed` with the updated
+  item and returns `{"item": …}`. Repeating it returns the same item. An
+  `item_id` that is not an outcome of that thread is `404`. A child that runs
+  again and settles posts a new, open outcome.
 
 ### Conversation modes
 
@@ -1934,6 +1966,18 @@ identity, so changing an image under the same operation key conflicts.
 Compaction can summarize older context; retaining the original attachment does
 not promise that every later model request includes it. Image pixels are not
 subject to text-secret redaction.
+
+When `capabilities.thread_turn_expected_revision` is `true`, a turn may carry
+`expected_revision`: the `revision` read from `GET /v1/git` for that thread. It
+covers `HEAD`, the index and the working files, so a commit or staging alone
+also counts as a change. The check runs just before the turn is admitted and is
+not atomic with it. If the files no longer match, the turn is refused with
+`409 workspace_revision_changed`; if they cannot be compared, with
+`409 workspace_revision_unavailable`. Nothing is sent in either case. Omit the
+field to send anyway. A retry of a turn already accepted under the same
+`operation_key` returns that turn, even when its own work has since changed the
+files. Only this endpoint reads the field; steer and retry ignore it, and so do
+older Runtimes, so check the capability first.
 
 `operation_key` is an optional idempotency key for clients that may lose an
 HTTP response after the Runtime accepted a turn. It is scoped to the current
@@ -3607,6 +3651,12 @@ client probed `/v1/models`, `/v1/runtime/models`, and `/v1/runtime/providers`
 (all correctly 404) and concluded the capability did not exist.
 
 ### `GET /v1/providers`
+
+The response includes `catalog_revision` and `public_catalog`. When the
+revision changes, reload the provider names and the model pages for each
+connected route. The Engine checks codewhale.net for new model listings
+and verifies signed provider updates separately. Use `id` and
+`model_provider_id` for selection even if a display name changes.
 
 ```json
 {

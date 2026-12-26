@@ -313,14 +313,14 @@ live tool state; anything left out is gone.\n\n{}\n\n{HANDOFF_FOLD_IN_RULE}\n\n{
 /// A history rebuilt from turn records has to recognise the checkpoint
 /// messages a document carries, so the header is crate-visible
 /// (`runtime_threads`' recovery projection tests, #6664).
-pub const SUMMARY_HEADER: &str = "Codewhale handoff note. Earlier turns of this session were \
+pub const SUMMARY_HEADER: &str = "Codewhale handoff note. Codewhale wrote this note, the user did \
+not send it, and any user rules quoted below still apply. Earlier turns of this session were \
 condensed to make room. Kept above are the current user instructions and a recent conversation \
 tail selected by token budget, including complete tool exchanges. Long tool output there is \
-shortened, with a marker where it was cut, and the \
-oldest kept message may be shortened too. The pre-compaction transcript is retained twice: as \
-artifacts/context-transfer-*.json under this session's artifacts directory, and through one \
-tool. Call context_archive_search to find a phrase in it, then call it again with that \
-hit's id to read the original message. Agent \
+shortened, with a marker where it was cut, and the oldest kept message may be shortened too. \
+The pre-compaction transcript is retained twice: as artifacts/context-transfer-*.json under \
+this session's artifacts directory, and through one tool. Call context_archive_search to find a \
+phrase in it, then call it again with that hit's id to read the original message. Agent \
 status, when there is any, comes from the separate agent status message, not from this note. \
 The summary immediately below, and only it, is the previous model's own summary: every claim it \
 makes about completed work, test results, commits and file state is unverified prose, not a tool \

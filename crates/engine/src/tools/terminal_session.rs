@@ -23,7 +23,7 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -74,6 +74,9 @@ pub struct TerminalSession {
     /// clones keep the pty alive; nothing else clones the master.
     master: Box<dyn portable_pty::MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send>,
+    reader: std::thread::JoinHandle<()>,
+    exit: Option<portable_pty::ExitStatus>,
+    drain_until: Instant,
     output: Arc<Mutex<OutputBuffer>>,
     read_cursor: u64,
     command: Option<CommandState>,
@@ -446,7 +449,7 @@ fn create_session(
         .map_err(|e| format!("failed to write PTY: {e}"))?;
     let output = Arc::new(Mutex::new(OutputBuffer::default()));
     let reader_output = Arc::clone(&output);
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         let mut reader = reader;
         let mut buf = [0u8; 8192];
         loop {
@@ -488,6 +491,9 @@ fn create_session(
         writer: Arc::new(Mutex::new(writer)),
         master: pair.master,
         child,
+        reader,
+        exit: None,
+        drain_until: Instant::now(),
         output,
         read_cursor: 0,
         command: None,
@@ -640,10 +646,13 @@ fn output_snapshot(session: &TerminalSession) -> String {
 }
 
 #[cfg(unix)]
-fn take_output(session: &mut TerminalSession) -> String {
+fn take_output(session: &mut TerminalSession, done: &mut Option<(i32, String)>) -> String {
     let Ok(output) = session.output.lock() else {
         return String::new();
     };
+    if let (Some(_), Some(cmd), None) = (&session.exit, &session.command, &done) {
+        *done = parse_completion_marker(&output.text(), &cmd.marker);
+    }
     let chunk = output.read_since(session.read_cursor, usize::MAX);
     session.read_cursor = output.total;
     String::from_utf8_lossy(&chunk.bytes).into_owned()
@@ -699,6 +708,9 @@ pub fn session_exit_status(
 /// [`session_exit_status`].
 #[cfg(unix)]
 pub fn kill_session(session: &mut TerminalSession) -> Result<(), String> {
+    if matches!(session_exit_status(session), Ok(Some(_))) {
+        return Ok(());
+    }
     session
         .child
         .kill()
@@ -1293,6 +1305,31 @@ fn wait_session(session: &mut TerminalSession, timeout: Duration) -> (Option<(i3
     }
 }
 
+#[cfg(unix)]
+fn poll(pty: &SharedSession, marker: bool) -> Result<MutexGuard<'_, TerminalSession>, ToolError> {
+    loop {
+        let mut s = pty
+            .lock()
+            .map_err(|_| ToolError::execution_failed("terminal session lock poisoned"))?;
+        if s.exit.is_none() && (!marker || completion(&s).is_none()) {
+            s.exit = session_exit_status(&mut s).map_err(ToolError::execution_failed)?;
+            s.drain_until = Instant::now() + Duration::from_millis(100);
+        }
+        let ttl = s.drain_until.saturating_duration_since(Instant::now());
+        if s.exit.is_none() || s.reader.is_finished() || ttl.is_zero() {
+            return Ok(s);
+        }
+        drop(s);
+        std::thread::sleep(ttl.min(Duration::from_millis(5)));
+    }
+}
+
+#[cfg(unix)]
+fn rejected(s: &mut TerminalSession) -> ToolResult {
+    s.command = None;
+    session_result_with_status(s, None, false, Some("exited"))
+}
+
 /// Wait without monopolizing the per-session lock. `terminal_send` and
 /// `terminal_cancel` must be able to acquire the lock while a foreground
 /// command is active; otherwise interactive input and cancellation deadlock
@@ -1305,9 +1342,10 @@ fn wait_shared_session(
     let deadline = Instant::now() + timeout;
     loop {
         let done = {
-            let session = session
-                .lock()
-                .map_err(|_| ToolError::execution_failed("terminal session lock poisoned"))?;
+            let session = poll(session, true)?;
+            if session.exit.is_some() {
+                return Ok((completion(&session), false));
+            }
             completion(&session)
         };
         if let Some(done) = done {
@@ -1330,11 +1368,12 @@ fn wait_shared_session(
 /// foreground group is not the shell's own, so a re-interrupt cannot flush or
 /// abort a sentinel the shell is about to run.
 #[cfg(unix)]
-fn cancel_shared_session(session: &SharedSession) -> Result<(i32, String), ToolError> {
+fn cancel_shared_session(pty: &SharedSession) -> Result<(Option<(i32, String)>, bool), ToolError> {
     let command_id = {
-        let session = session
-            .lock()
-            .map_err(|_| ToolError::execution_failed("terminal session lock poisoned"))?;
+        let session = poll(pty, false)?;
+        if session.exit.is_some() {
+            return Ok((None, true));
+        }
         if session.command.is_none() || completion(&session).is_some() {
             return Err(ToolError::execution_failed(
                 "terminal session has no running foreground command",
@@ -1354,11 +1393,10 @@ fn cancel_shared_session(session: &SharedSession) -> Result<(i32, String), ToolE
 
     loop {
         std::thread::sleep(CANCEL_SENTINEL_RETRY_INTERVAL);
-        let session = session
-            .lock()
-            .map_err(|_| ToolError::execution_failed("terminal session lock poisoned"))?;
-        if let Some(done) = completion(&session) {
-            return Ok(done);
+        let session = poll(pty, true)?;
+        let done = completion(&session);
+        if done.is_some() || session.exit.is_some() {
+            return Ok((done, false));
         }
         if Instant::now() >= deadline {
             return Err(ToolError::execution_failed(
@@ -1395,16 +1433,24 @@ fn session_result(
 #[cfg(unix)]
 fn session_result_with_status(
     session: &mut TerminalSession,
-    done: Option<(i32, String)>,
+    mut done: Option<(i32, String)>,
     timed_out: bool,
     status_override: Option<&str>,
 ) -> ToolResult {
-    let raw = take_output(session);
+    if session.durable.state == DurableTerminalState::Reset {
+        return ToolResult::error("Terminal session was reset.");
+    }
+    let rejected = status_override == Some("exited");
+    let raw = take_output(session, &mut done);
+    let exit = session.exit.as_ref().filter(|_| done.is_none());
     let cleaned = clean_pty_output(&raw, session.command.as_ref());
     let stdout = prune_output(&cleaned);
     let finished = done.is_some();
     let (exit_code, cwd) = done.map_or((None, String::new()), |(code, cwd)| (Some(code), cwd));
-    let status = status_override.unwrap_or(if timed_out {
+    let exit_code = exit.map(|e| e.exit_code() as i32).or(exit_code);
+    let status = status_override.unwrap_or(if exit.is_some() {
+        "exited"
+    } else if timed_out {
         "timed_out"
     } else if finished {
         "completed"
@@ -1419,7 +1465,9 @@ fn session_result_with_status(
     } else {
         cwd.clone()
     };
-    session.durable.state = if timed_out || !finished {
+    session.durable.state = if exit.is_some() {
+        DurableTerminalState::Failed
+    } else if timed_out || !finished {
         DurableTerminalState::Running
     } else if exit_code == Some(0) {
         DurableTerminalState::Idle
@@ -1438,21 +1486,28 @@ fn session_result_with_status(
             "updated_at": record.updated_at,
         })
     });
-    let content = json!({
+    let mut content = json!({
         "stdout": stdout,
         "exit_code": exit_code,
         "cwd": effective_cwd,
         "status": status,
         "session": session.durable.name,
         "session_id": session.durable.session_id,
-    })
-    .to_string();
+    });
+    if let Some(exit) = exit {
+        content["message"] = json!(if rejected {
+            "Shell exited. Request not executed. Use terminal_reset."
+        } else {
+            "Shell exited. Use terminal_reset."
+        });
+        content["signal"] = json!(exit.signal());
+    }
     ToolResult {
-        content,
+        content: content.to_string(),
         // A successful send while the command is still running is itself a
         // successful tool operation. Completed commands still report their
         // real exit status, and timeouts remain unsuccessful.
-        success: status == "canceled" || (!timed_out && (!finished || exit_code == Some(0))),
+        success: !rejected && !timed_out && (status == "canceled" || exit_code.unwrap_or(0) == 0),
         metadata: Some(json!({
             "status": status,
             "exit_code": exit_code,
@@ -1561,9 +1616,10 @@ impl ToolSpec for TerminalRunTool {
             let timeout = timeout_secs(&input, "timeout_secs")?;
             return tokio::task::spawn_blocking(move || {
                 {
-                    let mut session = session.lock().map_err(|_| {
-                        ToolError::execution_failed("terminal session lock poisoned")
-                    })?;
+                    let mut session = poll(&session, false)?;
+                    if session.exit.is_some() {
+                        return Ok(rejected(&mut session));
+                    }
                     start_command(&mut session, &command).map_err(ToolError::execution_failed)?;
                 }
                 let (done, timed_out) = wait_shared_session(&session, timeout)?;
@@ -1607,17 +1663,29 @@ impl ToolSpec for TerminalSendTool {
                 .map_err(ToolError::execution_failed)?;
             let wait = Duration::from_millis(optional_u64(&input, "wait_ms", 250)?.min(60_000));
             return tokio::task::spawn_blocking(move || {
+                let previous;
                 {
-                    let session = session.lock().map_err(|_| {
-                        ToolError::execution_failed("terminal session lock poisoned")
-                    })?;
+                    let mut session = poll(&session, false)?;
+                    if session.exit.is_some() {
+                        return Ok(rejected(&mut session));
+                    }
+                    previous = completion(&session).is_some();
                     write_raw_input(&session, &text)
                         .map_err(|error| ToolError::execution_failed(error.to_string()))?;
                 }
-                std::thread::sleep(wait);
-                let mut session = session
-                    .lock()
-                    .map_err(|_| ToolError::execution_failed("terminal session lock poisoned"))?;
+                let deadline = Instant::now() + wait;
+                let mut session = loop {
+                    let guard = poll(&session, false)?;
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if guard.exit.is_some() || left.is_zero() {
+                        break guard;
+                    }
+                    drop(guard);
+                    std::thread::sleep(left.min(Duration::from_millis(25)));
+                };
+                if previous && session.exit.is_some() {
+                    session.command = None;
+                }
                 let done = completion(&session);
                 Ok(session_result(&mut session, done, false))
             })
@@ -1694,10 +1762,14 @@ impl ToolSpec for TerminalCancelTool {
             let session = find(&context.state_namespace, &name, &context.workspace)
                 .map_err(ToolError::execution_failed)?;
             return tokio::task::spawn_blocking(move || {
-                let done = cancel_shared_session(&session)?;
-                let mut session = session
-                    .lock()
-                    .map_err(|_| ToolError::execution_failed("terminal session lock poisoned"))?;
+                let (done, refused) = cancel_shared_session(&session)?;
+                let mut session = poll(&session, false)?;
+                let Some(done) = done else {
+                    if refused {
+                        return Ok(rejected(&mut session));
+                    }
+                    return Ok(session_result(&mut session, None, false));
+                };
                 let mut result =
                     session_result_with_status(&mut session, Some(done), false, Some("canceled"));
                 if let Some(metadata) = result.metadata.as_mut() {
@@ -1744,7 +1816,7 @@ impl ToolSpec for TerminalResetTool {
             return tokio::task::spawn_blocking(move || {
                 let mut previous = None;
                 if let Ok(mut old) = old.lock() {
-                    let _ = old.child.kill();
+                    let _ = kill_session(&mut old);
                     old.durable.state = DurableTerminalState::Reset;
                     old.durable.updated_at = chrono::Utc::now().to_rfc3339();
                     let _ = persist_durable(&old.durable_path, &old.durable);
@@ -1894,6 +1966,166 @@ mod tests {
         start_command(&mut session, command).unwrap();
         let (done, timed_out) = wait_session(&mut session, timeout);
         session_result(&mut session, done, timed_out)
+    }
+
+    fn exit_context(workspace: &DockWorkspace) -> ToolContext {
+        ToolContext::new(workspace.path())
+            .with_elevated_sandbox_policy(codewhale_sandbox::SandboxPolicy::DangerFullAccess)
+    }
+
+    async fn check_exit(
+        tool: &dyn ToolSpec,
+        input: serde_json::Value,
+        context: &ToolContext,
+        code: u32,
+        success: bool,
+    ) -> serde_json::Value {
+        let start = Instant::now();
+        let result = tool.execute(input, context).await.unwrap();
+        let elapsed = start.elapsed();
+        let body: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        let meta = result.metadata.unwrap();
+        let record = load_durable(Path::new(meta["state_path"].as_str().unwrap()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            body["status"], "exited",
+            "{elapsed:?} {body} {:?}",
+            record.state
+        );
+        assert_eq!(body["exit_code"], code);
+        assert!(result.content.contains("terminal_reset"));
+        assert_eq!(meta["status"], body["status"]);
+        assert_eq!(meta["exit_code"], code);
+        assert_ne!(meta["canceled"], true);
+        assert_eq!(record.state, DurableTerminalState::Failed);
+        assert_eq!(result.success, success);
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+        body
+    }
+
+    #[tokio::test]
+    async fn shell_exit_01_03_08_09_keeps_tail_and_reset_recovers() {
+        let workspace = DockWorkspace::new();
+        let context = exit_context(&workspace);
+        let run = json!({"command": "printf 'tail-%s' 37; exit 3", "timeout_secs": 6});
+        let body = check_exit(&TerminalRunTool, run.clone(), &context, 3, false).await;
+        assert!(
+            body["stdout"].as_str().unwrap().contains("tail-37"),
+            "{body}"
+        );
+        TerminalResetTool
+            .execute(json!({"session":"term-1"}), &context)
+            .await
+            .unwrap();
+        let next = TerminalRunTool
+            .execute(
+                json!({"command":"printf after", "timeout_secs":6}),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert!(next.success && next.content.contains("after"));
+        let again = check_exit(&TerminalRunTool, run, &context, 3, false).await;
+        assert_ne!(body["session_id"], again["session_id"]);
+    }
+
+    #[tokio::test]
+    async fn shell_exit_04_05_06_refuses_writes_after_completion() {
+        let workspace = DockWorkspace::new();
+        let context = exit_context(&workspace);
+        let shell = workspace.session("term-1");
+        assert!(
+            TerminalRunTool
+                .execute(json!({"command":"true"}), &context)
+                .await
+                .unwrap()
+                .success
+        );
+        write_raw_input(&shell.lock().unwrap(), b"exit 0\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session_exit_status(&mut shell.lock().unwrap())
+            .unwrap()
+            .is_none()
+        {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for (tool, input) in [
+            (
+                &TerminalRunTool as &dyn ToolSpec,
+                json!({"command":"echo never","timeout_secs":6}),
+            ),
+            (
+                &TerminalSendTool,
+                json!({"session":"term-1","text":"never\n"}),
+            ),
+            (&TerminalCancelTool, json!({"session":"term-1"})),
+        ] {
+            let body = check_exit(tool, input, &context, 0, false).await;
+            assert!(body["message"].as_str().unwrap().contains("not executed"));
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_exit_cleanup_counts_an_already_exited_shell() {
+        let workspace = DockWorkspace::new();
+        let context = exit_context(&workspace);
+        let run = json!({"command": "exit 3", "timeout_secs": 6});
+        check_exit(&TerminalRunTool, run, &context, 3, false).await;
+        assert_eq!(
+            kill_owner_sessions(workspace.path(), &context.state_namespace),
+            Ok(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_exit_11_send_ignores_previous_completion() {
+        let workspace = DockWorkspace::new();
+        let context = exit_context(&workspace);
+        assert!(
+            TerminalRunTool
+                .execute(json!({"command":"true"}), &context)
+                .await
+                .unwrap()
+                .success
+        );
+        let input = json!({"session":"term-1","text":"exit 4\n","wait_ms":6000});
+        check_exit(&TerminalSendTool, input, &context, 4, false).await;
+    }
+
+    #[tokio::test]
+    async fn shell_exit_07_08_wait_does_not_wait_for_background_child() {
+        let workspace = DockWorkspace::new();
+        let context = exit_context(&workspace);
+        let input = json!({"command":"read answer; trap '' HUP; sleep 6 & printf 'tail-%s' 42; exit 9","timeout_secs":1});
+        let result = TerminalRunTool.execute(input, &context).await.unwrap();
+        assert_eq!(result.metadata.unwrap()["status"], "timed_out");
+        let shell = workspace.session("term-1");
+        write_raw_input(&shell.lock().unwrap(), b"go\n").unwrap();
+        let input = json!({"session":"term-1","timeout_secs":6});
+        let body = check_exit(&TerminalWaitTool, input, &context, 9, false).await;
+        assert!(
+            body["stdout"].as_str().unwrap().contains("tail-42"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_exit_02_10_reports_process_status() {
+        for (command, code, signaled) in [
+            ("set -e; false", 1, false),
+            ("exec /bin/sh -c 'exit 7'", 7, false),
+            ("kill -KILL $$", 1, true),
+            ("exit 130", 130, false),
+            ("exit 0", 0, false),
+        ] {
+            let workspace = DockWorkspace::new();
+            let input = json!({"command":command,"timeout_secs":6});
+            let context = exit_context(&workspace);
+            let body = check_exit(&TerminalRunTool, input, &context, code, code == 0).await;
+            assert_eq!(body["signal"].is_string(), signaled, "{body}");
+        }
     }
 
     #[test]
@@ -2108,7 +2340,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         let done = cancel_shared_session(&session).unwrap();
         let result = handle.join().unwrap();
-        assert_eq!(done.0, 130);
+        assert_eq!(done.0.unwrap().0, 130);
         assert_eq!(result.metadata.as_ref().unwrap()["exit_code"], 130);
         assert!(
             run(&session, "printf alive", Duration::from_secs(3))

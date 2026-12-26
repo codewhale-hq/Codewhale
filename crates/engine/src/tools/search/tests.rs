@@ -554,6 +554,98 @@ fn double_star_without_a_directory_boundary_is_a_string_prefix() {
     assert!(!matches_glob("src/other.rs", "src/test_**"));
 }
 
+#[test]
+fn wildcards_before_double_star_match_directories() {
+    assert!(matches_glob("packages/web/src/b.ts", "packages/*/src/**"));
+    assert!(matches_glob(
+        "packages/web/src/b.ts",
+        "packages/*/src/**/*.ts"
+    ));
+    assert!(matches_glob(
+        "packages/web/src/a/b.ts",
+        "packages/*/src/**/*.ts"
+    ));
+    assert!(matches_glob("src1/a/file.rs", "src?/**/file.rs"));
+    assert!(matches_glob("src/test_foo.rs", "s*/test_**"));
+    assert!(matches_glob(
+        "packages/web/src/a_test.ts",
+        "packages/*/**_test.ts"
+    ));
+    assert!(matches_glob(
+        "packages/web/src/test/a.ts",
+        "packages/*/src/**/test/**"
+    ));
+    assert!(matches_glob(
+        "packages/web/src/a/test/b.ts",
+        "packages/*/src/**/test/*.ts"
+    ));
+
+    assert!(matches_glob("a.ts", "/**/*.ts"));
+    assert!(matches_glob("src/a.ts", "/**/*.ts"));
+    assert!(matches_glob("src/a.ts", "/**/src/*.ts"));
+    assert!(!matches_glob("src/a.rs", "/**/*.ts"));
+
+    assert!(!matches_glob("packages/web/src.ts", "packages/*/src/**"));
+    assert!(!matches_glob("packages/web/srcs/a.ts", "packages/*/src/**"));
+    assert!(!matches_glob("src/main.rs", "src/*/**"));
+    assert!(!matches_glob("src1/notfile.rs", "src?/**/file.rs"));
+    assert!(!matches_glob("a/x/b/y/noc", "a/*/**/b/*/**/c"));
+    assert!(!matches_glob("src/data.ts", "src/**/a.ts"));
+    assert!(!matches_glob("lib/abc/x/file.rs", "*/**/a*"));
+    assert!(!matches_glob("web/b/x.ts", "*/**/b/**/b"));
+    assert!(!matches_glob(
+        "packages/web/src/xtest/b.ts",
+        "packages/*/src/**/test/*.ts"
+    ));
+    assert!(!matches_glob(
+        "packages/web/src/ui/test/fixtures/test_data/helper.ts",
+        "packages/*/src/**/test/**/test_*.ts"
+    ));
+    assert!(!matches_glob("lib/x/y/abc/z/file.rs", "*/**/**/a*"));
+    assert!(!matches_glob(
+        "top/a/x/b/y/c_dir/foo.ts",
+        "**/a*/**/b/**/c*.ts"
+    ));
+    assert!(!matches_glob("a/x/b/y/c/d", "a*/**/b/**/c??"));
+    assert!(matches_glob("src/test_foo/a/b.rs", "src/test_**/a/b.rs"));
+    assert!(!matches_glob("src/test_foo/xa/b.rs", "src/test_**/a/b.rs"));
+    assert!(matches_glob("foo1/x/bar/baz", "foo**/bar/baz"));
+    let repeated_slashes = "/**/".repeat(8000);
+    assert!(!matches_glob("x", &format!("{repeated_slashes}y")));
+    assert!(matches_glob("x", &format!("{repeated_slashes}x")));
+}
+
+#[tokio::test]
+async fn grep_files_applies_globs_with_a_wildcard_before_double_star() {
+    let tmp = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    for dir in ["packages/web/src/ui", "packages/web/docs"] {
+        fs::create_dir_all(tmp.path().join(dir)).expect("mkdir");
+        fs::write(tmp.path().join(dir).join("a.ts"), "needle\n").expect("write");
+    }
+
+    for (filter, expected) in [
+        ("include", "packages/web/src/ui/a.ts"),
+        ("exclude", "packages/web/docs/a.ts"),
+    ] {
+        let result = GrepFilesTool
+            .execute(
+                json!({"pattern": "needle", filter: ["packages/*/src/**"]}),
+                &ctx,
+            )
+            .await
+            .expect("execute");
+        let parsed: Value = serde_json::from_str(&result.content).unwrap();
+        let matches = parsed["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1, "{filter}: {parsed}");
+        assert_eq!(
+            matches[0]["file"].as_str().unwrap().replace('\\', "/"),
+            expected,
+            "{filter}: {parsed}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn grep_files_include_directory_glob_matches_nested_files() {
     let tmp = tempdir().expect("tempdir");
@@ -644,6 +736,20 @@ fn pathological_globs_stay_bounded() {
     let repeated = format!("{}x/b", "**/".repeat(10));
     assert!(matches_glob(&deep, &repeated));
     assert!(!matches_glob(&format!("{}x/c", "d/".repeat(30)), &repeated));
+
+    let wild_heads = format!("{}x/b", "*/**/".repeat(10));
+    assert!(matches_glob(&deep, &wild_heads));
+    assert!(!matches_glob(
+        &format!("{}x/c", "d/".repeat(30)),
+        &wild_heads
+    ));
+
+    let many_dirs = format!("{}f.ts", "dir/".repeat(300));
+    for absent in ["**/absent/**/x/y", "**/abs*t/**/x/y", "**/abs*t/**"] {
+        for (i, _) in many_dirs.match_indices('/') {
+            assert!(!matches_glob(&many_dirs[..i], absent));
+        }
+    }
 
     let deep_nesting = format!("{}x{}", "{".repeat(8000), ",y}".repeat(8000));
     assert!(!matches_glob("x", &deep_nesting));
@@ -877,6 +983,76 @@ async fn test_grep_blocking_wrapper_cancels_worker_on_timeout() {
 }
 
 #[tokio::test]
+async fn grep_files_returns_the_matches_found_before_time_ran_out() {
+    const CHECKS_PER_FILE: usize = 3;
+
+    let tmp = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    let names = ["a.txt", "b.txt", "c.txt"];
+    for name in names {
+        fs::write(tmp.path().join(name), "needle one\nneedle two\n").expect("write");
+    }
+    let checks_in_full_search = names.len() * CHECKS_PER_FILE;
+
+    for mode in ["matches", "files_only", "count"] {
+        for stop_at in 0..=checks_in_full_search {
+            let checks = std::cell::Cell::new(0);
+            let result = GrepFilesTool
+                .search_until(
+                    json!({"pattern": "needle", "mode": mode, "context_lines": 1}),
+                    &ctx,
+                    move |_| checks.replace(checks.get() + 1) == stop_at,
+                )
+                .await
+                .expect("running out of time must not lose the matches");
+            let parsed: Value = serde_json::from_str(&result.content).unwrap();
+            let case = format!("{mode} stopped at check {stop_at}: {parsed}");
+
+            let lines_read = stop_at - stop_at.div_ceil(CHECKS_PER_FILE);
+            let files_matched = (stop_at + 1) / CHECKS_PER_FILE;
+            let (list, listed) = match mode {
+                "matches" => ("matches", lines_read),
+                "files_only" => ("files", files_matched),
+                _ => ("counts", files_matched),
+            };
+            assert_eq!(parsed[list].as_array().unwrap().len(), listed, "{case}");
+            if mode != "files_only" {
+                assert_eq!(parsed["total_matches"], json!(lines_read), "{case}");
+            }
+            assert_eq!(
+                parsed["files_searched"],
+                json!(stop_at / CHECKS_PER_FILE),
+                "{case}"
+            );
+
+            let partial = stop_at < checks_in_full_search;
+            assert!(result.success, "{case}");
+            assert_eq!(parsed["truncated"], json!(partial), "{case}");
+            assert!(parsed.get("max_results").is_none(), "{case}");
+            assert_eq!(
+                result.content.starts_with(r#"{"partial":true,"#),
+                partial,
+                "{case}"
+            );
+            assert_eq!(
+                parsed["note"]
+                    .as_str()
+                    .is_some_and(|note| note.starts_with("timed out, partial")),
+                partial,
+                "{case}"
+            );
+            assert_eq!(
+                result.metadata,
+                partial.then(|| {
+                    json!({"partial": true, "stopped_after_secs": parsed["stopped_after_secs"]})
+                }),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_grep_files_clamps_oversized_max_results() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
@@ -1032,4 +1208,53 @@ async fn grep_files_skips_codewhale_credential_files_and_refuses_hardlink_and_sw
             );
         }
     }
+}
+
+#[test]
+fn a_walk_resolves_the_credential_paths_once() {
+    let tmp = tempdir().expect("tempdir");
+    for dir in 0..4 {
+        let dir = tmp.path().join(format!("dir{dir}"));
+        fs::create_dir(&dir).expect("mkdir");
+        for file in 0..10 {
+            fs::write(dir.join(format!("{file}.txt")), "needle\n").expect("write");
+        }
+    }
+    let resolved = || super::super::credential_paths::RESOLVED.with(std::cell::Cell::get);
+    let before = resolved();
+    let mut visited = 0;
+    super::visit_files(tmp.path(), &[], &[], None, &|| false, false, &mut |_| {
+        visited += 1;
+        Ok(super::WalkControl::Continue)
+    })
+    .expect("walk");
+    assert_eq!(visited, 40);
+    assert_eq!(resolved() - before, 1);
+}
+
+#[test]
+fn walk_skips_config_and_vault_but_keeps_unrelated_project_config() {
+    let _guard = crate::test_support::lock_test_env();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+    let _config = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+    fs::create_dir_all(home.join("secrets")).unwrap();
+    for path in [
+        "config.toml",
+        "profile/config.toml",
+        "profile/config.toml.bak",
+        "profile/secrets/key",
+    ] {
+        fs::write(root.join(path), "needle").unwrap();
+    }
+    let mut visited = vec![];
+    super::visit_files(&root, &[], &[], None, &|| false, false, &mut |path| {
+        visited.push(path.to_owned());
+        Ok(super::WalkControl::Continue)
+    })
+    .unwrap();
+    assert_eq!(visited, [root.join("config.toml")]);
 }

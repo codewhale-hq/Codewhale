@@ -84,12 +84,14 @@ impl McpPool {
                 || entry.runtime_added
                 || dynamic.contains_key(name)
         });
+        drop(dynamic);
         if before.servers.len() == config.servers.len() || !self.config_matches(&before) {
             return false;
         }
         self.last_mtimes.clone_from(&fresh.last_mtimes);
         self.config_hash = fresh.config_hash;
         self.config = config.clone();
+        self.abort_background_connects();
         let generation = self.catalog_generation.fetch_add(1, Ordering::SeqCst) + 1;
         for connection in self.connections.values_mut() {
             connection.catalog_generation = generation;
@@ -165,7 +167,8 @@ impl McpPool {
             })
             .collect();
         for server in &self.connecting {
-            if self.server_allowed(server)
+            if self.is_server_connecting(server)
+                && self.server_allowed(server)
                 && let Some(config) = self.server_config(server)
             {
                 previous.entry(server.clone()).or_insert_with(|| {
@@ -230,6 +233,7 @@ impl McpPool {
 
     pub fn retire_for_handoff(&mut self) -> McpHandoff {
         self.retired = true;
+        self.abort_background_connects();
         let connections = std::mem::take(&mut self.connections)
             .into_iter()
             .filter_map(|(name, connection)| {
@@ -269,6 +273,224 @@ impl McpPool {
         }
         adopted
     }
+
+    pub(crate) fn set_supervisor_tx(
+        &mut self,
+        tx: Option<tokio::sync::mpsc::WeakSender<McpSupervisorUpdate>>,
+    ) {
+        self.supervisor_tx = tx;
+    }
+
+    pub(crate) fn background_settled_revision(&self) -> u64 {
+        self.background_settled_revision
+    }
+
+    pub(crate) fn is_background_connecting(&self, name: &str) -> bool {
+        self.background_connecting.contains_key(name)
+    }
+
+    pub(crate) fn register_background_connects(
+        &mut self,
+        names: &HashSet<String>,
+    ) -> (
+        u64,
+        tokio_util::sync::CancellationToken,
+        Option<tokio::sync::mpsc::WeakSender<McpSupervisorUpdate>>,
+    ) {
+        self.next_background_connect_id = self.next_background_connect_id.wrapping_add(1).max(1);
+        let token = self.next_background_connect_id;
+        let batch_cancel = self.background_cancel.child_token();
+        for name in names {
+            self.background_connecting.insert(name.clone(), token);
+        }
+        (token, batch_cancel, self.supervisor_tx.clone())
+    }
+
+    pub(crate) fn settle_background_connect(
+        &mut self,
+        token: u64,
+        catalog_generation: u64,
+        name: String,
+        result: Result<McpConnection>,
+    ) -> BackgroundConnectSettlement {
+        if self.retired {
+            return BackgroundConnectSettlement::Stale;
+        }
+        if let Err(error) = self.refresh_config_if_changed() {
+            return BackgroundConnectSettlement::ConfigReloadError(format_mcp_error_for_display(
+                &error,
+            ));
+        }
+        if self.current_catalog_generation() != catalog_generation {
+            return BackgroundConnectSettlement::Stale;
+        }
+        if self.background_connecting.get(&name) != Some(&token) {
+            return BackgroundConnectSettlement::Superseded;
+        }
+        self.background_connecting.remove(&name);
+        if self
+            .connections
+            .get(&name)
+            .is_some_and(McpConnection::is_ready)
+        {
+            self.settle_connecting(&name, pool_connect::InFlightConnectState::Ready);
+            return BackgroundConnectSettlement::Superseded;
+        }
+        let mut update = McpSupervisorUpdate::default();
+        let stored =
+            result.and_then(|connection| self.store_ready_connection(name.clone(), connection));
+        self.background_settled_revision = self.background_settled_revision.wrapping_add(1);
+        if let Err(error) = stored {
+            self.note_connect_failure(&name, &error);
+            update
+                .failed
+                .push((name, format_mcp_error_for_display(&error)));
+        } else {
+            update.recovered.push(name);
+        }
+        BackgroundConnectSettlement::Update(update)
+    }
+
+    pub(crate) fn finish_background_connects(&mut self, token: u64, remaining: &HashSet<String>) {
+        for name in remaining {
+            if self.background_connecting.get(name) == Some(&token) {
+                self.background_connecting.remove(name);
+                self.settle_connecting(name, pool_connect::InFlightConnectState::Cancelled);
+            }
+        }
+    }
+
+    pub(crate) fn abort_background_connects(&mut self) {
+        self.background_cancel.cancel();
+        self.background_cancel = tokio_util::sync::CancellationToken::new();
+        self.background_connects.abort_all();
+        while self.background_connects.try_join_next().is_some() {}
+        let drained: Vec<String> = self
+            .background_connecting
+            .drain()
+            .map(|(name, _)| name)
+            .collect();
+        for name in drained {
+            self.settle_connecting(&name, pool_connect::InFlightConnectState::Cancelled);
+        }
+    }
+
+    pub(crate) fn abort_background_connect_for(&mut self, server_name: &str) {
+        if self.background_connecting.remove(server_name).is_some() {
+            self.settle_connecting(server_name, pool_connect::InFlightConnectState::Cancelled);
+            if self.background_connecting.is_empty() {
+                self.background_cancel.cancel();
+                self.background_cancel = tokio_util::sync::CancellationToken::new();
+                self.background_connects.abort_all();
+                while self.background_connects.try_join_next().is_some() {}
+            }
+        }
+    }
+
+    pub fn set_network_policy(&mut self, policy: Option<NetworkPolicyDecider>) {
+        self.network_policy = policy;
+    }
+
+    pub fn drop_connection_for_auth_change(&mut self, server_name: &str) {
+        self.abort_background_connect_for(server_name);
+        self.settle_connecting(server_name, pool_connect::InFlightConnectState::Cancelled);
+        self.auth_changed
+            .insert(server_name.to_string(), next_authority_sequence());
+        self.drop_connection(server_name, "authentication changed");
+        self.needs_auth_servers.remove(server_name);
+        self.connect_backoff.remove(server_name);
+    }
+
+    pub(super) fn ensure_connect_still_authorized(
+        &self,
+        name: &str,
+        connection: &McpConnection,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.auth_changed
+                .get(name)
+                .is_none_or(|changed| connection.connect_sequence > *changed),
+            "MCP authentication changed while connecting {name}; retry"
+        );
+        anyhow::ensure!(
+            self.network_allows(&connection.config),
+            "MCP server {name} is no longer allowed by network policy"
+        );
+        Ok(())
+    }
+
+    fn network_allows(&self, config: &McpServerConfig) -> bool {
+        let (Some(decider), Some(url)) = (self.network_policy.as_ref(), config.url.as_deref())
+        else {
+            return true;
+        };
+        host_from_url(url)
+            .is_none_or(|host| matches!(decider.evaluate(&host, "mcp"), Decision::Allow))
+    }
+
+    /// Compare against the freshly authorized merged configuration without
+    /// reloading or disconnecting any sibling transport.
+    pub fn config_matches(&self, config: &McpConfig) -> bool {
+        hash_mcp_config(config) == self.config_hash
+            && self.config.servers.len() == config.servers.len()
+            && config.servers.iter().all(|(name, entry)| {
+                self.config.servers.get(name).is_some_and(|prior| {
+                    prior.runtime_added == entry.runtime_added
+                        && prior.reviewed_plugin_source().map(|p| &p.authority)
+                            == entry.reviewed_plugin_source().map(|p| &p.authority)
+                })
+            })
+    }
+
+    /// Whether every configured MCP source still has the mtime this pool last
+    /// read, i.e. whether `connect_all` would find anything new.
+    ///
+    /// Stats files; never reads, parses, reloads, or drops a connection. A
+    /// pool with no configured source is trivially unchanged.
+    pub fn config_sources_unchanged(&self) -> bool {
+        if self.config_sources.is_empty() {
+            return true;
+        }
+        let current: Vec<_> = self
+            .config_sources
+            .iter()
+            .map(|path| mcp_config_mtime(path))
+            .collect();
+        current == self.last_mtimes
+    }
+
+    /// Graceful shutdown of every connection in the pool: send SIGTERM to
+    /// each stdio child and give them a short grace period before drop
+    /// fires SIGKILL. Whalescale#420.
+    ///
+    /// Call from the TUI exit path *before* dropping the pool to give
+    /// MCP servers a chance to flush state. The fallback Drop on
+    /// `StdioTransport` still sends SIGTERM if this never runs, so even
+    /// abnormal exits avoid leaking PIDs without a signal.
+    pub async fn shutdown_all(&mut self) {
+        self.abort_background_connects();
+        while self.background_connects.join_next().await.is_some() {}
+        let names: Vec<String> = self.connections.keys().cloned().collect();
+        for name in names {
+            if let Some(conn) = self.connections.get_mut(&name) {
+                conn.transport.shutdown().await;
+            }
+        }
+        self.connections.clear();
+    }
+}
+
+pub(crate) enum BackgroundConnectSettlement {
+    Update(McpSupervisorUpdate),
+    Superseded,
+    Stale,
+    ConfigReloadError(String),
+}
+
+static AUTHORITY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn next_authority_sequence() -> u64 {
+    AUTHORITY_SEQUENCE.fetch_add(1, Ordering::SeqCst)
 }
 
 #[cfg(test)]
@@ -277,6 +499,69 @@ mod tests {
 
     fn plugins(workspace: &Path) -> Arc<codewhale_plugins::PluginRegistry> {
         Arc::new(codewhale_plugins::PluginRegistry::empty(workspace))
+    }
+
+    #[test]
+    fn a_connect_that_predates_an_auth_or_policy_change_is_not_published() {
+        let server = |url: &str| {
+            serde_json::from_value::<McpServerConfig>(serde_json::json!({ "url": url })).unwrap()
+        };
+        let mut pool = McpPool::new(McpConfig {
+            delegated_operations: Default::default(),
+            servers: ["signed", "other"]
+                .into_iter()
+                .map(|name| {
+                    (
+                        name.to_string(),
+                        server(&format!("https://{name}.example/mcp")),
+                    )
+                })
+                .collect(),
+            timeouts: McpTimeouts::default(),
+        });
+        let started = |pool: &McpPool, name: &str| {
+            let config = pool.server_config(name).unwrap();
+            let mut connection = McpConnection::ready_for_tests(name, config);
+            connection.auth_context = pool.auth_context();
+            connection.catalog_generation = pool.current_catalog_generation();
+            connection.connect_sequence = next_authority_sequence();
+            connection
+        };
+        let generation = pool.current_catalog_generation();
+
+        let signed = started(&pool, "signed");
+        let other = started(&pool, "other");
+        pool.connecting.insert("signed".to_string());
+        pool.drop_connection_for_auth_change("signed");
+        assert!(!pool.connecting.contains("signed"));
+        assert_eq!(pool.current_catalog_generation(), generation);
+        let error = pool
+            .store_ready_connection("signed".to_string(), signed)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("authentication changed"),
+            "{error}"
+        );
+        pool.store_ready_connection("other".to_string(), other)
+            .unwrap();
+        let fresh = started(&pool, "signed");
+        pool.store_ready_connection("signed".to_string(), fresh)
+            .unwrap();
+
+        let stale = started(&pool, "other");
+        pool.set_network_policy(Some(NetworkPolicyDecider::with_default_audit(
+            codewhale_net::network_policy::NetworkPolicy {
+                default: codewhale_net::network_policy::DecisionToml::Deny,
+                ..Default::default()
+            },
+        )));
+        let queued = started(&pool, "other");
+        for connection in [stale, queued] {
+            let error = pool
+                .store_ready_connection("other".to_string(), connection)
+                .unwrap_err();
+            assert!(error.to_string().contains("network policy"), "{error}");
+        }
     }
 
     #[test]

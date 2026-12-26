@@ -463,7 +463,7 @@ codewhale doctor         # 离线配置检查`}
         <p className="mb-2">{ROUTES !== null ? `${RELEASE_TAG} 版本声明了 ${ROUTES} 条内置提供商路由：` : "内置提供商路由包括："}</p>
         <ul className="list-disc pl-5 space-y-1 text-sm text-ink-soft mb-3">
           <li><strong>DeepSeek</strong> — 内置默认原生 API 路由，支持推理流、缓存指标和思考力度控制。</li>
-          <li><strong>Anthropic、OpenAI 和 Google</strong> — 使用你自己的 API 账户或套餐，可按会话切换。</li>
+          <li><strong>Anthropic、OpenAI 和 Google</strong> — 使用你自己的 API 账号或套餐，可按会话切换。</li>
           <li><strong>任何 OpenAI 兼容端点</strong> — 网关或你自己托管的服务，通过 <code className="inline">openai</code> 提供商并设置自定义 <code className="inline">base_url</code> 接入。</li>
           <li><strong>{ROUTES !== null ? `另外 ${ROUTES - 5} 条路由` : "更多路由"}</strong>——包括 xAI、Mistral AI、Moonshot/Kimi、Z.ai、MiniMax、StepFun、Volcengine Ark、百度千帆、Model Studio、NVIDIA NIM、Fireworks、Together AI、DeepInfra、SiliconFlow、Novita、Hugging Face、OpenRouter，以及无需密钥的本地端点 SGLang、vLLM 和 Ollama。<Link href={p("/models")} className="body-link">完整列表由提供商注册表生成</Link>。</li>
         </ul>
@@ -518,7 +518,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "我的代码安全吗？Codewhale 使用什么沙箱机制？",
     a: (
       <>
-        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计使用量，并在首次启动时告知你。每份报告都带有一个每 90 天更换一次的随机安装 id，因此报告并不是匿名的。
+        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计使用量，并在首次启动时告知你。每份报告都带有一个随机生成的安装 ID，该 ID 每 90 天更换一次，因此这些报告并不匿名。
         关闭是会被后续版本保留的选择；显示告知绝不会代你记录任何同意。开启时，会话只会把聚合的会话、功能与错误计数以及封闭枚举 POST 到 telemetry.codewhale.net 上的第一方端点，
         那是一个 Cloudflare Worker，完整源码就在仓库里。
         它的存储中没有 IP、国家或地理位置列，不记录请求日志，保留期固定为三个月。

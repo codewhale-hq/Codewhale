@@ -1,7 +1,7 @@
 # 历史工具面生命周期策略（v0.8.53）
 
-> 本文翻译自英文版 [TOOL_LIFECYCLE.md](../TOOL_LIFECYCLE.md)，与英文修订同步（英文正文自 `6b31b2001` 起仅新增了指向本文的语言链接）。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 英文原文：[TOOL_LIFECYCLE.md](../TOOL_LIFECYCLE.md)。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 **状态：** 本文是历史设计记录，不是当前运行时文档。v0.9.1 的规范动作面和仅回放别名契约记录在 [`RUNTIME_SIMPLIFICATION_DESIGN.md`](../RUNTIME_SIMPLIFICATION_DESIGN.md) 和 [`TOOL_SURFACE.md`](../TOOL_SURFACE.md) 中。本旧周期没有任何目录代码落地——相关代码工作**已推迟**。本文档是 GitHub **#2681** 的总纲政策，**#2682** 和 **#2683** 是该计划中"瘦身"的具体实例。它描述的是*将要做什么*，以及未来任何瘦身 PR 必须保持的不变量。
 
@@ -26,11 +26,11 @@ Codewhale 自带庞大的原生工具面。该面的首回合 *active* 分区是
 
 对强模型而言，冗余名称是无害的噪声。但对**较弱的 / 较小的模型**（Arcee Trinity 车道、`deepseek-v4-flash` 子执行器以及任何非思考型执行器）来说，可见集合中每多一个近似重复都是真实的成本：
 
-- 它用*毫无区别*的选项拓宽了选择空间，增加了工具误选和在同义词之间摇摆的概率。
-- 它把稀缺的首回合目录预算（第 5 节）花在零信息条目上。
-- 它稀释了"一个名称 = 一件事"的契约，而这个契约正是小模型理解整个工具面的基础。
+- 这些近似重复的选项彼此*毫无区别*，把选择空间拓宽了，也提高了工具误选、在同义词之间摇摆的概率。
+- 稀缺的首回合目录预算（第 5 节）被花在零信息条目上。
+- 「一个名称 = 一件事」的契约被稀释，而小模型正是靠这个契约理解整个工具面。
 
-生命周期政策的存在就是为了**收缩并约束模型可见的工具面**，同时绝不破坏回放引用已退役名称的旧转录的能力。
+生命周期政策的存在就是为了**收缩并约束模型可见的工具面**，同时绝不破坏回放引用已退役名称的旧对话记录的能力。
 
 ### v0.9.1 的规范工作跟踪面
 
@@ -42,28 +42,28 @@ Codewhale 自带庞大的原生工具面。该面的首回合 *active* 分区是
 
 **任何请求都不会重述清单。** 模型了解 To-do 上有哪些内容的方式与其他任何信息相同：通过它自己的 `todo_write` 调用——调用的输入就是完整清单——以及该调用返回的简短回执（计数和进行中的条目）。两者都是普通的持久化历史。不会向父回合循环步骤或子智能体步骤追加任何内容。完整清单始终在 UI 中可见，而 UI 是与请求不同的另一个面。
 
-`crates/engine/src/todo_snapshot.rs` 渲染那唯一的受限主体——在条目数和字符数上都硬受限，进行中的条目被优先保留，任何省略都被标记——用于三个*一次性*显示快照的接缝，因为是人提出的要求：新分叉的智能体拿到的 `<codewhale:fork_state>` 块、`/relay` 以及转录内的智能体卡片。
+`crates/engine/src/todo_snapshot.rs` 渲染那一份唯一受硬限制的内容——条目数和字符数都受硬限制，进行中的条目被优先保留，任何省略都被标记——用于三个*一次性*显示快照的接缝，因为是人提出的要求：新分叉的智能体拿到的 `<codewhale:fork_state>` 块、`/relay` 以及对话记录内的智能体卡片。
 
-该渲染器的两个属性是承重的：
+该渲染器有两个属性是硬性要求，不能打破：
 
 - **权威来源。** 当运行时拥有该清单时，快照从 `WorkRuntime` 图投影读取，因为 `todo_write` 在那里暂存，之后才发布到旧的 `SharedTodoList` 视图。没有附加运行时的会话直接读取清单。
 - **每智能体隔离。** 每个智能体读取*它自己的*清单（#4810），因此 worker 看到的是自己的进度，绝不会看到父智能体或兄弟智能体的。父智能体的清单只作为不可变的 `<codewhale:fork_state>` To-do 段到达分叉出的子智能体，在分叉接缝处解析，因此同回合的 `todo_write` 会被包含在内。
 
 渲染器约束并框定快照；它不审核 To-do 内容。它保证条目文本不能提前闭合包装器、不能用控制字符伪造行格式、不能超出条目/字符上限——但并不保证任意条目文本可以安全地作为指令来遵循。
 
-`work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update` 均未注册；实时调用其中任何一个都会得到未知工具错误。包含它们的已保存转录仍能渲染，因为显示表和策略表无需处理函数即可映射这些名称。`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 从未注册。
+`work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update` 均未注册；实时调用其中任何一个都会得到未知工具错误。包含它们的已保存对话记录仍能渲染，因为显示表和策略表无需处理函数即可映射这些名称。`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 从未注册。
 
 ---
 
 ## 2. 五种生命周期状态
 
-每个原生工具名称恰好占据一种生命周期状态。
+每个原生工具都恰好占据一种生命周期状态。
 
 | 状态 | 含义 | 首回合可见？ | 在发现结果中？ | 调用即执行？ | 何时使用 |
 |---|---|---|---|---|---|
 | **active** | 规范的，位于首回合目录头部 | **是** | 不适用（已在 active 中） | 是 | 模型默认应使用的工具 |
 | **deferred** | 已注册 + 可发现，按需加载 | 否 | **是** | 是 | 真实有用的工具，但不值得首回合槽位 |
-| **hidden-compatibility** | 已注册 + 可分发，但从 active **和**搜索中移除 | 否 | **否** | **是 —— 行为完全相同，静默** | 仅为了让旧转录能回放而保留的旧同义词；不应有模型重新发现它 |
+| **hidden-compatibility** | 已注册 + 可分发，但从 active **和**搜索中移除 | 否 | **否** | **是 —— 行为完全相同，静默** | 仅为了让旧对话记录能回放而保留的旧同义词；不应有模型重新发现它 |
 | **deprecated** | 类似 hidden-compat，但执行时会**向结果元数据追加替换提示** | 否 | **否** | **是 —— 可用，外加"请改用 X"提示** | 我们主动引导调用者离开的退役名称，回放仍然安全 |
 | **removed** | 完全未注册 | 否 | 否 | **否 —— 硬错误** | 仅在 `planned_removal_version` 之后、正式放弃回放支持时 |
 
@@ -72,7 +72,7 @@ Codewhale 自带庞大的原生工具面。该面的首回合 *active* 分区是
 两种状态都**不可见**（不在 active 中，也不在工具搜索中），而且都保持**可分发**（调用仍然有效）。*唯一*的区别是面向调用者的信号：
 
 - **hidden-compatibility：** 完全静默。工具的行为与其规范孪生逐字节相同。当*没有行为或命名上的教训需要传达*时使用它——该名称是纯别名，我们只是不想让模型重新学习它。（示例：`exec_wait` 就是字面意义上的 `exec_shell_wait`。）
-- **deprecated：** 行为相同*且成功*，但工具结果的**元数据**会携带一条追加的提示，如 `"deprecated: use <replacement> instead"`。该提示**只**进入该次调用返回的结果元数据——绝不会进入缓存的工具目录前缀（见第 8 节）。当存在我们想让调用者（以及任何阅读转录的人）被引导过去的规范替代品时使用它。
+- **deprecated：** 行为相同*且成功*，但工具结果的**元数据**会携带一条追加的提示，如 `"deprecated: use <replacement> instead"`。该提示**只**进入该次调用返回的结果元数据——绝不会进入缓存的工具目录前缀（见第 8 节）。当存在我们想让调用者（以及任何阅读对话记录的人）被引导过去的规范替代品时使用它。
 
 两种状态都不会改变调用的*行为*。回放始终有效。
 
@@ -107,7 +107,7 @@ pub(super) struct DeprecatedAlias {
 }
 
 pub(super) const DEPRECATED_ALIASES: &[DeprecatedAlias] = &[
-    // 在 #4132 工作面切换中为空：上面的旧名称是为转录回放而设的
+    // 在 #4132 工作面切换中为空：上面的旧名称是为对话记录回放而设的
     // todo_write 的静默隐藏兼容别名。
 ];
 
@@ -120,9 +120,9 @@ pub(super) fn is_hidden_or_deprecated(name: &str) -> bool {
 
 ### 3b. 两个过滤点
 
-1. **目录 / 工具搜索排除（tool_catalog.rs）。** 延迟由 `should_default_defer_tool`（`tool_catalog.rs:66-82`）决定，active 集合是由 `build_model_tool_catalog`（`tool_catalog.rs:178-196`）构建的头部。hidden-compat 和 deprecated 工具必须被强制*移出 active 头部*和*移出工具搜索可发现的池子*。具体来说，延迟谓词获得一个短路分支，使这些名称永远不会 active，工具搜索索引构建器会跳过任何 `is_hidden_or_deprecated(name)` 为 true 的名称。Arcee 收窄的首回合路径（`apply_provider_tool_policy`，`tool_catalog.rs:134-149`）在构造上已经排除了它们，因为它们不在 `ARCEE_FIRST_TURN_NATIVE_TOOLS` 中。
+1. **目录与工具搜索排除，见 `tool_catalog.rs`。** 延迟由 `should_default_defer_tool` 决定，位置见 `tool_catalog.rs:66-82`；active 集合是由 `build_model_tool_catalog` 构建的头部，位置见 `tool_catalog.rs:178-196`。hidden-compat 和 deprecated 工具必须被强制*移出 active 头部*，也*移出工具搜索可发现的池子*。具体来说，延迟谓词获得一个短路分支，使这些名称永远不会 active，工具搜索索引构建器会跳过任何 `is_hidden_or_deprecated(name)` 为 true 的名称。Arcee 收窄的首回合路径，即 `apply_provider_tool_policy`，见 `tool_catalog.rs:134-149`，在构造上已经排除了它们，因为它们不在 `ARCEE_FIRST_TURN_NATIVE_TOOLS` 中。
 
-2. **结果提示追加（tool_routing.rs）。** 分发已经按工具名路由（`crates/tui/src/tui/tool_routing.rs`，例如 `tool_routing.rs:1139-1140` 处的 wait/interact 统一）。成功分发后，如果被调用的名称在 `DEPRECATED_ALIASES` 中，路由器把匹配的 `note` **仅**追加到结果元数据。hidden-compat 名称不追加任何内容。
+2. **结果提示追加（tool_routing.rs）。** 分发已经按工具路由（`crates/tui/src/tui/tool_routing.rs`，例如 `tool_routing.rs:1139-1140` 处的 wait/interact 统一）。成功分发后，如果被调用的名称在 `DEPRECATED_ALIASES` 中，路由器把匹配的 `note` **仅**追加到结果元数据。hidden-compat 名称不追加任何内容。
 
 ### 3c. 为什么用名称集合而不是每个 `ToolSpec` 的枚举字段
 
@@ -158,7 +158,7 @@ pub(super) fn is_hidden_or_deprecated(name: &str) -> bool {
 
 **旧的子智能体名称 —— 已移除，无需清单条目。** 模型可见的子智能体面只有 `agent`。旧的（生命周期）名称和实验性工具智能体车道被移除，而不是保留为隐藏兼容工具。
 
-`planned_removal_version` 有意保持为 `TBD`：一个名称只有在正式放弃对含它的旧转录的回放后才会进入 **removed** 状态，而这是对每个名称分别、审慎做出的决定。
+`planned_removal_version` 有意保持为 `TBD`：一个名称只有在正式放弃对含它的旧对话记录的回放后才会进入 **removed** 状态，而这是对每个名称分别、审慎做出的决定。
 
 ---
 
@@ -191,7 +191,7 @@ active 集合就是首回合成本。不要在这里复述 `DEFAULT_ACTIVE_NATIV
 
 ## 6. 规范面规则
 
-> **每个模型可见（active 或延迟可发现）的工具都必须有一个清晰的生态位。如果某个工具已被取代，它获得一个具名替代品并移入 hidden-compatibility 或 deprecated —— 它不会保持可见。**
+> **每个模型可见（active 或延迟可发现）的工具都必须有一个清晰的生态位。如果某个工具已被取代，它获得一个已命名的替代品并移入 hidden-compatibility 或 deprecated —— 它不会保持可见。**
 
 ### 容易混淆的簇的规范与兼容性小结
 
@@ -217,10 +217,10 @@ RLM 面（`rlm_open` / `rlm_eval` / `rlm_configure` / `rlm_close` / `rlm_session
 
 **决定：只暴露 `agent`。**
 
-- `agent` 启动一个专注的后台子智能体并返回 agent id 加转录句柄。
+- `agent` 启动一个专注的后台子智能体并返回 agent id 加对话记录句柄。
 - 子智能体的结果以完成事件到达。父智能体应该继续工作，而不是轮询生命周期工具。
 - 子智能体的工具目录排除被移除的子智能体*生命周期*工具。（**并非如落地所示：** 该要点原本继续写着"因此子智能体是叶子 worker，不能递归召唤更多智能体"。那不是最终结果。子智能体会收到 `agent`，并且可以递归到配置的深度——见 `tools/subagent/mod.rs` 中的 `with_full_agent_surface_options` 和 `can_spawn_child`，以及 [`SUBAGENTS.md`](./SUBAGENTS.md)。）
-- 详细检查通过 `handle_read` 对返回的转录句柄进行。
+- 详细检查通过 `handle_read` 对返回的对话记录句柄进行。
 
 这是生命周期简化，不是提供商层面的限制。
 
@@ -238,11 +238,11 @@ RLM 面（`rlm_open` / `rlm_eval` / `rlm_configure` / `rlm_close` / `rlm_session
 4. **保持顺序和分区。** `build_model_tool_catalog` 按名称对每个分区排序，并把内建工具作为连续前缀保持在 MCP 工具之前（`tool_catalog.rs:186-194`）。瘦身编辑不得破坏这一点。
 5. **hidden/deprecated 工具在头部构建*之前*被排除**，因此它们的移除是唯一的头部变更——它们完全不会出现在前缀中。
 
-### 旧转录回放保证（未采纳）
+### 旧对话记录回放保证（未采纳）
 
 下面的一揽子保证是提议，并未落地。没有任何路径会重新执行已保存的工具调用：恢复只修复历史。`exec_wait`、`exec_interact`、`tts` 以及 `work_update`/`TodoWrite`/`todo`/`checklist_*`/`todo_*` 名称均未注册，实时模型调用它们时会作为未知工具失败。`apply_patch` 是单独的仅回放编辑别名；见 [`TOOL_SURFACE.md`](../TOOL_SURFACE.md)。
 
-> 对于废弃清单中 `replay_supported = Yes` 的每个名称，工具保持**以相同行为注册且可分发**。回放调用 `exec_wait`、`exec_interact`、`tts` 或任何 `todo_*` 的旧转录会产生与以往相同的结果。deprecated 名称额外附加结果元数据提示；hidden-compat 名称保持静默。一个名称只有在 `planned_removal_version` 做出放弃回放支持的审慎、逐名称决定之后，才会被设为不可分发（**removed**）。
+> 对于废弃清单中 `replay_supported = Yes` 的每个名称，工具保持**以相同行为注册且可分发**。回放调用 `exec_wait`、`exec_interact`、`tts` 或任何 `todo_*` 的旧对话记录会产生与以往相同的结果。deprecated 名称额外附加结果元数据提示；hidden-compat 名称保持静默。一个名称只有在 `planned_removal_version` 做出放弃回放支持的审慎、逐名称决定之后，才会被设为不可分发（**removed**）。
 
 ---
 

@@ -79,10 +79,7 @@ fn redacted(object: &mut Value, path: &str) {
 }
 
 pub(super) fn input_step(message: &Message, redactor: &Redactor) -> Option<Value> {
-    if is_wire_compaction_checkpoint_message(message) {
-        let ContentBlock::Text { text, .. } = &message.content[0] else {
-            unreachable!();
-        };
+    if let Some(text) = codewhale_models::turn_classify::compaction_checkpoint_text(message) {
         let mut step = json!({"source": "system", "compaction": {"boundary": "replace"}});
         step["compaction"]["summary"] =
             json!(redactor.field(&mut step, "compaction.summary", text));

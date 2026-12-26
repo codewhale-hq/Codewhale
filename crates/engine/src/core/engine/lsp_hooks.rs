@@ -45,39 +45,27 @@ pub(super) fn edited_paths_for_tool(tool_name: &str, input: &serde_json::Value) 
 }
 
 impl Engine {
-    /// #136: post-edit hook. Inspects the tool name + input, derives the
-    /// edited file path, and asks the LSP manager for diagnostics. The
-    /// rendered block is queued in `pending_lsp_blocks` and flushed to the
-    /// session message stream just before the next API request. Failure is
-    /// silent by design — a missing/crashing LSP server must never block
-    /// the agent.
-    pub(super) async fn run_post_edit_lsp_hook(
-        &mut self,
-        tool_name: &str,
-        tool_input: &serde_json::Value,
-    ) {
-        if !self.lsp_manager.config().enabled {
+    /// #136: post-edit hook. Inspects the name + input of every edit made by
+    /// one tool call, derives the edited file paths, and asks the LSP manager
+    /// for their diagnostics together. The rendered blocks are queued in
+    /// `pending_lsp_blocks` and flushed to the session message stream just
+    /// before the next API request. Failure is silent by design — a
+    /// missing/crashing LSP server must never block the agent.
+    pub(super) async fn run_post_edit_lsp_hook(&mut self, edits: &[(&str, &serde_json::Value)]) {
+        if edits.is_empty() || !self.lsp_manager.config().enabled {
             return;
         }
-        let paths = edited_paths_for_tool(tool_name, tool_input);
-        let mut found = 0usize;
-        let mut files = 0usize;
-        for path in paths {
-            let absolute = if path.is_absolute() {
-                path.clone()
-            } else {
-                self.session.workspace.join(&path)
-            };
-            // Use a short edit-sequence based on the existing turn counter so
-            // log output stays correlated even though we do not currently
-            // batch by sequence.
-            let seq = self.turn_counter;
-            if let Some(block) = self.lsp_manager.diagnostics_for(&absolute, seq).await {
-                found = found.saturating_add(block.items.len());
-                files = files.saturating_add(1);
-                self.pending_lsp_blocks.push(block);
-            }
-        }
+        let paths: Vec<PathBuf> = edits
+            .iter()
+            .flat_map(|(tool_name, tool_input)| edited_paths_for_tool(tool_name, tool_input))
+            .map(|path| self.session.workspace.join(path))
+            .collect();
+        // The existing turn counter labels every edit in this batch.
+        let seq = self.turn_counter;
+        let blocks = self.lsp_manager.diagnostics_for_files(&paths, seq).await;
+        let found: usize = blocks.iter().map(|block| block.items.len()).sum();
+        let files = blocks.len();
+        self.pending_lsp_blocks.extend(blocks);
         for notice in self.lsp_manager.take_refusal_notices() {
             let _ = self.send_event(Event::status(notice)).await;
         }

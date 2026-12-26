@@ -90,6 +90,21 @@ pub fn artifact_kind_label(kind: &FleetArtifactKind) -> String {
     }
 }
 
+/// Bound on the `Completed.summary` excerpt inside a lifecycle event label.
+const FLEET_EVENT_LABEL_SUMMARY_CHARS: usize = 160;
+
+fn truncate_event_summary(summary: &str) -> String {
+    let char_count = summary.chars().count();
+    if char_count <= FLEET_EVENT_LABEL_SUMMARY_CHARS {
+        return summary.to_string();
+    }
+    let truncated: String = summary
+        .chars()
+        .take(FLEET_EVENT_LABEL_SUMMARY_CHARS.saturating_sub(3))
+        .collect();
+    format!("{truncated}...")
+}
+
 #[must_use]
 pub fn event_label(payload: &FleetWorkerEventPayload) -> String {
     match payload {
@@ -122,9 +137,12 @@ pub fn event_label(payload: &FleetWorkerEventPayload) -> String {
             format!("artifact kind={}", artifact_kind_label(&artifact.kind))
         }
         FleetWorkerEventPayload::Completed { exit_code, summary } => match (exit_code, summary) {
-            (Some(code), Some(summary)) => format!("completed exit_code={code} {summary}"),
+            (Some(code), Some(summary)) => format!(
+                "completed exit_code={code} {}",
+                truncate_event_summary(summary)
+            ),
             (Some(code), None) => format!("completed exit_code={code}"),
-            (None, Some(summary)) => format!("completed {summary}"),
+            (None, Some(summary)) => format!("completed {}", truncate_event_summary(summary)),
             (None, None) => "completed".to_string(),
         },
         FleetWorkerEventPayload::Failed {
@@ -1433,5 +1451,25 @@ mod tests {
         assert!(done.contains("Completed task-1"));
         let board = execute_project_board_command(dir.path(), Some("list")).unwrap();
         assert!(board.contains("[done] task-1 Wire shared context (worker-1)"));
+    }
+
+    #[test]
+    fn completed_event_label_bounds_a_long_summary() {
+        let long = "x".repeat(1000);
+        let label = event_label(&FleetWorkerEventPayload::Completed {
+            exit_code: Some(0),
+            summary: Some(long.clone()),
+        });
+        assert_eq!(
+            label,
+            format!("completed exit_code=0 {}", "x".repeat(157) + "...")
+        );
+        assert_eq!(label.chars().count(), 22 + 160);
+        let short = event_label(&FleetWorkerEventPayload::Completed {
+            exit_code: None,
+            summary: Some("all green".to_string()),
+        });
+        assert_eq!(short, "completed all green");
+        assert!(long.len() > label.len());
     }
 }

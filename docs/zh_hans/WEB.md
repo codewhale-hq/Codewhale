@@ -81,7 +81,7 @@ CODEWHALE_WEB_DIST="/path/to/codewhale-app/apps/web/dist-engine" codewhale web
 
 - `/` 处的 `index.html`，以及所有无扩展名路径（例如 `/settings/plugins` 这类客户端路由）同样返回它。
 - `/plugin-host.html`，应用用于嵌入插件界面的文档。
-- `/widget-host.html` 用于在沙箱中预览小组件。构建产物中的内联脚本须与声明的哈希值匹配，且该框架无法访问网络。
+- `/widget-host.html` 是沙箱中的小组件框架。内联脚本哈希能对上的构建才支持小组件预览，且该框架无法访问网络。
 - `/static/*`，构建产生的带哈希的资源。
 
 `/v1`、`/api` 和 `/__codewhale` 仍保留给运行时 API 和引导凭证交换，该目录不会覆盖它们。

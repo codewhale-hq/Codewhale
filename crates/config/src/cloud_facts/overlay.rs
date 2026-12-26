@@ -197,7 +197,7 @@ pub fn publish_registry(
             .insert(REGISTRY_SCHEMA.to_string(), registry.revision);
     }
     before_publish(state.highest_seen.get(REGISTRY_SCHEMA).copied());
-    if state.registry.is_some() || registry.is_some() {
+    if state.registry != registry {
         state.snapshot.generation = state.snapshot.generation.saturating_add(1);
     }
     state.registry = registry;

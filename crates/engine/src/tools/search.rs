@@ -3,6 +3,7 @@
 //! These tools provide powerful code search capabilities within the workspace,
 //! similar to ripgrep/grep functionality.
 
+use super::credential_paths::CredentialPaths;
 use super::file::{SEARCH_CONTENT_ALIASES, SEARCH_CONTENT_PARAMS};
 use super::spec::{
     ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec, optional_bool, optional_str,
@@ -13,11 +14,12 @@ use codewhale_tools::param_alias::{PATH_ALIASES, apply_param_aliases};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Maximum number of results to return to avoid overwhelming output
@@ -31,6 +33,7 @@ const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024; // 10MB
 /// is synchronous blocking work; without this it can run for minutes on a large
 /// tree. Mirrors the file_search tool so both blocking searches behave the same.
 const GREP_FILES_TIMEOUT: Duration = Duration::from_secs(30);
+const GREP_FILES_BUDGET: Duration = GREP_FILES_TIMEOUT.saturating_sub(Duration::from_secs(5));
 
 const GREP_LINE_MAX_BYTES: usize = 800;
 
@@ -166,6 +169,21 @@ impl ToolSpec for GrepFilesTool {
     }
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+        self.search_until(input, context, |elapsed| elapsed >= GREP_FILES_BUDGET)
+            .await
+    }
+}
+
+impl GrepFilesTool {
+    async fn search_until<F>(
+        &self,
+        input: Value,
+        context: &ToolContext,
+        out_of_time: F,
+    ) -> Result<ToolResult, ToolError>
+    where
+        F: Fn(Duration) -> bool + Send + 'static,
+    {
         let mut input = input;
         apply_param_aliases(&mut input, PATH_ALIASES, "File search_content")?;
         apply_param_aliases(&mut input, SEARCH_CONTENT_ALIASES, "File search_content")?;
@@ -240,11 +258,20 @@ impl ToolSpec for GrepFilesTool {
         )
         .await;
 
+        let started = Instant::now();
         let result = run_blocking_grep(
             GREP_FILES_TIMEOUT,
             cancel_token,
             move |worker_cancel_token| {
                 let cancel_token = Some(&worker_cancel_token);
+                let stopped_after = Cell::new(None);
+                let timed_out = || {
+                    if stopped_after.get().is_none() {
+                        let elapsed = started.elapsed();
+                        stopped_after.set(out_of_time(elapsed).then_some(elapsed));
+                    }
+                    stopped_after.get().is_some()
+                };
                 let workspace_canonical = Some(workspace_canonical);
 
                 let mut results: Vec<GrepMatch> = Vec::new();
@@ -260,6 +287,7 @@ impl ToolSpec for GrepFilesTool {
                     &include_patterns,
                     &exclude_patterns,
                     cancel_token,
+                    &timed_out,
                     follow_symlinks,
                     &mut |file_path| {
                         let budget_reached = match mode {
@@ -314,6 +342,7 @@ impl ToolSpec for GrepFilesTool {
                                     context_lines,
                                     budget,
                                     cancel_token,
+                                    &timed_out,
                                 )? {
                                     FileScan::Scanned {
                                         matches,
@@ -326,7 +355,7 @@ impl ToolSpec for GrepFilesTool {
                                     }
                                 };
 
-                                files_searched += 1;
+                                files_searched += usize::from(stopped_after.get().is_none());
                                 total_matches += file_matches.len();
                                 results.extend(file_matches);
                                 if overflowed {
@@ -340,6 +369,7 @@ impl ToolSpec for GrepFilesTool {
                                     &regex,
                                     true,
                                     cancel_token,
+                                    &timed_out,
                                 )? {
                                     FileCountScan::Scanned(count) => count > 0,
                                     FileCountScan::NotText => return Ok(WalkControl::Continue),
@@ -348,23 +378,27 @@ impl ToolSpec for GrepFilesTool {
                                         return Ok(WalkControl::Continue);
                                     }
                                 };
-                                files_searched += 1;
+                                files_searched += usize::from(stopped_after.get().is_none());
                                 if matched {
                                     matched_files.push(relative_path);
                                 }
                             }
                             GrepMode::Count => {
-                                let count =
-                                    match scan_file_match_count(file, &regex, false, cancel_token)?
-                                    {
-                                        FileCountScan::Scanned(count) => count,
-                                        FileCountScan::NotText => return Ok(WalkControl::Continue),
-                                        FileCountScan::Unreadable => {
-                                            unreadable_files += 1;
-                                            return Ok(WalkControl::Continue);
-                                        }
-                                    };
-                                files_searched += 1;
+                                let count = match scan_file_match_count(
+                                    file,
+                                    &regex,
+                                    false,
+                                    cancel_token,
+                                    &timed_out,
+                                )? {
+                                    FileCountScan::Scanned(count) => count,
+                                    FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                    FileCountScan::Unreadable => {
+                                        unreadable_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
+                                };
+                                files_searched += usize::from(stopped_after.get().is_none());
                                 if count > 0 {
                                     total_matches += count;
                                     file_counts.push(GrepFileCount {
@@ -425,13 +459,41 @@ impl ToolSpec for GrepFilesTool {
                 if unreadable > 0 {
                     output["unreadable_paths_skipped"] = json!(unreadable);
                 }
-                Ok(output)
+                Ok(match stopped_after.get() {
+                    Some(elapsed) => mark_partial(output, elapsed),
+                    None => output,
+                })
             },
         )
         .await?;
 
-        ToolResult::json(&result).map_err(|e| ToolError::execution_failed(e.to_string()))
+        let metadata = result
+            .get("stopped_after_secs")
+            .map(|seconds| json!({ "partial": true, "stopped_after_secs": seconds }));
+        let result =
+            ToolResult::json(&result).map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        Ok(match metadata {
+            Some(metadata) => result.with_metadata(metadata),
+            None => result,
+        })
     }
+}
+
+fn mark_partial(mut output: Value, stopped_after: Duration) -> Value {
+    let seconds = stopped_after.as_secs().max(1);
+    let note = format!(
+        "timed out, partial: stopped after {seconds}s before the search finished. These are the matches found so far, so an empty or short list does not mean there are no others, and every count is a lower bound. Narrow `path`, `include` or the pattern for complete results."
+    );
+    output["truncated"] = json!(true);
+    let mut marked = json!({
+        "partial": true,
+        "stopped_after_secs": seconds,
+        "note": note,
+    });
+    if let (Some(marked), Some(output)) = (marked.as_object_mut(), output.as_object_mut()) {
+        marked.append(output);
+    }
+    marked
 }
 
 /// Run the synchronous grep walk on a blocking worker, cancellable via the
@@ -550,6 +612,7 @@ fn scan_file_match_count(
     regex: &Regex,
     stop_after_first: bool,
     cancel_token: Option<&CancellationToken>,
+    timed_out: &dyn Fn() -> bool,
 ) -> Result<FileCountScan, ToolError> {
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
@@ -565,6 +628,9 @@ fn scan_file_match_count(
             break;
         }
         check_cancelled(cancel_token)?;
+        if timed_out() {
+            break;
+        }
 
         let mut end = raw.len();
         if raw[..end].ends_with(b"\n") {
@@ -592,7 +658,8 @@ fn scan_file_match_count(
 /// anywhere (the whole file must be valid before contributing any match) and
 /// [`FileScan::Unreadable`] when it cannot be opened or read. At most `budget` matches are
 /// recorded; the scan still runs to EOF so late invalid bytes disqualify the
-/// file and pending after-context is completed. `overflowed` is true when
+/// file and pending after-context is completed. Only `timed_out` ends it
+/// earlier, keeping the matches found so far. `overflowed` is true when
 /// the file held at least one match beyond `budget`.
 fn search_file_streaming(
     file: fs::File,
@@ -601,6 +668,7 @@ fn search_file_streaming(
     context_lines: usize,
     budget: usize,
     cancel_token: Option<&CancellationToken>,
+    timed_out: &dyn Fn() -> bool,
 ) -> Result<FileScan, ToolError> {
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
@@ -622,6 +690,9 @@ fn search_file_streaming(
             break;
         }
         check_cancelled(cancel_token)?;
+        if timed_out() {
+            break;
+        }
 
         // Mirror `str::lines`: strip the trailing '\n', and a '\r' only when
         // it directly precedes that '\n'.
@@ -697,13 +768,15 @@ enum WalkControl {
 
 /// Walk files matching the include/exclude patterns, invoking `visit` for
 /// each one in traversal order. The walk stops early when `visit` returns
-/// [`WalkControl::Stop`]. Returns how many subdirectories (or entries) could
-/// not be read and were skipped; only an unreadable `root` fails the walk.
+/// [`WalkControl::Stop`] or `timed_out` returns true. Returns how many
+/// subdirectories (or entries) could not be read and were skipped; only an
+/// unreadable `root` fails the walk.
 fn visit_files(
     root: &Path,
     include_patterns: &[String],
     exclude_patterns: &[String],
     cancel_token: Option<&CancellationToken>,
+    timed_out: &dyn Fn() -> bool,
     follow_symlinks: bool,
     visit: &mut dyn FnMut(&Path) -> Result<WalkControl, ToolError>,
 ) -> Result<usize, ToolError> {
@@ -720,12 +793,15 @@ fn visit_files(
         visited_dirs.insert(canonical_root);
     }
 
+    let credential_paths = CredentialPaths::resolve();
     visit_files_recursive(
         root,
         root,
+        &credential_paths,
         include_patterns,
         exclude_patterns,
         cancel_token,
+        timed_out,
         &mut visited_dirs,
         follow_symlinks,
         &mut skipped,
@@ -738,9 +814,11 @@ fn visit_files(
 fn visit_files_recursive(
     root: &Path,
     current: &Path,
+    credential_paths: &CredentialPaths,
     include_patterns: &[String],
     exclude_patterns: &[String],
     cancel_token: Option<&CancellationToken>,
+    timed_out: &dyn Fn() -> bool,
     visited_dirs: &mut HashSet<PathBuf>,
     follow_symlinks: bool,
     skipped: &mut usize,
@@ -769,6 +847,9 @@ fn visit_files_recursive(
 
     for entry in entries {
         check_cancelled(cancel_token)?;
+        if timed_out() {
+            return Ok(WalkControl::Stop);
+        }
 
         let Ok(entry) = entry else {
             *skipped += 1;
@@ -815,7 +896,7 @@ fn visit_files_recursive(
             if codewhale_sandbox::read_guard::active()
                 .check(&path)
                 .is_err()
-                || crate::tools::file::is_codewhale_credential_path(&path)
+                || credential_paths.contains(&path)
             {
                 continue;
             }
@@ -827,7 +908,7 @@ fn visit_files_recursive(
                 if codewhale_sandbox::read_guard::active()
                     .check(&canonical_dir)
                     .is_err()
-                    || crate::tools::file::is_codewhale_credential_path(&canonical_dir)
+                    || credential_paths.contains(&canonical_dir)
                 {
                     continue;
                 }
@@ -838,9 +919,11 @@ fn visit_files_recursive(
             if let WalkControl::Stop = visit_files_recursive(
                 root,
                 &path,
+                credential_paths,
                 include_patterns,
                 exclude_patterns,
                 cancel_token,
+                timed_out,
                 visited_dirs,
                 follow_symlinks,
                 skipped,
@@ -861,7 +944,7 @@ fn visit_files_recursive(
                 );
                 continue;
             }
-            if crate::tools::file::is_codewhale_credential_path(&path) {
+            if credential_paths.contains(&path) {
                 continue;
             }
             if let WalkControl::Stop = visit(&path)? {
@@ -914,9 +997,18 @@ pub fn matches_glob(path: &str, pattern: &str) -> bool {
 }
 
 fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
-    if let Some(mut rest) = pattern.strip_prefix("**/") {
-        while let Some(shorter) = rest.strip_prefix("**/") {
+    if let Some(mut rest) = pattern
+        .strip_prefix("**/")
+        .or_else(|| pattern.strip_prefix("/**/"))
+    {
+        while let Some(shorter) = rest
+            .strip_prefix("**/")
+            .or_else(|| rest.strip_prefix("/**/"))
+        {
             rest = shorter;
+        }
+        if let Some(matched) = matches_middle_double_star(path, rest, true) {
+            return matched;
         }
         if rest.contains('/') {
             return std::iter::once(path)
@@ -928,14 +1020,8 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
         }
     }
 
-    if let Some((head, tail)) = pattern.split_once("/**/")
-        && tail.contains('/')
-        && !head.contains(['*', '?'])
-    {
-        return path
-            .strip_prefix(head)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(|rest| matches_expanded_glob(rest, &format!("**/{tail}")));
+    if let Some(matched) = matches_middle_double_star(path, pattern, false) {
+        return matched;
     }
 
     // Handle ** for any path
@@ -949,10 +1035,9 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
             // `build` and `build/...`, never `build.rs` or `builders/`. A
             // prefix without one (`src/test_**`) is a plain string prefix.
             let under_prefix = if parts[0].ends_with('/') {
-                path == prefix
-                    || path
-                        .strip_prefix(prefix)
-                        .is_some_and(|rest| rest.starts_with('/'))
+                path == prefix || below_head(path, prefix, false).is_some()
+            } else if prefix.contains(['*', '?']) {
+                matches_simple_glob(path, &format!("{prefix}*"))
             } else {
                 path.starts_with(prefix)
             };
@@ -964,7 +1049,8 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
                     let filename = path.rsplit('/').next().unwrap_or(path);
                     return matches_simple_glob(filename, suffix);
                 }
-                return path.ends_with(suffix)
+                return (!parts[1].starts_with('/') && path.ends_with(suffix))
+                    || (parts[1].starts_with('/') && path.ends_with(parts[1]))
                     || path
                         .split('/')
                         .any(|part| matches_simple_glob(part, suffix));
@@ -987,6 +1073,66 @@ fn matches_expanded_glob(path: &str, pattern: &str) -> bool {
     // Match against filename
     let filename = path.rsplit('/').next().unwrap_or(path);
     matches_simple_glob(filename, pattern)
+}
+
+fn matches_middle_double_star(path: &str, pattern: &str, at_any_depth: bool) -> Option<bool> {
+    let (head, tail) = pattern
+        .split_once("/**/")
+        .or_else(|| pattern.strip_suffix("/**").map(|head| (head, "")))?;
+    let wild_head = head.contains(['*', '?']);
+    if !wild_head && tail.is_empty() {
+        return None;
+    }
+    if head.is_empty() {
+        let mut rest = tail;
+        while let Some(shorter) = rest
+            .strip_prefix("**/")
+            .or_else(|| rest.strip_prefix("/**/"))
+        {
+            rest = shorter;
+        }
+        return Some(matches_expanded_glob(path, &format!("**/{rest}")));
+    }
+    Some(
+        below_head(path, head, at_any_depth)
+            .is_some_and(|below| matches_expanded_glob(below, &format!("**/{tail}"))),
+    )
+}
+
+fn below_head<'a>(path: &'a str, head: &str, at_any_depth: bool) -> Option<&'a str> {
+    if !head.contains(['*', '?']) {
+        let below = path
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_prefix('/'));
+        if below.is_some() || !at_any_depth {
+            return below;
+        }
+        return path
+            .split_once(&format!("/{head}/"))
+            .map(|(_, below)| below);
+    }
+    let head: Vec<char> = head.chars().collect();
+    let mut reached = vec![false; head.len() + 1];
+    let mut starts_here = true;
+    for (i, c) in path.char_indices() {
+        reached[0] |= starts_here;
+        for at in 0..head.len() {
+            reached[at + 1] |= reached[at] && head[at] == '*';
+        }
+        if c == '/' && reached[head.len()] {
+            return Some(&path[i + 1..]);
+        }
+        if !at_any_depth && !reached.contains(&true) {
+            return None;
+        }
+        for at in (0..=head.len()).rev() {
+            let stays = reached[at] && head.get(at) == Some(&'*');
+            let advances = at > 0 && reached[at - 1] && (head[at - 1] == '?' || head[at - 1] == c);
+            reached[at] = stays || advances;
+        }
+        starts_here = at_any_depth && c == '/';
+    }
+    None
 }
 
 fn expand_braces(pattern: &str) -> Option<Vec<String>> {

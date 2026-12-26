@@ -25,6 +25,8 @@ use crate::route::{
 /// Combined `{ models, providers }` endpoint used by Models.dev.
 pub const MODELS_DEV_CATALOG_URL: &str = "https://models.dev/catalog.json";
 
+pub const CODEWHALE_MODELS_CATALOG_URL: &str = "https://codewhale.net/api/models/catalog.json";
+
 /// Combined Models.dev catalog payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ModelsDevCatalog {

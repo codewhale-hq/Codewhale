@@ -291,7 +291,7 @@ impl RuntimeChatRelayHost {
                 // ownership hides the cause (#5735's flake evidence).
                 let contention = error
                     .downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::WouldBlock);
+                    .is_some_and(codewhale_util::lock::is_contention);
                 if contention {
                     "Another Codewhale process already owns this Runtime Chat account session."
                         .to_string()
@@ -1847,14 +1847,14 @@ impl RelayScopeLock {
             file.set_permissions(fs::Permissions::from_mode(0o600))
                 .context("protect Runtime Chat owner lock")?;
         }
-        // Same-process drop-then-reopen can observe WouldBlock for a brief
+        // Same-process drop-then-reopen can observe contention for a brief
         // window while the previous fd is still closing (#5735). Retry only
         // that contention; a lock that stays held is still ownership.
         let deadline = Instant::now() + Duration::from_millis(25);
         loop {
-            match Self::try_lock_exclusive(&file) {
+            match codewhale_util::lock::try_lock_exclusive(&file) {
                 Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(error) if codewhale_util::lock::is_contention(&error) => {
                     if Instant::now() >= deadline {
                         return Err(error).context("acquire Runtime Chat owner lock");
                     }
@@ -1868,57 +1868,13 @@ impl RelayScopeLock {
         }
         Ok(Self { _file: file })
     }
-
-    fn try_lock_exclusive(file: &File) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd as _;
-            // SAFETY: `file` owns a valid descriptor for the duration of the
-            // call and remains alive in `Self` for the full lock lifetime.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle as _;
-            use windows_sys::Win32::Storage::FileSystem::LockFile;
-            // SAFETY: `file` owns a valid handle that remains alive in `Self`.
-            if unsafe { LockFile(file.as_raw_handle() as _, 0, 0, u32::MAX, u32::MAX) } == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = file;
-            Ok(())
-        }
-    }
 }
 
 impl Drop for RelayScopeLock {
     fn drop(&mut self) {
         // close() also releases, but unlocking first lets a same-process
         // reopen proceed without racing the previous fd's teardown (#5735).
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd as _;
-            // SAFETY: Drop runs only while `_file` still owns this descriptor.
-            unsafe {
-                libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle as _;
-            use windows_sys::Win32::Storage::FileSystem::UnlockFile;
-            // SAFETY: Drop runs only while `_file` still owns this handle.
-            unsafe {
-                UnlockFile(self._file.as_raw_handle() as _, 0, 0, u32::MAX, u32::MAX);
-            }
-        }
+        codewhale_util::lock::unlock(&self._file);
     }
 }
 
@@ -2418,7 +2374,17 @@ mod tests {
         fs::create_dir_all(&first_path).unwrap();
         let lock_path = first_path.join(SCOPE_LOCK_FILE);
         let first_lock = RelayScopeLock::acquire(&lock_path).unwrap();
-        assert!(RelayScopeLock::acquire(&lock_path).is_err());
+        let contended = RelayScopeLock::acquire(&lock_path).unwrap_err();
+        assert!(
+            contended
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(codewhale_util::lock::is_contention)
+        );
+        assert!(
+            contended
+                .to_string()
+                .contains("acquire Runtime Chat owner lock")
+        );
 
         let owner = owner_scope_fingerprint("account_one", "target_fixture", "session_fixture");
         let mut state = RelayState::default();

@@ -1,7 +1,7 @@
 # `read_media` 操作指南
 
 > 英文原文：[READ_MEDIA.md](../READ_MEDIA.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-06。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 `read_media` 是 Codewhale 中安全的一等图像读取与预处理工具。它让具备视觉能力的编程模型在严格的安全边界、内存限制和隐私防护下检查视觉资产（架构图、UI 原型、截图、渲染图表）。
 
@@ -17,7 +17,11 @@
 
 - 在输入框（composer）按 `Ctrl+V` 粘贴剪贴板中的图像，或对已有的 PNG、JPEG、GIF、WebP 运行 `/attach <path>`。
 - 将图像文件拖入终端，或粘贴其绝对路径（纯路径、带引号、shell 转义格式或 `file://` URL），也会以同样方式附加。只有当粘贴内容中的每一个路径都指向已存在的图像文件时，才会转为附件；否则仍作为普通文本处理。仅支持文本的模型会收到一条提示，而不会收到图像本身。
-- 每张已附加的图像都会在输入框上方以真彩色字符单元格缩略图形式绘制，按从左到右排列并共享同一行，下方显示文件名（单张图像时）或数量（多张图像时）。图像采用普通字符输出（`▀` 半块字符，上方像素作前景色、下方像素作背景色），而不依赖特定图形协议，因此在 Windows Terminal、iTerm2、Terminal.app、GNOME Terminal、Konsole 和 WezTerm 上均可渲染。仅声明支持 256 色或 16 色的终端（包括 Terminal.app）会收到降采样调色板。在 ASCII 安全模式下会跳过缩略图渲染，且图像仍在解码期间不占用终端行数。
+- 每张已附加的图像都会在输入框上方以真彩色字符单元格缩略图绘制：从左到右排列，共用同一行，下方显示文件名（单张图像）或数量（多张图像）。
+  图像就是普通的字符输出：`▀` 半块字符，上方像素作前景色，下方像素作背景色。
+  它不依赖特定图形协议，因此在 Windows Terminal、iTerm2、Terminal.app、GNOME Terminal、Konsole 和 WezTerm 上都能渲染。
+  只声明支持 256 色或 16 色的终端（包括 Terminal.app）会收到降采样调色板。
+  在 ASCII 安全模式下会跳过缩略图；解码期间它不占用终端行数。
 - macOS 临时的 `NSIRD_screencaptureui` 路径在导入时会被复制到 Codewhale 的稳定附件存储中。
 - 请显式要求智能体检查该截图。图像只会在该显式回合操作中发送；仅仅存在截图路径或产物文件不会触发后台分析。
 
@@ -33,11 +37,12 @@ codewhale sessions prune-images --apply         # delete what the report lists
 codewhale sessions prune-images --older-than-days 30
 ```
 
-该命令只会列出在 Codewhale 状态目录、会话目录和运行时任务存储下已不再被任何文件引用（包括已保存会话、检查点、归档、运行时线程、输入框暂存与历史记录）且超过宽限期（默认 7 天）的图像，从而确保草稿或正在运行的回合仍能保留其图片。如果上述目录中有任何文件无法读取，该命令只会报告发现的情况而不执行删除。若某个文件仍被其他进程占用（在 Windows 上较常见），会报告并跳过。执行 `--apply` 前请先关闭打开中的 Codewhale 会话。
+该命令只列出同时满足两个条件的图像。一是 Codewhale 状态目录、会话目录和运行时任务存储下，已经没有任何文件再引用它：已保存会话、检查点、归档、运行时线程、输入框暂存与历史记录都算引用。二是它已经超过宽限期（默认 7 天）。这样草稿或正在运行的回合仍能保留自己的图片。
+如果上述目录中有文件无法读取，该命令只报告发现的情况，不删除任何东西。若某个文件仍被其他进程占用，这在 Windows 上较常见，会报告并跳过。执行 `--apply` 前请先关闭打开中的 Codewhale 会话。
 
 ### `Ctrl+V` 如何传给 Codewhale
 
-大多数终端会自行接管粘贴快捷键，而 Windows Terminal 会把 `Ctrl+V` 转换为粘贴剪贴板中的*文本*。当剪贴板中只有图片时没有文本内容——但 Windows Terminal 仍会发送一次**空的**括号粘贴（bracketed paste）事件。这是刻意设计的行为（其粘贴处理代码注释为 `// LOAD BEARING: Send an empty bracketed paste even if the clipboard was empty`）：应用程序正是借此得知用户执行了粘贴，即便剪贴板里没有终端可读的内容。Codewhale 会把空粘贴视为“自行向剪贴板查询”，并将图片附加进来。
+大多数终端会自行接管粘贴快捷键，而 Windows Terminal 会把 `Ctrl+V` 转换为粘贴剪贴板中的*文本*。当剪贴板中只有图片时没有文本内容——但 Windows Terminal 仍会发送一次**空的**括号粘贴（bracketed paste）事件。这是刻意设计的行为：其粘贴处理代码的注释就是 `// LOAD BEARING: Send an empty bracketed paste even if the clipboard was empty`。应用程序正是借此得知用户执行了粘贴，即便剪贴板里没有终端可读的内容。Codewhale 会把空粘贴视为“自行向剪贴板查询”，并将图片附加进来。
 
 如果粘贴完全没有反应：
 
@@ -80,7 +85,7 @@ always_load = ["read_media"]
 |-----------|------|----------|-------------|
 | `path` | string | **是** | 图像文件的工作区相对路径，或受信任的外部路径。 |
 | `crop` | object | 否 | 可选的像素裁剪边界框 `{ "x": u32, "y": u32, "width": u32, "height": u32 }`（从 0 开始索引）。 |
-| `detail` | string | 否 | 分辨率目标：`"auto"`（最大 2048px，默认）、`"low"`（最大 1024px）、`"high"` / `"original"`（最高 4096px）。 |
+| `detail` | string | 否 | 分辨率目标：`"auto"` 最大 2048px，为默认值；`"low"` 最大 1024px；`"high"` / `"original"` 最高 4096px。 |
 
 ---
 

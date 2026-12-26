@@ -2338,6 +2338,7 @@ impl Engine {
             let mut approval_force_prompt = false;
             let mut supports_parallel = false;
             let mut read_only = false;
+            let mut schedule_as_read_only = false;
             let mut detached_start = false;
             let mut resources = vec![ResourceClaim::GlobalExclusive];
             let mut blocked_error: Option<ToolError> = None;
@@ -2653,6 +2654,7 @@ impl Engine {
                 approval_description = prepared.call.description;
                 supports_parallel = prepared.call.supports_parallel;
                 read_only = prepared.call.read_only;
+                schedule_as_read_only = prepared.call.schedule_as_read_only;
                 detached_start = prepared.call.starts_detached;
                 tool_input = prepared.call.input;
                 resources = prepared.call.resources;
@@ -3589,6 +3591,7 @@ impl Engine {
                 approval_force_prompt,
                 supports_parallel,
                 read_only,
+                schedule_as_read_only,
                 detached_start,
                 resources,
                 blocked_error,
@@ -6347,29 +6350,23 @@ impl Engine {
                     // this on success — failed edits leave the file
                     // untouched, so polling for diagnostics would just
                     // surface stale state.
+                    let mut edits = Vec::new();
                     if output.success && tool_was_executed {
-                        self.run_post_edit_lsp_hook(&outcome.name, &tool_input)
-                            .await;
+                        edits.push((outcome.name.as_str(), &tool_input));
                     }
-                    let nested_edited_calls: Vec<(String, serde_json::Value)> = output
-                        .metadata
-                        .as_ref()
-                        .and_then(|metadata| metadata.get("nested_edited_calls"))
-                        .and_then(serde_json::Value::as_array)
-                        .map(|entries| {
-                            entries
-                                .iter()
-                                .filter_map(|entry| {
-                                    let name = entry.get("name")?.as_str()?.to_string();
-                                    let input = entry.get("input")?.clone();
-                                    Some((name, input))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    for (nested_name, nested_input) in &nested_edited_calls {
-                        self.run_post_edit_lsp_hook(nested_name, nested_input).await;
-                    }
+                    edits.extend(
+                        output
+                            .metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.get("nested_edited_calls"))
+                            .and_then(serde_json::Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| {
+                                Some((entry.get("name")?.as_str()?, entry.get("input")?))
+                            }),
+                    );
+                    self.run_post_edit_lsp_hook(&edits).await;
 
                     // #3026: pipe `additionalContext` from tool_call_before
                     // hooks back to the model alongside the tool result.

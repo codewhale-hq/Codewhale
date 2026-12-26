@@ -1318,3 +1318,26 @@ fn direct_field_paint_follows_the_terminal_owned_shell() {
         SELECTION_BG
     );
 }
+
+#[test]
+fn a_customized_theme_remaps_only_the_colors_it_changes() {
+    let mut custom = UI_THEME;
+    custom.text_body = Color::Rgb(250, 240, 220);
+
+    assert_eq!(
+        adapt_fg_for_theme(TEXT_BODY, ThemeId::Whale, &custom),
+        custom.text_body
+    );
+    assert_eq!(
+        adapt_fg_for_theme(TEXT_MUTED, ThemeId::Whale, &custom),
+        TEXT_MUTED
+    );
+    assert_eq!(
+        adapt_bg_for_theme(SURFACE_REASONING, ThemeId::Whale, &custom),
+        SURFACE_REASONING
+    );
+    assert_eq!(
+        adapt_fg_for_theme(TEXT_BODY, ThemeId::Whale, &UI_THEME),
+        TEXT_BODY
+    );
+}

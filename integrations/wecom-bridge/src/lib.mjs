@@ -187,9 +187,20 @@ export function helpText() {
   ].join("\n");
 }
 
+export function patchTurnCursor(store, chatId, threadId, turnId, patch = {}) {
+  const current = store.data?.chats?.[chatId];
+  if (!turnId || current?.threadId !== threadId || current?.activeTurnId !== turnId) {
+    return Promise.resolve(null);
+  }
+  return store.patchChat(chatId, {
+    ...patch,
+    updatedAt: new Date().toISOString()
+  });
+}
+
 export class ThreadStore extends CoreThreadStore {
-  constructor(filePath) {
-    super(filePath, { privateMode: true });
+  constructor(filePath, options = {}) {
+    super(filePath, { ...options, privateMode: true });
   }
 }
 

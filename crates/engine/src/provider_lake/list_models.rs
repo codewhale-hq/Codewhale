@@ -21,7 +21,13 @@ pub async fn run_models(
             let status = crate::models_dev_live::status();
             receipts.push(CatalogUpdateReceipt {
                 provider: "models.dev".to_string(),
-                source: "models.dev",
+                source: if status.source_label
+                    == codewhale_config::models_dev::CODEWHALE_MODELS_CATALOG_URL
+                {
+                    "codewhale.net"
+                } else {
+                    "models.dev"
+                },
                 outcome: if result.is_ok() { "updated" } else { "failed" },
                 status: if result.is_ok() {
                     CatalogStatus::Fresh
@@ -32,16 +38,7 @@ pub async fn run_models(
                 observed_at: None,
                 base_url_fingerprint: None,
                 model_count: status.offering_count,
-                error: result.err().map(|error| match error {
-                    crate::models_dev_live::ModelsDevRefreshError::Disabled => "fetch_disabled",
-                    crate::models_dev_live::ModelsDevRefreshError::Network(_) => "network",
-                    crate::models_dev_live::ModelsDevRefreshError::HttpStatus(_) => "http_status",
-                    crate::models_dev_live::ModelsDevRefreshError::InvalidResponse(_) => {
-                        "invalid_response"
-                    }
-                    crate::models_dev_live::ModelsDevRefreshError::EmptyCatalog => "empty_catalog",
-                    crate::models_dev_live::ModelsDevRefreshError::Io(_) => "cache_io",
-                }),
+                error: result.err().map(|error| error.code()),
             });
         }
         use futures_util::StreamExt;

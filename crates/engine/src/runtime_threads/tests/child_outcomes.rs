@@ -7,7 +7,7 @@ use crate::tools::subagent::{
     SubAgentManager,
 };
 use codewhale_agent_contract::role::FleetRole;
-use codewhale_agent_contract::worker_profile::WorkerRuntimeProfile;
+use codewhale_agent_contract::worker_profile::{ChildLaunchManifest, WorkerRuntimeProfile};
 
 fn child_spec(id: &str, workspace: &Path) -> AgentWorkerSpec {
     AgentWorkerSpec {
@@ -1028,5 +1028,516 @@ async fn whale_id_patch_applies_the_saved_whale_profile() -> Result<()> {
         assert!(untouched.child_posture.is_none());
         assert!(!manager.thread_reports_child_outcomes(&plain.id)?);
     }
+    Ok(())
+}
+
+fn isolated(mut spec: AgentWorkerSpec) -> AgentWorkerSpec {
+    spec.launch_manifest = Some(ChildLaunchManifest {
+        activation: None,
+        owner_session: "fixture".into(),
+        child_id: spec.worker_id.clone(),
+        profile: spec.runtime_profile.clone(),
+        prompt: spec.objective.clone(),
+        cwd: Some(spec.workspace.display().to_string()),
+        worktree: true,
+        writable_roots: Vec::new(),
+        writable_files: Vec::new(),
+        coordination_contracts: Vec::new(),
+        expected_artifact: None,
+        deliverables: Vec::new(),
+        resume_identity: None,
+        generation: 1,
+        resume_from_agent_id: None,
+        worktree_root: None,
+    });
+    spec
+}
+
+fn run_git(workspace: &Path, args: &[&str]) -> Result<String> {
+    let output = codewhale_dependencies::Git::workspace_command(workspace)?
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+#[tokio::test]
+async fn an_outcome_stays_listed_until_a_person_closes_it() -> Result<()> {
+    let root = test_runtime_dir();
+    let state_root = root.join("ledger");
+    std::fs::create_dir_all(&state_root)?;
+    let manager = test_manager(root.clone())?;
+    let (home, turn_id) = home_thread(&manager, true).await?;
+    let (other, _) = home_thread(&manager, false).await?;
+    let workers = ledger_workers(&home.workspace, &state_root);
+    register_child(
+        &workers,
+        "child_close",
+        &home,
+        &turn_id,
+        AgentWorkerStatus::Failed,
+        "Tests failed",
+    )
+    .await?;
+    manager
+        .reconcile_child_outcomes_for_thread(&home, workers.clone())
+        .await?;
+
+    let listing = manager.list_child_outcomes().await?;
+    assert_eq!(listing.outcomes.len(), 1);
+    assert_eq!(listing.outcomes[0].thread_id, home.id);
+    assert!(listing.closed_agent_ids.is_empty());
+    let item_id = listing.outcomes[0].item.id.clone();
+
+    let refused = manager.close_child_outcome(&other.id, &item_id).await;
+    assert!(
+        refused
+            .expect_err("another chat cannot close it")
+            .to_string()
+            .starts_with("Outcome not found:")
+    );
+    assert_eq!(manager.list_child_outcomes().await?.outcomes.len(), 1);
+
+    let closed = manager.close_child_outcome(&home.id, &item_id).await?;
+    let closed_at = outcome(&closed)["closed_at"].clone();
+    assert!(closed_at.is_string());
+    let again = manager.close_child_outcome(&home.id, &item_id).await?;
+    assert_eq!(outcome(&again)["closed_at"], closed_at);
+    let index = manager.store.items_dir.with_file_name("outcomes");
+    std::fs::remove_dir_all(&index)?;
+    let repaired = manager.close_child_outcome(&home.id, &item_id).await?;
+    assert_eq!(outcome(&repaired)["closed_at"], closed_at);
+    let listing = manager.list_child_outcomes().await?;
+    assert!(listing.outcomes.is_empty());
+    assert_eq!(listing.closed_agent_ids, ["child_close"]);
+
+    let mut archived = manager.store.load_thread(&home.id)?;
+    archived.archived = true;
+    manager.store.save_thread(&archived)?;
+    assert_eq!(
+        manager.list_child_outcomes().await?.closed_agent_ids,
+        ["child_close"]
+    );
+    archived.archived = false;
+    manager.store.save_thread(&archived)?;
+
+    assert_eq!(
+        manager
+            .reconcile_child_outcomes_for_thread(&home, workers.clone())
+            .await?,
+        0
+    );
+    drop(workers);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
+    drop(manager);
+
+    let reopened = test_manager(root.clone())?;
+    let listing = reopened.list_child_outcomes().await?;
+    assert!(listing.outcomes.is_empty());
+    assert_eq!(listing.closed_agent_ids, ["child_close"]);
+    let items = outcome_items(&reopened, &home.id)?;
+    assert_eq!(outcome(&items[0])["closed_at"], closed_at);
+    reopened.delete_thread(&home.id).await?;
+    assert_eq!(
+        reopened.list_child_outcomes().await?.closed_agent_ids,
+        ["child_close"],
+        "a closed worker stays closed after its chat is deleted"
+    );
+    tokio::time::timeout(Duration::from_secs(10), reopened.shutdown_and_wait()).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_a_chat_removes_its_open_outcomes_only() -> Result<()> {
+    let root = test_runtime_dir();
+    let state_root = root.join("ledger");
+    std::fs::create_dir_all(&state_root)?;
+    let manager = test_manager(root.clone())?;
+    let mut homes = Vec::new();
+    for id in ["child_gone", "child_kept"] {
+        let (home, turn_id) = home_thread(&manager, true).await?;
+        let workers = ledger_workers(&home.workspace, &state_root.join(id));
+        register_child(
+            &workers,
+            id,
+            &home,
+            &turn_id,
+            AgentWorkerStatus::Completed,
+            "Done",
+        )
+        .await?;
+        manager
+            .reconcile_child_outcomes_for_thread(&home, workers)
+            .await?;
+        homes.push(home);
+    }
+    manager.delete_thread(&homes[0].id).await?;
+    let listing = manager.list_child_outcomes().await?;
+    assert_eq!(listing.outcomes.len(), 1);
+    assert_eq!(listing.outcomes[0].thread_id, homes[1].id);
+    let index = manager.store.items_dir.with_file_name("outcomes");
+    assert_eq!(std::fs::read_dir(index)?.count(), 1);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_outcome_names_the_workers_own_checkout_and_omits_a_shared_folder() -> Result<()> {
+    let root = test_runtime_dir();
+    let repo = root.join("repo");
+    let worktree = root.join("worker");
+    std::fs::create_dir_all(&repo)?;
+    run_git(&repo, &["init", "-q"])?;
+    run_git(&repo, &["config", "user.email", "test@example.invalid"])?;
+    run_git(&repo, &["config", "user.name", "Test"])?;
+    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let base = run_git(&repo, &["rev-parse", "HEAD"])?;
+    let worktree_arg = worktree.display().to_string();
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "codex/agent-own",
+            &worktree_arg,
+        ],
+    )?;
+    let by_hand = root.join("by-hand");
+    let by_hand_arg = by_hand.display().to_string();
+    run_git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "person/own", &by_hand_arg],
+    )?;
+    let subfolder = repo.join("packages");
+    std::fs::create_dir_all(&subfolder)?;
+    run_git(&worktree, &["commit", "-q", "--allow-empty", "-m", "work"])?;
+
+    let manager = test_manager(root.clone())?;
+    let (created, turn_id) = home_thread(&manager, true).await?;
+    let mut home = manager.store.load_thread(&created.id)?;
+    home.workspace = repo.clone();
+    manager.store.save_thread(&home)?;
+    let workers = memory_workers(&repo);
+    {
+        let mut workers = workers.write().await;
+        for (id, workspace) in [
+            ("child_own", &worktree),
+            ("child_shared", &repo),
+            ("child_nested", &subfolder),
+            ("child_by_hand", &by_hand),
+        ] {
+            let spec = child_spec(id, workspace);
+            workers.register_worker_for_session_with_origin(
+                if id == "child_by_hand" {
+                    spec
+                } else {
+                    isolated(spec)
+                },
+                &home.id,
+                None,
+                Some(turn_id.clone()),
+            );
+            workers.settle_test_worker_for_parent_outcome(
+                id,
+                Some(home.id.as_str()),
+                AgentWorkerStatus::Completed,
+                "Done",
+            )?;
+        }
+    }
+    manager
+        .reconcile_child_outcomes_for_thread(&home, workers.clone())
+        .await?;
+
+    let items = outcome_items(&manager, &home.id)?;
+    let of = |id: &str| {
+        items
+            .iter()
+            .map(outcome)
+            .find(|value| value["agent_id"] == id)
+            .cloned()
+            .with_context(|| format!("no outcome for {id}"))
+    };
+    let own = of("child_own")?;
+    assert_eq!(own["workspace"], json!(worktree.canonicalize()?));
+    assert_eq!(own["branch"], "codex/agent-own");
+    assert_eq!(own["base_revision"], base);
+    assert_eq!(
+        own["head_revision"],
+        run_git(&worktree, &["rev-parse", "HEAD"])?
+    );
+    for id in ["child_shared", "child_nested", "child_by_hand"] {
+        let shared = of(id)?;
+        assert!(shared.get("workspace").is_none(), "{id}");
+        assert!(shared.get("base_revision").is_none(), "{id}");
+    }
+    drop(workers);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_outcome_keeps_the_commit_the_worker_started_from() -> Result<()> {
+    let root = test_runtime_dir();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    run_git(&repo, &["init", "-q", "-b", "main"])?;
+    run_git(&repo, &["config", "user.email", "test@example.invalid"])?;
+    run_git(&repo, &["config", "user.name", "Test"])?;
+    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let start = run_git(&repo, &["rev-parse", "HEAD"])?;
+    run_git(&repo, &["checkout", "-q", "-b", "other"])?;
+    run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "other"])?;
+    let other = run_git(&repo, &["rev-parse", "HEAD"])?;
+    run_git(&repo, &["checkout", "-q", "main"])?;
+    let add = |name: &str, from: &str| -> Result<std::path::PathBuf> {
+        let path = root.join(name);
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                &path.display().to_string(),
+                from,
+            ],
+        )?;
+        run_git(&path, &["commit", "-q", "--allow-empty", "-m", name])?;
+        Ok(path)
+    };
+    let from_other = add("from-other", "other")?;
+    let rebased = add("rebased", "main")?;
+    let merged = add("merged", "main")?;
+    run_git(&repo, &["merge", "-q", "--ff-only", "merged"])?;
+    let moved = run_git(&repo, &["rev-parse", "HEAD"])?;
+    run_git(&rebased, &["rebase", "-q", "--keep-empty", "main"])?;
+
+    let manager = test_manager(root.clone())?;
+    let (created, turn_id) = home_thread(&manager, true).await?;
+    let mut home = manager.store.load_thread(&created.id)?;
+    home.workspace = repo.clone();
+    manager.store.save_thread(&home)?;
+    let workers = memory_workers(&repo);
+    let cases = [
+        ("child_other", &from_other, &other),
+        ("child_rebased", &rebased, &moved),
+        ("child_merged", &merged, &start),
+    ];
+    {
+        let mut workers = workers.write().await;
+        for (id, workspace, _) in cases {
+            workers.register_worker_for_session_with_origin(
+                isolated(child_spec(id, workspace)),
+                &home.id,
+                None,
+                Some(turn_id.clone()),
+            );
+            workers.settle_test_worker_for_parent_outcome(
+                id,
+                Some(home.id.as_str()),
+                AgentWorkerStatus::Completed,
+                "Done",
+            )?;
+        }
+    }
+    manager
+        .reconcile_child_outcomes_for_thread(&home, workers.clone())
+        .await?;
+    let items = outcome_items(&manager, &home.id)?;
+    for (id, _, expected) in cases {
+        let found = items
+            .iter()
+            .map(outcome)
+            .find(|value| value["agent_id"] == id)
+            .with_context(|| format!("no outcome for {id}"))?;
+        assert_eq!(found["base_revision"], json!(expected), "{id}");
+    }
+    drop(workers);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_workers_chat_holds_its_own_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let (home, turn_id) = home_thread(&manager, true).await?;
+    let workers = ledger_workers(&home.workspace, dir.path());
+    let message = |role: Role, text: &str| Message {
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.into(),
+            cache_control: None,
+        }],
+    };
+    let cases = [
+        (
+            "alpha",
+            "Check\n- role: reviewer\n- resolved_type: explore",
+            false,
+        ),
+        ("beta", "Inspect\n- resolved_type: explore", true),
+    ];
+    let mut chats = Vec::new();
+    for (id, objective, fork_context) in cases {
+        let mut spec = child_spec(id, &home.workspace);
+        spec.objective = objective.into();
+        spec.fork_context = fork_context;
+        {
+            let mut guard = workers.write().await;
+            guard.register_worker_for_session_with_origin(
+                spec,
+                &home.id,
+                None,
+                Some(turn_id.clone()),
+            );
+            guard.settle_test_worker_for_parent_outcome(
+                id,
+                home.whale_id.as_ref().map(|_| home.id.as_str()),
+                AgentWorkerStatus::Completed,
+                "done",
+            )?;
+        }
+        let chat = manager
+            .create_thread(CreateThreadRequest {
+                parent_thread_id: Some(home.id.clone()),
+                parent_edge_kind: Some(ThreadEdgeKind::Spawned),
+                origin: Some(ThreadOrigin::Subagent),
+                task_id: Some(id.into()),
+                ..Default::default()
+            })
+            .await?;
+        workers
+            .write()
+            .await
+            .set_worker_runtime_thread_id(id, chat.id.clone());
+        let assignment = crate::tools::subagent::SubAgentAssignment {
+            objective: objective.into(),
+            role: None,
+            native_preset: None,
+        };
+        crate::tools::subagent::write_subagent_transcript_artifact_for_test(
+            dir.path(),
+            id,
+            &[
+                message(Role::User, "parent question"),
+                message(Role::Assistant, "parent answer"),
+                message(
+                    Role::User,
+                    &crate::tools::subagent::build_assignment_prompt(
+                        &format!("{objective}\n\nRuntime limits: none"),
+                        &assignment,
+                        &FleetRole::Verifier,
+                    ),
+                ),
+                message(Role::Assistant, &format!("{id} first")),
+                crate::compaction::compaction_checkpoint_message(
+                    &codewhale_models::SystemPrompt::Text(format!(
+                        "{}\nsummary",
+                        codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER
+                    )),
+                ),
+                message(Role::Assistant, &format!("{id} answer")),
+            ],
+        )?;
+        manager.get_engine(&chat.id).await?;
+        chats.push(chat.id);
+    }
+    assert_eq!(
+        manager
+            .import_worker_histories(&home.id, workers.clone())
+            .await,
+        2
+    );
+    for (chat, (id, objective, _)) in chats.iter().zip(cases) {
+        let detail = manager.get_thread_detail(chat).await?;
+        assert_eq!(detail.turns.len(), 1);
+        assert!(detail.turns[0].imported_history);
+        let shown: Vec<_> = detail
+            .items
+            .iter()
+            .filter_map(|item| item.detail.clone())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                objective.to_string(),
+                format!("{id} first"),
+                format!("{id} answer")
+            ]
+        );
+        assert_eq!(detail.thread.title, Some(format!("{id} session")));
+        assert!(
+            !manager.active.lock().await.engines.contains_key(chat),
+            "an engine loaded before the history arrived must not answer without it"
+        );
+        let restored = manager.restore_thread_messages(&detail.thread)?;
+        assert!(restored.iter().any(|message| message.content.iter().any(
+            |block| matches!(block, ContentBlock::Text { text, .. } if text.contains(&format!("{id} first")))
+        )));
+    }
+    assert_eq!(
+        manager.import_worker_histories(&home.id, workers).await,
+        0,
+        "a chat that already has turns is left alone"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interrupted_worker_keeps_its_chat_empty_until_it_finishes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let (home, turn_id) = home_thread(&manager, true).await?;
+    let workers = ledger_workers(&home.workspace, dir.path());
+    register_child(
+        &workers,
+        "alpha",
+        &home,
+        &turn_id,
+        AgentWorkerStatus::Interrupted,
+        "stopped",
+    )
+    .await?;
+    let chat = manager
+        .create_thread(CreateThreadRequest {
+            parent_thread_id: Some(home.id.clone()),
+            parent_edge_kind: Some(ThreadEdgeKind::Spawned),
+            origin: Some(ThreadOrigin::Subagent),
+            task_id: Some("alpha".into()),
+            ..Default::default()
+        })
+        .await?;
+    workers
+        .write()
+        .await
+        .set_worker_runtime_thread_id("alpha", chat.id.clone());
+    crate::tools::subagent::write_subagent_transcript_artifact_for_test(
+        dir.path(),
+        "alpha",
+        &[Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "partial".into(),
+                cache_control: None,
+            }],
+        }],
+    )?;
+    assert_eq!(manager.import_worker_histories(&home.id, workers).await, 0);
+    assert!(
+        manager
+            .store
+            .load_thread(&chat.id)?
+            .latest_turn_id
+            .is_none()
+    );
     Ok(())
 }

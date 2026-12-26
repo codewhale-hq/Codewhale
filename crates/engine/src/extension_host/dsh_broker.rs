@@ -531,6 +531,7 @@ impl ToolSpec for BrokerActTool {
             name: self.name().to_string(),
             description: act_description(&input),
             read_only: self.is_read_only_for(&input),
+            schedule_as_read_only: false,
             supports_parallel: false,
             starts_detached: false,
             approval: self.approval_requirement_for(&input),

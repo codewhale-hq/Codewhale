@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "64677537d0ee24613018e877d40d5096ded72a1883793595e21e23beaeecfe2d"
+    "sha256": "2539000460522feba7fa082d6e95a34c667638ea4809e9cc7ce9e6eaf16bda45"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Sub-agents use the parent session’s MCP settings and their own budgets. Interactive tools need explicit grants.",
+      "summary": "Subagents share the parent’s MCP settings, keep separate budgets and need explicit grants for interactive tools.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -167,7 +167,7 @@
     {
       "id": "mcp-security-hardening",
       "name": "MCP security hardening",
-      "summary": "Project servers need approval. OAuth requires HTTPS or loopback. Codewhale filters unsafe names and metadata.",
+      "summary": "Approve project servers before use. OAuth needs HTTPS or loopback. Unsafe names and metadata are filtered.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -181,7 +181,7 @@
     {
       "id": "mcp-tool-approval",
       "name": "MCP tool approval rules",
-      "summary": "Global per-tool Always, Ask and Off rules stay bound to the current server and preserve required consent.",
+      "summary": "Global Always, Ask and Off rules apply per tool and server. Required consent still applies.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial",
@@ -195,7 +195,7 @@
     {
       "id": "mcp-apps",
       "name": "MCP Apps",
-      "summary": "Desktop and web show sandboxed SEP-1865 ui:// views in chat and the side panel. The model cannot see app-only tools.",
+      "summary": "Desktop and web show sandboxed MCP views in chat and the side panel. App-only tools stay hidden from the model.",
       "status": "experimental",
       "surfaces": {
         "desktop": "preview",
@@ -276,7 +276,7 @@
     {
       "id": "extension-host",
       "name": "Plugin host",
-      "summary": "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar.",
+      "summary": "Engine approvals govern sidecar tools, commands and bounded Git reviews. Extension tools run one at a time.",
       "status": "flagged",
       "surfaces": {
         "tui": "preview",
@@ -291,7 +291,7 @@
     {
       "id": "plugin-creator",
       "name": "Plugin creator",
-      "summary": "Enables the built-in plugin_manager tool and Creator mode host module while Rust retains permission gates.",
+      "summary": "The plugin_creator setting enables plugin_manager and the Creator mode host. Engine permissions still apply.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -499,7 +499,7 @@
     {
       "id": "model-catalog-refresh",
       "name": "Model catalog refresh",
-      "summary": "Refresh model facts and exact provider rosters; selection is fenced to the account and endpoint.",
+      "summary": "Codewhale checks its website for new models and signed provider updates without changing your selection.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -540,7 +540,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Coordinate workers in Fleet mode, review changes and check results, watch progress, and preview local web builds.",
+      "summary": "Coordinate workers and review results. Imported Claude agents with empty tool lists use the read-only explore role.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -639,7 +639,7 @@
       "surfaces": {
         "desktop": "preview"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": null,
       "registryLine": 506
@@ -907,7 +907,7 @@
     {
       "id": "hooks",
       "name": "Hook plugins",
-      "summary": "Hooks run on session and tool events and provide shell receipts. The outbox resumes after the last complete record.",
+      "summary": "Hooks record shell activity. The outbox resumes at complete records and retries transient webhook failures.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -921,7 +921,7 @@
     {
       "id": "lsp",
       "name": "LSP diagnostics",
-      "summary": "Feeds language-server diagnostics to the agent once you approve each server for a folder; custom servers can be added.",
+      "summary": "Feeds diagnostics for a tool call's edits to the agent once you approve each server for a folder; you can add servers.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -935,7 +935,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "The local API serves threads, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status.",
+      "summary": "The local API serves threads, approvals, provider and model catalogs, Fleet receipts, MCP tools and plugin access.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -948,7 +948,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Watch events preserve source, exact replay and read-only recovery. Only the master bearer can start a watch turn.",
+      "summary": "Replay watch events with their sources or recover read-only. Starting a watch turn requires the master bearer.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1106,7 +1106,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts.",
+      "summary": "15 locales cover tool activity and file receipts. Simplified Chinese also covers MCP sign-in and sign-out.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1475,7 +1475,7 @@
         "web": "none",
         "api": "none"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "web/lib/merch/README.md",
       "registryLine": 1081
@@ -1706,6 +1706,21 @@
       "flag": null,
       "docs": "docs/SESSION_ROLES.md",
       "registryLine": 1248
+    },
+    {
+      "id": "website-model-list",
+      "name": "Website model catalog",
+      "summary": "Search model IDs and limits by provider on the website and download the same public model facts as JSON.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "none",
+        "web": "none",
+        "api": "none"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list",
+      "registryLine": 1258
     }
   ]
 }

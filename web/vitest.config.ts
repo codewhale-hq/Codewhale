@@ -1,7 +1,15 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
+const BUILT_SITE = "./.open-next/worker.js";
+
 export default defineConfig({
+  plugins: [{
+    name: "built-site-stub",
+    enforce: "pre",
+    resolveId: (id) => (id === BUILT_SITE ? "\0built-site-stub" : null),
+    load: (id) => (id === "\0built-site-stub" ? "export default {};" : null),
+  }],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL(".", import.meta.url)),

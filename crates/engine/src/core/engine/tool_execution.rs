@@ -381,6 +381,34 @@ impl Engine {
         always_binding: Option<u64>,
         delegated: Option<Arc<crate::mcp::DelegatedMcpRead>>,
     ) -> Result<RichToolResult, ToolError> {
+        Self::execute_mcp_tool_with_pool_and_cancel(
+            pool,
+            tx_event,
+            name,
+            input,
+            disallowed_tools,
+            decision,
+            account_fence,
+            always_binding,
+            delegated,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_mcp_tool_with_pool_and_cancel(
+        pool: Arc<AsyncMutex<McpPool>>,
+        tx_event: &mpsc::Sender<Event>,
+        name: &str,
+        input: serde_json::Value,
+        disallowed_tools: &[String],
+        decision: Option<&super::HumanDecision>,
+        account_fence: Option<&crate::profile_constitution::AccountFence>,
+        always_binding: Option<u64>,
+        delegated: Option<Arc<crate::mcp::DelegatedMcpRead>>,
+        cancel_token: Option<&CancellationToken>,
+    ) -> Result<RichToolResult, ToolError> {
         McpPool::authorize_call(disallowed_tools, name, &input)
             .map_err(|error| ToolError::not_available(error.to_string()))?;
         if let Some(grant) = delegated {
@@ -448,12 +476,15 @@ impl Engine {
         let mut needs_auth_generation_before = None;
         let mut binding_changed = false;
         let mut reload_error = None;
-        let result = crate::mcp::call_tool_unlocked(
+        let fallback_cancel = CancellationToken::new();
+        let cancel = cancel_token.unwrap_or(&fallback_cancel);
+        let result = crate::mcp::call_tool_unlocked_with_cancel(
             &pool,
             name,
             input,
             disallowed_tools,
             decision,
+            cancel,
             |pool| {
                 if let Some(expected) = always_binding {
                     if let Err(error) = pool.refresh_config_if_changed() {
@@ -857,7 +888,7 @@ impl Engine {
                         .as_ref()
                         .or_else(|| registry.map(|registry| registry.context()))
                         .and_then(|context| context.account_fence.as_deref());
-                    Engine::execute_mcp_tool_with_pool(
+                    Engine::execute_mcp_tool_with_pool_and_cancel(
                         pool,
                         &tx_event,
                         &tool_name,
@@ -871,6 +902,7 @@ impl Engine {
                         child_mcp_call
                             .as_ref()
                             .and_then(|_| registry?.delegated_mcp_read(&tool_name)),
+                        cancel_token.as_ref(),
                     )
                     .await
                 } else {

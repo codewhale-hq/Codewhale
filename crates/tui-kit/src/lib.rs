@@ -4,6 +4,7 @@ pub mod cursor_accent;
 pub mod diff_render;
 pub mod event_broker;
 pub mod glyphs;
+pub mod highlight_cache;
 pub mod list_nav;
 pub mod mark;
 pub mod markdown_render;

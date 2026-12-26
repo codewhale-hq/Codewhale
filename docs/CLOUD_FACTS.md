@@ -1,8 +1,8 @@
 # Signed cloud facts
 
-Cloud facts are an optional signed overlay for model metadata and unset provider
-model defaults. They are **off by default**: a client fetches nothing unless the
-setting is turned on.
+The app checks the signed provider list by default. Other signed cloud facts,
+including model metadata and unset provider defaults, remain opt-in. Each
+download must pass the checks below before it can affect the app.
 
 One production key, `cwf-2026-09`, is pinned in the Rust and website trust
 tables with the `founder` role. This document and the source it describes do
@@ -19,12 +19,14 @@ Related: [models and providers](MODELS_AND_PROVIDERS.md), [catalog refresh](CATA
 
 ```toml
 [cloud_facts]
-enabled = false
+# enabled = false
 channel = "stable"
 ttl_hours = 6
 ```
 
-`CODEWHALE_CLOUD_FACTS=1|0` overrides the setting;
+Omitting `enabled` downloads only the signed registry. An explicit `false`
+disables both channels. An explicit `true` enables both.
+`CODEWHALE_CLOUD_FACTS=1|0` overrides the setting and
 `CODEWHALE_DISABLE_CLOUD_FACTS=1` is the hard disable. Channel, URL and local
 signed-envelope overrides are `CODEWHALE_CLOUD_FACTS_CHANNEL`,
 `CODEWHALE_CLOUD_FACTS_URL` (optional `{channel}` placeholder) and
@@ -241,8 +243,8 @@ precedence, and pulled-provider admission rules live in
 
 Envelope and transport rules shared with cloud facts:
 
-- Follows `[cloud_facts]` opt-in (`enabled = false` by default) and
-  `CODEWHALE_DISABLE_CLOUD_FACTS=1` hard disable; CI suppresses network pulls.
+- Checks for signed providers about hourly by default. Explicit opt-outs,
+  CI and the hard disable suppress automatic network checks.
   When enabled, the source defaults to
   `https://codewhale.net/api/facts/v1/registry` (or `CODEWHALE_CLOUD_FACTS_URL`
   when templated with `{channel}`), overridable via `CODEWHALE_REGISTRY_URL` or
@@ -270,19 +272,17 @@ Envelope and transport rules shared with cloud facts:
   answers; see
   [Models and providers](MODELS_AND_PROVIDERS.md#pulled-provider-admission-ssrf-and-credential-isolation)
   for what that guard does and does not cover.
-- The website relay (`web/app/api/facts/v1/[channel]/route.ts`) and publisher
-  (`web/scripts/facts-publish.mjs`) verify and serve `codewhale.registry.v1`
-  envelopes (`CW-8253`); activating the public `registry` channel row in
-  Supabase and signing remain operator actions, and the Platform database
-  export cutover (`CW-8249`, `CW-8255`) remains planned; see
-  [Models and providers](MODELS_AND_PROVIDERS.md#6-planned-not-shipped-yet).
+- The website relay (`web/app/api/facts/v1/[channel]/route.ts`) checks the
+  signed envelope on every read. Signing and publishing remain separate
+  operator actions. The [public model list](CATALOG_REFRESH.md#the-codewhalenet-model-list)
+  has no authority to add a provider or change a connection.
 - As for facts, an equal revision replaces the held copy, and a torn cache
   file loses the floor at the next start.
 
 ## Website transport
 
 `web/app/api/facts/v1/[channel]/route.ts` implements GET/HEAD for the public
-channel. It reads `facts_current` over PostgREST using only the publishable
+channel. By default it reads `facts_current` over PostgREST using only the publishable
 Supabase key, validates the complete signed envelope and caches only verified
 responses. Existing `CURATED_KV` can retain a last-good copy, which is bounded
 and revalidated under the same current trust/time rules before stale fallback.
@@ -293,7 +293,33 @@ HEAD responses, including errors, have no body. A strong ETag binds the complete
 verified envelope, including signatures, so trust-material changes cannot reuse
 an old representation validator. Conditional requests do not bypass validation.
 
-Required deployment configuration, if separately authorized, is `SUPABASE_URL`
+For the `registry` channel alone, the production Worker setting
+`PROVIDER_REGISTRY_SOURCE=website` selects a signed envelope stored at
+`provider-list:registry` in `CURATED_KV`. Other channels retain their existing transport.
+The same pinned keys, signature, role, channel, size and expiry checks apply.
+The website returns an error for a missing or invalid envelope and never
+falls back to a former provider list. A verified response carries
+`X-Facts-Source: website`. The ordinary model refresh cannot write this key.
+This setting does not enable downloads on any client. Changing the setting,
+admitting a new provider, signing and publishing each require authorization.
+
+To build the public provider names from a reviewed Engine commit, run the
+following from `web/` with a revision above the last published one.
+
+```sh
+revision=$(date -u +%s)
+generated=$(node -p "new Date($revision * 1000).toISOString().replace('.000Z', 'Z')")
+npm run provider-list -- --ref "$ENGINE_COMMIT" --revision "$revision" \
+  --generated-at "$generated" --out "$OUTPUT_DIR/registry.json"
+```
+
+This exports public identities and unambiguous aliases. It cannot authorize
+a new connection, replace defaults or override the four-hour model feed.
+Verify the signed envelope against the pinned founder key before storing
+it in the website KV namespace. The SQL publication command targets a
+different transport. Withdraw an update with a newer signed replacement.
+
+The default transport's required deployment configuration, if separately authorized, is `SUPABASE_URL`
 and `SUPABASE_PUBLISHABLE_KEY`. A service-role credential never belongs in the
 website. `facts_current` must be a read-only view with explicit SELECT grants,
 RLS and policies limited to published public channels. This repository slice

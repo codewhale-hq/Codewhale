@@ -503,3 +503,186 @@ test("errorText keeps the reason for a failure and hides the request attached to
   assert.doesNotMatch(text, /fixture-token/);
   assert.equal(errorText("plain text"), "plain text");
 });
+
+test("a failed claim write does not turn redelivery into an interruption", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-claim-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, { messageLimit: 10 });
+    const realWriteSnapshot = store.writeSnapshot.bind(store);
+    let failFirstWrite = true;
+    store.writeSnapshot = async () => {
+      if (failFirstWrite) {
+        failFirstWrite = false;
+        throw new Error("transient disk failure");
+      }
+      return realWriteSnapshot();
+    };
+
+    let handled = 0;
+    let interrupted = 0;
+    const handle = async () => { handled += 1; };
+    const reportInterrupted = async () => { interrupted += 1; };
+
+    await assert.rejects(
+      store.handleMessageOnce("msg-1", handle, reportInterrupted),
+      /transient disk failure/
+    );
+    assert.equal(handled, 0);
+    assert.equal(interrupted, 0);
+    assert.equal(Object.hasOwn(store.data.inflight, "msg-1"), false);
+
+    await store.handleMessageOnce("msg-1", handle, reportInterrupted);
+    await store.handleMessageOnce("msg-1", handle, reportInterrupted);
+    assert.equal(handled, 1);
+    assert.equal(interrupted, 0);
+
+    const reopened = await ThreadStore.open(statePath, { messageLimit: 10 });
+    assert.equal(Object.hasOwn(reopened.data.inflight, "msg-1"), false);
+    assert.deepEqual(reopened.data.messages, ["msg-1"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("coalesced saves isolate claim durability and rollback across write failures", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-coalesce-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, { messageLimit: 10, privateMode: true });
+    const realWriteSnapshot = store.writeSnapshot.bind(store);
+
+    let firstWriteStarted;
+    let releaseFirstWrite;
+    const firstWriteGate = new Promise((resolve) => { releaseFirstWrite = resolve; });
+    const firstWriteReady = new Promise((resolve) => { firstWriteStarted = resolve; });
+    let writeCall = 0;
+    store.writeSnapshot = async (serialized) => {
+      writeCall += 1;
+      if (writeCall === 1) {
+        firstWriteStarted();
+        await firstWriteGate;
+        return realWriteSnapshot(serialized);
+      }
+      if (writeCall === 2) {
+        throw new Error("second write failed");
+      }
+      return realWriteSnapshot(serialized);
+    };
+
+    const firstClaim = store.claimMessage("msg-1");
+    await firstWriteReady;
+    const secondClaim = store.claimMessage("msg-2");
+    releaseFirstWrite();
+
+    assert.equal(await firstClaim, "new");
+    await assert.rejects(secondClaim, /second write failed/);
+    assert.equal(Object.hasOwn(store.data.inflight, "msg-1"), true);
+    assert.equal(Object.hasOwn(store.data.inflight, "msg-2"), false);
+
+    const afterFirstFailure = await ThreadStore.open(statePath, { messageLimit: 10 });
+    assert.equal(Object.hasOwn(afterFirstFailure.data.inflight, "msg-1"), true);
+    assert.equal(Object.hasOwn(afterFirstFailure.data.inflight, "msg-2"), false);
+
+    let failWriteStarted;
+    let releaseFailWrite;
+    const failWriteGate = new Promise((resolve) => { releaseFailWrite = resolve; });
+    const failWriteReady = new Promise((resolve) => { failWriteStarted = resolve; });
+    let phaseTwoCall = 0;
+    store.writeSnapshot = async (serialized) => {
+      phaseTwoCall += 1;
+      if (phaseTwoCall === 1) {
+        failWriteStarted();
+        await failWriteGate;
+        throw new Error("first write failed");
+      }
+      return realWriteSnapshot(serialized);
+    };
+
+    const failingClaim = store.claimMessage("msg-3");
+    await failWriteReady;
+    const followUpSave = store.setChat("chat-1", { threadId: "thread-1" });
+    releaseFailWrite();
+
+    await assert.rejects(failingClaim, /first write failed/);
+    await followUpSave;
+    assert.equal(Object.hasOwn(store.data.inflight, "msg-3"), false);
+
+    const reopened = await ThreadStore.open(statePath, { messageLimit: 10 });
+    assert.equal(Object.hasOwn(reopened.data.inflight, "msg-1"), true);
+    assert.equal(Object.hasOwn(reopened.data.inflight, "msg-3"), false);
+    assert.equal((await reopened.getChat("chat-1")).threadId, "thread-1");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("synchronous serialization failure rolls back claim before follow-up save", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-sync-fail-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, { messageLimit: 10 });
+    store.data.chats["chat-bad"] = { bad: 1n };
+
+    const failingClaim = store.claimMessage("msg-sync");
+    const repairSave = store.setChat("chat-bad", { bad: 1 });
+
+    await assert.rejects(failingClaim, TypeError);
+    await repairSave;
+    assert.equal(Object.hasOwn(store.data.inflight, "msg-sync"), false);
+
+    const reopened = await ThreadStore.open(statePath, { messageLimit: 10 });
+    assert.equal(Object.hasOwn(reopened.data.inflight, "msg-sync"), false);
+    assert.equal((await reopened.getChat("chat-bad")).bad, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("createRuntimeClient preserves HTTP status on truncated non-2xx body and preserves AbortError on caller abort", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const { createRuntimeClient } = await import("../src/lib.mjs");
+    const client = createRuntimeClient({
+      runtimeUrl: "http://127.0.0.1:1",
+      runtimeToken: "secret-token",
+      runtimeRequestTimeoutMs: 5000
+    });
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+      body: {
+        async *[Symbol.asyncIterator]() {
+          throw new Error("premature close");
+        }
+      }
+    });
+    await assert.rejects(
+      client.runtimeJson("/v1/health"),
+      (err) => err?.status === 503 && /premature close/.test(err.message)
+    );
+
+    const controller = new AbortController();
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+      body: {
+        async *[Symbol.asyncIterator]() {
+          controller.abort();
+          const abortErr = new Error("The operation was aborted");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+      }
+    });
+    await assert.rejects(
+      client.runtimeJson("/v1/health", { signal: controller.signal }),
+      (err) => err?.name === "AbortError"
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

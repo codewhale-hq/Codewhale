@@ -1,7 +1,7 @@
 # 钩子（Hooks）
 
 > 英文原文：[HOOKS.md](../HOOKS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-29。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 你添加到 Codewhale 的一切都叫插件。`config.toml` 或项目 `hooks.toml` 里的 hook 是 **Hook** 类插件；插件包也可以携带 hook。
 hook 仍在终端的 Plugins → Hooks 和桌面端的 Customize › Hooks 管理；把所有种类合并到单个插件列表属于后续规划，当前尚未提供。配置和 `/hooks` 命令都不变。
@@ -20,7 +20,8 @@ Hooks 会在交互式 TUI 和引擎回合循环中触发；Runtime API 也把这
 | `codewhale exec`（无头一次性执行） | 需主动开启：`--hooks` 为根智能体的调用触发 `tool_call_before` 和 `shell_env`（不覆盖子智能体内部调用；`permissions.toml` 中的 `deny` 规则仍作用于子智能体） |
 | Runtime API 线程（桌面应用、web） | 是：`tool_call_before`、`shell_env`、`tool_call_after`、`on_error`；`GET /v1/hooks` 列出这一组 |
 | `codewhale` CLI 分发器及其子命令 | 否 |
-| app-server / ACP | 否 |
+| app-server | 否 |
+| ACP 编辑器会话 | 仅前台 `tool_call_before` |
 | `workflow` 工具和子智能体 *内部机制* | 否——但 TUI 会在它们周围触发 `subagent_spawn` / `subagent_complete` |
 | 公共 API | 不存在 |
 
@@ -28,7 +29,11 @@ Hooks 会在交互式 TUI 和引擎回合循环中触发；Runtime API 也把这
 
 ### `codewhale exec --hooks`
 
-无头运行默认不触发任何 hook——CI 任务不应仅仅因为存在某份配置，就开始呼叫值班轮换。`codewhale exec --hooks` 让这次运行主动开启 hooks。引擎侧的事件仅对根智能体的调用触发：`tool_call_before`（退出码 2 仍会拒绝该调用；`ask` 按失败即关闭（fail-closed）处理，因为无头模式下没有任何东西可以弹出提示）和 `shell_env`。操作员 hooks 不会为子智能体或 Fleet worker 子进程的工具调用运行。由 UI 驱动的事件，例如 `session_start`、`message_submit` 和 `turn_end`，不会触发——它们属于交互式外壳，而不是回合循环。与这个标志无关，`permissions.toml` 中有类型的规则本来就适用于 `exec`——这次运行驱动的是同一个回合循环，而 `deny` 在每种模式下都会拦截（包括子智能体调用）。
+无头运行默认不触发任何 hook——CI 任务不应仅仅因为存在某份配置，就开始呼叫值班轮换。`codewhale exec --hooks` 让这次运行主动开启 hooks。
+引擎侧的事件仅对根智能体的调用触发：`tool_call_before`（退出码 2 仍会拒绝该调用；`ask` 按失败即关闭（fail-closed）处理，因为无头模式下没有任何东西可以弹出提示）和 `shell_env`。
+操作员 hooks 不会为子智能体或 Fleet worker 子进程工具调用运行。
+由 UI 驱动的事件，例如 `session_start`、`message_submit` 和 `turn_end`，不会触发——它们属于交互式外壳，而不是回合循环。
+与这个标志无关，`permissions.toml` 中有类型的规则本来就适用于 `exec`——这次运行驱动的是同一个回合循环，而 `deny` 在每种模式下都会拦截（包括子智能体调用）。
 
 ## 快速开始
 
@@ -65,7 +70,7 @@ condition = { type = "tool_name", name = "bash" }  # 可选
 
 `timeout_secs` 说明（按实现陈述）：当设置了 `[hooks].default_timeout_secs` 时，它会**覆盖**每个 hook 自己的 `timeout_secs`，而不仅仅是给省略该项的 hook 提供默认值。如果你希望各 hook 各自的超时生效，请保持不设置它。`/hooks list` 会显示运行时实际应用的超时，并在有覆盖生效时指明该覆盖。
 
-`default_timeout_secs = 0` 会在**加载时被拒绝**。由于该值会替换每个 hook 自己的 `timeout_secs`，这里的零会让配置中的每个 hook 立即超时——包括 `tool_call_before` 门，从而拒绝每个匹配的工具调用。该覆盖会被忽略，各 hook 自己的 `timeout_secs` 生效，hooks 本身仍然会加载，拒绝情况由 `/hooks list` 在 *configuration problems* 下列出。每个 hook 自己的 `timeout_secs = 0` 也会被拒绝，但那只会丢弃写出它的那一个 hook。
+`default_timeout_secs = 0` 会在**加载时被拒绝**。由于该值会替换每个 hook 自己的 `timeout_secs`，假如接受这里的零，配置中的每个 hook 都会立刻超时——包括 `tool_call_before` 门，那样每个匹配的工具调用都会被拒绝。该覆盖会被忽略，各 hook 自己的 `timeout_secs` 生效，hooks 本身仍然会加载，拒绝情况由 `/hooks list` 在 *configuration problems* 下列出。每个 hook 自己的 `timeout_secs = 0` 也会被拒绝，但那只会丢弃写出它的那一个 hook。
 
 Hooks 以工作区（或 `working_dir`）作为当前目录运行。
 
@@ -78,16 +83,16 @@ Hooks 以工作区（或 `working_dir`）作为当前目录运行。
 - 前台 hook 的结果为 `success = false`、`exit_code = None`、空的 `stdout`/`stderr`，以及 `error = "Hook timed out after Ns"`；
 - 后台 hook 的超时会在 `hooks` 目标下以 `warn` 级别记录日志。不会向调用方报告任何内容，因为调用方在提交 hook 的那一刻就已停止等待。
 
-**终止是尽力而为的，且被保证的边界是 Codewhale 的，而非操作系统的。** kill 可能无法落地——Unix 上进程卡在不可中断状态，Windows 上受保护进程能扛过 `TerminateJobObject`——任何用户态程序都无法承诺更多。Codewhale 保证的是它停止等待：释放 containment handle（这会重新向 Unix 进程组发信号，并关闭随关闭即杀的 Windows Job Object），回收只有一个短暂的有界窗口。如果子进程仍无法确认已死，会以 `warn` 级别记录，前台结果也会如实说明——`error = "hook could not be reaped after its timeout"` 而不是更强的超时措辞。因此，超时的 hook 永远不会阻塞回合，但请把"已杀死"视为尽力而为，而非绝对保证。
+**终止是尽力而为的，而 Codewhale 能保证的边界到它自己为止，不由操作系统保证。** kill 可能无法落地——Unix 上进程卡在不可中断状态，Windows 上受保护进程能扛过 `TerminateJobObject`——任何用户态程序都无法承诺更多。Codewhale 真正保证的只有一件事：它不再等待。它会释放 containment handle（这会重新向 Unix 进程组发信号，并关闭随关闭即杀的 Windows Job Object），并给回收留一个短暂的有界窗口。如果子进程仍无法确认已死，会以 `warn` 级别记录，前台结果也会如实说明：`error = "hook could not be reaped after its timeout"`，而不是更强的超时措辞。因此，超时的 hook 永远不会阻塞回合；但请把「已杀死」当作尽力而为，而不是绝对保证。
 
 ### 后台 hooks
 
 `background = true` 描述的是真实的调度，而不只是一个配置标志。后台 hook 是**提交后绝不等待**的：
 
-- 它以非阻塞方式进入固定的 32 项 supervisor 队列，由两个持续运行的 worker 消费并应用上述超时；队列饱和或 supervisor 丢失是一次失败的提交，任何一次调用都不会创建自己独立的分离 supervisor 线程；
-- 它收到与该事件前台形式相同的环境变量和相同的 stdin JSON 载荷——载荷契约不变，变的只是引导能力；
-- 它的 stdout 和 stderr 会被丢弃（`Stdio::null()`），因此它永远无法返回判定；
-- 运行时交给调用方的 `HookResult` 会被标记为后台提交，且不携带退出码。引导代码读取 `observed_exit_code()`，对后台 hook 而言它是 `None`，因此后台 hook 永远无法 allow、deny、ask 或改写任何内容。
+- 提交时以非阻塞方式进入固定的 32 项 supervisor 队列，由两个持续运行的 worker 消费，并应用上述超时；队列饱和或 supervisor 丢失都算一次失败的提交，任何一次调用都不会为自己另建一个分离的 supervisor 线程；
+- 收到的环境变量与 stdin JSON 载荷，与该事件的前台形式相同——载荷契约不变，变的只是它能否引导；
+- stdout 和 stderr 会被丢弃（`Stdio::null()`），所以后台 hook 永远无法返回判定；
+- 运行时交给调用方的 `HookResult` 会标记为后台提交，且不携带退出码。引导代码读取 `observed_exit_code()`，对后台 hook 而言它是 `None`，因此后台 hook 永远无法 allow、deny、ask 或改写任何内容。
 
 `shell_env` 完全忽略 `background`——它的 stdout *就是*契约，所以它总是前台运行。`/hooks list` 会将其报告为配置警告，并且不把该 hook 标注为 `[bg]`。
 
@@ -104,7 +109,7 @@ hook 命令继承 Codewhale 进程的环境，外加该事件对应的 `DEEPSEEK
 | 条件 | 匹配 | 支持于 |
 | --- | --- | --- |
 | `{ type = "always" }` | 每次调用（省略时的默认值也是它） | 每个事件 |
-| `{ type = "tool_name", name = "bash" }` | 精确工具名；支持 `*` 通配，例如 `mcp__*`。shell 工具的写法 `bash`、`Bash` 和 `exec_shell` 互为别名：条件中写其中任何一个，都会匹配这三者 | `tool_call_before`、`tool_call_after`、`shell_env`、`on_error` |
+| `{ type = "tool_name", name = "bash" }` | 精确匹配工具；支持 `*` 通配，例如 `mcp__*`。shell 工具的写法 `bash`、`Bash` 和 `exec_shell` 互为别名：条件中写其中任何一个，都会匹配这三者 | `tool_call_before`、`tool_call_after`、`shell_env`、`on_error` |
 | `{ type = "tool_category", category = "shell" }` | 工具类别 | `tool_call_before`、`tool_call_after`、`shell_env`、`on_error` |
 | `{ type = "mode", mode = "plan" }` | 上下文的模式字符串，不区分大小写 | 除 `shell_env` 外的每个事件 |
 | `{ type = "exit_code", code = 1 }` | 工具实际报告的退出码 | `tool_call_after`、`on_error` |
@@ -114,7 +119,7 @@ hook 命令继承 Codewhale 进程的环境，外加该事件对应的 `DEEPSEEK
 以下三条规则避免条件给出误导性的匹配结果：
 
 - **`exit_code` 需要真实的退出码。** 它只在事件确实观察到进程退出码时匹配——`tool_call_after`，或工具失败时的 `on_error`，两种情况都针对 `bash` 这类由进程支撑的工具。以非零码退出的命令同样会报告它的退出码，尽管 `bash` 会把它作为一次失败的调用返回。超时或被杀死的命令通常没有退出码；`DEEPSEEK_TOOL_STATUS` 会说明是哪一种。不报告退出码的工具永远不会匹配 `exit_code` 条件；默认值、零或成功标志都不能满足该条件。该值是 64 位整数，因此 `3221225477`（`0xC0000005`）这样的 Windows 崩溃码也可以匹配。
-- **支持工具作用域的 `on_error` hooks。** `on_error` 会因传输和容量错误*以及*工具失败而触发；工具失败的触发会携带工具名、调用 id、结果和报告的退出码。因此，`on_error` 上的 `tool_name` / `tool_category` / `exit_code` 条件是有效的配置。背后没有工具的 `on_error` 触发只是不匹配这样的条件——它在分发时被跳过，而不是在加载时被拒绝。
+- **支持工具作用域的 `on_error` hooks。** `on_error` 会因传输和容量错误*以及*工具失败而触发；工具失败那次触发会携带工具、调用 id、结果和报告的退出码。因此，`on_error` 上的 `tool_name` / `tool_category` / `exit_code` 条件是有效的配置。背后没有工具的 `on_error` 触发只是不匹配这样的条件——它在分发时被跳过，而不是在加载时被拒绝。
 - **不支持的条件会在加载时被拒绝。** 引用其事件永远不会携带的上下文的条件永远无法匹配，带有这种条件的 hook 会静默失效——最危险的情形，是操作员以为已生效的 `deny` 拦截门实际上根本没有起作用。Codewhale 会在加载时丢弃这些 hooks，在 `hooks` tracing 目标下记录原因，并在 `/hooks list` 中显示为 `rejected:`。`all` / `any` 内的嵌套谓词也会被检查。带 `timeout_secs = 0` 或空 `command` 的 hook 也会以同样的方式被拒绝。拒绝是**逐条**的：一个坏 hook 永远不会连累另一个，即使两者共享同一个 `name` 或都未命名。
 
 ### 项目本地 hooks

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as bridgeCore from "../../bridge-core/src/lib.mjs";
@@ -228,6 +229,7 @@ async function interruptFixture(activeTurnId = "turn-1") {
     botAccountId,
     runtimeCapabilities: {},
     activeTurnTasks: new Map(),
+    chatNoticeChains: new Map(),
     stopping: false,
     TYPING_INTERVAL_MS: 2000,
     LAST_SEQ_FLUSH_INTERVAL_MS: 2000,
@@ -340,4 +342,233 @@ test("interrupt leaves the active turn and cursor intact when the turn is still 
   const before = await store.getChat(chatId);
   await interruptWhile();
   assert.deepEqual(await store.getChat(chatId), before);
+});
+
+async function telegramUnitFixture(t, { runtimeJson, fetchImpl, sendTextImpl, capabilities = { turn_operation_idempotency: true, turn_operation_lookup: true } } = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "telegram-unit-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = await bridgeCore.ThreadStore.open(path.join(dir, "thread-map.json"), { messageLimit: 500, actions: true });
+  const chatId = "chat-1";
+  const botAccountId = "bot-1";
+  const runtimeUrl = "http://127.0.0.1:7878";
+  const identity = { chatId, chatType: "private", userId: "user-1", username: "@alice", isBot: false };
+  const sent = [];
+  const env = {
+    ...bridgeCore,
+    ...telegramLib,
+    createHash,
+    threadStore: store,
+    botAccountId,
+    runtimeCapabilities: capabilities,
+    activeTurnTasks: new Map(),
+    chatNoticeChains: new Map(),
+    stopping: false,
+    TYPING_INTERVAL_MS: 2000,
+    LAST_SEQ_FLUSH_INTERVAL_MS: 2000,
+    TELEGRAM_SYSTEM_PROMPT: "fixture prompt",
+    config: { runtimeUrl, allowlist: [chatId], maxReplyChars: 3500, turnTimeoutMs: 5000, model: "auto" },
+    authHeaders: () => ({}),
+    runtimeJson: runtimeJson || (async (route, { method = "GET" } = {}) => assert.fail(`Unexpected Runtime request: ${method} ${route}`)),
+    fetch: fetchImpl || (async (url) => assert.fail(`Unexpected fetch: ${url}`)),
+    sendText: sendTextImpl || (async (id, text, options) => { sent.push({ id, text, options }); }),
+    sendTypingAction: async () => {},
+    startTrackedTurnStream: () => {}
+  };
+  const source = await readBridgeSource();
+  const functions = [
+    "serializeBusyNoticeMutation", "rejectBusyAdmission", "runPrompt", "compactThread", "ensureThread", "resumeThread", "turnActor", "recoveryAllowed",
+    "supportsAdmissionRecovery", "releaseUnownedRecovery", "clearActiveTurn",
+    "streamTurnEvents", "sendTurnText", "retainTurnReply", "sendStatus"
+  ].map((name) => extractFunction(source, name)).join("\n");
+  const api = new Function(...Object.keys(env),
+    `${functions}\nreturn { runPrompt, compactThread, ensureThread, resumeThread, streamTurnEvents, sendStatus };`)(...Object.values(env));
+  return { chatId, botAccountId, runtimeUrl, identity, store, sent, ...api };
+}
+
+test("non-completed turns preserve partial text and lifecycle errors on normal delivery", async (t) => {
+  const cases = [
+    {
+      name: "failed lifecycle with partial text and error",
+      events: [
+        { seq: 1, turn_id: "turn-1", event: "item.delta", payload: { kind: "agent_message", delta: "partial answer" } },
+        { seq: 2, turn_id: "turn-1", event: "turn.lifecycle", payload: { status: "failed", error: "provider timeout" } }
+      ],
+      expected: "Turn failed.\nprovider timeout\n\npartial answer"
+    },
+    {
+      name: "canceled lifecycle with partial text",
+      events: [
+        { seq: 1, turn_id: "turn-1", event: "item.delta", payload: { kind: "agent_message", delta: "halfway output" } },
+        { seq: 2, turn_id: "turn-1", event: "turn.lifecycle", payload: { status: "canceled" } }
+      ],
+      expected: "Turn canceled.\n\nhalfway output"
+    }
+  ];
+  for (const tc of cases) {
+    const f = await telegramUnitFixture(t, {
+      fetchImpl: async () => new Response(
+        tc.events.map((e) => `data: ${JSON.stringify({ thread_id: "thread-1", ...e })}\n\n`).join("")
+      )
+    });
+    await f.store.recordThreadOwner(f.chatId, "thread-1");
+    await f.store.setChat(f.chatId, {
+      threadId: "thread-1", activeTurnId: "turn-1", activeIdentity: f.identity,
+      activeBotAccountId: f.botAccountId, activeRuntimeUrl: f.runtimeUrl, lastSeq: 0
+    });
+    assert.equal(await f.runPrompt(f.chatId), true, tc.name);
+    assert.equal(f.sent.at(-1)?.text, tc.expected, tc.name);
+  }
+});
+
+test("fresh 409 busy rejection clears pendingAdmission while recovery retry re-checks turn-operations", async (t) => {
+  const fresh = await telegramUnitFixture(t, {
+    runtimeJson: async (route, { method = "GET" } = {}) => {
+      if (method === "GET" && route === "/v1/threads/thread-1") return { latest_seq: 0, turns: [] };
+      if (method === "POST" && route === "/v1/threads/thread-1/turns") {
+        const err = new Error("Runtime API request failed (409): Thread already has an active turn");
+        err.status = 409;
+        throw err;
+      }
+      assert.fail(`Unexpected request: ${method} ${route}`);
+    }
+  });
+  await fresh.store.recordThreadOwner(fresh.chatId, "thread-1");
+  await fresh.store.setChat(fresh.chatId, {
+    threadId: "thread-1",
+    pendingAdmission: {
+      botAccountId: fresh.botAccountId, runtimeUrl: fresh.runtimeUrl, actorId: "telegram-user:user-1",
+      identity: fresh.identity, messageKey: "m-1", operationKey: "op-1", threadId: "thread-1",
+      submitted: false, sinceSeq: null, request: { prompt: "hello", operation_key: "op-1" }
+    }
+  });
+  assert.equal(await fresh.runPrompt(fresh.chatId), true);
+  assert.equal((await fresh.store.getChat(fresh.chatId)).pendingAdmission, null);
+  assert.equal((await fresh.store.getChat(fresh.chatId)).pendingBusyNotices, null);
+  assert.match(fresh.sent.at(-1)?.text || "", /Thread already has an active turn/);
+
+  let failCount = 2;
+  let releasedBeforeSend = false;
+  let taskReleased = false;
+  const retainedSent = [];
+  const otherIdentity = { chatId: "chat-1", chatType: "private", userId: "user-2", username: "@bob", isBot: false };
+  const failedNotice = await telegramUnitFixture(t, {
+    runtimeJson: async (route, { method = "GET" } = {}) => {
+      if (method === "GET" && (route === "/v1/threads/thread-1" || route === "/v1/threads/thread-2")) return { latest_seq: 0, turns: [] };
+      if (method === "POST" && route === "/v1/threads") return { id: "thread-2" };
+      if (method === "POST" && route === "/v1/threads/thread-1/turns") {
+        const err = new Error("Runtime API request failed (409): Thread already has an active turn");
+        err.status = 409;
+        throw err;
+      }
+      if (method === "POST" && route === "/v1/threads/thread-1/compact") return { turn: { id: "turn-compact" } };
+      if (route === "/health") return { status: "ok" };
+      if (route === "/v1/runtime/info") return { version: "0.1", bind_host: "127.0.0.1", port: 7878, auth_required: false };
+      if (route === "/v1/workspace/status") return { workspace: "/tmp", git_repo: false, staged: 0, unstaged: 0, untracked: 0 };
+      assert.fail(`Unexpected request: ${method} ${route}`);
+    },
+    sendTextImpl: async (id, text, options) => {
+      if (failCount > 0) {
+        if (failCount === 2) releasedBeforeSend = taskReleased;
+        failCount -= 1;
+        throw new Error("Telegram API request failed (503)");
+      }
+      retainedSent.push({ id, text, options });
+    }
+  });
+  await failedNotice.store.recordThreadOwner(failedNotice.chatId, "thread-1");
+  await failedNotice.store.setChat(failedNotice.chatId, {
+    threadId: "thread-1",
+    pendingAdmission: {
+      botAccountId: failedNotice.botAccountId, runtimeUrl: failedNotice.runtimeUrl, actorId: "telegram-user:user-1",
+      identity: failedNotice.identity, messageKey: "m-503-a", operationKey: "op-503-a", threadId: "thread-1",
+      submitted: false, sinceSeq: null, request: { prompt: "hello", operation_key: "op-503-a" }
+    }
+  });
+  assert.equal(await failedNotice.runPrompt(failedNotice.chatId, { releaseTask: () => { taskReleased = true; } }), true);
+  assert.equal(releasedBeforeSend, true);
+  await failedNotice.store.patchChat(failedNotice.chatId, {
+    pendingAdmission: {
+      botAccountId: failedNotice.botAccountId, runtimeUrl: failedNotice.runtimeUrl, actorId: "telegram-user:user-2",
+      identity: otherIdentity, messageKey: "m-503-b", operationKey: "op-503-b", threadId: "thread-1",
+      submitted: false, sinceSeq: null, request: { prompt: "hello 2", operation_key: "op-503-b" }
+    }
+  });
+  assert.equal(await failedNotice.runPrompt(failedNotice.chatId), true);
+  assert.equal((await failedNotice.store.getChat(failedNotice.chatId)).pendingAdmission, null);
+  assert.equal((await failedNotice.store.getChat(failedNotice.chatId)).pendingReply ?? null, null);
+  assert.equal((await failedNotice.store.getChat(failedNotice.chatId)).pendingBusyNotices.length, 2);
+  await failedNotice.compactThread(failedNotice.chatId);
+  assert.equal(retainedSent.at(-1)?.text, "Compaction started: turn-compact");
+  await failedNotice.ensureThread(failedNotice.chatId, { forceNew: true });
+  await failedNotice.resumeThread(failedNotice.chatId, "thread-1", failedNotice.identity);
+  assert.equal((await failedNotice.store.getChat(failedNotice.chatId)).pendingBusyNotices.length, 2);
+  await failedNotice.sendStatus(failedNotice.chatId, failedNotice.identity);
+  assert.deepEqual((await failedNotice.store.getChat(failedNotice.chatId)).pendingBusyNotices.map((n) => n.actorId), ["telegram-user:user-2"]);
+  assert.ok(retainedSent.some(({ text }) => /Retained notice[\s\S]*Thread already has an active turn/.test(text)));
+  await failedNotice.sendStatus(failedNotice.chatId, otherIdentity);
+  assert.equal((await failedNotice.store.getChat(failedNotice.chatId)).pendingBusyNotices, null);
+
+  let lookups = 0;
+  const recovery = await telegramUnitFixture(t, {
+    runtimeJson: async (route, { method = "GET" } = {}) => {
+      if (method === "GET" && route === "/v1/threads/thread-1/turn-operations/op-2") {
+        lookups += 1;
+        if (lookups === 1) {
+          const err = new Error("not found");
+          err.status = 404;
+          throw err;
+        }
+        return { id: "turn-own", thread_id: "thread-1", status: "in_progress" };
+      }
+      if (method === "GET" && route === "/v1/threads/thread-1") return { latest_seq: 0, turns: [] };
+      if (method === "POST" && route === "/v1/threads/thread-1/turns") {
+        const err = new Error("Runtime API request failed (409): Thread already has an active turn");
+        err.status = 409;
+        throw err;
+      }
+      assert.fail(`Unexpected request: ${method} ${route}`);
+    },
+    fetchImpl: async () => new Response(
+      `data: ${JSON.stringify({ thread_id: "thread-1", turn_id: "turn-own", seq: 1, event: "turn.completed", payload: { turn: { id: "turn-own", status: "completed" } } })}\n\n`
+    )
+  });
+  await recovery.store.recordThreadOwner(recovery.chatId, "thread-1");
+  await recovery.store.setChat(recovery.chatId, {
+    threadId: "thread-1",
+    pendingAdmission: {
+      botAccountId: recovery.botAccountId, runtimeUrl: recovery.runtimeUrl, actorId: "telegram-user:user-1",
+      identity: recovery.identity, messageKey: "m-2", operationKey: "op-2", threadId: "thread-1",
+      submitted: true, sinceSeq: 0, request: { prompt: "hello", operation_key: "op-2" }
+    }
+  });
+  assert.equal(await recovery.runPrompt(recovery.chatId), true);
+  assert.equal(lookups, 2);
+  assert.equal((await recovery.store.getChat(recovery.chatId)).pendingAdmission, null);
+  assert.deepEqual(recovery.sent.map(({ text }) => text), ["Started turn turn-own", "Turn completed."]);
+});
+
+test("compactThread refuses without creating a thread when no thread is recorded", async (t) => {
+  const f = await telegramUnitFixture(t);
+  await f.compactThread(f.chatId);
+  assert.equal(f.sent.at(-1)?.text, "No runtime thread recorded for this chat.");
+});
+
+test("sendText skips whitespace-only chunks and never sends empty formatted fallback payloads", async () => {
+  const source = await readBridgeSource();
+  const sentBodies = [];
+  const env = {
+    ...bridgeCore,
+    ...telegramLib,
+    config: { maxReplyChars: 100 },
+    telegramApi: async (_method, body) => { sentBodies.push(body); }
+  };
+  const sendText = new Function(...Object.keys(env), `${extractFunction(source, "sendText")}\nreturn sendText;`)(...Object.values(env));
+  const payload = `Turn interrupted.\n\n${"a".repeat(81)}\n\n${"*".repeat(100)}\n\n${"b".repeat(101)}`;
+  await sendText("chat-1", payload, { replyMarkup: telegramLib.controlKeyboard() });
+  assert.ok(sentBodies.length >= 3);
+  for (const body of sentBodies) {
+    assert.ok(String(body.text || "").trim().length > 0, `blank chunk sent: ${JSON.stringify(body.text)}`);
+    assert.ok(body.text.length <= 100, `chunk exceeded maxReplyChars: ${body.text.length}`);
+  }
+  assert.deepEqual(sentBodies.at(-1)?.reply_markup, telegramLib.controlKeyboard());
 });

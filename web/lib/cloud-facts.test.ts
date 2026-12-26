@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
-  etagFor, resolveCloudFacts, verifyEnvelope, signingMessage, responseFor,
+  etagFor, resolveCloudFacts, verifyEnvelope, signingMessage, responseFor, WEBSITE_REGISTRY_KEY,
   MAX_ENVELOPE_BYTES, type CloudFactsEnvelope, type FactsCurrentRow, type CloudFactsResult,
 } from "./cloud-facts";
 import bundledRegistryTrust from "./cloud-facts/bundled-providers.json";
@@ -567,6 +567,30 @@ describe("registry channel relay and publisher", () => {
       ...overrides,
     };
   }
+
+  it("reads only the signed website registry when selected and never revives a missing or invalid copy", async () => {
+    const kv = new MemKV();
+    const website = { CURATED_KV: kv, PROVIDER_REGISTRY_SOURCE: "website" };
+    const fetchImpl = vi.fn(supabaseFetch([], 200));
+    const options = { keys: [EPHEMERAL_KEY], now: () => REG_NOW, fetchImpl };
+    const envelope = buildEnvelope({ privateKey: ephemeral.privateKey, keyId: EPHEMERAL_KEY.keyId,
+      payload: buildRegistryPayload(sampleRegistry(), { notAfter: "2026-11-18T00:00:00Z" }) });
+    await kv.put("facts:cloud:registry", JSON.stringify(envelope));
+    await kv.put("model-list:catalog", JSON.stringify(envelope));
+    expect((await resolveCloudFacts("registry", website, options)).kind).toBe("unavailable");
+    await kv.put(WEBSITE_REGISTRY_KEY, JSON.stringify(envelope));
+    expect(await resolveCloudFacts("registry", website, options)).toMatchObject({ kind: "ok", source: "website", envelope });
+    expect((await resolveCloudFacts("registry", website, { ...options, now: () => REG_NOW + 86400000 })).kind).not.toBe("ok");
+    for (const value of [signed(), { ...envelope, sig_b64: fixture.sig_b64 }, { providers: [] }]) {
+      await kv.put(WEBSITE_REGISTRY_KEY, JSON.stringify(value));
+      expect((await resolveCloudFacts("registry", website, options)).kind).not.toBe("ok");
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await kv.put(WEBSITE_REGISTRY_KEY, JSON.stringify(envelope));
+    expect((await resolveCloudFacts("registry", { ...env, CURATED_KV: kv }, options)).kind).toBe("none");
+    expect((await resolveCloudFacts("stable", { ...env, ...website }, options)).kind).toBe("none");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 
   it("verifies and serves founder-signed registry envelopes, including >512 KiB payloads and admitted providers", async () => {
     expect(MAX_REGISTRY_ENVELOPE_BYTES).toBe(11_250_344);

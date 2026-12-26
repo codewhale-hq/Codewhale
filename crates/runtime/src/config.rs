@@ -3,10 +3,7 @@
 use codewhale_config::extension_host::{ExtensionHostConfig, PluginSettings};
 use codewhale_config::opencode_go_models;
 use codewhale_config::provider_preserves_custom_base_url_model;
-use codewhale_config::{
-    base_url_host, default_snapshots_enabled, resolve_xiaomi_mimo_base_url,
-    xiaomi_mimo_base_url_for_mode, xiaomi_mimo_mode_uses_standard_endpoint,
-};
+use codewhale_config::{base_url_host, default_snapshots_enabled, resolve_xiaomi_mimo_base_url};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -37,6 +34,11 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod xiaomi_mimo_env;
+use xiaomi_mimo_env::{provider_env_api_key_named_for_route, provider_env_vars_for_identity};
+pub use xiaomi_mimo_env::{
+    provider_env_api_key_var_for_route, xiaomi_mimo_env_api_key_named, xiaomi_mimo_env_api_key_vars,
+};
 mod session_provider_keys;
 pub use session_provider_keys::{SessionProviderKeyAdmission, SessionProviderKeys};
 mod subagent_limits;
@@ -1521,15 +1523,12 @@ fn default_cloud_facts_ttl_hours() -> u64 {
     codewhale_cloud_facts::DEFAULT_TTL_SECS / 3600
 }
 
-/// Cloud facts overlay (`[cloud_facts]` table in config.toml). Off by default;
-/// see `docs/CLOUD_FACTS.md`. Env: `CODEWHALE_CLOUD_FACTS=1|0` overrides
-/// `enabled`, `CODEWHALE_DISABLE_CLOUD_FACTS=1` is a hard kill switch.
+/// Signed provider downloads are on by default. Other cloud facts are opt-in.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct CloudFactsConfig {
-    /// When false (default), no cloud facts are read or fetched; the binary
-    /// behaves exactly as it ships.
+    /// Explicit false disables both channels.
     #[serde(default)]
-    pub enabled: bool,
+    pub enabled: Option<bool>,
     /// Channel slug (`stable` / `beta`).
     #[serde(default = "default_cloud_facts_channel")]
     pub channel: String,
@@ -1544,7 +1543,7 @@ pub struct CloudFactsConfig {
 impl Default for CloudFactsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: None,
             channel: default_cloud_facts_channel(),
             url: None,
             ttl_hours: default_cloud_facts_ttl_hours(),
@@ -1558,7 +1557,8 @@ impl CloudFactsConfig {
     pub fn settings(&self) -> codewhale_cloud_facts::Settings {
         let channel = self.channel.trim();
         codewhale_cloud_facts::Settings {
-            enabled: self.enabled,
+            enabled: self.enabled.unwrap_or(false),
+            registry_enabled: self.enabled.unwrap_or(true),
             channel: if codewhale_cloud_facts::valid_channel(channel) {
                 channel.to_string()
             } else {
@@ -2074,7 +2074,7 @@ pub struct Config {
     #[serde(default)]
     pub update: Option<UpdateConfig>,
 
-    /// Cloud facts overlay (`[cloud_facts]`). Absent/false = off.
+    /// Cloud facts overlay (`[cloud_facts]`). Absent enables only signed providers.
     #[serde(default)]
     pub cloud_facts: Option<CloudFactsConfig>,
 
@@ -5637,8 +5637,8 @@ impl Config {
                 .filter(|name| !name.is_empty())
                 .and_then(|name| std::env::var(name).ok())
                 .filter(|value| !value.trim().is_empty());
-            let env_api_key =
-                xiaomi_mimo_env_api_key_for_runtime(mode, configured_base_url.as_deref());
+            let env_api_key = xiaomi_mimo_env_api_key_named(mode, configured_base_url.as_deref())
+                .map(|(_, value)| value);
             let api_key = config_api_key
                 .or(bound_api_key.as_deref())
                 .or(env_api_key.as_deref());
@@ -6554,23 +6554,12 @@ impl Config {
         // 3. Ambient provider environment variables are scoped to official
         // endpoints. Never send an official-provider export to a custom host.
         if !self.should_skip_secret_store_for_provider(&identity)
-            && provider == ProviderKind::XiaomiMimo
-        {
-            let mode = self
-                .provider_config_for(&identity)
-                .and_then(|provider| provider.mode.as_deref());
-            if let Some(value) =
-                xiaomi_mimo_env_api_key_for_runtime(mode, Some(&self.active_route_base_url()))
-                && !value.trim().is_empty()
-            {
-                return Ok((
-                    value,
-                    format!("env var ({})", provider.provider().env_vars().join(" / ")),
-                ));
-            }
-        }
-        if !self.should_skip_secret_store_for_provider(&identity)
-            && let Some((name, value)) = provider_env_api_key_named(provider)
+            && let Some((name, value)) = provider_env_api_key_named_for_route(
+                provider,
+                self.provider_config_for(&identity)
+                    .and_then(|entry| entry.mode.as_deref()),
+                Some(&self.active_route_base_url()),
+            )
         {
             return Ok((value, format!("env var {name}")));
         }
@@ -6689,10 +6678,10 @@ impl Config {
                 );
             }
             ProviderKind::Anthropic | ProviderKind::Openmodel => {
-                anyhow::bail!("{}", missing_provider_api_key_message(&identity)?)
+                anyhow::bail!("{}", missing_provider_api_key_message(self, &identity)?)
             }
             ProviderKind::OpencodeZen => {
-                anyhow::bail!("{}", missing_provider_api_key_message(&identity)?)
+                anyhow::bail!("{}", missing_provider_api_key_message(self, &identity)?)
             }
             ProviderKind::OpenaiCodex => anyhow::bail!(
                 "{}",
@@ -6762,7 +6751,7 @@ impl Config {
                     ),
                 }
             }
-            _ => anyhow::bail!("{}", missing_provider_api_key_message(&identity)?),
+            _ => anyhow::bail!("{}", missing_provider_api_key_message(self, &identity)?),
         }
     }
 
@@ -7815,7 +7804,7 @@ impl Config {
         self.update.clone().unwrap_or_default()
     }
 
-    /// Resolve cloud facts settings with defaults applied (off by default).
+    /// Resolve cloud facts settings with defaults applied.
     #[must_use]
     pub fn cloud_facts_config(&self) -> CloudFactsConfig {
         self.cloud_facts.clone().unwrap_or_default()
@@ -7964,10 +7953,8 @@ pub use paths::{
 pub fn initialize_cloud_facts(config: &Config) {
     let settings = config.cloud_facts_config().settings();
     codewhale_cloud_facts::configure(&settings);
-    codewhale_cloud_facts::maybe_load_persisted_cache(&settings);
-    if tokio::runtime::Handle::try_current().is_ok() {
-        codewhale_cloud_facts::spawn_background_refresh(settings, None);
-    }
+    let automatic = config.catalog_auto_refresh_enabled();
+    codewhale_cloud_facts::spawn_background_refresh_if_enabled(settings, None, automatic);
 }
 
 pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {
@@ -9312,51 +9299,6 @@ fn provider_entry_uses_custom_base_url(provider: ProviderKind, entry: &ProviderC
         .is_some_and(|base_url| provider_preserves_custom_base_url_model(provider, base_url))
 }
 
-fn xiaomi_mimo_base_url_uses_token_plan(base_url: &str) -> bool {
-    let normalized = normalize_base_url(base_url).to_ascii_lowercase();
-    normalized == XIAOMI_MIMO_TOKEN_PLAN_CN_BASE_URL
-        || normalized == XIAOMI_MIMO_TOKEN_PLAN_SGP_BASE_URL
-        || normalized == XIAOMI_MIMO_TOKEN_PLAN_AMS_BASE_URL
-}
-
-fn xiaomi_mimo_env_var(candidates: &[&str]) -> Option<String> {
-    candidates.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-    })
-}
-
-fn xiaomi_mimo_env_api_key_for_runtime(
-    mode: Option<&str>,
-    base_url: Option<&str>,
-) -> Option<String> {
-    const TOKEN_PLAN_ENV_VARS: &[&str] =
-        &["XIAOMI_MIMO_TOKEN_PLAN_API_KEY", "MIMO_TOKEN_PLAN_API_KEY"];
-    const STANDARD_ENV_VARS: &[&str] = &["XIAOMI_MIMO_API_KEY", "XIAOMI_API_KEY", "MIMO_API_KEY"];
-
-    let normalized_mode =
-        mode.map(|value| value.trim().to_ascii_lowercase().replace(['_', ' '], "-"));
-    let standard_selected = normalized_mode
-        .as_deref()
-        .is_some_and(xiaomi_mimo_mode_uses_standard_endpoint)
-        || base_url.is_some_and(xiaomi_mimo_base_url_is_pay_as_you_go);
-    if standard_selected {
-        return xiaomi_mimo_env_var(STANDARD_ENV_VARS);
-    }
-
-    let token_plan_selected = normalized_mode
-        .as_deref()
-        .and_then(xiaomi_mimo_base_url_for_mode)
-        .is_some()
-        || base_url.is_some_and(xiaomi_mimo_base_url_uses_token_plan);
-    if token_plan_selected {
-        return xiaomi_mimo_env_var(TOKEN_PLAN_ENV_VARS);
-    }
-
-    xiaomi_mimo_env_var(TOKEN_PLAN_ENV_VARS).or_else(|| xiaomi_mimo_env_var(STANDARD_ENV_VARS))
-}
-
 fn wire_config_prefers_anthropic(wire: Option<&str>) -> bool {
     codewhale_config::provider::wire_dialect_prefers_anthropic(wire)
 }
@@ -9428,13 +9370,6 @@ fn resolve_deepseek_base_url_for_tui(
     } else {
         DEFAULT_DEEPSEEK_BASE_URL.to_string()
     }
-}
-
-fn xiaomi_mimo_base_url_is_pay_as_you_go(base_url: &str) -> bool {
-    matches!(
-        normalize_base_url(base_url).to_ascii_lowercase().as_str(),
-        "https://api.xiaomimimo.com" | "https://api.xiaomimimo.com/v1"
-    )
 }
 
 fn base_url_is_custom_for_provider(provider: ProviderKind, base_url: &str) -> bool {
@@ -10205,6 +10140,10 @@ fn apply_profile(mut config: ConfigFile, profile: Option<&str>) -> Result<Config
 }
 
 fn merge_config(base: Config, override_cfg: Config) -> Config {
+    let mut cloud_facts = override_cfg.cloud_facts;
+    if let (Some(over), Some(base)) = (&mut cloud_facts, &base.cloud_facts) {
+        over.enabled = over.enabled.or(base.enabled);
+    }
     Config {
         model_http_policy: override_cfg.model_http_policy.or(base.model_http_policy),
         custom_models: override_cfg.custom_models.or(base.custom_models),
@@ -10388,7 +10327,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         auto: override_cfg.auto.or(base.auto),
         hotbar: override_cfg.hotbar.or(base.hotbar),
         update: override_cfg.update.or(base.update),
-        cloud_facts: override_cfg.cloud_facts.or(base.cloud_facts),
+        cloud_facts: cloud_facts.or(base.cloud_facts),
         lsp: override_cfg.lsp.or(base.lsp),
         context: ContextConfig {
             project_pack: override_cfg
@@ -11953,7 +11892,14 @@ pub fn active_provider_env_api_key_source(config: &Config) -> Option<String> {
     if config.should_skip_secret_store_for_provider(&identity) {
         return None;
     }
-    provider_env_api_key_named(provider).map(|(name, _)| name.to_string())
+    provider_env_api_key_var_for_route(
+        provider,
+        config
+            .provider_config_for(&identity)
+            .and_then(|entry| entry.mode.as_deref()),
+        Some(&config.active_route_base_url()),
+    )
+    .map(str::to_string)
 }
 
 #[must_use]
@@ -12935,7 +12881,10 @@ pub fn cli_api_key_source() -> Option<String> {
     .ok()
 }
 
-fn missing_provider_api_key_message(identity: &ProviderIdentity) -> Result<String> {
+fn missing_provider_api_key_message(
+    config: &Config,
+    identity: &ProviderIdentity,
+) -> Result<String> {
     let provider = identity.provider;
     let credential_hint = provider
         .provider()
@@ -12951,7 +12900,7 @@ fn missing_provider_api_key_message(identity: &ProviderIdentity) -> Result<Strin
         label,
         credential_hint,
         identity.key,
-        provider.provider().env_vars().join(" / "),
+        provider_env_vars_for_identity(config, identity).join(" / "),
         provider_config_table_name(identity)?
     ))
 }

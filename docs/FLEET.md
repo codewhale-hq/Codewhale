@@ -321,6 +321,10 @@ targets, receipts, typed unknowns, and bounds — is documented in
 
 Use `/agents` or `/whales` to browse reusable profiles, and `/subagents` to inspect live children. The terminal equivalents are `codewhale agents` and `codewhale whales`. Use `show <id>` to inspect a saved profile or `route <id> <provider> <model>` to save a concrete route. Project profiles require workspace trust. A saved route can be edited in Markdown or TOML. Profiles loaded from plugins and Claude Code are read-only here.
 
+When importing a Claude Code agent, omitting `tools` selects the general role.
+An explicit empty list (`tools: []`) selects the read-only explore role.
+Lists can wrap across lines or start on the next indented line.
+
 For a local Runtime mission, use a saved whale’s `fleet_member_selector` from `GET /v1/whales` as the task’s `worker.agent_profile` and its `fleet_role` as `worker.role`. Declare that role in the mission. Keep the selector opaque. The Runtime host token is required. The mission snapshots the saved profile when queued. Deleting and recreating the profile invalidates old selectors for new missions. If a whale is unavailable, `fleet_unavailable_reason` explains why. The general Fleet profile roster lists ordinary members, while saved whales are available from the whale endpoint.
 
 On a Runtime that advertises `fleet_worker_model_pool`, read or update the shared selection at `/v1/providers/{id}/worker-model-pool`, using the exact configured provider ID. An unset selection returns `null`. For a write, send `mode` (`all`, `selected`, or `none`), `models` in selected mode, the last `revision` as `expected_revision` (zero when unset), and the current `binding_id` from that provider’s model listing. On a revision conflict, reload the pool. On a binding or inventory change, refresh the inventory and ask the user to confirm the choice.
@@ -623,8 +627,9 @@ Default Workflow-to-fleet validation is intentionally bounded:
 - 64 live worker agents at once by default (`[workflow] max_concurrent`, at most 128); larger populations queue (block) on the host's
   per-run concurrency gate until a live slot frees, then route through fleet;
 - Workflow IR structural nesting no deeper than 5;
-- Runtime child delegation defaults to 3 levels and has an opt-in hard ceiling
-  of 8, independently of the Workflow document's structural depth.
+- Runtime child delegation defaults to 3 levels and has no fixed depth ceiling
+  (`MAX_SPAWN_DEPTH_CEILING` is `u32::MAX`), independently of the Workflow
+  document's structural depth.
 
 These are delegated-coordination population limits, not fleet identity and not
 a demand to launch everything at once. A 1,000-agent Workflow should still
@@ -720,12 +725,13 @@ and `json_path`. Specs may also declare `command`,
 `code_whale_verifier_prompt`, or `manual`; those record a partial receipt until
 an explicit verifier pass completes.
 
-### Using Role Presets
+### Using Roles
 
 Tasks can reference a semantic role name to select one unique roster member.
 Built-in role names (`smoke-runner`, `reviewer`, `builder`, `read-only`) remain
-available for compatibility, and custom roles may be defined in
-`[fleet.roles]`.
+available for compatibility. Define a custom role as a roster member in
+`[fleet.profiles]`. Existing `[fleet.roles]` tables still parse, but nothing
+reads them.
 
 ```json
 {
@@ -742,10 +748,10 @@ available for compatibility, and custom roles may be defined in
 }
 ```
 
-After identity resolution, compatibility role presets may provide tool,
-timeout, or retry defaults to the delegated coordinator. Those defaults do not
-grant authority, do not change which member was selected, and remain subject to
-Runtime clamping. A task spec may request its execution settings explicitly:
+A role sets the worker's Runtime posture, and an unrecognized role name runs
+read-only. A role supplies no tool list, timeout, or retry defaults. Set those on
+the task with `worker.tools`, `timeout_seconds`, and `retry_policy`. They do not
+grant authority and remain subject to Runtime clamping:
 
 ```json
 {
@@ -758,6 +764,7 @@ Runtime clamping. A task spec may request its execution settings explicitly:
     "capabilities": ["rust"]
   },
   "input_files": ["crates/**/*.rs"],
+  "timeout_seconds": 600,
   "budget": { "max_tokens": 32000 },
   "expected_artifacts": ["log", "report"],
   "scorer": { "kind": "regex_match", "path": ".codewhale/fleet/report.md", "pattern": "finding|all clear" }

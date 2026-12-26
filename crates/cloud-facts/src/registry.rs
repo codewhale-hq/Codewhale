@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use codewhale_config::catalog::now_unix;
 use codewhale_config::cloud_facts::registry::{
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Fetched, RefreshError, STATE_SUBDIR, Settings, checked_url, fetch_envelope, fetch_limited,
-    fetch_suppressed, off_runtime, publish_off_runtime, read_bounded_regular,
+    fetch_suppressed, off_runtime, read_bounded_regular,
 };
 
 pub const ENV_REGISTRY_URL: &str = "CODEWHALE_REGISTRY_URL";
@@ -20,6 +21,15 @@ pub const ENV_REGISTRY_PATH: &str = "CODEWHALE_REGISTRY_PATH";
 pub const REGISTRY_CACHE_FILE: &str = "registry-cache.json";
 const REGISTRY_CACHE_SCHEMA: u32 = 1;
 const MAX_REGISTRY_CACHE_BYTES: usize = MAX_REGISTRY_ENVELOPE_BYTES + 64 * 1024;
+const REFRESH_SECS: u64 = 60 * 60;
+
+struct Worker {
+    ticket: overlay::OverlayTicket,
+    automatic: bool,
+    task: tokio::task::JoinHandle<()>,
+}
+
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RegistrySettings {
@@ -59,7 +69,7 @@ impl RegistrySettings {
             })
         };
         Self {
-            enabled: settings.enabled && !overlay::hard_disabled(),
+            enabled: (settings.enabled || settings.registry_enabled) && !overlay::hard_disabled(),
             url,
             local_path,
             cache_path: settings
@@ -161,6 +171,17 @@ pub(crate) fn load_cached_registry(
     ticket: &overlay::OverlayTicket,
     keys: &[TrustedKey],
 ) -> Option<u64> {
+    seed_registry(settings, ticket, keys).map(|(revision, _)| revision)
+}
+
+fn seed_registry(
+    settings: &RegistrySettings,
+    ticket: &overlay::OverlayTicket,
+    keys: &[TrustedKey],
+) -> Option<(u64, u64)> {
+    if !overlay::is_current(ticket) {
+        return None;
+    }
     if !settings.active() {
         overlay::publish_registry(ticket, None, |_| {});
         return None;
@@ -174,7 +195,8 @@ pub(crate) fn load_cached_registry(
     match verify_and_admit(cache.envelope.as_bytes(), cache.highest_revision, keys) {
         Ok(admitted) => {
             let revision = admitted.revision;
-            overlay::publish_registry(ticket, Some(Arc::new(admitted)), |_| {}).then_some(revision)
+            overlay::publish_registry(ticket, Some(Arc::new(admitted)), |_| {})
+                .then_some((revision, cache.fetched_at))
         }
         Err(FactsRejection::Rollback { .. }) => None,
         Err(reason) => {
@@ -207,11 +229,17 @@ where
     if !settings.active() {
         return Err(RefreshError::Disabled);
     }
+    if !overlay::is_current(ticket) {
+        return Err(RefreshError::Superseded);
+    }
     let path = settings.cache_file();
     let mut cache = {
         let (settings, path) = (settings.clone(), path.clone());
         off_runtime(move || Ok(cache_for(&settings, path.as_deref()))).await?
     };
+    if !overlay::is_current(ticket) {
+        return Err(RefreshError::Superseded);
+    }
     let fetched = fetch_envelope(
         settings.local_path.clone(),
         MAX_REGISTRY_ENVELOPE_BYTES,
@@ -226,48 +254,125 @@ where
         Fetched::NotFound => return Ok(None),
         Fetched::Body { bytes, etag } => (bytes, etag),
     };
-    let admitted =
-        verify_and_admit(&bytes, cache.highest_revision, keys).map_err(RefreshError::Rejected)?;
-    let revision = admitted.revision;
-    cache.fetched_at = now_unix();
-    cache.etag = etag;
-    cache.envelope = String::from_utf8(bytes).map_err(|e| RefreshError::Io(e.to_string()))?;
+    let keys = keys.to_vec();
     let ticket = ticket.clone();
-    publish_off_runtime(move || {
-        overlay::publish_registry(&ticket, Some(Arc::new(admitted)), |floor| {
+    off_runtime(move || {
+        let admitted = verify_and_admit(&bytes, cache.highest_revision, &keys)
+            .map_err(RefreshError::Rejected)?;
+        let revision = admitted.revision;
+        cache.fetched_at = now_unix();
+        cache.etag = etag;
+        cache.envelope = String::from_utf8(bytes).map_err(|e| RefreshError::Io(e.to_string()))?;
+        if !overlay::publish_registry(&ticket, Some(Arc::new(admitted)), |floor| {
             cache.highest_revision = cache.highest_revision.max(floor);
             save_cache(path.as_deref(), &cache);
-        })
+        }) {
+            return Err(RefreshError::Superseded);
+        }
+        Ok(Some(revision))
     })
-    .await?;
-    Ok(Some(revision))
+    .await
 }
 
-pub(crate) fn spawn_registry_refresh(
+pub(crate) fn network_suppressed() -> bool {
+    fetch_suppressed() || super::env_truthy("CODEWHALE_DISABLE_MODELS_DEV_FETCH") == Some(true)
+}
+
+pub(crate) fn remote_allowed(settings: &Settings) -> bool {
+    let provided = |name: &str| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    settings.enabled
+        || (settings.local_path.is_none()
+            && !provided(super::ENV_PATH)
+            && !provided("CODEWHALE_MODELS_DEV_PATH")
+            && (provided(ENV_REGISTRY_URL)
+                || (settings.url.is_none()
+                    && !provided(super::ENV_URL)
+                    && !provided("CODEWHALE_MODELS_DEV_URL"))))
+}
+
+fn background_allowed(settings: &RegistrySettings, automatic: bool) -> bool {
+    settings.local_path.is_some()
+        || (automatic && !network_suppressed() && !codewhale_config::do_not_track())
+}
+
+fn initial_delay(fetched_at: u64, now: u64) -> Duration {
+    Duration::from_secs(
+        now.checked_sub(fetched_at)
+            .map_or(0, |age| REFRESH_SECS.saturating_sub(age)),
+    )
+}
+
+pub(crate) fn spawn_registry_worker(
     settings: RegistrySettings,
     ticket: overlay::OverlayTicket,
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    automatic: bool,
 ) {
-    if !settings.active() || (settings.local_path.is_none() && fetch_suppressed()) {
+    let mut worker = WORKER.lock().unwrap_or_else(|err| err.into_inner());
+    if !settings.active() || !overlay::is_current(&ticket) {
         return;
     }
-    tokio::spawn(async move {
-        let before = overlay::snapshot().generation;
+    if worker.as_ref().is_some_and(|current| {
+        current.ticket == ticket && current.automatic == automatic && !current.task.is_finished()
+    }) {
+        return;
+    }
+    if let Some(old) = worker.take() {
+        old.task.abort();
+    }
+    let task = tokio::spawn(keep_current(settings, ticket.clone(), on_update, automatic));
+    *worker = Some(Worker {
+        ticket,
+        automatic,
+        task,
+    });
+}
+
+async fn keep_current(
+    settings: RegistrySettings,
+    ticket: overlay::OverlayTicket,
+    on_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    automatic: bool,
+) {
+    let keys = codewhale_config::cloud_facts::TRUSTED_KEYS;
+    let mut before = overlay::snapshot().generation;
+    let source = settings.clone();
+    let admitted = ticket.clone();
+    let cached = off_runtime(move || Ok(seed_registry(&source, &admitted, keys))).await;
+    if let Err(err) = &cached {
+        tracing::debug!(target: "cloud_facts", %err, "registry cache unavailable");
+    }
+    if overlay::snapshot().generation != before
+        && let Some(hook) = &on_update
+    {
+        hook();
+    }
+    if !background_allowed(&settings, automatic) {
+        return;
+    }
+    if settings.local_path.is_none()
+        && let Ok(Some((_, fetched_at))) = cached
+    {
+        tokio::time::sleep(initial_delay(fetched_at, now_unix())).await;
+    }
+    while overlay::is_current(&ticket) && background_allowed(&settings, automatic) {
+        before = overlay::snapshot().generation;
         let outcome = refresh_registry_using(
             &settings,
             &ticket,
-            codewhale_config::cloud_facts::TRUSTED_KEYS,
-            fetch_suppressed(),
+            keys,
+            network_suppressed(),
             fetch_limited,
         )
         .await;
         tracing::debug!(target: "cloud_facts", ?outcome, "registry refresh settled");
         if overlay::snapshot().generation != before
-            && let Some(hook) = on_update
+            && let Some(hook) = &on_update
         {
             hook();
         }
-    });
+        tokio::time::sleep(Duration::from_secs(REFRESH_SECS)).await;
+    }
 }
 
 #[cfg(test)]

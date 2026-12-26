@@ -1663,7 +1663,9 @@ async fn mutate_in_owner(
         create.model_provider_id = saved.metadata.model_provider_id.clone();
         create.system_prompt = saved.system_prompt.clone();
     }
-    if let Some(thread) = source_thread.as_ref() {
+    if let Some(source) = source_thread.as_ref() {
+        let mut thread = source.clone();
+        runtime.limit_delegated_copy(&mut thread, source);
         create.model = Some(thread.model.clone());
         create.model_provider = thread.model_provider.clone();
         create.model_provider_id = thread.model_provider_id.clone();

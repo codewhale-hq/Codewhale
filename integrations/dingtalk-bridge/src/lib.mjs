@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  admitTurn, decideApproval, parseQuestionAnswers, questionText, readThreadEvents, splitAtCodePoint, splitMessage
+  admitTurn, decideApproval, latestRunningTurn, parseQuestionAnswers, questionText, readThreadEvents, splitAtCodePoint,
+  splitMessage, turnOutcomeText, turnTerminalStatus
 } from "../../bridge-core/src/lib.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -94,9 +95,13 @@ export function createReplySender({ client, fetchImpl = fetch, now = Date.now })
   };
 }
 
+function isOversizedEventError(error) {
+  return error?.status === undefined && /Runtime event frame exceeds the size limit/i.test(String(error?.message || ""));
+}
+
 export class DingTalkBridge {
-  constructor({ config, store, runtimeJson, runtimeFetch, sendReply, now = Date.now, report = () => {} }) {
-    Object.assign(this, { config, store, runtimeJson, runtimeFetch, sendReply, now, report });
+  constructor({ config, store, runtimeJson, runtimeFetch, sendReply, now = Date.now, report = () => {}, retryDelayMs = 3000, catchupTimeoutMs = 5000 }) {
+    Object.assign(this, { config, store, runtimeJson, runtimeFetch, sendReply, now, report, retryDelayMs, catchupTimeoutMs });
     this.serial = Promise.resolve();
     this.tasks = new Map();
     this.again = new Map();
@@ -109,6 +114,21 @@ export class DingTalkBridge {
     const result = this.serial.then(operation);
     this.serial = result.catch(() => {});
     return result;
+  }
+
+  async patchChatAtomic(chatId, patch) {
+    const chats = this.store.data?.chats;
+    const hadChat = Boolean(chats && Object.prototype.hasOwnProperty.call(chats, chatId));
+    const previous = hadChat ? chats[chatId] : undefined;
+    try {
+      return await this.store.patchChat(chatId, patch);
+    } catch (error) {
+      if (chats) {
+        if (hadChat) chats[chatId] = previous;
+        else delete chats[chatId];
+      }
+      throw error;
+    }
   }
 
   valid(state) {
@@ -142,18 +162,52 @@ export class DingTalkBridge {
     let message;
     try { message = incoming(this.config, frame, this.now()); } catch { message = null; }
     if (!message) { acknowledge(); return false; }
+    let refreshOnly = false;
     await this.mutate(async () => {
       const state = await this.store.getChat(message.chatId) || {};
       if (state.clientId && !this.valid(state)) throw new Error("DingTalk binding no longer matches current policy");
       const inbox = state.inbox || [];
-      if (inbox.some((entry) => entry.messageKey === message.messageKey) || state.pendingAdmission?.messageKey === message.messageKey) { await this.store.save(); return; }
-      if (inbox.length >= 100 || (state.outbox || []).filter((entry) => entry.status !== "sent").length >= 100) throw new Error("DingTalk durable queue is full");
+      const outbox = state.outbox || [];
+      const pendingOutbox = outbox.filter((entry) => entry.status !== "sent");
+      const seenMessages = Array.isArray(this.store.data?.messages) ? this.store.data.messages : [];
+      const isDuplicate = inbox.some((entry) => entry.messageKey === message.messageKey)
+        || state.pendingAdmission?.messageKey === message.messageKey
+        || seenMessages.includes(message.messageKey);
+      const needsRoute = pendingOutbox.some((entry) => entry.status === "pending" || entry.status === "awaiting_route" || entry.status === "sending");
+      let routeExpired = false;
+      if (state.clientId && needsRoute && message.route) {
+        try { replyRoute({ sessionWebhook: state.route?.url, sessionWebhookExpiredTime: state.route?.expiresAt }, this.now()); }
+        catch { routeExpired = true; }
+      }
+      if (isDuplicate) {
+        const shouldRefreshRoute = Boolean(
+          state.clientId && message.route && (routeExpired || message.route.expiresAt > (state.route?.expiresAt || 0))
+        );
+        if (shouldRefreshRoute) {
+          await this.patchChatAtomic(message.chatId, { route: message.route });
+          return;
+        }
+        await this.store.save();
+        return;
+      }
+      if (inbox.length >= 100 || pendingOutbox.length >= 100) {
+        if (routeExpired) {
+          await this.patchChatAtomic(message.chatId, { route: message.route });
+          refreshOnly = true;
+          return;
+        }
+        throw new Error("DingTalk durable queue is full");
+      }
       await this.store.recordMessage(message.messageKey, message.chatId, {
         clientId: this.config.clientId, runtimeUrl: this.config.runtimeUrl, identity: message.identity, actorId: message.actorId,
         route: message.route, inbox: [...inbox, { messageKey: message.messageKey, text: message.text }]
       });
       await this.store.save();
     });
+    if (refreshOnly) {
+      this.spawn(`output:${message.chatId}`, () => this.flush(message.chatId));
+      throw new Error("DingTalk durable queue is full");
+    }
     acknowledge();
     this.kick(message.chatId);
     return true;
@@ -188,29 +242,32 @@ export class DingTalkBridge {
 
   async drain(chatId) {
     for (;;) {
-      const entry = await this.mutate(async () => {
+      if (this.closed) return;
+      const claimed = await this.mutate(async () => {
+        if (this.closed) return null;
         const state = await this.store.getChat(chatId);
         if (!this.valid(state) || !state.inbox?.length) return null;
         const entry = { ...state.inbox[0], processing: true };
-        await this.store.patchChat(chatId, { inbox: [entry, ...state.inbox.slice(1)] });
-        return entry;
+        const nextState = await this.store.patchChat(chatId, { inbox: [entry, ...state.inbox.slice(1)] });
+        return { entry, state: nextState };
       });
-      if (!entry || this.closed) return;
+      if (!claimed || this.closed) return;
+      const { entry, state } = claimed;
       try {
-        await this.handle(chatId, entry);
+        await this.handle(chatId, entry, state);
       } catch {
         await this.enqueue(chatId, `${entry.messageKey}:error`, "The request could not be confirmed. It will not be repeated automatically. Use /status to inspect the retained state.");
       }
       await this.mutate(async () => {
-        const state = await this.store.getChat(chatId);
-        await this.store.patchChat(chatId, { inbox: state.inbox.filter((item) => item.messageKey !== entry.messageKey) });
+        const current = await this.store.getChat(chatId);
+        await this.store.patchChat(chatId, { inbox: current.inbox.filter((item) => item.messageKey !== entry.messageKey) });
       });
       this.spawn(`turn:${chatId}`, () => this.runTurn(chatId));
     }
   }
 
-  async handle(chatId, entry) {
-    const state = await this.store.getChat(chatId);
+  async handle(chatId, entry, initialState = null) {
+    const state = initialState || await this.mutate(() => this.store.getChat(chatId));
     const match = /^\/(\w+)(?:\s+([\s\S]*))?$/u.exec(entry.text);
     const command = match?.[1]?.toLowerCase();
     const argument = match?.[2]?.trim() || "";
@@ -224,10 +281,107 @@ export class DingTalkBridge {
     }
     if (["stop", "interrupt"].includes(command)) {
       if (!state.active || this.store.turnOrigin(chatId, state.threadId, state.active.turnId)?.actorId !== state.actorId) return reply("No owned active turn to stop.");
-      await this.runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(state.active.turnId)}/interrupt`, { method: "POST" });
-      return reply("Stop requested.");
+      const turnId = state.active.turnId;
+      try {
+        await this.runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}/turns/${encodeURIComponent(turnId)}/interrupt`, { method: "POST" });
+        return reply("Stop requested.");
+      } catch (error) {
+        if (error?.status !== 409 || !/No active turn|is not active|is not loaded/i.test(String(error.message || ""))) {
+          throw error;
+        }
+        let detail = null;
+        try {
+          detail = await this.runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
+        } catch {
+          return reply("Stop conflicted and the runtime could not be checked. Send /stop to try again.");
+        }
+        if (!Array.isArray(detail?.turns)) {
+          return reply("Stop conflicted and the runtime could not be checked. Send /stop to try again.");
+        }
+        if (latestRunningTurn(detail)?.id === turnId) {
+          return reply(`Turn ${turnId} could not be stopped yet. Send /stop to try again.`);
+        }
+        const savedTurn = detail.turns.find((item) => item?.id === turnId) || null;
+        let catchupComplete = typeof this.runtimeFetch !== "function";
+        let catchupOversized = false;
+        if (!catchupComplete && !this.closed) {
+          const current = await this.mutate(() => this.store.getChat(chatId));
+          if (current?.threadId === state.threadId && current.active?.turnId === turnId) {
+            const catchup = new AbortController();
+            const timer = setTimeout(() => catchup.abort(), this.catchupTimeoutMs);
+            timer.unref?.();
+            try {
+              const response = await this.runtimeFetch(
+                `/v1/threads/${encodeURIComponent(state.threadId)}/events?since_seq=${current.active.seq}`,
+                AbortSignal.any([this.abort.signal, catchup.signal])
+              );
+              if (response.ok) {
+                for await (const record of readThreadEvents(response, state.threadId)) {
+                  if (this.closed) break;
+                  if (record.event === "stream.end") {
+                    if (record.retryable === false) catchupComplete = true;
+                    break;
+                  }
+                  await this.consume(chatId, record);
+                  if ((await this.mutate(() => this.store.getChat(chatId)))?.active?.turnId !== turnId) {
+                    catchupComplete = true;
+                    break;
+                  }
+                }
+              }
+            } catch (catchupError) {
+              if (isOversizedEventError(catchupError)) {
+                catchupComplete = true;
+                catchupOversized = true;
+              }
+            } finally {
+              clearTimeout(timer);
+              catchup.abort();
+            }
+          } else {
+            catchupComplete = true;
+          }
+        }
+        let stillActive = false;
+        let flushNeeded = false;
+        let replyPersisted = false;
+        const stopReplyText = catchupOversized
+          ? `Turn ${turnId} is no longer running; an oversized Engine event exceeded the bridge size limit. Inspect the Engine transcript.`
+          : `Turn ${turnId} is no longer running.`;
+        await this.mutate(async () => {
+          const current = await this.store.getChat(chatId);
+          if (current?.threadId !== state.threadId || current.active?.turnId !== turnId) return;
+          if (!catchupComplete && (savedTurn || this.closed)) {
+            stillActive = true;
+            return;
+          }
+          let outbox = current.outbox || [];
+          const savedText = current.active.text.trim() ? current.active.text : "";
+          const savedStatus = savedTurn?.status;
+          const savedError = savedTurn?.error || "";
+          if (savedText || ["failed", "canceled", "interrupted"].includes(savedStatus)) {
+            const outcome = !savedStatus || savedStatus === "completed"
+              ? savedText
+              : [savedText, turnOutcomeText({ status: savedStatus, text: "", error: savedError })].filter(Boolean).join("\n\n");
+            outbox = this.output({ outbox }, `${turnId}:recovered`, outcome);
+          }
+          outbox = this.output({ outbox }, `${entry.messageKey}:reply`, stopReplyText);
+          await this.patchChatAtomic(chatId, { active: null, outbox });
+          replyPersisted = true;
+          flushNeeded = true;
+        });
+        if (flushNeeded) this.spawn(`output:${chatId}`, () => this.flush(chatId));
+        if (replyPersisted) return;
+        if (stillActive) {
+          return reply(`Turn ${turnId} is no longer running; retrieving its final output. Use /status to check.`);
+        }
+        return reply(`Turn ${turnId} is no longer running.`);
+      }
     }
-    if (command === "answer" || (!command && state.active)) {
+    if (command === "answer" && (!state.threadId || !state.active)) {
+      return reply("That question is not pending for your current turn.");
+    }
+    if ((command === "answer" || !command) && state.threadId && state.active) {
       const detail = await this.runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
       const inputId = argument.split(/\s/u)[0];
       const inputs = (detail.pending_user_inputs || []).filter((input) => input.turn_id === state.active?.turnId &&
@@ -259,33 +413,64 @@ export class DingTalkBridge {
 
   async runTurn(chatId) {
     while (!this.closed) {
-      let state = await this.store.getChat(chatId);
+      let state = await this.mutate(() => this.store.getChat(chatId));
       if (!this.valid(state)) return;
       try {
         if (state.pendingAdmission) {
-          const admission = await admitTurn({
-            runtimeJson: this.runtimeJson, pending: state.pendingAdmission, capabilities: this.capabilities,
-            persistPending: (pendingAdmission) => this.store.patchChat(chatId, { pendingAdmission }),
-            ensureThread: async (body) => {
-              const current = await this.store.getChat(chatId);
-              if (current.threadId) return current.threadId;
-              if (current.threadCreateSubmitted) throw new Error("Thread creation is uncertain");
-              await this.store.patchChat(chatId, { threadCreateSubmitted: true });
-              const thread = await this.runtimeJson("/v1/threads", { method: "POST", body });
-              if (typeof thread?.id !== "string" || !thread.id) throw new Error("Invalid Engine thread receipt");
-              await this.store.patchChat(chatId, { threadId: thread.id });
-              return thread.id;
+          const initialPending = state.pendingAdmission;
+          const wasSubmitted = Boolean(initialPending.submitted);
+          let latestPending = initialPending;
+          let admission;
+          try {
+            admission = await admitTurn({
+              runtimeJson: this.runtimeJson, pending: initialPending, capabilities: this.capabilities,
+              persistPending: (pendingAdmission) => {
+                latestPending = pendingAdmission;
+                return this.mutate(() => this.store.patchChat(chatId, { pendingAdmission }));
+              },
+              ensureThread: async (body) => {
+                const existing = await this.mutate(async () => {
+                  const current = await this.store.getChat(chatId);
+                  if (current.threadId) return current.threadId;
+                  if (current.threadCreateSubmitted) throw new Error("Thread creation is uncertain");
+                  await this.store.patchChat(chatId, { threadCreateSubmitted: true });
+                  return null;
+                });
+                if (existing) return existing;
+                const thread = await this.runtimeJson("/v1/threads", { method: "POST", body });
+                if (typeof thread?.id !== "string" || !thread.id) throw new Error("Invalid Engine thread receipt");
+                await this.mutate(() => this.store.patchChat(chatId, { threadId: thread.id }));
+                return thread.id;
+              }
+            });
+          } catch (error) {
+            if (!wasSubmitted && !latestPending.operationKey && error?.status === 409 && /has an active (?:turn|command)/i.test(String(error.message || ""))) {
+              const resetPending = {
+                ...latestPending,
+                submitted: false,
+                sinceSeq: null
+              };
+              await this.mutate(async () => {
+                const current = await this.store.getChat(chatId);
+                if (current?.pendingAdmission?.messageKey === initialPending.messageKey) {
+                  await this.patchChatAtomic(chatId, { pendingAdmission: resetPending });
+                }
+              });
+              admission = { pending: resetPending, turn: null, blocked: true };
+            } else {
+              throw error;
             }
-          });
+          }
           if (!admission.turn) {
-            await this.enqueue(chatId, `${state.pendingAdmission.messageKey}:admission`, admission.uncertain ? "Task admission is uncertain and cannot be retried safely. An operator must reconcile the Engine receipt." : "Another turn is running in this Engine thread. Your task is retained until it finishes.");
+            await this.enqueue(chatId, `${initialPending.messageKey}:admission`, admission.uncertain ? "Task admission is uncertain and cannot be retried safely. An operator must reconcile the Engine receipt." : "Another turn is running in this Engine thread. Your task is retained until it finishes.");
             if (admission.uncertain) return;
-            await delay(3000, undefined, { signal: this.abort.signal });
+            await delay(this.retryDelayMs, undefined, { signal: this.abort.signal }).catch(() => {});
             continue;
           }
-          await this.store.recordTurnOrigin(chatId, admission.pending.threadId, admission.turn.id, admission.pending.actorId);
-          await this.store.patchChat(chatId, { pendingAdmission: null, active: { turnId: admission.turn.id, seq: admission.pending.sinceSeq, text: "" } });
-          state = await this.store.getChat(chatId);
+          state = await this.mutate(async () => {
+            await this.store.recordTurnOrigin(chatId, admission.pending.threadId, admission.turn.id, admission.pending.actorId);
+            return this.store.patchChat(chatId, { pendingAdmission: null, active: { turnId: admission.turn.id, seq: admission.pending.sinceSeq, text: "" } });
+          });
         }
         if (!state.active) return;
         const response = await this.runtimeFetch(`/v1/threads/${encodeURIComponent(state.threadId)}/events?since_seq=${state.active.seq}`, this.abort.signal);
@@ -297,18 +482,60 @@ export class DingTalkBridge {
             break;
           }
           await this.consume(chatId, record);
-          if (!(await this.store.getChat(chatId)).active) return;
+          if (!(await this.mutate(() => this.store.getChat(chatId)))?.active) return;
         }
-      } catch {
+      } catch (error) {
         if (this.closed) return;
-        const current = await this.store.getChat(chatId);
-        if (current.threadCreateSubmitted && !current.threadId) {
-          await this.enqueue(chatId, `${current.pendingAdmission.messageKey}:thread-uncertain`, "Engine thread creation is uncertain and will not be repeated. An operator must reconcile the original Engine request.");
+        const current = await this.mutate(() => this.store.getChat(chatId));
+        if (current?.threadCreateSubmitted && !current.threadId) {
+          const id = `${current.pendingAdmission?.messageKey || "thread"}:thread-uncertain`;
+          await this.enqueue(chatId, id, "Engine thread creation is uncertain and will not be repeated. An operator must reconcile the original Engine request.");
           return;
+        }
+        if (current?.active && current.threadId && isOversizedEventError(error)) {
+          const turnId = current.active.turnId;
+          let confirmedEnded = false;
+          let savedTurn = null;
+          if (typeof this.runtimeJson === "function") {
+            try {
+              const detail = await this.runtimeJson(`/v1/threads/${encodeURIComponent(current.threadId)}`);
+              if (Array.isArray(detail?.turns) && latestRunningTurn(detail)?.id !== turnId) {
+                confirmedEnded = true;
+                savedTurn = detail.turns.find((item) => item?.id === turnId) || null;
+              }
+            } catch {}
+          }
+          if (confirmedEnded) {
+            let flushNeeded = false;
+            try {
+              await this.mutate(async () => {
+                const latest = await this.store.getChat(chatId);
+                if (latest?.threadId !== current.threadId || latest.active?.turnId !== turnId) return;
+                let outbox = latest.outbox || [];
+                const savedText = latest.active.text.trim() ? latest.active.text : "";
+                const savedStatus = savedTurn?.status;
+                const savedError = savedTurn?.error || "";
+                const notice = `Turn ${turnId} is no longer running; an oversized Engine event exceeded the bridge size limit. Inspect the Engine transcript.`;
+                const parts = [];
+                if (savedText) parts.push(savedText);
+                if (["failed", "canceled", "interrupted"].includes(savedStatus)) {
+                  parts.push(turnOutcomeText({ status: savedStatus, text: "", error: savedError }));
+                }
+                parts.push(notice);
+                outbox = this.output({ outbox }, `${turnId}:oversized`, parts.join("\n\n"));
+                flushNeeded = true;
+                await this.patchChatAtomic(chatId, { active: null, outbox });
+              });
+              if (flushNeeded) this.spawn(`output:${chatId}`, () => this.flush(chatId));
+              return;
+            } catch (saveError) {
+              this.report(`DingTalk oversized turn recovery save failed; retrying: ${saveError?.message || String(saveError)}`);
+            }
+          }
         }
         this.report("DingTalk Engine connection interrupted; retained receipts will be reconciled");
       }
-      await delay(3000, undefined, { signal: this.abort.signal }).catch(() => {});
+      await delay(this.retryDelayMs, undefined, { signal: this.abort.signal }).catch(() => {});
     }
   }
 
@@ -338,10 +565,18 @@ export class DingTalkBridge {
           const inputId = payload.id || payload.input_id;
           outbox = this.output({ outbox }, id, `${questionText(payload.request)}\n${inputId ? `/answer ${inputId} followed by your answers.` : "No question ID was provided; use the Engine client."}`);
         }
-        terminal = record.event === "turn.completed" || (record.event === "turn.lifecycle" && ["failed", "canceled", "interrupted"].includes(payload.turn?.status || payload.status));
-        if (terminal) outbox = this.output({ outbox }, id, active.text || `Turn ${payload.turn?.status || payload.status || "completed"}.`);
+        const terminalStatus = turnTerminalStatus(record);
+        terminal = Boolean(terminalStatus);
+        if (terminal) {
+          const error = payload.turn?.error || payload.error || "";
+          const text = active.text.trim() ? active.text : "";
+          const outcome = terminalStatus === "completed"
+            ? (text || "Turn completed.")
+            : [text, turnOutcomeText({ status: terminalStatus, text: "", error })].filter(Boolean).join("\n\n");
+          outbox = this.output({ outbox }, id, outcome);
+        }
       }
-      await this.store.patchChat(chatId, { active: terminal ? null : active, outbox });
+      await this.patchChatAtomic(chatId, { active: terminal ? null : active, outbox });
     });
     this.spawn(`output:${chatId}`, () => this.flush(chatId));
   }

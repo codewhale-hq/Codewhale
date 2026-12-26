@@ -755,6 +755,11 @@ real 401 with the `/mcp login` hint, and one whose command cannot start says
 why. Rust keeps process, network, credential, catalog, approval and
 cancellation authority.
 
+A slow connection or tool list refresh leaves other servers available. Calls to
+the same server wait their turn. Read-only tools on different servers can run
+together when the session allows them. Stopping the turn that opened a
+connection leaves the established connection available to other turns.
+
 Session boot connects in the background: every enabled, allowed server —
 user-configured or contributed by an enabled plugin — is started at session
 start, concurrently and without holding the first turn. A plugin server passes

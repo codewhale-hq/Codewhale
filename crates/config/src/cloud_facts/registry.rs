@@ -614,6 +614,7 @@ pub struct CompiledNamingRules {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CompiledRegistry {
+    pub provider_labels: BTreeMap<String, String>,
     pub naming: BTreeMap<String, CompiledNamingRules>,
     pub provider_defaults: BTreeMap<String, String>,
     pub descriptor_defaults: BTreeMap<String, String>,
@@ -1155,6 +1156,7 @@ fn compile_registry(
     }
 
     let mut naming: BTreeMap<String, CompiledNamingRules> = BTreeMap::new();
+    let mut provider_labels = BTreeMap::new();
     let mut provider_defaults: BTreeMap<String, String> = BTreeMap::new();
     let mut descriptor_defaults: BTreeMap<String, String> = BTreeMap::new();
     let mut provider_headers: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
@@ -1164,6 +1166,23 @@ fn compile_registry(
         let id = row.id.trim();
         if !allowed_providers.contains(id) {
             continue;
+        }
+        if verified.key_role == KeyRole::Founder
+            && row.id == id
+            && let Some(bundled) = trust.get(id)
+            && let Some(origin) = row.rest.get("origin").and_then(Value::as_str)
+            && origin
+                == if bundled.is_descriptor {
+                    "descriptor"
+                } else {
+                    "builtin"
+                }
+            && let Some(label) = row.label.as_deref()
+            && label == label.trim()
+            && plain(label, 200)
+            && codewhale_sanitize::sanitize::hidden_chars(label).is_empty()
+        {
+            provider_labels.insert(id.to_owned(), label.to_owned());
         }
         if let Some(models_obj) = row.rest.get("models").and_then(Value::as_object) {
             let entry = naming.entry(id.to_string()).or_default();
@@ -1637,6 +1656,7 @@ fn compile_registry(
     route_offerings.extend(pulled_route_rows.into_values());
 
     CompiledRegistry {
+        provider_labels,
         naming,
         provider_defaults,
         descriptor_defaults,

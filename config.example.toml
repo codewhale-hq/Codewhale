@@ -404,11 +404,11 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 # environment variable overrides that refusal.
 # telemetry_endpoint = "https://telemetry.codewhale.net/v1/telemetry"
 
-# Signed catalog overlays are optional and inactive without approved trust keys.
+# Signed providers refresh by default. False disables both channels, true also enables other facts.
 # Explicit route/model selections and provider-owned rosters keep priority.
 # CODEWHALE_DISABLE_CLOUD_FACTS=1 disables cache, local files and network too.
 [cloud_facts]
-enabled = false
+# enabled = false
 channel = "stable"
 ttl_hours = 6
 # url = "https://codewhale.net/api/facts/v1/{channel}"
