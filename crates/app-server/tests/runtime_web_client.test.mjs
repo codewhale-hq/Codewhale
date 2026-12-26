@@ -631,9 +631,12 @@ test("uses the stream predecessor cursor to detect real gaps without assuming gl
 test("registers the full emitted Runtime vocabulary and advances continuity for every event", async () => {
   const runtimeSource = (
     await Promise.all(
-      ["../../engine/src/runtime_threads.rs", "../../engine/src/runtime_threads/manager.rs"].map((path) =>
-        readFile(new URL(path, import.meta.url), "utf8"),
-      ),
+      [
+        "../../engine/src/runtime_threads.rs",
+        "../../engine/src/runtime_threads/manager.rs",
+        "../../engine/src/runtime_threads/manager/agent_mail.rs",
+        "../../engine/src/runtime_threads/manager/thread_update.rs",
+      ].map((path) => readFile(new URL(path, import.meta.url), "utf8")),
     )
   ).join("\n");
   const emittedNames = new Set(

@@ -1,7 +1,7 @@
 # HarmonyOS 与 OpenHarmony
 
 > 英文原文：[HarmonyOS.md](../HarmonyOS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-11-02。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 Codewhale 在鸿蒙 PC 上有两条路：在 Linux 子系统（融合开发引擎）里跑普通的 Linux
 ARM64 版本，或者为 OpenHarmony 用户态原生构建一份 ARM64 程序。原生鸿蒙仍是 Tier 2
@@ -164,7 +164,7 @@ Codewhale 不需要权限，也不需要 JIT。
 | CodeArts Agent 里的 VS Code 扩展 | 上述集成路径；确切构建的设备工作流尚未验证 |
 | `exec_shell` | 设备提供 `/bin/sh`；子进程启动仅经探针观察，未通过模型回合验证 |
 | 交互式 TUI | 待设备验收；请用 HiShell 或 CodeArts 集成终端，`hdc shell` 不分配 tty |
-| 本地沙箱 | 不存在：命令 best-effort 执行，引擎会说明 |
+| 本地沙箱 | 不存在：命令尽力而为地执行，引擎会明确说明这一点 |
 | 常驻 PTY 工具（`terminal_*`） | 在该目标上不注册 |
 | 剪贴板 | OSC 52（tmux 内 `load-buffer -w`）；只有文本，无图片粘贴 |
 | `codewhale update` | 被编译排除；换新时把新的签名二进制放到位即可 |
@@ -200,7 +200,7 @@ Codewhale 不需要权限，也不需要 JIT。
 
 - **一个工作区只有一个驱动者。** 引擎按工作树获取租约，第二个会被拒绝，并报出持有者的
   pid、客户端和时长。终端和编辑器打开同一个目录也算：先关掉一个再开另一个。
-  若文件系统拒绝咨询锁，引擎会明确报告无法提供独占保证；该挂载不能排除两个驱动者。
+  若文件系统不支持建议性锁（advisory lock），引擎会明确报告无法提供独占保证；这种挂载上排除不了两个驱动者。
 
 `scripts/ohos/ohos-secrets-store-smoke.sh <目录>` 对着真实目录端到端验一遍 store：写入 key、
 用 `auth status` 读回来，并确认 `config.toml` 里没有明文副本。

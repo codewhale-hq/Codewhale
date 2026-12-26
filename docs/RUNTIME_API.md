@@ -1583,7 +1583,10 @@ Engine's environment adds a `fixture` agent for end-to-end proofs.
 Agent View. `search` matches thread `id`, `title`, and `model` (and, when the
 title is unset, the latest turn's input summary — the displayed title). It
 does not scan turn or item bodies: `preview` is filled only after a match, so
-a dashboard keystroke is not a whole-store read per thread. Each item includes
+a dashboard keystroke is not a whole-store read per thread. After the indexes
+warm up, the API looks up the turns for each matching thread directly. If the
+latest completed prompt lacks a timestamp, its time stays unknown even when an
+older prompt has a timestamp. Each item includes
 `id`, `title`, `preview`, `model`, `mode`, `archived`, `updated_at`,
 `latest_turn_id`, `latest_turn_status`, `parent_thread_id` when the thread
 was forked from another (absent on threads forked before the field existed),

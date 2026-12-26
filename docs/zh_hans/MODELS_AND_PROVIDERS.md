@@ -8,7 +8,7 @@
 整套架构遵循两条不变量：
 
 1. **单一数据模式。** 提供商元数据、模型 ID 命名规则（`ids` 策略、允许通配符、剥离前缀、别名、厂商 wire slug）以及模型的固有事实都存放在数据文件中，统一编译并校验一次。Rust 代码只保留给线协议（wire protocol）、认证流程和计费规则等真正的运行时行为。
-2. **单一解析器。** `codewhale_config::route::resolve_model`（`crates/config/src/route/resolver.rs`）是将 `(provider, raw_model_id, base_url)` 转换为逻辑模型 ID、出站 wire ID、规范 `ModelId` 以及匹配目录项（offering）的唯一函数。所有调用方——CLI（`codewhale model resolve`、`codewhale exec`）、TUI（`/model` 选择器与简写）、Runtime API（`crates/app-server`）、子智能体路由、语音与视觉模型选择、上下文/输出预算以及 token 计价——都消费这一结果。
+2. **单一解析器。** `codewhale_config::route::resolve_model`（`crates/config/src/route/resolver.rs`）是将 `(provider, raw_model_id, base_url)` 转换为逻辑模型 ID、出站线协议 ID、规范 `ModelId` 以及匹配目录项（offering）的唯一函数。所有调用方——CLI（`codewhale model resolve`、`codewhale exec`）、TUI（`/model` 选择器与简写）、Runtime API（`crates/app-server`）、子智能体路由、语音与视觉模型选择、上下文/输出预算以及 token 计价——都消费这一结果。
 
 相关文档各自负责其专门领域，不再重复说明模型解析规则：
 
@@ -100,7 +100,7 @@
 2. **已配置目录项与自定义 `base_url` 原样保留规则。** 公开的 `resolve_model` 不传入已配置目录项；`RouteResolver` 和配置路径 `resolve_model_for_configured_route` 会传入用户声明的自定义模型，对于除 `roster` 之外的所有策略，精确匹配自定义模型会立即胜出。否则，当 `base_url` 是该提供商的自定义端点（`provider_preserves_custom_base_url_model(provider, url)`）时，裁剪后的 ID 会原样返回（`logical` 和 `wire_id` 均等于裁剪后的字符串，并在存在精确匹配目录项时附带之）。自定义端点透传仅在此处决定，不在其他任何地方处理。
 3. **剥离声明前缀。** 剥离 `models.strip_prefixes` 中第一个大小写不敏感匹配的前缀并对剩余部分裁剪空白；若剩余为空（例如裸 `"models/"`），返回 `RouteError::EmptyModel`。如果 `models.ids` 为 `verbatim`，解析到此结束并执行精确匹配的目录项查找。
 4. **查找别名。** 使用 `normalize_model_lookup_key` 规范化剥离后的字符串，并在 `models.aliases` 中查找（启用时包含已生效的签名注册表覆盖别名）。
-5. **匹配目录项与 `wire_slugs`。** 先在 `configured_offerings` 中检查候选 ID，再搜索该提供商的目录项（依次为精确 wire 或规范 ID、无歧义的 ASCII 大小写不敏感匹配，以及非 `zai` 的 `catalog` 提供商上的无歧义 `/` 尾部匹配）。如果 `models.wire_slugs` 包含该候选 ID 的条目，`wire_id` 变为映射后的厂商 slug，`logical` 保持为候选名，并按该 slug 关联目录项元数据。命中 `wire_slugs` 会在此直接返回，不再进入第 6 步的 `ids` 策略检查。
+5. **匹配目录项与 `wire_slugs`。** 先在 `configured_offerings` 中检查候选 ID，再搜索该提供商的目录项（依次为精确线协议 ID 或规范 ID、无歧义的 ASCII 大小写不敏感匹配，以及非 `zai` 的 `catalog` 提供商上的无歧义 `/` 尾部匹配）。如果 `models.wire_slugs` 包含该候选 ID 的条目，`wire_id` 变为映射后的厂商 slug，`logical` 保持为候选名，并按该 slug 关联目录项元数据。命中 `wire_slugs` 会在此直接返回，不再进入第 6 步的 `ids` 策略检查。
 6. **执行 `models.ids` 策略并输出权威拼写。** `roster` 未匹配到目录项时返回 `RouteError::UnsupportedModelProtocol`；`strict` 未命中别名、目录项或 `accept` 通配符时返回 `RouteError::ForeignModelForDirectProvider`。否则，匹配到的目录项提供权威的 `wire_model_id` 拼写（若别名目标与目录项仅大小写不同，则保留别名目标的大小写），而未匹配的 `catalog` ID 原样透传且 `offering: None`、`model: None`。
 
 ### 统一的已配置模型选择链（`CW-8250`）
@@ -152,7 +152,7 @@
 - `generated_at`：RFC 3339 UTC 时间戳（`...Z`）
 - `providers`：有序的内置与 `origin: "descriptor"` 提供商条目
 - `models`：按 `id` 排序的规范模型事实条目
-- `offerings`：按 `(provider, id)` 排序的提供商 × wire ID 目录项
+- `offerings`：按 `(provider, id)` 排序的提供商 × 线协议 ID 目录项
 - `dialects`：与 `responses_dialects.json` 对应的 Responses 方言对象（不含 `schema_version`）
 - `engine_compat`：无损的 Engine 往返投影数据
 

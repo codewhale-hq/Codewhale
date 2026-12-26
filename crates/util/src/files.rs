@@ -1435,7 +1435,7 @@ pub fn rename_windows_opened(
     // SAFETY: the zeroed buffer is aligned and covers the struct plus
     // the complete UTF-16 basename; no root means the source's parent.
     unsafe {
-        (*rename).Anonymous.ReplaceIfExists = replace;
+        (*rename).Anonymous.ReplaceIfExists = u8::from(replace);
         (*rename).FileNameLength = name_bytes as u32;
         std::ptr::copy_nonoverlapping(name.as_ptr(), (*rename).FileName.as_mut_ptr(), name.len());
     }

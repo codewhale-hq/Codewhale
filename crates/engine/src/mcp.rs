@@ -37,7 +37,14 @@ mod names;
 pub mod oauth;
 mod order;
 pub mod plugin_bearer;
+mod pool_catalog_refresh;
+mod pool_connect;
 mod pool_refresh;
+pub use pool_catalog_refresh::revalidate_catalogs_unlocked;
+pub use pool_connect::{
+    authenticate_tool_via_pool, call_app_tool_unlocked, call_tool_unlocked,
+    call_tool_unlocked_with_cancel, connect_server_unlocked, read_ui_resource_unlocked,
+};
 pub(crate) use pool_refresh::BackgroundConnectSettlement;
 pub use pool_refresh::McpReadScope;
 pub mod process_broker;
@@ -1595,10 +1602,18 @@ pub enum McpToolApprovalHint {
 static MCP_TOOL_APPROVAL_HINTS: std::sync::LazyLock<RwLock<HashMap<String, McpToolApprovalHint>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
+static MCP_TOOL_SERVERS: std::sync::LazyLock<RwLock<HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
+
 /// The approval hint recorded for a model-visible MCP tool name, if any.
 #[must_use]
 pub fn mcp_tool_approval_hint(model_tool_name: &str) -> Option<McpToolApprovalHint> {
     MCP_TOOL_APPROVAL_HINTS.read().get(model_tool_name).copied()
+}
+
+#[must_use]
+pub fn mcp_tool_server_name(model_tool_name: &str) -> Option<String> {
+    MCP_TOOL_SERVERS.read().get(model_tool_name).cloned()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1609,7 +1624,19 @@ pub fn set_mcp_tool_approval_hint_for_test(
     let mut hints = MCP_TOOL_APPROVAL_HINTS.write();
     match hint {
         Some(hint) => hints.insert(model_tool_name.to_string(), hint),
-        None => hints.remove(model_tool_name),
+        None => {
+            MCP_TOOL_SERVERS.write().remove(model_tool_name);
+            hints.remove(model_tool_name)
+        }
+    };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_mcp_tool_server_for_test(model_tool_name: &str, server_name: Option<&str>) {
+    let mut servers = MCP_TOOL_SERVERS.write();
+    match server_name {
+        Some(server) => servers.insert(model_tool_name.to_string(), server.to_string()),
+        None => servers.remove(model_tool_name),
     };
 }
 
@@ -2205,7 +2232,7 @@ pub struct McpConnection {
     prompts: Vec<McpPrompt>,
     skills: Vec<McpSkill>,
     skills_extension: bool,
-    request_id: AtomicU64,
+    request_id: Arc<AtomicU64>,
     state: ConnectionState,
     config: McpServerConfig,
     runtime_registration: Option<SharedRuntimeMcpServers>,
@@ -2264,7 +2291,7 @@ impl McpConnection {
             prompts: Vec::new(),
             skills: Vec::new(),
             skills_extension: false,
-            request_id: AtomicU64::new(1),
+            request_id: Arc::new(AtomicU64::new(1)),
             state: ConnectionState::Ready,
             config,
             runtime_registration: None,
@@ -2626,7 +2653,7 @@ impl McpConnection {
             prompts: Vec::new(),
             skills: Vec::new(),
             skills_extension: false,
-            request_id: AtomicU64::new(1),
+            request_id: Arc::new(AtomicU64::new(1)),
             state: ConnectionState::Connecting,
             config,
             runtime_registration: None,
@@ -4171,6 +4198,8 @@ enum McpToolCallStep {
     Done(serde_json::Value),
     Call(Box<McpLeasedCall>),
     Wait(McpCallQueue),
+    Connect(Box<pool_connect::McpConnectStep>),
+    Revalidate(Box<pool_catalog_refresh::PendingCatalogRefresh>),
 }
 
 fn mcp_call_error_retires_connection(error: &anyhow::Error) -> bool {
@@ -4246,183 +4275,6 @@ impl McpLeasedCall {
     }
 }
 
-pub async fn call_tool_unlocked<A>(
-    pool: &tokio::sync::Mutex<McpPool>,
-    name: &str,
-    input: serde_json::Value,
-    rules: &[String],
-    decision: Option<&crate::core::engine::HumanDecision>,
-    mut admit: A,
-) -> Result<serde_json::Value>
-where
-    A: FnMut(&mut McpPool) -> Result<()> + Send,
-{
-    let mut turn: Option<McpCallTurn> = None;
-    let mut retry: Option<Box<McpToolRoute>> = None;
-    let mut next: Option<McpToolCallStep> = None;
-    loop {
-        let step = match next.take() {
-            Some(step) => step,
-            None => {
-                let mut guard = pool.lock().await;
-                admit(&mut guard)?;
-                if turn.is_none() && retry.is_none() {
-                    McpPool::authorize_call(&guard.disallowed_tools, name, &input)?;
-                    McpPool::authorize_call(rules, name, &input)?;
-                    if decision.is_some_and(|decision| !decision.authorizes(name, &input)) {
-                        anyhow::bail!("Human approval does not authorize this exact MCP call");
-                    }
-                    if let Some(server) = guard.authenticate_tool_target(name) {
-                        drop(guard);
-                        let mut result = authenticate_tool_via_pool(pool, &server, |_| {}).await?;
-                        McpPool::filter_authenticate_result(&mut result, rules);
-                        return Ok(result);
-                    }
-                }
-                let step = guard
-                    .begin_tool_call(name, &input, rules, decision, turn.take(), retry.take())
-                    .await?;
-                drop(guard);
-                step
-            }
-        };
-        let call = match step {
-            McpToolCallStep::Done(result) => return Ok(result),
-            McpToolCallStep::Wait(queue) => {
-                let (held, route) = queue.wait().await;
-                turn = Some(held);
-                retry = route;
-                continue;
-            }
-            McpToolCallStep::Call(call) => call,
-        };
-        let outcome = call.run(decision).await;
-        if let Ok(result) = outcome.result {
-            if let McpCallTarget::Helper {
-                skill_file: Some(file),
-                ..
-            } = outcome.target
-            {
-                verify_mcp_skill_file(&file, &result)?;
-            }
-            return Ok(result);
-        }
-        let mut guard = pool.lock().await;
-        next = Some(guard.finish_tool_call(outcome, &input, decision).await?);
-    }
-}
-
-pub async fn read_ui_resource_unlocked(
-    pool: &tokio::sync::Mutex<McpPool>,
-    server_name: &str,
-    uri: &str,
-) -> Result<McpUiResourceResult> {
-    if !is_valid_ui_resource_uri(uri) {
-        return Err(McpAppError::invalid_input(
-            "Invalid MCP UI resource URI: must use ui:// scheme",
-        ));
-    }
-    let mut turn: Option<McpCallTurn> = None;
-    loop {
-        let step = {
-            let mut guard = pool.lock().await;
-            guard
-                .begin_ui_resource_read(server_name, uri, turn.take())
-                .await?
-        };
-        match step {
-            McpToolCallStep::Done(value) => return extract_ui_resource_result(uri, value),
-            McpToolCallStep::Wait(queue) => {
-                turn = Some(queue.wait().await.0);
-            }
-            McpToolCallStep::Call(call) => {
-                let outcome = call.run(None).await;
-                match outcome.result {
-                    Ok(value) => return extract_ui_resource_result(uri, value),
-                    Err(err) => {
-                        let mut guard = pool.lock().await;
-                        if !guard.call_grant_is_current(server_name, &outcome.lane) {
-                            return Err(stale_workspace_reply());
-                        }
-                        return Err(guard.note_live_call_failure(server_name, err));
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub async fn call_app_tool_unlocked(
-    pool: &tokio::sync::Mutex<McpPool>,
-    server_name: &str,
-    tool_name: &str,
-    arguments: serde_json::Value,
-) -> Result<serde_json::Value> {
-    if tool_name.is_empty() || tool_name.len() > 256 {
-        return Err(McpAppError::invalid_input("Invalid MCP app tool name"));
-    }
-    let input = match arguments {
-        serde_json::Value::Null => serde_json::json!({}),
-        serde_json::Value::Object(map) => serde_json::Value::Object(map),
-        _ => {
-            return Err(McpAppError::invalid_input(
-                "MCP app tool arguments must be a JSON object",
-            ));
-        }
-    };
-    let mut turn: Option<McpCallTurn> = None;
-    let mut retry: Option<Box<McpToolRoute>> = None;
-    let mut next: Option<McpToolCallStep> = None;
-    loop {
-        let step = match next.take() {
-            Some(step) => step,
-            None => {
-                let mut guard = pool.lock().await;
-                let step = guard
-                    .begin_app_tool_call(server_name, tool_name, &input, turn.take(), retry.take())
-                    .await?;
-                drop(guard);
-                step
-            }
-        };
-        let call = match step {
-            McpToolCallStep::Done(result) => return Ok(result),
-            McpToolCallStep::Wait(queue) => {
-                let (held, route) = queue.wait().await;
-                turn = Some(held);
-                retry = route;
-                continue;
-            }
-            McpToolCallStep::Call(call) => call,
-        };
-        let outcome = call.run(None).await;
-        if let Ok(result) = outcome.result {
-            return Ok(result);
-        }
-        let mut guard = pool.lock().await;
-        let retry_step = guard.finish_tool_call(outcome, &input, None).await?;
-        if matches!(
-            &retry_step,
-            McpToolCallStep::Call(_) | McpToolCallStep::Wait(_)
-        ) {
-            let has_ui_app = guard.connections.get(server_name).is_some_and(|conn| {
-                conn.catalog_authorized()
-                    && (conn
-                        .resources()
-                        .iter()
-                        .any(|r| is_valid_ui_resource_uri(&r.uri))
-                        || conn.tools().iter().any(|t| t.ui_resource_uri().is_some()))
-            });
-            if !has_ui_app {
-                return Err(McpAppError::forbidden(format!(
-                    "MCP server '{server_name}' does not advertise an MCP App UI"
-                )));
-            }
-        }
-        next = Some(retry_step);
-    }
-}
-
 pub(crate) async fn call_delegated_read_unlocked<A>(
     pool: &tokio::sync::Mutex<McpPool>,
     expected: &DelegatedMcpRead,
@@ -4446,6 +4298,9 @@ where
             McpToolCallStep::Done(result) => return Ok(result),
             McpToolCallStep::Call(call) => return call.run(None).await.result,
             McpToolCallStep::Wait(queue) => turn = Some(queue.wait().await.0),
+            McpToolCallStep::Connect(_) | McpToolCallStep::Revalidate(_) => {
+                anyhow::bail!("delegated connector is unavailable")
+            }
         }
     }
 }
@@ -4555,39 +4410,6 @@ pub enum AuthenticateToolOutcome {
     Authenticated { authorization_url: String },
 }
 
-/// Execute the synthetic `mcp_<server>_authenticate` tool against a shared
-/// pool without holding the pool lock during the browser wait: lock to start
-/// the flow, release, wait for the loopback callback, then lock again to
-/// reconnect. `on_authorization_url` fires as soon as the URL exists — before
-/// the wait — so the runtime can show it to the user while the call blocks;
-/// the model only sees the URL in the result, after the flow has already
-/// finished, so this hook is the user's real path to the sign-in page when
-/// the browser did not open.
-pub async fn authenticate_tool_via_pool(
-    pool: &tokio::sync::Mutex<McpPool>,
-    server_name: &str,
-    on_authorization_url: impl FnOnce(&str),
-) -> Result<serde_json::Value> {
-    let start = pool
-        .lock()
-        .await
-        .begin_authenticate_tool(server_name)
-        .await?;
-    let outcome = match start {
-        AuthenticateToolStart::AlreadyAuthorized => AuthenticateToolOutcome::AlreadyAuthorized,
-        AuthenticateToolStart::Login(login) => {
-            let authorization_url = login.authorization_url().to_string();
-            on_authorization_url(&authorization_url);
-            login.finish().await?;
-            AuthenticateToolOutcome::Authenticated { authorization_url }
-        }
-    };
-    pool.lock()
-        .await
-        .finish_authenticate_tool(server_name, outcome)
-        .await
-}
-
 /// Pool of MCP connections for reuse
 pub struct McpPool {
     auth_context: Arc<dyn AuthContext>,
@@ -4662,6 +4484,8 @@ pub struct McpPool {
     /// "enabled but not connected yet" (#6033): an unconnected on-demand server
     /// (`lazy = true`) is one nobody has asked for, not one mid-handshake.
     connecting: HashSet<String>,
+    in_flight_connects:
+        HashMap<String, Arc<tokio::sync::watch::Sender<pool_connect::InFlightConnectState>>>,
     pub(crate) background_connects: tokio::task::JoinSet<()>,
     background_cancel: tokio_util::sync::CancellationToken,
     background_connecting: HashMap<String, u64>,
@@ -4859,6 +4683,7 @@ impl McpPool {
             supervised_dead: HashSet::new(),
             supervised_parked: HashSet::new(),
             connecting: HashSet::new(),
+            in_flight_connects: HashMap::new(),
             background_connects: tokio::task::JoinSet::new(),
             background_cancel: tokio_util::sync::CancellationToken::new(),
             background_connecting: HashMap::new(),
@@ -5093,8 +4918,12 @@ impl McpPool {
         self.connections
             .retain(|_, connection| connection.runtime_registration_is_current());
         self.abort_background_connects();
+        let registered = Arc::clone(&self.dynamic_servers);
+        let configured = self.config.servers.keys().cloned().collect::<HashSet<_>>();
+        self.retain_connecting(|name| {
+            configured.contains(name) || registered.read().contains_key(name)
+        });
         let configured = &self.config.servers;
-        self.connecting.clear();
         self.connect_backoff
             .retain(|name, _| configured.contains_key(name));
         self.supervised_dead
@@ -5135,7 +4964,7 @@ impl McpPool {
         // cooldown lifts with it.
         self.connect_backoff.clear();
         self.abort_background_connects();
-        self.connecting.clear();
+        self.clear_all_connecting();
         self.needs_auth_servers.clear();
         self.needs_auth_generation = self.needs_auth_generation.wrapping_add(1);
         if self.connections.is_empty() {
@@ -5229,7 +5058,7 @@ impl McpPool {
             self.connect_backoff
                 .retain(|name, _| !changed.contains(name));
             self.abort_background_connects();
-            self.connecting.retain(|name| !changed.contains(name));
+            self.retain_connecting(|name| !changed.contains(name));
             self.needs_auth_servers
                 .retain(|name| !changed.contains(name));
             self.needs_auth_generation = self.needs_auth_generation.wrapping_add(1);
@@ -5639,7 +5468,7 @@ impl McpPool {
 
     pub fn take_retry_connect(&mut self, server_name: &str) -> Result<McpPendingConnect> {
         let server_config = self.retry_server_config(server_name)?;
-        self.connecting.insert(server_name.to_string());
+        self.mark_connecting(server_name);
         Ok((server_name.to_string(), server_config))
     }
 
@@ -5727,7 +5556,7 @@ impl McpPool {
         // A successful connect settles the auth question for this server,
         // and the cooldown with it — plus any supervisor dead mark or park,
         // since a stored-ready connection is alive by construction.
-        self.connecting.remove(&name);
+        self.settle_connecting(&name, pool_connect::InFlightConnectState::Ready);
         self.connect_backoff.remove(&name);
         self.supervised_dead.remove(&name);
         self.supervised_parked.remove(&name);
@@ -5748,7 +5577,11 @@ impl McpPool {
         if self.sync_runtime_servers() {
             return;
         }
-        self.connecting.remove(name);
+        let formatted = format_mcp_error_for_display(error);
+        self.settle_connecting(
+            name,
+            pool_connect::InFlightConnectState::Failed(formatted.clone()),
+        );
         if !self.server_allowed(name) {
             return;
         }
@@ -5763,7 +5596,7 @@ impl McpPool {
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
         entry.retry_after =
             std::time::Instant::now() + connect_backoff_delay(entry.consecutive_failures);
-        entry.last_error = format_mcp_error_for_display(error);
+        entry.last_error = formatted;
         let changed = if self.error_needs_oauth_login(name, error) {
             self.needs_auth_servers.insert(name.to_string())
         } else {
@@ -5816,7 +5649,7 @@ impl McpPool {
         if !self.server_allowed(name)
             || !server.is_enabled()
             || !current.is_enabled()
-            || self.connecting.contains(name)
+            || self.is_server_connecting(name)
             || self
                 .connections
                 .get(name)
@@ -5954,7 +5787,8 @@ impl McpPool {
                 continue;
             }
             let fresh_death = had_connection && self.supervised_dead.insert(name.clone());
-            if self.connecting.contains(&name) {
+            self.prune_abandoned_connecting(&name);
+            if self.is_server_connecting(&name) {
                 continue;
             }
             if let Some(backoff) = self.connect_backoff.get(&name) {
@@ -5969,7 +5803,7 @@ impl McpPool {
                     continue;
                 }
             }
-            self.connecting.insert(name.clone());
+            self.mark_connecting(&name);
             due.push(SupervisionDue {
                 name,
                 config,
@@ -6090,7 +5924,7 @@ impl McpPool {
                 () = tx.closed() => break,
             }
             let Some(pool) = pool.upgrade() else { break };
-            let refreshed = pool.lock().await.revalidate_catalogs().await;
+            let refreshed = revalidate_catalogs_unlocked(&pool).await;
             if !refreshed.is_empty()
                 && tx
                     .send(McpSupervisorUpdate {
@@ -6134,7 +5968,10 @@ impl McpPool {
                 let mut guard = pool.lock().await;
                 if guard.current_catalog_generation() != plan.catalog_generation {
                     if guard.connections.contains_key(&name) {
-                        guard.connecting.remove(&name);
+                        guard.settle_connecting(
+                            &name,
+                            pool_connect::InFlightConnectState::Cancelled,
+                        );
                     }
                     continue;
                 }
@@ -6203,13 +6040,14 @@ impl McpPool {
                 errors.push((name, anyhow::anyhow!(backoff.last_error.clone())));
                 continue;
             }
-            if self.connecting.contains(&name) {
+            self.prune_abandoned_connecting(&name);
+            if self.is_server_connecting(&name) {
                 // An earlier pass spawned this connect and it has not
                 // resolved; a second pass must not spawn a duplicate.
                 continue;
             }
             self.drop_connection(&name, "reconnect");
-            self.connecting.insert(name.clone());
+            self.mark_connecting(&name);
             pending.push((name, server_config));
         }
         (pending, errors)
@@ -6248,15 +6086,17 @@ impl McpPool {
                 continue;
             }
             // Authority validated immediately above for this same source.
+            self.prune_abandoned_connecting(name);
             if self
                 .connections
                 .get(name)
                 .is_some_and(McpConnection::is_transport_ready)
-                || !self.connecting.insert(name.clone())
+                || self.is_server_connecting(name)
             {
                 continue;
             }
             self.drop_connection(name, "reconnect");
+            self.mark_connecting(name);
             pending.push((name.clone(), server_config));
         }
         (pending, errors)
@@ -6264,13 +6104,17 @@ impl McpPool {
 
     /// Forget in-flight marks for connects whose spawns were aborted.
     pub fn cancel_connecting(&mut self, names: &HashSet<String>) {
-        self.connecting.retain(|name| !names.contains(name));
+        self.retain_connecting(|name| !names.contains(name));
     }
 
     /// Servers with a connect in flight right now — the one honest answer to
     /// "which servers are connecting" (#6033).
     pub fn connecting_servers(&self) -> Vec<String> {
-        self.connecting.iter().cloned().collect()
+        self.connecting
+            .iter()
+            .filter(|name| self.is_server_connecting(name))
+            .cloned()
+            .collect()
     }
 
     /// Enabled, allowed configured servers the boot pass starts at session
@@ -6359,7 +6203,7 @@ impl McpPool {
                 let connection = self.connections.get(&name);
                 let status = if self.needs_auth_servers.contains(&name) {
                     ModelServerStatus::AuthorizationRequired
-                } else if self.connecting.contains(&name) {
+                } else if self.is_server_connecting(&name) {
                     ModelServerStatus::Connecting
                 } else if connection.is_some_and(|conn| conn.catalog_generation != generation) {
                     ModelServerStatus::Unknown
@@ -7861,6 +7705,7 @@ impl McpPool {
     /// plugin review, or dropped a hint, loses the relaxation with it.
     fn record_tool_approval_hints(&self, authorized: &[(&String, &McpConnection)]) {
         let mut active_hints: HashMap<String, Option<McpToolApprovalHint>> = HashMap::new();
+        let mut active_servers: HashMap<String, Option<String>> = HashMap::new();
         for (server, conn) in &self.connections {
             let authorized = authorized.iter().any(|(name, _)| *name == server);
             let reviewed_plugin = conn.config().reviewed_plugin.is_some();
@@ -7870,7 +7715,17 @@ impl McpPool {
                 }
                 let name = Self::mcp_model_tool_name(server, &tool.name);
                 let hint = approval_hint_for(tool, reviewed_plugin).filter(|_| authorized);
-                active_hints.insert(name, hint);
+                active_hints.insert(name.clone(), hint);
+                match active_servers.entry(name) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(authorized.then(|| server.clone()));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        if entry.get().as_deref() != Some(server.as_str()) {
+                            entry.insert(None);
+                        }
+                    }
+                }
             }
         }
         let mut hints = MCP_TOOL_APPROVAL_HINTS.write();
@@ -7881,6 +7736,17 @@ impl McpPool {
                 }
                 None => {
                     hints.remove(&name);
+                }
+            }
+        }
+        let mut servers = MCP_TOOL_SERVERS.write();
+        for (name, server) in active_servers {
+            match server {
+                Some(server) => {
+                    servers.insert(name, server);
+                }
+                None => {
+                    servers.remove(&name);
                 }
             }
         }
@@ -8361,7 +8227,7 @@ impl McpPool {
         &mut self,
         server_name: &str,
         uri: &str,
-        turn: Option<McpCallTurn>,
+        mut turn: Option<McpCallTurn>,
     ) -> Result<McpToolCallStep> {
         if !self.server_allowed(server_name) {
             return Err(McpAppError::forbidden(format!(
@@ -8370,16 +8236,27 @@ impl McpPool {
         }
         let global_timeouts = self.config.timeouts;
         let disallowed_tools = self.disallowed_tools.clone();
-        let conn = self.get_or_connect(server_name).await?;
-        if conn.catalog_needs_revalidation()
-            && !conn.call_lane_busy()
-            && let Err(error) = conn.revalidate_catalog().await
-        {
-            conn.state = ConnectionState::Disconnected;
-            return Err(McpAppError::upstream(format!(
-                "Failed to refresh MCP catalog for server '{server_name}': {error}"
+        if !self.is_connection_ready_for_call(server_name)? {
+            return Ok(McpToolCallStep::Connect(Box::new(
+                pool_connect::McpConnectStep {
+                    server_name: server_name.to_string(),
+                    retry: None,
+                    stale_session_error: None,
+                },
             )));
         }
+        match self
+            .take_single_catalog_refresh(server_name, &mut turn)
+            .await
+        {
+            Ok(Some(pending)) => return Ok(McpToolCallStep::Revalidate(Box::new(pending))),
+            Ok(None) => {}
+            Err(error) => return error.into_step(None),
+        }
+        let conn = self
+            .connections
+            .get_mut(server_name)
+            .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
         if !conn.catalog_authorized() {
             return Err(McpAppError::forbidden(format!(
                 "MCP server '{server_name}' catalog is not authorized"
@@ -8425,7 +8302,7 @@ impl McpPool {
         server_name: &str,
         tool_name: &str,
         input: &serde_json::Value,
-        turn: Option<McpCallTurn>,
+        mut turn: Option<McpCallTurn>,
         retry: Option<Box<McpToolRoute>>,
     ) -> Result<McpToolCallStep> {
         if !self.server_allowed(server_name) {
@@ -8435,7 +8312,19 @@ impl McpPool {
         }
         let global_timeouts = self.config.timeouts;
         if let Some(route) = retry {
-            let conn = self.get_or_connect(server_name).await?;
+            if !self.is_connection_ready_for_call(server_name)? {
+                return Ok(McpToolCallStep::Connect(Box::new(
+                    pool_connect::McpConnectStep {
+                        server_name: server_name.to_string(),
+                        retry: Some(route),
+                        stale_session_error: None,
+                    },
+                )));
+            }
+            let conn = self
+                .connections
+                .get_mut(server_name)
+                .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
             let has_ui_app = conn.catalog_authorized()
                 && (conn
                     .resources()
@@ -8478,16 +8367,27 @@ impl McpPool {
         if let Err(err) = Self::authorize_call(&self.disallowed_tools, &prefixed, input) {
             return Err(McpAppError::forbidden(err.to_string()));
         }
-        let conn = self.get_or_connect(server_name).await?;
-        if conn.catalog_needs_revalidation()
-            && !conn.call_lane_busy()
-            && let Err(error) = conn.revalidate_catalog().await
-        {
-            conn.state = ConnectionState::Disconnected;
-            return Err(McpAppError::upstream(format!(
-                "Failed to refresh MCP catalog for server '{server_name}': {error}"
+        if !self.is_connection_ready_for_call(server_name)? {
+            return Ok(McpToolCallStep::Connect(Box::new(
+                pool_connect::McpConnectStep {
+                    server_name: server_name.to_string(),
+                    retry: None,
+                    stale_session_error: None,
+                },
             )));
         }
+        match self
+            .take_single_catalog_refresh(server_name, &mut turn)
+            .await
+        {
+            Ok(Some(pending)) => return Ok(McpToolCallStep::Revalidate(Box::new(pending))),
+            Ok(None) => {}
+            Err(error) => return error.into_step(None),
+        }
+        let conn = self
+            .connections
+            .get_mut(server_name)
+            .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
         if !conn.catalog_authorized() {
             return Err(McpAppError::forbidden(format!(
                 "MCP server '{server_name}' catalog is not authorized"
@@ -8567,7 +8467,19 @@ impl McpPool {
         turn: Option<McpCallTurn>,
     ) -> Result<McpToolCallStep> {
         let global_timeouts = self.config.timeouts;
-        let conn = self.get_or_connect(server_name).await?;
+        if !self.is_connection_ready_for_call(server_name)? {
+            return Ok(McpToolCallStep::Connect(Box::new(
+                pool_connect::McpConnectStep {
+                    server_name: server_name.to_string(),
+                    retry: None,
+                    stale_session_error: None,
+                },
+            )));
+        }
+        let conn = self
+            .connections
+            .get_mut(server_name)
+            .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
         let skill_file = conn.skill_file(uri);
         let advertised_literal = conn.resources().iter().any(|resource| resource.uri == uri);
         let advertised_template = conn
@@ -8601,7 +8513,19 @@ impl McpPool {
         turn: Option<McpCallTurn>,
     ) -> Result<McpToolCallStep> {
         let global_timeouts = self.config.timeouts;
-        let conn = self.get_or_connect(server_name).await?;
+        if !self.is_connection_ready_for_call(server_name)? {
+            return Ok(McpToolCallStep::Connect(Box::new(
+                pool_connect::McpConnectStep {
+                    server_name: server_name.to_string(),
+                    retry: None,
+                    stale_session_error: None,
+                },
+            )));
+        }
+        let conn = self
+            .connections
+            .get_mut(server_name)
+            .ok_or_else(|| anyhow::anyhow!("MCP connection disappeared for {server_name}"))?;
         if !conn
             .prompts()
             .iter()
@@ -8677,10 +8601,33 @@ impl McpPool {
                 .await;
         }
         if self.is_pool_served_tool(name) {
+            if matches!(name, "list_mcp_resources" | "list_mcp_resource_templates")
+                && let Some(server_name) = input.get("server").and_then(|v| v.as_str())
+                && !self.is_connection_ready_for_call(server_name)?
+            {
+                return Ok(McpToolCallStep::Connect(Box::new(
+                    pool_connect::McpConnectStep {
+                        server_name: server_name.to_string(),
+                        retry: None,
+                        stale_session_error: None,
+                    },
+                )));
+            }
             return self
                 .call_tool_with_disallowed(name, input.clone(), rules, decision)
                 .await
                 .map(McpToolCallStep::Done);
+        }
+        if self.parse_prefixed_name(name).is_err()
+            && let Some(server_name) = self.lazy_connect_candidate_for_tool(name)?
+        {
+            return Ok(McpToolCallStep::Connect(Box::new(
+                pool_connect::McpConnectStep {
+                    server_name,
+                    retry: None,
+                    stale_session_error: None,
+                },
+            )));
         }
         let route = self.resolve_tool_call(name).await?;
         self.lease_route(route, input, decision, turn, false).await
@@ -8695,29 +8642,48 @@ impl McpPool {
         final_attempt: bool,
     ) -> Result<McpToolCallStep> {
         let global_timeouts = self.config.timeouts;
-        let attempt = match self.get_or_connect(&route.server_name).await {
-            Err(error) => Err(error),
-            Ok(conn) => {
-                let bound = if final_attempt {
-                    decision.is_none() && route.permits(conn, global_timeouts)
-                } else {
-                    conn.catalog_revision == route.catalog_revision
-                        && route.permits(conn, global_timeouts)
-                };
-                if bound {
-                    let timeout = conn.config().effective_execute_timeout(&global_timeouts);
-                    Ok((timeout, conn.lease_for_call(turn).await))
-                } else if final_attempt {
-                    Err(anyhow::anyhow!(
-                        "MCP operation binding changed on reconnect; prepare a new call"
-                    ))
-                } else {
-                    Err(anyhow::anyhow!(
-                        "MCP operation binding changed after tool resolution; retry the call"
-                    ))
-                }
+        match self.is_connection_ready_for_call(&route.server_name) {
+            Ok(false) => {
+                return Ok(McpToolCallStep::Connect(Box::new(
+                    pool_connect::McpConnectStep {
+                        server_name: route.server_name.clone(),
+                        retry: final_attempt.then(|| Box::new(route)),
+                        stale_session_error: None,
+                    },
+                )));
             }
-        };
+            Err(error) if final_attempt => {
+                return Err(self.note_live_call_failure(&route.server_name, error));
+            }
+            Err(error) => return Err(error),
+            Ok(true) => {}
+        }
+        let attempt =
+            match self.connections.get_mut(&route.server_name).ok_or_else(|| {
+                anyhow::anyhow!("MCP connection disappeared for {}", route.server_name)
+            }) {
+                Err(error) => Err(error),
+                Ok(conn) => {
+                    let bound = if final_attempt {
+                        decision.is_none() && route.permits(conn, global_timeouts)
+                    } else {
+                        conn.catalog_revision == route.catalog_revision
+                            && route.permits(conn, global_timeouts)
+                    };
+                    if bound {
+                        let timeout = conn.config().effective_execute_timeout(&global_timeouts);
+                        Ok((timeout, conn.lease_for_call(turn).await))
+                    } else if final_attempt {
+                        Err(anyhow::anyhow!(
+                            "MCP operation binding changed on reconnect; prepare a new call"
+                        ))
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "MCP operation binding changed after tool resolution; retry the call"
+                        ))
+                    }
+                }
+            };
         match attempt {
             Ok((timeout, Ok(leased))) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
                 leased,
@@ -8745,12 +8711,7 @@ impl McpPool {
             })
     }
 
-    async fn finish_tool_call(
-        &mut self,
-        outcome: McpToolCallOutcome,
-        input: &serde_json::Value,
-        decision: Option<&crate::core::engine::HumanDecision>,
-    ) -> Result<McpToolCallStep> {
+    async fn finish_tool_call(&mut self, outcome: McpToolCallOutcome) -> Result<McpToolCallStep> {
         let McpToolCallOutcome {
             result,
             lane,
@@ -8787,19 +8748,18 @@ impl McpPool {
                 error = %err,
                 "retrying MCP tool call after stale session"
             );
-            if self
-                .connections
-                .get(&server_name)
-                .is_some_and(|connection| connection.holds_call_lane(&lane))
+            if let Some(connection) = self.connections.get_mut(&server_name)
+                && connection.holds_call_lane(&lane)
             {
-                self.drop_connection(&server_name, "stale session retry");
+                connection.close();
             }
-            let reconnect = self.get_or_connect(&server_name).await.map(|_| ());
-            if let Err(reconnect_err) = reconnect {
-                let error = anyhow::anyhow!("{err:#}; reconnect failed: {reconnect_err:#}");
-                return Err(self.note_live_call_failure(&server_name, error));
-            }
-            return self.lease_route(route, input, decision, None, true).await;
+            return Ok(McpToolCallStep::Connect(Box::new(
+                pool_connect::McpConnectStep {
+                    server_name,
+                    retry: Some(Box::new(route)),
+                    stale_session_error: Some(err),
+                },
+            )));
         }
         if is_mcp_connection_lost_error(&err) && !oauth::error_looks_auth_required(&err) {
             tracing::debug!(
@@ -8847,7 +8807,7 @@ impl McpPool {
             "is denied by this session's MCP policy".to_string()
         } else if self.needs_auth_servers.contains(&server) {
             format!("needs authorization; run /mcp login {server} in the parent session")
-        } else if self.connecting.contains(&server) {
+        } else if self.is_server_connecting(&server) {
             "was still connecting when this sub-agent's tools were built".to_string()
         } else if routes.contains_key(model_tool) {
             "is connected, but this tool is outside this sub-agent's role or tool scope".to_string()
@@ -10925,6 +10885,8 @@ mod windows_child_path_tests {
 
 #[cfg(test)]
 mod approval_hint_tests;
+#[cfg(test)]
+mod concurrency_tests;
 #[cfg(test)]
 mod name_security_tests;
 #[cfg(test)]

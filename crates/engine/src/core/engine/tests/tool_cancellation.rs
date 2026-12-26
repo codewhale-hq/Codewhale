@@ -536,6 +536,7 @@ impl ToolSpec for ParallelProbeTool {
             name: self.name().to_string(),
             description: self.description().to_string(),
             read_only: true,
+            schedule_as_read_only: false,
             supports_parallel: true,
             starts_detached: false,
             approval: self.approval_requirement_for(&input),

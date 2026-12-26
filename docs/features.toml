@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Sub-agents use the parent session’s MCP settings and their own budgets. Interactive tools need explicit grants."
+summary = "Subagents share the parent’s MCP settings, keep separate budgets and need explicit grants for interactive tools."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -163,7 +163,7 @@ owner = "crates/mcp"
 [[feature]]
 id = "mcp-security-hardening"
 name = "MCP security hardening"
-summary = "Project servers need approval. OAuth requires HTTPS or loopback. Codewhale filters unsafe names and metadata."
+summary = "Approve project servers before use. OAuth needs HTTPS or loopback. Unsafe names and metadata are filtered."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MCP.md#safety-notes"
@@ -172,7 +172,7 @@ owner = "crates/engine/src/mcp.rs"
 [[feature]]
 id = "mcp-tool-approval"
 name = "MCP tool approval rules"
-summary = "Global per-tool Always, Ask and Off rules stay bound to the current server and preserve required consent."
+summary = "Global Always, Ask and Off rules apply per tool and server. Required consent still applies."
 status = "experimental"
 surfaces = { tui = "partial", api = "preview" }
 since = "0.10.3"
@@ -182,7 +182,7 @@ owner = "crates/engine/src/core/engine/tool_preparation.rs"
 [[feature]]
 id = "mcp-apps"
 name = "MCP Apps"
-summary = "Desktop and web show sandboxed SEP-1865 ui:// views in chat and the side panel. The model cannot see app-only tools."
+summary = "Desktop and web show sandboxed MCP views in chat and the side panel. App-only tools stay hidden from the model."
 status = "experimental"
 surfaces = { desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/MCP.md#mcp-apps"
@@ -244,7 +244,7 @@ owner = "crates/engine/src/core/engine/purge.rs"
 [[feature]]
 id = "extension-host"
 name = "Plugin host"
-summary = "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar."
+summary = "Engine approvals govern sidecar tools, commands and bounded Git reviews. Extension tools run one at a time."
 status = "flagged"
 surfaces = { tui = "preview", web = "none", api = "preview" }
 since = "0.10.1"
@@ -255,7 +255,7 @@ owner = "crates/engine/src/extension_host"
 [[feature]]
 id = "plugin-creator"
 name = "Plugin creator"
-summary = "Enables the built-in plugin_manager tool and Creator mode host module while Rust retains permission gates."
+summary = "The plugin_creator setting enables plugin_manager and the Creator mode host. Engine permissions still apply."
 status = "experimental"
 surfaces = { tui = "preview", web = "none", api = "preview" }
 since = "0.10.3"
@@ -440,7 +440,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Coordinate workers in Fleet mode, review changes and check results, watch progress, and preview local web builds."
+summary = "Coordinate workers and review results. Imported Claude agents with empty tool lists use the read-only explore role."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -508,7 +508,7 @@ name = "Suggested tasks"
 summary = "The tasks tool's suggest action offers the person a task as a Start/Hide card; it starts nothing and needs no approval."
 status = "experimental"
 surfaces = { desktop = "preview" }
-since = "unreleased"
+since = "0.10.6"
 owner = "crates/engine/src/tools/tasks.rs"
 
 [[feature]]
@@ -691,7 +691,7 @@ owner = "crates/net/src/import_claude.rs"
 [[feature]]
 id = "hooks"
 name = "Hook plugins"
-summary = "Hooks run on session and tool events and provide shell receipts. The outbox resumes after the last complete record."
+summary = "Hooks record shell activity. The outbox resumes at complete records and retries transient webhook failures."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/HOOKS.md"
@@ -718,7 +718,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Watch events preserve source, exact replay and read-only recovery. Only the master bearer can start a watch turn."
+summary = "Replay watch events with their sources or recover read-only. Starting a watch turn requires the master bearer."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -834,7 +834,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "15 locales cover preference sources, saved ACP agent selection, tool activity and file receipts."
+summary = "15 locales cover tool activity and file receipts. Simplified Chinese also covers MCP sign-in and sign-out."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1083,7 +1083,7 @@ name = "Merch interest list"
 summary = "The community website collects private merch opt-ins, material preferences and optional item-price feedback."
 status = "experimental"
 surfaces = { tui = "none", web = "none", api = "none" }
-since = "unreleased"
+since = "0.10.6"
 docs = "web/lib/merch/README.md"
 owner = "web/components/merch-interest.tsx"
 

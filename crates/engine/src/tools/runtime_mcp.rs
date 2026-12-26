@@ -344,20 +344,22 @@ impl ToolSpec for StartRuntimeMcpServer {
                 "Failed to find MCP server: {server_name}"
             )));
         }
-        // Register server config, connect, and collect tool info
+        {
+            let pool = self.pool.lock().await;
+            pool.add_runtime_server_config(server_name.clone(), parsed.config)
+                .map_err(ToolError::invalid_input)?;
+        }
+        let fallback_cancel = tokio_util::sync::CancellationToken::new();
+        let cancel = context.cancel_token.as_ref().unwrap_or(&fallback_cancel);
+        let connect_result =
+            crate::mcp::connect_server_unlocked(&self.pool, &server_name, cancel).await;
         let mut pool = self.pool.lock().await;
-        pool.add_runtime_server_config(server_name.clone(), parsed.config)
-            .map_err(ToolError::invalid_input)?;
-        let conn = match pool.get_or_connect(&server_name).await {
-            Ok(conn) => conn,
-            Err(error) => {
-                let message = connect_failure_message(&server_name, &error);
-                pool.remove_runtime_server_config(&server_name);
-                return Err(ToolError::execution_failed(message));
-            }
-        };
+        if let Err(error) = connect_result {
+            let message = connect_failure_message(&server_name, &error);
+            pool.remove_runtime_server_config(&server_name);
+            return Err(ToolError::execution_failed(message));
+        }
 
-        let _ = conn;
         Ok(connected_result(&pool, &server_name, transport, context))
     }
 }

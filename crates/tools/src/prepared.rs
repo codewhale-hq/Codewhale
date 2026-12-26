@@ -10,6 +10,7 @@ pub struct PreparedToolCall {
     pub input: Value,
     pub description: String,
     pub read_only: bool,
+    pub schedule_as_read_only: bool,
     pub supports_parallel: bool,
     pub starts_detached: bool,
     pub approval: ApprovalRequirement,

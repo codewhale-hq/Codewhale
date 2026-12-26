@@ -1,7 +1,7 @@
 # 构建与测试性能
 
 > 英文原文：[BUILD_PERFORMANCE.md](../BUILD_PERFORMANCE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-10-22（新增共享 Engine future 边界测量；下方保留历史数据）。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 这篇文档记录实测数据：Codewhale 的构建和测试各要多久，为了让贡献者的开发循环
 更快做了哪些改动，哪些又推迟了。数字来自一台机器（Apple Silicon，14 核，rustc 1.97.0，
@@ -42,7 +42,7 @@ Cargo `--timings`。这是本地热构建观察，不是隔离变量的基准，
 | 步骤 | 墙钟 | 说明 |
 | --- | --- | --- |
 | 冷启动 `cargo build -p codewhale-tui`（空 target） | 94 s（user 270 s） | 543 个单元；单是 `codewhale-tui` 就要 70 s，它是关键路径；紧随其后的单元是 `codewhale-config` 7.5 s、`jsonschema` 6.3 s、`codewhale-workflow` 5.6 s、`tokio` 5.4 s。负载 13。 |
-| 冷启动 `cargo test -p codewhale-tui --lib --no-run`（空 target） | 148 s（user 347 s） | 装着 1.05 万个测试的单元测试二进制有 357 MB，会触发 macOS 链接器的 `__eh_frame > 16MB` compact-unwind 警告（无害）。负载 20。 |
+| 冷启动 `cargo test -p codewhale-tui --lib --no-run`，空 target | 148 s（user 347 s） | 装着 1.05 万个测试的单元测试二进制有 357 MB，会触发 macOS 链接器的 `__eh_frame > 16MB` compact-unwind 警告，无害。负载 20。 |
 | 改一行代码后的增量 `cargo build -p codewhale-tui` | 12.5 s | 负载 11。 |
 | 改一行代码后的增量 `cargo test -p codewhale-tui --lib --no-run` | 19 s | 负载 11。 |
 | 依赖已预热时 `cargo test --workspace --all-features --locked --no-run` | 155 s（user 366 s） | 61 个测试二进制。负载 6→11。 |
@@ -214,8 +214,9 @@ sccache 缺失会走回退。`--list` 覆盖每个工作区 crate。
 
 ### A2 CI 中的 nextest
 
-`cargo test --workspace --all-features --locked --doc` 清点出 **21 个 crate 中
-3 个通过 / 8 个忽略的 doctest**；CI 把它们保留为独立一步，与
+`cargo test --workspace --all-features --locked --doc` 清点出 **3 个通过、8 个忽略的 doctest**（分布在 21 个 crate 上）。
+8 个忽略的代码块全都在 codewhale-tui，该 crate 没有可运行的文档示例，现已设置 `doctest = false`，
+因此会跳过它的 doc 检查（新的清点结果尚未重新测量）。CI 把 doc 运行保留为独立一步，与
 `cargo nextest run --workspace --all-features --locked --profile ci` 并列。
 
 ### A3/A4（已测量，未采用）
@@ -343,17 +344,31 @@ TUI-DOG-017）——保持原样。
 6. 然后是 `fleet/`、`tools/`、`core/engine`——切开的位置就是它们的测试本来就遵守的
    crate 边界，测量用 A0 表格。
 
-## 每台机器只跑一个构建
+## 每台机器两个构建
 
-`scripts/dev-cargo.sh` 和 `scripts/dev-test.sh` 在整个 Cargo 调用期间持有机器级
-独占构建锁（`<cache root>/build.lock`，由 `scripts/build-lock.py` 实现）。Cargo
-自带的锁是按 target 目录分的，所以两个智能体（agent）往不同的 target 目录构建时依然会并发
-跑起来，把内存吃光。第二个构建会等待，并打印出锁在谁手里。设置
-`CODEWHALE_BUILD_LOCK=0` 可以跳过锁，设置 `CODEWHALE_BUILD_LOCK_FILE` 可以指定
-锁文件。同一台机器上如果跑着自托管 CI runner，而它的 `.env` 把
-`CODEWHALE_BUILD_LOCK_FILE` 指向同一个路径，runner 也会参与这把锁：于是 macOS Test
-任务从第一次测试构建一直持锁到任务结束。这把锁是建议性的：绕过这些脚本直接
-启动 Cargo 不会取锁；在没有 `fcntl` 的平台上（Windows），会先打印一条警告，然后不加锁构建。
+`scripts/dev-cargo.sh` 和 `scripts/dev-test.sh` 在 Cargo 编译期间持有
+`CODEWHALE_BUILD_SLOTS`（默认 2）个机器级构建槽之一（`<cache root>/build.lock`，
+然后 `build.lock.1`……，由 `scripts/build-lock.py` 实现）。`cargo test` 或
+`cargo nextest run` 在槽内以 `--no-run` 完成编译，随后在槽外运行测试二进制；
+doctest 运行（`--doc`）全程持有该槽，因为 rustdoc 是边运行边编译每个 doctest 的。
+Cargo 自带的锁是按 target 目录分的，所以往不同 target 目录构建的智能体（agent）
+曾经无上限并发，把内存吃光。两个槽是创始人在 2026-10-25 针对 36 GB M4 Max 设定的：
+tui 单元测试的 rustc 峰值接近 8 GB，而某个超大 crate 在前端阶段会让大部分核心闲置，
+所以第二个构建大致能把吞吐翻倍。超出槽数的构建会等待，并打印出每个持有者。在较小的机器上
+设置 `CODEWHALE_BUILD_SLOTS=1`，设置 `CODEWHALE_BUILD_LOCK=0` 可以跳过锁，
+设置 `CODEWHALE_BUILD_LOCK_FILE` 可以指定槽 0 的锁文件。同一台机器上如果跑着自托管
+CI runner，而它的 `.env` 把 `CODEWHALE_BUILD_LOCK_FILE` 指向同一个路径，runner
+也会加入这把锁：于是 macOS 测试套件的 Build 任务（`ci-test-suite.yml`）从第一次
+测试构建一直持锁到 doctest 结束，并带上 `CARGO_BUILD_JOBS=6`。该任务和它那一个分片
+只有在：本仓库的一次 `ci.yml` dispatch 里 `macos_runner` 输入为 `self-hosted`，或输入为
+`default` 且仓库变量 `CW_SELF_HOSTED_MAC` 为 `true` 时，才跑在 `codewhale-mac` 上。
+执行 `gh variable set CW_SELF_HOSTED_MAC -R codewhale-hq/Codewhale --body false`
+会把每次运行送回托管 macOS（三个分片、一个 Cargo 作业）。在托管 macOS 上，该作业把
+target、`CARGO_HOME` 和 `RUSTUP_HOME` 放在 runner 工作目录下的 `ci-state/`；当
+`rustc -V` 变化或磁盘可用空间低于 100 GiB 时开一个空 target，并使用一个作业结束时
+删除的独立 `TMPDIR`。这把锁是建议性的：
+绕过这些脚本直接启动 Cargo 不会取锁；在没有 `fcntl` 的平台上（Windows），会先打印
+一条警告，然后不加锁构建。
 
 ## 本支线改了什么
 
@@ -414,6 +429,23 @@ crate，而且调用方今天也只通过单一模块路径使用它们）：
 一个 crate，每个 PR 都用上面的表来测量（冷构建、增量构建、增量测试构建、
 `cargo test -p codewhale-tui --lib --no-run`）。预期收益：tui 前端耗时会随搬走的
 行数一起下降；在这些模块的测试跟着搬走之前，测试二进制的链接时间不变。
+
+## 托管 CI：测试失败时也保留 rust-cache（2026-11-16）
+
+`Swatinem/rust-cache@v2` 在收尾步骤里保存缓存，该步骤由 `post-if: success() || env.CACHE_ON_FAILURE == 'true'` 把关（见 [action.yml](https://raw.githubusercontent.com/Swatinem/rust-cache/master/action.yml)）。因此，一条 Test 支线即使编译完了全部内容、只失败一个测试，也会丢掉一整份依赖构建。现在 `ci.yml` 在 Safety gate、Lint 和 Test 的 rust-cache 步骤上都设置了 `cache-on-failure: true`；`save-if` 仍只在 main 上保存，`cache-workspace-crates` 仍保持默认值 `false`，所以缓存条目仍然只含依赖。
+
+改动之前的实测数据来自 `gh api actions/runs/<id>/jobs` 和 main 上 `workflow_dispatch` 运行的 Test 作业日志，运行号为 43879207835、43879706605、43896698899、43932443327 和 43935781907（托管 runner；原始数据与 `extract.py` 在 `CW/artifacts/rust-20261116/b2/`）：
+
+| | 失败的 Test 支线，n=10 | Linux 支线，缓存已恢复，n=2 | Linux 支线，无缓存，n=3 |
+| --- | --- | --- | --- |
+| rust-cache 收尾步骤 | 10/10 跳过 | 运行，输出 "Cache up-to-date" | 3/3 跳过 |
+| 依赖 `Compiling` 行数 | 649-732 | 26 | 732 |
+| 二进制构建步骤（分钟） | | 7.2、 12.3 | 14.1-15.7 |
+| `Run tests` 步骤（分钟） | | 40.2、 52.5 | 57.2-64.2 |
+
+21:35Z 时 `gh api actions/caches?key=v0-rust` 只列出了 Linux（0.90 GB）和 Windows（0.82 GB）的 Test 条目；当时没有 macOS 的 Test 条目，两条通过测试的 macOS 支线都记录了 `Unable to reserve cache ... another job may be creating this cache`。仓库缓存用量为 10.57 GB，共 1679 个条目。
+
+改动之后：尚未测量。`save-if` 只在 main 上生效，所以效果要等这次改动落地后的 main 运行才会出现。届时检查同样三件事：一次失败的 main 运行之后各操作系统是否都有 Test 条目、下一支线是否出现 `Restored from cache key`，以及二进制构建与 `Run tests` 分钟数的中位数。
 
 ## 可选加速项（非必需）
 

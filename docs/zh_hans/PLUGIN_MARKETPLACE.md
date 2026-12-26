@@ -2,6 +2,7 @@
 
 > 英文原文：[PLUGIN_MARKETPLACE.md](../PLUGIN_MARKETPLACE.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-12-06。
+> 2026-12-23 定点更正：起步技能定名；未做全文重译。
 
 Codewhale 在终端界面、插件推荐与 Runtime API 共用的同一市场存储中内置了一份 `codewhale` 目录的离线快照。访问[公开的第一方插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace)可查看最新条目及其前置条件；其中的内容可能比你当前安装的 CLI 内置快照更新。浏览目录不会拉取或执行任何插件。
 
@@ -63,7 +64,7 @@ Chromewhale（在目录中列为“Codewhale for Chrome”）自市场修订版 
 | 内容 | 权威来源 | 需要核对的副本 |
 | --- | --- | --- |
 | 目录、WhaleWiki、Whalesong、Cloudflare Docs | `codewhale-hq/codewhale-plugin-marketplace` | Core 目录快照 |
-| 6 个入门技能 | 引擎 `crates/skills/assets/skills` | `skills/upstream.json` 中列出的共享市场副本 |
+| 6 个起步技能 | 引擎 `crates/skills/assets/skills` | `skills/upstream.json` 中列出的共享市场副本 |
 | 可选技能 | 市场 `skills/` 与插件技能目录 | 引擎市场目录快照 |
 | Computer Use | `codewhale-hq/codewhale-cu-plugin` | 目录中的带版本发布归档与校验和；当前无运行时镜像 |
 

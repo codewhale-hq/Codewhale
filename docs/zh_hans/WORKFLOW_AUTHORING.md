@@ -1,7 +1,7 @@
 # 编写工作流
 
 > 英文原文：[WORKFLOW_AUTHORING.md](../WORKFLOW_AUTHORING.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-14。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 > **普通的单任务委派不需要工作流。** 范围明确的任务用 `agent`；需要协调多个智能体时用 `/fleet`（Swarm 模式）。
 > 当编排本身就是代码时才使用工作流：并行扇出、分阶段流水线、重试、过滤、交叉检查或候选搜索。
@@ -24,7 +24,7 @@
 |-----------|---------|
 | `args` | 调用时传入的 JSON 参数（字典、列表、标量或 `None`） |
 | `await task(...)` | 派发一个 Fleet/子智能体 worker（`prompt`、`label`、`role`、`profile`、`type`、`model`、`thinking`、`cwd`、`worktree`、`write_authority`、`write_roots`、`exact_files`、`response_schema`、`schema_repair_attempts`、`phase`） |
-| `await parallel(items, mode="settled")` | 对可等待对象（`[task(...), ...]`）或无参数可调用对象并发扇出。模式：`"settled"`（默认，非致命失败变为 `None`）、`"fail-fast"`（取消其他任务并抛出异常）、`"partial"`（`{"__taskError": ...}`） |
+| `await parallel(items, mode="settled")` | 对可等待对象（`[task(...), ...]`）或无参数可调用对象并发扇出。模式有三种。`"settled"` 是默认值，非致命失败变为 `None`；`"fail-fast"` 取消其他任务并抛出异常；`"partial"` 返回 `{"__taskError": ...}` |
 | `await asyncio.gather(...)` | 对 `task(...)` 协程进行原生并发等待 |
 | `await pipeline(items, stages, mode="settled")` | 让每个条目依次经过各阶段的异步流水线 |
 | `phase(title)` | 在界面和运行日志中宣布一个已命名的工作流阶段 |

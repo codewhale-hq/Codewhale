@@ -2127,7 +2127,7 @@ fn decode_stored_oauth_tokens(serialized: &str, server_name: &str) -> Result<Sto
 /// credential found in its place (left untouched), or `None` when the entry
 /// was `held` and is now gone, or was already absent. An unreadable entry is
 /// an error and is left in place, as a plain load would report it.
-fn delete_oauth_tokens_if_held(
+pub(super) fn delete_oauth_tokens_if_held(
     server_name: &str,
     url: &str,
     held: &StoredMcpOAuthTokens,

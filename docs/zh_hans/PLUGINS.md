@@ -1,9 +1,7 @@
 # 安装插件
 
 > 英文原文：[PLUGINS.md](../PLUGINS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-09-26。
-> 2026-11-07 定点更正：版本范围、目录与固定来源、信任确认、本地更新；未做全文重译。
-> 2026-11-12 定点更正：一律称“插件”；未做全文重译。
+> 最后与英文同步日期（last synced with English revision）：2026-12-23。
 
 你添加到 Codewhale 的一切都叫插件。skill、MCP connector（连接器）和 hook 各自是一个插件，
 或是插件的一部分，并各有一个种类：Skill、Connector、Hook、Command。你手动设置的 skill 是 Skill 类插件，
@@ -21,15 +19,72 @@ Plugins → Skills、Connectors、Hooks，桌面端的 Customize › Skills、Co
 兼容的 `kimi.plugin.json`、`.claude-plugin/plugin.json`，或旧版 `plugin.toml`。
 本文讲的是文件最初怎么落盘。
 
-版本范围：已发布的 CLI v0.10.2 内置 Computer Use 0.12.1；当前 Engine 源码候选版
+版本范围：较旧的 CLI 版本把 Computer Use 作为内置功能一起发布；当前 Engine 源码候选版
 已改为单独安装的普通插件。刷新目录或安装新版 Mac 助手，不会替换旧 CLI 的内置包。
 完整的版本差异、目录时效和更换固定版本的步骤，见
 [英文市场指南](../PLUGIN_MARKETPLACE.md#catalog-freshness-and-pinned-installs)。
 
-`/plugin suggest <task>` 是一个本地、只读的配套命令：它会按名称、关键词、
-描述、所含 skill 名、声明的主机，给已安装的插件包与可用目录里的候选项排序，
-包括内置目录快照和你用 `/plugin marketplace add` 添加的目录。它还会说明匹配的原因，
-并给出下一步：审查、启用，或从目录安装。但它自己从不安装、信任或启用插件包。
+## 选择要添加什么
+
+| 你需要什么 | 用什么 | 起点 |
+| --- | --- | --- |
+| 通过现有工具生效、可以反复使用的指令 | 添加 skill 的插件 | `/skills`，然后 `/skill <name>`；[Skills](./SKILLS.md) |
+| 经过审查的插件包，内含工作流、工具、命令或智能体配置 | 插件包 | `/plugin marketplace list`；[第一方目录](https://github.com/codewhale-hq/codewhale-plugin-marketplace) |
+| 来自某个本地进程或远程服务的工具或上下文 | 添加 MCP 连接器的插件 | `/mcp`；[MCP 设置](./MCP.md) |
+
+一个插件可以组合 skill、Markdown 命令、Fleet 智能体配置、hook、MCP 服务器和 AI 提供商的声明。
+工具来自 MCP 服务器或实验性的原生插件；插件包清单里没有通用的应用界面组件。
+Computer Use 的 Mac 助手和 Chromewhale 的浏览器扩展，在插件审查之后各有自己的设置流程。
+
+MCP 连接器分两种：走 stdio 的本地进程，或走 Streamable HTTP 的远程 URL。
+服务器仍支持旧版 SSE 时，也能用 SSE。
+用户自己配置的远程服务器，可以使用由环境变量支撑的凭据，或使用宿主的 OAuth 登录。
+插件提供的远程服务器在需要身份验证时，必须显式使用由环境变量支撑的凭据；它们不支持交互式 OAuth 路径。
+安装插件既不会连接账号，也不代表某个服务可用。
+
+本地 stdio 服务器以你的操作系统用户的权限运行。
+插件清单里申请的文件系统根目录，并不会给那个进程建立沙箱。
+
+以 [Cloudflare 的公开文档服务器](https://developers.cloudflare.com/changelog/post/2026-10-22-cloudflare-mcp-servers-retire-sse/)为例，
+你可以直接配置它，也可以在还需要它的 skill 时安装 `cloudflare-docs` 插件：
+
+```sh
+codewhale mcp add cloudflare-docs --url https://docs.mcp.cloudflare.com/mcp
+codewhale mcp connect cloudflare-docs
+codewhale mcp tools cloudflare-docs
+```
+
+同一个服务器只选一种设置方式。`connect` 是诊断性连接，不会把工具挂到已经在运行的会话上。
+在已有的终端会话里，改完配置后要执行 `/mcp reload`。
+
+## 插件包兼容性
+
+| 格式 | 支持的边界 |
+| --- | --- |
+| 原生 `plugin.json` 或旧版 `plugin.toml` | 上述经过审查的声明式适配器；[清单契约](./PLUGIN_BUNDLES.md) |
+| Claude 的 `.claude-plugin/plugin.json` | skill、命令、智能体配置和 MCP 子集；hook、LSP、自定义 MCP 路径和插件根目录展开会被拒绝；[兼容性细节](./CLAUDE_PLUGIN_COMPAT.md) |
+| `kimi.plugin.json` | 兼容的 skill、命令、智能体和 MCP 声明；不支持的运行时字段会失败关闭 |
+| 本地 DSH 包 | 通过 `/plugin import dsh` 显式预览并按精确哈希导入；实验性的原生运行时，不等于全面兼容 DSH，也不代表已通过发布资格；[当前证据与限制](../DSH_PLUGIN_COMPAT.md) |
+
+原生 TypeScript 插件要求 `[features]` 下的 `extension_host = true`，并需要重新做能力审查。
+LSP、申请的文件系统根目录和生命周期变更，目前只做清单展示。
+第三方 DSH 插件能否导入成功，并不说明它的完整工作流已经确立。
+导入的 DSH 插件界面，只在 Engine 允许的席位上提供（[详情](../DSH_PLUGIN_COMPAT.md#plugin-ui-dshclient)）。
+其他应用的插件目录和凭据不会被借用。
+
+`/plugin suggest <task>` 是一个本地、只读的配套命令。
+它会按名称、关键词、描述、所含 skill 名和声明的主机，给已安装的插件包与可用的市场目录排序，
+包括内置目录快照，以及你用 `/plugin marketplace add` 添加的目录。
+它还会说明匹配的原因，并给出下一步：审查、启用，或从目录安装。
+但它自己从不安装、信任或启用插件包。
+
+## 已保存的市场列表大小
+
+`marketplaces.json` 里所有目录合并后最多可用 1 MiB。
+Codewhale 按保存后的样子计数，包含 JSON 格式化。
+如果某个目录会超出上限，Codewhale 保留原来的列表。
+可以换一个更小的目录，或先删掉不再需要的目录再重试。
+这项检查不会动那些已经超出上限的文件。
 
 ## Codewhale 如何推荐插件
 
@@ -47,8 +102,13 @@ Codewhale 在插件上只帮忙，不推销。规则如下：
   请你审查任务需要的某个插件；第二次调用会失败。
   Exec、ACP 和 runtime-API 会话拿不到这个工具。
 - **内置插件从不作为推荐出现。** 先在 `/plugin list` 和 Plugins 检查已有插件。
-  在 v0.10.2 上，对 Computer Use 执行目录安装只会提示内置包已存在，不会升级它；
-  应审查、信任并启用已有包。安装独立 Computer Use 包的方式适用于当前源码候选版的新布局。
+  较旧的 CLI 版本把 Computer Use 作为内置功能一起发布；当前版本从目录安装它。
+  见[跨版本的 Computer Use](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)。
+- **桌面端会在对话里询问。** 桌面端智能体可以提一个问题，让你连接连接器列表里的
+  某个服务，或审查 Codewhale 目录里的某个插件，桌面端会把它显示为 setup card。
+  **Not now** 会在该会话内为这个服务或插件结案：重复的推荐会被直接答以
+  **Not now**，不会展示出来。你仍然可以在 Connectors 或 Plugins 里设置它。
+  Codewhale 重启后会忘掉这个答复。Computer Use 不走这条路：卡片会把你送到设置里开启它。
 - **只认具体词。** 泛化词（accessibility、browser、chrome、docs、screenshot、
   web、wiki 等）和 Codewhale 自己的词汇（agent、code、data、MCP、model、
   session、tool）永远不触发推荐，所以问 MCP 服务器为什么卡住，不会冒出某个
@@ -58,7 +118,7 @@ Codewhale 在插件上只帮忙，不推销。规则如下：
 - **审查后再操作。** 模型请求的那一行提供 Review，打开 Plugins 中的插件或市场目录。
   点击本身不会安装、信任或启用；仍需选择目录中的显式操作并审查已安装的内容。
 - **关闭可以撤销。** 按 Esc 时，如果草稿非空，先清空草稿，然后才隐藏这一行，
-  而且只对当前会话生效。“Don't suggest again”是你显式做出的选择，
+  而这一隐藏只对当前会话生效。“Don't suggest again”是你显式做出的选择，
   会被持久保存。`/plugin dismissals` 会列出这两种；
   `/plugin dismissals reset [<name>]` 可以让被关闭的插件重新出现在推荐里。
 - **新插件要靠自己找。** 想找新插件，就看这些文档、`/plugin marketplace list`、
@@ -82,10 +142,22 @@ Codewhale 不会凭空编造远程插件 URL；缺失的插件只会从可用目
 
 ## 来源
 
-`/plugin install <spec>` 的常用来源如下。完整来源和限制见
-[英文来源说明](../PLUGINS.md#sources)，包括指定版本的 GitHub 与 npm tarball；
-`codewhale install <spec>` 和 `codewhale plugins install <spec>` 是使用同一安装器的
-shell 入口，不需要模型凭据。
+`/plugin install <spec>`、`codewhale install <spec>` 和 `codewhale plugins install <spec>` 用的是同一个安装器。
+shell 入口不启动模型，也不需要模型凭据。三条路径都会让插件包保持停用且未受信任，
+直到你显式审查并启用它们。
+
+```sh
+codewhale install git:github.com/example/plugin@v1.0.0
+codewhale install npm:@example/plugin@1.0.0
+codewhale install ./local-plugin
+```
+
+Git 简写只支持 GitHub 归档，ref 必须是单独的、安全的路径段。嵌套插件包请改用现成的
+HTTPS 归档 URL 加 `#path=...`。npm 要求确切版本，且 tarball 里要有原生插件清单。
+**不运行** git hook、npm 生命周期脚本、依赖安装，也不运行 Pi 可执行扩展。
+ref 只是所请求的修订版，不是完整性签名；审查仍然绑定下载得到的确切字节。
+标签会移动：需要不可变的 GitHub 选择时请固定到某个提交。固定版本的来源在更新时
+仍保留那个版本。网络审批和归档安全检查不变。
 
 ```text
 /plugin install ./path/to/bundle            # local directory (copied)
@@ -197,3 +269,6 @@ codewhale plugins restage <name> [--json]
 - 安装前会拿名称与内置插件包、工作区插件包比对，
   防止优先级更高的插件包被这次安装悄悄遮蔽，也防止它反过来遮蔽这次安装。
 - 新装的文件一律**停用且未受信任**；启用只能走上面那套显式的信任审查。
+- 内置的第一方插件（例如 `agent-teams`）会用其校验过的 `CONVERSION.json` 闭包生成只读的暂存快照，
+  并在 `plugins/state.json` 还不存在时，就为全新的配置授权 `GET /v1/apps/plugins/{selector}/ui`；
+  同时遵守托管策略的阻断、`CODEWHALE_DISABLE_BUNDLED_AGENT_TEAMS`，停用时立即以 `412` 撤销。
