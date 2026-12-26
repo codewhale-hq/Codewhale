@@ -482,7 +482,7 @@
     "thread_sleep": 2
   },
   "crates/snapshot/src/size.rs": {
-    "std_fs": 1
+    "std_fs": 2
   },
   "crates/telemetry/src/buffer.rs": {
     "thread_sleep": 1
