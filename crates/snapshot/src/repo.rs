@@ -26,6 +26,8 @@ use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
 
 mod record;
 pub use record::RecordedSnapshot;
+mod size_pressure;
+pub(crate) mod size_state;
 
 /// Identifier for a snapshot — the underlying git commit id.
 ///
@@ -173,6 +175,9 @@ pub struct SnapshotRepo {
 }
 
 const STALE_TMP_PACK_AGE: Duration = Duration::from_secs(60 * 60);
+
+#[cfg(any(test, feature = "test-support"))]
+pub use size_state::work_tree_scans;
 
 /// Advisory lock file inside the side repo's `.git`. Every session, turn and
 /// sub-agent working in one workspace shares one side repo, and its index,
@@ -743,59 +748,6 @@ impl SnapshotRepo {
             return (None, label.to_string());
         }
         (Some(sid.to_string()), plain.to_string())
-    }
-    /// Size-pressure prune (#1112): if the side repo exceeds `max_bytes`,
-    /// drop the oldest half of the snapshots, repeatedly, until the store is
-    /// at or under `target_bytes` or only the protected restore points are
-    /// left. Returns the number of snapshots destroyed, so the caller can
-    /// tell the user their undo history shrank (S5).
-    ///
-    /// The prune goes oldest first by count and always keeps the newest
-    /// snapshot plus each session's newest `pre-turn:` and `post-turn:`
-    /// boundaries, so every session's running turn (and the one before it)
-    /// stays restorable. It used to
-    /// prune by age starting at one second, which on the first pass dropped
-    /// every snapshot older than a second and then wiped the rest: a workspace
-    /// whose side repo sat above the cap lost all undo history on every
-    /// snapshot.
-    fn prune_size_pressure(&self, max_bytes: u64, target_bytes: u64) -> io::Result<usize> {
-        self.with_write_lock(|| {
-            let current_bytes = dir_size_bytes(&self.git_dir)?;
-            if current_bytes <= max_bytes {
-                return Ok(0);
-            }
-            tracing::warn!(
-                target: "snapshot",
-                current_mb = current_bytes / BYTES_PER_MB,
-                limit_mb = max_bytes / BYTES_PER_MB,
-                "snapshot storage over limit — pruning the oldest snapshots"
-            );
-            let mut removed_total: usize = 0;
-            loop {
-                let snapshots = self.list(usize::MAX)?;
-                let mut survivors = size_pressure_survivors(&snapshots, snapshots.len() / 2);
-                if survivors.len() >= snapshots.len() {
-                    // Halving kept only protected points: cut to those alone.
-                    survivors = size_pressure_survivors(&snapshots, 0);
-                }
-                if survivors.is_empty() || survivors.len() >= snapshots.len() {
-                    break;
-                }
-                self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
-                self.reclaim_unreachable();
-                removed_total = removed_total.saturating_add(snapshots.len() - survivors.len());
-                let new_size = dir_size_bytes(&self.git_dir)?;
-                if new_size <= target_bytes {
-                    tracing::info!(
-                        target: "snapshot",
-                        new_size_mb = new_size / BYTES_PER_MB,
-                        "pruned snapshot storage back under limit"
-                    );
-                    break;
-                }
-            }
-            Ok(removed_total)
-        })
     }
 
     /// Restore the workspace to the state at `id`.
@@ -1944,6 +1896,8 @@ impl SnapshotRepo {
     /// Stage every tracked and untracked path the workspace exposes.
     /// `--all` means `add` + `update` + `remove`, the set `git status` shows.
     fn stage_work_tree(&self) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        size_state::record_work_tree_scan();
         add_work_tree(
             || git_command(&self.git_dir, &self.work_tree),
             &self.work_tree,
@@ -2647,6 +2601,8 @@ pub(crate) mod tests {
     use codewhale_runtime::test_support::lock_test_env;
     use std::fs::{File, FileTimes};
     use tempfile::tempdir;
+
+    mod skip_scan_tests;
 
     #[test]
     fn git_metadata_name_covers_case_and_windows_aliases() {

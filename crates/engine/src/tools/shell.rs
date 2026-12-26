@@ -19,7 +19,7 @@ use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -47,8 +47,10 @@ use windows::core::PCWSTR;
 #[cfg(not(target_env = "ohos"))]
 use portable_pty::{PtySize, native_pty_system};
 
+mod activity;
 mod git_reads;
 mod guidance;
+mod manager_debug;
 mod output;
 
 use super::shell_output::{
@@ -1559,6 +1561,7 @@ pub struct BackgroundShell {
     wait_failed: bool,
     terminal_exit_confirmed: bool,
     hold: Option<JobHoldState>,
+    activity: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -1714,6 +1717,7 @@ impl BackgroundShell {
 
     /// Check if the process has completed and update status
     fn poll(&mut self) -> bool {
+        let was_running = self.status == ShellStatus::Running;
         self.refresh_output_activity();
         if self.status != ShellStatus::Running {
             if self.has_unsettled_child()
@@ -1766,6 +1770,7 @@ impl BackgroundShell {
         }
         self.mark_finished();
         self.publish_lifecycle_best_effort();
+        self.note_status_transition(was_running);
         completed
     }
 
@@ -2053,6 +2058,7 @@ impl BackgroundShell {
         if self.poll() && self.status != ShellStatus::Running {
             return Ok(());
         }
+        let was_running = self.status == ShellStatus::Running;
         #[cfg(unix)]
         if self.ownership == ShellOwnership::PersistPending
             && let Some(process_group_id) = self.child.as_ref().and_then(ShellChild::process_id)
@@ -2092,6 +2098,7 @@ impl BackgroundShell {
             }
         }
         self.status = ShellStatus::Killed;
+        self.note_status_transition(was_running);
         self.mark_finished();
         self.heavy_permit.take();
         self.finish_child();
@@ -2556,6 +2563,7 @@ pub fn inherited_interactive_terminal_refusal() -> Option<&'static str> {
 pub struct ShellManager {
     processes: HashMap<String, BackgroundShell>,
     stale_jobs: HashMap<String, ShellJobSnapshot>,
+    job_activity: Arc<AtomicU64>,
     receipt_pins: HashSet<String>,
     receipt_witnesses: HashMap<String, ShellReceiptWitness>,
     default_workspace: PathBuf,
@@ -2568,25 +2576,6 @@ pub struct ShellManager {
     /// (`None` = process temp dir). Overridable so tests can fault-inject a
     /// missing/unwritable spill location.
     output_spill_dir: Option<PathBuf>,
-}
-
-impl std::fmt::Debug for ShellManager {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellManager")
-            .field("processes", &self.processes.len())
-            .field("stale_jobs", &self.stale_jobs.len())
-            .field("default_workspace", &self.default_workspace)
-            .field("sandbox_policy", &self.sandbox_policy)
-            .field(
-                "active_waits",
-                &self
-                    .active_waits
-                    .iter()
-                    .filter(|(_, wait)| wait.strong_count() > 0)
-                    .count(),
-            )
-            .finish()
-    }
 }
 
 impl ShellManager {
@@ -2631,6 +2620,7 @@ impl ShellManager {
         Self {
             processes: HashMap::new(),
             stale_jobs: HashMap::new(),
+            job_activity: Arc::new(AtomicU64::new(0)),
             receipt_pins: HashSet::new(),
             receipt_witnesses: HashMap::new(),
             default_workspace: workspace,
@@ -2662,6 +2652,7 @@ impl ShellManager {
             .and_then(|age| finished_at_utc.checked_sub_signed(age))
             .unwrap_or(finished_at_utc);
         let id = id.into();
+        self.note_job_started();
         self.processes.insert(
             id.clone(),
             BackgroundShell {
@@ -2716,6 +2707,7 @@ impl ShellManager {
                 wait_failed: false,
                 terminal_exit_confirmed: false,
                 hold: None,
+                activity: Arc::clone(&self.job_activity),
             },
         );
     }
@@ -3792,6 +3784,7 @@ impl ShellManager {
             wait_failed: false,
             terminal_exit_confirmed: false,
             hold: None,
+            activity: Arc::clone(&self.job_activity),
         };
 
         #[cfg(unix)]
@@ -3815,6 +3808,7 @@ impl ShellManager {
         // now must not kill a command that already started (#6435).
         bg_shell.publish_lifecycle_best_effort();
 
+        self.note_job_started();
         self.processes.insert(task_id.clone(), bg_shell);
         spawn_guard.disarm();
         // Evict here, not only from `list_jobs()`: retention must not depend on
