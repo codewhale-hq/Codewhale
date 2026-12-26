@@ -978,13 +978,15 @@ MCP tools go through approval (skipped in Full Access, except Computer Use conse
 `permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
 the server. Read-only MCP helpers (resource/prompt listing and reads) can run
 without prompts in Ask and Auto-Review when policy permits, while side-effectful
-MCP tools require approval. The desktop app's own side browser counts as
-trusted only after the Engine verifies the signed registration of that server
-for the listener; a server that only uses its name, or any other server, does
-not. Its tools that declare `readOnlyHint: true` and not `destructiveHint: true`
-run without a prompt. Auto-Review approves an MCP tool without the
-reviewer when the tool declares `readOnlyHint: true` and not
-`destructiveHint: true`; explicit `deny` and `ask` rules still win. In Full
+MCP tools require approval. Auto-Review sends calls from unverified
+MCP servers to the reviewer even when the server marks its tool as read-only.
+A reviewed, enabled plugin or the desktop side browser can supply read-only
+tools that run without a prompt in Ask when policy permits. In Auto-Review, a
+plugin's read-only tools still go to the reviewer, and the desktop browser's
+do not. ACP turns have no reviewer, so they refuse calls that need one. The Engine verifies the
+browser's signed registration for this listener. The server name alone grants
+no trust. This exception requires `readOnlyHint: true` and excludes tools with
+`destructiveHint: true`. Explicit `deny` and `ask` rules still take priority. In Full
 Access, explicit `deny` rules and `disabled_tools` still block an MCP tool,
 while repository law does not apply to MCP tools.
 

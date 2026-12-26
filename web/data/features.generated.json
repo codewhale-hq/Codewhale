@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "6b76c473f3762eb6df72fbaf10c269eca70111fbba4a38e4843ec5caa8b1e96c"
+    "sha256": "f792b3a86fc26f96e33f11c5295ad1f2c07466ccde23053b64732aebe7079840"
   },
   "features": [
     {
@@ -445,7 +445,7 @@
     {
       "id": "permission-postures",
       "name": "Permission postures",
-      "summary": "Ask, Accept Edits, Plan, Auto-Review and Full Access on one dial; Auto-Review trusts declared read-only MCP tools.",
+      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Auto-Review checks calls from unverified MCP servers.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

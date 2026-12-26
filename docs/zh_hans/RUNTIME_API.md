@@ -1535,6 +1535,8 @@ Runtime 的正常启动可能在之后的某次查询之前恢复一次不完整
   `client` 可选，标明作答的界面：`desktop`、`phone`、`web`、`tui` 或 `acp`。
   该回答的 `approval.decided` 事件以 `responder` 字段携带它。这是客户端自行声明的标签，
   不是经过认证的设备身份；不带该字段的回答不记录 `responder`。
+  以 `--insecure-no-auth` 启动的运行时，其调用方不能自称 `desktop`、`web` 或 `tui`，
+  否则返回 `403`；其他接受 `client` 的路由也是如此。
   来自对话已关联设备的回答记录为 `linked_device`，客户端不能自行声明该值。
 
 `approval_id` 由 Runtime 铸造，而不是由模型或提供商铸造。它是一个

@@ -2124,7 +2124,10 @@ an incomplete admission before a later lookup, but GET itself never does so.
   `client` is optional and names the surface that answered: `desktop`, `phone`,
   `web`, `tui` or `acp`. The answer's `approval.decided` event carries it as
   `responder`. It is a label the client declares, not an authenticated device
-  identity; an answer without it records no `responder`. An answer from a
+  identity; an answer without it records no `responder`. A caller of a Runtime
+  started with `--insecure-no-auth` can't claim `desktop`, `web` or `tui` and
+  gets `403`, here and on the permission-rule and Auto-Review retry routes. A
+  turn start with that label runs without owner access instead. An answer from a
   conversation's linked device records `linked_device`, which a client can't
   declare.
 - `GET /v1/approvals?limit=` (1-500, default 100) is the read-only history:

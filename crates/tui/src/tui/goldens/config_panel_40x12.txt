@@ -3,7 +3,7 @@
 │ Search: type to filter  (22/72)      │
 │  Display                            ┃│
 │▸ Theme  terminal               ‹ ›  ┃│
-│  Language  auto                ‹ ›  ││
+│  Language  Auto-detect         ‹ ›  ││
 │  Background  (default)         ✎    ││
 │  Whale view  ○ Off                  ││
 │  Whale name                    ✎    ││

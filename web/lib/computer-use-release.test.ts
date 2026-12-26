@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { COMPUTER_USE_REPO, getComputerUseRelease, qualifiedComputerUseRelease } from "./computer-use-release";
+import {
+  COMPUTER_USE_REPO,
+  getComputerUseRelease,
+  qualifiedComputerUseRelease,
+  resetComputerUseReceiptCache,
+} from "./computer-use-release";
 
 const archive = "Codewhale-Computer-Use-0.3.0-macos-universal.zip";
 const sha256 = "a".repeat(64);
@@ -35,7 +40,13 @@ const stub = (...responses: unknown[]) => {
   return fetcher;
 };
 
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => {
+  resetComputerUseReceiptCache();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 describe("Computer Use download qualification", () => {
   it("qualifies the canonical URLs returned after the repository transfer", () => {
@@ -84,6 +95,65 @@ describe("Computer Use download qualification", () => {
     const fetcher = stub(Response.json(fixture()), Response.json(receipt()));
     expect(await getComputerUseRelease()).toMatchObject({ status: "ready", verification: "github-digest" });
     expect(fetcher.mock.calls.map(c => c[0])).toEqual([API_LATEST, `${COMPUTER_USE_REPO}/releases/download/v0.3.0/release.json`]);
+    expect(fetcher.mock.calls[0][1].redirect).toBe("manual");
+    expect(fetcher.mock.calls[1][1].redirect).toBe("manual");
+  });
+  it("routes API-path receipt download through fetchReleaseWeb with cache: no-store and refuses disallowed redirects", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const allowed = stub(Response.json(fixture()), redirect(OBJECT_URL), Response.json(receipt()));
+    expect(await getComputerUseRelease("ghp_secret")).toMatchObject({ status: "ready", verification: "github-digest" });
+    expect(allowed.mock.calls.map(c => [c[0], c[1].redirect])).toEqual([
+      [API_LATEST, "manual"],
+      [`${COMPUTER_USE_REPO}/releases/download/v0.3.0/release.json`, "manual"],
+      [OBJECT_URL, "manual"],
+    ]);
+    expect(allowed.mock.calls[1][1].cache).toBe("no-store");
+    expect(allowed.mock.calls[2][1].cache).toBe("no-store");
+    expect(allowed.mock.calls[1][1]).not.toHaveProperty("next");
+    expect(allowed.mock.calls[2][1]).not.toHaveProperty("next");
+    expect(allowed.mock.calls[1][1].headers).not.toHaveProperty("Authorization");
+    expect(allowed.mock.calls[2][1].headers).not.toHaveProperty("Authorization");
+
+    for (const badHop of [
+      redirect("https://evil.example/release.json"),
+      redirect("http://objects.githubusercontent.com/release.json"),
+      redirect("https://objects.githubusercontent.com:8443/release.json"),
+      redirect("https://user:pass@objects.githubusercontent.com/release.json"),
+    ]) {
+      resetComputerUseReceiptCache();
+      const blocked = stub(Response.json(fixture()), badHop, Response.json(receipt()));
+      expect((await getComputerUseRelease("ghp_secret")).status).toBe("unavailable");
+      expect(blocked).toHaveBeenCalledTimes(2);
+    }
+  });
+  it("cancels non-OK receipt bodies and caches verified receipts for 300s under one stable key", async () => {
+    let cancelled = false;
+    const errorStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([65]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    stub(Response.json(fixture()), new Response(errorStream, { status: 503 }));
+    expect((await getComputerUseRelease()).status).toBe("unavailable");
+    expect(cancelled).toBe(true);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+    const first = stub(Response.json(fixture()), redirect(OBJECT_URL), Response.json(receipt()));
+    expect(await getComputerUseRelease()).toMatchObject({ status: "ready", verification: "github-digest" });
+    expect(first).toHaveBeenCalledTimes(3);
+
+    const second = stub(Response.json(fixture()));
+    expect(await getComputerUseRelease()).toMatchObject({ status: "ready", verification: "github-digest" });
+    expect(second).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(300_001);
+    const expired = stub(Response.json(fixture()), redirect(OBJECT_URL), Response.json(receipt()));
+    expect(await getComputerUseRelease()).toMatchObject({ status: "ready", verification: "github-digest" });
+    expect(expired).toHaveBeenCalledTimes(3);
   });
   it("sends the server-held token to the API exactly when one is passed, and never elsewhere", async () => {
     const fetcher = stub(status(404), status(404), status(404));
@@ -124,7 +194,7 @@ describe("Computer Use download qualification", () => {
       receiptUrl: `${COMPUTER_USE_REPO}/releases/download/v0.3.0/release.json`,
     });
     expect(fetcher.mock.calls.map(c => [c[0], c[1].method ?? "GET", c[1].redirect])).toEqual([
-      [API_LATEST, "GET", undefined], [WEB_RECEIPT, "GET", "manual"], [OBJECT_URL, "GET", "manual"],
+      [API_LATEST, "GET", "manual"], [WEB_RECEIPT, "GET", "manual"], [OBJECT_URL, "GET", "manual"],
       [`${COMPUTER_USE_REPO}/releases/download/v0.3.0/${archive}`, "HEAD", "manual"],
       [`${COMPUTER_USE_REPO}/releases/download/v0.3.0/windows-preview.json`, "GET", "manual"],
     ]);
@@ -283,10 +353,18 @@ describe("Computer Use download qualification", () => {
       `${COMPUTER_USE_REPO}/releases/download/v0.3.0/release.json`,
       `${COMPUTER_USE_REPO}/releases/download/v0.3.0/windows-preview.json`,
     ]);
-    fetcher = stub(Response.json(withWin), Response.json(receipt()), status(500));
+    expect(fetcher.mock.calls[2][1]).toMatchObject({ cache: "no-store", redirect: "manual" });
+    expect(fetcher.mock.calls[2][1].headers).not.toHaveProperty("Authorization");
+    fetcher = stub(Response.json(withWin));
+    expect(await getComputerUseRelease()).toHaveProperty("windows");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    const replaced = { ...withWin, assets: withWin.assets.map(a => a.name === windowsZip ? { ...a, digest: `sha256:${"2".repeat(64)}` } : a) };
+    fetcher = stub(Response.json(replaced), status(500));
     const macOnly = await getComputerUseRelease();
     expect(macOnly).toMatchObject({ status: "ready", verification: "github-digest" });
     expect(macOnly).not.toHaveProperty("windows");
+    expect(fetcher.mock.calls.map(c => c[0])).toEqual([API_LATEST, windowsReceiptAsset().browser_download_url]);
   });
   it("keeps production builds offline without claiming that a release is available", async () => {
     vi.stubEnv("NEXT_PHASE", "phase-production-build");

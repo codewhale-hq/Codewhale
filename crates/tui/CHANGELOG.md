@@ -104,7 +104,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - The website and the docs now start you with the Codewhale desktop app on macOS and Linux x64, and with the terminal app on Windows. The install page has a section for each app, and the README, the install guide and the first-time guide give the desktop app’s first steps.
 - Provider setup distinguishes saved keys from checked connections. In the model picker, an empty provider search can expand across providers with Esc while keeping your search text. The picker previews the session action and shows shorter price estimates.
 - Codewhale gives a progress update only when something changed: a finding, a decision, or a new plan. While the work is simply continuing, it stays quiet and keeps going.
-- Auto-Review now approves an MCP tool without consulting the reviewer when the tool declares `readOnlyHint: true` and does not declare `destructiveHint: true`. Tools without annotations still go through review, explicit `deny` and `ask` rules still win, and Ask and Accept Edits keep prompting for these tools unless they come from a reviewed plugin.
+- Auto-Review checks calls from unverified MCP servers even when they label a tool read-only. In Ask, trusted read-only tools from reviewed plugins and the verified desktop browser still run without a prompt. ACP turns have no reviewer, so in Auto-Review they now also refuse tools that an unverified MCP server labels read-only. Explicit `deny` and `ask` rules still take priority.
 - `/config` refuses a relative `mcp_config_path` instead of saving it. Use a full path, or one that starts with `~`.
 - The documentation index now links Cloud computer dispatch, speech and media models, plugin-defined providers, runtime route inventories and HTTP rate-limit retries. Current docs and issue forms use the canonical `codewhale-hq/Codewhale` links, and bug and feature reports enter triage with the `needs-triage` label. The triage guide now documents the label map and the stale `needs-info` timing.
 - `codewhale exec` and `--output-format stream-json` sessions no longer appear in `codewhale sessions`, the session picker, or the default session lists until you resume one interactively. `--resume <id>` still opens them directly and makes them visible; older sessions without a mode stay listed.
@@ -167,6 +167,12 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - Shared terminal helpers, such as motion, hover, approval previews and file mentions, now live in their own package, `codewhale-tui-support`. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7866](https://github.com/codewhale-hq/Codewhale/pull/7866)).
 
 ### Fixed
+
+- Saving a web search preference now makes clear that profile and managed restrictions still apply.
+- Settings shows that usage reporting is off when `CODEWHALE_TELEMETRY` or `DO_NOT_TRACK` turns it off. Before, the row could say On while nothing was sent.
+- Setting values such as **Accept Edits** are no longer cut short in narrower Settings windows, and the language choices show each language's own name.
+- `/undo` says plainly when a request has no recorded file edits to undo.
+- `codewhale doctor` no longer lists Codewhale's own internal usage reporting variables as environment overrides you set.
 
 - When Codewhale launches DeepSeek Harness, it asks DSH to disable product analytics and feedback uploads for that session. Your standalone DSH settings stay the same.
 - The DSH integration recognizes `DSH_HOME=~` and `~\folder`. It warns you before launching a newer, unverified DSH version that may ignore your native DeepSeek endpoint.
@@ -363,6 +369,8 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - `codewhale mcp connect` now exits with an error when any configured server fails to connect, so scripts can detect the failure.
 - An imported DeepSeek Harness plugin no longer lists an extra side panel because its `package.json` has a `main` field. Its panels now come only from its client code. Thanks [@plasticmemories-0823](https://github.com/plasticmemories-0823) ([#7893](https://github.com/codewhale-hq/Codewhale/issues/7893)).
 - `codewhale resume` no longer times out while it reads a very large session for the first time. It indexes the saved history before the time limit starts, tells you when that takes more than a moment, and keeps the index so later launches skip the work. Thanks [@catompiler](https://github.com/catompiler) ([#7895](https://github.com/codewhale-hq/Codewhale/issues/7895)).
+- `codewhale --continue` and `codewhale resume` now reopen a session in the mode you closed it in. Before, a session closed in Plan came back able to make changes.
+- Reopening a session no longer shows a line of raw data under a tool that failed.
 - Entering 0 in the numbered list of sessions to resume now reports that the choice is out of range instead of opening the first session.
 - Checking the same unchanged file for errors twice no longer times out when the language server has nothing new to report. C and C++ files get a fresh check from clangd, including after an included header changes. With other servers that stay silent, you get the last known results marked as unverified instead of an error. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7882](https://github.com/codewhale-hq/Codewhale/pull/7882)).
 - Applying a patch to a file that mixes Windows and Unix line endings now leaves the ending of every untouched line alone. It also keeps trailing spaces on unchanged lines next to the edit.
@@ -484,6 +492,10 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Security
 
+- A Runtime started with `--insecure-no-auth` checks the requested address more strictly and no longer lets a caller claim to be the desktop, web or terminal app when it answers approvals or changes saved rules. Reading or changing which models your account may use now needs the Runtime token.
+- If you sign out of Codewhale or switch accounts while it is running, requests billed to a linked Claude organization stop using the previous account's access. A late reply about the old account can no longer change what the new one shows.
+- On Linux, a managed configuration file that sets `tool_launcher` is now refused when the user running Codewhale owns the file or a folder above it, because that user could make it writable again. Keep the file in a root-owned place. A file on a read-only mount still works.
+- The website checks where admin and usage requests come from, limits how much it reads from other services, and refuses unexpected redirects.
 - The QuickJS dependency moves to a release with memory-safety fixes (RUSTSEC-2026-0709). 0.10.5 used the affected version to draw the terminal whale from its own bundled script. The whale no longer uses QuickJS, and this version runs no JavaScript through it.
 - Bundled web and extension dependencies move to patched `semver` releases, closing a denial-of-service advisory in version-range parsing (GHSA-rfgr-cjwv-66j6).
 - When a request to Feishu fails, the bridge's log no longer contains the app secret or an access token. If you have shared a Feishu bridge log, reset the app secret.

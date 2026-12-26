@@ -11805,10 +11805,11 @@ async fn prepare_mounted_session(
     intent: MountedHistoryIntent,
     plugins: Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<(PreparedInteractiveConfig, String)> {
-    use codewhale_app_server::runtime_api::thread_history::lookup_thread_history_operation_in_runtime;
-    use codewhale_app_server::runtime_api::thread_history::mutate_thread_history_in_runtime;
-    use codewhale_app_server::runtime_api::thread_history::recover_thread_history_operation_in_runtime;
-    use codewhale_app_server::runtime_api::thread_history::session_goal_digest;
+    use codewhale_app_server::runtime_api::thread_history::{
+        carry_saved_mode, lookup_thread_history_operation_in_runtime,
+        mutate_thread_history_in_runtime, recover_thread_history_operation_in_runtime,
+        session_goal_digest,
+    };
     use codewhale_engine::runtime_threads::manager::history::{
         history_owner_work, saved_document_digest,
     };
@@ -12019,6 +12020,9 @@ async fn prepare_mounted_session(
             |key| format!("retained operation {key}; worker authority could not be admitted; no mutation attempted"),
         ))?;
     index_saved_history(&runtime).await;
+    if !recovery && matches!(intent, MountedHistoryIntent::Resume) {
+        carry_saved_mode(&runtime, &saved, &mut route_overrides).await?;
+    }
     let binding = runtime.session_store_binding();
     let operation_key = cli
         .operation_key
@@ -18890,30 +18894,23 @@ mod mounted_history_tests {
     use codewhale_runtime::session_tree::{SessionEntryKind, SessionJournal};
 
     include!("lib/mounted_history_item_index.rs");
+    include!("lib/mounted_history_mode.rs");
 
     fn config() -> Config {
-        let mut config = {
-            let __cw_config_init_36_0 = Some("CaseRoute".into());
-            let __cw_config_init_36_1 = Some(false);
-            let __cw_config_init_36_2 = Some(codewhale_runtime::config::ProvidersConfig {
-                custom: std::collections::HashMap::from([(
-                    "CaseRoute".into(),
-                    codewhale_runtime::config::ProviderConfig {
-                        kind: Some("openai-compatible".into()),
-                        base_url: Some("http://127.0.0.1:1/v1".into()),
-                        model: Some("mounted-fixture".into()),
-                        api_key: Some("owned-no-call-fixture".into()),
-                        ..Default::default()
-                    },
-                )]),
-                ..Default::default()
-            });
-            let mut __cw_config_init_36_value: Config = Config::default();
-            __cw_config_init_36_value.provider = __cw_config_init_36_0;
-            __cw_config_init_36_value.allow_shell = __cw_config_init_36_1;
-            __cw_config_init_36_value.providers = __cw_config_init_36_2;
-            __cw_config_init_36_value
+        let provider = codewhale_runtime::config::ProviderConfig {
+            kind: Some("openai-compatible".into()),
+            base_url: Some("http://127.0.0.1:1/v1".into()),
+            model: Some("mounted-fixture".into()),
+            api_key: Some("owned-no-call-fixture".into()),
+            ..Default::default()
         };
+        let mut config = Config::default();
+        config.provider = Some("CaseRoute".into());
+        config.allow_shell = Some(false);
+        config.providers = Some(codewhale_runtime::config::ProvidersConfig {
+            custom: [("CaseRoute".into(), provider)].into(),
+            ..Default::default()
+        });
         config.set_feature("mcp", false).unwrap();
         config.set_feature("subagents", false).unwrap();
         config

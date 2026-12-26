@@ -1175,7 +1175,7 @@ impl crate::RuntimeOwnerFrontend for CapturedRuntimeFrontend {
             let shutdown = RuntimeServerShutdown::default();
             state.shutdown = shutdown.clone();
             let app = crate::unauthenticated_guard::guard(
-                build_router(state).merge(crate::http::runtime_compatibility_router(
+                runtime_routes(state).merge(crate::http::runtime_compatibility_router(
                     compatibility,
                     &options.cors_origins,
                     resolved.token.clone(),
@@ -2713,7 +2713,7 @@ pub async fn run_http_server(
         && desktop_connectors::requested())
     .then(|| Arc::new(state.clone()));
     let listener_workspace = state.workspace.clone();
-    let app = build_router(state);
+    let app = runtime_routes(state);
     #[cfg(any(unix, windows))]
     let app = app.merge(crate::http::runtime_compatibility_router(
         control_state.clone(),
@@ -3194,6 +3194,12 @@ fn fallback_sessions_dir() -> PathBuf {
 }
 
 pub fn build_router(state: RuntimeApiState) -> Router {
+    let unauthenticated = state.runtime_token.is_none();
+    let origins = state.cors_origins.clone();
+    crate::unauthenticated_guard::guard(runtime_routes(state), unauthenticated, &origins)
+}
+
+fn runtime_routes(state: RuntimeApiState) -> Router {
     diagnostics::mark_server_started();
     let api_routes = Router::new()
         .route(
@@ -3853,6 +3859,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             get(secrets::get_account_model_access)
                 .put(secrets::set_account_model_access)
                 .delete(secrets::clear_account_model_access)
+                .layer::<_, std::convert::Infallible>(middleware::from_fn_with_state(
+                    state.clone(),
+                    auth::require_host_token,
+                ))
                 .layer(DefaultBodyLimit::max(
                     secrets::PROVIDER_KEY_BODY_LIMIT_BYTES,
                 )),
@@ -6434,12 +6444,13 @@ async fn list_approvals(
 
 fn resolve_approval_responder(
     auth_caller: auth::RuntimeAuthCaller,
+    has_runtime_token: bool,
     client: Option<codewhale_engine::runtime_threads::manager::ApprovalResponder>,
 ) -> Result<Option<codewhale_engine::runtime_threads::manager::ApprovalResponder>, ApiError> {
     use codewhale_engine::runtime_threads::manager::ApprovalResponder;
 
     match auth_caller {
-        auth::RuntimeAuthCaller::MasterOrLocal => Ok(client),
+        auth::RuntimeAuthCaller::MasterOrLocal if has_runtime_token => Ok(client),
         auth::RuntimeAuthCaller::WebSession => match client {
             None | Some(ApprovalResponder::Web) => Ok(Some(ApprovalResponder::Web)),
             Some(_) => Err(
@@ -6456,7 +6467,7 @@ fn resolve_approval_responder(
             }
             Ok(Some(ApprovalResponder::Phone))
         }
-        auth::RuntimeAuthCaller::DeviceClient => {
+        auth::RuntimeAuthCaller::MasterOrLocal | auth::RuntimeAuthCaller::DeviceClient => {
             if client.is_some_and(ApprovalResponder::is_owner_surface) {
                 return Err(
                     ApiError::forbidden("only the owner surface may answer this approval")
@@ -6493,7 +6504,8 @@ async fn decide_approval(
                 .with_code("invalid_remember_scope"),
         );
     }
-    let responder = resolve_approval_responder(auth_caller, req.client)?;
+    let responder =
+        resolve_approval_responder(auth_caller, state.runtime_token.is_some(), req.client)?;
     let standing_rule = req.remember_scope == Some(RememberScope::Workspace);
     if standing_rule && !matches!(decision, ExternalApprovalDecision::Allow { .. }) {
         return Err(ApiError::bad_request(
@@ -6697,7 +6709,8 @@ async fn remove_permission_rule(
     axum::Extension(auth_caller): axum::Extension<auth::RuntimeAuthCaller>,
     Json(req): Json<RemovePermissionRuleBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let responder = resolve_approval_responder(auth_caller, req.client)?;
+    let responder =
+        resolve_approval_responder(auth_caller, state.runtime_token.is_some(), req.client)?;
     if req.token.len() != 24
         || !req
             .token
@@ -6837,7 +6850,8 @@ async fn approve_auto_review_retry(
     Path(thread_id): Path<String>,
     Json(req): Json<ApproveAutoReviewRetryBody>,
 ) -> Result<Json<ApproveAutoReviewRetryResponse>, ApiError> {
-    let responder = resolve_approval_responder(auth_caller, req.client)?;
+    let responder =
+        resolve_approval_responder(auth_caller, state.runtime_token.is_some(), req.client)?;
     let grant = state
         .runtime_threads
         .approve_auto_review_retry(&thread_id, &req.target, responder, None)
@@ -10223,7 +10237,7 @@ fn turn_caller_is_owner_composer(
         return Ok(false);
     }
     Ok(
-        resolve_approval_responder(caller, client)?
+        resolve_approval_responder(caller, state.runtime_token.is_some(), client)?
             .is_some_and(ApprovalResponder::is_owner_surface),
     )
 }
@@ -13957,7 +13971,7 @@ fn set_search_choice(
     let message = match (persist, key) {
         (false, _) => "Config not persisted (add persist: true to save)",
         (true, "search_third_party") => {
-            "Config persisted. Running sessions apply it to their next web search."
+            "Search preference saved. Profile and managed restrictions still apply."
         }
         (true, _) => "Config persisted. Call /v1/config/reload to apply.",
     };

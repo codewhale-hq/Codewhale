@@ -8,10 +8,19 @@ import { POST } from "@/app/api/admin/login/route";
 const STRONG_TOKEN = "local-fixture-token-0123456789-abcdefghij";
 const LONE_SURROGATES = Array.from({ length: 16 }, (_, index) => String.fromCharCode(0xd800 + index)).join("").repeat(2);
 
-function request(token = "wrong", ip = "127.0.0.1") {
+function request(token = "wrong", ip = "127.0.0.1", headers: Record<string, string | null> = {}) {
+  const merged = new Headers({
+    "Content-Type": "application/x-www-form-urlencoded",
+    "CF-Connecting-IP": ip,
+    Origin: "https://codewhale.net",
+  });
+  for (const [k, v] of Object.entries(headers)) {
+    if (v === null) merged.delete(k);
+    else merged.set(k, v);
+  }
   return new Request("https://codewhale.net/api/admin/login?locale=en", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": ip },
+    headers: merged,
     body: new URLSearchParams({ token }),
   });
 }
@@ -83,6 +92,28 @@ describe("admin login attempt boundary", () => {
     mocks.getAgentEnv.mockResolvedValueOnce({ MAINTAINER_TOKEN: hex, ADMIN_LOGIN_LIMITER: { limit: mocks.limit }, CURATED_KV: {} });
     mocks.safeEqual.mockResolvedValue(true);
     expect((await POST(request(hex))).status).toBe(303);
+  });
+  it("rejects missing or cross-site origins before consuming rate-limit tokens", async () => {
+    const cases: Record<string, string | null>[] = [
+      { Origin: null },
+      { Origin: "" },
+      { Origin: "null" },
+      { Origin: "https://evil.example" },
+      { Origin: "https://codewhale.net/" },
+      { Origin: "http://codewhale.net" },
+      { Origin: "https://codewhale.net", "Sec-Fetch-Site": "cross-site" },
+      { Origin: "https://codewhale.net", "Sec-Fetch-Site": "same-site" },
+    ];
+    for (const override of cases) {
+      const req = request(STRONG_TOKEN, "192.0.2.9", override);
+      const response = await POST(req);
+      expect(response.status).toBe(403);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(req.bodyUsed).toBe(false);
+    }
+    expect(mocks.limit).not.toHaveBeenCalled();
+    expect(mocks.safeEqual).not.toHaveBeenCalled();
+    expect(mocks.createSession).not.toHaveBeenCalled();
   });
   it("retains the authenticated session and redirect after an allowed attempt", async () => {
     mocks.safeEqual.mockResolvedValue(true);

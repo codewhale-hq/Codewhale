@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAgentEnv, safeEqual, createSession } from "@/lib/community-agent";
 import { MAINTAINER_TOKEN_UNAVAILABLE, MAX_SECRET_CHARS, maintainerTokenUsable } from "@/lib/maintainer-token";
 import { FormBodyError, readBoundedUrlEncodedForm } from "@/lib/bounded-form";
+import { isAllowedSiteOrigin } from "@/lib/same-origin";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,13 @@ function pickLocale(value: string | null | undefined): string {
 }
 
 export async function POST(req: Request) {
+  if (!isAllowedSiteOrigin(req)) {
+    return new NextResponse("Forbidden origin", {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
   const env = await getAgentEnv();
   const url = new URL(req.url);
   const localeFromQuery = pickLocale(url.searchParams.get("locale"));

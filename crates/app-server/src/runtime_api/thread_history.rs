@@ -1529,7 +1529,34 @@ async fn mutate_in_owner(
         );
     }
     let config = runtime.read_config().clone();
-    let updates = decode_history_overrides(&options.overrides, &config, &request.workspace).await?;
+    let mut updates =
+        decode_history_overrides(&options.overrides, &config, &request.workspace).await?;
+    let saved_mode = match &request.mutation {
+        CanonicalThreadMutation::Resume {
+            source: CanonicalHistorySource::SavedSession { .. },
+            ..
+        }
+        | CanonicalThreadMutation::Fork {
+            source: CanonicalHistorySource::SavedSession { .. },
+            ..
+        } => source
+            .as_ref()
+            .and_then(|session| newer_saved_mode(session, source_thread.as_ref())),
+        _ => None,
+    };
+    let holder_plan_mode = saved_mode
+        .filter(|mode| *mode == codewhale_config::AppMode::Plan.as_setting())
+        .filter(|mode| {
+            source_thread
+                .as_ref()
+                .is_some_and(|thread| thread.mode != *mode)
+        });
+    if let Some(mode) = holder_plan_mode.filter(|_| is_resume) {
+        updates
+            .get_or_insert_default()
+            .mode
+            .get_or_insert_with(|| mode.to_string());
+    }
     if let Some(session) = source.as_mut() {
         append_offered_history(session, &options.offered_history, &request.operation_key)?;
     } else {
@@ -1662,9 +1689,13 @@ async fn mutate_in_owner(
         create.model_provider = Some(saved.metadata.model_provider.clone());
         create.model_provider_id = saved.metadata.model_provider_id.clone();
         create.system_prompt = saved.system_prompt.clone();
+        create.mode = saved_mode.map(str::to_string);
     }
     if let Some(source) = source_thread.as_ref() {
         let mut thread = source.clone();
+        if let Some(mode) = holder_plan_mode {
+            thread.mode = mode.to_string();
+        }
         runtime.limit_delegated_copy(&mut thread, source);
         create.model = Some(thread.model.clone());
         create.model_provider = thread.model_provider.clone();
@@ -2162,6 +2193,41 @@ fn append_offered_history(
     // before retaining the full-document recovery witness.
     session.ensure_journal();
     Ok(())
+}
+
+pub async fn carry_saved_mode(
+    runtime: &RuntimeThreadManager,
+    saved: &SavedSession,
+    overrides: &mut serde_json::Value,
+) -> Result<()> {
+    let threads = runtime
+        .list_threads(ThreadListFilter::IncludeArchived, None)
+        .await?;
+    let holder = threads
+        .iter()
+        .find(|thread| thread.session_id.as_deref() == Some(saved.metadata.id.as_str()));
+    if let Some(mode) = newer_saved_mode(saved, holder) {
+        if overrides.is_null() {
+            *overrides = serde_json::json!({});
+        }
+        overrides["mode"] = serde_json::json!(mode);
+    }
+    Ok(())
+}
+
+fn newer_saved_mode(
+    saved: &SavedSession,
+    holder: Option<&codewhale_engine::runtime_threads::ThreadRecord>,
+) -> Option<&'static str> {
+    if holder.is_some_and(|thread| thread.updated_at > saved.metadata.updated_at) {
+        return None;
+    }
+    saved
+        .metadata
+        .mode
+        .as_deref()
+        .and_then(codewhale_runtime::runtime_policy::parse_runtime_mode)
+        .map(codewhale_config::AppMode::as_setting)
 }
 
 async fn decode_history_overrides(

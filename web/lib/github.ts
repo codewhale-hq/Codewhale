@@ -1,11 +1,25 @@
-import { OUTBOUND_TIMEOUT_MS } from "./bounded-body";
+import { fetchWithoutRedirects, OUTBOUND_TIMEOUT_MS } from "./bounded-body";
 import { withPublicFallback } from "./github-auth";
 import snapshot from "../data/repo-stats-snapshot.json";
 import type { RepoStats } from "./types";
 
 const SNAPSHOT: unknown = snapshot;
 
-const REPO = process.env.GITHUB_REPO ?? "codewhale-hq/Codewhale";
+const DEFAULT_GITHUB_REPO = "codewhale-hq/Codewhale";
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+export function validateGitHubRepo(raw: string | undefined): string {
+  const repo = raw ?? DEFAULT_GITHUB_REPO;
+  if (!GITHUB_REPO_RE.test(repo)) {
+    throw new Error("invalid GITHUB_REPO");
+  }
+  const [owner, name] = repo.split("/");
+  if (owner === "." || owner === ".." || name === "." || name === "..") {
+    throw new Error("invalid GITHUB_REPO");
+  }
+  return repo;
+}
+
 const GH = "https://api.github.com";
 
 function isProductionBuild(): boolean {
@@ -14,7 +28,7 @@ function isProductionBuild(): boolean {
 
 function read(url: string, token: string | undefined, revalidate: number): Promise<Response> {
   return withPublicFallback(token, (auth) =>
-    fetch(url, {
+    fetchWithoutRedirects(url, {
       headers: {
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -62,10 +76,11 @@ export async function fetchRepoStats(token?: string): Promise<RepoStats> {
   if (isProductionBuild()) return readRepoStatsSnapshot();
 
   try {
+    const repoName = validateGitHubRepo(process.env.GITHUB_REPO);
     const [repoRes, contribRes, releaseRes] = await Promise.all([
-      read(`${GH}/repos/${REPO}`, token, 1800),
-      read(`${GH}/repos/${REPO}/contributors?per_page=1&anon=true`, token, 3600),
-      read(`${GH}/repos/${REPO}/releases/latest`, token, 3600),
+      read(`${GH}/repos/${repoName}`, token, 1800),
+      read(`${GH}/repos/${repoName}/contributors?per_page=1&anon=true`, token, 3600),
+      read(`${GH}/repos/${repoName}/releases/latest`, token, 3600),
     ]);
 
     const repo = repoRes.ok ? await repoRes.json().catch(() => null) : null;
@@ -74,7 +89,7 @@ export async function fetchRepoStats(token?: string): Promise<RepoStats> {
     const repoOpenCount = numberField(repo, "open_issues_count");
     const contributors = contribRes.ok ? (lastPageFromLink(contribRes.headers.get("link")) ?? null) : null;
 
-    const prRes = await read(`${GH}/search/issues?q=${encodeURIComponent(`repo:${REPO} is:pr is:open`)}&per_page=1`, token, 1800);
+    const prRes = await read(`${GH}/search/issues?q=${encodeURIComponent(`repo:${repoName} is:pr is:open`)}&per_page=1`, token, 1800);
     const prJson = prRes.ok ? ((await prRes.json().catch(() => null)) as { total_count?: unknown } | null) : null;
     const openPulls = count(prJson?.total_count);
     const openIssues = repoOpenCount !== null && openPulls !== null ? Math.max(0, repoOpenCount - openPulls) : null;
@@ -150,8 +165,9 @@ export interface OpenIssue {
 
 export async function fetchLabelled(label: string, token?: string, limit = 6): Promise<OpenIssue[]> {
   if (isProductionBuild()) return [];
+  const repoName = validateGitHubRepo(process.env.GITHUB_REPO);
   const res = await read(
-    `${GH}/repos/${REPO}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=${limit}&sort=updated&direction=desc`,
+    `${GH}/repos/${repoName}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=${limit}&sort=updated&direction=desc`,
     token,
     1800,
   );

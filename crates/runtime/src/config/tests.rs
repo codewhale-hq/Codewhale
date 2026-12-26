@@ -13259,27 +13259,6 @@ fn tool_launcher_is_refused_from_a_managed_file_the_engine_can_write() -> Result
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn a_managed_file_is_replaceable_through_any_writable_ancestor() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let temp_root = tempfile::tempdir()?;
-    let sealed_dir = temp_root.path().join("etc");
-    fs::create_dir(&sealed_dir)?;
-    let file = sealed_dir.join("managed.toml");
-    fs::write(&file, "")?;
-    assert!(engine_can_replace(&file));
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o444))?;
-    fs::set_permissions(&sealed_dir, fs::Permissions::from_mode(0o555))?;
-    let through_grandparent = engine_can_replace(&file);
-    fs::set_permissions(&sealed_dir, fs::Permissions::from_mode(0o755))?;
-    assert!(through_grandparent);
-    if !engine_can_replace(Path::new("/")) {
-        assert!(!engine_can_replace(Path::new("/etc/passwd")));
-    }
-    Ok(())
-}
-
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn tool_launcher_is_read_from_a_sealed_managed_file() -> Result<()> {

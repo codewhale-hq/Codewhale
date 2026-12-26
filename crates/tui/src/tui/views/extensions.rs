@@ -2084,7 +2084,11 @@ impl ModalView for ExtensionsView {
                         "▾"
                     };
                     parts.push((
-                        format!("{chevron} {} ({})", group.label, group.items.len()),
+                        if group.id == "mcp-start" {
+                            format!("{chevron} {}", group.label)
+                        } else {
+                            format!("{chevron} {} ({})", group.label, group.items.len())
+                        },
                         Some(codewhale_palette::ChromeInk::Identity),
                     ));
                 }

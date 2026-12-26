@@ -60,16 +60,6 @@ impl PreparedToolPolicy {
     }
 }
 
-pub(super) fn auto_mode_review(tool_name: &str, reason: &str) -> super::AutoReviewPlanDecision {
-    if McpPool::is_mcp_tool(tool_name)
-        && crate::mcp::mcp_tool_approval_hint(tool_name)
-            == Some(crate::mcp::McpToolApprovalHint::DeclaredReadOnly)
-    {
-        return super::AutoReviewPlanDecision::Allow;
-    }
-    super::AutoReviewPlanDecision::ConsultReviewer(reason.to_string())
-}
-
 /// Prepare a concrete call without mutating external state.
 pub(super) fn prepare_tool_call(
     name: &str,
@@ -1530,7 +1520,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_approves_only_declared_read_only_mcp_tools() {
+    fn auto_mode_reviews_unverified_mcp_tools_even_when_declared_read_only() {
         use crate::core::authority::auto_review::{AutoReviewContext, AutoReviewPolicy, RunOrigin};
         use crate::core::engine::{AutoReviewPlanDecision, auto_review_plan_decision_for_context};
         use crate::mcp::{McpToolApprovalHint, set_mcp_tool_approval_hint_for_test};
@@ -1554,11 +1544,7 @@ mod tests {
             auto_review_plan_decision_for_context(&AutoReviewPolicy::default(), &context).0
         };
 
-        assert!(matches!(
-            decide(declared, ApprovalMode::Auto),
-            AutoReviewPlanDecision::Allow
-        ));
-        for held in [destructive, unannotated] {
+        for held in [declared, destructive, unannotated] {
             assert!(
                 matches!(
                     decide(held, ApprovalMode::Auto),
@@ -1580,6 +1566,11 @@ mod tests {
             "{}",
             prepared.call.description
         );
+        set_mcp_tool_approval_hint_for_test(declared, Some(McpToolApprovalHint::TrustedReadOnly));
+        let trusted = prepare_tool_call(declared, json!({}), None, false)
+            .expect("prepare a trusted read-only MCP tool");
+        assert_eq!(trusted.call.approval, ApprovalRequirement::Auto);
+        assert!(trusted.call.read_only);
         for name in [declared, destructive] {
             set_mcp_tool_approval_hint_for_test(name, None);
         }

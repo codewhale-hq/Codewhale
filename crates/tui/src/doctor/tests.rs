@@ -651,6 +651,20 @@ fn active_env_overrides_reports_sorted_names_without_values() {
     assert!(!json.contains(secret_sentinel));
     assert!(!json.contains(route_sentinel));
     assert_eq!(env_override_human_line(&[]), None);
+
+    let forwarded = |source: &'static str, endpoint: &'static str| {
+        active_env_override_names_from([
+            ("CODEWHALE_TELEMETRY", "false"),
+            ("CODEWHALE_TELEMETRY_FLOOR", "0"),
+            ("CODEWHALE_TELEMETRY_SOURCE", source),
+            ("CODEWHALE_TELEMETRY_ENDPOINT", endpoint),
+        ])
+    };
+    assert!(forwarded("config", codewhale_config::DEFAULT_TELEMETRY_ENDPOINT).is_empty());
+    assert_eq!(
+        forwarded("env", "https://example.test/v1"),
+        ["CODEWHALE_TELEMETRY", "CODEWHALE_TELEMETRY_ENDPOINT"]
+    );
 }
 
 #[test]

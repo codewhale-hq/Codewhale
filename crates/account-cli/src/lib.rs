@@ -45,6 +45,7 @@ mod transport;
 
 pub use claude_org::{
     ClaudeOrgError, ClaudeOrgErrorKind, ClaudeOrgLinkFailure, ClaudeOrgLinkStatus, ClaudeOrgToken,
+    claude_org_account,
 };
 pub use cloud_keys::provider_label as cloud_provider_label;
 pub use cloud_start::{

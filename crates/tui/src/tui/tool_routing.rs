@@ -2215,6 +2215,18 @@ pub(super) struct RestoredToolResult<'a> {
 /// `show_data` used to survive. A restored call reaches this function with
 /// whatever result was saved; a call whose result never made it to disk is
 /// drawn as stopped rather than invented as a success.
+fn without_terminal_feedback(content: &str) -> &str {
+    match content.rsplit_once("\nTool terminal feedback: ") {
+        Some((message, feedback))
+            if serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(feedback)
+                .is_ok() =>
+        {
+            message
+        }
+        _ => content,
+    }
+}
+
 pub(super) fn restored_tool_cell(
     name: &str,
     input: &serde_json::Value,
@@ -2228,7 +2240,10 @@ pub(super) fn restored_tool_cell(
         Some(_) => ToolStatus::Success,
         None => ToolStatus::Stopped,
     };
-    let content = result.map(|result| result.content);
+    let content = result.map(|result| match status {
+        ToolStatus::Failed => without_terminal_feedback(result.content),
+        _ => result.content,
+    });
     let output = content.and_then(visible_tool_output);
 
     if is_exploring_tool(semantic_name) {
@@ -2363,6 +2378,46 @@ mod tests {
     use super::*;
     use codewhale_engine::tools::plan::StepStatus;
     use serde_json::json;
+
+    #[test]
+    fn restored_failures_hide_the_feedback_written_for_the_model() {
+        let feedback = "\nTool terminal feedback: {\"terminal_status\":\"failed\"}";
+        for (name, input) in [
+            ("read_file", serde_json::json!({"path": "missing.txt"})),
+            ("exec_shell", serde_json::json!({"command": "false"})),
+        ] {
+            for (is_error, shown) in [(true, false), (false, true)] {
+                let content = format!("could not finish{feedback}");
+                let cell = restored_tool_cell(
+                    name,
+                    &input,
+                    Some(RestoredToolResult {
+                        content: &content,
+                        is_error: Some(is_error),
+                        execution: None,
+                    }),
+                    std::path::Path::new("/project"),
+                    codewhale_localization::Locale::En,
+                );
+                let text = cell
+                    .transcript_lines(100)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(
+                    text.contains("could not finish"),
+                    is_error || name == "exec_shell",
+                    "{name}: {text}"
+                );
+                assert_eq!(
+                    text.contains("Tool terminal feedback"),
+                    shown && name == "exec_shell",
+                    "{name}: {text}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn concurrent_runs_keep_their_own_events() {

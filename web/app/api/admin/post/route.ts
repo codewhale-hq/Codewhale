@@ -1,6 +1,8 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
-import { BodyReadError, readBoundedBody } from "@/lib/bounded-body";
+import { BodyReadError, fetchWithoutRedirects, readBoundedBody } from "@/lib/bounded-body";
+import { validateGitHubRepo } from "@/lib/github";
+import { hasJsonContentType, isAllowedSiteOrigin } from "@/lib/same-origin";
 import {
   approveDigestRecord,
   claimDraft,
@@ -45,7 +47,6 @@ async function checkAuth(req: Request, env: CommunityAgentEnv): Promise<{ ok: bo
   return { ok: true };
 }
 
-const ALLOWED_ORIGINS = new Set(["https://codewhale.net", "https://www.codewhale.net"]);
 const MAX_BODY_BYTES = 65_536;
 
 /** Refresh the ISR copy of /digest after its published set changes. */
@@ -59,12 +60,12 @@ function revalidateDigestPage() {
 }
 
 /**
- * A GitHub 4xx other than 408/429 means the post was not created, so the
- * claim can be released. A 5xx, 408 or 429 can come back after GitHub already
+ * A GitHub 4xx other than 408/429, or a 301/302/307/308 that was not followed,
+ * means the post was not created, so the claim can be released. A 5xx, 408 or 429 can come back after GitHub already
  * created the comment or issue, so its outcome is unknown.
  */
 function githubDefinitelyRejected(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  return [301, 302, 307, 308].includes(status) || status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
 /** The answer for a claim that was not taken. */
@@ -84,12 +85,14 @@ function claimRefused(result: Exclude<DraftClaimResult, { ok: true }>) {
 const discarded = () => NextResponse.json({ ok: true, action: "discarded" });
 
 export async function POST(req: Request) {
-  const env = await getAgentEnv();
-
-  const origin = req.headers.get("origin");
-  if (origin && !ALLOWED_ORIGINS.has(origin)) {
-    return NextResponse.json({ error: "forbidden origin" }, { status: 403 });
+  if (!isAllowedSiteOrigin(req)) {
+    return NextResponse.json(
+      { error: "forbidden origin" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
   }
+
+  const env = await getAgentEnv();
 
   const auth = await checkAuth(req, env);
   if (!auth.ok) {
@@ -99,7 +102,7 @@ export async function POST(req: Request) {
     );
   }
 
-  if (!req.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+  if (!hasJsonContentType(req.headers)) {
     return NextResponse.json({ error: "content-type must be application/json" }, { status: 415 });
   }
 
@@ -217,6 +220,13 @@ export async function POST(req: Request) {
   }
 
   if (action === "post") {
+    let repo: string;
+    try {
+      repo = validateGitHubRepo(env.GITHUB_REPO);
+    } catch {
+      await releaseDraftClaim(env.CURATED_KV, heldClaim).catch(() => undefined);
+      return NextResponse.json({ error: "invalid GITHUB_REPO" }, { status: 500 });
+    }
     try {
       // Keeps the cron from regenerating the draft while the post is in flight.
       await markDraftResolved(env.CURATED_KV, parsedKey.type, parsedKey.id, "posting");
@@ -231,7 +241,7 @@ export async function POST(req: Request) {
     // unknown, the post it may have created is looked for (from shortly
     // before that attempt) instead of posting blind a second time.
     const identity = await reviewedBodyHash(JSON.stringify({
-      repo: env.GITHUB_REPO ?? "codewhale-hq/Codewhale", type: draft.type,
+      repo, type: draft.type,
       target: draft.targetNumber, body: commentBody,
     }));
     let unknownAt: string | null;
@@ -251,14 +261,17 @@ export async function POST(req: Request) {
       for (let page = 1; page <= 10; page++) {
         const pageUrl = new URL(url);
         pageUrl.searchParams.set("page", String(page));
-        const res = await fetch(pageUrl.toString(), {
+        const res = await fetchWithoutRedirects(pageUrl.toString(), {
           headers: {
             Accept: "application/vnd.github+json",
             Authorization: `${authScheme} ${env.MAINTAINER_GITHUB_PAT}`,
             "X-GitHub-Api-Version": "2022-11-28",
           }, signal,
         });
-        if (!res.ok) throw new Error(`GitHub ${res.status}`);
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new Error(`GitHub ${res.status}`);
+        }
         const list: unknown = JSON.parse(new TextDecoder().decode(await readBoundedBody(res, 2 * 1024 * 1024)));
         if (!Array.isArray(list) || list.some(item => !item || typeof item !== "object")) throw new Error("GitHub returned no valid list");
         const found = list.find(matches);
@@ -298,19 +311,21 @@ export async function POST(req: Request) {
     };
 
     const postToGitHub = async (url: string, payload: unknown, authScheme: "token" | "Bearer") => {
+      const init: RequestInit = {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `${authScheme} ${env.MAINTAINER_GITHUB_PAT}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      };
+      const validatedUrl = new Request(url, init).url;
       await markPostOutcomeUnknown(env, parsedKey.type, parsedKey.id, heldClaim, identity);
       try {
-        return await fetch(url, {
-          method: "POST",
-          headers: {
-            Accept: "application/vnd.github+json",
-            Authorization: `${authScheme} ${env.MAINTAINER_GITHUB_PAT}`,
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Content-Type": "application/json",
-          },
-          signal: AbortSignal.timeout(30_000),
-          body: JSON.stringify(payload),
-        });
+        return await fetch(validatedUrl, { ...init, signal: AbortSignal.timeout(30_000) });
       } catch {
         // Outcome unknown: keep the short-lived claim so an immediate retry
         // cannot double-post.
@@ -326,7 +341,9 @@ export async function POST(req: Request) {
       );
     };
     const githubFailed = async (res: Response) => {
-      const text = await res.text().catch(() => "");
+      const text = await readBoundedBody(res, 4096)
+        .then((bytes) => new TextDecoder().decode(bytes))
+        .catch(() => "");
       if (!githubDefinitelyRejected(res.status)) {
         // Keep the claim: GitHub may have created the post anyway.
         return unknownOutcome(`GitHub ${res.status}: ${text}`);
@@ -344,8 +361,7 @@ export async function POST(req: Request) {
       const firstLine = digestBody.split("\n")[0].replace(/^#+\s*/, "").trim();
       const title = firstLine || `Weekly Digest ${draft.id}`;
 
-      const digestRepo = env.GITHUB_REPO ?? "codewhale-hq/Codewhale";
-      const issuesUrl = `https://api.github.com/repos/${digestRepo}/issues`;
+      const issuesUrl = `https://api.github.com/repos/${repo}/issues`;
 
       let issue: { number?: number; html_url?: string } | undefined;
       if (lookSince) {
@@ -410,7 +426,6 @@ export async function POST(req: Request) {
       });
     }
 
-    const repo = env.GITHUB_REPO ?? "codewhale-hq/Codewhale";
     const commentUrl = `https://api.github.com/repos/${repo}/issues/${draft.targetNumber}/comments`;
 
     let reconciled = false;

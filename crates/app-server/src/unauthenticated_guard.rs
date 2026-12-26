@@ -3,7 +3,6 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use std::net::IpAddr;
 use std::sync::Arc;
 
 /// Guard a listener that runs without authentication: only loopback `Host`
@@ -24,11 +23,9 @@ pub(crate) fn guard(app: Router, unauthenticated: bool, cors_origins: &[String])
 }
 
 async fn check(trusted: &[HeaderValue], request: Request, next: Next) -> Response {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok());
-    if !host.is_none_or(host_is_loopback) {
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|v| v.to_str().ok());
+    if hosts.next().is_some() || !host.is_some_and(host_is_loopback) {
         return (
             StatusCode::MISDIRECTED_REQUEST,
             "This unauthenticated Runtime only answers requests addressed to 127.0.0.1, ::1 or localhost.",
@@ -79,18 +76,73 @@ fn opens_a_page(request: &Request) -> bool {
 }
 
 pub(crate) fn host_is_loopback(value: &str) -> bool {
-    let host = match value.strip_prefix('[') {
-        Some(rest) => rest.split_once(']').map_or(rest, |(host, _)| host),
-        None => value.rsplit_once(':').map_or(value, |(host, _)| host),
+    if value.contains('@') {
+        return false;
+    }
+    let Ok(authority) = value.parse::<axum::http::uri::Authority>() else {
+        return false;
     };
+    let host = authority.host();
+    if host.len() != value.len()
+        && (!value
+            .strip_prefix(host)
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+            || authority.port_u16().is_none())
+    {
+        return false;
+    }
+    if let Some(ipv6) = host.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        return ipv6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    }
     host.eq_ignore_ascii_case("localhost")
         || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn only_an_unauthenticated_listener_requires_one_local_host() {
+        use axum::http::{Request, StatusCode, header};
+        use tower::ServiceExt;
+        for unauthenticated in [true, false] {
+            let app = super::guard(
+                axum::Router::new().route("/", axum::routing::get(|| async { StatusCode::OK })),
+                unauthenticated,
+                &[],
+            );
+            for (hosts, expected) in [
+                (vec![], StatusCode::MISDIRECTED_REQUEST),
+                (vec!["example.com"], StatusCode::MISDIRECTED_REQUEST),
+                (
+                    vec!["localhost", "localhost"],
+                    StatusCode::MISDIRECTED_REQUEST,
+                ),
+                (vec!["localhost:7878"], StatusCode::OK),
+            ] {
+                let mut request = Request::builder().uri("/");
+                for host in hosts {
+                    request = request.header(header::HOST, host);
+                }
+                let response = app
+                    .clone()
+                    .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let expected = if unauthenticated {
+                    expected
+                } else {
+                    StatusCode::OK
+                };
+                assert_eq!(response.status(), expected);
+            }
+        }
+    }
+
     #[test]
     fn only_loopback_hosts_are_answered() {
         for host in ["127.0.0.1:7878", "LOCALHOST", "[::1]:7878", "127.0.0.2"] {
@@ -100,6 +152,13 @@ mod tests {
             "evil.example:7878",
             "127.0.0.1.evil.example",
             "10.0.0.1",
+            "user@localhost:7878",
+            "localhost:",
+            "localhost:65536",
+            "localhost:xyz",
+            "localhost:80:80",
+            "[::1]extra",
+            "::1",
             "",
         ] {
             assert!(!super::host_is_loopback(host), "{host}");

@@ -69,6 +69,12 @@ describe("manual cron trigger attempt boundary", () => {
     mocks.safeEqual.mockResolvedValue(true);
     expect((await GET(request(hex))).status).toBe(400);
   });
+  it("rejects x-cron-secret longer than MAX_SECRET_CHARS before calling safeEqual", async () => {
+    const response = await GET(request("x".repeat(513)));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(mocks.safeEqual).not.toHaveBeenCalled();
+  });
   it("still reaches task validation after an allowed, correct attempt", async () => {
     mocks.safeEqual.mockResolvedValue(true);
     expect((await GET(request("configured-cron-secret-0123456789-abcdef"))).status).toBe(400);

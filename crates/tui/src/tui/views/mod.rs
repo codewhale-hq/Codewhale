@@ -48,6 +48,7 @@ pub mod fleet_setup;
 pub mod mode_picker;
 mod provider_picker_access;
 pub(crate) mod rounded;
+mod telemetry_row;
 pub use codewhale_tui_support::route_save_prompt;
 pub(crate) mod router_setup;
 pub mod search_consent;
@@ -2824,7 +2825,7 @@ pub struct ConfigView {
 
 const CONFIG_MIN_KEY_COLUMN_WIDTH: usize = 19;
 const CONFIG_VALUE_COLUMN_WIDTH: usize = 44;
-const CONFIG_MIN_VALUE_COLUMN_WIDTH: usize = 10;
+const CONFIG_MIN_VALUE_COLUMN_WIDTH: usize = 12;
 const CONFIG_SCOPE_COLUMN_WIDTH: usize = 8;
 const CONFIG_ROW_PREFIX_WIDTH: usize = 2;
 /// The two two-column gaps painted between key, value, and affordance.
@@ -3054,9 +3055,7 @@ impl ConfigView {
                 value: codewhale_engine::telemetry_notice::saved_preference_enabled(&config).to_string(),
                 editable: true,
                 scope: ConfigScope::Saved,
-                // Telemetry is a trust decision, not a network knob.
-                facts: ConfigRowFacts::saved_setting()
-                    .authority(SettingAuthority::WorkspaceConfiguration),
+                facts: telemetry_row::facts(&config),
             },
             ConfigRow {
                 key: "stream_chunk_timeout_secs".to_string(),
@@ -3932,10 +3931,10 @@ impl ConfigView {
     }
 
     fn key_column_width(&self) -> usize {
-        self.rows
-            .iter()
-            .map(|row| {
-                let label = config_label_for_key_for_locale(self.locale, &row.key);
+        self.matching_row_indices()
+            .into_iter()
+            .map(|idx| {
+                let label = config_label_for_key_for_locale(self.locale, &self.rows[idx].key);
                 UnicodeWidthStr::width(label.as_str())
             })
             .max()
@@ -4957,6 +4956,7 @@ fn config_choice_label(locale: Locale, key: &str, value: &str) -> String {
             "false" => tr(locale, MessageId::ConfigValueOff).into_owned(),
             other => other.to_string(),
         },
+        None if key == "locale" => crate::tui::onboarding::language::native_name(value),
         None => value.to_string(),
     };
 
@@ -12227,13 +12227,13 @@ context_window = 131072
         let area = Rect::new(0, 0, 40, 12);
         let mut buf = Buffer::empty(area);
         view.render(area, &mut buf);
-        let dump = buffer_text(&buf, area);
+        let dump = buffer_text(&buf, area).replace(' ', "");
         assert!(
-            dump.contains("zh-Hant"),
+            dump.contains("繁體中文"),
             "zh-Hant choice must render at minimum layout: {dump:?}"
         );
         assert!(
-            !dump.contains("zh-Hant (partial)"),
+            !dump.contains("(partial)"),
             "zh-Hant is a complete pack and must not show the partial badge: {dump:?}"
         );
     }

@@ -56,6 +56,9 @@ describe("canonical host", () => {
     const res = middleware(request("https://www.codewhale.net/en", "www.codewhale.net"));
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(res.headers.get("Strict-Transport-Security")).toContain("max-age=");
+    expect(res.headers.get("Content-Security-Policy")).toBe(
+      "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    );
   });
 });
 

@@ -1,5 +1,6 @@
-import { BodyReadError, readBoundedBody } from "@/lib/bounded-body";
+import { BodyReadError, fetchWithoutRedirects, readBoundedBody } from "@/lib/bounded-body";
 import { NextResponse } from "next/server";
+import { hasJsonContentType, isAllowedSiteOrigin } from "@/lib/same-origin";
 import { MAX_ENVELOPE_BYTES, privacySignalHeader, validateEnvelope } from "@/lib/telemetry/product-usage";
 
 /**
@@ -36,12 +37,11 @@ export function ingestUrl(env: Record<string, string | undefined> = process.env)
 type Forward = (url: string, body: string, signal: AbortSignal) => Promise<{ ok: boolean }>;
 
 const defaultForward: Forward = (url, body, signal) =>
-  fetch(url, {
+  fetchWithoutRedirects(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body,
     signal,
-    redirect: "error",
   });
 
 export async function handleProductTelemetry(
@@ -55,6 +55,8 @@ export async function handleProductTelemetry(
       headers: { "cache-control": "no-store" },
     });
 
+  if (!isAllowedSiteOrigin(request)) return reply(403, false, "forbidden_origin");
+  if (!hasJsonContentType(request.headers)) return reply(415, false, "unsupported_media_type");
   if (privacySignalHeader(request.headers) || !target) return reply(200, false, "disabled");
 
   let text: string;

@@ -801,8 +801,7 @@ async fn an_unauthenticated_runtime_answers_only_its_own_and_listed_pages() -> R
         };
         let mut state = state_rx.await?;
         state.cors_origins = listed.clone();
-        let app =
-            crate::unauthenticated_guard::guard(build_router(state), token.is_none(), &listed);
+        let app = build_router(state);
         let send = |method: Method, path: &str, headers: &[(&str, &str)]| {
             let mut request = Request::builder()
                 .method(method)
@@ -1070,5 +1069,52 @@ async fn a_turn_is_refused_when_the_reviewed_files_changed() -> Result<()> {
     );
     assert_eq!(turns()?, 1);
     handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_model_access_requires_the_host_token() -> Result<()> {
+    let path = "/v1/account/model-access";
+    for token in [Some(OWNER), None] {
+        let Some(rig) = Rig::new(token).await? else {
+            return Ok(());
+        };
+        for (label, headers) in &rig.callers {
+            for method in ["GET", "PUT", "DELETE"] {
+                let (status, _) = rig.call(headers, method, path, json!({})).await?;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{label} {method}");
+            }
+        }
+        if token.is_some() {
+            let (status, _) = rig.call(&rig.host, "GET", path, json!({})).await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unauthenticated_runtime_rejects_owner_surface_claims() -> Result<()> {
+    let Some(rig) = Rig::new(None).await? else {
+        return Ok(());
+    };
+    for surface in ["desktop", "web", "tui"] {
+        for (path, body) in [
+            (
+                "/v1/approvals/pending",
+                json!({"decision":"allow","client":surface}),
+            ),
+            (
+                "/v1/permissions/rules/remove",
+                json!({"token":"pending","client":surface}),
+            ),
+            (
+                "/v1/threads/pending/auto-review/approve",
+                json!({"target":"pending","client":surface}),
+            ),
+        ] {
+            rig.refused(surface, &[], "POST", path, body).await?;
+        }
+    }
     Ok(())
 }

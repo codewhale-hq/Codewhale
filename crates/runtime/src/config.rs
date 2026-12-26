@@ -34,6 +34,8 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod managed_ownership;
+use managed_ownership::engine_can_replace;
 mod managed_posture;
 pub use managed_posture::{HeldPosture, PolicyLimits, PostureLimit, RunPosture};
 use managed_posture::{RequirementsFile, apply_requirements};
@@ -11191,47 +11193,6 @@ fn managed_file_is_replaceable(path: &Path) -> bool {
         return false;
     }
     engine_can_replace(path)
-}
-
-#[cfg(unix)]
-fn engine_can_replace(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::MetadataExt as _;
-    fn writable(path: &Path) -> bool {
-        let Ok(spelled) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-            return true;
-        };
-        // SAFETY: `spelled` is a valid NUL-terminated path for the call's duration.
-        unsafe { libc::access(spelled.as_ptr(), libc::W_OK) == 0 }
-    }
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
-    let replaceable = |file: &Path| {
-        if writable(file) {
-            return true;
-        }
-        let mut child = file;
-        while let Some(dir) = child.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            if writable(dir) {
-                let sticky = std::fs::metadata(dir).is_ok_and(|meta| meta.mode() & 0o1000 != 0);
-                let child_is_ours =
-                    std::fs::symlink_metadata(child).map_or(true, |meta| meta.uid() == euid);
-                if !sticky || child_is_ours {
-                    return true;
-                }
-            }
-            child = dir;
-        }
-        false
-    };
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let canonical = path.canonicalize().unwrap_or_else(|_| absolute.clone());
-    replaceable(&absolute) || replaceable(&canonical)
-}
-
-#[cfg(not(unix))]
-fn engine_can_replace(_path: &Path) -> bool {
-    true
 }
 
 /// Organization-managed overlays may constrain routing and policy, but they

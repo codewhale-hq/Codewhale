@@ -6,19 +6,15 @@ import {
   canonicalPublicAuthPath,
   publicAuthCallbackDestination,
 } from "@/lib/public-auth-routes";
+import {
+  applySecurityHeadersToHeaders,
+  canonicalOriginRedirectUrl,
+} from "@/lib/security-headers";
 
 const COOKIE = "NEXT_LOCALE";
 
-const SECURITY_HEADERS: Record<string, string> = {
-  "X-Frame-Options": "DENY",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "strict-origin-when-cross-origin",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), interest-cohort=()",
-  "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
-};
-
 function applySecurityHeaders(res: NextResponse): NextResponse {
-  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.headers.set(k, v);
+  applySecurityHeadersToHeaders(res.headers);
   return res;
 }
 
@@ -31,22 +27,9 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
  * canonical host has to win for assets and API routes too, or a `www` page
  * keeps pulling subresources from `www` after the document moved.
  */
-const CANONICAL_HOST = "codewhale.net";
-const SITE_HOSTS = new Set([CANONICAL_HOST, `www.${CANONICAL_HOST}`]);
-
 function canonicalOriginRedirect(req: NextRequest): NextResponse | null {
-  const host = req.headers.get("host");
-  if (!host) return null;
-  // Compare without the port so local and preview hosts are untouched.
-  const bare = host.split(":")[0].toLowerCase();
-  if (!SITE_HOSTS.has(bare)) return null;
-  const forwardedProto = req.headers.get("x-forwarded-proto")?.split(",")[0].trim().toLowerCase();
-  const insecure = req.nextUrl.protocol === "http:" || forwardedProto === "http";
-  if (bare === CANONICAL_HOST && !insecure) return null;
-  const url = req.nextUrl.clone();
-  url.protocol = "https:";
-  url.host = CANONICAL_HOST;
-  url.port = "";
+  const url = canonicalOriginRedirectUrl(new URL(req.nextUrl.href), req.headers);
+  if (!url) return null;
   // 308, not 301: clients may turn a 301'd POST (the admin login and post
   // forms) into a GET and drop its body. 308 keeps the method and body and is
   // still a permanent move for crawlers.

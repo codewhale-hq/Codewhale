@@ -1297,9 +1297,7 @@ pub struct McpTool {
     #[serde(rename = "inputSchema", default)]
     pub input_schema: serde_json::Value,
     /// Behaviour hints the server declares (MCP `ToolAnnotations`). They are
-    /// claims, not proof: a reviewed plugin's hints relax approval as before,
-    /// and an ordinary server's declared read-only hint is approved only by
-    /// Auto-Review without its guardian (CW-11).
+    /// claims. Only a trusted source can relax approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
     #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]

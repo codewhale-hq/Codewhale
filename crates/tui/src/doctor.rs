@@ -331,10 +331,30 @@ where
     K: AsRef<OsStr>,
     V: AsRef<OsStr>,
 {
+    use codewhale_config::{
+        DEFAULT_TELEMETRY_ENDPOINT, TELEMETRY_FLOOR_ENV, TELEMETRY_SOURCE_ENV, TelemetrySource,
+    };
+    let vars: Vec<(K, V)> = vars.into_iter().collect();
+    let is = |name: &str, expected: &str| {
+        vars.iter()
+            .any(|(key, value)| key.as_ref() == name && value.as_ref() == expected)
+    };
+    let telemetry_was_forwarded = vars
+        .iter()
+        .any(|(key, _)| key.as_ref() == TELEMETRY_FLOOR_ENV)
+        && !is(TELEMETRY_SOURCE_ENV, TelemetrySource::Env.as_str());
+    let default_endpoint = is("CODEWHALE_TELEMETRY_ENDPOINT", DEFAULT_TELEMETRY_ENDPOINT);
     let mut names: Vec<String> = vars
-        .into_iter()
+        .iter()
         .filter_map(|(key, value)| {
             let key = key.as_ref().to_str()?;
+            if key == TELEMETRY_FLOOR_ENV
+                || key == TELEMETRY_SOURCE_ENV
+                || (key == "CODEWHALE_TELEMETRY" && telemetry_was_forwarded)
+                || (key == "CODEWHALE_TELEMETRY_ENDPOINT" && default_endpoint)
+            {
+                return None;
+            }
             let matches_prefix = (key.starts_with("CODEWHALE_") && key.len() > "CODEWHALE_".len())
                 || (key.starts_with("DEEPSEEK_") && key.len() > "DEEPSEEK_".len());
             if !matches_prefix {

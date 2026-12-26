@@ -783,6 +783,31 @@ describe("admin claims with the DRAFT_CLAIM_LOCK Durable Object bound", () => {
     expect(retryPosts).toHaveLength(1);
   });
 
+  it.each([301, 302, 307, 308])("treats a GitHub %i as a refused post and leaves no unknown-outcome marker", async (status) => {
+    const { kv, posts } = await lockedAdmin(status);
+    const refused = await act(kv, { action: "post", draftKey: KEY });
+    expect(refused.status).toBe(502);
+    expect(posts).toHaveLength(1);
+    expect(kv.values.has("draft-post-unknown:linkcheck:42")).toBe(false);
+    expect(kv.values.has("draft-resolved:linkcheck:42")).toBe(false);
+
+    const retryPosts = stubGitHub();
+    expect((await act(kv, { action: "post", draftKey: KEY })).status).toBe(200);
+    expect(retryPosts).toHaveLength(1);
+  });
+
+  it("records no unknown outcome when the GitHub request cannot be built", async () => {
+    const { kv, lock, posts } = await lockedAdmin();
+    mocks.getAgentEnv.mockResolvedValue({ ...(await mocks.getAgentEnv()), MAINTAINER_GITHUB_PAT: "ghp\ntest" });
+    expect((await act(kv, { action: "post", draftKey: KEY })).status).toBe(502);
+    expect(posts).toEqual([]);
+    expect(kv.values.has("draft-post-unknown:linkcheck:42")).toBe(false);
+
+    stubAdminEnv(kv, lock);
+    expect((await act(kv, { action: "post", draftKey: KEY })).status).toBe(200);
+    expect(posts).toHaveLength(1);
+  });
+
   it("looks for the earlier attempt's comment after an unknown outcome instead of posting it twice", async () => {
     const { kv, lock } = await lockedAdmin(502);
     expect((await act(kv, { action: "post", draftKey: KEY })).status).toBe(502);

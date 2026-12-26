@@ -213,7 +213,7 @@
     "std_fs": 1
   },
   "crates/engine/src/models_dev_live.rs": {
-    "std_fs": 2
+    "std_fs": 1
   },
   "crates/engine/src/project_board.rs": {
     "path_canonicalize": 3,
@@ -446,6 +446,10 @@
   "crates/runtime/src/config.rs": {
     "path_canonicalize": 4,
     "std_fs": 4
+  },
+  "crates/runtime/src/config/managed_ownership.rs": {
+    "path_canonicalize": 1,
+    "std_fs": 2
   },
   "crates/runtime/src/config/search.rs": {
     "std_fs": 1

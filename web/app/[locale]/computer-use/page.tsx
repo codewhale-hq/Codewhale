@@ -16,8 +16,9 @@ const WHATS_NEW_VERSION = "0.17.6";
 // Rendered per request rather than through ISR: the download state must be
 // right the moment a release is published, the page must never serve a
 // build-time snapshot, and OpenNext's in-isolate revalidation queue was seen
-// leaving stale copies in place for many minutes. The GitHub reads inside
-// getComputerUseRelease stay cached for five minutes via the fetch data cache.
+// leaving stale copies in place for many minutes. Inside
+// getComputerUseRelease, GitHub API reads stay cached for five minutes via the
+// fetch data cache, and verified API-path receipts for five minutes in memory.
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {

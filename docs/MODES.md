@@ -391,16 +391,15 @@ deny-list, or repository law. In Full Access, explicit `deny` rules and
 `disabled_tools` still block an MCP tool, while repository law does not apply
 to MCP tools.
 
-A tool's own MCP annotations count only as far as their source is trusted. A
-tool from a reviewed, enabled plugin that declares `readOnlyHint: true` runs
-like the built-in read helpers, with no prompt. So does one from the desktop
-app's own side browser, once the Engine has verified the app's signed
-registration; a server that only uses the name `codewhale-browser` gets no such
-trust. The same claim from any other
-server relaxes nothing in Ask or Accept Edits; Auto-Review approves it without
-consulting the reviewer only when the tool declares `readOnlyHint: true` and
-does not declare `destructiveHint: true`. A tool with no annotations is never
-approved this way, and an explicit `deny` or `ask` rule for the tool still wins.
+Auto-Review consults the reviewer for tools from unverified MCP servers,
+including tools the server marks as read-only. Ask and Accept Edits keep
+prompting for those tools. When policy permits, a tool with `readOnlyHint: true`
+can run without a prompt in Ask if it comes from a reviewed, enabled plugin or
+the desktop side browser. In Auto-Review, a plugin's read-only tools still go to
+the reviewer, and the desktop browser's do not. ACP turns have no reviewer, so
+they refuse calls that need one. The Engine checks the browser's signed registration.
+The name `codewhale-browser` alone grants no trust. Explicit `deny` and `ask`
+rules still take priority.
 A tool that declares `destructiveHint: true` never gets
 that relaxation, even from a reviewed plugin, and its approval card says the
 server marked it destructive. Full Access still runs it without a prompt, like

@@ -249,7 +249,7 @@ Full Access 自动启用信任模式。
 
 MCP 工具以 `mcp_<server>_<tool>` 暴露，走审批流程（Full Access 下跳过，但 Computer Use 同意、注册与脚本卡片例外）、`permissions.toml` 里的精确名称规则（不带 `path`），以及服务器上的 `enabled_tools`／`disabled_tools`。策略允许时，只读 MCP 辅助工具可以在 Ask 和 Auto-Review 中自动运行；可能有副作用的 MCP 工具需要审批。本地 stdio MCP 服务器以普通子进程运行，环境经过清理，外面没有操作系统沙箱包装器，Codewhale 也不拿 MCP 工具的参数去对照工作区边界、读取拒绝列表或仓库保护规则。在 Full Access 下，显式的 `deny` 规则与 `disabled_tools` 仍会阻断 MCP 工具，而仓库保护规则不适用于 MCP 工具。
 
-工具自带的 MCP 注解，只在其来源可信时才被采信。来自已审查且已启用插件的工具，如果声明了 `readOnlyHint: true`，就像内置的只读辅助工具一样运行，不弹提示。桌面应用自带的侧边浏览器中声明了同样内容的工具也是如此，但前提是 Engine 已验证该应用的签名注册；仅仅使用 `codewhale-browser` 这个名称的服务器不会获得这种信任。来自其他任何服务器的同样声明，在 Ask 与 Accept Edits 下不放宽任何东西；Auto-Review 只有在工具声明了 `readOnlyHint: true` 且未声明 `destructiveHint: true` 时才免询问审核者。未带任何注解的工具绝不会以这种方式获得批准，而针对该工具的显式 `deny` 或 `ask` 规则仍然优先。声明了 `destructiveHint: true` 的工具永远得不到这种放宽，即使来自已审查的插件也一样，其审批卡片会写明该服务器把它标记为破坏性。Full Access 仍会不经提示直接运行它，与其他本来会询问的工具一样。
+工具自带的 MCP 注解，只在其来源可信时才被采信。来自已审查且已启用插件的工具，如果声明了 `readOnlyHint: true`，在 Ask 中就像内置的只读辅助工具一样运行，不弹提示；在 Auto-Review 中仍会交给审核者。桌面应用自带的侧边浏览器中声明了同样内容的工具在这两种模式下都可以直接运行，但前提是 Engine 已验证该应用的签名注册；仅仅使用 `codewhale-browser` 这个名称的服务器不会获得这种信任。即使未经验证的 MCP 服务器将工具标为只读，Ask 和 Accept Edits 仍会提示你审批，Auto-Review 仍会把调用交给审核者。显式的 `deny` 和 `ask` 规则仍然优先。声明了 `destructiveHint: true` 的工具永远得不到这种放宽，即使来自已审查的插件也一样，其审批卡片会写明该服务器把它标记为破坏性。Full Access 仍会不经提示直接运行它，与其他本来会询问的工具一样。
 
 参见 [MCP.md](MCP.md)。
 

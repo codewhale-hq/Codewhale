@@ -1,6 +1,6 @@
 import { withGenerationLease, type DraftClaimLockNamespace } from "./draft-claim-lock";
-import { OUTBOUND_TIMEOUT_MS } from "@/lib/bounded-body";
-import { fetchRepoStats } from "@/lib/github";
+import { fetchWithoutRedirects, OUTBOUND_TIMEOUT_MS, readBoundedBody } from "@/lib/bounded-body";
+import { fetchRepoStats, validateGitHubRepo } from "@/lib/github";
 import {
   agentChat,
   DIGEST_PROMPT,
@@ -39,7 +39,6 @@ function dsEnv(env: AgentEnv): DeepSeekEnv {
 }
 
 async function generateDigest(env: AgentEnv): Promise<Record<string, unknown>> {
-  const repo = env.GITHUB_REPO ?? "codewhale-hq/Codewhale";
   const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
   // Compute week ID
@@ -49,12 +48,13 @@ async function generateDigest(env: AgentEnv): Promise<Record<string, unknown>> {
   const weekId = `${now.getFullYear()}-W${String(weekNum).padStart(2, "0")}`;
 
   try {
+    const repo = validateGitHubRepo(env.GITHUB_REPO);
     if (await getDraftResolution(env.CURATED_KV, "digest", weekId)) {
       return { ok: true, skipped: true, weekId, reason: "digest already reviewed" };
     }
 
     const [issuesRes, pullsRes, stats] = await Promise.all([
-      fetch(
+      fetchWithoutRedirects(
         `https://api.github.com/repos/${repo}/issues?state=all&since=${weekAgo}&per_page=50&sort=updated&direction=desc`,
         {
           signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
@@ -66,7 +66,7 @@ async function generateDigest(env: AgentEnv): Promise<Record<string, unknown>> {
           },
         }
       ),
-      fetch(
+      fetchWithoutRedirects(
         `https://api.github.com/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=50`,
         {
           signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
@@ -80,6 +80,21 @@ async function generateDigest(env: AgentEnv): Promise<Record<string, unknown>> {
       ),
       fetchRepoStats(env.GITHUB_TOKEN),
     ]);
+
+    if (!issuesRes.ok) {
+      await pullsRes.body?.cancel().catch(() => undefined);
+      const text = await readBoundedBody(issuesRes, 4096)
+        .then((bytes) => new TextDecoder().decode(bytes))
+        .catch(() => "");
+      throw new Error(`GitHub issues ${issuesRes.status}: ${text}`);
+    }
+    if (!pullsRes.ok) {
+      await issuesRes.body?.cancel().catch(() => undefined);
+      const text = await readBoundedBody(pullsRes, 4096)
+        .then((bytes) => new TextDecoder().decode(bytes))
+        .catch(() => "");
+      throw new Error(`GitHub pulls ${pullsRes.status}: ${text}`);
+    }
 
     const issues = (await issuesRes.json()) as { number: number; title: string; state: string; pull_request?: unknown; created_at: string; user: { login: string } }[];
     const pulls = (await pullsRes.json()) as { number: number; title: string; state: string; merged_at?: string; created_at: string; user: { login: string } }[];

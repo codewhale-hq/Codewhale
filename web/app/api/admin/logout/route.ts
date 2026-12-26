@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAgentEnv, deleteSession } from "@/lib/community-agent";
+import { isAllowedSiteOrigin } from "@/lib/same-origin";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,13 @@ function pickLocale(value: string | null | undefined): string {
 }
 
 export async function POST(req: Request) {
+  if (!isAllowedSiteOrigin(req)) {
+    return new NextResponse("Forbidden origin", {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
   const env = await getAgentEnv();
   const url = new URL(req.url);
   const locale = pickLocale(url.searchParams.get("locale"));

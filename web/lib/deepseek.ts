@@ -1,4 +1,4 @@
-import { OUTBOUND_MAX_BYTES, readBoundedBody } from "./bounded-body";
+import { fetchWithoutRedirects, OUTBOUND_MAX_BYTES, readBoundedBody } from "./bounded-body";
 
 const FALLBACK_BASE = "https://api.deepseek.com";
 const FALLBACK_MODEL = "deepseek-flash";
@@ -28,6 +28,58 @@ export async function chat(
   return data.choices[0]?.message?.content ?? "";
 }
 
+const PATH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+export function validateDeepSeekBaseUrl(raw: string): string {
+  if (!raw || /[\s\\\x00-\x1f\x7f?#%;]/.test(raw) || !/^https:\/\/[^/?#@\\]+(\/[^?#\\]*)?$/.test(raw)) {
+    throw new Error("invalid DEEPSEEK_BASE_URL");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("invalid DEEPSEEK_BASE_URL");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    !host ||
+    host.startsWith("[") ||
+    host.includes(":") ||
+    host.startsWith(".") ||
+    host.endsWith(".") ||
+    host.includes("..") ||
+    !host.includes(".") ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    throw new Error("invalid DEEPSEEK_BASE_URL");
+  }
+  const rawPathStart = raw.indexOf("/", "https://".length);
+  const rawPath = rawPathStart === -1 ? "" : raw.slice(rawPathStart).replace(/\/+$/, "");
+  if (rawPath !== "") {
+    const segments = rawPath.slice(1).split("/");
+    for (const segment of segments) {
+      if (segment === "." || segment === ".." || !PATH_SEGMENT_RE.test(segment)) {
+        throw new Error("invalid DEEPSEEK_BASE_URL");
+      }
+    }
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  if (pathname !== rawPath) {
+    throw new Error("invalid DEEPSEEK_BASE_URL");
+  }
+  return `${parsed.origin}${pathname}`;
+}
+
 export async function requestChat(
   messages: ChatMessage[],
   apiKey: string,
@@ -35,9 +87,9 @@ export async function requestChat(
   dsEnv: DeepSeekEnv | undefined,
   options: { temperature: number; maxTokens: number },
 ): Promise<ChatResponse> {
-  const base = dsEnv?.baseUrl ?? process.env.DEEPSEEK_BASE_URL ?? FALLBACK_BASE;
+  const base = validateDeepSeekBaseUrl(dsEnv?.baseUrl ?? process.env.DEEPSEEK_BASE_URL ?? FALLBACK_BASE);
   const model = dsEnv?.model ?? process.env.DEEPSEEK_MODEL ?? FALLBACK_MODEL;
-  const res = await fetch(`${base}/v1/chat/completions`, {
+  const res = await fetchWithoutRedirects(`${base}/v1/chat/completions`, {
     method: "POST",
     signal: AbortSignal.timeout(180_000),
     headers: {

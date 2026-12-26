@@ -292,7 +292,9 @@ timeout that kills the launcher ends the whole sandbox.
 The key is read only from the managed configuration file named by
 `CODEWHALE_MANAGED_CONFIG_PATH`, or from the default managed path, only on
 Linux, and only when neither that file nor any directory above it can be
-changed by the Engine's own user. A managed file at any other path (for
+changed by the Engine's own user. Owning the file or one of those directories
+counts, even when it is read-only, because an owner can make it writable again;
+a read-only mount is the exception. A managed file at any other path (for
 example one a user config points at through `managed_config_path`) is refused.
 In a user `config.toml` or a profile the key is a load error. The managed
 file must also set `sandbox_mode` itself; a sandboxed mode from a user config

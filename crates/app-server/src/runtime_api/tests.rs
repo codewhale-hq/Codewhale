@@ -1672,7 +1672,7 @@ async fn build_test_server(
     } else {
         (None, None)
     };
-    let mut app = build_router(state.clone());
+    let mut app = runtime_routes(state.clone());
     if let Some(compatibility) = compatibility {
         app = app.merge(crate::http::runtime_compatibility_router(
             compatibility,
@@ -1681,6 +1681,11 @@ async fn build_test_server(
             Some(state.workspace.clone()),
         ));
     }
+    let app = crate::unauthenticated_guard::guard(
+        app,
+        state.runtime_token.is_none(),
+        &state.cors_origins,
+    );
     Ok(Some((listener, app, addr, runtime_threads, owner_frontend)))
 }
 
