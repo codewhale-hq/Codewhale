@@ -14,6 +14,7 @@ mod session_cost;
 #[cfg(test)]
 mod session_key_admission;
 mod session_role;
+mod streaming;
 mod thread_create;
 mod thread_list;
 mod thread_update;
@@ -18284,32 +18285,9 @@ source_usage_records: Default::default(),
                         TurnItemLifecycleStatus::Completed,
                     )
                     .await?;
-                    let item_id = runtime_record_id("item");
-                    let item = TurnItemRecord {
-                        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                        id: item_id.clone(),
-                        turn_id: turn_id.clone(),
-                        kind: TurnItemKind::AgentMessage,
-                        status: TurnItemLifecycleStatus::InProgress,
-                        summary: String::new(),
-                        detail: Some(String::new()),
-                        metadata: None,
-                        artifact_refs: Vec::new(),
-                        artifacts: Vec::new(),
-                        started_at: Some(Utc::now()),
-                        ended_at: None,
-                    };
-                    self.store.save_item(&item)?;
-                    self.attach_item_to_turn(&turn_id, &item.id)?;
-                    self.emit_event(
-                        &thread_id,
-                        Some(&turn_id),
-                        Some(&item_id),
-                        "item.started",
-                        json!({ "item": item.clone() }),
-                    )
-                    .await?;
-                    current_message_item = Some(item);
+                    current_message_item = self
+                        .start_streaming_item(&thread_id, &turn_id, TurnItemKind::AgentMessage)
+                        .await?;
                 }
                 EngineEvent::MessageDelta { content, .. } => {
                     let content = if pending_events.is_empty() {
@@ -18377,32 +18355,9 @@ source_usage_records: Default::default(),
                         TurnItemLifecycleStatus::Completed,
                     )
                     .await?;
-                    let item_id = runtime_record_id("item");
-                    let item = TurnItemRecord {
-                        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                        id: item_id.clone(),
-                        turn_id: turn_id.clone(),
-                        kind: TurnItemKind::AgentReasoning,
-                        status: TurnItemLifecycleStatus::InProgress,
-                        summary: String::new(),
-                        detail: Some(String::new()),
-                        metadata: None,
-                        artifact_refs: Vec::new(),
-                        artifacts: Vec::new(),
-                        started_at: Some(Utc::now()),
-                        ended_at: None,
-                    };
-                    self.store.save_item(&item)?;
-                    self.attach_item_to_turn(&turn_id, &item.id)?;
-                    self.emit_event(
-                        &thread_id,
-                        Some(&turn_id),
-                        Some(&item_id),
-                        "item.started",
-                        json!({ "item": item.clone() }),
-                    )
-                    .await?;
-                    current_reasoning_item = Some(item);
+                    current_reasoning_item = self
+                        .start_streaming_item(&thread_id, &turn_id, TurnItemKind::AgentReasoning)
+                        .await?;
                 }
                 EngineEvent::ThinkingDelta { content, .. } => {
                     let content = if pending_events.is_empty() {
