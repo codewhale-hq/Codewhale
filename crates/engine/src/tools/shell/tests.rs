@@ -2148,10 +2148,7 @@ async fn exec_shell_wait_without_wait_arg_blocks_until_completion() {
         .to_string();
 
     let wait_result = BashTool::new("Bash")
-        .execute(
-            json!({"action": "wait", "task_id": task_id, "timeout_ms": 5_000}),
-            &ctx,
-        )
+        .execute(json!({"action": "wait", "task_id": task_id}), &ctx)
         .await
         .expect("wait for completion");
 
