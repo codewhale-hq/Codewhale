@@ -24,10 +24,11 @@ use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 use super::batch::regular_file_blob;
 use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
-use super::size::{forget_store_size, store_size_bytes};
+use super::size::forget_store_size;
 
 mod record;
 pub use record::RecordedSnapshot;
+pub(crate) mod size_state;
 
 /// Identifier for a snapshot — the underlying git commit id.
 ///
@@ -175,6 +176,9 @@ pub struct SnapshotRepo {
 }
 
 const STALE_TMP_PACK_AGE: Duration = Duration::from_secs(60 * 60);
+
+#[cfg(any(test, feature = "test-support"))]
+pub use size_state::work_tree_scans;
 
 /// Advisory lock file inside the side repo's `.git`. Every session, turn and
 /// sub-agent working in one workspace shares one side repo, and its index,
@@ -762,7 +766,7 @@ impl SnapshotRepo {
     /// snapshot.
     fn prune_size_pressure(&self, max_bytes: u64, target_bytes: u64) -> io::Result<usize> {
         self.with_write_lock(|| {
-            let current_bytes = store_size_bytes(&self.git_dir)?;
+            let current_bytes = self.measure_store_size()?;
             if current_bytes <= max_bytes {
                 return Ok(0);
             }
@@ -786,7 +790,7 @@ impl SnapshotRepo {
                 self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
                 self.reclaim_unreachable();
                 removed_total = removed_total.saturating_add(snapshots.len() - survivors.len());
-                let new_size = store_size_bytes(&self.git_dir)?;
+                let new_size = self.measure_store_size()?;
                 if new_size <= target_bytes {
                     tracing::info!(
                         target: "snapshot",
@@ -1895,6 +1899,8 @@ impl SnapshotRepo {
     /// Stage every tracked and untracked path the workspace exposes.
     /// `--all` means `add` + `update` + `remove`, the set `git status` shows.
     fn stage_work_tree(&self) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        size_state::record_work_tree_scan();
         add_work_tree(
             || git_command(&self.git_dir, &self.work_tree),
             &self.work_tree,
@@ -2572,6 +2578,8 @@ pub(crate) mod tests {
     use codewhale_runtime::test_support::lock_test_env;
     use std::fs::{File, FileTimes};
     use tempfile::tempdir;
+
+    mod skip_scan_tests;
 
     #[test]
     fn git_metadata_name_covers_case_and_windows_aliases() {

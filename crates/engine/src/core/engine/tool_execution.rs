@@ -559,6 +559,7 @@ impl Engine {
         mcp_pool: Option<Arc<AsyncMutex<McpPool>>>,
         context_override: Option<crate::tools::ToolContext>,
     ) -> Result<RichToolResult, ToolError> {
+        super::restore_point_batch::record_tool_completion();
         let child = context_override
             .as_ref()
             .or_else(|| registry.map(|registry| registry.context()))

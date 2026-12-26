@@ -753,6 +753,47 @@ pub fn restore_point_snapshot(
     snapshot_with_label_since(workspace, label, cap_bytes, session_id, since)
 }
 
+pub fn restore_point_snapshot_on_tree(
+    workspace: &Path,
+    label: &str,
+    cap_bytes: u64,
+    session_id: Option<&str>,
+    known_tree: &codewhale_snapshot::SnapshotId,
+) -> Option<TakenSnapshot> {
+    match SnapshotRepo::open_or_init_with_cap(workspace, cap_bytes) {
+        Ok(repo) => match repo.record_snapshot_on_tree(
+            label,
+            session_id,
+            known_tree,
+            max_snapshots_for(workspace),
+        ) {
+            Ok(recorded) => {
+                clear_snapshots_disabled_status(workspace, session_id);
+                if recorded.history_restarted {
+                    record_snapshot_notice(
+                        workspace,
+                        session_id,
+                        SnapshotsDisabledScope::HistoryRepaired,
+                        String::new(),
+                    );
+                }
+                if let Err(e) = recorded.pruned {
+                    tracing::warn!(target: "snapshot", "snapshot prune failed: {e}");
+                }
+                Some(recorded.taken)
+            }
+            Err(e) => {
+                tracing::debug!(target: "snapshot", "snapshot '{label}' could not reuse the known tree: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::debug!(target: "snapshot", "snapshot repo init still failing: {e}");
+            None
+        }
+    }
+}
+
 /// Take a `post-turn:<seq>` workspace snapshot. Same failure model as
 /// [`restore_point_snapshot`].
 pub fn post_turn_snapshot(

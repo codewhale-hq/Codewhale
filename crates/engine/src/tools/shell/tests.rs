@@ -1,6 +1,9 @@
 use super::output::override_system_legacy_encoding;
 use super::*;
 
+mod late_reader;
+use late_reader::completed_shell_with_reader;
+
 use crate::tools::spec::ToolContext;
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -2863,65 +2866,6 @@ fn background_delta_preserves_utf8_character_split_across_polls() {
     assert_eq!(completed.result.status, ShellStatus::Completed);
     assert_eq!(completed.stdout_total_len, 3);
     assert_eq!(completed.result.stdout, "中");
-}
-
-fn completed_shell_with_reader(
-    stdout_buffer: SharedRawOutput,
-    stdout_reader_completed: Arc<AtomicBool>,
-) -> BackgroundShell {
-    let now = std::time::Instant::now();
-    BackgroundShell {
-        id: "late-reader".to_string(),
-        owner_session_id: String::new(),
-        command: "test".to_string(),
-        description: None,
-        working_dir: std::path::PathBuf::from("."),
-        status: ShellStatus::Completed,
-        exit_code: Some(0),
-        started_at: now,
-        started_at_utc: chrono::Utc::now(),
-        finished_at: Some(now),
-        finished_at_utc: Some(chrono::Utc::now()),
-        cause: None,
-        background: true,
-        last_output_at: now,
-        last_observed_output_len: 0,
-        sandbox_type: SandboxType::None,
-        ownership: ShellOwnership::Managed,
-        linked_task_id: None,
-        owner_agent: None,
-        origin_tool_call_id: None,
-        origin_turn_id: None,
-        stdout_buffer,
-        stderr_buffer: None,
-        heavy_permit: None,
-        scratch: None,
-        stdout_cursor: 0,
-        stderr_cursor: 0,
-        stdout_decoder: ShellStreamDecoder::default(),
-        stderr_decoder: ShellStreamDecoder::default(),
-        completion_reported: false,
-        bounded_output: None,
-        stdin: None,
-        pty_master: None,
-        terminal_size: None,
-        child: None,
-        #[cfg(windows)]
-        windows_job: None,
-        #[cfg(unix)]
-        parent_death_watch: None,
-        stdout_thread: None,
-        stderr_thread: None,
-        stdout_reader_completed,
-        stderr_reader_completed: None,
-        work_lifecycle: None,
-        lifecycle_seq: 0,
-        last_lifecycle_status: None,
-        last_lifecycle_bytes: 0,
-        wait_failed: false,
-        terminal_exit_confirmed: false,
-        hold: None,
-    }
 }
 
 #[test]

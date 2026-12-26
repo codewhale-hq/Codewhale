@@ -92,6 +92,8 @@ include!("tests/test_cases_19.rs");
 mod admission_gates;
 mod purge_preview;
 mod redacted_thinking;
+#[path = "tests/restore_point_batch.rs"]
+mod restore_point_batch;
 mod runtime_state;
 mod sandbox_limit;
 mod session_role;

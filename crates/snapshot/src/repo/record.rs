@@ -3,6 +3,9 @@ use std::path::PathBuf;
 
 use super::{SnapshotId, SnapshotRepo, TakenSnapshot, io_other, run_git};
 
+#[path = "record_fast.rs"]
+mod record_fast;
+
 #[derive(Debug)]
 pub struct RecordedSnapshot {
     pub taken: TakenSnapshot,
