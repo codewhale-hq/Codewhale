@@ -3090,5 +3090,6 @@
   "AgentViewEarlierOmitted": "Ẩn {count} tin nhắn trước đó",
   "CmdViewDescription": "Mở chế độ xem tác nhân: mọi cuộc trò chuyện và worker Fleet cạnh nhau",
   "ConfigLabelAgentViewOnStart": "Mở chế độ xem tác nhân khi khởi động",
-  "ConfigHintAgentViewOnStart": "khởi động trong chế độ xem tác nhân thay vì một cuộc trò chuyện"
+  "ConfigHintAgentViewOnStart": "khởi động trong chế độ xem tác nhân thay vì một cuộc trò chuyện",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically."
 }

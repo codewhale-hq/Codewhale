@@ -94,6 +94,14 @@ pub fn apply_named_replacements(template: &str, replacements: &[(&str, &str)]) -
     ))
 }
 
+/// A refused unknown-outcome request is only refused because the retry budget
+/// is off, and that is a setting the operator can change. Name the setting
+/// instead of leaving a bare refusal.
+pub fn stream_unknown_outcome_retries_off_note(locale_tag: &str) -> String {
+    let locale = codewhale_localization::resolve_locale(locale_tag);
+    tr(locale, MessageId::StreamUnknownOutcomeRetriesOff).into_owned()
+}
+
 pub struct EnglishDiagnostics;
 
 impl CommandPresentationContext for EnglishDiagnostics {

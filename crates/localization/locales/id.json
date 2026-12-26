@@ -3090,5 +3090,6 @@
   "AgentViewEarlierOmitted": "{count} pesan sebelumnya tidak ditampilkan",
   "CmdViewDescription": "Buka Tampilan Agen: semua percakapan dan worker Fleet berdampingan",
   "ConfigLabelAgentViewOnStart": "Buka Tampilan Agen saat mulai",
-  "ConfigHintAgentViewOnStart": "mulai di Tampilan Agen, bukan satu percakapan"
+  "ConfigHintAgentViewOnStart": "mulai di Tampilan Agen, bukan satu percakapan",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically."
 }

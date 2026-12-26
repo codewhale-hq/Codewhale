@@ -3090,5 +3090,6 @@
   "AgentViewEarlierOmitted": "已隱藏 {count} 則較早的訊息",
   "CmdViewDescription": "開啟代理檢視：並排檢視所有對話與 Fleet 工作者",
   "ConfigLabelAgentViewOnStart": "啟動時開啟代理檢視",
-  "ConfigHintAgentViewOnStart": "啟動時進入代理檢視，而不是單一對話"
+  "ConfigHintAgentViewOnStart": "啟動時進入代理檢視，而不是單一對話",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically."
 }

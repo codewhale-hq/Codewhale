@@ -96,6 +96,7 @@
 | Delegation | 委派 | 委派 | 动词 delegate 视语境可为“委托”。 |
 | Onboarding | 引导 | 引導 | 不用“入门”“上手”。 |
 | Streaming | 流式 | 串流 | 不用“流式传输”。 |
+| Continuation（流式回答的接续） | 续写 | 續寫 | 与重放（replay）、重新发送（re-send）区分，不混用。 |
 | Rate limit | 限流 | 限流 | 不用“速率限制”。 |
 | Feature flag | 功能开关 | 功能開關 | 不用“特性开关”“功能标志”。 |
 | Verifier | 验证器 | 驗證器 | validator 才是“校验器”。 |
