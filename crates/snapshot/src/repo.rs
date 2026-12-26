@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 
+use super::batch::regular_file_blob;
 use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
 use super::size::{forget_store_size, store_size_bytes};
@@ -930,15 +931,15 @@ impl SnapshotRepo {
         Ok(true)
     }
 
-    fn snapshot_contains_regular_file(&self, id: &SnapshotId, rel: &Path) -> io::Result<bool> {
-        self.snapshot_file_blob(id, rel).map(|blob| blob.is_some())
-    }
-
     /// The blob id `rel` holds in snapshot (commit or tree) `id`, or `None`
     /// when the snapshot does not contain it. Anything other than a regular
     /// file is `InvalidInput`: file-scoped restores never write symlinks or
     /// directories.
-    fn snapshot_file_blob(&self, id: &SnapshotId, rel: &Path) -> io::Result<Option<String>> {
+    pub(crate) fn snapshot_file_blob(
+        &self,
+        id: &SnapshotId,
+        rel: &Path,
+    ) -> io::Result<Option<String>> {
         let entry = run_git(
             &self.git_dir,
             &self.work_tree,
@@ -962,19 +963,7 @@ impl SnapshotRepo {
         if entry.stdout.is_empty() {
             return Ok(None);
         }
-        let line = String::from_utf8_lossy(&entry.stdout);
-        let blob = line
-            .strip_prefix("100644 blob ")
-            .or_else(|| line.strip_prefix("100755 blob "))
-            .and_then(|rest| rest.split('\t').next())
-            .filter(|sha| SnapshotId::is_well_formed(sha))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "snapshot path is not a regular file",
-                )
-            })?;
-        Ok(Some(blob.to_string()))
+        regular_file_blob(&entry.stdout).map(Some)
     }
 
     /// Whether the working-tree bytes of `rel` are exactly what snapshot `id`
@@ -985,41 +974,7 @@ impl SnapshotRepo {
     /// against a commit reports a path the index lost as deleted even when
     /// the file is on disk.
     pub fn path_matches_snapshot(&self, id: &SnapshotId, rel: &Path) -> io::Result<bool> {
-        let in_work = self.validate_restore_file(rel)?;
-        match (self.snapshot_file_blob(id, rel)?, in_work) {
-            (None, false) => Ok(true),
-            (None, true) | (Some(_), false) => Ok(false),
-            (Some(blob), true) => {
-                let rel_str = rel
-                    .to_str()
-                    .ok_or_else(|| io_other("restore path must be UTF-8"))?;
-                let abs = self.work_tree.join(rel);
-                let abs = abs
-                    .to_str()
-                    .ok_or_else(|| io_other("restore path must be UTF-8"))?;
-                // Git for Windows cannot open the `\\?\` verbatim form that
-                // `canonicalize` gives the work tree.
-                let abs = match abs.strip_prefix(r"\\?\") {
-                    Some(rest) => match rest.strip_prefix(r"UNC\") {
-                        Some(unc) => format!(r"\\{unc}"),
-                        None => rest.to_string(),
-                    },
-                    None => abs.to_string(),
-                };
-                let hashed = run_git(
-                    &self.git_dir,
-                    &self.work_tree,
-                    &["hash-object", &format!("--path={rel_str}"), "--", &abs],
-                )?;
-                if !hashed.status.success() {
-                    return Err(io_other(format!(
-                        "git hash-object failed: {}",
-                        String::from_utf8_lossy(&hashed.stderr).trim()
-                    )));
-                }
-                Ok(String::from_utf8_lossy(&hashed.stdout).trim() == blob)
-            }
-        }
+        Ok(self.paths_match_snapshots(&[(id, rel)])? == [true])
     }
 
     /// Paths whose content differs between snapshots `from` and `to` (commit
@@ -1075,7 +1030,7 @@ impl SnapshotRepo {
     /// working tree does not differ.
     pub fn path_differs_from_snapshot(&self, id: &SnapshotId, rel: &Path) -> io::Result<bool> {
         let in_work = self.validate_restore_file(rel)?;
-        let in_target = self.snapshot_contains_regular_file(id, rel)?;
+        let in_target = self.snapshot_file_blob(id, rel)?.is_some();
         match (in_target, in_work) {
             // Neither side has it: nothing to restore and nothing to remove.
             (false, false) => Ok(false),
@@ -1204,18 +1159,30 @@ impl SnapshotRepo {
         }
         // Validate the entire request before any mutation or backup. A snapshot
         // directory entry must not turn a file action into recursive checkout.
+        let in_work = plan
+            .iter()
+            .map(|(rel, _)| self.validate_restore_file(rel))
+            .collect::<io::Result<Vec<_>>>()?;
+        let targets: Vec<_> = plan.iter().map(|(rel, id)| (id, rel.as_path())).collect();
         let mut pre_state = Vec::with_capacity(plan.len());
-        for (rel, id) in plan {
-            let in_work = self.validate_restore_file(rel)?;
-            let in_target = self.snapshot_contains_regular_file(id, rel)?;
-            pre_state.push((rel.clone(), id.clone(), in_target, in_work));
+        for (((rel, id), in_work), blob) in plan
+            .iter()
+            .zip(in_work)
+            .zip(self.snapshot_file_blobs(&targets)?)
+        {
+            pre_state.push((rel.clone(), id.clone(), blob.is_some(), in_work));
         }
 
         // A durable backup is required for this destructive API. Ignored
         // files cannot be removed/overwritten if the snapshot cannot retain them.
         let backup = self.snapshot_with_session(backup_label, None)?;
-        for (rel, _, _, in_work) in &pre_state {
-            let in_backup = self.snapshot_contains_regular_file(&backup, rel)?;
+        let backed_up: Vec<_> = plan
+            .iter()
+            .map(|(rel, _)| (&backup, rel.as_path()))
+            .collect();
+        let backed_up = self.snapshot_file_blobs(&backed_up)?;
+        for ((rel, _, _, in_work), blob) in pre_state.iter().zip(backed_up) {
+            let in_backup = blob.is_some();
             if *in_work && !in_backup {
                 return Err(io_other(
                     "File was excluded from the safety snapshot; nothing was restored",
@@ -1321,24 +1288,6 @@ impl SnapshotRepo {
             }
         }
         Ok(outcomes)
-    }
-
-    fn checkout_snapshot_paths(&self, id: &SnapshotId, paths: &[&Path]) -> io::Result<()> {
-        let mut args = vec!["--literal-pathspecs", "checkout", id.as_str(), "--"];
-        for rel in paths {
-            args.push(
-                rel.to_str()
-                    .ok_or_else(|| io_other("restore path must be UTF-8"))?,
-            );
-        }
-        let checkout = run_git(&self.git_dir, &self.work_tree, &args)?;
-        if !checkout.status.success() {
-            return Err(io_other(format!(
-                "git checkout failed: {}",
-                String::from_utf8_lossy(&checkout.stderr).trim()
-            )));
-        }
-        Ok(())
     }
 
     fn remove_restore_file(&self, rel: &Path) -> io::Result<()> {
