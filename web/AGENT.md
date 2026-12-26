@@ -43,6 +43,7 @@ Usage logged to (one record per model call; sum the day's prefix):
 | Expression | Frequency | Tasks |
 |---|---|---|
 | `0 */6 * * *` | Every 6 hours | Facts drift |
+| `*/15 * * * *` | Every 15 minutes | Model list ([docs](../docs/CATALOG_REFRESH.md#the-codewhalenet-model-list)); not part of the community agent |
 | `0 0 * * *` | Daily 00:00 UTC | Link check + semantic drift |
 | `0 9 * * 1` | Monday 09:00 UTC | Weekly digest |
 
@@ -128,7 +129,7 @@ One-time setup before the first `npm run deploy`:
 
 To disable the community agent entirely:
 
-1. Remove all cron triggers from `cloudflare.config.ts` except the `0 */6 * * *` facts-drift cron.
+1. Remove all cron triggers from `cloudflare.config.ts` except the `0 */6 * * *` facts-drift and `*/15 * * * *` model list crons.
 2. Redeploy: `npm run deploy`.
 
 Facts drift continues working independently. Individual tasks remain callable manually for testing through `/api/cron?task=digest`, `/api/cron?task=linkcheck`, etc.

@@ -1253,3 +1253,13 @@ surfaces = { tui = "preview", api = "preview" }
 since = "0.10.6"
 docs = "docs/SESSION_ROLES.md"
 owner = "crates/engine/src/session_roles.rs"
+
+[[feature]]
+id = "website-model-list"
+name = "Website model catalog"
+summary = "Search model IDs and limits by provider on the website and download the same public model facts as JSON."
+status = "experimental"
+surfaces = { tui = "none", web = "none", api = "none" }
+since = "unreleased"
+docs = "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list"
+owner = "web/lib/model-list.ts"

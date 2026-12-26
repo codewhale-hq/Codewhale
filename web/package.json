@@ -12,6 +12,7 @@
     "test": "node --test scripts/dependency-security.test.mjs scripts/docs-sources.test.mjs scripts/release-gates.test.mjs && vitest run",
     "check": "npm run check:facts && npm run check:latest-release && npm run prebuild && npm run check:docs && npm run check:tokens && npm run lint && tsc --noEmit && npm run build",
     "check:facts": "node scripts/check-facts.mjs && node scripts/check-cloud-facts.mjs && node scripts/check-release-docs.mjs && node scripts/check-media-honesty.mjs",
+    "early-model": "node scripts/early-model.mjs",
     "sync:latest-release": "node scripts/sync-latest-release.mjs",
     "media:desktop": "node scripts/build-desktop-media.mjs",
     "media:whale": "node scripts/build-dot-whale.mjs && node scripts/build-contributor-whale.mjs",

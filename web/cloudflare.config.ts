@@ -23,6 +23,9 @@ export default defineConfig({
 			triggers.scheduled({
 				schedule: "0 0 * * *",
 			}),
+			triggers.scheduled({
+				schedule: "*/15 * * * *",
+			}),
 		],
 		env: {
 			GITHUB_REPO: bindings.text("codewhale-hq/Codewhale"),

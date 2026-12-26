@@ -270,19 +270,17 @@ Envelope and transport rules shared with cloud facts:
   answers; see
   [Models and providers](MODELS_AND_PROVIDERS.md#pulled-provider-admission-ssrf-and-credential-isolation)
   for what that guard does and does not cover.
-- The website relay (`web/app/api/facts/v1/[channel]/route.ts`) and publisher
-  (`web/scripts/facts-publish.mjs`) verify and serve `codewhale.registry.v1`
-  envelopes (`CW-8253`); activating the public `registry` channel row in
-  Supabase and signing remain operator actions, and the Platform database
-  export cutover (`CW-8249`, `CW-8255`) remains planned; see
-  [Models and providers](MODELS_AND_PROVIDERS.md#6-planned-not-shipped-yet).
+- The website relay (`web/app/api/facts/v1/[channel]/route.ts`) checks the
+  signed envelope on every read. Signing and publishing remain separate
+  operator actions. The [public model list](CATALOG_REFRESH.md#the-codewhalenet-model-list)
+  has no authority to add a provider or change a connection.
 - As for facts, an equal revision replaces the held copy, and a torn cache
   file loses the floor at the next start.
 
 ## Website transport
 
 `web/app/api/facts/v1/[channel]/route.ts` implements GET/HEAD for the public
-channel. It reads `facts_current` over PostgREST using only the publishable
+channel. By default it reads `facts_current` over PostgREST using only the publishable
 Supabase key, validates the complete signed envelope and caches only verified
 responses. Existing `CURATED_KV` can retain a last-good copy, which is bounded
 and revalidated under the same current trust/time rules before stale fallback.
@@ -293,7 +291,17 @@ HEAD responses, including errors, have no body. A strong ETag binds the complete
 verified envelope, including signatures, so trust-material changes cannot reuse
 an old representation validator. Conditional requests do not bypass validation.
 
-Required deployment configuration, if separately authorized, is `SUPABASE_URL`
+For the `registry` channel alone, the optional Worker setting
+`PROVIDER_REGISTRY_SOURCE=website` selects a signed envelope stored at
+`provider-list:registry` in `CURATED_KV`. The setting is unset by default.
+The same pinned keys, signature, role, channel, size and expiry checks apply.
+The website returns an error for a missing or invalid envelope and never
+falls back to a former provider list. A verified response carries
+`X-Facts-Source: website`. The ordinary model refresh cannot write this key.
+This setting does not enable downloads on any client. Changing the setting,
+admitting a new provider, signing and publishing each require authorization.
+
+The default transport's required deployment configuration, if separately authorized, is `SUPABASE_URL`
 and `SUPABASE_PUBLISHABLE_KEY`. A service-role credential never belongs in the
 website. `facts_current` must be a read-only view with explicit SELECT grants,
 RLS and policies limited to published public channels. This repository slice

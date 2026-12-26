@@ -20,6 +20,7 @@ import { readBoundedKvJson, type KVStreamNamespace } from "./kv";
 
 export const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const KV_PREFIX = "facts:cloud:";
+export const WEBSITE_REGISTRY_KEY = "provider-list:registry";
 export const SUPABASE_TIMEOUT_MS = 3000;
 export const MAX_ENVELOPE_BYTES = 768 * 1024;
 
@@ -73,6 +74,7 @@ export interface CloudFactsEnvelope {
 }
 
 export interface CloudFactsEnv {
+  PROVIDER_REGISTRY_SOURCE?: string;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   CURATED_KV?: KVStreamNamespace;
@@ -90,7 +92,7 @@ export type CloudFactsResult =
       envelope: CloudFactsEnvelope;
       body: string;
       etag: string;
-      source: "supabase" | "kv-stale";
+      source: "supabase" | "kv-stale" | "website";
       verified: "verified";
       keyId: string;
     }
@@ -477,20 +479,26 @@ export async function resolveCloudFacts(channel: string, env: CloudFactsEnv, opt
   // Do not consult either transport when this release has no usable trust root.
   if (!hasActiveKeys(keys)) return { kind: "unavailable", reason: "no-active-keys" };
   let envelope: unknown;
-  let source: "supabase" | "kv-stale" = "supabase";
-  try {
-    const row = await fetchCurrentRow(channel, env, opts);
-    if (!row) {
-      // The head was revoked, expired or future-dated. Retire the last-good
-      // copy so a later outage cannot resurrect it through the stale path.
-      await retireLastGood(env, channel);
-      return { kind: "none" };
-    }
-    envelope = envelopeFromRow(row);
-  } catch {
-    source = "kv-stale";
-    envelope = await readBoundedKvJson(env.CURATED_KV, KV_PREFIX + channel, maxBytes);
+  let source: "supabase" | "kv-stale" | "website" = "supabase";
+  if (channel === REGISTRY_CHANNEL && env.PROVIDER_REGISTRY_SOURCE === "website") {
+    source = "website";
+    envelope = await readBoundedKvJson(env.CURATED_KV, WEBSITE_REGISTRY_KEY, maxBytes);
     if (!envelope) return { kind: "unavailable", reason: "facts-transport-unavailable" };
+  } else {
+    try {
+      const row = await fetchCurrentRow(channel, env, opts);
+      if (!row) {
+        // The head was revoked, expired or future-dated. Retire the last-good
+        // copy so a later outage cannot resurrect it through the stale path.
+        await retireLastGood(env, channel);
+        return { kind: "none" };
+      }
+      envelope = envelopeFromRow(row);
+    } catch {
+      source = "kv-stale";
+      envelope = await readBoundedKvJson(env.CURATED_KV, KV_PREFIX + channel, maxBytes);
+      if (!envelope) return { kind: "unavailable", reason: "facts-transport-unavailable" };
+    }
   }
   const verification = await verifyEnvelope(envelope, keys, { channel, now: (opts.now ?? Date.now)() });
   if (!verification.ok) {

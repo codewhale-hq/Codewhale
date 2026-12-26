@@ -6,6 +6,8 @@ import { runLinkCheck, runSemanticDrift } from "./lib/content-watch";
 import { runRepoStatsRefresh } from "./lib/repo-snapshot";
 import { revalidatePageInBrowser } from "./lib/page-cache";
 import { fetchWithStaticInstaller } from "./lib/static-installer";
+import { MODEL_LIST_CRON, refreshModelList } from "./lib/model-list";
+import { serveModelList } from "./lib/model-list-response";
 import { applyDraftLock, type DraftLockRequest } from "./lib/draft-claim-lock";
 
 /**
@@ -21,6 +23,8 @@ export class DraftClaimLock extends DurableObject {
 
 export default {
   async fetch(request, env, ctx) {
+    const modelList = await serveModelList(request, env, ctx);
+    if (modelList) return modelList;
     return revalidatePageInBrowser(await fetchWithStaticInstaller(
       request,
       env,
@@ -43,6 +47,7 @@ export default {
         await runLinkCheck(agentEnv);
         await runSemanticDrift(agentEnv);
       }
+      else if (expr === MODEL_LIST_CRON) await refreshModelList(env, event.scheduledTime);
     })());
   },
 } satisfies ExportedHandler;

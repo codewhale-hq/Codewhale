@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "8508154cf37385e5cee23d2261ebaa41d61b73e1d8d73ec1b77e401a510160a1"
+    "sha256": "e3abf812dd4dd79a837557a2aaef7711ca819c546a4e712e63354cd9fd981f7a"
   },
   "features": [
     {
@@ -1706,6 +1706,21 @@
       "flag": null,
       "docs": "docs/SESSION_ROLES.md",
       "registryLine": 1248
+    },
+    {
+      "id": "website-model-list",
+      "name": "Website model catalog",
+      "summary": "Search model IDs and limits by provider on the website and download the same public model facts as JSON.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "none",
+        "web": "none",
+        "api": "none"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list",
+      "registryLine": 1258
     }
   ]
 }
