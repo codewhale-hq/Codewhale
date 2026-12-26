@@ -508,7 +508,7 @@ name = "Suggested tasks"
 summary = "The tasks tool's suggest action offers the person a task as a Start/Hide card; it starts nothing and needs no approval."
 status = "experimental"
 surfaces = { desktop = "preview" }
-since = "unreleased"
+since = "0.10.6"
 owner = "crates/engine/src/tools/tasks.rs"
 
 [[feature]]
@@ -1083,7 +1083,7 @@ name = "Merch interest list"
 summary = "The community website collects private merch opt-ins, material preferences and optional item-price feedback."
 status = "experimental"
 surfaces = { tui = "none", web = "none", api = "none" }
-since = "unreleased"
+since = "0.10.6"
 docs = "web/lib/merch/README.md"
 owner = "web/components/merch-interest.tsx"
 

@@ -39,7 +39,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 ## Contributors by time
 
 <details open>
-<summary><strong>Unreleased</strong></summary>
+<summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
 
 **Contributions**
 
@@ -60,14 +60,6 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[SparkofSpike](https://github.com/SparkofSpike)** — resolved Markdown link-checker targets as Git paths so Windows link checks stay accurate, and made the note left by a condensed session say that Codewhale wrote it ([#7945](https://github.com/codewhale-hq/Codewhale/pull/7945), [#7959](https://github.com/codewhale-hq/Codewhale/pull/7959), refs [#7956](https://github.com/codewhale-hq/Codewhale/issues/7956)).
 - **[Walternater](https://github.com/Walternater)** — kept slow explicitly selected MCP connects running in the background after the 5-second turn wait ([#7942](https://github.com/codewhale-hq/Codewhale/pull/7942), fixes [#7909](https://github.com/codewhale-hq/Codewhale/issues/7909)).
 - **[yunshu0909](https://github.com/yunshu0909)** — made the persistent terminal tools report a shell exit at once instead of waiting for the timeout ([#7934](https://github.com/codewhale-hq/Codewhale/pull/7934), refs [#7914](https://github.com/codewhale-hq/Codewhale/issues/7914)).
-
-</details>
-
-<details>
-<summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
-
-**Contributions**
-
 - **[Walternater](https://github.com/Walternater)** — first contribution: made `/purge` show every message it would remove, shorten or archive before it changes anything ([#7865](https://github.com/codewhale-hq/Codewhale/pull/7865)).
 - **[AdityaVG13](https://github.com/AdityaVG13)** — supplied the guarded read continuation adapted from [#6393](https://github.com/codewhale-hq/Codewhale/pull/6393): reading a long file in parts stops when the file changes in between.
 - **[axobase001](https://github.com/axobase001)** — prototyped the evolution search workflow adapted from [#7262](https://github.com/codewhale-hq/Codewhale/pull/7262), which improves a code change over two or three tested rounds.
@@ -126,7 +118,6 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[thejayjetson](https://github.com/thejayjetson)** — measured how saved sessions fell behind checkpoints ([#7769](https://github.com/codewhale-hq/Codewhale/issues/7769)) and isolated the `prune_context` dispatch failure with tool-loading receipts ([#7770](https://github.com/codewhale-hq/Codewhale/issues/7770)).
 - **[wjq2026](https://github.com/wjq2026)** — traced stale To-do lists through long tool runs and proposed preserving the current list during compaction ([#7788](https://github.com/codewhale-hq/Codewhale/issues/7788)).
 - **[Stephen Xu @wlon](https://github.com/wlon)** and **[JD Stark @jdstark4](https://github.com/jdstark4)** — documented the misspelled DeepSeek endpoint in [#1079](https://github.com/codewhale-hq/Codewhale/issues/1079) and [#5564](https://github.com/codewhale-hq/Codewhale/issues/5564), cited in [#7776](https://github.com/codewhale-hq/Codewhale/pull/7776).
-
 </details>
 
 <details open>

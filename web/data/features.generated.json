@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "7c7b0b1966d24609e6faf9098807043b6189d0132de728ed098ff119fae5e903"
+    "sha256": "2c06e1f11caf8dd43eb381d1d41bf78bf642ea1da439036b6f567830f2669676"
   },
   "features": [
     {
@@ -639,7 +639,7 @@
       "surfaces": {
         "desktop": "preview"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": null,
       "registryLine": 506
@@ -1475,7 +1475,7 @@
         "web": "none",
         "api": "none"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "web/lib/merch/README.md",
       "registryLine": 1081

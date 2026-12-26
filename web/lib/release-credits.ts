@@ -20,14 +20,21 @@
 
 /** Contributors whose PRs were merged or harvested into this release. */
 export const RELEASE_CONTRIBUTORS: string[] = [
+  "@1RB",
+  "@abdelrahmanwesamgad",
   "@AdityaVG13",
+  "@akzarma",
+  "@Anirban-Majumder",
   "@asto18089",
   "@axobase001",
   "@azharpratama",
   "@BaoBaoGitHub",
   "@BX166",
+  "@Ciastekbatak",
+  "@Cowboy9110",
   "@founden-bot",
   "@gaord",
+  "@ksuvar",
   "@kwy404",
   "@laozidabo",
   "@lisniuse",
@@ -37,7 +44,10 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@SparkofSpike",
   "@Specstreamai",
   "@ThomShark",
+  "@toarchkumar",
+  "@twohappy",
   "@Walternater",
+  "@yunshu0909",
   "@Zechariah-0703",
 ];
 
@@ -46,22 +56,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
  * one. scripts/check-contributor-credit.py requires them here now; the release
  * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
  */
-export const UNRELEASED_CONTRIBUTORS: string[] = [
-  "@1RB",
-  "@abdelrahmanwesamgad",
-  "@akzarma",
-  "@Ciastekbatak",
-  "@ksuvar",
-  "@NieZhuZhu",
-  "@SparkofSpike",
-  "@Walternater",
-  "@yunshu0909",
-  "@Anirban-Majumder",
-  "@Cowboy9110",
-  "@gaord",
-  "@toarchkumar",
-  "@twohappy",
-];
+export const UNRELEASED_CONTRIBUTORS: string[] = [];
 
 /**
  * Contributors who helped with reports, reproductions, and verification.
