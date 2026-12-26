@@ -476,6 +476,41 @@ impl Engine {
                         });
                 let mut envelope =
                     crate::llm_error_envelope::envelope_for_llm_error(e, message.clone());
+                // A 5xx is the provider refusing the request, not a transport that
+                // may or may not have delivered it, so re-sending risks no second
+                // charge for work that was never done. It is still opt-in: a model
+                // listed but not serving answers 503 to every attempt, and the
+                // repeated-failure notice above already names that case.
+                if self.rlm_host.is_none()
+                    && self.child_host.is_none()
+                    && !self.cancel_token.is_cancelled()
+                    && let Some(status) =
+                        upstream_status.filter(|status| (500..=599).contains(status))
+                    && let Some(attempt) = progress.stream_server_error_retry_budget.authorize()
+                {
+                    let limit = progress.stream_server_error_retry_budget.limit();
+                    turn.stop_diagnostics.stream_resumes =
+                        turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                    let _ = self
+                        .send_retry_status(format!(
+                            "Retry attempt: stream-server-error {attempt}/{limit}; upstream answered {status}; sending the request again"
+                        ))
+                        .await;
+                    codewhale_runtime::logging::warn(format!(
+                        "Stream request rejected by upstream {status} (attempt {attempt}/{limit}); retrying request: {message}"
+                    ));
+                    return PhaseResult::Retry;
+                }
+                if upstream_status.is_some_and(|status| (500..=599).contains(&status))
+                    && progress.stream_server_error_retry_budget.spent() > 0
+                {
+                    let _ = self
+                        .send_retry_status(format!(
+                            "Retry exhaustion: stream-server-error stopped after {} retries",
+                            progress.stream_server_error_retry_budget.spent()
+                        ))
+                        .await;
+                }
                 if self.rlm_host.is_none()
                     && open_transport_failure
                     && !self.cancel_token.is_cancelled()
@@ -915,6 +950,18 @@ impl Engine {
                 let _ = self
                     .send_retry_status(format!(
                         "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
+                    ))
+                    .await;
+            }
+            // Reset per successful step, like its siblings: one gateway blip per
+            // step must not exhaust a whole turn's budget before later steps get
+            // their share.
+            let server_error_retries = progress.stream_server_error_retry_budget.spent();
+            if server_error_retries > 0 {
+                progress.stream_server_error_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-server-error recovered after {server_error_retries} retries"
                     ))
                     .await;
             }
