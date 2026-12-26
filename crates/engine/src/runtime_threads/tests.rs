@@ -21676,7 +21676,7 @@ async fn fork_at_user_message_does_not_mutate_source() -> Result<()> {
 /// Release acceptance: the full two-task Agent Mail matrix in one run, with
 /// evidence written to disk. Run explicitly:
 ///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/tmp/codewhale-mail-acceptance \
-///     cargo test -p codewhale-tui --lib agent_mail_release_acceptance -- --ignored
+///     cargo test -p codewhale-engine --lib agent_mail_release_acceptance -- --ignored
 #[tokio::test]
 #[ignore = "release acceptance: run explicitly with CODEWHALE_MAIL_ACCEPTANCE_DIR"]
 async fn agent_mail_release_acceptance_two_task_matrix() -> Result<()> {
@@ -21785,6 +21785,15 @@ async fn agent_mail_release_acceptance_two_task_matrix() -> Result<()> {
 
     // (4) A real terminal turn on B is the safe boundary: the wake envelope
     // delivers exactly once; the queue-only envelope stays queued.
+    let explicit_turn = manager
+        .start_turn(
+            &task_b.id,
+            StartTurnRequest {
+                prompt: "ordinary work turn on task B".to_string(),
+                ..StartTurnRequest::default()
+            },
+        )
+        .await?;
     let m2 = manager
         .queue_agent_mail(agent_mail_request(
             "mail_accept_m2",
@@ -21795,15 +21804,7 @@ async fn agent_mail_release_acceptance_two_task_matrix() -> Result<()> {
             AgentMailDeliveryMode::WakeAtSafeBoundary,
         ))
         .await?;
-    let explicit_turn = manager
-        .start_turn(
-            &task_b.id,
-            StartTurnRequest {
-                prompt: "ordinary work turn on task B".to_string(),
-                ..StartTurnRequest::default()
-            },
-        )
-        .await?;
+    assert_eq!(m2.envelope.status, AgentMailStatus::Queued);
     harness_b
         .tx_event
         .send(EngineEvent::MessageComplete { index: 0 })
@@ -21842,7 +21843,10 @@ async fn agent_mail_release_acceptance_two_task_matrix() -> Result<()> {
             .into_iter()
             .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_accept_m2"))
             .count();
-        if envelope.status == AgentMailStatus::Delivered && turns == 1 {
+        if envelope.status == AgentMailStatus::Delivered
+            && turns == 1
+            && mail_event_count(&manager, &task_b.id, AGENT_MAIL_EVENT_DELIVERED) > 0
+        {
             break (envelope.clone(), turns);
         }
         if StdInstant::now() > deadline {
@@ -21899,6 +21903,8 @@ async fn agent_mail_release_acceptance_two_task_matrix() -> Result<()> {
             AgentMailDeliveryMode::QueueOnly,
         ))
         .await?;
+    drop(harness_b);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
     let reopened = test_manager(runtime_dir.clone())?;
     let inbox_restarted = reopened.list_agent_mail_for_thread(&task_b.id).await?;
