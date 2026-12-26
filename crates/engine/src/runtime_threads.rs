@@ -2006,6 +2006,11 @@ impl RuntimeThreadStore {
         ensure_runtime_store_dir(&mail_dir)?;
         ensure_runtime_store_dir(&turn_operations_dir)?;
         ensure_runtime_store_dir(&job_operations_dir)?;
+        #[cfg(unix)]
+        {
+            record_io::sync_parent(&items_dir)?;
+            record_io::sync_parent(&root)?;
+        }
         let state_path = root.join("state.json");
         let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
         let event_lock_path = root.join(EVENT_TRANSACTION_LOCK_FILE);
@@ -2942,7 +2947,7 @@ impl RuntimeThreadStore {
         // that still knows which turn owned this id.
         self.forget_cached_item_ownership(item);
         let path = self.item_path(&item.id)?;
-        write_json_atomic(&path, item).with_context(|| {
+        write_in_synced_dir(&path, item).with_context(|| {
             RuntimeStoreRecordFailure::new(
                 RuntimeStoreOperation::Write,
                 RuntimeStoreRecordKind::Item,
@@ -4815,7 +4820,7 @@ impl RuntimeThreadStore {
             serde_json::to_writer(&mut lines, record)?;
             lines.push(b'\n');
         }
-        write_json_atomic(&self.state_path, &state)?;
+        write_in_synced_dir(&self.state_path, &state)?;
         let mut file = open_runtime_store_file(path, "event append", |options| {
             options.create(true).append(true);
         })?;
@@ -4836,6 +4841,8 @@ impl RuntimeThreadStore {
                     "injected Runtime event failure after flush",
                 ));
             }
+            #[cfg(all(unix, test))]
+            codewhale_util::files::TEST_SYNC_COUNT.with(|count| count.set(count.get() + 1));
             file.sync_all()?;
             #[cfg(any(test, feature = "test-support"))]
             if take_test_event_append_fault(&thread_id, EventAppendTestFault::AfterSync) {
@@ -7047,30 +7054,6 @@ fn load_runtime_store_state(path: &Path) -> Result<RuntimeStoreState> {
     serde_json::from_reader(file).with_context(|| format!("Failed to parse {}", path.display()))
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create directory {}", parent.display()))?;
-    }
-    reject_symlinked_store_file(path)?;
-    let payload = serde_json::to_string_pretty(value)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("Runtime record has no parent"))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("Runtime record has no basename"))?;
-    codewhale_util::files::WorkspaceFile::open_resolved_root(parent, Path::new(name), false)
-        .and_then(|file| file.replace(payload.as_bytes()))
-        .with_context(|| format!("Failed to write {}", path.display()))?;
-    #[cfg(unix)]
-    if let (Some(ancestor), Some(name)) = (parent.parent(), parent.file_name()) {
-        codewhale_util::files::WorkspaceFile::open_resolved_root(ancestor, Path::new(name), false)?
-            .sync_parent()?;
-    }
-    Ok(())
-}
-
 fn remove_file_if_exists(path: &Path) -> Result<()> {
     reject_symlinked_store_file(path)?;
     match fs::remove_file(path) {
@@ -7084,6 +7067,8 @@ mod agent_mail_store;
 pub mod job_operations;
 pub mod manager;
 mod pull_request;
+mod record_io;
+use record_io::{write_in_synced_dir, write_json_atomic};
 pub mod thread_graph;
 mod turn_artifacts;
 mod turn_index;
