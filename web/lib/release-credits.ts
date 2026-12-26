@@ -32,6 +32,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@BX166",
   "@Ciastekbatak",
   "@Cowboy9110",
+  "@drdixit",
   "@founden-bot",
   "@gaord",
   "@KeithZhai",
