@@ -1,7 +1,7 @@
 //! Local aggregates: bounded facts and sums that carry no installation
 //! identifier.
 //!
-//! The device keeps a small ledger ([`store::ledger_path`]) of which days and
+//! The device keeps a small ledger (`store::ledger_path`) of which days and
 //! milestones it already reported, and each process keeps its own sums in
 //! memory. At a flush point both go out in one schema 7 batch whose
 //! `install_id` is a random value minted for that request alone.

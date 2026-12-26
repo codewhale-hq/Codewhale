@@ -65,7 +65,7 @@ const _: fn(DisplayRefreshProbeResult) -> &'static str = DisplayRefreshProbeResu
 /// with no way to pin the input the way `low_motion` and `fancy_animations`
 /// are already pinned (#5359). Tests get the unmeasured result — the same one
 /// a headless CI runner sees — and any test that wants a specific panel says
-/// so with [`DisplayRefreshPin`].
+/// so with `DisplayRefreshPin`.
 pub fn probe_display_refresh() -> DisplayRefreshProbeResult {
     #[cfg(any(test, feature = "test-support"))]
     {
