@@ -759,7 +759,7 @@ Tasks can reference a semantic role name to select one unique roster member.
 Built-in role names (`smoke-runner`, `reviewer`, `builder`, `read-only`) remain
 available for compatibility. Define a custom role as a roster member in
 `[fleet.profiles]`. Existing `[fleet.roles]` tables still parse, but nothing
-reads them.
+reads them, and Codewhale warns when it finds one.
 
 ```json
 {
