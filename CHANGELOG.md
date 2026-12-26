@@ -168,6 +168,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Fixed
 
+- Contributors using Git 2.56 can run the fetch test without a false failure when Git packs objects during setup.
 - Windows contributors can build the Engine tests for session handoffs and cancelled background commands again.
 - On Apple silicon, the compiled extension host now uses a Bun patch that prevents macOS from rejecting some builds at startup.
 - On macOS, Git can fetch from an ordinary repository when Apple Git reports its built-in Keychain helper with an unknown scope. Repository-supplied helper overrides still face the same checks.

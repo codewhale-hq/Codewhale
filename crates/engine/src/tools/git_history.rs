@@ -1368,7 +1368,7 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    /// A due clean-up would run after the fetch and remove the loose object.
+    /// A plain fetch runs the pending cleanup and consolidates the packs.
     #[tokio::test]
     async fn git_fetch_starts_no_maintenance() {
         if !git_available() {
@@ -1377,6 +1377,7 @@ mod tests {
         let work = tempdir().expect("tempdir");
         let root = work.path();
         init_git_repo(root);
+        run_git(root, &["config", "maintenance.auto", "false"]);
         local_origin(root, "origin");
         run_git(root, &["remote", "add", "origin", "origin"]);
         for name in ["a", "b", "c"] {
@@ -1391,6 +1392,7 @@ mod tests {
             ("gc.autoDetach", "false"),
             ("maintenance.auto", "true"),
             ("maintenance.autoDetach", "false"),
+            ("maintenance.gc.enabled", "true"),
         ] {
             run_git(root, &["config", key, value]);
         }
