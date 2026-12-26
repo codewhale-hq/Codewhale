@@ -7,10 +7,13 @@
 //! the active interactive TUI thread is never reused.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,13 +27,14 @@ use sha2::{Digest, Sha256};
 use codewhale_engine::{
     core::engine::ISOLATED_CHAT_SYSTEM_PROMPT,
     runtime_threads::{
-        RuntimeEventRecord, RuntimeTurnStatus, manager::CreateThreadRequest,
-        manager::RuntimeThreadManager, manager::RuntimeThreadManagerConfig,
-        manager::StartTurnRequest,
+        RuntimeTurnStatus, manager::CreateThreadRequest, manager::RuntimeThreadManager,
+        manager::RuntimeThreadManagerConfig, manager::StartTurnRequest,
     },
 };
 use codewhale_runtime::config::{Config, MemoryBackend, MemoryConfig, SkillsConfig};
 
+#[cfg(test)]
+use codewhale_engine::runtime_threads::RuntimeEventRecord;
 #[cfg(test)]
 use codewhale_runtime::config::ContextConfig;
 
@@ -39,6 +43,62 @@ const MAX_RELAY_ID_BYTES: usize = 240;
 const MAX_OPERATION_KEY_BYTES: usize = 128;
 const STATE_FILE: &str = "runtime-chat-bindings.json";
 const SCOPE_LOCK_FILE: &str = "runtime-chat.owner.lock";
+const RELAY_OFFSET_SCAN_LIMIT: usize = 512;
+const RELAY_DELTA_COALESCE_BYTE_CAP: usize = 32 * 1024;
+const RELAY_MAX_PROJECTION_ENVELOPE_BYTES: usize = 128 * 1024;
+const RELAY_ENVELOPE_OVERHEAD_BYTES: usize = 512;
+
+pub(crate) struct RelayJournalUsage {
+    counts: Mutex<(usize, usize, u64)>,
+}
+
+impl Default for RelayJournalUsage {
+    fn default() -> Self {
+        Self {
+            counts: Mutex::new((0, 0, 1)),
+        }
+    }
+}
+
+impl RelayJournalUsage {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn store(&self, events: usize, bytes: usize, next_seq: u64) {
+        *self.counts.lock() = (events, bytes, next_seq.max(1));
+    }
+
+    pub(crate) fn snapshot(&self) -> (usize, usize, u64) {
+        *self.counts.lock()
+    }
+}
+
+mod framing;
+use framing::{
+    ProjectionDecision, bind_owner_scope, canonical_json_value, clamp_delta_projection,
+    encoded_projection_wire_bytes, estimated_projection_bytes, hex_digest, owner_scope_fingerprint,
+    project_native_event, projection_is_integrity_critical, reserved_native_turn_id,
+    resolve_interrupt_target, scoped_private_dir, source_event_id, validate_existing_binding,
+    validate_owner_component,
+};
+pub(crate) use framing::{
+    RelayJournalBudget, clamp_runtime_chat_envelope, coalesce_delta_envelope,
+};
+
+#[derive(Debug, Clone)]
+struct ClaimedProjectionBatch {
+    covered_seqs: Vec<u64>,
+    estimated_bytes: usize,
+    end_offset: Option<u64>,
+    offset_epoch: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ThreadReadCursor {
+    offset: u64,
+    epoch: u64,
+}
 
 #[cfg(test)]
 static TEST_STATE_PERSIST_FAILURES: std::sync::Mutex<Vec<(PathBuf, usize)>> =
@@ -128,6 +188,7 @@ pub struct RuntimeChatProjection {
     pub event: &'static str,
     pub timestamp: String,
     pub payload: Value,
+    pub claim_generation: u64,
 }
 
 #[derive(Clone)]
@@ -143,7 +204,29 @@ pub(crate) struct RuntimeChatRelayHost {
     inference_ownership:
         Arc<Mutex<Option<codewhale_engine::client::RuntimeChatInferenceOwnership>>>,
     claimed_projections: Arc<Mutex<HashSet<(String, u64)>>>,
+    claimed_batches: Arc<Mutex<HashMap<(String, u64), ClaimedProjectionBatch>>>,
+    claim_epoch: Arc<AtomicU64>,
+    next_claim_generation: Arc<AtomicU64>,
+    min_valid_claim_generation: Arc<Mutex<HashMap<String, u64>>>,
+    read_offsets: Arc<Mutex<HashMap<String, ThreadReadCursor>>>,
+    journaled_source_ids: Arc<Mutex<HashSet<String>>>,
+    journaled_sources_generation: Arc<AtomicU64>,
+    reconciled_sources_generation: Arc<Mutex<HashMap<String, u64>>>,
+    recovery_scan_offsets: Arc<Mutex<HashMap<String, (u64, u64)>>>,
+    pending_cursor_repairs: Arc<Mutex<HashMap<String, PendingCursorRepair>>>,
+    blocked_restored_sources: Arc<Mutex<HashSet<String>>>,
+    acked_cursors: Arc<Mutex<HashMap<String, u64>>>,
+    cursor_repaired_signal: Arc<AtomicBool>,
+    blocked_capacity_waits: Arc<Mutex<HashMap<String, (usize, bool)>>>,
+    scan_binding_cursor: Arc<std::sync::atomic::AtomicUsize>,
     authorized_run_id: Arc<Mutex<Option<String>>>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingCursorRepair {
+    native_thread_id: String,
+    native_seq: u64,
+    completed_turns: Vec<(u64, String)>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -340,6 +423,21 @@ impl RuntimeChatRelayHost {
             apply_lock: Arc::new(tokio::sync::Mutex::new(())),
             inference_ownership: Arc::new(Mutex::new(None)),
             claimed_projections: Arc::new(Mutex::new(HashSet::new())),
+            claimed_batches: Arc::new(Mutex::new(HashMap::new())),
+            claim_epoch: Arc::new(AtomicU64::new(0)),
+            next_claim_generation: Arc::new(AtomicU64::new(1)),
+            min_valid_claim_generation: Arc::new(Mutex::new(HashMap::new())),
+            read_offsets: Arc::new(Mutex::new(HashMap::new())),
+            journaled_source_ids: Arc::new(Mutex::new(HashSet::new())),
+            journaled_sources_generation: Arc::new(AtomicU64::new(0)),
+            reconciled_sources_generation: Arc::new(Mutex::new(HashMap::new())),
+            recovery_scan_offsets: Arc::new(Mutex::new(HashMap::new())),
+            pending_cursor_repairs: Arc::new(Mutex::new(HashMap::new())),
+            blocked_restored_sources: Arc::new(Mutex::new(HashSet::new())),
+            acked_cursors: Arc::new(Mutex::new(HashMap::new())),
+            cursor_repaired_signal: Arc::new(AtomicBool::new(false)),
+            blocked_capacity_waits: Arc::new(Mutex::new(HashMap::new())),
+            scan_binding_cursor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             authorized_run_id: Arc::new(Mutex::new(None)),
         })
     }
@@ -371,9 +469,16 @@ impl RuntimeChatRelayHost {
         validate_relay_id(run_id, "run id")
             .map_err(|_| "The Runtime Chat attachment has an invalid run identity.".to_string())?;
         self.ensure_account_bound()?;
-        let durable_other_run_is_unsettled = self.state.lock().bindings.iter().any(|binding| {
+        let mut durable_other_run_is_unsettled = self.state.lock().bindings.iter().any(|binding| {
             binding.run_id != run_id && binding.turns.values().any(|turn| !turn.terminal_projected)
         });
+        if durable_other_run_is_unsettled && !self.journaled_source_ids.lock().is_empty() {
+            self.reconcile_other_run_journaled_terminals(run_id);
+            durable_other_run_is_unsettled = self.state.lock().bindings.iter().any(|binding| {
+                binding.run_id != run_id
+                    && binding.turns.values().any(|turn| !turn.terminal_projected)
+            });
+        }
         if durable_other_run_is_unsettled {
             return Err(
                 "Finish or interrupt the active Runtime Chat turn before attaching another run."
@@ -964,60 +1069,1090 @@ impl RuntimeChatRelayHost {
             .map_err(|error| sanitized_runtime_error("interrupt", &error))
     }
 
-    /// Return at most one not-yet-journaled projection per poll. The caller
-    /// journals it before advancing `projected_native_seq`, so a crash can
-    /// cause a safe replay but never silently lose an accepted native event.
-    pub(crate) async fn pending_projections(&self) -> Result<Vec<RuntimeChatProjection>, String> {
-        let Some(authorized_run_id) = self.authorized_run_id.lock().clone() else {
-            return Ok(Vec::new());
-        };
-        let bindings = {
-            let state = self.state.lock();
-            if state.owner_scope_fingerprint.is_none() {
-                return Ok(Vec::new());
+    pub(crate) fn claimed_usage(&self) -> (usize, usize) {
+        let raw_claims = self.claimed_projections.lock();
+        let batches = self.claimed_batches.lock();
+        let batch_events = batches.len();
+        let batch_bytes = batches.values().fold(0usize, |acc, batch| {
+            acc.saturating_add(batch.estimated_bytes)
+        });
+        let batch_covered: HashSet<(&str, u64)> = batches
+            .iter()
+            .flat_map(|((thread_id, _), batch)| {
+                batch
+                    .covered_seqs
+                    .iter()
+                    .map(move |seq| (thread_id.as_str(), *seq))
+            })
+            .collect();
+        let extra_raw = raw_claims
+            .iter()
+            .filter(|(thread_id, seq)| !batch_covered.contains(&(thread_id.as_str(), *seq)))
+            .count();
+        (
+            batch_events.saturating_add(extra_raw),
+            batch_bytes.saturating_add(extra_raw.saturating_mul(RELAY_ENVELOPE_OVERHEAD_BYTES)),
+        )
+    }
+
+    pub(crate) fn record_journaled_source_ids(&self, ids: impl IntoIterator<Item = String>) {
+        let mut known = self.journaled_source_ids.lock();
+        let mut added = false;
+        for id in ids {
+            if known.insert(id) {
+                added = true;
             }
-            state
-                .bindings
-                .iter()
-                .filter(|binding| binding.run_id == authorized_run_id)
-                .cloned()
-                .collect::<Vec<_>>()
+        }
+        if added {
+            self.journaled_sources_generation
+                .fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn record_unpersisted_projection(&self, projection: &RuntimeChatProjection) {
+        let completed_turns = if projection.event == "turn.completed" {
+            vec![(projection.native_seq, projection.virtual_turn_id.clone())]
+        } else {
+            Vec::new()
         };
+        self.pending_cursor_repairs.lock().insert(
+            projection.source_event_id.clone(),
+            PendingCursorRepair {
+                native_thread_id: projection.native_thread_id.clone(),
+                native_seq: projection.native_seq,
+                completed_turns,
+            },
+        );
+        self.record_journaled_source_ids([projection.source_event_id.clone()]);
+    }
+
+    pub(crate) fn record_acked_cursor(&self, run_id: &str, cursor: u64) {
+        self.acked_cursors
+            .lock()
+            .entry(run_id.to_string())
+            .and_modify(|known| *known = (*known).max(cursor))
+            .or_insert(cursor);
+    }
+
+    pub(crate) fn take_repaired_acked_cursors(&self) -> Vec<(String, u64)> {
+        if !self.cursor_repaired_signal.swap(false, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        self.acked_cursors
+            .lock()
+            .iter()
+            .map(|(run_id, cursor)| (run_id.clone(), *cursor))
+            .collect()
+    }
+
+    pub(crate) fn ensure_journaled_sources_persisted(
+        &self,
+        run_id: &str,
+        target_source_ids: &[&str],
+    ) -> HashSet<String> {
+        const MAX_SYNC_RECOVERY_PAGES_TOTAL: usize = 4;
+        let mut blocked = HashSet::new();
+        let tracked: Vec<String> = {
+            let journaled = self.journaled_source_ids.lock();
+            target_source_ids
+                .iter()
+                .filter(|id| journaled.contains(**id))
+                .map(|id| (*id).to_string())
+                .collect()
+        };
+        if tracked.is_empty() {
+            return blocked;
+        }
+        let mut needs_store_lookup = HashSet::new();
+        for source_id in tracked {
+            let pending_repair = self.pending_cursor_repairs.lock().get(&source_id).cloned();
+            if let Some(repair) = pending_repair {
+                let mut repaired = true;
+                for (seq, turn_id) in &repair.completed_turns {
+                    if self
+                        .advance_projection_cursor(&repair.native_thread_id, *seq, Some(turn_id))
+                        .is_err()
+                    {
+                        repaired = false;
+                        break;
+                    }
+                }
+                if repaired
+                    && self
+                        .advance_projection_cursor(
+                            &repair.native_thread_id,
+                            repair.native_seq,
+                            None,
+                        )
+                        .is_err()
+                {
+                    repaired = false;
+                }
+                if repaired {
+                    self.pending_cursor_repairs.lock().remove(&source_id);
+                    self.blocked_restored_sources.lock().remove(&source_id);
+                    self.journaled_source_ids.lock().remove(&source_id);
+                } else {
+                    blocked.insert(source_id);
+                }
+            } else {
+                needs_store_lookup.insert(source_id);
+            }
+        }
+        if needs_store_lookup.is_empty() {
+            return blocked;
+        }
+        let store = self.manager.job_operation_store();
+        let mut known_journaled = self.journaled_source_ids.lock().clone();
+        let bindings: Vec<RelayThreadBinding> = self
+            .state
+            .lock()
+            .bindings
+            .iter()
+            .filter(|binding| binding.run_id == run_id)
+            .cloned()
+            .collect();
+        let mut hit_scan_limit_or_error = false;
+        let mut remaining_pages = MAX_SYNC_RECOVERY_PAGES_TOTAL;
         for binding in bindings {
-            let events = self
-                .manager
-                .events_since_async(
+            if needs_store_lookup.is_empty() {
+                break;
+            }
+            if remaining_pages == 0 {
+                hit_scan_limit_or_error = true;
+                break;
+            }
+            let mut cursor = self
+                .read_offsets
+                .lock()
+                .get(&binding.native_thread_id)
+                .copied()
+                .unwrap_or_default();
+            let mut matched_ids = Vec::new();
+            let mut matched_target_set = HashSet::new();
+            let mut already_persisted_ids = Vec::new();
+            let mut highest_matched_seq = None;
+            let mut completed_turns = Vec::new();
+            loop {
+                if remaining_pages == 0 {
+                    hit_scan_limit_or_error = true;
+                    break;
+                }
+                remaining_pages -= 1;
+                let Ok((page, next_offset)) = store.events_from_offset(
                     &binding.native_thread_id,
-                    Some(binding.projected_native_seq),
+                    cursor.offset,
+                    Some(RELAY_OFFSET_SCAN_LIMIT),
+                ) else {
+                    hit_scan_limit_or_error = true;
+                    break;
+                };
+                if next_offset < cursor.offset {
+                    cursor = ThreadReadCursor {
+                        offset: 0,
+                        epoch: cursor.epoch.saturating_add(1),
+                    };
+                    self.read_offsets
+                        .lock()
+                        .insert(binding.native_thread_id.clone(), cursor);
+                    continue;
+                }
+                let mut all_already_projected = !page.is_empty();
+                for event in &page {
+                    let id = source_event_id(&binding.native_thread_id, event.seq);
+                    if event.seq <= binding.projected_native_seq {
+                        if known_journaled.remove(&id) {
+                            already_persisted_ids.push(id.clone());
+                        }
+                        needs_store_lookup.remove(&id);
+                        continue;
+                    }
+                    all_already_projected = false;
+                    if needs_store_lookup.contains(&id) {
+                        matched_target_set.insert(id.clone());
+                        matched_ids.push((id, event.seq));
+                        highest_matched_seq = Some(event.seq);
+                    }
+                    if let ProjectionDecision::Project(projection) =
+                        project_native_event(&binding, event)
+                        && projection.event == "turn.completed"
+                    {
+                        completed_turns.push((event.seq, projection.virtual_turn_id));
+                    }
+                }
+                cursor.offset = next_offset;
+                if all_already_projected {
+                    let mut offsets = self.read_offsets.lock();
+                    let entry = offsets
+                        .entry(binding.native_thread_id.clone())
+                        .or_insert(cursor);
+                    if entry.epoch == cursor.epoch && next_offset > entry.offset {
+                        entry.offset = next_offset;
+                    }
+                }
+                if matched_target_set.len() >= needs_store_lookup.len()
+                    || page.len() < RELAY_OFFSET_SCAN_LIMIT
+                {
+                    break;
+                }
+                if remaining_pages == 0 {
+                    hit_scan_limit_or_error = true;
+                    break;
+                }
+            }
+            if !already_persisted_ids.is_empty() {
+                let mut journaled = self.journaled_source_ids.lock();
+                for id in &already_persisted_ids {
+                    journaled.remove(id);
+                }
+                drop(journaled);
+                let mut blocked_restored = self.blocked_restored_sources.lock();
+                for id in already_persisted_ids {
+                    blocked_restored.remove(&id);
+                }
+            }
+            let Some(max_seq) = highest_matched_seq else {
+                continue;
+            };
+            for (id, _) in &matched_ids {
+                needs_store_lookup.remove(id);
+            }
+            completed_turns.retain(|(seq, _)| *seq <= max_seq);
+            let mut persisted_seq = binding.projected_native_seq;
+            let mut persistence_failed = false;
+            for (seq, turn_id) in &completed_turns {
+                if self
+                    .advance_projection_cursor(&binding.native_thread_id, *seq, Some(turn_id))
+                    .is_ok()
+                {
+                    persisted_seq = persisted_seq.max(*seq);
+                } else {
+                    persistence_failed = true;
+                    break;
+                }
+            }
+            if !persistence_failed
+                && self
+                    .advance_projection_cursor(&binding.native_thread_id, max_seq, None)
+                    .is_ok()
+            {
+                let mut journaled = self.journaled_source_ids.lock();
+                for (id, _) in &matched_ids {
+                    journaled.remove(id);
+                }
+                drop(journaled);
+                let mut blocked_restored = self.blocked_restored_sources.lock();
+                for (id, _) in matched_ids {
+                    blocked_restored.remove(&id);
+                }
+                continue;
+            }
+            let mut pending_to_insert = Vec::new();
+            let mut persisted_to_remove = Vec::new();
+            for (id, seq) in matched_ids {
+                if seq <= persisted_seq {
+                    persisted_to_remove.push(id);
+                } else {
+                    let remaining_turns = completed_turns
+                        .iter()
+                        .filter(|(t_seq, _)| *t_seq > persisted_seq && *t_seq <= seq)
+                        .cloned()
+                        .collect();
+                    pending_to_insert.push((
+                        id.clone(),
+                        PendingCursorRepair {
+                            native_thread_id: binding.native_thread_id.clone(),
+                            native_seq: seq,
+                            completed_turns: remaining_turns,
+                        },
+                    ));
+                    blocked.insert(id);
+                }
+            }
+            if !pending_to_insert.is_empty() {
+                let mut repairs = self.pending_cursor_repairs.lock();
+                for (id, repair) in pending_to_insert {
+                    repairs.insert(id, repair);
+                }
+            }
+            if !persisted_to_remove.is_empty() {
+                let mut journaled = self.journaled_source_ids.lock();
+                for id in &persisted_to_remove {
+                    journaled.remove(id);
+                }
+                drop(journaled);
+                let mut blocked_restored = self.blocked_restored_sources.lock();
+                for id in persisted_to_remove {
+                    blocked_restored.remove(&id);
+                }
+            }
+        }
+        if !needs_store_lookup.is_empty() {
+            if hit_scan_limit_or_error {
+                let mut blocked_restored = self.blocked_restored_sources.lock();
+                let mut inserted_new = false;
+                for id in &needs_store_lookup {
+                    if blocked_restored.insert(id.clone()) {
+                        inserted_new = true;
+                    }
+                }
+                drop(blocked_restored);
+                if inserted_new {
+                    self.journaled_sources_generation
+                        .fetch_add(1, Ordering::AcqRel);
+                }
+                blocked.extend(needs_store_lookup);
+            } else {
+                let mut journaled = self.journaled_source_ids.lock();
+                for id in &needs_store_lookup {
+                    journaled.remove(id);
+                }
+                drop(journaled);
+                let mut blocked_restored = self.blocked_restored_sources.lock();
+                for id in needs_store_lookup {
+                    blocked_restored.remove(&id);
+                }
+            }
+        }
+        blocked
+    }
+
+    async fn repair_pending_cursors_async(&self) {
+        let pending: Vec<(String, PendingCursorRepair)> = self
+            .pending_cursor_repairs
+            .lock()
+            .iter()
+            .map(|(id, repair)| (id.clone(), repair.clone()))
+            .collect();
+        for (source_id, repair) in pending {
+            let mut repaired = true;
+            for (seq, turn_id) in &repair.completed_turns {
+                if self
+                    .advance_projection_cursor_async(&repair.native_thread_id, *seq, Some(turn_id))
+                    .await
+                    .is_err()
+                {
+                    repaired = false;
+                    break;
+                }
+            }
+            if repaired
+                && self
+                    .advance_projection_cursor_async(
+                        &repair.native_thread_id,
+                        repair.native_seq,
+                        None,
+                    )
+                    .await
+                    .is_err()
+            {
+                repaired = false;
+            }
+            if repaired {
+                let removed_repair = self
+                    .pending_cursor_repairs
+                    .lock()
+                    .remove(&source_id)
+                    .is_some();
+                let removed_blocked = self.blocked_restored_sources.lock().remove(&source_id);
+                self.journaled_source_ids.lock().remove(&source_id);
+                if removed_repair || removed_blocked {
+                    self.cursor_repaired_signal.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+
+    async fn scan_binding_recovery_bounded(
+        &self,
+        binding: &RelayThreadBinding,
+        current_sources_gen: u64,
+        remaining_pages: &mut usize,
+    ) -> Result<bool, String> {
+        let cursor = self
+            .read_offsets
+            .lock()
+            .get(&binding.native_thread_id)
+            .copied()
+            .unwrap_or_default();
+        let mut scan_offset = self
+            .recovery_scan_offsets
+            .lock()
+            .get(&binding.native_thread_id)
+            .and_then(|(saved_gen, offset)| (*saved_gen == current_sources_gen).then_some(*offset))
+            .unwrap_or(cursor.offset);
+        let mut max_journaled_seq = binding.projected_native_seq;
+        let mut matched_ids = Vec::new();
+        let mut completed_turns = Vec::new();
+        let mut scanned_pages: Vec<(u64, u64)> = Vec::new();
+        let mut remaining_known = self.journaled_source_ids.lock().clone();
+        let mut reached_eof = remaining_known.is_empty();
+        while !reached_eof && *remaining_pages > 0 {
+            *remaining_pages -= 1;
+            let (page, next_offset) = self
+                .manager
+                .events_from_offset_async(
+                    &binding.native_thread_id,
+                    scan_offset,
+                    Some(RELAY_OFFSET_SCAN_LIMIT),
                 )
                 .await
                 .map_err(|_| "Runtime Chat could not read its native event ledger.".to_string())?;
+            if next_offset < scan_offset {
+                scan_offset = 0;
+                scanned_pages.clear();
+                continue;
+            }
+            if page.is_empty() || next_offset == scan_offset {
+                reached_eof = true;
+                break;
+            }
+            if let Some(last) = page.last() {
+                scanned_pages.push((last.seq, next_offset));
+            }
+            for event in &page {
+                let source_id = source_event_id(&binding.native_thread_id, event.seq);
+                if remaining_known.remove(&source_id) {
+                    matched_ids.push((source_id, event.seq));
+                    if event.seq > binding.projected_native_seq {
+                        max_journaled_seq = max_journaled_seq.max(event.seq);
+                    }
+                }
+                if event.seq > binding.projected_native_seq
+                    && let ProjectionDecision::Project(projection) =
+                        project_native_event(binding, event)
+                    && projection.event == "turn.completed"
+                {
+                    completed_turns.push((event.seq, projection.virtual_turn_id));
+                }
+            }
+            scan_offset = next_offset;
+            if page.len() < RELAY_OFFSET_SCAN_LIMIT || remaining_known.is_empty() {
+                reached_eof = true;
+                break;
+            }
+        }
+        let mut persisted_seq = binding.projected_native_seq;
+        let mut persistence_failed = false;
+        if !matched_ids.is_empty() {
+            if max_journaled_seq > binding.projected_native_seq {
+                for (seq, virtual_turn_id) in completed_turns
+                    .iter()
+                    .filter(|(seq, _)| *seq <= max_journaled_seq)
+                {
+                    if self
+                        .advance_projection_cursor_async(
+                            &binding.native_thread_id,
+                            *seq,
+                            Some(virtual_turn_id),
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        persisted_seq = persisted_seq.max(*seq);
+                    } else {
+                        persistence_failed = true;
+                        break;
+                    }
+                }
+                if !persistence_failed && max_journaled_seq > persisted_seq {
+                    if self
+                        .advance_projection_cursor_async(
+                            &binding.native_thread_id,
+                            max_journaled_seq,
+                            None,
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        persisted_seq = max_journaled_seq;
+                    } else {
+                        persistence_failed = true;
+                    }
+                }
+            }
+            let mut repaired_any = false;
+            let mut known = self.journaled_source_ids.lock();
+            let mut repairs = self.pending_cursor_repairs.lock();
+            let mut cleared_ids = Vec::new();
+            let mut failed_ids = Vec::new();
+            for (id, seq) in matched_ids {
+                if seq <= persisted_seq {
+                    known.remove(&id);
+                    if repairs.remove(&id).is_some() {
+                        repaired_any = true;
+                    }
+                    cleared_ids.push(id);
+                } else {
+                    let remaining_turns = completed_turns
+                        .iter()
+                        .filter(|(t_seq, _)| *t_seq > persisted_seq && *t_seq <= seq)
+                        .cloned()
+                        .collect();
+                    repairs.insert(
+                        id.clone(),
+                        PendingCursorRepair {
+                            native_thread_id: binding.native_thread_id.clone(),
+                            native_seq: seq,
+                            completed_turns: remaining_turns,
+                        },
+                    );
+                    failed_ids.push(id);
+                }
+            }
+            drop(repairs);
+            drop(known);
+            let mut blocked_restored = self.blocked_restored_sources.lock();
+            for id in cleared_ids {
+                if blocked_restored.remove(&id) {
+                    repaired_any = true;
+                }
+            }
+            for id in failed_ids {
+                blocked_restored.insert(id);
+            }
+            if repaired_any {
+                self.cursor_repaired_signal.store(true, Ordering::Release);
+            }
+        }
+        if let Some((_, covered_offset)) = scanned_pages
+            .into_iter()
+            .rfind(|(last_seq, _)| *last_seq <= persisted_seq)
+        {
+            let mut offsets = self.read_offsets.lock();
+            let entry = offsets
+                .entry(binding.native_thread_id.clone())
+                .or_insert(cursor);
+            if entry.epoch == cursor.epoch && covered_offset > entry.offset {
+                entry.offset = covered_offset;
+            }
+        }
+        if persistence_failed {
+            return Ok(false);
+        }
+        if reached_eof {
+            self.recovery_scan_offsets
+                .lock()
+                .remove(&binding.native_thread_id);
+            self.reconciled_sources_generation
+                .lock()
+                .insert(binding.native_thread_id.clone(), current_sources_gen);
+        } else {
+            self.recovery_scan_offsets.lock().insert(
+                binding.native_thread_id.clone(),
+                (current_sources_gen, scan_offset),
+            );
+        }
+        Ok(reached_eof)
+    }
+
+    fn clear_exhausted_blocked_restored_sources(
+        &self,
+        all_bindings: &[RelayThreadBinding],
+        current_sources_gen: u64,
+    ) {
+        if self.blocked_restored_sources.lock().is_empty() {
+            return;
+        }
+        let all_reconciled = {
+            let reconciled = self.reconciled_sources_generation.lock();
+            all_bindings.iter().all(|binding| {
+                reconciled
+                    .get(&binding.native_thread_id)
+                    .copied()
+                    .unwrap_or(0)
+                    >= current_sources_gen
+            })
+        };
+        if !all_reconciled {
+            return;
+        }
+        let orphaned: Vec<String> = self.blocked_restored_sources.lock().drain().collect();
+        if !orphaned.is_empty() {
+            let mut known = self.journaled_source_ids.lock();
+            for id in orphaned {
+                known.remove(&id);
+            }
+            self.cursor_repaired_signal.store(true, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn pending_projections(&self) -> Result<Vec<RuntimeChatProjection>, String> {
+        self.pending_projections_with_budget(RelayJournalBudget::unlimited())
+            .await
+    }
+
+    pub(crate) async fn pending_projections_with_budget(
+        &self,
+        mut budget: RelayJournalBudget,
+    ) -> Result<Vec<RuntimeChatProjection>, String> {
+        const MAX_ASYNC_SCAN_PAGES_PER_TICK: usize = 4;
+        let mut remaining_scan_pages = MAX_ASYNC_SCAN_PAGES_PER_TICK;
+        let (has_owner_scope, all_bindings) = {
+            let state = self.state.lock();
+            (
+                state.owner_scope_fingerprint.is_some(),
+                state.bindings.clone(),
+            )
+        };
+        if !has_owner_scope {
+            return Ok(Vec::new());
+        }
+        self.repair_pending_cursors_async().await;
+        let authorized_run_id = self.authorized_run_id.lock().clone();
+        let current_sources_gen = self.journaled_sources_generation.load(Ordering::Acquire);
+        if !self.blocked_restored_sources.lock().is_empty() {
+            for binding in &all_bindings {
+                if remaining_scan_pages == 0 || self.blocked_restored_sources.lock().is_empty() {
+                    break;
+                }
+                if authorized_run_id.as_deref() == Some(binding.run_id.as_str()) {
+                    continue;
+                }
+                let reconciled = self
+                    .reconciled_sources_generation
+                    .lock()
+                    .get(&binding.native_thread_id)
+                    .copied()
+                    .unwrap_or(0);
+                if reconciled >= current_sources_gen {
+                    continue;
+                }
+                self.scan_binding_recovery_bounded(
+                    binding,
+                    current_sources_gen,
+                    &mut remaining_scan_pages,
+                )
+                .await?;
+            }
+            self.clear_exhausted_blocked_restored_sources(&all_bindings, current_sources_gen);
+        }
+        let Some(authorized_run_id) = authorized_run_id else {
+            return Ok(Vec::new());
+        };
+        if remaining_scan_pages == 0 {
+            return Ok(Vec::new());
+        }
+        let claim_epoch = self.claim_epoch.load(Ordering::Acquire);
+        let mut bindings: Vec<RelayThreadBinding> = self
+            .state
+            .lock()
+            .bindings
+            .iter()
+            .filter(|binding| binding.run_id == authorized_run_id)
+            .cloned()
+            .collect();
+        if bindings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let total_bindings = bindings.len();
+        let start = self.scan_binding_cursor.load(Ordering::Relaxed) % total_bindings;
+        bindings.rotate_left(start);
+        struct PendingClaimBatch {
+            native_thread_id: String,
+            thread_batches: Vec<(RuntimeChatProjection, Vec<u64>, usize)>,
+            stopped_early: bool,
+            end_offset: u64,
+            offset_epoch: u64,
+        }
+        let mut out = Vec::new();
+        let mut pending_claims: Vec<PendingClaimBatch> = Vec::new();
+        let mut advanced_cursor = 0usize;
+        for mut binding in bindings {
+            if remaining_scan_pages == 0 {
+                break;
+            }
+            if self
+                .pending_cursor_repairs
+                .lock()
+                .values()
+                .any(|repair| repair.native_thread_id == binding.native_thread_id)
+            {
+                advanced_cursor += 1;
+                continue;
+            }
+            let active_sources_gen = self.journaled_sources_generation.load(Ordering::Acquire);
+            let needs_recovery_scan = !self.journaled_source_ids.lock().is_empty()
+                && self
+                    .reconciled_sources_generation
+                    .lock()
+                    .get(&binding.native_thread_id)
+                    .copied()
+                    .unwrap_or(0)
+                    < active_sources_gen;
+            if !needs_recovery_scan {
+                let blocked = self
+                    .blocked_capacity_waits
+                    .lock()
+                    .get(&binding.native_thread_id)
+                    .copied();
+                if let Some((needed_bytes, integrity)) = blocked {
+                    if !budget.can_reserve(needed_bytes, integrity) {
+                        advanced_cursor += 1;
+                        continue;
+                    }
+                    self.blocked_capacity_waits
+                        .lock()
+                        .remove(&binding.native_thread_id);
+                }
+            }
+            self.manager
+                .flush_recovery_receipts(std::slice::from_ref(&binding.native_thread_id))
+                .await
+                .map_err(|_| "Runtime Chat could not read its native event ledger.".to_string())?;
+            if needs_recovery_scan {
+                let reached_eof = self
+                    .scan_binding_recovery_bounded(
+                        &binding,
+                        active_sources_gen,
+                        &mut remaining_scan_pages,
+                    )
+                    .await?;
+                if let Some(fresh) = self
+                    .state
+                    .lock()
+                    .bindings
+                    .iter()
+                    .find(|candidate| {
+                        candidate.run_id == authorized_run_id
+                            && candidate.native_thread_id == binding.native_thread_id
+                    })
+                    .cloned()
+                {
+                    binding = fresh;
+                } else {
+                    advanced_cursor += 1;
+                    continue;
+                }
+                if !reached_eof
+                    || self
+                        .pending_cursor_repairs
+                        .lock()
+                        .values()
+                        .any(|repair| repair.native_thread_id == binding.native_thread_id)
+                {
+                    advanced_cursor += 1;
+                    break;
+                }
+                if remaining_scan_pages == 0 {
+                    break;
+                }
+            }
+            let mut cursor = self
+                .read_offsets
+                .lock()
+                .get(&binding.native_thread_id)
+                .copied()
+                .unwrap_or_default();
+            remaining_scan_pages -= 1;
+            let (mut events, mut end_offset) = self
+                .manager
+                .events_from_offset_async(
+                    &binding.native_thread_id,
+                    cursor.offset,
+                    Some(RELAY_OFFSET_SCAN_LIMIT),
+                )
+                .await
+                .map_err(|_| "Runtime Chat could not read its native event ledger.".to_string())?;
+            if end_offset < cursor.offset {
+                cursor = ThreadReadCursor {
+                    offset: 0,
+                    epoch: cursor.epoch.saturating_add(1),
+                };
+                self.read_offsets
+                    .lock()
+                    .insert(binding.native_thread_id.clone(), cursor);
+                if remaining_scan_pages == 0 {
+                    break;
+                }
+                remaining_scan_pages -= 1;
+                (events, end_offset) = self
+                    .manager
+                    .events_from_offset_async(
+                        &binding.native_thread_id,
+                        0,
+                        Some(RELAY_OFFSET_SCAN_LIMIT),
+                    )
+                    .await
+                    .map_err(|_| {
+                        "Runtime Chat could not read its native event ledger.".to_string()
+                    })?;
+            }
+            let claimed_snapshot: HashSet<u64> = self
+                .claimed_projections
+                .lock()
+                .iter()
+                .filter(|(thread, _)| thread == &binding.native_thread_id)
+                .map(|(_, seq)| *seq)
+                .collect();
+            if let Some(fresh) = self
+                .state
+                .lock()
+                .bindings
+                .iter()
+                .find(|candidate| {
+                    candidate.run_id == authorized_run_id
+                        && candidate.native_thread_id == binding.native_thread_id
+                })
+                .cloned()
+            {
+                binding = fresh;
+            } else {
+                advanced_cursor += 1;
+                continue;
+            }
+            while events
+                .last()
+                .is_some_and(|event| event.seq <= binding.projected_native_seq)
+            {
+                let advanced = end_offset > cursor.offset;
+                if advanced {
+                    cursor.offset = end_offset;
+                    let mut offsets = self.read_offsets.lock();
+                    let entry = offsets
+                        .entry(binding.native_thread_id.clone())
+                        .or_insert(cursor);
+                    if entry.epoch == cursor.epoch && end_offset > entry.offset {
+                        entry.offset = end_offset;
+                    }
+                }
+                if events.len() < RELAY_OFFSET_SCAN_LIMIT || !advanced || remaining_scan_pages == 0
+                {
+                    events.clear();
+                    break;
+                }
+                remaining_scan_pages -= 1;
+                (events, end_offset) = self
+                    .manager
+                    .events_from_offset_async(
+                        &binding.native_thread_id,
+                        cursor.offset,
+                        Some(RELAY_OFFSET_SCAN_LIMIT),
+                    )
+                    .await
+                    .map_err(|_| {
+                        "Runtime Chat could not read its native event ledger.".to_string()
+                    })?;
+            }
+            advanced_cursor += 1;
+            let mut thread_batches: Vec<(RuntimeChatProjection, Vec<u64>, usize)> = Vec::new();
+            let mut stopped_early = false;
             for event in events {
-                let key = (binding.native_thread_id.clone(), event.seq);
-                if self.claimed_projections.lock().contains(&key) {
+                if event.seq <= binding.projected_native_seq {
+                    continue;
+                }
+                if claimed_snapshot.contains(&event.seq) {
+                    stopped_early = true;
                     break;
                 }
                 match project_native_event(&binding, &event) {
                     ProjectionDecision::Project(projection) => {
-                        self.claimed_projections.lock().insert(key);
-                        // Return immediately after acquiring the claim. No
-                        // later binding read can fail and accidentally drop a
-                        // previously acquired in-process claim.
-                        return Ok(vec![*projection]);
+                        let mut projection = *projection;
+                        let coalesced = if projection.event == "item.delta"
+                            && projection.payload.get("kind").and_then(Value::as_str)
+                                == Some("agent_message")
+                        {
+                            if let Some((last_proj, last_seqs, last_bytes)) =
+                                thread_batches.last_mut()
+                            {
+                                if last_proj.event == "item.delta"
+                                    && last_proj.virtual_turn_id == projection.virtual_turn_id
+                                    && last_proj.payload.get("kind").and_then(Value::as_str)
+                                        == Some("agent_message")
+                                {
+                                    if let (Some(existing), Some(incoming)) = (
+                                        last_proj.payload.get("delta").and_then(Value::as_str),
+                                        projection.payload.get("delta").and_then(Value::as_str),
+                                    ) {
+                                        let merged = format!("{existing}{incoming}");
+                                        let mut candidate = last_proj.clone();
+                                        candidate.native_seq = projection.native_seq;
+                                        candidate.source_event_id =
+                                            projection.source_event_id.clone();
+                                        candidate.timestamp = projection.timestamp.clone();
+                                        candidate.payload = json!({
+                                            "kind": "agent_message",
+                                            "delta": merged,
+                                        });
+                                        let candidate_bytes =
+                                            estimated_projection_bytes(&candidate);
+                                        if candidate_bytes <= RELAY_DELTA_COALESCE_BYTE_CAP
+                                            && budget.try_grow_last(
+                                                *last_bytes,
+                                                candidate_bytes,
+                                                false,
+                                            )
+                                        {
+                                            *last_proj = candidate;
+                                            *last_bytes = candidate_bytes;
+                                            last_seqs.push(event.seq);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !coalesced {
+                            let integrity = projection_is_integrity_critical(projection.event);
+                            let (ordinary_event_cap, ordinary_byte_cap) = budget.caps(false);
+                            let seq_for_wire = budget.next_seq;
+                            let mut wire_bytes =
+                                encoded_projection_wire_bytes(&projection, seq_for_wire);
+                            if !integrity && ordinary_event_cap > 0 && ordinary_byte_cap > 0 {
+                                let max_single_bytes =
+                                    RELAY_MAX_PROJECTION_ENVELOPE_BYTES.min(ordinary_byte_cap);
+                                if wire_bytes > max_single_bytes {
+                                    if clamp_delta_projection(
+                                        &mut projection,
+                                        seq_for_wire,
+                                        max_single_bytes,
+                                    ) {
+                                        wire_bytes = encoded_projection_wire_bytes(
+                                            &projection,
+                                            seq_for_wire,
+                                        );
+                                    } else if thread_batches.is_empty() {
+                                        self.advance_projection_cursor_async(
+                                            &binding.native_thread_id,
+                                            event.seq,
+                                            None,
+                                        )
+                                        .await?;
+                                        continue;
+                                    } else {
+                                        stopped_early = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            let est_bytes = estimated_projection_bytes(&projection).min(wire_bytes);
+                            if !budget.try_reserve(est_bytes, integrity) {
+                                if thread_batches.is_empty() {
+                                    self.blocked_capacity_waits.lock().insert(
+                                        binding.native_thread_id.clone(),
+                                        (est_bytes, integrity),
+                                    );
+                                }
+                                stopped_early = true;
+                                break;
+                            }
+                            thread_batches.push((projection, vec![event.seq], est_bytes));
+                        }
                     }
                     ProjectionDecision::Skip => {
-                        self.advance_projection_cursor_async(
-                            &binding.native_thread_id,
-                            event.seq,
-                            None,
-                        )
-                        .await?;
+                        if thread_batches.is_empty() {
+                            self.advance_projection_cursor_async(
+                                &binding.native_thread_id,
+                                event.seq,
+                                None,
+                            )
+                            .await?;
+                        }
                     }
-                    ProjectionDecision::WaitForTurnBinding => break,
+                    ProjectionDecision::WaitForTurnBinding => {
+                        stopped_early = true;
+                        break;
+                    }
+                }
+            }
+            if thread_batches.is_empty() {
+                if !stopped_early {
+                    let mut offsets = self.read_offsets.lock();
+                    let entry = offsets
+                        .entry(binding.native_thread_id.clone())
+                        .or_insert(cursor);
+                    if entry.epoch == cursor.epoch && end_offset > entry.offset {
+                        entry.offset = end_offset;
+                    }
+                }
+                continue;
+            }
+            pending_claims.push(PendingClaimBatch {
+                native_thread_id: binding.native_thread_id,
+                thread_batches,
+                stopped_early,
+                end_offset,
+                offset_epoch: cursor.epoch,
+            });
+        }
+        self.scan_binding_cursor.store(
+            (start + advanced_cursor) % total_bindings,
+            Ordering::Relaxed,
+        );
+        if !self.blocked_restored_sources.lock().is_empty() {
+            let latest_bindings = self.state.lock().bindings.clone();
+            let latest_gen = self.journaled_sources_generation.load(Ordering::Acquire);
+            self.clear_exhausted_blocked_restored_sources(&latest_bindings, latest_gen);
+        }
+        {
+            let mut claimed = self.claimed_projections.lock();
+            let mut batches = self.claimed_batches.lock();
+            if self.claim_epoch.load(Ordering::Acquire) != claim_epoch {
+                return Ok(Vec::new());
+            }
+            let state = self.state.lock();
+            for PendingClaimBatch {
+                native_thread_id,
+                thread_batches,
+                stopped_early,
+                end_offset,
+                offset_epoch,
+            } in pending_claims
+            {
+                let live_projected_seq = state
+                    .bindings
+                    .iter()
+                    .find(|binding| {
+                        binding.run_id == authorized_run_id
+                            && binding.native_thread_id == native_thread_id
+                    })
+                    .map(|binding| binding.projected_native_seq);
+                let Some(live_projected_seq) = live_projected_seq else {
+                    continue;
+                };
+                let stale = thread_batches.iter().any(|(_, covered_seqs, _)| {
+                    covered_seqs.iter().any(|seq| {
+                        *seq <= live_projected_seq
+                            || claimed.contains(&(native_thread_id.clone(), *seq))
+                    })
+                });
+                if stale {
+                    continue;
+                }
+                let claim_generation = self.next_claim_generation.fetch_add(1, Ordering::Relaxed);
+                let last_idx = thread_batches.len() - 1;
+                for (idx, (mut projection, covered_seqs, estimated_bytes)) in
+                    thread_batches.into_iter().enumerate()
+                {
+                    projection.claim_generation = claim_generation;
+                    for seq in &covered_seqs {
+                        claimed.insert((native_thread_id.clone(), *seq));
+                    }
+                    batches.insert(
+                        (native_thread_id.clone(), projection.native_seq),
+                        ClaimedProjectionBatch {
+                            covered_seqs,
+                            estimated_bytes,
+                            end_offset: (!stopped_early && idx == last_idx).then_some(end_offset),
+                            offset_epoch,
+                        },
+                    );
+                    out.push(projection);
                 }
             }
         }
-        Ok(Vec::new())
+        Ok(out)
     }
 
     pub(crate) fn mark_projected(
@@ -1027,24 +2162,130 @@ impl RuntimeChatRelayHost {
         virtual_turn_id: &str,
         event: &str,
     ) -> Result<(), String> {
-        self.claimed_projections
-            .lock()
-            .remove(&(native_thread_id.to_string(), native_seq));
-        self.advance_projection_cursor(
+        self.blocked_capacity_waits.lock().remove(native_thread_id);
+        let result = self.advance_projection_cursor(
             native_thread_id,
             native_seq,
             (event == "turn.completed").then_some(virtual_turn_id),
-        )
+        );
+        let batch = self
+            .claimed_batches
+            .lock()
+            .remove(&(native_thread_id.to_string(), native_seq));
+        let has_earlier_claims = {
+            let mut claimed = self.claimed_projections.lock();
+            if let Some(batch) = &batch {
+                for seq in &batch.covered_seqs {
+                    claimed.remove(&(native_thread_id.to_string(), *seq));
+                }
+            }
+            claimed.remove(&(native_thread_id.to_string(), native_seq));
+            claimed
+                .iter()
+                .any(|(thread, seq)| thread == native_thread_id && *seq < native_seq)
+        };
+        if result.is_ok()
+            && !has_earlier_claims
+            && let Some(ClaimedProjectionBatch {
+                end_offset: Some(offset),
+                offset_epoch,
+                ..
+            }) = batch
+        {
+            let mut offsets = self.read_offsets.lock();
+            let entry = offsets
+                .entry(native_thread_id.to_string())
+                .or_insert(ThreadReadCursor {
+                    offset: 0,
+                    epoch: offset_epoch,
+                });
+            if entry.epoch == offset_epoch && offset > entry.offset {
+                entry.offset = offset;
+            }
+        }
+        result
     }
 
     pub(crate) fn release_projection(&self, native_thread_id: &str, native_seq: u64) {
-        self.claimed_projections
-            .lock()
-            .remove(&(native_thread_id.to_string(), native_seq));
+        self.blocked_capacity_waits.lock().remove(native_thread_id);
+        let batch = {
+            let mut batches = self.claimed_batches.lock();
+            let removed = batches.remove(&(native_thread_id.to_string(), native_seq));
+            for ((thread, seq), other) in batches.iter_mut() {
+                if thread == native_thread_id && *seq > native_seq {
+                    other.end_offset = None;
+                }
+            }
+            removed
+        };
+        let mut claimed = self.claimed_projections.lock();
+        if let Some(batch) = batch {
+            for seq in batch.covered_seqs {
+                claimed.remove(&(native_thread_id.to_string(), seq));
+            }
+        }
+        claimed.remove(&(native_thread_id.to_string(), native_seq));
+    }
+
+    pub(crate) fn release_projections_from(
+        &self,
+        native_thread_id: &str,
+        min_native_seq: u64,
+        claim_generation: u64,
+    ) {
+        self.blocked_capacity_waits.lock().remove(native_thread_id);
+        if claim_generation > 0 {
+            let mut min_valid = self.min_valid_claim_generation.lock();
+            let next_valid = claim_generation.saturating_add(1);
+            min_valid
+                .entry(native_thread_id.to_string())
+                .and_modify(|current| *current = (*current).max(next_valid))
+                .or_insert(next_valid);
+        }
+        let mut to_release = Vec::new();
+        {
+            let mut batches = self.claimed_batches.lock();
+            let keys: Vec<(String, u64)> = batches
+                .keys()
+                .filter(|(thread, seq)| thread == native_thread_id && *seq >= min_native_seq)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(batch) = batches.remove(&key) {
+                    to_release.push((key.1, batch));
+                }
+            }
+        }
+        let mut claimed = self.claimed_projections.lock();
+        for (seq, batch) in to_release {
+            for covered in batch.covered_seqs {
+                claimed.remove(&(native_thread_id.to_string(), covered));
+            }
+            claimed.remove(&(native_thread_id.to_string(), seq));
+        }
+        claimed.remove(&(native_thread_id.to_string(), min_native_seq));
+    }
+
+    pub(crate) fn is_stale_projection(
+        &self,
+        native_thread_id: &str,
+        claim_generation: u64,
+    ) -> bool {
+        claim_generation > 0
+            && self
+                .min_valid_claim_generation
+                .lock()
+                .get(native_thread_id)
+                .is_some_and(|min_valid| claim_generation < *min_valid)
     }
 
     pub(crate) fn release_all_projection_claims(&self) {
-        self.claimed_projections.lock().clear();
+        let mut claimed = self.claimed_projections.lock();
+        let mut batches = self.claimed_batches.lock();
+        self.claim_epoch.fetch_add(1, Ordering::AcqRel);
+        batches.clear();
+        claimed.clear();
+        self.min_valid_claim_generation.lock().clear();
     }
 
     #[cfg(test)]
@@ -1067,6 +2308,42 @@ impl RuntimeChatRelayHost {
         self.claimed_projections
             .lock()
             .contains(&(native_thread_id.to_string(), native_seq))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_journaled_source_id_for_tests(&self, source_event_id: &str) -> bool {
+        self.journaled_source_ids.lock().contains(source_event_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_state_persist_failures_for_tests(&self, count: usize) {
+        inject_state_persist_failures(&self.state_path, count);
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn create_native_thread_for_tests(&self) -> String {
+        self.manager
+            .create_thread(CreateThreadRequest::default())
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn append_native_delta_for_tests(&self, native_thread_id: &str, delta: &str) {
+        let runtime_dir = self.state_path.parent().unwrap().join("runtime");
+        let store =
+            codewhale_engine::runtime_threads::RuntimeThreadStore::open(runtime_dir).unwrap();
+        store
+            .append_event(
+                native_thread_id,
+                Some("turn_test_fixture"),
+                None,
+                "item.delta",
+                json!({ "kind": "agent_message", "delta": delta }),
+            )
+            .await
+            .unwrap();
     }
 
     #[cfg(test)]
@@ -1473,57 +2750,6 @@ impl RuntimeChatControlScope {
     }
 }
 
-fn validate_existing_binding(
-    binding: &RelayThreadBinding,
-    command: &RuntimeChatPrompt,
-    operation_fingerprint: &str,
-    system_prompt_fingerprint: Option<&str>,
-) -> Result<(), String> {
-    if binding.model != command.model
-        || binding.run_id != command.run_id
-        || binding.model_provider != command.model_provider
-        || binding.model_provider_id != command.model_provider_id
-    {
-        return Err("The Runtime Chat thread is pinned to a different provider route.".to_string());
-    }
-    if command.system_prompt.is_some()
-        && (binding.first_operation_fingerprint != operation_fingerprint
-            || binding.system_prompt_fingerprint.as_deref() != system_prompt_fingerprint)
-    {
-        return Err(
-            "Runtime Chat system instructions are allowed only on the first turn.".to_string(),
-        );
-    }
-    Ok(())
-}
-
-fn resolve_interrupt_target(
-    state: &RelayState,
-    run_id: &str,
-    scope: &RuntimeChatControlScope,
-    virtual_turn_id: &str,
-) -> Result<(String, String), String> {
-    let binding = state
-        .bindings
-        .iter()
-        .find(|binding| {
-            binding.runtime_binding_id == scope.runtime_binding_id
-                && binding.virtual_thread_id == scope.runtime_thread_id
-        })
-        .ok_or_else(|| "The Runtime Chat interrupt binding is unknown.".to_string())?;
-    if binding.run_id != run_id {
-        return Err("The Runtime Chat interrupt binding belongs to another run.".to_string());
-    }
-    let turn = binding
-        .turns
-        .get(virtual_turn_id)
-        .ok_or_else(|| "The Runtime Chat interrupt turn is unknown.".to_string())?;
-    Ok((
-        binding.native_thread_id.clone(),
-        turn.native_turn_id.clone(),
-    ))
-}
-
 pub(crate) fn dedicated_chat_system_prompt(account_instructions: Option<&str>) -> String {
     match account_instructions
         .map(str::trim)
@@ -1533,230 +2759,6 @@ pub(crate) fn dedicated_chat_system_prompt(account_instructions: Option<&str>) -
             "{ISOLATED_CHAT_SYSTEM_PROMPT}\n\n<account_chat_instructions>\n{instructions}\n</account_chat_instructions>"
         ),
         None => ISOLATED_CHAT_SYSTEM_PROMPT.to_string(),
-    }
-}
-
-enum ProjectionDecision {
-    Project(Box<RuntimeChatProjection>),
-    Skip,
-    WaitForTurnBinding,
-}
-
-fn project_native_event(
-    binding: &RelayThreadBinding,
-    event: &RuntimeEventRecord,
-) -> ProjectionDecision {
-    let Some(native_turn_id) = event.turn_id.as_deref() else {
-        return ProjectionDecision::Skip;
-    };
-    let Some((virtual_turn_id, turn_binding)) = binding
-        .turns
-        .iter()
-        .find(|(_, turn)| turn.native_turn_id == native_turn_id)
-    else {
-        return ProjectionDecision::WaitForTurnBinding;
-    };
-    let base = || RuntimeChatProjection {
-        run_id: binding.run_id.clone(),
-        native_thread_id: binding.native_thread_id.clone(),
-        native_seq: event.seq,
-        source_event_id: source_event_id(&binding.native_thread_id, event.seq),
-        virtual_thread_id: binding.virtual_thread_id.clone(),
-        virtual_turn_id: virtual_turn_id.clone(),
-        event: "",
-        timestamp: event.timestamp.to_rfc3339(),
-        payload: Value::Null,
-    };
-    match event.event.as_str() {
-        "turn.started" => {
-            let mut projection = base();
-            projection.event = "turn.started";
-            projection.payload = json!({
-                "turn": {
-                    "model": event.payload.pointer("/turn/effective_model")
-                        .and_then(Value::as_str)
-                        .unwrap_or(binding.model.as_str()),
-                    "mode": "chat",
-                },
-            });
-            ProjectionDecision::Project(Box::new(projection))
-        }
-        "item.delta"
-            if event.payload.get("kind").and_then(Value::as_str) == Some("agent_message") =>
-        {
-            let Some(delta) = event.payload.get("delta").and_then(Value::as_str) else {
-                return ProjectionDecision::Skip;
-            };
-            let mut projection = base();
-            projection.event = "item.delta";
-            projection.payload = json!({ "kind": "agent_message", "delta": delta });
-            ProjectionDecision::Project(Box::new(projection))
-        }
-        "item.completed" => {
-            let Some(expected_fingerprint) = turn_binding.review_request_fingerprint.as_deref()
-            else {
-                return ProjectionDecision::Skip;
-            };
-            let Some(item) = event.payload.get("item") else {
-                return ProjectionDecision::Skip;
-            };
-            let Some(metadata) = item.get("metadata") else {
-                return ProjectionDecision::Skip;
-            };
-            let Some(operation) = metadata.get("review_operation") else {
-                return ProjectionDecision::Skip;
-            };
-            if item.get("kind").and_then(Value::as_str) != Some("tool_call")
-                || item.get("status").and_then(Value::as_str) != Some("completed")
-                || metadata.get("tool_name").and_then(Value::as_str) != Some("review")
-                || metadata.get("is_error").and_then(Value::as_bool) != Some(false)
-                || !metadata
-                    .get("tool_result_for")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.is_empty())
-                || operation.get("version").and_then(Value::as_u64) != Some(1)
-                || operation.get("source").and_then(Value::as_str) != Some("codewhale.review_core")
-                || operation.get("request_fingerprint").and_then(Value::as_str)
-                    != Some(expected_fingerprint)
-                || operation.get("complete").and_then(Value::as_bool) != Some(true)
-                || operation.get("outcome").and_then(Value::as_str) != Some("completed")
-            {
-                return ProjectionDecision::Skip;
-            }
-            let Some(detail) = item.get("detail").and_then(Value::as_str).filter(|value| {
-                value.len() <= codewhale_engine::core::engine::review::MAX_RESULT_BYTES
-            }) else {
-                return ProjectionDecision::Skip;
-            };
-            let Ok(output) = serde_json::from_str::<Value>(detail) else {
-                return ProjectionDecision::Skip;
-            };
-            let mut projection = base();
-            projection.event = "review.completed";
-            projection.payload = json!({ "review": { "operation": operation, "output": output } });
-            ProjectionDecision::Project(Box::new(projection))
-        }
-        "turn.completed" => {
-            let turn = event
-                .payload
-                .get("turn")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let status = turn
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("failed");
-            let mut projection = base();
-            projection.event = "turn.completed";
-            projection.payload = json!({
-                "turn": {
-                    "status": status,
-                    "usage": turn.get("usage").cloned().unwrap_or_else(|| json!({})),
-                    "effective_model": turn.get("effective_model").and_then(Value::as_str)
-                        .unwrap_or(binding.model.as_str()),
-                    "effective_provider": turn.get("effective_provider").and_then(Value::as_str)
-                        .unwrap_or(binding.model_provider.as_str()),
-                    "effective_billing_surface": turn.get("effective_billing_surface")
-                        .and_then(Value::as_str).unwrap_or("provider_byok"),
-                    "effective_billing_mode": turn.get("effective_billing_mode")
-                        .and_then(Value::as_str).unwrap_or("local"),
-                },
-            });
-            ProjectionDecision::Project(Box::new(projection))
-        }
-        _ => ProjectionDecision::Skip,
-    }
-}
-
-fn validate_owner_component(value: &str, label: &str) -> Result<(), String> {
-    if value.trim() != value || value.is_empty() || value.len() > 512 || value.contains('\0') {
-        return Err(format!("The Runtime Chat {label} owner is invalid."));
-    }
-    Ok(())
-}
-
-fn scoped_private_dir(root: &Path, target_ref: &str, session_id: &str) -> PathBuf {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codewhale.runtime-chat-scope.v1\0");
-    hasher.update(target_ref.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(session_id.as_bytes());
-    root.join(format!("scope-{}", hex_digest(hasher.finalize())))
-}
-
-fn owner_scope_fingerprint(account_ref: &str, target_ref: &str, session_id: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codewhale.runtime-chat-owner.v1\0");
-    hasher.update(account_ref.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(target_ref.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(session_id.as_bytes());
-    hex_digest(hasher.finalize())
-}
-
-fn bind_owner_scope(state: &mut RelayState, owner: &str) -> Result<(), String> {
-    validate_fingerprint(owner)
-        .map_err(|_| "The Runtime Chat account owner is invalid.".to_string())?;
-    match state.owner_scope_fingerprint.as_deref() {
-        Some(existing) if existing == owner => Ok(()),
-        Some(_) => Err("This Runtime Chat session belongs to another account.".to_string()),
-        None if state.bindings.is_empty() => {
-            state.owner_scope_fingerprint = Some(owner.to_string());
-            Ok(())
-        }
-        None => Err("The saved Runtime Chat state has no trusted account owner.".to_string()),
-    }
-}
-
-fn source_event_id(native_thread_id: &str, native_seq: u64) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codewhale.runtime-chat-source-event.v1\0");
-    hasher.update(native_thread_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(native_seq.to_be_bytes());
-    format!("native_event_{}", hex_digest(hasher.finalize()))
-}
-
-fn reserved_native_turn_id(
-    native_thread_id: &str,
-    runtime_binding_id: &str,
-    virtual_turn_id: &str,
-    operation_fingerprint: &str,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codewhale.runtime-chat-native-turn.v1\0");
-    hasher.update(native_thread_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(runtime_binding_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(virtual_turn_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(operation_fingerprint.as_bytes());
-    format!("turn_{}", hex_digest(hasher.finalize()))
-}
-
-fn hex_digest(digest: impl AsRef<[u8]>) -> String {
-    digest
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn canonical_json_value(value: &Value) -> Value {
-    match value {
-        Value::Array(values) => Value::Array(values.iter().map(canonical_json_value).collect()),
-        Value::Object(values) => {
-            let mut keys = values.keys().collect::<Vec<_>>();
-            keys.sort_unstable();
-            let mut canonical = serde_json::Map::new();
-            for key in keys {
-                canonical.insert(key.clone(), canonical_json_value(&values[key]));
-            }
-            Value::Object(canonical)
-        }
-        _ => value.clone(),
     }
 }
 
@@ -2848,4 +3850,6 @@ mod tests {
         command.model = "auto".into();
         assert!(command.validate_shape().is_err());
     }
+
+    mod relay_throughput_tests;
 }
