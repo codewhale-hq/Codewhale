@@ -44,7 +44,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 **Contributions**
 
 - **[Anirban-Majumder](https://github.com/Anirban-Majumder)** — separated Fleet routes from the main server module ([#7971](https://github.com/codewhale-hq/Codewhale/pull/7971)).
-- **[Ciastekbatak](https://github.com/Ciastekbatak)** — sped up file search and suggestions for edits that fail to match ([#7976](https://github.com/codewhale-hq/Codewhale/pull/7976), [#7977](https://github.com/codewhale-hq/Codewhale/pull/7977)).
+- **[Ciastekbatak](https://github.com/Ciastekbatak)** — sped up file search and suggestions for edits that fail to match, and batched Git checks when undoing a turn ([#7976](https://github.com/codewhale-hq/Codewhale/pull/7976), [#7977](https://github.com/codewhale-hq/Codewhale/pull/7977), [#7985](https://github.com/codewhale-hq/Codewhale/pull/7985)).
 - **[Cowboy9110](https://github.com/Cowboy9110)** — reduced the cost of measuring snapshot storage ([#7975](https://github.com/codewhale-hq/Codewhale/pull/7975)).
 - **[gaord](https://github.com/gaord)** — made conversation lists load faster ([#7966](https://github.com/codewhale-hq/Codewhale/pull/7966)).
 - **[NieZhuZhu](https://github.com/NieZhuZhu)** — improved webhook retries, multiline skill headers and DingTalk recovery ([#7967](https://github.com/codewhale-hq/Codewhale/pull/7967), [#7969](https://github.com/codewhale-hq/Codewhale/pull/7969), [#7970](https://github.com/codewhale-hq/Codewhale/pull/7970)).
