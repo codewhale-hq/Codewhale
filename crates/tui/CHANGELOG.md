@@ -345,6 +345,7 @@ Codewhale v0.10.6 follows the initial release with a wave of reliability and pol
 - Opening a finished worker's session shows what it did, and messages you send there continue from that work.
 - Sending, retrying or forking in a worker's own chat, automatic follow-ups there, and changes to that chat's settings now stay within the permissions of the chat that started the worker. Messages you send in a Fleet worker's chat ask for approval. Runs that Fleet itself starts, wakes or revives are unchanged.
 - A Xiaomi MiMo pay-as-you-go route now reports a missing API key instead of accepting a token-plan environment variable and failing at the provider ([#7919](https://github.com/codewhale-hq/Codewhale/issues/7919)).
+- Terminals limited to 16 colors now show bright pastel text in the intended hue. These colors could also crash development builds. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7989](https://github.com/codewhale-hq/Codewhale/pull/7989)).
 
 ### Security
 
@@ -372,6 +373,7 @@ Codewhale v0.10.6 follows the initial release with a wave of reliability and pol
 - A Runtime started with `--insecure-no-auth` no longer accepts requests from other web pages open in your browser, including local development servers on ports 3000, 1420 and 5173. To let one of your own pages connect, list it with `--cors-origin`, or keep authentication on. Command-line tools and scripts are unaffected. Thanks [@Root-Shashank](https://github.com/Root-Shashank).
 - Commands whose quoting or spacing your shell could read differently now go to review instead of running automatically. Codewhale checks this against the shell it will use, including PowerShell, Command Prompt, Git Bash, fish and Nushell. Saved rules that allow a command follow the same check. On Windows, reading a file from another computer (`\\server\share`) goes to review too.
 - The DingTalk, Feishu and WeCom chat bridges use `axios` 1.22.0 to pick up its latest security fixes.
+- The network policy check now honors a newly blocked host even if the session previously approved it. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7990](https://github.com/codewhale-hq/Codewhale/pull/7990)).
 
 ### Known issues
 
