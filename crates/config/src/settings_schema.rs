@@ -1467,6 +1467,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         "0",
         None,
     ),
+    def("stream.server_error_retries", SettingKind::Int, "0", None),
     def("stream.chunk_timeout_secs", SettingKind::Int, "900", None),
     def("stream.max_resumes", SettingKind::Int, "3", None),
     def(

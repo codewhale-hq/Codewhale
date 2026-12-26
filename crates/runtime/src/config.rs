@@ -515,6 +515,7 @@ pub struct StreamConfig {
     pub open_timeout_secs: Option<u64>,
     pub open_retries: Option<u32>,
     pub unknown_outcome_retries: Option<u32>,
+    pub server_error_retries: Option<u32>,
     pub chunk_timeout_secs: Option<u64>,
     pub force_http1: Option<bool>,
     pub max_resumes: Option<u32>,
@@ -6464,18 +6465,15 @@ impl Config {
             return Ok((configured, format!("config file ({config_source})")));
         }
 
-        // 1b. A route can explicitly bind an environment variable by name via
-        // `[providers.<name>] api_key_env = "..."`. This remains safe for a
-        // custom endpoint because the binding belongs to that route; ambient
-        // provider variables below do not.
-        //
-        // For a custom provider, a binding that names an unset (or empty)
-        // variable is a broken credential contract, not a keyless route: fail
-        // loudly with the route-scoped fix instead of silently degrading to
-        // the self-hosted loopback keyless fallback below (#5104). Without
-        // this, an `api_key_env` route on a loopback host dispatched
-        // unauthenticated while the operator believed credentials were wired,
-        // and the composer-side preflight recovery never saw an error.
+        // 1b. A route can bind an environment variable by name via
+        // `[providers.<name>] api_key_env = "..."`. That is safe for a custom
+        // endpoint because the binding belongs to the route; ambient provider
+        // variables below do not. Naming an unset (or empty) variable is a
+        // broken credential contract, not a keyless route: fail loudly with the
+        // route-scoped fix instead of silently degrading to the loopback
+        // keyless fallback below (#5104), where an `api_key_env` route
+        // dispatched unauthenticated while the operator believed credentials
+        // were wired and the composer-side preflight never saw an error.
         if provider == ProviderKind::Custom
             && let Some(env_name) = bound_provider_api_key_env_name(self, &identity)
         {
@@ -6780,16 +6778,13 @@ impl Config {
             .or_else(default_memory_path)
             .unwrap_or_else(|| PathBuf::from("./memory.md"));
         if self.memory_backend() == MemoryBackend::Native {
-            // The configured value is historically a *legacy single-file*
-            // path (`$CODEWHALE_HOME/memory.md`), and the native store lives
-            // beside it. Deriving from the parent is therefore right for the
-            // default and for anyone still carrying the old setting.
-            //
-            // But someone who points `memory_path` at a native store — the
-            // obvious reading of the name — used to get a second one nested
-            // inside it (`…/memory/global/memory/global/MEMORY.md`), silently
-            // writing somewhere other than the file they named. Honour an
-            // already-native path as itself.
+            // The configured value is historically a *legacy single-file* path
+            // (`$CODEWHALE_HOME/memory.md`) with the native store beside it, so
+            // deriving from the parent suits the default and old settings. But
+            // pointing `memory_path` at a native store — the obvious reading of
+            // the name — used to nest a second store inside it
+            // (`…/memory/global/memory/global/MEMORY.md`), writing somewhere
+            // other than the file named. Honour an already-native path as itself.
             if crate::native_memory::NativeMemoryStore::from_global_path(&legacy_path).is_some() {
                 return legacy_path;
             }
@@ -7446,6 +7441,7 @@ impl Config {
                 .or_else(|| tui.and_then(|cfg| cfg.stream_max_errors)),
             stream.and_then(|cfg| cfg.open_retries),
             stream.and_then(|cfg| cfg.unknown_outcome_retries),
+            stream.and_then(|cfg| cfg.server_error_retries),
         )
     }
 
@@ -7532,6 +7528,7 @@ impl Config {
             open_timeout_secs: Some(self.stream_open_timeout().as_secs()),
             open_retries: Some(limits.open_retries),
             unknown_outcome_retries: Some(limits.unknown_outcome_retries),
+            server_error_retries: Some(limits.server_error_retries),
             chunk_timeout_secs: Some(self.stream_chunk_timeout_secs()),
             force_http1: Some(self.force_http1()),
             max_resumes: Some(limits.max_resumes),
@@ -10227,6 +10224,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
             (Some(base), Some(over)) => Some(StreamConfig {
                 open_timeout_secs: over.open_timeout_secs.or(base.open_timeout_secs),
                 open_retries: over.open_retries.or(base.open_retries),
+                server_error_retries: over.server_error_retries.or(base.server_error_retries),
                 unknown_outcome_retries: over
                     .unknown_outcome_retries
                     .or(base.unknown_outcome_retries),
