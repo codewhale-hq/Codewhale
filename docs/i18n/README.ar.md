@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ cargo install codewhale-cli --locked                              # builds from 
 في الطرفية:
 
 1. احفظ عملك عبر commit أو stash، ثم شغّل `codewhale` من جذر مستودع git.
-2. شغّل `/provider` (أو اضغط `F3`) لاختيار مزوّد، ولصق مفتاح API، واختيار نموذج. DeepSeek هو الافتراضي؛ وإذا لم يكن هناك مفتاح مُعَدّ وكان خادم Ollama محلي يستجيب، فسيعرض Codewhale نماذجه عند أول رسالة لك.
+2. شغّل `/connect` لتسجيل الدخول إلى Codewhale، أو استخدام حساب أو مفتاح API لديك بالفعل، أو استخدام نموذج على هذا الكمبيوتر. يمكنك التغيير لاحقًا عبر `/provider` أو `F3`.
 3. أعطه مهمة:
 
 ```text
@@ -101,7 +101,7 @@ Fix the failing tests and explain what changed.
 codewhale config set telemetry false
 ```
 
-عند التشغيل يتحقق Codewhale أيضًا من وجود إصدار جديد على GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` للتخطي) ويحدّث كتالوج النماذج العام `models.dev` كل 24 ساعة (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` أو `[catalog] auto_refresh = false` للتخطي؛ ويُعطّل تلقائيًا في بيئات CI وعند تفعيل `DO_NOT_TRACK`). التفاصيل: [ترتيب التفويض](../AUTHORIZATION_ORDER.md)، [العزل](../SANDBOX.md)، و[القياس عن بُعد](../TELEMETRY.md).
+عند التشغيل يتحقق Codewhale أيضًا من وجود إصدار جديد على GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` للتخطي) ويتحقق كل ساعة تقريبًا من وجود نماذج جديدة على `codewhale.net`، أو `models.dev` عندما يتعذر عليه الرد (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` أو `[catalog] auto_refresh = false` للتخطي؛ ويُعطّل تلقائيًا في بيئات CI وعند تفعيل `DO_NOT_TRACK`). التفاصيل: [ترتيب التفويض](../AUTHORIZATION_ORDER.md)، [العزل](../SANDBOX.md)، و[القياس عن بُعد](../TELEMETRY.md).
 
 ## التوثيق
 

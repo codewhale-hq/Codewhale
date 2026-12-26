@@ -377,6 +377,11 @@ Anything else becomes `<redacted>`, runs of redactions collapse, and the result
 is truncated. Ordinary diagnostic sentences survive intact; hostile ones become
 a generic shape.
 
+One failure is Codewhale's own text rather than error text. When the model is
+known not to support tools, the detail is the same translated sentence a real
+turn shows. It names the model, through the label allowlist above, and points
+to `/model`.
+
 Endpoints are published two ways only: a bounded host class (`http loopback`
 or `https remote sha256:<12 hex>`) and a SHA-256 fingerprint of the full URL
 for "same endpoint?" comparisons. A remote authority is always digested — it

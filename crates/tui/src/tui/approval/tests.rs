@@ -1204,12 +1204,37 @@ fn test_approval_view_navigation() {
 }
 
 #[test]
+fn permission_hints_never_cut_the_command() {
+    let command = format!("printf {}", "a".repeat(68));
+    let view = ApprovalView::new(ApprovalRequest::new(
+        "test-id",
+        "exec_shell",
+        "Run a shell command",
+        &json!({ "command": command }),
+        "tool:exec_shell",
+    ));
+    let mut shown_long = false;
+    let mut shown_short = false;
+    for width in 80..=220 {
+        let screen = render_lines(&view, width, 40).join("\n");
+        let long = screen.contains("changes when Codewhale asks");
+        let short = screen.contains("Shift+Tab Permissions");
+        shown_long |= long;
+        shown_short |= short;
+        if long || short {
+            assert!(screen.contains(&command), "width {width}:\n{screen}");
+        }
+    }
+    assert!(shown_long && shown_short);
+}
+
+#[test]
 fn permission_shortcut_and_full_access_choice_leave_the_approval_pending() {
     let mut view = ApprovalView::new(benign_request());
     assert!(
         render_lines(&view, 120, 40)
             .join("\n")
-            .contains("Shift+Tab Permissions")
+            .contains("Shift+Tab changes when Codewhale asks")
     );
     for code in [KeyCode::BackTab, KeyCode::Tab] {
         assert!(matches!(
@@ -1368,14 +1393,14 @@ fn save_shortcuts_fail_closed_while_the_save_preview_is_off_screen() {
         menu_lines.contains(".codewhale/permissions.toml"),
         "{menu_lines}"
     );
-    assert_eq!(saves(&mut view), [true, false, true, true]);
+    assert_eq!(saves(&mut view), [true, false, false, true]);
 
     view.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
-    assert_eq!(saves(&mut view), [true, true, true, true]);
+    assert_eq!(saves(&mut view), [true, true, false, true]);
 
     let lines = render_lines(&view, 40, 1).join("\n");
     assert!(!lines.contains(".codewhale/permissions.toml"), "{lines}");
-    assert_eq!(saves(&mut view), [false, true, true, false], "{lines}");
+    assert_eq!(saves(&mut view), [false, true, false, false], "{lines}");
 
     let short_lines = render_lines(&view, 40, 5).join("\n");
     assert!(
@@ -1384,7 +1409,7 @@ fn save_shortcuts_fail_closed_while_the_save_preview_is_off_screen() {
     );
     assert_eq!(
         saves(&mut view),
-        [false, true, true, false],
+        [false, true, false, false],
         "{short_lines}"
     );
 
@@ -1394,13 +1419,13 @@ fn save_shortcuts_fail_closed_while_the_save_preview_is_off_screen() {
             wide.contains(".codewhale/permissions.toml"),
             "width={width}: {wide}"
         );
-        assert_eq!(saves(&mut view), [true, true, true, true], "width={width}");
+        assert_eq!(saves(&mut view), [true, true, false, true], "width={width}");
     }
 
     render_lines(&view, 120, 40);
     view.handle_key(create_key_event(KeyCode::Tab));
     render_lines(&view, 120, 40);
-    assert_eq!(saves(&mut view), [false, true, true, false]);
+    assert_eq!(saves(&mut view), [false, true, false, false]);
 }
 
 #[test]
@@ -1546,6 +1571,54 @@ fn at(base: std::time::Instant, millis: u64) -> std::time::Instant {
 }
 
 #[test]
+fn typing_that_a_card_interrupts_does_not_answer_it() {
+    for request in one_request_per_card_shape() {
+        let mut view = guarded_view(request);
+        for typed in "yes, a pass".chars() {
+            assert!(
+                matches!(
+                    view.handle_key(create_key_event(KeyCode::Char(typed))),
+                    ViewAction::None
+                ) || "dDmMjkg".contains(typed),
+                "{typed:?} answered a card that had only just appeared"
+            );
+        }
+        view.answerable_since = long_ago();
+        view.last_char_key_at = long_ago();
+        assert!(is_approved(
+            &view.handle_key(create_key_event(KeyCode::Char('y')))
+        ));
+    }
+}
+
+#[test]
+fn typing_that_a_card_interrupts_does_not_move_it_or_open_its_scopes() {
+    let mut requests = one_request_per_card_shape();
+    requests.push(shell_request().answered_once_on("cloud computer".to_string()));
+    for request in requests {
+        for typed in ['j', 'J', 'k', 'K', 'm', 'M'] {
+            let mut view = guarded_view(request.clone());
+            assert!(matches!(
+                view.handle_key(create_key_event(KeyCode::Char(typed))),
+                ViewAction::None
+            ));
+            assert_eq!(
+                view.current_option(),
+                ApprovalOption::ApproveOnce,
+                "{typed:?} moved the selection"
+            );
+            assert!(!view.scopes_open, "{typed:?} opened the scopes");
+        }
+
+        let mut settled = guarded_view(request);
+        settled.answerable_since = long_ago();
+        settled.last_char_key_at = long_ago();
+        settled.handle_key(create_key_event(KeyCode::Char('j')));
+        assert_ne!(settled.current_option(), ApprovalOption::ApproveOnce);
+    }
+}
+
+#[test]
 fn enter_does_not_allow_a_card_that_only_just_became_answerable() {
     for request in one_request_per_card_shape() {
         let mut untouched = guarded_view(request.clone());
@@ -1611,6 +1684,12 @@ fn held_enter_never_allows() {
     ));
 
     let mut explicit = guarded_view(shell_request());
+    assert!(matches!(
+        explicit.handle_key(create_key_event(KeyCode::Char('y'))),
+        ViewAction::None
+    ));
+    explicit.answerable_since = long_ago();
+    explicit.last_char_key_at = long_ago();
     assert!(is_approved(
         &explicit.handle_key(create_key_event(KeyCode::Char('y')))
     ));
@@ -1742,14 +1821,27 @@ fn tiny_localized_approval_keeps_every_action_and_hitbox() {
 }
 
 #[test]
-fn benign_a_two_approves_for_session() {
+fn benign_a_selects_session_until_enter_or_escape() {
     let closed_two =
         ApprovalView::new(benign_request()).handle_key(create_key_event(KeyCode::Char('2')));
     assert!(matches!(closed_two, ViewAction::None));
 
     for code in [KeyCode::Char('a'), KeyCode::Char('A')] {
         let mut view = ApprovalView::new(benign_request());
-        let action = view.handle_key(create_key_event(code));
+        assert!(matches!(
+            view.handle_key(create_key_event(code)),
+            ViewAction::None
+        ));
+        assert!(view.scopes_open);
+        assert_eq!(view.current_option(), ApprovalOption::ApproveAlways);
+        let mut back = view.clone();
+        assert!(matches!(
+            back.handle_key(create_key_event(KeyCode::Esc)),
+            ViewAction::None
+        ));
+        assert!(!back.scopes_open);
+        render_lines(&view, 120, 40);
+        let action = view.handle_key(create_key_event(KeyCode::Enter));
         assert!(
             matches!(
                 action,
@@ -2199,7 +2291,20 @@ fn destructive_a_requires_details_before_approving_for_session() {
             ViewAction::None
         ));
         view.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
-        let action = view.handle_key(create_key_event(code));
+        assert!(matches!(
+            view.handle_key(create_key_event(code)),
+            ViewAction::None
+        ));
+        assert!(view.scopes_open);
+        assert_eq!(view.current_option(), ApprovalOption::ApproveAlways);
+        let mut back = view.clone();
+        assert!(matches!(
+            back.handle_key(create_key_event(KeyCode::Esc)),
+            ViewAction::None
+        ));
+        assert!(!back.scopes_open);
+        render_lines(&view, 120, 40);
+        let action = view.handle_key(create_key_event(KeyCode::Enter));
         assert!(
             matches!(
                 action,
@@ -3543,4 +3648,187 @@ fn kit_decision_band_never_paints_outside_its_region() {
             }
         }
     }
+}
+
+#[test]
+fn an_agent_request_shows_the_command_or_the_agents_title() {
+    let command = ApprovalRequest::new(
+        "approval-1",
+        "mistral-vibe:execute",
+        "Run touch",
+        &json!({"command": "touch notes.txt"}),
+        "approval-1",
+    );
+    let (verb, subject, _) = command.docked_parts(Locale::En);
+    assert_eq!(
+        (verb.as_str(), subject.as_str()),
+        ("Run", "touch notes.txt")
+    );
+    assert!(
+        command
+            .prominent_detail_items(Locale::En)
+            .iter()
+            .any(|detail| detail.label == "Command" && detail.value == "touch notes.txt")
+    );
+
+    let mut bare = ApprovalRequest::new(
+        "approval-2",
+        "mistral-vibe:other",
+        "Delete the build folder",
+        &serde_json::Value::Null,
+        "approval-2",
+    );
+    bare.lead_with_agent_title("Delete the build folder");
+    assert_eq!(bare.docked_parts(Locale::En).1, "Delete the build folder");
+    assert_eq!(
+        bare.summary_for_locale(Locale::Ja),
+        "Delete the build folder"
+    );
+}
+
+#[test]
+fn an_agent_command_is_shown_with_its_separate_arguments() {
+    let params = json!({"command": "rm", "args": ["-rf", "/tmp/build output"]});
+    let request = ApprovalRequest::new(
+        "approval-1",
+        "mistral-vibe:execute",
+        "Run rm",
+        &params,
+        "approval-1",
+    );
+    let shown = "rm -rf '/tmp/build output'";
+    assert_eq!(request.docked_parts(Locale::En).1, shown);
+    assert_eq!(request.receipt_subject(), shown);
+    for locale in [Locale::En, Locale::Ja] {
+        assert!(request.summary_for_locale(locale).contains(shown));
+    }
+    assert!(
+        request
+            .prominent_detail_items(Locale::En)
+            .iter()
+            .any(|detail| detail.label == "Command" && detail.value == shown)
+    );
+    assert_eq!(request.params, params);
+}
+
+#[test]
+fn an_argument_that_is_not_a_string_keeps_the_others_shown() {
+    let params = json!({"command": "run", "args": ["-n", 5, true, {"a": 1}]});
+    assert_eq!(
+        command_with_args(&params).as_deref(),
+        Some(r#"run -n 5 true '{"a":1}'"#)
+    );
+}
+
+#[test]
+fn arguments_that_are_not_a_list_are_still_shown() {
+    for (args, shown) in [
+        (json!("push --force"), Some("git push --force")),
+        (json!({"a": 1}), Some(r#"git {"a":1}"#)),
+        (json!(" "), None),
+        (json!(null), None),
+        (json!([]), None),
+    ] {
+        let params = json!({"command": "git", "args": args});
+        assert_eq!(command_with_args(&params).as_deref(), shown);
+    }
+    for (params, shown) in [
+        (
+            json!({"command": null, "cmd": "git", "args": ["push", "--force"]}),
+            "git push --force",
+        ),
+        (
+            json!({"command": ["git", "push"], "args": ["--force"]}),
+            r#"["git","push"] --force"#,
+        ),
+    ] {
+        assert_eq!(command_with_args(&params).as_deref(), Some(shown));
+    }
+}
+
+#[test]
+fn a_null_command_shows_the_one_the_agent_named() {
+    let request = ApprovalRequest::new(
+        "approval-1",
+        "agent:execute",
+        "Run git",
+        &json!({"command": null, "cmd": "git push --force"}),
+        "approval-1",
+    );
+    assert_eq!(request.docked_parts(Locale::En).1, "git push --force");
+}
+
+#[test]
+fn approve_always_shortcut_opens_and_cancels_scopes() {
+    for c in ['a', 'A'] {
+        let mut view = ApprovalView::new(benign_request());
+
+        assert!(matches!(
+            view.handle_key(create_key_event(KeyCode::Char(c))),
+            ViewAction::None
+        ));
+        assert!(view.scopes_open);
+        assert_eq!(view.current_option(), ApprovalOption::ApproveAlways);
+
+        let rendered = render_lines(&view, 120, 40).join("\n");
+        assert!(rendered.contains("Allow in this conversation"));
+
+        assert!(matches!(
+            view.handle_key(create_key_event(KeyCode::Esc)),
+            ViewAction::None
+        ));
+        assert!(!view.scopes_open);
+        assert_eq!(view.current_option(), ApprovalOption::ApproveOnce);
+
+        assert!(matches!(
+            view.handle_key(create_key_event(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ApprovalDecision {
+                decision: ReviewDecision::Approved,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn a_letter_never_allows_a_cloud_card_that_only_just_appeared() {
+    for key in ['y', 'Y', '1'] {
+        let mut card = guarded_view(shell_request().answered_once_on("On build-box".to_string()));
+        assert!(matches!(
+            card.handle_key(create_key_event(KeyCode::Char(key))),
+            ViewAction::Emit(ViewEvent::StatusToast { .. })
+        ));
+        card.answerable_since = long_ago();
+        card.last_char_key_at = long_ago();
+        assert!(is_approved(
+            &card.handle_key(create_key_event(KeyCode::Char(key)))
+        ));
+
+        let mut repeated =
+            guarded_view(shell_request().answered_once_on("On build-box".to_string()));
+        repeated.answerable_since = long_ago();
+        repeated.handle_key(create_key_event(KeyCode::Char('x')));
+        assert!(!is_approved(
+            &repeated.handle_key(create_key_event(KeyCode::Char(key)))
+        ));
+
+        let mut local = guarded_view(shell_request());
+        assert!(!is_approved(
+            &local.handle_key(create_key_event(KeyCode::Char(key)))
+        ));
+    }
+    let mut card = guarded_view(shell_request().answered_once_on("On build-box".to_string()));
+    assert!(matches!(
+        card.handle_key(create_key_event(KeyCode::Char('n'))),
+        ViewAction::None
+    ));
+    card.answerable_since = long_ago();
+    card.last_char_key_at = long_ago();
+    assert!(matches!(
+        card.handle_key(create_key_event(KeyCode::Char('n'))),
+        ViewAction::EmitAndClose(ViewEvent::ApprovalDecision {
+            decision: ReviewDecision::Denied,
+            ..
+        })
+    ));
 }

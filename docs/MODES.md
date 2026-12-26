@@ -59,7 +59,7 @@ changes are approved are in [Creator mode](CREATOR_MODE.md).
 ### Plan and Work
 
 - **Plan**: design-first prompting. The stable primitive names remain familiar, but the runtime centrally refuses file mutation and shell execution. Read-only inspection and policy-allowed research, including deferred Web search/fetch, remain available. When a Plan turn successfully finishes a nonempty response, including a prose-only plan, the TUI asks how to continue: Work (Ask), Work (Accept Edits), Work (Auto-Review), or keep planning. Work sends the exact approved response as a normal follow-up and preserves that turn's existing To-dos, or adds one pending plan item without replacing unrelated work.
-- **Work** (internally `agent`): ordinary multi-step execution. The first-turn toolbox includes `read`, `write`, `edit`, `file_search`, `grep_files`, `bash`, `agent`, `todo_write`, `present`, and `load_skill`, plus `create_goal`, `get_goal`, `update_goal`, and `task_shell_wait` so goal and background-shell controls are available without discovery. Permission rules in `permissions.toml` must use the canonical tool names `read_file`, `write_file`, and `edit_file`; a rule written with `write` or `edit` matches nothing today. The agent calls `create_goal` when a request is a durable objective; the host never infers a goal from wording, and the contract must not tell the model otherwise. Approval, sandbox, repository law, and managed policy decide what may execute.
+- **Work** (internally `agent`): ordinary multi-step execution. The first-turn toolbox includes `read`, `write`, `edit`, `list_dir`, `file_search`, `grep_files`, `bash`, `agent`, `todo_write`, `present`, and `load_skill`, plus `create_goal`. Follow-up goal and background-shell controls activate on demand. Permission rules in `permissions.toml` must use the canonical tool names `read_file`, `write_file`, and `edit_file`; a rule written with `write` or `edit` matches nothing today. The agent can propose a persistent objective with `create_goal`. The user confirms it before activation. Approval, sandbox, repository law, and managed policy decide what may execute.
 - **Operate is retired.** It was Work with an orchestration contract, and that contract now lives in every session's constitution: make a goal of a durable request, keep the plan visible, fan independent work out to parallel sub-agents, and have an independent reviewer try to refute a non-trivial change. A saved `default_mode = "operate"` loads as Work and says so once; a Runtime API request with `mode: "operate"` runs as `agent` with the default posture (Accept Edits) and logs one notice per process, never an error. Agents forked from an older Operate conversation do not inherit its contract. Multi-agent work stays on `agent`, `workflow` and `/fleet` in every mode.
 
 `Act` and `/mode act` remain compatibility aliases for Work. Saved settings
@@ -125,14 +125,25 @@ screen: `/auto` turns on Auto-Review so the agent just works, `/goal` keeps one
 objective across turns, and `/workflow` prepares a repeatable ordered or
 fan-out workflow. They are directly callable and searchable through the full
 command palette, but are not pinned to the starter slash menu, idle welcome,
-footer, or default Hotbar. A bare `/` instead opens the small task-oriented
-starter set; use `/help` or the command palette for the complete inventory.
+footer, or default Hotbar. A bare `/` starts with `/fleet`, `/mode`, `/undo`,
+`/model` and `/help`, and everyday words such as `team` or `parallel` find the
+matching command. `/help` opens with what Codewhale can do, then examples, keys
+and every command.
+
+Until you start typing, a new session shows one line under the prompt that says
+what the current permission setting does. It changes when you press `Shift+Tab`.
+If you have never saved a permission setting and no session has been saved yet,
+your first request also says once what Codewhale may do without asking. The line
+appears under your message as the request starts and stays in the conversation.
+It appears even when hints are off. If that first request runs in Plan, under a
+permission chosen for one session only, or under a configured approval policy,
+the line waits for a later request that can use the default.
 
 `/goal <objective>` sets a session objective with an optional token budget and
-keeps active objectives visible as Work context. The agent may also create the
-goal itself when a direct request describes a verifiable end state that will
-take more than one turn ("until the tests pass", "make X work end to end"); it
-then shows one receipt line and you can `/goal pause` or `/goal clear` it. Bare
+keeps active objectives visible as Work context. The agent can propose a goal for
+multi-turn work. You must confirm the objective and budget first, even in
+Full Access. Without someone to answer, the proposal cannot start a goal.
+Questions and one-shot edits need no goal. Bare
 `/goal` shows progress (state, elapsed, continuations, and how to continue when
 no turn is running); with no goal and no conversation yet it prints usage.
 `/goal pause` stops goal continuation without changing the objective, `/goal
@@ -356,8 +367,14 @@ tools to access paths outside the workspace:
 /trust on
 ```
 
-Bare `/trust` (like `/trust status`) only *reports* the current setting — it
-does not enable anything. Use `/trust off` to restrict access again.
+Bare `/trust` (like `/trust status`) only *reports* — it does not enable
+anything. It shows the saved trust for this folder and this session's file
+access on separate lines. Use `/trust off` to restrict access again.
+
+`/trust on --save` does both: it opens outside files for this session, and it
+saves trust for the folder's `.env` keys, Fleet, project skills, commands and
+context. Project hooks and MCP servers still need `/hooks approve` and
+`/mcp approve`.
 
 Full Access enables trust mode automatically.
 
@@ -376,7 +393,10 @@ to MCP tools.
 
 A tool's own MCP annotations count only as far as their source is trusted. A
 tool from a reviewed, enabled plugin that declares `readOnlyHint: true` runs
-like the built-in read helpers, with no prompt. The same claim from any other
+like the built-in read helpers, with no prompt. So does one from the desktop
+app's own side browser, once the Engine has verified the app's signed
+registration; a server that only uses the name `codewhale-browser` gets no such
+trust. The same claim from any other
 server relaxes nothing in Ask or Accept Edits; Auto-Review approves it without
 consulting the reviewer only when the tool declares `readOnlyHint: true` and
 does not declare `destructiveHint: true`. A tool with no annotations is never
@@ -393,7 +413,7 @@ See `MCP.md`.
 Run `codewhale --help` for the canonical list. Common flags:
 
 - `-p, --prompt <TEXT>`: open the interactive session and submit this prompt as its first message; use `codewhale exec` for a non-interactive run
-- `codewhale exec --auto --output-format stream-json <PROMPT>`: run the tool-backed non-interactive agent and emit one JSON object per line for harnesses and backend wrappers. Pass `--json-schema <JSON|@file>` (not with `--agent`) to validate the final reply fail-closed: text mode prints the validated JSON only, `--json` and `stream-json` `metadata` carry `structured_output`, and invalid JSON or schema violations exit `1` with `termination_reason: "unresolved"`. `--auto` enables Full Access by default (no Codewhale shell sandbox, trust mode on); add `--sandbox workspace-write` to keep the shell sandbox and file-tool workspace restrictions, with trust mode off. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off; `external-sandbox` relies on your own isolation. Exec runs that offer tools are saved in every output format. Exit codes: `0` on success and `1` on failure. With `--json`, every run prints one summary object, including a run that fails before the model is called: `success`, `status`, `termination_reason`, `stop_reason` (the engine's stop, `null` when none was observed), `usage` (`null` when the provider reported none), `usage_status` (`complete`, `partial` or `unreported`; `partial` when a request, a dropped settlement or a sub-agent has no usage receipt) and `agents` (each sub-agent's `id`, `model` and `usage`). The terminal stream `metadata` event carries `usage_status`, carries `stop_reason` when one was observed, and omits token counts the provider did not report; a run that fails before its turn starts emits an `error` event instead. Network and timeout errors do not authorize a supervisor to repeat the command: its request may already have run or its user message may already be saved. The terminal stream `metadata` event retains `error_category` for diagnosis; it is not an idempotency receipt.
+- `codewhale exec --auto --output-format stream-json <PROMPT>`: run the tool-backed non-interactive agent and emit one JSON object per line for harnesses and backend wrappers. Pass `--json-schema <JSON|@file>` (not with `--agent`) to validate the final reply fail-closed: text mode prints the validated JSON only, `--json` and `stream-json` `metadata` carry `structured_output`, and invalid JSON or schema violations exit `1` with `termination_reason: "unresolved"`. `--auto` enables Full Access by default (no Codewhale shell sandbox, trust mode on); add `--sandbox workspace-write` to keep the shell sandbox and file-tool workspace restrictions, with trust mode off. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off; `external-sandbox` relies on your own isolation. `codewhale exec` follows a [managed approval policy](CONFIGURATION.md#managed-configuration-and-requirements) the same way the terminal does. Exec runs that offer tools are saved in every output format. Exit codes: `0` on success and `1` on failure. With `--json`, every run prints one summary object, including a run that fails before the model is called: `success`, `status`, `termination_reason`, `stop_reason` (the engine's stop, `null` when none was observed), `usage` (`null` when the provider reported none), `usage_status` (`complete`, `partial` or `unreported`; `partial` when a request, a dropped settlement or a sub-agent has no usage receipt) and `agents` (each sub-agent's `id`, `model` and `usage`). The terminal stream `metadata` event carries `usage_status`, carries `stop_reason` when one was observed, and omits token counts the provider did not report; a run that fails before its turn starts emits an `error` event instead. Network and timeout errors do not authorize a supervisor to repeat the command: its request may already have run or its user message may already be saved. The terminal stream `metadata` event retains `error_category` for diagnosis; it is not an idempotency receipt.
 - Put exec flags before the prompt. A prompt starting with `-` needs `--` first, for example `codewhale exec -- "- explain this option"`. A lone `-` is literal text. Known exec long flags (including `--flag=value`) after the prompt are rejected unless they follow an explicit `--`, which marks them as literal prompt text.
 - `codewhale exec --prompt-file <PATH>` / `cat prompt.txt | codewhale exec --prompt-file -`: read the prompt from a file or stdin instead of argv, for prompts past the OS per-argument limit (~128 KiB on Linux). Conflicts with a positional prompt, and a positional `-` is literal prompt text; `--prompt-file -` is refused with `--parent-death-watch`, which owns stdin
 - `codewhale exec --atif-trajectory <PATH>`: write an atomic ATIF-v1.7 JSON trajectory (including full untruncated reasoning, tool outputs recovered from spillover artifacts, per-step token metrics, compaction markers, and linked sub-agent trajectories) as steps complete and on run exit, error, cancel, or EOF. Cannot be combined with `--agent`.

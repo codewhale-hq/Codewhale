@@ -362,7 +362,7 @@ fn evaluate_in_home(
 
 /// Re-check the current durable permission without wiping or clearing state.
 ///
-/// Called only while `init` holds the telemetry privacy lock. A stale consent
+/// Called under the telemetry privacy lock at startup and before delivery. A stale consent
 /// token may arm only when the config, setup-state answer, home, and endpoint
 /// still classify as enabled.
 pub(crate) fn permission_still_enabled(config_path: Option<&Path>, expected_root: &Path) -> bool {
@@ -382,6 +382,9 @@ pub(crate) fn permission_still_enabled_in_home(
     let Ok(store) = codewhale_config::ConfigStore::load(config_path.map(Path::to_path_buf)) else {
         return false;
     };
+    if crate::managed_telemetry_off(&store.config) {
+        return false;
+    }
     let resolved = store
         .config
         .resolve_runtime_options(&codewhale_config::CliRuntimeOverrides::default());
@@ -422,7 +425,12 @@ pub(crate) fn re_decide_with_setup_path(
     let Some(setup) = load_setup_state_for_decision_at(setup_path) else {
         return TelemetryDecision::ForcedOff;
     };
-    decide(&resolved, &setup, surface)
+    match decide(&resolved, &setup, surface) {
+        TelemetryDecision::Enabled(_) if crate::managed_telemetry_off(&store.config) => {
+            TelemetryDecision::ForcedOff
+        }
+        decision => decision,
+    }
 }
 
 /// Perform the opt-out wipe, then report `OptedOut`.

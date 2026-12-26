@@ -529,7 +529,6 @@ path = {outbox}
         )
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
         .env("NO_ANIMATIONS", "1")
         .env("NO_PROXY", "*,127.0.0.1")
         .args([

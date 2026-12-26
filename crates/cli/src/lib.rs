@@ -7,11 +7,13 @@ mod docs_manifest;
 mod hashing;
 mod metrics;
 mod passthrough;
+mod telemetry_inspect;
+mod telemetry_layers;
 #[cfg(not(target_env = "ohos"))]
 mod update;
 mod voice;
 
-use passthrough::{forward_root_exec_flags, refuse_unused_role, root_tui_passthrough};
+use passthrough::{forward_root_exec_flags, refuse_unused_launch_flags, root_tui_passthrough};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -157,10 +159,11 @@ struct Cli {
         conflicts_with_all = ["continue_session", "resume"]
     )]
     session_id: Option<String>,
-    /// Submit this prompt as the first message of the interactive session (use
-    /// `codewhale exec` for a non-interactive run).
+    /// Submit this prompt as the first message of the interactive session.
     #[arg(short = 'p', long = "prompt", value_name = "PROMPT")]
     prompt_flag: Option<String>,
+    #[command(flatten)]
+    cloud: passthrough::CloudArgs,
     /// Conversation mode for a new interactive session (for example
     /// `creator`). With `--resume` or `--continue` it must match the saved mode.
     #[arg(long = "conversation-mode", value_name = "MODE")]
@@ -190,8 +193,7 @@ struct Cli {
     /// short `-c` is already `--continue`.
     #[arg(long = "set", value_name = "KEY=VALUE")]
     overrides: Vec<String>,
-    /// Initial prompt for the interactive session. Use `exec` for a
-    /// non-interactive run.
+    /// Initial prompt for the interactive session. Use `exec` for a non-interactive run.
     #[arg(
         value_name = "PROMPT",
         trailing_var_arg = true,
@@ -259,7 +261,7 @@ enum Commands {
         after_help = "Commands:\n  install <SPEC> [--json]  Install a plugin bundle without trusting or enabling it\n  import dsh <PATH> [--json]  Review a DeepSeek Harness package before importing\n  import dsh approve <PATH> <HASH> [--json]  Install an exact reviewed DeepSeek Harness package\n  status [NAME] [--json]  Inspect plugin status and diagnostics\n  list [NAME] [--json]    Alias of status\n  show <NAME> [--json]    Show the capability review without prompting or trusting\n  restage <NAME> [--json]  Restore an eligible reviewed plugin snapshot\n  trust <NAME> [--json]  Show the capability review; in a terminal, then ask\n  trust <NAME> --review-token T [--yes] [--json]  Trust exactly the content the bundle review token names\n  enable <NAME> [--json]  Enable a trusted plugin\n  disable <NAME> [--json]  Disable a plugin, keeping its trust\n  update <NAME> [--json]  Update an installed plugin bundle from its recorded source\n  uninstall <NAME> [--yes] [--json]  Disable if needed and remove an installed plugin bundle\n  revoke <NAME> [--json]  Revoke trust\n\nThe bundle review token ties trust to exact content; it does not show that anyone read the review,\nand it is not the host-service review token. A --yes trust is recorded as the command line. When\nCODEWHALE_AGENT_PROJECT marks the process, as it does every command the agent runs, trust and enable\nare the agent's, for that project only; that mark is a label the agent could remove in Full Access."
     )]
     Plugins(TuiPassthroughArgs),
-    /// Scaffold project MCP config and example skills (use `codewhale auth` or `/provider` for model setup).
+    /// Scaffold project MCP config and example skills (use `codewhale auth` or `/connect` for model setup).
     Setup(TuiPassthroughArgs),
     /// Generate a remote Codewhale agent deploy bundle (cloud + chat bridge).
     RemoteSetup(RemoteSetupArgs),
@@ -512,9 +514,9 @@ const COMPLETION_BIN_NAME: &str = "codewhale";
 const COMPLETION_ALIAS_NAME: &str = "codew";
 
 const LOGIN_AFTER_HELP: &str = if codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN {
-    "Local use does not require a Codewhale account.\nConnect a model in the TUI with /provider, or run `codewhale auth set --provider <provider>`.\nSigning in preserves your selected model and does not upload existing local keys."
+    "Local use does not require a Codewhale account.\nConnect a model in the TUI with /connect, or run `codewhale auth set --provider <provider>`.\nSigning in preserves your selected model and does not upload existing local keys."
 } else {
-    "Codewhale accounts are not open yet, so this command does not sign in.\nLocal use does not require a Codewhale account.\nConnect a model in the TUI with /provider, or run `codewhale auth set --provider <provider>`."
+    "Codewhale accounts are not open yet, so this command does not sign in.\nLocal use does not require a Codewhale account.\nConnect a model in the TUI with /connect, or run `codewhale auth set --provider <provider>`."
 };
 
 fn exec_after_help() -> String {
@@ -2025,6 +2027,8 @@ enum ConfigCommand {
         /// Optional compatibility form: enable future sessions under this policy version.
         #[arg(long, value_name = "VERSION")]
         accept_notice: Option<u32>,
+        #[command(flatten)]
+        show: telemetry_inspect::ShowArgs,
     },
     List {
         #[arg(long)]
@@ -2560,7 +2564,7 @@ fn run() -> Result<()> {
     if let Some(warning) = argv_secret_warning(&cli, command.as_ref()) {
         eprintln!("{warning}");
     }
-    refuse_unused_role(&cli, command.as_ref())?;
+    refuse_unused_launch_flags(&cli, command.as_ref())?;
     if matches!(command, None | Some(Commands::Exec(_))) {
         codewhale_config::require_explicit_config_exists(cli.config.clone())?;
         if let Some(dir) = cli.workspace.as_ref()
@@ -2584,6 +2588,7 @@ fn run() -> Result<()> {
         Some(Commands::AppServer(args)) => app_server_config_path(&cli, args),
         _ => cli.config.clone(),
     };
+    let telemetry_config = explicit_config.clone();
     let settings_selection: Result<()> = match explicit_config {
         Some(path) => Ok(Some(path)),
         None => codewhale_paths::config_path_override().map_err(anyhow::Error::new),
@@ -2607,6 +2612,9 @@ fn run() -> Result<()> {
         .clone()
         .or_else(|| std::env::var("CODEWHALE_PROFILE").ok())
         .or_else(|| std::env::var("DEEPSEEK_PROFILE").ok());
+    let startup_profile = telemetry_layers::late_profile(&argv).or(account_profile.clone());
+    let telemetry_for_run =
+        telemetry_layers::for_run(telemetry_config, startup_profile.as_deref(), cli.telemetry);
     let runtime_provider = top_level_provider_override(cli.provider.as_deref(), command.as_ref())?;
     let uses_raw_tui_provider = cli.provider.is_some() && runtime_provider.is_none();
     let runtime_overrides = CliRuntimeOverrides {
@@ -2616,7 +2624,7 @@ fn run() -> Result<()> {
         base_url: cli.base_url.clone(),
         auth_mode: None,
         log_level: cli.log_level.clone(),
-        telemetry: cli.telemetry,
+        telemetry: telemetry_for_run,
         approval_policy: cli.approval_policy.clone(),
         sandbox_mode: cli.sandbox_mode.clone(),
         yolo: Some(cli.yolo),
@@ -2717,7 +2725,9 @@ fn run() -> Result<()> {
         }
         Some(Commands::Resume(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !codewhale_tui::resumes_from_the_cloud(&args.args) {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             run_resume_command(&cli, &resolved_runtime, args)
         }
         Some(Commands::Rc(args)) => {
@@ -2762,14 +2772,12 @@ fn run() -> Result<()> {
         Some(Commands::Exec(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             let mut exec_args = tui_args("exec", args);
-            let has_agent_flag = cli.agent.is_some()
-                || exec_args
-                    .iter()
-                    .any(|arg| arg == "--agent" || arg.starts_with("--agent="));
-            if !has_agent_flag && !route_requires_go_inventory(&resolved_runtime) {
+            forward_root_exec_flags(&cli, &mut exec_args);
+            if !passthrough::launches_external_agent(&exec_args)
+                && !route_requires_go_inventory(&resolved_runtime)
+            {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
-            forward_root_exec_flags(&cli, &mut exec_args);
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
         }
         Some(Commands::Agents(args)) => {
@@ -2961,7 +2969,7 @@ fn run() -> Result<()> {
         },
         Some(Commands::Account(args)) => {
             codewhale_account_cli::reject_inline_api_key(cli.api_key.as_deref())?;
-            codewhale_account_cli::run(args, account_profile.as_deref(), &mut store)
+            codewhale_engine::account_settings::run(args, account_profile.as_deref(), &mut store)
         }
         Some(Commands::Dispatch(args)) => {
             codewhale_account_cli::reject_inline_api_key(cli.api_key.as_deref())?;
@@ -2982,11 +2990,16 @@ fn run() -> Result<()> {
             }
             let resolved_runtime =
                 resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
-            let session = start_cli_telemetry(
-                &resolved_runtime,
-                Some(store.path().to_path_buf()),
-                Surface::Cli,
-            );
+            telemetry_layers::export_for_status(&store, &resolved_runtime, &args.command);
+            let session = (!telemetry_inspect::is_read_only(&args.command))
+                .then(|| {
+                    start_cli_telemetry(
+                        &resolved_runtime,
+                        Some(store.path().to_path_buf()),
+                        Surface::Cli,
+                    )
+                })
+                .flatten();
             let outcome = run_config_command(
                 &mut store,
                 args.command,
@@ -3082,10 +3095,12 @@ fn run() -> Result<()> {
         }
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            if !route_requires_go_inventory(&resolved_runtime) {
+            let forwarded = root_tui_passthrough(&cli)?;
+            if !route_requires_go_inventory(&resolved_runtime)
+                && !codewhale_tui::resumes_from_the_cloud(&forwarded)
+            {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
-            let forwarded = root_tui_passthrough(&cli)?;
             run_tui_in_process(&cli, &resolved_runtime, forwarded)
         }
     }
@@ -5815,7 +5830,8 @@ fn run_config_command(
                 | ConfigCommand::Import(_)
                 | ConfigCommand::Migrate { dry_run: false, .. }
                 | ConfigCommand::Telemetry {
-                    accept_notice: Some(_)
+                    accept_notice: Some(_),
+                    ..
                 }
         )
     {
@@ -5895,7 +5911,7 @@ fn run_config_command(
                 if key == "telemetry" {
                     println!(
                         "Usage reporting: {}",
-                        telemetry_preference_status(store.config.telemetry)
+                        telemetry_inspect::telemetry_status(&store.config)
                     );
                     println!("Details: codewhale config telemetry");
                 } else {
@@ -5957,9 +5973,13 @@ fn run_config_command(
                     Some(store.path().to_path_buf()),
                     enabled,
                 )?;
-                println!("{receipt}");
-                if enabled {
-                    println!("{}", telemetry::notice::STARTUP_DISCLOSURE);
+                if enabled && telemetry_layers::stays_off(&store.config) {
+                    println!("{}", telemetry_layers::STAYS_OFF);
+                } else {
+                    println!("{receipt}");
+                    if enabled {
+                        println!("{}", telemetry::notice::STARTUP_DISCLOSURE);
+                    }
                 }
             } else {
                 store.save()?;
@@ -5967,18 +5987,25 @@ fn run_config_command(
             }
             Ok(())
         }
-        ConfigCommand::Telemetry { accept_notice } => {
+        ConfigCommand::Telemetry { show, .. } if show.requested() => {
+            telemetry_inspect::run(store, show)
+        }
+        ConfigCommand::Telemetry { accept_notice, .. } => {
             println!("{}\n", telemetry::notice::NOTICE_BODY);
             if let Some(version) = accept_notice {
                 let receipt = codewhale_tui::accept_telemetry_notice(
                     Some(store.path().to_path_buf()),
                     version,
                 )?;
-                println!("{receipt}");
+                if telemetry_layers::stays_off(&store.config) {
+                    println!("{}", telemetry_layers::STAYS_OFF);
+                } else {
+                    println!("{receipt}");
+                }
             } else {
                 println!(
                     "Usage reporting: {}",
-                    telemetry_preference_status(store.config.telemetry)
+                    telemetry_inspect::telemetry_status(&store.config)
                 );
                 println!("To enable: codewhale config set telemetry true");
                 println!("To opt out: codewhale config set telemetry false");
@@ -6779,27 +6806,6 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
     Ok(())
 }
 
-fn telemetry_preference_status(preference: Option<bool>) -> &'static str {
-    let (enabled, source) = codewhale_config::resolved_telemetry_consent(preference);
-    if !enabled {
-        return match source {
-            codewhale_config::TelemetrySource::Env => "Off (environment or run kill switch)",
-            _ => "Off (saved preference)",
-        };
-    }
-    match telemetry::load_setup_state_for_decision() {
-        Some(state) if state.telemetry_opted_out() => "Off (saved opt-out)",
-        None => "Off (privacy state unreadable)",
-        Some(_) => match source {
-            codewhale_config::TelemetrySource::Default => "On (default)",
-            codewhale_config::TelemetrySource::Env | codewhale_config::TelemetrySource::Cli => {
-                "On (environment or run preference)"
-            }
-            codewhale_config::TelemetrySource::Config => "On (saved preference)",
-        },
-    }
-}
-
 fn model_command_provider_hint(
     command_provider: Option<ProviderKind>,
     top_level_provider: Option<ProviderKind>,
@@ -7568,11 +7574,7 @@ fn run_dispatcher_resume_picker(
     apply_tui_env(cli, resolved_runtime, &argv);
     let code = codewhale_tui::run(cli.runtime_options.clone(), argv);
     if code != std::process::ExitCode::SUCCESS {
-        std::process::exit(if code == std::process::ExitCode::SUCCESS {
-            0
-        } else {
-            1
-        })
+        std::process::exit(1);
     }
 
     println!();
@@ -7673,29 +7675,14 @@ fn apply_tui_env(cli: &Cli, resolved_runtime: &ResolvedRuntimeOptions, passthrou
             RuntimeApiKeySource::Keyring.as_env_value(),
         );
     }
-    if let Some(model) = cli.model.as_ref() {
-        set_tui_env("CODEWHALE_MODEL", model);
-    }
+    passthrough::forward_launch_model(cli, passthrough);
     if let Some(v) = verbosity.as_ref() {
         set_tui_env("CODEWHALE_VERBOSITY", v);
     }
     if let Some(log_level) = cli.log_level.as_ref() {
         set_tui_env("CODEWHALE_LOG_LEVEL", log_level);
     }
-    let telemetry = resolved_runtime.telemetry.to_string();
-    set_tui_env("CODEWHALE_TELEMETRY", telemetry);
-    let floor = cli.telemetry == Some(false) || codewhale_config::telemetry_floor_in_force();
-    set_tui_env(
-        codewhale_config::TELEMETRY_FLOOR_ENV,
-        if floor { "1" } else { "0" },
-    );
-    set_tui_env(
-        codewhale_config::TELEMETRY_SOURCE_ENV,
-        resolved_runtime.telemetry_source.as_str(),
-    );
-    if let Some(endpoint) = resolved_runtime.telemetry_endpoint.as_ref() {
-        set_tui_env("CODEWHALE_TELEMETRY_ENDPOINT", endpoint);
-    }
+    telemetry_layers::export(cli.telemetry, resolved_runtime);
     if let Some(policy) = cli.approval_policy.as_ref() {
         set_tui_env("CODEWHALE_APPROVAL_POLICY", policy);
     }
@@ -7829,7 +7816,7 @@ struct ReviewInitArgs {
     #[arg(long)]
     directory: Option<PathBuf>,
 
-    #[arg(long, default_value = "v0.10.5")]
+    #[arg(long, default_value = concat!("v", env!("CARGO_PKG_VERSION")))]
     version: String,
 
     #[arg(long, default_value = "@codewhale")]
@@ -7877,18 +7864,10 @@ fn validate_review_model_id(provider: &str, model: &str) -> Result<()> {
 }
 
 fn validate_review_version(version: &str) -> Result<()> {
-    let Some(rest) = version.strip_prefix('v') else {
-        bail!("--version must be an exact vX.Y.Z release tag.");
-    };
-    let parts: Vec<&str> = rest.split('.').collect();
-    if parts.len() != 3
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
-    {
-        bail!("--version must be an exact vX.Y.Z release tag.");
+    match version.strip_prefix('v').map(semver::Version::parse) {
+        Some(Ok(tag)) if tag.build.is_empty() => Ok(()),
+        _ => bail!("--version must be an exact vX.Y.Z or vX.Y.Z-prerelease release tag."),
     }
-    Ok(())
 }
 
 fn validate_review_trigger_phrase(phrase: &str) -> Result<()> {
@@ -12107,8 +12086,8 @@ verbosity = "concise"
             help.contains("Local use does not require a Codewhale account"),
             "login help must explain that local use does not require an account: {help}"
         );
-        assert!(help.contains("/provider"), "{help}");
-        assert!(!help.contains("/connect"), "{help}");
+        assert!(help.contains("/connect"), "{help}");
+        assert!(!help.contains("/provider"), "{help}");
         if codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN {
             assert!(
                 help.contains(
@@ -15208,7 +15187,7 @@ verbosity = "concise"
         .expect("save configuration preference");
         assert!(!SetupState::load().unwrap().unwrap().telemetry_opted_out());
         assert_eq!(
-            telemetry_preference_status(Some(true)),
+            telemetry_inspect::telemetry_preference_status(Some(true)),
             "On (saved preference)"
         );
         let before = std::fs::read(SetupState::path().unwrap()).unwrap();
@@ -15216,6 +15195,7 @@ verbosity = "concise"
             &mut store,
             ConfigCommand::Telemetry {
                 accept_notice: None,
+                show: Default::default(),
             },
             false,
             &[],
@@ -15225,7 +15205,8 @@ verbosity = "concise"
             run_config_command(
                 &mut store,
                 ConfigCommand::Telemetry {
-                    accept_notice: Some(3)
+                    accept_notice: Some(3),
+                    show: Default::default(),
                 },
                 false,
                 &[]
@@ -15238,13 +15219,14 @@ verbosity = "concise"
             &mut store,
             ConfigCommand::Telemetry {
                 accept_notice: Some(telemetry::NOTICE_VERSION),
+                show: Default::default(),
             },
             false,
             &[],
         )
         .expect("accept current processor notice");
         assert_eq!(
-            telemetry_preference_status(Some(true)),
+            telemetry_inspect::telemetry_preference_status(Some(true)),
             "On (saved preference)"
         );
         let saved = ConfigStore::load(Some(path)).unwrap();
@@ -15272,6 +15254,7 @@ verbosity = "concise"
                     &mut store,
                     ConfigCommand::Telemetry {
                         accept_notice: Some(telemetry::NOTICE_VERSION),
+                        show: Default::default(),
                     },
                     false,
                     &overrides
@@ -16077,6 +16060,13 @@ verbosity = "concise"
             dir.path().to_str().expect("utf8 path"),
         ])
         .expect("parse print args");
+        assert_eq!(args.version, concat!("v", env!("CARGO_PKG_VERSION")));
+        for tag in ["v0.10.6", "v0.10.6-beta.1", "v1.2.3-rc-2"] {
+            assert!(validate_review_version(tag).is_ok(), "{tag}");
+        }
+        for junk in ["0.10.6", "v0.10", "v0.10.6-", "v0.10.6+1", "v1.0.0-x'\n#"] {
+            assert!(validate_review_version(junk).is_err(), "{junk:?}");
+        }
         let mut out = Vec::new();
         execute_review_init(&args, &mut out).expect("print review init");
         let rendered = String::from_utf8(out).expect("utf8 output");

@@ -141,6 +141,10 @@ pub struct TurnContext {
     /// completed/interrupted turns and for failure paths whose producer
     /// does not classify.
     pub terminal_error_source: Option<super::events::TurnErrorSource>,
+
+    pub(crate) request_failure: Option<codewhale_telemetry::FailureClass>,
+    pub(crate) first_dispatch: Option<Instant>,
+    pub(crate) first_output: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +193,9 @@ impl TurnContext {
             context_recovery_source: None,
             recent_actions: Vec::new(),
             terminal_error_source: None,
+            request_failure: None,
+            first_dispatch: None,
+            first_output: None,
         }
     }
 

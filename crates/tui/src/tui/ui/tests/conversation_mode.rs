@@ -26,6 +26,7 @@ fn sent_presets(rx: &mut tokio::sync::mpsc::Receiver<Op>) -> Vec<Option<String>>
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn mode_change_after_the_first_message_is_refused_as_locked() {
+    let _home = crate::test_support::SealedHome::new();
     let _available = CreatorAvailabilityGuard::set(None);
     let mut app = create_test_app();
     let mut engine = mock_engine_handle();
@@ -86,6 +87,7 @@ async fn mode_change_after_the_first_message_is_refused_as_locked() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn unknown_and_unavailable_modes_are_refused_with_their_words() {
+    let _home = crate::test_support::SealedHome::new();
     let mut app = create_test_app();
     let engine = mock_engine_handle();
     let config = Config::default();
@@ -116,6 +118,7 @@ async fn unknown_and_unavailable_modes_are_refused_with_their_words() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn a_saved_unavailable_mode_loads_its_history_and_says_why() {
+    let _home = crate::test_support::SealedHome::new();
     let _guard = CreatorAvailabilityGuard::set(Some(CREATOR_KEY_OFF_REASON));
     let hostile = [
         "creator".to_string(),
@@ -166,8 +169,8 @@ async fn a_saved_unavailable_mode_loads_its_history_and_says_why() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn clear_fork_and_resume_keep_the_conversation_mode() {
-    let _available = CreatorAvailabilityGuard::set(None);
     let _home = crate::test_support::SealedHome::new();
+    let _available = CreatorAvailabilityGuard::set(None);
 
     let mut app = creator_app();
     first_message(&mut app);
@@ -216,8 +219,8 @@ async fn clear_fork_and_resume_keep_the_conversation_mode() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn a_resync_of_the_open_conversation_keeps_its_mode() {
-    let _available = CreatorAvailabilityGuard::set(None);
     let _home = crate::test_support::SealedHome::new();
+    let _available = CreatorAvailabilityGuard::set(None);
     let workspace = TempDir::new().unwrap();
     let other = TempDir::new().unwrap();
     let mut config = Config::default().with_legacy_root(

@@ -12,9 +12,12 @@
 //! fixed-answer handler for callers with no person in the loop.
 //!
 //! Deliberately absent: filesystem and terminal client methods (advertised
-//! false and answered method-not-found), elicitation (declined), `authenticate`
-//! and any credential handling. The agent runs in its own process with its
-//! own login and tools, and its stderr stays in the worker log. Messages from
+//! false and answered method-not-found), elicitation (declined) and any
+//! credential handling. The agent runs in its own process with its own login
+//! and tools, and its stderr stays in the worker log. [`AcpClient::authenticate`]
+//! asks the agent to run its own sign-in and drops what it answers; opening a
+//! session never sends it, so only a caller acting for a person who chose a
+//! method may. Messages from
 //! another session id are ignored, and a permission request for one is
 //! answered `cancelled`. A line longer than [`MAX_MESSAGE_BYTES`] ends the
 //! connection rather than being parsed.
@@ -32,10 +35,11 @@ use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationResponse,
-    ElicitationAction, Implementation, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionResponse, ResumeSessionRequest,
-    SelectedPermissionOutcome, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    AuthCapabilities, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock,
+    CreateElicitationResponse, ElicitationAction, Implementation, InitializeRequest,
+    LoadSessionRequest, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
+    SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::{Client, ErrorCode, Lines, UntypedMessage};
 use codewhale_util::bounded_lines::{BoundedLines, MAX_FRAME_BYTES, is_frame_refusal};
@@ -47,6 +51,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_util::sync::CancellationToken;
 
 use super::AgentIo;
+use super::sign_in::{SignInMethod, parse_methods};
 
 const CLIENT_NAME: &str = "codewhale";
 pub const MAX_MESSAGE_BYTES: usize = MAX_FRAME_BYTES;
@@ -110,10 +115,19 @@ pub trait AcpHandler {
     fn permission(&mut self, params: &Value) -> PermissionAnswer;
 }
 
+const AUTHENTICATE: &str = "authenticate";
+
 #[derive(Debug)]
 pub struct AcpError {
     message: String,
     code: Option<i64>,
+    unanswered: Option<Unanswered>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unanswered {
+    TimedOut,
+    Cancelled,
 }
 
 impl AcpError {
@@ -121,11 +135,30 @@ impl AcpError {
         Self {
             message: message.into(),
             code: None,
+            unanswered: None,
         }
     }
 
     fn timeout(method: &str) -> Self {
-        Self::new(format!("{method} did not answer before the deadline"))
+        Self {
+            unanswered: Some(Unanswered::TimedOut),
+            ..Self::new(format!("{method} did not answer before the deadline"))
+        }
+    }
+
+    fn cancelled(method: &str) -> Self {
+        Self {
+            unanswered: Some(Unanswered::Cancelled),
+            ..Self::new(format!("{method} was cancelled before the agent answered"))
+        }
+    }
+
+    pub fn is_timeout(&self) -> bool {
+        self.unanswered == Some(Unanswered::TimedOut)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.unanswered == Some(Unanswered::Cancelled)
     }
 
     pub fn code(&self) -> Option<i64> {
@@ -134,8 +167,16 @@ impl AcpError {
 
     fn from_agent(method: &str, error: &SdkError) -> Self {
         Self {
-            message: format!("{method} failed: {}", describe(error)),
+            message: format!(
+                "{method} failed: {}",
+                if method == AUTHENTICATE {
+                    short_message(error)
+                } else {
+                    describe(error)
+                }
+            ),
             code: Some(i64::from(i32::from(error.code))),
+            unanswered: None,
         }
     }
 
@@ -160,6 +201,7 @@ pub struct AgentIdentity {
     pub load_session: bool,
     pub resume_session: bool,
     pub capabilities: AgentCapabilities,
+    pub sign_in_methods: Vec<SignInMethod>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -448,7 +490,7 @@ fn bounded_text(value: Option<&Value>, max_chars: usize) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn offered_value(value: Option<&Value>) -> Option<String> {
+pub(super) fn offered_value(value: Option<&Value>) -> Option<String> {
     let value = value?.as_str()?;
     (!value.is_empty() && value.len() <= MAX_VALUE_BYTES && !value.chars().any(char::is_control))
         .then(|| value.to_string())
@@ -811,11 +853,7 @@ fn encode(message: impl Serialize) -> Result<Value, AcpError> {
 }
 
 fn describe(error: &SdkError) -> String {
-    let message = if error.message.is_empty() {
-        "the agent refused"
-    } else {
-        error.message.as_str()
-    };
+    let message = short_message(error);
     let data = error.data.as_ref().map(|data| match data {
         Value::Object(fields) => ["message", "details", "error"]
             .iter()
@@ -826,7 +864,15 @@ fn describe(error: &SdkError) -> String {
     });
     match bounded_text(data.as_ref(), MAX_DESCRIPTION_CHARS) {
         Some(detail) => format!("{message}: {detail}"),
-        None => message.to_string(),
+        None => message,
+    }
+}
+
+fn short_message(error: &SdkError) -> String {
+    if error.message.is_empty() {
+        "the agent refused".to_string()
+    } else {
+        error.message.clone()
     }
 }
 
@@ -1066,9 +1112,7 @@ impl AcpClient {
                 .as_ref()
                 .is_some_and(CancellationToken::is_cancelled)
             {
-                return Err(AcpError::new(format!(
-                    "{method} was cancelled before the agent answered"
-                )));
+                return Err(AcpError::cancelled(method));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1168,12 +1212,43 @@ impl AcpClient {
     }
 
     pub fn initialize(&mut self, timeout: Duration) -> Result<AgentIdentity, AcpError> {
+        self.initialize_with(ClientCapabilities::new(), timeout)
+    }
+
+    pub fn initialize_for_sign_in(
+        &mut self,
+        terminal: bool,
+        timeout: Duration,
+    ) -> Result<AgentIdentity, AcpError> {
+        self.initialize_with(
+            ClientCapabilities::new().auth(AuthCapabilities::new().terminal(terminal)),
+            timeout,
+        )
+    }
+
+    pub fn authenticate(&mut self, method_id: &str, timeout: Duration) -> Result<(), AcpError> {
+        self.request(
+            AUTHENTICATE,
+            encode(AuthenticateRequest::new(method_id.to_string()))?,
+            None,
+            Instant::now() + timeout,
+            &mut DiscardHandler,
+            None,
+        )
+        .map(drop)
+    }
+
+    fn initialize_with(
+        &mut self,
+        client_capabilities: ClientCapabilities,
+        timeout: Duration,
+    ) -> Result<AgentIdentity, AcpError> {
         let deadline = Instant::now() + timeout;
         let result = self.request(
             "initialize",
             encode(
                 InitializeRequest::new(ProtocolVersion::V1)
-                    .client_capabilities(ClientCapabilities::new())
+                    .client_capabilities(client_capabilities)
                     .client_info(Implementation::new(CLIENT_NAME, env!("CARGO_PKG_VERSION"))),
             )?,
             None,
@@ -1211,6 +1286,7 @@ impl AcpClient {
         };
         Ok(AgentIdentity {
             capabilities: capability_report,
+            sign_in_methods: parse_methods(result.get("authMethods")),
             name: info
                 .get("name")
                 .and_then(Value::as_str)

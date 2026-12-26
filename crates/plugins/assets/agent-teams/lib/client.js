@@ -2225,8 +2225,19 @@ window.__ModuleLoader__.load({
 			in_progress: "task.status.inProgress",
 			completed: "task.status.completed",
 			failed: "task.status.failed",
-			cancelled: "task.status.cancelled"
+			cancelled: "task.status.cancelled",
+			ended: "team.ended"
 		};
+		function endedTeam(team) {
+			return {
+				...team,
+				tasks: team.tasks.map((task) => task.state === "running" ? {
+					...task,
+					state: "ended",
+					status: "ended"
+				} : task)
+			};
+		}
 		function taskStatusLabel(status, t) {
 			const key = TASK_STATUS_LABEL[status];
 			return key === void 0 ? status : t(key);
@@ -2247,7 +2258,7 @@ window.__ModuleLoader__.load({
 		/** Badge/bar coloring key: visual state, widened for terminal statuses. */
 		function taskTone(state, status) {
 			if (status === "failed") return "failed";
-			if (status === "cancelled") return "cancelled";
+			if (status === "cancelled" || status === "ended") return "cancelled";
 			return state;
 		}
 		function Chevron({ open }) {
@@ -2360,6 +2371,7 @@ window.__ModuleLoader__.load({
 			const ready = team.tasks.filter((task) => task.state === "open" && task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled");
 			const failed = team.tasks.filter((task) => task.status === "failed");
 			if (discarded) return t("task.summary.discarded", { count: team.tasks.length });
+			if (team.tasks.some((task) => task.status === "ended")) return t("team.ended");
 			if (team.tasks.length === 0) return t("task.summary.waitingBreakdown");
 			if (team.phase === "staged") return t("task.summary.staged", { count: team.tasks.length });
 			if (completed.length === team.tasks.length) return t("task.summary.allDelivered", { count: completed.length });
@@ -2385,7 +2397,7 @@ window.__ModuleLoader__.load({
 			const blocked = discarded ? 0 : team.tasks.filter((task) => task.state === "blocked").length;
 			const completed = discarded ? 0 : team.tasks.filter((task) => task.status === "completed").length;
 			const settled = !discarded && team.tasks.length > 0 && team.tasks.every((task) => task.status === "completed" || task.status === "failed" || task.status === "cancelled");
-			const summaryTone = discarded ? "discarded" : blocked > 0 || team.tasks.some((task) => task.status === "failed" || task.status === "cancelled") ? "warning" : settled ? "completed" : "running";
+			const summaryTone = discarded ? "discarded" : blocked > 0 || team.tasks.some((task) => task.status === "failed" || task.status === "cancelled") ? "warning" : settled ? "completed" : team.tasks.some((task) => task.status === "ended") ? "discarded" : "running";
 			return (0, react_jsx_runtime.jsxs)("section", {
 				className: ActivityPanel_module_css_default.progressOverview,
 				"aria-label": t("progress.aria"),
@@ -2626,7 +2638,7 @@ window.__ModuleLoader__.load({
 										className: ActivityPanel_module_css_default.dagClaimedState,
 										children: t("task.status.claimed")
 									}),
-									task.state === "running" && (0, react_jsx_runtime.jsx)("span", {
+									!discarded && task.state === "running" && (0, react_jsx_runtime.jsx)("span", {
 										className: ActivityPanel_module_css_default.dagRunningState,
 										"aria-label": t("task.runningAria"),
 										children: (0, react_jsx_runtime.jsx)(WorkGlyph, { active: true })
@@ -2663,7 +2675,7 @@ window.__ModuleLoader__.load({
 							children: [
 								detailTask.assignee || t("task.assignee.unclaimed"),
 								" · ",
-								discarded ? t("task.detail.notRun") : detailTask.status === "completed" ? t("task.detail.completed") : detailTask.status === "cancelled" ? t("task.detail.cancelled") : detailTask.status === "failed" ? t("task.detail.failed") : detailTask.dependencies.length === 0 ? t("task.detail.noPrerequisite") : waitingOn.length === 0 ? t("task.detail.ready") : t("task.detail.waitingOn", { tasks: formatTaskIds(waitingOn, t) })
+								discarded ? t("task.detail.notRun") : detailTask.status === "completed" ? t("task.detail.completed") : detailTask.status === "cancelled" ? t("task.detail.cancelled") : detailTask.status === "failed" ? t("task.detail.failed") : detailTask.status === "ended" ? t("team.ended") : detailTask.dependencies.length === 0 ? t("task.detail.noPrerequisite") : waitingOn.length === 0 ? t("task.detail.ready") : t("task.detail.waitingOn", { tasks: formatTaskIds(waitingOn, t) })
 							]
 						}),
 						detailModel !== "" && (0, react_jsx_runtime.jsx)("span", {
@@ -2679,7 +2691,8 @@ window.__ModuleLoader__.load({
 				})] })]
 			});
 		}
-		function TeamSection({ team, modelDirectory, onContinuePlanning, onDiscarded, onNavigate, t, historic = false, workspace = false }) {
+		function TeamSection({ team: source, modelDirectory, onContinuePlanning, onDiscarded, onNavigate, t, historic = false, workspace = false }) {
+			const team = (0, react.useMemo)(() => historic ? endedTeam(source) : source, [historic, source]);
 			const [selectedTaskId, setSelectedTaskId] = (0, react.useState)(null);
 			const selectedAssignee = team.tasks.find((task) => task.id === selectedTaskId)?.assignee;
 			const [membersOpen, setMembersOpen] = (0, react.useState)(workspace);
@@ -2691,7 +2704,7 @@ window.__ModuleLoader__.load({
 			const busyCount = team.members.filter((member) => member.activity === "working").length;
 			const assignedCount = team.tasks.filter((task) => task.assignee !== "" && task.assignee !== CAPTAIN_ASSIGNEE).length;
 			const captainOwned = team.tasks.filter((task) => task.assignee === CAPTAIN_ASSIGNEE && task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled");
-			const captainBusy = captainOwned.length > 0;
+			const captainBusy = !historic && captainOwned.length > 0;
 			const captainTaskIds = formatTaskIds(captainOwned.map((task) => task.id), t);
 			const completedCount = team.tasks.filter((task) => task.status === "completed").length;
 			const allCompleted = team.tasks.length > 0 && completedCount === team.tasks.length;
@@ -2836,7 +2849,7 @@ window.__ModuleLoader__.load({
 									(0, react_jsx_runtime.jsxs)("span", {
 										className: ActivityPanel_module_css_default.captainState,
 										"data-busy": captainBusy || busyCount > 0,
-										children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: captainBusy || busyCount > 0 }), discarded ? t("captain.state.discarded") : captainBusy ? t("captain.state.takeover", { tasks: captainTaskIds }) : team.phase === "staged" ? t(team.planReviewState === "awaiting_feedback" ? "captain.state.awaitingFeedback" : "captain.state.staged") : busyCount > 0 ? t("captain.state.working", { count: busyCount }) : t(allCompleted ? "captain.state.collected" : allSettled ? "captain.state.settled" : "captain.state.waiting")]
+										children: [(0, react_jsx_runtime.jsx)(WorkGlyph, { active: captainBusy || busyCount > 0 }), discarded ? t("captain.state.discarded") : captainBusy ? t("captain.state.takeover", { tasks: captainTaskIds }) : team.phase === "staged" ? t(team.planReviewState === "awaiting_feedback" ? "captain.state.awaitingFeedback" : "captain.state.staged") : busyCount > 0 ? t("captain.state.working", { count: busyCount }) : historic && !allSettled ? t("team.ended") : t(allCompleted ? "captain.state.collected" : allSettled ? "captain.state.settled" : "captain.state.waiting")]
 									})
 								]
 							}),

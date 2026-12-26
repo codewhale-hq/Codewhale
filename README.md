@@ -73,9 +73,9 @@ computer, then type a task in the message box
 In the terminal:
 
 1. Commit or stash your work, then run `codewhale` from a git repository root.
-2. Run `/provider` (or press `F3`) to select a provider, paste an API key, and
-   pick a model. DeepSeek is the default; if no key is configured and a local
-   Ollama server responds, Codewhale offers its models on your first message.
+2. Run `/connect` to sign in to Codewhale, use an account or API key you already
+   have, or use a model on this computer. Change it later with `/provider` or
+   `F3`.
 3. Give it a task:
 
 ```text
@@ -170,10 +170,10 @@ codewhale config set telemetry false
 ```
 
 At startup Codewhale also checks GitHub for a new release
-(`CODEWHALE_NO_UPDATE_CHECK=1` to skip) and refreshes the public `models.dev`
-model catalog every 24 hours (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` or
-`[catalog] auto_refresh = false` to skip; suppressed automatically in CI and
-under `DO_NOT_TRACK`). Details: [authorization order](docs/AUTHORIZATION_ORDER.md),
+(`CODEWHALE_NO_UPDATE_CHECK=1` to skip), and about once an hour it looks for new
+models on `codewhale.net`, or on `models.dev` when that cannot answer
+(`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` or `[catalog] auto_refresh = false` to
+skip; suppressed automatically in CI and under `DO_NOT_TRACK`). Details: [authorization order](docs/AUTHORIZATION_ORDER.md),
 [sandboxing](docs/SANDBOX.md), and [telemetry](docs/TELEMETRY.md).
 
 ## Documentation

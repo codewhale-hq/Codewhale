@@ -477,7 +477,7 @@
       ],
       "wire_policy": "chat_completions",
       "credential_help": {
-        "acquisition": "api_key",
+        "acquisition": "api_key_or_oauth",
         "credential_url": "https://openrouter.ai/settings/keys",
         "docs_url": "https://openrouter.ai/docs/api/reference/authentication",
         "guidance": "Create an OpenRouter key from account settings."

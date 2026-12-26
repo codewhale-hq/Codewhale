@@ -406,3 +406,102 @@ fn marketplace_codex_installed_by_default_never_auto_installs() {
     assert!(!codewhale_home.join("plugins/defaulted-thing").exists());
     assert!(app.plugin_registry.get("defaulted-thing").is_none());
 }
+
+#[test]
+fn marketplace_preview_installs_nothing_until_its_command_is_confirmed() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = TempDir::new().unwrap();
+    let codewhale_home = root.path().join("home");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &codewhale_home);
+    let (mut app, _temp) = create_test_app(root.path());
+    let catalogs = root.path().join("catalogs");
+    fs::create_dir_all(&catalogs).unwrap();
+    write_demo_bundle(&catalogs);
+    let catalog_path = write_kimi_catalog(&catalogs);
+    let added = plugins_with_kimi_home_override(
+        &mut app,
+        Some(&format!("marketplace add kimi {}", catalog_path.display())),
+        None,
+    );
+    assert!(!added.is_error, "{:?}", added.message);
+
+    let shown = plugins_with_kimi_home_override(
+        &mut app,
+        Some("marketplace preview kimi demo-bundle"),
+        None,
+    );
+    let Some(AppAction::OpenCommandReview {
+        title,
+        content,
+        details: Some(details),
+        command,
+    }) = shown.action
+    else {
+        panic!("preview opens a confirmation control: {:?}", shown.message);
+    };
+    assert_eq!(title, "Demo Bundle");
+    assert_eq!(command, "/plugin marketplace install kimi demo-bundle");
+    for fact in [
+        "Demo Bundle · Version 1.2.3",
+        "Local demo bundle",
+        "Website: https://example.invalid/demo",
+        "It arrives off, and nothing runs until you review it.",
+    ] {
+        assert!(content.contains(fact), "missing {fact:?} in:\n{content}");
+    }
+    assert!(!content.contains("tier="), "{content}");
+    assert!(details.contains("tier=official"), "{details}");
+    assert!(!details.contains("remote-thing"), "{details}");
+    assert!(app.plugin_registry.get("demo-bundle").is_none());
+    assert!(!codewhale_home.join("plugins/demo-bundle").exists());
+
+    let refused = plugins_with_kimi_home_override(
+        &mut app,
+        Some("marketplace preview kimi remote-thing"),
+        None,
+    );
+    assert!(refused.is_error && refused.action.is_none());
+    assert!(refused.message.unwrap().contains("ZIP"));
+    let missing =
+        plugins_with_kimi_home_override(&mut app, Some("marketplace preview kimi nope"), None);
+    assert!(missing.is_error && missing.action.is_none());
+}
+
+#[test]
+fn previewing_a_running_plugin_shows_it_and_leaves_it_on() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = TempDir::new().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let installed = root.path().join(".codewhale/plugins");
+    fs::create_dir_all(&installed).unwrap();
+    write_demo_bundle(&installed);
+    let catalogs = root.path().join("catalogs");
+    fs::create_dir_all(&catalogs).unwrap();
+    write_demo_bundle(&catalogs);
+    let catalog_path = write_kimi_catalog(&catalogs);
+    let (mut app, _temp) = create_test_app(root.path());
+    let run = |app: &mut App, arg: &str| {
+        let result = plugins_with_kimi_home_override(app, Some(arg), None);
+        assert!(!result.is_error, "{arg}: {:?}", result.message);
+        result
+    };
+    run(
+        &mut app,
+        &format!("marketplace add kimi {}", catalog_path.display()),
+    );
+
+    let untrusted = run(&mut app, "marketplace preview kimi demo-bundle");
+    let Some(AppAction::OpenCommandReview { command, .. }) = untrusted.action else {
+        panic!("an unreviewed plugin opens its review");
+    };
+    run(&mut app, command.strip_prefix("/plugin ").unwrap());
+    run(&mut app, "enable demo-bundle");
+    assert!(app.plugin_registry.is_active("demo-bundle"));
+
+    let running = run(&mut app, "marketplace preview kimi demo-bundle");
+    assert!(running.action.is_none(), "nothing to confirm");
+    let shown = running.message.unwrap();
+    assert!(shown.contains("What it does"), "{shown}");
+    assert!(!shown.contains("/plugin trust"), "{shown}");
+    assert!(app.plugin_registry.is_active("demo-bundle"));
+}

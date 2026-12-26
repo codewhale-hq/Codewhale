@@ -628,6 +628,7 @@ async fn cancel_during_connect_clears_connecting_and_wakes_waiter() -> Result<()
             json!({}),
             &[],
             None,
+            None,
             &c1,
             |_| Ok(()),
         )
@@ -646,6 +647,7 @@ async fn cancel_during_connect_clears_connecting_and_wakes_waiter() -> Result<()
             json!({}),
             &[],
             None,
+            None,
             &c2,
             |_| Ok(()),
         )
@@ -660,6 +662,7 @@ async fn cancel_during_connect_clears_connecting_and_wakes_waiter() -> Result<()
             "mcp_cancellable_echo",
             json!({}),
             &[],
+            None,
             None,
             &c3,
             |_| Ok(()),
@@ -1276,5 +1279,33 @@ async fn failed_catalog_refresh_retires_matching_connection_but_not_replacement(
         pool.lock().await.connections.get("srv").unwrap().is_ready(),
         "failed refresh on superseded connection must not retire replacement"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_connection_must_match_the_approved_sign_in() -> Result<()> {
+    let GatedServer {
+        pool,
+        init_count,
+        release_init,
+        server,
+        ..
+    } = gated_server().await?;
+    release_init.add_permits(1);
+    let error = call_tool_unlocked_with_cancel(
+        &pool,
+        "mcp_gated_echo",
+        json!({}),
+        &[],
+        None,
+        Some(42),
+        &CancellationToken::new(),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    server.abort();
+    assert_eq!(init_count.load(AtomicOrdering::SeqCst), 1);
+    assert!(error.is::<McpSignInChanged>());
     Ok(())
 }

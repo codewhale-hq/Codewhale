@@ -11,7 +11,7 @@ use std::fmt::Write;
 
 pub const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "help",
-    aliases: &["?", "bangzhu", "帮助"],
+    aliases: &["?", "tips", "try", "bangzhu", "帮助"],
     usage: "/help [command]",
     description_key: "cmd_help_description",
 };

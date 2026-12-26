@@ -22,7 +22,7 @@
 //!   watch it. A reload that cannot read or parse the file keeps the previous
 //!   settings and says so in the host diagnostics.
 //! * A refused config (too large, wrong shape) fails that plugin's activation
-//!   with the reason, in `/plugin show`, rather than activating it with
+//!   with the reason, in `/plugin show <name> details`, rather than activating it with
 //!   defaults.
 
 use std::collections::BTreeMap;

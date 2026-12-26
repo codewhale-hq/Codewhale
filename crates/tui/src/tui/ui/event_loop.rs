@@ -32,10 +32,18 @@ pub(super) fn event_owner_is_active(
 }
 
 fn is_interrupted_assistant_append(app: &App, messages: &[Message]) -> bool {
-    messages.len().checked_sub(app.api_messages.len()) == Some(1)
-        && messages
-            .last()
-            .is_some_and(|message| message.role == Role::InterruptedAssistant)
+    messages.get(app.api_messages.len()..).is_some_and(|tail| {
+        !tail.is_empty()
+            && tail.iter().all(|message| {
+                message.role == Role::InterruptedAssistant
+                    || (message.role == Role::User
+                        && !message.content.is_empty()
+                        && message
+                            .content
+                            .iter()
+                            .all(|block| matches!(block, ContentBlock::ToolResult { .. })))
+            })
+    })
 }
 
 fn apply_recovery_messages(
@@ -361,7 +369,7 @@ pub(super) fn persist_settled_session_on_shutdown(
 ) -> Result<bool, String> {
     if turn_unsettled_for_shutdown(app)
         || app.current_session_id.is_none()
-        || app.pending_launch.is_some()
+        || (app.pending_launch.is_some() || app.cloud_thread.is_some())
     {
         return Ok(false);
     }
@@ -726,10 +734,7 @@ async fn apply_launch_action(
         crate::tui::underwater::LaunchAction::None => {}
         crate::tui::underwater::LaunchAction::ConnectModel => {
             app.launch.dissolve_card(app.ambient_clock_ms);
-            app.view_stack
-                .push(crate::tui::account_login::ConnectionSetupView::new(
-                    app.ui_locale,
-                ));
+            open_connection_question(app);
         }
         crate::tui::underwater::LaunchAction::AnswerQuestion => {
             crate::tui::underwater::reopen_pending_question(app);
@@ -755,14 +760,9 @@ async fn apply_launch_action(
             app.launch.dissolve_card(app.ambient_clock_ms);
             open_mcp_extensions(app);
         }
-        crate::tui::underwater::LaunchAction::Skills => {
+        crate::tui::underwater::LaunchAction::Example(example) => {
             app.launch.dissolve_card(app.ambient_clock_ms);
-            let result = commands::CommandResult::action(AppAction::OpenExtensions {
-                tab: crate::tui::views::extensions::ExtensionsTab::Skills,
-            });
-            if apply_command_result(terminal, app, engine_handle, config, result).await? {
-                return Ok(true);
-            }
+            crate::tui::discovery::fill_composer(app, example.fill(app.ui_locale));
         }
         crate::tui::underwater::LaunchAction::Help => {
             toggle_help_view(app);
@@ -850,6 +850,9 @@ pub(crate) fn shell_binding_for_key(app: &App, key: &KeyEvent) -> Option<ShellBi
         !(*binding == ShellBindingId::PermissionCycle
             && focus == crate::tui::shell_key_routing::Focus::Modal(ModalKind::Config)
             && app.view_stack.contains_kind(ModalKind::Approval))
+            && !(*binding == ShellBindingId::Help
+                && key.code == KeyCode::F(1)
+                && app.view_stack.key_page_has_more_help())
     })
 }
 
@@ -1078,6 +1081,7 @@ pub async fn run_tui(
     launch_session_role: Option<codewhale_engine::session_roles::SessionRole>,
     permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
     launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
+    launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
 ) -> Result<()> {
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
@@ -1264,6 +1268,7 @@ pub async fn run_tui(
         });
         app.show_event_notice(notice, StatusToastLevel::Info);
     }
+    crate::tui::thread_session::open(&mut app, launch_cloud_session);
     app.apply_cli_permission_mode(permission_mode);
     let _cursor_accent_guard = codewhale_tui_kit::cursor_accent::CursorAccentGuard::install(
         app.low_motion || !app.fancy_animations,
@@ -1285,7 +1290,7 @@ pub async fn run_tui(
     surface_prompt_override_notices(&mut app);
 
     if options.resume_session_id.is_none()
-        && !app.launch.visible
+        && !(app.launch.visible || app.cloud_thread.is_some())
         && !app.onboarding_missing_key_recovery
     {
         // The one-time Fleet intro is no longer a launch push: it appears the
@@ -1609,19 +1614,8 @@ pub async fn run_tui(
     {
         tracing::error!(%error, "Task manager shutdown remains incomplete");
     }
-    if let Some(session) = app.external_agent.take() {
-        match tokio::time::timeout(Duration::from_secs(5), session.runtime.shutdown_and_wait())
-            .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "External agent shutdown remains incomplete");
-            }
-            Err(_) => {
-                tracing::warn!("External agent shutdown timed out");
-            }
-        }
-    }
+    let agent_session = app.external_agent.is_some();
+    crate::tui::external_agent::shutdown(&mut app).await;
 
     // Join the startup-default writer before anything else tears down.
     //
@@ -1800,13 +1794,18 @@ pub async fn run_tui(
     let session_document_exists = app.current_session_id.as_deref().is_some_and(|id| {
         SessionManager::default_location().is_ok_and(|manager| manager.session_document_exists(id))
     });
-    if result.is_ok()
-        && session_document_exists
-        && let Some(hint) = resume_hint_text(
+    let interactive = io::stdout().is_terminal();
+    let hint = match app.cloud_thread.as_ref() {
+        Some(thread) => thread.exit_line(&app).filter(|_| interactive),
+        None => resume_hint_text(
             app.ui_locale,
             app.current_session_id.as_deref(),
-            io::stdout().is_terminal(),
+            interactive,
         )
+        .filter(|_| !agent_session && session_document_exists),
+    };
+    if result.is_ok()
+        && let Some(hint) = hint
     {
         // Printed AFTER `LeaveAlternateScreen` / `drop(terminal)` above,
         // so we're back on the primary screen — this is the one
@@ -1972,6 +1971,9 @@ async fn submit_decided_composer_input(
     protect_paste: bool,
     now: Instant,
 ) -> Result<bool> {
+    if app.hold_oversized_command() {
+        return Ok(false);
+    }
     if app.pending_fresh_session.is_some()
         || (app.pending_launch.is_some()
             && looks_like_slash_command_input(&app.input)
@@ -2014,10 +2016,7 @@ async fn submit_decided_composer_input(
             .to_ascii_lowercase();
         if !selecting_inline_skill
             && !typed_before_selection.eq_ignore_ascii_case(app.input.trim())
-            && matches!(
-                resolved.as_str(),
-                "exit" | "quit" | "clear" | "new" | "logout" | "restore"
-            )
+            && commands::traits::menu_match_needs_second_enter(&resolved, &typed_before_selection)
         {
             app.cursor_position = app.input.chars().count();
             return Ok(false);
@@ -2027,15 +2026,20 @@ async fn submit_decided_composer_input(
         }
     }
 
+    let from_home = app.launch.visible && !app.launch.return_to_session;
     if app.launch.visible || app.pending_launch.is_some() {
         if app.launch.visible {
             app.launch.dissolve_card(app.ambient_clock_ms);
         }
         if launch_submit_held(app, protect_paste, now)
+            || hold_message_for_connection(app, config)
             || !confirm_launch(terminal, app, engine_handle, config).await?
         {
             return Ok(false);
         }
+    }
+    if crate::tui::thread_session::enter(app, protect_paste, now) {
+        return Ok(false);
     }
     let Some(input) = app.handle_composer_enter(protect_paste, now) else {
         return Ok(false);
@@ -2058,6 +2062,11 @@ async fn submit_decided_composer_input(
         if execute_command_input(terminal, app, engine_handle, config, &input).await? {
             return Ok(true);
         }
+        app.setup_opened_from_home = from_home
+            && matches!(
+                app.view_stack.top_kind(),
+                Some(ModalKind::AccountLogin | ModalKind::ProviderPicker)
+            );
     } else {
         return dispatch_submitted_composer_message(
             terminal,
@@ -2258,6 +2267,7 @@ pub(crate) async fn run_event_loop(
     // (GTK3 defers all VTE damage on occlusion and replays it on return).
     // Event ingestion continues; only `terminal.draw` emission is gated.
     let mut terminal_unfocused = false;
+    let mut defer_terminal_draw = false;
     let defer_frames_on_focus_loss = focus_loss_defers_frames(
         std::env::var("VTE_VERSION").ok().as_deref(),
         std::env::var("TMUX").ok().as_deref(),
@@ -2298,9 +2308,7 @@ pub(crate) async fn run_event_loop(
     // without replacing the user's configured footer/status-line chips.
     let mut version_check: Option<tokio::task::JoinHandle<Option<UpdateNotice>>> =
         spawn_startup_version_check(config.update_config());
-    // First-run / missing-key: if a live local Ollama catalog answers, adopt a
-    // real /api/tags model into chrome instead of leaving the DeepSeek costume.
-    app.start_local_ollama_probe(config, false);
+    let mut saved_ollama_lookup = super::provider_routes::spawn_saved_ollama_lookup(app, config);
 
     app.launch.whats_new =
         crate::whats_new::take_after_update(app.ui_locale, config.update_config().show_whats_new);
@@ -2315,7 +2323,6 @@ pub(crate) async fn run_event_loop(
         app.balance_initiated = true;
     }
 
-    let mut model_picker_revision = None;
     let mut pending_subagent_list_refresh = false;
     let mut session_save_health_seen = 0u64;
 
@@ -2528,34 +2535,15 @@ pub(crate) async fn run_event_loop(
             });
         }
 
-        // Adopt a live local Ollama tag into first-run / missing-key chrome.
-        if app
-            .local_ollama_probe
-            .as_ref()
-            .is_some_and(|probe| probe.task.is_finished())
-            && let Some(probe) = app.local_ollama_probe.take()
+        if !app.is_loading
+            && app.view_stack.top_kind().is_none()
+            && saved_ollama_lookup
+                .as_ref()
+                .is_some_and(tokio::task::JoinHandle::is_finished)
         {
-            let retry_current = probe.requested
-                && app.api_provider == ProviderKind::Ollama
-                && app.should_adopt_live_local_ollama();
-            if let Ok(Some(catalog)) = probe.task.await {
-                app.local_runtime_detected = true;
-                if retry_current && catalog.preferred_tag().is_none() {
-                    app.push_status_toast(
-                        app.tr(MessageId::RouteNoModels),
-                        StatusToastLevel::Warning,
-                        None,
-                    );
-                } else if !probe.requested || retry_current {
-                    adopt_live_local_ollama_catalog(app, &mut engine_handle, config, catalog).await;
-                }
-            } else if retry_current {
-                app.push_status_toast(
-                    app.tr(MessageId::ModelsUpdatePartial),
-                    StatusToastLevel::Warning,
-                    None,
-                );
-            }
+            saved_ollama_lookup = None;
+            super::provider_routes::finish_saved_ollama_lookup(app, &mut engine_handle, config)
+                .await;
         }
 
         // Non-blocking startup-default writes (mode / thinking) report their
@@ -2743,6 +2731,9 @@ pub(crate) async fn run_event_loop(
             last_task_refresh = Instant::now();
         }
 
+        app.show_pending_lesson();
+        crate::tui::account_sync::tick(app, config);
+
         // Clear suggestion when the user modifies the input.
         if app.input != prev_input_snapshot {
             app.prompt_suggestion = None;
@@ -2793,7 +2784,7 @@ pub(crate) async fn run_event_loop(
         {
             deliver_constitution_draft_result(app, model_label, draft_locale, outcome);
         }
-        super::handlers::poll_read_aloud(app).await;
+        super::read_aloud::poll_read_aloud(app).await;
         surface_session_save_health(
             app,
             crate::tui::persistence_actor::session_save_health(),
@@ -2821,10 +2812,10 @@ pub(crate) async fn run_event_loop(
         if drain_remote_control_events(app, config, &engine_handle).await? {
             app.needs_redraw = true;
         }
-        if poll_open_model_picker(app, config, &mut model_picker_revision) {
+        if crate::tui::external_agent::poll_external_agent_discovery(app, config) {
             app.needs_redraw = true;
         }
-        if crate::tui::external_agent::poll_external_agent_discovery(app, config) {
+        if model_list::poll_model_list(app, config, &engine_handle).await {
             app.needs_redraw = true;
         }
         if crate::tui::external_agent::drain_external_agent_events(
@@ -2833,6 +2824,7 @@ pub(crate) async fn run_event_loop(
         ) {
             app.needs_redraw = true;
         }
+        crate::tui::thread_session::drain(app);
 
         // First, poll for engine events (non-blocking)
         let mut received_engine_event = false;
@@ -2981,8 +2973,9 @@ pub(crate) async fn run_event_loop(
                         ..
                     } => {
                         matches!(
-                            resolve_ui_approval_disposition(
+                            resolve_held_approval_disposition(
                                 app,
+                                held_approval_mode(app, &engine_handle),
                                 tool_name,
                                 approval_grouping_key,
                                 approval_key,
@@ -3410,18 +3403,11 @@ pub(crate) async fn run_event_loop(
                                 Err(_) => true,
                             }
                         {
-                            let _ = app.maybe_show_behavioral_tip(
-                                crate::tui::behavioral_tips::BehavioralTip::McpValidation,
-                            );
+                            app.note_mcp_failure();
                         }
 
-                        // Every `remember` action mutates durable memory, so a
-                        // successful call is the moment the first-run tip
-                        // points at /memory (one-shot per session, lifetime-capped).
                         if name == "remember" && matches!(&result, Ok(output) if output.success) {
-                            let _ = app.maybe_show_behavioral_tip(
-                                crate::tui::behavioral_tips::BehavioralTip::DurableStateWritten,
-                            );
+                            app.note_memory_saved();
                         }
 
                         if result.is_ok() && is_work_graph_mutation_tool(&name) {
@@ -3502,6 +3488,7 @@ pub(crate) async fn run_event_loop(
                         app.turn_error_notice = None;
                         app.turn_error_cause = None;
                         app.lsp_repair = crate::tui::app::LspRepairState::default();
+                        app.guidance.begin_turn();
                         app.prompt_suggestion = None;
                         app.prompt_suggestion_gen
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4050,6 +4037,12 @@ pub(crate) async fn run_event_loop(
                                     Some(snapshot),
                                 )
                             });
+                        if status == codewhale_engine::core::events::TurnOutcomeStatus::Completed {
+                            app.note_turn_completed(
+                                config.snapshots_config().enabled,
+                                config.prompt_suggestion_enabled(),
+                            );
+                        }
                         if let Some(launch) = suggestion_launch {
                             let suggestion_cell = app.prompt_suggestion_cell.clone();
                             let messages: std::sync::Arc<Vec<codewhale_models::Message>> =
@@ -4986,14 +4979,22 @@ pub(crate) async fn run_event_loop(
                                 plan,
                                 ..
                             } => {
-                                app.fleet_board.apply_plan(plan.clone());
+                                app.fleet_board.apply_plan_at(seq, plan.clone());
                                 true
                             }
                             codewhale_engine::tools::subagent::MailboxMessage::FleetMemberState {
                                 member,
                                 ..
                             } => {
-                                app.fleet_board.apply_member(member.clone());
+                                app.fleet_board.apply_member_at(seq, member.clone());
+                                true
+                            }
+                            codewhale_engine::tools::subagent::MailboxMessage::FleetMissionStarted {
+                                mission,
+                                after_seq,
+                                ..
+                            } => {
+                                app.fleet_board.start_mission(seq, *mission, *after_seq);
                                 true
                             }
                             _ => false,
@@ -5136,7 +5137,9 @@ pub(crate) async fn run_event_loop(
                         blocked_write,
                     } => {
                         // Auto-approved modes may retry denied tools without another prompt.
-                        if app_auto_approve_enabled(app) {
+                        if held_approval_mode(app, &engine_handle) == ApprovalMode::Bypass
+                            && config.unsandboxed_retry_is_allowed()
+                        {
                             log_sensitive_event(
                                 "tool.sandbox.auto_elevate",
                                 serde_json::json!({
@@ -5830,6 +5833,15 @@ pub(crate) async fn run_event_loop(
             );
         }
         let motion_policy = app.motion_policy();
+        if !animation_active
+            && !terminal_unfocused
+            && !underwater_surface_obscured
+            && last_status_frame.elapsed() >= Duration::from_millis(UI_QUIESCENT_POLL_MS)
+            && crate::tui::composer_chrome::waterline_phase(app).is_some()
+        {
+            app.needs_redraw = true;
+            last_status_frame = Instant::now();
+        }
         if animation_active && last_status_frame.elapsed() >= animation_interval {
             streaming_thinking::animate_pending_translation(app, pending_thinking_translations > 0);
             if !matches!(motion_policy.mode(), MotionMode::Still)
@@ -6042,7 +6054,7 @@ pub(crate) async fn run_event_loop(
             terminal_repaint = FrameRepaint::Clear;
             app.force_next_full_repaint = false;
         }
-        if app.needs_redraw && draw_wait.is_none() && !terminal_unfocused {
+        if app.needs_redraw && draw_wait.is_none() && !defer_terminal_draw {
             draw_app_frame_inner(terminal, app, config, terminal_repaint)?;
             terminal_repaint = FrameRepaint::Diff;
             frame_rate_limiter.mark_emitted(Instant::now());
@@ -6168,9 +6180,8 @@ pub(crate) async fn run_event_loop(
                     Some(Instant::now() - codewhale_ratatui::whale_motion::arrival::DURATION);
             }
             app.needs_redraw = true;
-            if defer_frames_on_focus_loss {
-                terminal_unfocused = next_unfocused(terminal_unfocused, &evt);
-            }
+            terminal_unfocused = next_unfocused(terminal_unfocused, &evt);
+            defer_terminal_draw = defer_frames_on_focus_loss && terminal_unfocused;
 
             // Handle bracketed paste events
             if app.redaction_gate && app.onboarding == OnboardingState::None {
@@ -6194,6 +6205,7 @@ pub(crate) async fn run_event_loop(
             if let Event::Paste(text) = &evt {
                 if app.launch.return_to_session
                     && app.view_stack.is_empty()
+                    && !trust_question_has_the_screen(app)
                     && app.focus() != crate::tui::shell_key_routing::Focus::TerminalPanel
                 {
                     app.launch.dismiss();
@@ -6257,7 +6269,7 @@ pub(crate) async fn run_event_loop(
                 app.handle_resize(final_w, final_h);
                 // #6311: a resize that lands while unfocused records the size
                 // but must not emit the frame — same deferral as zero-size.
-                if terminal_unfocused {
+                if defer_terminal_draw {
                     terminal_repaint = FrameRepaint::Clear;
                     app.needs_redraw = true;
                     continue;
@@ -6270,6 +6282,9 @@ pub(crate) async fn run_event_loop(
             if app.use_mouse_capture
                 && let Event::Mouse(mouse) = evt
             {
+                if trust_question_has_the_screen(app) {
+                    continue;
+                }
                 // Mouse interaction clears the ✅ completion marker.
                 crate::tui::notifications::reset_title_on_interaction();
                 if should_drop_loading_mouse_motion(app, mouse) {
@@ -6641,18 +6656,24 @@ pub(crate) async fn run_event_loop(
                 // The picker (a preview surface, never route authority) is
                 // popped without applying anything it was showing.
                 OnboardingKeyRoute::ExploreOffline => {
-                    if app.view_stack.top_kind() == Some(ModalKind::ProviderPicker) {
+                    while matches!(
+                        app.view_stack.top_kind(),
+                        Some(ModalKind::ProviderPicker | ModalKind::ModelPicker)
+                    ) {
                         let _ = app.view_stack.pop();
                     }
+                    app.onboarding_model_choice = None;
                     onboarding::choose_offline_explore(app);
                     continue;
                 }
-                // Every other key, Escape included, belongs to the picker.
+                // Every other key, Escape included, belongs to the open view.
                 // The picker's own per-stage Escape walks key/OAuth entry
                 // back to the list and only dismisses from the list, where
                 // `ProviderPickerDismissed` runs the same non-mutating
                 // onboarding back-transition the shell used to force.
-                OnboardingKeyRoute::ProviderPicker | OnboardingKeyRoute::AccountLogin => {
+                OnboardingKeyRoute::ProviderPicker
+                | OnboardingKeyRoute::AccountLogin
+                | OnboardingKeyRoute::Overlay => {
                     if key_shortcuts::is_paste_shortcut(&key)
                         && crate::tui::paste::handle_paste(
                             app,
@@ -6662,8 +6683,11 @@ pub(crate) async fn run_event_loop(
                         app.needs_redraw = true;
                         continue;
                     }
-                    let events = app.view_stack.handle_key(key);
-                    app.needs_redraw = true;
+                    let Some(events) =
+                        super::trust_step::key_for_overlay(app, key, event_observed_at)
+                    else {
+                        continue;
+                    };
                     if handle_view_events_boxed(terminal, app, config, &mut engine_handle, events)
                         .await?
                     {
@@ -6680,6 +6704,25 @@ pub(crate) async fn run_event_loop(
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         let _ = engine_handle.send(Op::Shutdown).await;
                         return Ok(());
+                    }
+                    _ if app.onboarding == OnboardingState::TrustDirectory => {
+                        let quit = super::trust_step::handle_key(
+                            app,
+                            config,
+                            &key,
+                            event_observed_at,
+                            || {
+                                text_follows(
+                                    &terminal_input,
+                                    &mut pending_terminal_events,
+                                    event_observed_at + super::trust_step::TYPED_TOGETHER,
+                                )
+                            },
+                        )?;
+                        if quit {
+                            let _ = engine_handle.send(Op::Shutdown).await;
+                            return Ok(());
+                        }
                     }
                     KeyCode::Esc if app.onboarding == OnboardingState::Provider => {
                         back_from_provider_onboarding(app);
@@ -6740,25 +6783,13 @@ pub(crate) async fn run_event_loop(
                             )
                             .await;
                         }
-                        OnboardingState::TrustDirectory => {
-                            // Trusting a workspace is a security boundary, so it
-                            // must be a deliberate choice. Enter — the "advance"
-                            // key on every other onboarding screen — must NOT
-                            // grant trust by reflex (accidental-trust risk). Nor
-                            // is it a silent dead key: point the user at the
-                            // explicit keys the rail advertises.
-                            app.show_onboarding_notice(
-                                app.tr(MessageId::OnboardTrustEnterHint).to_string(),
-                                StatusToastLevel::Info,
-                            );
-                        }
                         OnboardingState::Ready => {
                             // Enter opens the product: the real composer,
                             // pre-seeded with a first task for this folder —
                             // never another educational surface.
                             onboarding::finish_ready_and_open_composer(app);
                         }
-                        OnboardingState::None => {}
+                        OnboardingState::TrustDirectory | OnboardingState::None => {}
                     },
                     // "Customize later": the appearance choice from the ready
                     // screen, as an optional secondary action. Onboarding is
@@ -6769,26 +6800,6 @@ pub(crate) async fn run_event_loop(
                     {
                         onboarding::finish_ready_and_open_composer(app);
                         open_theme_picker(app);
-                    }
-                    _ if app.onboarding == OnboardingState::TrustDirectory => {
-                        match onboarding::trust_directory::choice_for_key(key.code, key.modifiers) {
-                            Some(onboarding::trust_directory::TrustChoice::Trust) => {
-                                if let Err(err) = complete_trust_directory_onboarding(app, config) {
-                                    app.show_onboarding_notice(
-                                        format!("Failed to trust workspace: {err}"),
-                                        StatusToastLevel::Error,
-                                    );
-                                }
-                            }
-                            Some(onboarding::trust_directory::TrustChoice::ContinueUntrusted) => {
-                                continue_without_trusting_directory(app);
-                            }
-                            Some(onboarding::trust_directory::TrustChoice::Quit) => {
-                                let _ = engine_handle.send(Op::Shutdown).await;
-                                return Ok(());
-                            }
-                            None => {}
-                        }
                     }
                     _ => {}
                 }
@@ -6875,7 +6886,15 @@ pub(crate) async fn run_event_loop(
                             let entries = rows.len().max(1) as i32;
                             // First arrow lands on the first row; Up lands on
                             // the newest recent session, else the last row.
-                            app.launch.menu_selected = Some(match app.launch.menu_selected {
+                            let from = if delta < 0 {
+                                app.launch.menu_selected
+                            } else {
+                                crate::tui::underwater::effective_launch_selection(
+                                    app,
+                                    rows.first().map(|row| &row.id),
+                                )
+                            };
+                            app.launch.menu_selected = Some(match from {
                                 None if delta < 0 => rows
                                     .iter()
                                     .position(|row| {
@@ -6899,10 +6918,12 @@ pub(crate) async fn run_event_loop(
                             // up runs the highlighted row below, through the
                             // same arms clicks use.
                             let rows = crate::tui::underwater::launch_rows_for_app(app);
-                            menu_run_action = Some(crate::tui::underwater::run_launch_card_row(
-                                &rows,
-                                app.launch.menu_selected,
-                            ));
+                            let selected = crate::tui::underwater::effective_launch_selection(
+                                app,
+                                rows.first().map(|row| &row.id),
+                            );
+                            menu_run_action =
+                                Some(crate::tui::underwater::run_launch_card_row(&rows, selected));
                         }
                         crate::tui::underwater::LaunchComposerKey::Submit => {
                             let chord = composer_submit_chord(key, app.composer_multiline_mode)
@@ -7044,6 +7065,16 @@ pub(crate) async fn run_event_loop(
 
             if shell_binding_for_key(app, &key) == Some(ShellBindingId::ContextInspector) {
                 open_context_inspector(app);
+                continue;
+            }
+
+            if crate::tui::thread_session::takes_ctrl_c(app, &key) {
+                if app.quit_is_armed() {
+                    let _ = engine_handle.send(Op::Shutdown).await;
+                    return Ok(());
+                }
+                app.arm_quit();
+                app.needs_redraw = true;
                 continue;
             }
 
@@ -7279,6 +7310,7 @@ pub(crate) async fn run_event_loop(
                 KeyCode::Enter
                     if key.modifiers == KeyModifiers::NONE
                         && app.input.is_empty()
+                        && !crate::tui::thread_session::is_starting(app)
                         && detail_target_cell_index(app).is_some()
                         && open_focused_cell_pager(app) =>
                 {
@@ -8067,10 +8099,7 @@ pub(crate) async fn run_event_loop(
                     }
                 }
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    app.clear_input_recoverable();
-                    let _ = app.maybe_show_behavioral_tip(
-                        crate::tui::behavioral_tips::BehavioralTip::ClearedInputRestore,
-                    );
+                    app.clear_input_with_receipt();
                 }
                 KeyCode::Char('z')
                     if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -8306,61 +8335,6 @@ fn telemetry_notice_may_enter_transcript(app: &App) -> bool {
     card_leaving && no_live_cell
 }
 
-/// Switch a first-run / missing-key session onto a live local Ollama tag.
-pub(super) async fn adopt_live_local_ollama_catalog(
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-    catalog: codewhale_engine::local_ollama::LiveLocalOllamaCatalog,
-) {
-    if !app.should_adopt_live_local_ollama() {
-        return;
-    }
-    let Some(tag) = catalog.preferred_tag().map(str::to_string) else {
-        return;
-    };
-    // switch_provider resolves against the lake we just refreshed.
-    let identity = match config.builtin_provider_identity(ProviderKind::Ollama) {
-        Ok(identity) => identity,
-        Err(error) => {
-            app.push_status_toast(error, StatusToastLevel::Error, None);
-            return;
-        }
-    };
-    let switched = super::provider_routes::switch_provider_with_ollama_probe(
-        app,
-        engine_handle,
-        config,
-        identity,
-        tag.clone(),
-        &catalog.endpoint_v1,
-        &catalog.ticket,
-    )
-    .await;
-    if !switched {
-        return;
-    }
-    app.onboarding_needs_api_key = false;
-    app.onboarding_missing_key_recovery = false;
-    // A launch with no key opens the provider picker (#6566). The local model
-    // just answered that question, so close the picker and advance past its
-    // onboarding step rather than leave a stale "connect a model" screen whose
-    // Esc would now walk back to the welcome screen.
-    if app.onboarding == OnboardingState::Provider {
-        if app.view_stack.top_kind() == Some(ModalKind::ProviderPicker) {
-            app.view_stack.pop();
-        }
-        crate::tui::onboarding::advance_onboarding_after_provider(app);
-    }
-    // Say plainly which model is in use and how to change it, instead of the
-    // endpoint it was discovered from (#6566).
-    let adopted = app
-        .tr(MessageId::LocalModelAdopted)
-        .replace("{model}", &tag);
-    app.show_event_notice(adopted, StatusToastLevel::Success);
-    app.needs_redraw = true;
-}
-
 pub(crate) async fn run_prepared_dispatch(
     app: &mut App,
     config: &Config,
@@ -8388,6 +8362,9 @@ pub(crate) async fn run_xai_device_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
+    if crate::tui::external_agent::refuse_while_agent_busy(app) {
+        return Ok(false);
+    }
     pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
     let login_result =
         codewhale_runtime::oauth::login(codewhale_runtime::oauth::OAuthProvider::Xai).await;
@@ -8410,11 +8387,7 @@ pub(crate) async fn run_xai_device_login_from_tui(
             .await
         }
         Err(err) => {
-            let message = format!("xAI device login failed: {err}");
-            app.add_message(HistoryCell::System {
-                content: message.clone(),
-            });
-            app.show_event_notice(message, StatusToastLevel::Error);
+            show_sign_in_failure(app, config, "xAI", format!("{err}"));
             false
         }
     };
@@ -8429,6 +8402,9 @@ pub(crate) async fn run_plugin_oauth_from_tui(
     provider: String,
     logout: bool,
 ) -> Result<()> {
+    if !logout && crate::tui::external_agent::refuse_while_agent_busy(app) {
+        return Ok(());
+    }
     let entry = match codewhale_plugins::providers::plugin_auth_entry(config, &provider) {
         Ok(entry) => entry,
         Err(error) => {
@@ -8539,6 +8515,9 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
+    if crate::tui::external_agent::refuse_while_agent_busy(app) {
+        return Ok(false);
+    }
     pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
     let login_result = codewhale_runtime::oauth::login_with_config(
         codewhale_runtime::oauth::OAuthProvider::Chatgpt,
@@ -8564,11 +8543,7 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
             .await
         }
         Err(err) => {
-            let message = format!("ChatGPT sign-in failed: {err}");
-            app.add_message(HistoryCell::System {
-                content: message.clone(),
-            });
-            app.show_event_notice(message, StatusToastLevel::Error);
+            show_sign_in_failure(app, config, "ChatGPT", format!("{err}"));
             false
         }
     };
@@ -8576,102 +8551,12 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
     Ok(switched)
 }
 
-/// OrcaRouter PKCE sign-in from the `/auth orcarouter` command and the provider
-/// picker's "Connect with OrcaRouter" option.
-///
-/// The TUI is suspended for the same reason as ChatGPT/Xai sign-in: the flow
-/// prints the consent URL and blocks on a loopback callback, so it must own the
-/// terminal. Unlike those flows it returns an [`codewhale_runtime::oauth::OrcaCredential`] —
-/// a durable API key — which is stored through the ordinary provider credential
-/// path, so the live route ends up identical to the API-key adapter's.
-pub(crate) async fn run_orcarouter_pkce_login_from_tui(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-) -> Result<bool> {
-    pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
-    let login_result = tokio::task::spawn_blocking(|| {
-        let inputs = codewhale_runtime::oauth::OrcaLoginInputs::from_env();
-        let mut challenge = codewhale_runtime::oauth::cli_challenge_writer()?;
-        codewhale_runtime::oauth::orcarouter_pkce_login(&inputs, challenge.as_mut())
-    })
-    .await
-    .context("OrcaRouter PKCE login worker failed")
-    .and_then(|result| result);
-    resume_terminal(
-        terminal,
-        app.use_mouse_capture,
-        app.use_bracketed_paste,
-        app.synchronized_output_enabled,
-    )?;
-
-    let mut login_message = "OrcaRouter sign-in complete".to_string();
-    let switched = match login_result {
-        Ok(credential) => {
-            let scope_note = (!credential.scope_satisfies_purpose()).then(|| {
-                format!(
-                    "OrcaRouter granted scope \"{}\" while this client asked for \"{}\"; the narrower grant is reused as-is.",
-                    credential.granted_scope(),
-                    codewhale_runtime::oauth::ORCAROUTER_SCOPE
-                )
-            });
-            match codewhale_runtime::oauth::activate_orcarouter_credential(&credential, config) {
-                Ok(saved) => {
-                    login_message = format!(
-                        "OrcaRouter is ready; stored the key in {}",
-                        saved.describe()
-                    );
-                    if let Some(note) = scope_note {
-                        login_message.push('\n');
-                        login_message.push_str(&note);
-                    }
-                    apply_orcarouter_credential_login(app, engine_handle, config).await
-                }
-                Err(err) => {
-                    let message = format!("OrcaRouter sign-in failed: {err:#}");
-                    app.add_message(HistoryCell::System {
-                        content: message.clone(),
-                    });
-                    app.show_event_notice(message, StatusToastLevel::Error);
-                    false
-                }
-            }
-        }
-        Err(err) => {
-            let message = format!("OrcaRouter sign-in failed: {err:#}");
-            app.add_message(HistoryCell::System {
-                content: message.clone(),
-            });
-            app.show_event_notice(message, StatusToastLevel::Error);
-            false
-        }
-    };
-    app.needs_redraw = true;
-    if switched {
-        app.add_message(HistoryCell::System {
-            content: login_message,
-        });
-    }
-    Ok(switched)
-}
-
-/// Switch the live route onto OrcaRouter after its credential landed, using the
-/// same store the API-key adapter wrote to. The key itself never passes through
-/// here — only the identity.
-async fn apply_orcarouter_credential_login(
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-) -> bool {
-    let identity = match config.builtin_provider_identity(ProviderKind::Orcarouter) {
-        Ok(identity) => identity,
-        Err(reason) => {
-            app.push_status_toast(reason, StatusToastLevel::Error, Some(8_000));
-            return false;
-        }
-    };
-    switch_provider(app, engine_handle, config, identity, None).await
+pub(super) fn show_sign_in_failure(app: &mut App, config: &Config, provider: &str, error: String) {
+    let current = chosen_provider(app, config);
+    let notice =
+        crate::tui::notices::sign_in_failed(app.ui_locale, provider, current.as_deref(), error);
+    app.show_event_notice(notice.title.clone(), StatusToastLevel::Error);
+    app.add_message(HistoryCell::Notice(notice));
 }
 
 /// Move held permission receipts into the transcript: those for `tool_id`
@@ -10023,8 +9908,10 @@ pub(super) async fn handle_approval_required_event(
     // One disposition path for every ApprovalRequired (#4412):
     // session denial, Full Access policy hold, session/FA
     // auto-approve, Never posture, or modal prompt.
-    match resolve_ui_approval_disposition(
+    let held = held_approval_mode(app, engine_handle);
+    match resolve_held_approval_disposition(
         app,
+        held,
         &tool_name,
         &approval_grouping_key,
         &approval_key,
@@ -10074,7 +9961,7 @@ pub(super) async fn handle_approval_required_event(
                     "mode": app.mode.label(),
                 }),
             );
-            let by = auto_approval_decider(app, approval_force_prompt);
+            let by = auto_approval_decider(app, held, approval_force_prompt);
             if let Err(error) = engine_handle.approve_tool_call_by(id.clone(), by).await {
                 app.show_event_notice(
                     format!("Approval was not accepted: {error}"),
@@ -10262,8 +10149,18 @@ pub(super) fn apply_engine_status(app: &mut App, message: String) -> bool {
         app.notify_account_preferences_not_loaded();
         return false;
     }
+    let skipped_mcp = message.starts_with("Warning: Skipped MCP server ")
+        && !app
+            .history
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::System { content } if content == &message));
+    if skipped_mcp {
+        app.add_message(HistoryCell::System {
+            content: message.clone(),
+        });
+    }
     app.report_engine_status(message);
-    false
+    skipped_mcp
 }
 
 pub(super) fn sanitize_server_ui_text(raw: &str, single_line: bool) -> String {

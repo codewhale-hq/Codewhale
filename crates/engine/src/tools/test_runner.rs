@@ -401,7 +401,7 @@ pub(super) fn spawn_runner_job(
             context.origin_tool_call_id.clone(),
             context.origin_turn_id.clone(),
             super::shell::shell_work_lifecycle_from_context(context),
-            None,
+            Some(&context.workspace),
             false,
             (1_000, BACKGROUND_JOB_TIMEOUT_MS),
         )
@@ -519,21 +519,22 @@ impl ForegroundJobGuard {
         self.task_ids.clear();
     }
 
-    pub(super) async fn cancel(self) -> Result<(), ToolError> {
+    /// Stop the jobs and return what their sandbox has to say about them.
+    pub(super) async fn cancel(self) -> Result<String, ToolError> {
         tokio::task::spawn_blocking(move || self.cancel_blocking())
             .await
             .map_err(|err| ToolError::execution_failed(err.to_string()))?
     }
 
-    fn cancel_blocking(mut self) -> Result<(), ToolError> {
+    fn cancel_blocking(mut self) -> Result<String, ToolError> {
         let mut manager = self
             .manager
             .lock()
             .map_err(|_| ToolError::execution_failed("shell manager lock poisoned"))?;
-        cancel_runner_jobs(&mut manager, &self.task_ids);
+        let notices = cancel_runner_jobs(&mut manager, &self.task_ids);
         drop(manager);
         self.task_ids.clear();
-        Ok(())
+        Ok(notices)
     }
 
     pub(super) async fn wait_unless_cancelled(
@@ -597,12 +598,15 @@ impl Drop for ForegroundJobGuard {
     }
 }
 
-fn cancel_runner_jobs(manager: &mut ShellManager, task_ids: &[String]) {
+fn cancel_runner_jobs(manager: &mut ShellManager, task_ids: &[String]) -> String {
+    let mut notices = String::new();
     for task_id in task_ids {
         if let Ok(killed) = manager.kill(task_id) {
+            notices.push_str(&crate::tools::shell::sandbox_notices_in(&killed.stdout));
             manager.mark_cancel_reported(&killed);
         }
     }
+    notices
 }
 
 async fn run_cargo_with_auto_background(
@@ -620,8 +624,10 @@ async fn run_cargo_with_auto_background(
         .wait_unless_cancelled(context.cancel_token.as_ref(), foreground_wait)
         .await?
     {
-        guard.cancel().await?;
-        return Err(ToolError::cancelled("cargo test cancelled"));
+        let notices = guard.cancel().await?;
+        return Err(ToolError::cancelled(format!(
+            "cargo test cancelled{notices}"
+        )));
     }
     guard.hand_over();
 
@@ -1043,16 +1049,22 @@ async fn run_cargo(
     };
     // Dropping `run` on cancel kills the tree.
     let output = tokio::select! {
-        output = run => output,
-        () = cancelled => return Err(ToolError::cancelled("cargo test cancelled")),
+        output = run => output.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                ToolError::not_available("cargo is not installed or not in PATH")
+            } else {
+                ToolError::execution_failed(format!("Failed to run cargo: {e}"))
+            }
+        }),
+        () = cancelled => Err(ToolError::cancelled("cargo test cancelled")),
     };
-    output.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::not_available("cargo is not installed or not in PATH")
-        } else {
-            ToolError::execution_failed(format!("Failed to run cargo: {e}"))
-        }
-    })
+    let notice = cmd.sandbox_notice();
+    let mut output =
+        output.map_err(|error| crate::tools::shell::error_with_notice(error, notice.as_deref()))?;
+    if let Some(notice) = notice {
+        output.output.stderr.extend_from_slice(notice.as_bytes());
+    }
+    Ok(output)
 }
 
 fn format_command(workspace: &Path, args: &[String]) -> String {
@@ -1132,6 +1144,49 @@ mod tests {
             matches!(result, Err(ToolError::Cancelled { .. })),
             "cancelled run_tests must not run to completion: {result:?}"
         );
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    #[tokio::test]
+    #[allow(clippy::print_stderr)]
+    async fn a_cancelled_job_says_what_it_did_to_git_metadata() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("canonical");
+        let context = ToolContext::new(root.clone()).with_elevated_sandbox_policy(
+            codewhale_sandbox::SandboxPolicy::WorkspaceWrite {
+                writable_roots: vec![root.clone()],
+                network_access: false,
+                exclude_tmpdir: true,
+                exclude_slash_tmp: true,
+            },
+        );
+        context.shell_manager.lock().unwrap().set_prefer_bwrap(true);
+        let script = "mkdir -p new/.git/hooks; echo x > new/.git/HEAD; printf '[core]\n fsmonitor = ./go\n' > new/.git/config; echo ready > ready; sleep 60";
+        let task_id = spawn_runner_job(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            &root,
+            HashMap::new(),
+            "job".to_string(),
+            &context,
+        )
+        .expect("start job");
+        let mut guard = ForegroundJobGuard::new(&context);
+        guard.track(task_id);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !root.join("ready").exists() {
+            assert!(Instant::now() < deadline, "the job must start");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let notices = guard.cancel().await.expect("cancel");
+        if codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(true).is_none() {
+            eprintln!("skipped: this computer has no sandbox");
+            return;
+        }
+        assert!(notices.contains("can start programs"), "{notices}");
     }
 
     #[tokio::test]

@@ -469,7 +469,7 @@ impl CodewhaleClient {
     /// policy. Each physical request has its own header wait and at most one
     /// HTTP/1.1 fallback; provider backoff stays outside that wait. Request
     /// construction remains at this wire-specific edge.
-    async fn open_anthropic_stream_response(
+    pub(super) async fn open_anthropic_stream_response(
         &self,
         url: &str,
         body: &Value,

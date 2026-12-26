@@ -50,6 +50,10 @@ use portable_pty::{PtySize, native_pty_system};
 mod git_reads;
 mod guidance;
 mod output;
+mod runner;
+
+pub use output::{running_sandbox_notice, sandbox_notices_in};
+pub use runner::{SandboxedCommand, error_with_notice, sandboxed_runner_command};
 
 use super::shell_output::{
     kill_outcome_note, output_phase_hint, summarize_output, truncate_with_meta,
@@ -1744,7 +1748,7 @@ impl BackgroundShell {
                     };
                     self.heavy_permit.take();
                     self.finish_child();
-                    self.scratch.take();
+                    self.finish_sandbox();
                     true
                 }
                 Ok(None) => false, // Still running
@@ -1753,7 +1757,7 @@ impl BackgroundShell {
                     self.wait_failed = true;
                     self.heavy_permit.take();
                     self.finish_child();
-                    self.scratch.take();
+                    self.finish_sandbox();
                     true
                 }
             }
@@ -2095,7 +2099,7 @@ impl BackgroundShell {
         self.mark_finished();
         self.heavy_permit.take();
         self.finish_child();
-        self.scratch.take();
+        self.finish_sandbox();
         self.publish_lifecycle_best_effort();
         Ok(())
     }
@@ -2742,9 +2746,9 @@ impl ShellManager {
         self.sandbox_manager.tool_launcher_active()
     }
 
-    /// Move the fallback working directory. Callers that pass an explicit
-    /// `working_dir` are unaffected; this only keeps `None` honest when a
-    /// thread's workspace changes while its jobs are still tracked here.
+    /// Move the session's workspace: the fallback working directory, and a
+    /// folder whose sandbox rules every command keeps. Called when a thread's
+    /// workspace changes while its jobs are still tracked here.
     pub fn set_default_workspace(&mut self, workspace: PathBuf) {
         self.default_workspace = workspace;
     }
@@ -2780,8 +2784,10 @@ impl ShellManager {
         policy_override: Option<ExecutionSandboxPolicy>,
     ) -> ExecEnv {
         let policy = policy_override.unwrap_or_else(|| self.sandbox_policy.clone());
-        let spec =
-            CommandSpec::program(program, args, cwd.to_path_buf(), timeout).with_policy(policy);
+        let spec = CommandSpec::program(program, args, cwd.to_path_buf(), timeout)
+            .with_workspace_root(project.to_path_buf())
+            .with_session_root(self.default_workspace.clone())
+            .with_policy(policy);
         let mut exec_env = self.sandbox_manager.prepare(&spec);
         exec_env.env.insert(
             AGENT_PROJECT_ENV.to_string(),
@@ -2804,6 +2810,7 @@ impl ShellManager {
             cwd.to_path_buf(),
             Duration::from_millis(timeout_ms.clamp(1_000, 600_000)),
         )
+        .with_workspace_root(self.default_workspace.clone())
         .with_policy(policy.clone())
         .with_env(env.clone());
         let prepared = self
@@ -3010,7 +3017,7 @@ impl ShellManager {
         origin_tool_call_id: Option<String>,
         origin_turn_id: Option<String>,
         work_lifecycle: Option<ShellWorkLifecycle>,
-        readonly_workspace: Option<&std::path::Path>,
+        workspace: Option<&Path>,
         persist_pending: bool,
         timeout_bounds_ms: (u64, u64),
     ) -> Result<ShellResult> {
@@ -3018,6 +3025,7 @@ impl ShellManager {
             command,
             program_args,
             None,
+            workspace,
             working_dir,
             timeout_ms,
             background,
@@ -3030,10 +3038,7 @@ impl ShellManager {
             origin_tool_call_id,
             origin_turn_id,
             work_lifecycle,
-            readonly_workspace.map_or(
-                ReadonlyCommandHardening::None,
-                ReadonlyCommandHardening::StrictReadOnly,
-            ),
+            ReadonlyCommandHardening::None,
             persist_pending,
             timeout_bounds_ms,
         )
@@ -3045,6 +3050,7 @@ impl ShellManager {
         command: &str,
         program_args: Option<(&str, &[String])>,
         skill_witness: Option<super::skill::script::LaunchWitness>,
+        workspace: Option<&Path>,
         working_dir: Option<&str>,
         timeout_ms: u64,
         background: bool,
@@ -3142,7 +3148,11 @@ impl ShellManager {
                 }
             }
         };
-        let spec = spec.with_policy(policy).with_env(extra_env);
+        let spec = spec
+            .with_workspace_root(workspace.unwrap_or(&self.default_workspace).to_path_buf())
+            .with_session_root(self.default_workspace.clone())
+            .with_policy(policy)
+            .with_env(extra_env);
         let spec = if matches!(spec.sandbox_policy, ExecutionSandboxPolicy::ReadOnly { .. }) {
             spec.with_private_tmp()
         } else {
@@ -3200,7 +3210,9 @@ impl ShellManager {
                     "TTY mode requires background execution (set background: true)."
                 ));
             }
-            Self::execute_sync_sandboxed(command, &work_dir, timeout_ms, stdin_data, &exec_env)
+            let result =
+                Self::execute_sync_sandboxed(command, &work_dir, timeout_ms, stdin_data, &exec_env);
+            output::with_sandbox_notices(result, &mut exec_env)
         }
     }
 
@@ -3208,6 +3220,7 @@ impl ShellManager {
     pub fn execute_interactive_with_policy_env(
         &mut self,
         command: &str,
+        workspace: Option<&Path>,
         working_dir: Option<&str>,
         timeout_ms: u64,
         policy_override: Option<ExecutionSandboxPolicy>,
@@ -3233,9 +3246,11 @@ impl ShellManager {
         let policy = policy_override.unwrap_or_else(|| self.sandbox_policy.clone());
 
         let spec = CommandSpec::shell(command, work_dir.clone(), Duration::from_millis(timeout_ms))
+            .with_workspace_root(workspace.unwrap_or(&self.default_workspace).to_path_buf())
+            .with_session_root(self.default_workspace.clone())
             .with_policy(policy)
             .with_env(extra_env);
-        let exec_env = self
+        let mut exec_env = self
             .sandbox_manager
             .try_prepare(&spec)
             .map_err(anyhow::Error::msg)?;
@@ -3243,7 +3258,8 @@ impl ShellManager {
             require_native_readonly_execution(&exec_env)?;
         }
 
-        Self::execute_interactive_sandboxed(command, &work_dir, timeout_ms, &exec_env)
+        let result = Self::execute_interactive_sandboxed(command, &work_dir, timeout_ms, &exec_env);
+        output::with_sandbox_notices(result, &mut exec_env)
     }
 
     /// Execute command synchronously with timeout (sandboxed).
@@ -5545,60 +5561,6 @@ fn is_native_readonly_sandbox(sandbox_type: SandboxType) -> bool {
     }
 }
 
-/// Build the child for a tool that runs workspace code outside `exec_shell`
-/// (gate commands, the cargo test runner). It gets exactly the confinement a
-/// shell command gets in this session: the same policy, the same OS sandbox
-/// wrapper, and the sanitized child environment. Callers keep their own
-/// process-tree containment, timeout and cancellation.
-///
-/// Known limitations: where the platform has no enforcing sandbox configured
-/// (Linux without bubblewrap, Windows) a workspace-write policy runs
-/// unsandboxed, as it does for `exec_shell`; a read-only policy refuses there.
-/// A session whose commands run in an external sandbox backend cannot run
-/// these local children at all.
-pub fn sandboxed_runner_command(
-    context: &crate::tools::spec::ToolContext,
-    program: &str,
-    args: Vec<String>,
-    cwd: &Path,
-    timeout: Duration,
-) -> std::result::Result<tokio::process::Command, crate::tools::spec::ToolError> {
-    use crate::tools::spec::ToolError;
-    if context.sandbox_backend.is_some() {
-        return Err(ToolError::not_available(
-            "this tool starts a local process, and this session runs commands in an external sandbox; run the command through the shell tool instead",
-        ));
-    }
-    let exec_env = context
-        .shell_manager
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .prepare_runner(
-            program,
-            args,
-            cwd,
-            &context.workspace,
-            timeout,
-            context.elevated_sandbox_policy.clone(),
-        );
-    if matches!(exec_env.policy, ExecutionSandboxPolicy::ReadOnly { .. }) {
-        require_native_readonly_execution(&exec_env)
-            .map_err(|error| ToolError::permission_denied(error.to_string()))?;
-    }
-    let mut cmd = tokio::process::Command::new(exec_env.program());
-    codewhale_util::utils::suppress_tokio_console_window(&mut cmd);
-    cmd.args(exec_env.args())
-        .current_dir(&exec_env.cwd)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    // Workspace code never inherits parent credentials.
-    codewhale_runtime::child_env::apply_to_tokio_command(
-        &mut cmd,
-        codewhale_runtime::child_env::string_map_env(&exec_env.env),
-    );
-    Ok(cmd)
-}
-
 fn require_native_readonly_execution(exec_env: &ExecEnv) -> Result<()> {
     if matches!(exec_env.policy, ExecutionSandboxPolicy::ReadOnly { .. })
         && is_native_readonly_sandbox(exec_env.sandbox_type)
@@ -6262,6 +6224,7 @@ async fn execute_foreground_via_background(
             command,
             script_launch.map(|script| (script.program.as_str(), script.args.as_slice())),
             script_launch.map(|script| script.witness.clone()),
+            Some(&context.workspace),
             working_dir.as_deref(),
             spawn_timeout_ms,
             true,
@@ -7995,6 +7958,7 @@ impl ToolSpec for BashTool {
             let work_lifecycle = spawn_guard.lifecycle.clone();
             let result = manager.execute_interactive_with_policy_env(
                 git_read_script.as_deref().unwrap_or(command),
+                Some(&context.workspace),
                 working_dir.as_deref(),
                 timeout_value_ms,
                 policy_override,
@@ -8027,6 +7991,7 @@ impl ToolSpec for BashTool {
                 command,
                 None,
                 None,
+                Some(&context.workspace),
                 working_dir.as_deref(),
                 timeout_value_ms,
                 true,
@@ -9254,6 +9219,10 @@ mod enforced_readonly_tests;
 mod git_config_hardening_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "shell/tests/workspace_rules.rs"]
+mod workspace_rules_tests;
 
 pub fn foreground_command_requests_detach(command: &str) -> bool {
     let mut single_quoted = false;

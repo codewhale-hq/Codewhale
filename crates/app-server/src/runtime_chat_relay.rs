@@ -879,6 +879,8 @@ impl RuntimeChatRelayHost {
                         model_provider: None,
                         model_provider_id: None,
                         user_command: None,
+                        ask_ceiling: false,
+                        shared_control: false,
                     },
                     &reserved_native_turn_id,
                 )

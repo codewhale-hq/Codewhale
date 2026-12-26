@@ -1,22 +1,81 @@
 //! Workspace trust prompt for onboarding.
 //!
 //! One decision: trust the instructions and files in this folder, or
-//! continue without trust. The explicit 1 · 2 · 3 keys stay — trusting
-//! a workspace is a security boundary and must never happen by reflex.
+//! continue without trust. Trusting a workspace is a security boundary and
+//! must never happen by reflex: 1 · 2 · 3 answer directly, and Enter answers
+//! only after the arrow keys have highlighted a choice.
 
-use crossterm::event::{KeyCode, KeyModifiers};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use std::time::Instant;
 
-use crate::tui::app::App;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::tui::app::{App, StatusToastLevel};
+use crate::tui::views::ActionHint;
+use crate::tui::views::setup_window::{SetupNotice, SetupRow, SetupText, SetupWindow, Tone};
 use codewhale_localization::MessageId;
-use codewhale_palette as palette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrustChoice {
     Trust,
     ContinueUntrusted,
     Quit,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TrustQuestion {
+    pub(crate) highlight: Option<TrustChoice>,
+    pub(crate) shown_since: Option<Instant>,
+    pub(crate) last_text_at: Option<Instant>,
+}
+
+const CHOICES: [(TrustChoice, &str, MessageId); 3] = [
+    (TrustChoice::Trust, "1", MessageId::OnboardTrustActionTrust),
+    (
+        TrustChoice::ContinueUntrusted,
+        "2",
+        MessageId::OnboardTrustActionSkip,
+    ),
+    (TrustChoice::Quit, "3", MessageId::OnboardTrustActionQuit),
+];
+
+pub(crate) fn answer(app: &mut App, key: &KeyEvent) -> Option<TrustChoice> {
+    if let Some(choice) = choice_for_key(key.code, key.modifiers) {
+        return Some(choice);
+    }
+    let plain = key.modifiers.is_empty();
+    match key.code {
+        KeyCode::Up | KeyCode::Down if plain => {
+            app.trust_question.highlight = Some(next_highlight(
+                app.trust_question.highlight,
+                key.code == KeyCode::Down,
+            ));
+            app.needs_redraw = true;
+            None
+        }
+        KeyCode::Enter => {
+            let choice = app.trust_question.highlight.filter(|_| plain);
+            if choice.is_none() {
+                app.show_onboarding_notice(
+                    app.tr(MessageId::OnboardTrustEnterHint).to_string(),
+                    StatusToastLevel::Info,
+                );
+            }
+            choice
+        }
+        _ => None,
+    }
+}
+
+fn next_highlight(current: Option<TrustChoice>, down: bool) -> TrustChoice {
+    let last = CHOICES.len() - 1;
+    let at = current.and_then(|choice| CHOICES.iter().position(|(each, ..)| *each == choice));
+    let next = match (at, down) {
+        (None, true) => 0,
+        (None, false) => last,
+        (Some(at), true) => (at + 1) % CHOICES.len(),
+        (Some(at), false) => at.checked_sub(1).unwrap_or(last),
+    };
+    CHOICES[next].0
 }
 
 pub(crate) fn choice_for_key(code: KeyCode, modifiers: KeyModifiers) -> Option<TrustChoice> {
@@ -31,105 +90,50 @@ pub(crate) fn choice_for_key(code: KeyCode, modifiers: KeyModifiers) -> Option<T
     }
 }
 
-/// Wrap a path-bearing line at `/` boundaries so a deep workspace never
-/// hard-splits mid-component under ratatui's whitespace-only `Wrap`.
-/// Continuation lines are indented to read as one location.
-fn wrap_on_path_separators(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(8);
-    let mut out: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut chunk = String::new();
-    let flush = |current: &mut String, chunk: &mut String, out: &mut Vec<String>| {
-        if chunk.is_empty() {
-            return;
-        }
-        let candidate_len = current.chars().count() + chunk.chars().count();
-        if candidate_len > width && !current.is_empty() {
-            out.push(std::mem::take(current));
-            current.push_str("  ");
-        }
-        current.push_str(chunk);
-        chunk.clear();
-    };
-    for ch in text.chars() {
-        chunk.push(ch);
-        if ch == '/' {
-            flush(&mut current, &mut chunk, &mut out);
-        }
-    }
-    flush(&mut current, &mut chunk, &mut out);
-    if !current.is_empty() {
-        out.push(current);
-    }
-    if out.is_empty() {
-        vec![String::new()]
-    } else {
-        out
-    }
-}
-
-pub fn lines(app: &App, content_width: usize) -> Vec<Line<'static>> {
-    let accent = super::theme_or(app.ui_theme.accent_primary, palette::WHALE_ACTION);
-    let body_fg = super::theme_or(app.ui_theme.text_body, palette::TEXT_PRIMARY);
-    let soft_fg = super::theme_or(app.ui_theme.text_soft, palette::TEXT_SOFT);
-    let muted_fg = super::theme_or(app.ui_theme.text_muted, palette::TEXT_MUTED);
-    let warn_fg = super::theme_or(app.ui_theme.warning, palette::STATUS_WARNING);
-
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
-        app.tr(MessageId::OnboardTrustTitle).to_string(),
-        Style::default().fg(accent).add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(""));
-    for segment in super::wrap_words(
-        app.tr(MessageId::OnboardTrustQuestion).as_ref(),
-        content_width,
-    ) {
-        lines.push(Line::from(Span::styled(
-            segment,
-            Style::default().fg(body_fg),
-        )));
-    }
-    let location = format!(
-        "{}{}",
-        app.tr(MessageId::OnboardTrustLocationPrefix),
-        codewhale_util::utils::display_path(&app.workspace)
+pub(crate) fn window(app: &App, notice: Option<&SetupNotice>) -> SetupWindow {
+    let mut window = SetupWindow::new(app.tr(MessageId::OnboardTrustTitle))
+        .aside(codewhale_util::utils::display_path(&app.workspace));
+    window.text(SetupText::new(
+        Tone::Normal,
+        app.tr(MessageId::OnboardTrustEffectHint),
+    ));
+    window.gap();
+    window.text(SetupText::new(Tone::Normal, app.tr(MessageId::OnboardTrustRiskHint)).cut_last());
+    window.gap();
+    window.notice(notice);
+    window.list(
+        CHOICES
+            .iter()
+            .enumerate()
+            .map(|(index, (choice, key, label))| {
+                SetupRow::choice(
+                    index,
+                    app.tr(*label),
+                    app.trust_question.highlight == Some(*choice),
+                )
+                .lead(*key)
+            })
+            .collect(),
     );
-    for segment in wrap_on_path_separators(&location, content_width) {
-        lines.push(Line::from(Span::styled(
-            segment,
-            Style::default().fg(soft_fg).add_modifier(Modifier::BOLD),
-        )));
+    let mut actions = Vec::with_capacity(2);
+    if app.trust_question.highlight.is_some() {
+        actions.push(ActionHint::new(
+            "Enter",
+            app.tr(MessageId::SetupActionContinue).to_string(),
+        ));
     }
-    lines.push(Line::from(""));
-    for id in [
-        MessageId::OnboardTrustRiskHint,
-        MessageId::OnboardTrustEffectHint,
-    ] {
-        for segment in super::wrap_words(app.tr(id).as_ref(), content_width) {
-            lines.push(Line::from(Span::styled(
-                segment,
-                Style::default().fg(muted_fg),
-            )));
-        }
-    }
-    if let Some(message) = app.setup_notice().map(|notice| notice.text.as_str()) {
-        lines.push(Line::from(""));
-        for segment in super::wrap_words(message, content_width) {
-            lines.push(Line::from(Span::styled(
-                segment,
-                Style::default().fg(warn_fg),
-            )));
-        }
-    }
-    lines
+    actions.push(ActionHint::new(
+        "1–3",
+        app.tr(MessageId::ProviderExternalActionChoose).to_string(),
+    ));
+    window.actions(actions);
+    window
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tui::app::TuiOptions;
-    use crate::tui::views::action_footer_lines;
     use codewhale_runtime::config::Config;
     use std::path::PathBuf;
 
@@ -177,34 +181,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prompt_names_the_workspace_boundary_and_effects() {
-        let options = TuiOptions {
-            model: "test-model".to_string(),
-            ..crate::tui::test_support::test_tui_options(PathBuf::from("workspace-fixture"))
-        };
-        let mut app = App::new(options, &Config::default());
-        app.ui_locale = codewhale_localization::Locale::En;
-        let body = lines(&app, 70)
-            .into_iter()
-            .flat_map(|line| line.spans.into_iter().map(|span| span.content.to_string()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        // The prose wraps, so a phrase can straddle a line break. Match on
-        // collapsed whitespace: this test is about which facts the screen
-        // states, not about where the lane happens to break them.
-        let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
-
-        assert!(flat.contains("Know this workspace"), "{body}");
-        assert!(flat.contains("instructions and files"), "{body}");
-        assert!(flat.contains("prompt injection"), "{body}");
-        assert!(flat.contains("tools and hooks"), "{body}");
-    }
-
-    /// Trust keys stay explicit and in the action rail: Enter must never
-    /// grant trust, and the three choices must each advertise their own key.
-    #[test]
-    fn trust_actions_are_explicit_keys_in_the_action_rail() {
+    fn trust_app() -> App {
         let mut app = App::new(
             TuiOptions {
                 model: "test-model".to_string(),
@@ -214,46 +191,73 @@ mod tests {
         );
         app.ui_locale = codewhale_localization::Locale::En;
         app.onboarding = crate::tui::app::OnboardingState::TrustDirectory;
+        app
+    }
 
-        let rail = super::super::action_hints(&app)
-            .iter()
-            .flat_map(|hint| action_footer_lines(std::slice::from_ref(hint), 60))
-            .flat_map(|line| {
-                line.spans
-                    .into_iter()
-                    .map(|span| span.content.to_string())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+    fn press(app: &mut App, code: KeyCode) -> Option<TrustChoice> {
+        answer(app, &KeyEvent::new(code, KeyModifiers::NONE))
+    }
 
-        for expected in ["1", "2", "3"] {
-            assert!(
-                rail.contains(expected),
-                "missing {expected} in rail: {rail}"
+    #[test]
+    fn enter_does_nothing_until_a_choice_is_highlighted() {
+        let mut app = trust_app();
+        app.clear_setup_notice();
+        assert_eq!(app.trust_question.highlight, None);
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert_eq!(app.trust_question.highlight, None);
+        assert_eq!(
+            app.setup_notice().map(|notice| notice.text.as_str()),
+            Some(app.tr(MessageId::OnboardTrustEnterHint).as_ref())
+        );
+
+        for (code, choice) in [
+            (KeyCode::Down, TrustChoice::Trust),
+            (KeyCode::Down, TrustChoice::ContinueUntrusted),
+            (KeyCode::Down, TrustChoice::Quit),
+            (KeyCode::Down, TrustChoice::Trust),
+            (KeyCode::Up, TrustChoice::Quit),
+        ] {
+            assert_eq!(press(&mut app, code), None);
+            assert_eq!(app.trust_question.highlight, Some(choice));
+            assert_eq!(press(&mut app, KeyCode::Enter), Some(choice));
+        }
+
+        for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                answer(&mut app, &KeyEvent::new(KeyCode::Enter, modifier)),
+                None
             );
         }
-        assert!(rail.contains("trust and continue"), "{rail}");
-        assert!(rail.contains("continue without trusting"), "{rail}");
-        assert!(rail.contains("quit Codewhale"), "{rail}");
+        assert_eq!(
+            press(&mut app, KeyCode::Char('2')),
+            Some(TrustChoice::ContinueUntrusted)
+        );
+    }
+
+    #[test]
+    fn the_first_up_press_highlights_the_last_choice() {
+        let mut app = trust_app();
+        assert_eq!(press(&mut app, KeyCode::Up), None);
+        assert_eq!(app.trust_question.highlight, Some(TrustChoice::Quit));
     }
 }
 
 #[cfg(test)]
 mod narrow_terminal_tests {
     use super::*;
-    use crate::tui::app::TuiOptions;
+    use crate::tui::app::{OnboardingState, TuiOptions};
     use codewhale_localization::{Locale, MessageId, tr};
     use codewhale_runtime::config::Config;
     use std::path::PathBuf;
-    use unicode_width::UnicodeWidthStr;
 
     fn app_at(workspace: &str) -> App {
         let options = TuiOptions {
             model: "test-model".to_string(),
             ..crate::tui::test_support::test_tui_options(PathBuf::from(workspace))
         };
-        App::new(options, &Config::default())
+        let mut app = App::new(options, &Config::default());
+        app.onboarding = OnboardingState::TrustDirectory;
+        app
     }
 
     /// The trust screen asks for filesystem trust. Every locale's prose has to
@@ -264,39 +268,160 @@ mod narrow_terminal_tests {
         let mut app = app_at("/tmp/probe/ws");
         for locale in Locale::shipped().iter().copied() {
             app.ui_locale = locale;
-            for width in [40usize, 60, 80, 120] {
-                let rendered: Vec<String> = lines(&app, width)
-                    .iter()
-                    .map(|line| {
-                        line.spans
-                            .iter()
-                            .map(|span| span.content.as_ref())
-                            .collect::<String>()
-                    })
-                    .collect();
-
-                for row in &rendered {
+            for (width, height) in [(40, 40), (60, 20), (80, 24), (120, 40)] {
+                let shown = screen_at(&mut app, width, height);
+                for id in [
+                    MessageId::OnboardTrustTitle,
+                    MessageId::OnboardTrustEffectHint,
+                    MessageId::OnboardTrustRiskHint,
+                ] {
                     assert!(
-                        row.width() <= width,
-                        "{locale:?} at {width}: row overflows the lane: {row:?}",
+                        shown.contains(&compact(&tr(locale, id))),
+                        "{locale:?} at {width}x{height}: {id:?} is cut\n{shown}",
                     );
                 }
+            }
+        }
+    }
 
-                // The question must be present in full, not clipped. Compare on
-                // the rejoined prose so a wrap is fine and a cut is not.
-                let joined = rendered.join(" ");
-                let question = tr(locale, MessageId::OnboardTrustQuestion);
-                // Compare with whitespace removed entirely, not collapsed.
-                // Japanese and Chinese wrap between characters that have no
-                // space between them in the source, so rejoining with a space
-                // would make a correctly wrapped line look like a changed one.
-                let normalize =
-                    |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-                assert!(
-                    normalize(&joined).contains(&normalize(question.as_ref()))
-                        || question.as_ref().chars().all(|c| c.is_whitespace()),
-                    "{locale:?} at {width}: the trust question was cut.\nwanted: {question}\ngot: {joined}",
-                );
+    fn compact(text: &str) -> String {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '|'))
+            .collect()
+    }
+
+    fn screen_at(app: &mut App, width: u16, height: u16) -> String {
+        use ratatui::buffer::CellWidth;
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        let drawn = terminal
+            .draw(|frame| {
+                crate::tui::ui::render(frame, app, &Config::default());
+            })
+            .expect("draw trust screen");
+        let area = window(app, None).region(Rect::new(0, 0, width, height));
+        let area = Rect::new(area.x, 0, area.width, height);
+        let mut shown = String::new();
+        for y in area.top()..area.bottom() {
+            let mut x = area.left();
+            while x < area.right() {
+                let cell = &drawn.buffer[(x, y)];
+                shown.push_str(cell.symbol());
+                x += cell.cell_width().max(1);
+            }
+        }
+        compact(&shown)
+    }
+
+    #[test]
+    fn every_locale_shows_what_trust_does_and_the_answer_keys_at_forty_by_twenty_four() {
+        let long = "/srv/example-drive/projects/clients/northwind/services/billing/ws";
+        for workspace in ["/srv/probe/ws", long] {
+            for &locale in Locale::shipped() {
+                for notice in [
+                    None,
+                    Some(MessageId::OnboardTrustEnterHint),
+                    Some(MessageId::OnboardOfflineNotice),
+                ] {
+                    let mut app = app_at(workspace);
+                    app.ui_locale = locale;
+                    app.clear_setup_notice();
+                    if let Some(id) = notice {
+                        app.show_onboarding_notice(
+                            tr(locale, id).into_owned(),
+                            StatusToastLevel::Info,
+                        );
+                    }
+                    let shown = screen_at(&mut app, 40, 24);
+                    for id in [
+                        MessageId::OnboardTrustTitle,
+                        MessageId::OnboardTrustEffectHint,
+                        MessageId::OnboardTrustRiskHint,
+                    ]
+                    .into_iter()
+                    .chain(notice)
+                    {
+                        assert!(
+                            shown.contains(&compact(&tr(locale, id))),
+                            "{locale:?} {workspace} {notice:?}: {id:?} is cut\n{shown}"
+                        );
+                    }
+                    assert!(shown.contains("/ws"), "{locale:?} {workspace}: {shown}");
+                    for (key, id) in [
+                        ("1", MessageId::OnboardTrustActionTrust),
+                        ("2", MessageId::OnboardTrustActionSkip),
+                        ("3", MessageId::OnboardTrustActionQuit),
+                    ] {
+                        let action = compact(&format!("{key}{}", tr(locale, id)));
+                        assert!(shown.contains(&action), "{locale:?} {action}: {shown}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_failure_notice_never_hides_what_trust_does() {
+        for &locale in Locale::shipped() {
+            let mut app = app_at("/srv/probe/ws");
+            app.ui_locale = locale;
+            app.show_onboarding_notice(
+                format!("Failed to trust workspace: {}", "cannot write ".repeat(40)),
+                StatusToastLevel::Error,
+            );
+            let shown = screen_at(&mut app, 40, 24);
+            let effect = tr(locale, MessageId::OnboardTrustEffectHint);
+            assert!(shown.contains(&compact(&effect)), "{locale:?}: {shown}");
+            assert!(
+                shown.contains("Failedtotrustworkspace"),
+                "{locale:?}: {shown}"
+            );
+            assert!(shown.contains('…'), "{locale:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn every_locale_keeps_all_three_choices_on_the_smallest_screens() {
+        let long = "cannot write ".repeat(40);
+        for &locale in Locale::shipped() {
+            let hint = tr(locale, MessageId::OnboardTrustEnterHint);
+            for highlight in [None, Some(TrustChoice::Trust)] {
+                for notice in [None, Some(&*hint), Some(long.as_str())] {
+                    for (width, height) in [(40, 12), (60, 20), (80, 24)] {
+                        let mut app = app_at("/srv/probe/ws");
+                        app.ui_locale = locale;
+                        app.clear_setup_notice();
+                        app.trust_question.highlight = highlight;
+                        if let Some(text) = notice {
+                            app.show_onboarding_notice(text, StatusToastLevel::Error);
+                        }
+                        let shown = screen_at(&mut app, width, height);
+                        let at = format!("{locale:?} {width}x{height} {highlight:?} {notice:?}");
+                        for (key, id) in [
+                            ("1", MessageId::OnboardTrustActionTrust),
+                            ("2", MessageId::OnboardTrustActionSkip),
+                            ("3", MessageId::OnboardTrustActionQuit),
+                        ] {
+                            let action = compact(&format!("{key}{}", tr(locale, id)));
+                            assert!(shown.contains(&action), "{at}: {action}\n{shown}");
+                        }
+                        let risk = compact(&tr(locale, MessageId::OnboardTrustRiskHint));
+                        let start: String = risk.chars().take(24).collect();
+                        assert!(shown.contains(&start), "{at}: {start}\n{shown}");
+                        if height == 12 && notice.is_some() {
+                            assert!(shown.contains('…'), "{at}\n{shown}");
+                        }
+                        assert_eq!(
+                            shown.contains(&compact(&format!(
+                                "Enter {}",
+                                tr(locale, MessageId::SetupActionContinue)
+                            ))),
+                            highlight.is_some(),
+                            "{at}\n{shown}"
+                        );
+                    }
+                }
             }
         }
     }

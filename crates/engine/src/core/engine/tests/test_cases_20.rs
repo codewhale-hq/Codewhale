@@ -1889,7 +1889,14 @@ fn session_turns_count_completed_and_zero_usage_turns_but_not_child_engine_turns
         2
     );
     let usage_rows = counters.usage_events();
-    assert_eq!(usage_rows.len(), 1, "only the turn that used tokens has a row");
+    assert!(
+        matches!(
+            usage_rows.as_slice(),
+            [codewhale_telemetry::Event::ModelUsage { counters, .. }]
+                if counters.turns_ok == 2 && counters.input_tokens == 120
+        ),
+        "a completed turn counts by outcome even when no token usage was reported: {usage_rows:?}"
+    );
 
     record_model_turn_telemetry(
         &counters,

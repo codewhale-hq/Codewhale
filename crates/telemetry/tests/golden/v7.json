@@ -1,0 +1,138 @@
+{
+  "schema_version": 7,
+  "notice_version": 9,
+  "sent_at": "2026-12-20T12:00:00Z",
+  "install_id": "6f1d2c3a-4b5e-4f60-8a71-92b3c4d5e6f7",
+  "app_version": "0.10.6",
+  "git_sha": null,
+  "surface": "tui",
+  "os": "macos",
+  "arch": "other",
+  "libc": "none",
+  "tty": false,
+  "events": [
+    {
+      "event": "activity_day",
+      "scope": "home",
+      "level": "engaged",
+      "run_class": "interactive",
+      "days_ago": 0,
+      "gap_days": 3,
+      "age_days": 12
+    },
+    {
+      "event": "activity_day",
+      "scope": "surface",
+      "level": "launch",
+      "run_class": "interactive",
+      "days_ago": 1,
+      "gap_days": null,
+      "age_days": 0
+    },
+    {
+      "event": "activation",
+      "stage": "first_turn_ok",
+      "run_class": "interactive",
+      "days_ago": 0,
+      "elapsed": "5_60m",
+      "failed_before": "1_2"
+    },
+    {
+      "event": "feature_day",
+      "run_class": "interactive",
+      "days_ago": 0,
+      "features": {
+        "agent": "repeat",
+        "mcp": "returning",
+        "code_mode": "first"
+      }
+    },
+    {
+      "event": "outcome_usage",
+      "run_class": "interactive",
+      "counters": {
+        "sessions": 1,
+        "sessions_with_turn": 1,
+        "sessions_ended_on_failure": 0,
+        "turns_submitted": 11,
+        "turns_ok": 9,
+        "turns_failed": 1,
+        "turns_interrupted": 1,
+        "auto_retries": 2,
+        "turns_ok_after_retry": 1,
+        "recovered_provider": 1,
+        "repeat_failure_provider": 0,
+        "unresolved_provider": 0,
+        "recovered_network": 0,
+        "repeat_failure_network": 0,
+        "unresolved_network": 0,
+        "recovered_auth": 0,
+        "repeat_failure_auth": 0,
+        "unresolved_auth": 0,
+        "recovered_other": 0,
+        "repeat_failure_other": 0,
+        "unresolved_other": 0,
+        "ttft_lt_1s": 4,
+        "ttft_1_3s": 5,
+        "ttft_3_10s": 1,
+        "ttft_gte_10s": 0,
+        "first_response_lt_30s": 1,
+        "first_response_30_120s": 0,
+        "first_response_2_10m": 0,
+        "first_response_gte_10m": 0,
+        "first_response_none": 0,
+        "tool_calls": 61,
+        "tool_errors": 3,
+        "tool_errors_recovered": 2,
+        "tool_cancelled": 1,
+        "code_mode_offered": 1,
+        "code_mode_used": 1,
+        "code_mode_succeeded": 1
+      }
+    },
+    {
+      "event": "model_outcome",
+      "provider": "deepseek",
+      "model": "other",
+      "counters": {
+        "turns_ok": 9,
+        "turns_failed": 1,
+        "turns_interrupted": 1,
+        "auto_retries": 2,
+        "ttft_lt_1s": 4,
+        "ttft_1_3s": 5,
+        "ttft_3_10s": 1,
+        "ttft_gte_10s": 0,
+        "wall_lt_5s": 2,
+        "wall_5_30s": 5,
+        "wall_30_120s": 3,
+        "wall_gte_120s": 1
+      }
+    },
+    {
+      "event": "provider_picker_usage",
+      "counters": {
+        "opens": 6,
+        "selections": 4
+      }
+    },
+    {
+      "event": "feedback_response",
+      "prompt": "did_that_fix_it",
+      "answer": "no",
+      "reason": "wrong_result"
+    },
+    {
+      "event": "client_health",
+      "counters": {
+        "flush_ok": 3,
+        "flush_failed": 1,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  ]
+}

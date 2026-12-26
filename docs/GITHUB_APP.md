@@ -165,3 +165,35 @@ token (posts as the App). The `--post` flag is always opt-in.
   confirm the App is actually installed on the repository.
 - **Name already taken.** GitHub App names are global; pick another name. The
   bot's display login is `<slug>[bot]`, derived from the name.
+
+## Agent auto-merge
+
+Ask Codewhale to check an issue or a PR. The GitHub tool reports linked
+closing PRs on issues, and linked issues, draft status, mergeability, reviews,
+checks and the current auto-merge request on PRs. These reads work in Plan mode.
+
+Auto-merge is off by default. To authorize requests for one repository and
+target branch, start Codewhale from a clean checkout of the reviewed PR head
+with your authenticated GitHub CLI and an explicit launch policy. For example,
+
+```sh
+CODEWHALE_GITHUB_AUTO_MERGE=example/project@main codewhale
+```
+
+Ask for an auto-merge preview. The root agent calls `github` with
+`action=enable_auto_merge`, `repo`, `number`, `head_oid` and `base_oid`
+from the review. Only an explicit `dry_run=false` can submit a request.
+Normal tool permissions still apply. GitHub must report an open, approved,
+non-draft, conflict-free PR in the BLOCKED state with no existing request.
+Both commits must still match. The origin must match the policy on github.com.
+Check out the reviewed head with no staged, modified or untracked files.
+The check counts untracked files even when Git hides them. It excludes
+ignored files and changes inside submodules, but checks submodule revisions.
+Remove GH_HOST and GH_REPO overrides for this operation.
+
+The request uses GitHub’s merge commit method and pins the expected head.
+GitHub checks the head atomically. The base is checked immediately before
+submission and may advance afterward. GitHub manages subsequent checks,
+branch rules and any queue. Verify the current status before retrying an
+interrupted request. Remove the launch policy and restart to stop new
+requests. Cancel an existing request on the GitHub PR itself.

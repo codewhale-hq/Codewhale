@@ -276,6 +276,11 @@ fn prepare(workspace: &SealedWorkspace, provider: &PacedProvider, settings: Opti
     workspace.trust_workspace().unwrap();
 }
 
+fn permission_chip() -> std::borrow::Cow<'static, str> {
+    use codewhale_localization::{Locale, MessageId, tr};
+    tr(Locale::En, MessageId::ChipPermissionAskBeforeEdits)
+}
+
 fn launch(
     workspace: &SealedWorkspace,
     provider: &PacedProvider,
@@ -303,7 +308,7 @@ fn launch(
         .size(rows, cols)
         .spawn()
         .unwrap();
-    tui.wait_for_text("Accept Edits", WAIT)
+    tui.wait_for_text(&permission_chip(), WAIT)
         .unwrap_or_else(|error| panic!("the dial chip never painted: {error}"));
     tui
 }
@@ -337,10 +342,11 @@ fn report(tui: &mut Harness, label: &str) {
 
 fn footer_row(tui: &mut Harness) -> (u16, String) {
     let frame = tui.frame();
+    let chip = permission_chip();
     (0..frame.rows())
         .rev()
         .map(|row| (row, frame.row(row)))
-        .find(|(_, text)| text.contains("Accept Edits"))
+        .find(|(_, text)| text.contains(chip.as_ref()))
         .unwrap_or_else(|| panic!("no dial chip on screen:\n{}", frame.debug_dump()))
 }
 
@@ -354,7 +360,10 @@ fn assert_status_and_water(tui: &mut Harness, label: &str) {
             frame.debug_dump()
         );
     }
-    assert!(status.contains("Accept Edits"), "{label}: {status}");
+    assert!(
+        status.contains(permission_chip().as_ref()),
+        "{label}: {status}"
+    );
     for row in 0..footer.saturating_sub(3) {
         let text = frame.row(row);
         if !text.chars().any(char::is_alphanumeric) {

@@ -704,6 +704,7 @@ impl ToolSpec for HostToolSpec {
             },
             origin_turn_id: context.execution.origin_turn_id.clone(),
         });
+        codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Plugins);
         // The deadline stops while one of this call's `core/call`s waits on
         // the gate (an approval card), so a person's time is not the tool's.
         let outcome = host

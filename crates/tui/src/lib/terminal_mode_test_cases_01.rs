@@ -283,6 +283,7 @@ fn doctor_operate_fleet_json_lists_multi_layer_profile_paths() {
     )
     .expect("project builder");
     let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+    crate::test_support::trust_workspace(&workspace);
 
     let operate = doctor_operate_fleet_report_json(&Config::default(), &workspace);
     let layers = operate["roster"]["multi_layer"]
@@ -429,6 +430,7 @@ fn saved_exec_session(provider: &str, model: &str) -> session_manager::SavedSess
 
 #[test]
 fn exec_conversation_mode_flag_sets_a_new_session_mode() {
+    let _home = crate::test_support::SealedHome::new();
     use codewhale_engine::conversation_modes::CreatorAvailabilityGuard;
     let cli = parse_cli(&["codewhale", "exec", "--conversation-mode", "creator", "hi"]);
     let Some(Commands::Exec(args)) = cli.command else {
@@ -496,6 +498,7 @@ fn resolve_stored_for_test(
 
 #[test]
 fn exec_conversation_mode_flag_that_differs_from_a_resumed_session_is_refused_before_any_model_call() {
+    let _home = crate::test_support::SealedHome::new();
     use codewhale_engine::conversation_modes::CreatorAvailabilityGuard;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

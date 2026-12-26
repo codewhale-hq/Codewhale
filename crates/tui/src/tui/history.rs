@@ -26,7 +26,9 @@ mod automation;
 mod checklist;
 mod data_display;
 mod file_mutation;
+mod human_wait;
 mod message;
+mod notice;
 mod plan;
 pub(crate) mod text;
 mod thinking;
@@ -64,6 +66,9 @@ use message::{
     render_user_message, system_body_style, system_label_style, update_streaming_message_render,
     user_body_style, user_label_style,
 };
+pub use notice::{NoticeCell, NoticeKind};
+pub(crate) use notice::{command_result_cell, display_error_code, normalize_error_code};
+use notice::{render_error_message, render_system_note};
 #[cfg(test)]
 pub(super) use thinking::render_thinking_with_analysis;
 use thinking::{render_hidden_thinking_activity, render_thinking};
@@ -221,6 +226,7 @@ pub enum HistoryCell {
     /// (AUTOMATION-VISIBILITY-SPEC §2.2).
     Automation(AutomationCell),
     ApprovalReceipt(ApprovalReceiptCell),
+    Notice(NoticeCell),
     /// Live in-transcript card for sub-agent activity (issue #128). Owns
     /// either a single `DelegateCard` or a multi-worker `FanoutCard`; the
     /// UI re-binds it from the mailbox stream as envelopes arrive.
@@ -343,6 +349,7 @@ impl HistoryCell {
                 false
             }
             HistoryCell::Tool(ToolCell::Exec(exec)) if exec.waiting.is_some() => false,
+            HistoryCell::Tool(ToolCell::Generic(tool)) if tool.waits_for_person() => false,
             HistoryCell::Tool(tool) => tool.status() == Some(ToolStatus::Running),
             HistoryCell::User { .. }
             | HistoryCell::Answer { .. }
@@ -352,6 +359,7 @@ impl HistoryCell {
             | HistoryCell::ArchivedContext { .. }
             | HistoryCell::Automation(_)
             | HistoryCell::ApprovalReceipt(_)
+            | HistoryCell::Notice(_)
             | HistoryCell::SubAgent(_) => false,
         }
     }
@@ -449,18 +457,12 @@ impl HistoryCell {
                 content,
                 width,
             ),
-            HistoryCell::System { content } => render_message(
-                "Note",
-                system_label_style(),
-                system_body_style(),
-                &escape_note_backslashes(content),
-                width,
-            ),
+            HistoryCell::System { content } => render_system_note(content, width, Locale::En),
             HistoryCell::Error {
                 message,
                 severity,
                 code,
-            } => render_error_message(message, *severity, code.as_deref(), width, true),
+            } => render_error_message(message, *severity, code.as_deref(), width, true, Locale::En),
             HistoryCell::Thinking {
                 content,
                 streaming,
@@ -470,6 +472,7 @@ impl HistoryCell {
             HistoryCell::SubAgent(cell) => cell.lines(width),
             HistoryCell::Automation(cell) => cell.render(width),
             HistoryCell::ApprovalReceipt(cell) => cell.render(width),
+            HistoryCell::Notice(notice) => notice.lines(width, Locale::En),
             HistoryCell::ArchivedContext { .. } => render_archived_context(
                 self,
                 width,
@@ -626,15 +629,23 @@ impl HistoryCell {
                 }
                 lines
             }
-            HistoryCell::System { .. } => self.lines(width),
+            HistoryCell::System { content } => render_system_note(content, width, options.locale),
             HistoryCell::Error {
                 message,
                 severity,
                 code,
-            } => render_error_message(message, *severity, code.as_deref(), width, true),
+            } => render_error_message(
+                message,
+                *severity,
+                code.as_deref(),
+                width,
+                true,
+                options.locale,
+            ),
             HistoryCell::SubAgent(cell) => cell.lines(width),
             HistoryCell::Automation(cell) => cell.render(width),
             HistoryCell::ApprovalReceipt(cell) => cell.render(width),
+            HistoryCell::Notice(notice) => notice.lines(width, options.locale),
             HistoryCell::ArchivedContext { .. } => {
                 render_archived_context(self, width, options.palette_mode)
             }
@@ -714,7 +725,7 @@ impl HistoryCell {
             }
             HistoryCell::System { content } => {
                 render_message_with_copy_metadata_for_palette_and_links(
-                    "Note",
+                    &NoticeKind::Information.word(options.locale),
                     system_label_style(),
                     system_body_style(),
                     &escape_note_backslashes(content),
@@ -738,6 +749,7 @@ impl HistoryCell {
                     }
                 })
                 .collect(),
+            HistoryCell::Notice(notice) => notice.render(width, options.locale),
             HistoryCell::Thinking { .. } => unreachable!("reasoning handled above"),
             _ => hard_break_copy_lines(self.lines_with_options_folded(width, options, None).0),
         };
@@ -803,7 +815,14 @@ impl HistoryCell {
                 message,
                 severity,
                 code,
-            } => render_error_message(message, *severity, code.as_deref(), width, false),
+            } => render_error_message(
+                message,
+                *severity,
+                code.as_deref(),
+                width,
+                false,
+                Locale::En,
+            ),
             HistoryCell::Thinking {
                 content,
                 streaming,
@@ -820,6 +839,7 @@ impl HistoryCell {
             HistoryCell::SubAgent(cell) => cell.lines(width),
             HistoryCell::Automation(cell) => cell.render(width),
             HistoryCell::ApprovalReceipt(cell) => cell.render(width),
+            HistoryCell::Notice(notice) => notice.lines(width, Locale::En),
             HistoryCell::ArchivedContext { .. } => render_archived_context(
                 self,
                 width,
@@ -2639,11 +2659,8 @@ impl GenericToolCell {
                 let mut collapsed = vec![render_tool_header_with_family_and_summary(
                     family,
                     header_summary.as_deref(),
-                    Some(
-                        tool_receipt_label(family, self.status, self.output.as_deref(), locale)
-                            .as_ref(),
-                    ),
-                    self.status,
+                    Some(self.receipt_label(family, locale).as_ref()),
+                    self.header_status(),
                     None,
                     low_motion,
                     locale,
@@ -2651,7 +2668,7 @@ impl GenericToolCell {
                 if self.spillover_path.is_some() {
                     collapsed.push(render_spillover_annotation(width, locale));
                 }
-                return wrap_card_rail(collapsed, self.status);
+                return wrap_card_rail(collapsed, self.header_status());
             }
         }
 
@@ -2665,8 +2682,8 @@ impl GenericToolCell {
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),
-            Some(tool_receipt_label(family, self.status, self.output.as_deref(), locale).as_ref()),
-            self.status,
+            Some(self.receipt_label(family, locale).as_ref()),
+            self.header_status(),
             None,
             low_motion,
             locale,
@@ -2812,7 +2829,7 @@ impl GenericToolCell {
                 lines.push(render_spillover_annotation(width, locale));
             }
         }
-        wrap_card_rail(lines, self.status)
+        wrap_card_rail(lines, self.header_status())
     }
 
     /// If this cell is a checklist/todo write/add/update and the output is
@@ -3452,161 +3469,6 @@ fn details_affordance_line(text: &str, style: Style) -> Line<'static> {
 
 fn truncate_text(text: &str, max_len: usize) -> String {
     codewhale_tui_kit::ui_text::truncate_line_to_width(text, max_len)
-}
-
-/// Label glyph for an error cell. `Critical`/`Error` get the loudest marker;
-/// `Warning` is softer; `Info` is neutral. Kept as ASCII so it survives any
-/// terminal font fallback.
-fn error_label_text(severity: codewhale_error_taxonomy::ErrorSeverity) -> &'static str {
-    match severity {
-        codewhale_error_taxonomy::ErrorSeverity::Critical
-        | codewhale_error_taxonomy::ErrorSeverity::Error => "Error",
-        codewhale_error_taxonomy::ErrorSeverity::Warning => "Warn",
-        codewhale_error_taxonomy::ErrorSeverity::Info => "Info",
-    }
-}
-
-/// Label color for an error cell — drives the leading rail glyph.
-fn error_label_style(severity: codewhale_error_taxonomy::ErrorSeverity) -> Style {
-    let color = match severity {
-        codewhale_error_taxonomy::ErrorSeverity::Critical
-        | codewhale_error_taxonomy::ErrorSeverity::Error => palette::STATUS_ERROR,
-        codewhale_error_taxonomy::ErrorSeverity::Warning => palette::STATUS_WARNING,
-        codewhale_error_taxonomy::ErrorSeverity::Info => palette::TEXT_DIM,
-    };
-    Style::default().fg(color).add_modifier(Modifier::BOLD)
-}
-
-/// Body color for an error cell — softer than the label so the rail draws
-/// the eye but the prose stays readable.
-fn error_body_style(severity: codewhale_error_taxonomy::ErrorSeverity) -> Style {
-    let color = match severity {
-        codewhale_error_taxonomy::ErrorSeverity::Critical
-        | codewhale_error_taxonomy::ErrorSeverity::Error => palette::STATUS_ERROR,
-        codewhale_error_taxonomy::ErrorSeverity::Warning => palette::STATUS_WARNING,
-        codewhale_error_taxonomy::ErrorSeverity::Info => palette::TEXT_MUTED,
-    };
-    Style::default().fg(color)
-}
-
-pub(crate) fn normalize_error_code(code: &str) -> Option<String> {
-    let trimmed = code.trim().trim_matches(['[', ']']).trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-pub(crate) fn display_error_code<'a>(message: &str, code: Option<&'a str>) -> Option<&'a str> {
-    let code = code?.trim().trim_matches(['[', ']']).trim();
-    if code.is_empty() || contains_code_token(message, code) {
-        return None;
-    }
-    Some(code)
-}
-
-fn contains_code_token(message: &str, code: &str) -> bool {
-    let lower_message = message.to_ascii_lowercase();
-    let lower_code = code.to_ascii_lowercase();
-    let is_token_char = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let bytes = lower_message.as_bytes();
-    let mut start = 0;
-    while let Some(offset) = lower_message[start..].find(&lower_code) {
-        let match_start = start + offset;
-        let match_end = match_start + lower_code.len();
-        let left_ok = match_start == 0 || !is_token_char(bytes[match_start - 1]);
-        let right_ok = match_end == bytes.len() || !is_token_char(bytes[match_end]);
-        if left_ok && right_ok {
-            return true;
-        }
-        start = match_start
-            + lower_message[match_start..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-    }
-    false
-}
-
-/// Render an engine error without markdown interpretation. The live transcript
-/// advertises the dedicated full-error pager once the error wraps past four
-/// rows: terminal height, scroll position, and adjacent tool cards can
-/// otherwise make a multiline recovery instruction look like a clipped
-/// one-line failure. Transcript/pager mode omits the recursive affordance
-/// while preserving every character.
-fn render_error_message(
-    message: &str,
-    severity: codewhale_error_taxonomy::ErrorSeverity,
-    code: Option<&str>,
-    width: u16,
-    show_full_error_affordance: bool,
-) -> Vec<Line<'static>> {
-    // Error messages are machine-generated and should not be run through
-    // markdown rendering, which would mangle env-var names containing
-    // underscores (e.g. CODEWHALE_ALLOW_INSECURE_HTTP would lose them as
-    // italic markers).
-    let label = error_label_text(severity);
-    let label_style = error_label_style(severity);
-    let body_style = error_body_style(severity);
-    let badge = display_error_code(message, code).map(|value| format!("[{value}]"));
-    let prefix_width = UnicodeWidthStr::width(label);
-    let content_width = width.saturating_sub(2 + prefix_width as u16).max(1);
-    let mut lines: Vec<Line<'static>> = match badge {
-        None => message
-            .split('\n')
-            .flat_map(|line| wrap_plain_line(line, body_style, content_width))
-            .collect(),
-        Some(badge) => {
-            let badge_style = Style::default().fg(palette::TEXT_MUTED);
-            let badge_width = UnicodeWidthStr::width(badge.as_str());
-            let mut raw_lines = message.split('\n');
-            let first_raw = raw_lines.next().unwrap_or("");
-            let mut lines = Vec::new();
-            let remaining_on_first = (content_width as usize).saturating_sub(badge_width + 1);
-            if remaining_on_first >= 12 {
-                let mut head_len = None;
-                for_each_wrapped_text(first_raw, remaining_on_first, |part| {
-                    if head_len.is_none() {
-                        head_len = Some(part.len());
-                    }
-                });
-                let split = head_len.unwrap_or(first_raw.len());
-                let head = &first_raw[..split];
-                let tail = &first_raw[split..];
-                let mut first_spans = vec![Span::styled(badge, badge_style)];
-                if !head.is_empty() {
-                    first_spans.push(Span::raw(" "));
-                    first_spans.push(Span::styled(head.to_string(), body_style));
-                }
-                lines.push(Line::from(first_spans));
-                if !tail.is_empty() {
-                    lines.extend(wrap_plain_line(tail, body_style, content_width));
-                }
-            } else {
-                lines.push(Line::from(Span::styled(badge, badge_style)));
-                if !first_raw.is_empty() {
-                    lines.extend(wrap_plain_line(first_raw, body_style, content_width));
-                }
-            }
-            for line in raw_lines {
-                lines.extend(wrap_plain_line(line, body_style, content_width));
-            }
-            lines
-        }
-    };
-    if let Some(first) = lines.get_mut(0) {
-        first.spans.insert(0, Span::raw(" "));
-        first.spans.insert(0, Span::styled(label, label_style));
-    }
-    let rail = format!("{}{}", '\u{258F}', " ".repeat(prefix_width));
-    let rail_style = Style::default().fg(palette::TEXT_DIM);
-    for line in lines.iter_mut().skip(1) {
-        line.spans.insert(0, Span::styled(rail.clone(), rail_style));
-    }
-    if show_full_error_affordance && lines.len() > 4 {
-        lines.push(details_affordance_line(
-            &crate::tui::key_shortcuts::tool_details_shortcut_action_hint("full error"),
-            Style::default().fg(palette::TEXT_MUTED).italic(),
-        ));
-    }
-    lines
 }
 
 fn render_tool_header(

@@ -33,13 +33,21 @@
 
 - 发起对话、列出已保存的对话以及加载对话。加载时会重放已保存的用户文本、智能体文本，以及每次工具调用及其最终状态。
 - 发送提示词并取消执行。
-- 从已配置提供商提供的模型中选择模型。
+- 在编辑器的模型选择器中，选择已配置的提供商和模型。
 - 在 `Work` 和 `Plan` 之间切换。`Plan` 为只读模式。
 - 当 Codewhale 请求审批时，批准或拒绝工具调用。
 
 智能体可以读取和搜索文件、使用 Git、应用补丁。当编辑器提供终端，且你在用户配置中设置 `allow_shell = true` 时，它也能运行前台 shell 命令。仅开启 Full Access 不会启用 shell。
 
 智能体还可以使用已审核的插件工具，以及你在 Codewhale 中配置的 MCP 服务器。
+
+## 选择模型
+
+等当前对话空闲后，打开模型选择器。如果配置了多个提供商，模型旁边会显示提供商名称。例如，`llama-swap · org/model` 表示通过你的 `llama-swap` 端点使用该模型。切换提供商只影响当前对话。发送下一条提示词时，之前的消息和工具结果也可能发给新提供商。如果不想带上这些历史记录，请新建对话。
+
+选择器会列出 Codewhale 已知的模型。如果自定义端点还没有缓存的模型列表，请在[提供商配置](./CONFIGURATION.md)中设置 `model`。对于接受原始模型 ID 的端点，Codewhale 也会读取该提供商的 `model_context_windows` 表中的模型 ID。即使模型已列出，仍可能需要登录或开通访问权限。
+
+ACP 客户端应使用[会话配置](https://agentclientprotocol.com/protocol/v1/session-config-options)中 ID 为 `model` 的配置项。将所选项的 `value` 原样传给 `session/set_config_option`，并用返回的选项更新选择器。
 
 ## 权限
 

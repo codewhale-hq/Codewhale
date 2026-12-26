@@ -24,6 +24,110 @@ export const V3_SCHEMA_VERSION = 3;
 
 export const V6_SCHEMA_VERSION = 6;
 
+export const LOCAL_SCHEMA_VERSION = 7;
+export const LOCAL_NOTICE_VERSION = 9;
+export const KNOWN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7] as const;
+export const LOCAL_SURFACES = [
+  "tui", "exec", "serve", "mcp-server", "desktop", "web-app", "vscode-extension",
+] as const;
+export const PICKER_SURFACES = ["tui", "desktop", "web-app"] as const;
+export const SHELL_SURFACES = ["desktop", "web-app"] as const;
+export const LOCAL_MIN_EVENTS = 1;
+export const LOCAL_MAX_EVENTS = 32;
+export const MAX_MODEL_OUTCOMES = 16;
+export const MAX_FEEDBACK_RESPONSES = 4;
+export const MAX_DAYS_AGO = 7;
+export const MAX_GAP_DAYS = 31;
+export const MAX_AGE_DAYS = 31;
+export const PICKER_COUNTER_FIELDS = ["opens", "selections"] as const;
+export const MAX_PICKER_OPENS = 200;
+export const LOCAL_MAX_VERSION_MAJOR = 99;
+export const LOCAL_MAX_VERSION_MINOR = 999;
+export const LOCAL_MAX_VERSION_PATCH = 999;
+export const LOCAL_MAX_COUNTER = 1_000_000;
+
+export const RUN_CLASSES = ["interactive", "automation", "service", "ci", "dev", "internal"] as const;
+export const LEVELS = ["launch", "engaged"] as const;
+export const SCOPES = ["home", "surface"] as const;
+export const STAGES = ["first_launch", "model_ready", "first_turn_submitted", "first_turn_ok"] as const;
+export const ELAPSED = ["lt_5m", "5_60m", "1_24h", "1_7d", "gte_7d"] as const;
+export const FAILED_BEFORE = ["0", "1_2", "3_plus"] as const;
+export const FEATURES = [
+  "agent", "fleet", "workflow", "mcp", "skills", "code_mode", "web_search",
+  "memory", "automations", "plan", "review", "hooks", "plugins",
+] as const;
+export const FEATURE_STAGES = ["first", "repeat", "returning"] as const;
+export const PROMPTS = ["did_that_fix_it", "was_this_helpful", "setup_blocker"] as const;
+export const ANSWERS = ["yes", "no", "skip", "ignored", "never_ask"] as const;
+export const REASONS = ["setup", "slow", "wrong_result", "permissions", "confusing", "other"] as const;
+
+export const OUTCOME_COUNTER_FIELDS = [
+  "sessions", "sessions_with_turn", "sessions_ended_on_failure",
+  "turns_submitted", "turns_ok", "turns_failed", "turns_interrupted",
+  "auto_retries", "turns_ok_after_retry",
+  "recovered_provider", "repeat_failure_provider", "unresolved_provider",
+  "recovered_network", "repeat_failure_network", "unresolved_network",
+  "recovered_auth", "repeat_failure_auth", "unresolved_auth",
+  "recovered_other", "repeat_failure_other", "unresolved_other",
+  "ttft_lt_1s", "ttft_1_3s", "ttft_3_10s", "ttft_gte_10s",
+  "first_response_lt_30s", "first_response_30_120s", "first_response_2_10m",
+  "first_response_gte_10m", "first_response_none",
+  "tool_calls", "tool_errors", "tool_errors_recovered", "tool_cancelled",
+  "code_mode_offered", "code_mode_used", "code_mode_succeeded",
+] as const;
+
+export const MODEL_OUTCOME_COUNTER_FIELDS = [
+  "turns_ok", "turns_failed", "turns_interrupted", "auto_retries",
+  "ttft_lt_1s", "ttft_1_3s", "ttft_3_10s", "ttft_gte_10s",
+  "wall_lt_5s", "wall_5_30s", "wall_30_120s", "wall_gte_120s",
+] as const;
+
+export const SHELL_COUNTER_FIELDS = [
+  "window_ready", "first_run_view", "engine_blocked_view", "engine_blocked_recovered",
+  "model_setup_started", "model_setup_done", "sign_in_ok", "sign_in_failed",
+  "workspace_opened", "session_created", "message_sent", "steer_sent",
+  "reply_ok", "reply_failed", "reply_interrupted",
+  "reply_wait_lt_10s", "reply_wait_10_30s", "reply_wait_30_120s", "reply_wait_gte_120s",
+  "retry_clicked", "retry_recovered", "settings_opened", "privacy_settings_opened",
+  "model_picker_opened", "model_selected", "fleet_opened", "fleet_mission_created",
+  "plugins_opened", "skills_opened", "connectors_opened", "automations_opened",
+  "feedback_opened", "feedback_submitted",
+] as const;
+
+export const OUTCOME_OS_COUNTER_FIELDS = [
+  "sessions", "sessions_with_turn", "sessions_ended_on_failure",
+  "turns_submitted", "turns_ok", "turns_failed", "turns_interrupted",
+  "tool_calls", "tool_errors",
+] as const;
+
+export const SHELL_OS_COUNTER_FIELDS = [
+  "window_ready", "first_run_view", "engine_blocked_view", "engine_blocked_recovered",
+  "model_setup_started", "model_setup_done", "message_sent", "reply_ok", "reply_failed",
+] as const;
+
+export const HEALTH_COUNTER_FIELDS = [
+  "flush_ok", "flush_failed", "events_dropped", "spools_recovered",
+  "spools_expired", "reports_expired", "restart_loop_suppressed",
+] as const;
+
+export const LOCAL_EVENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  activity_day: ["event", "scope", "level", "run_class", "days_ago", "gap_days", "age_days"],
+  activation: ["event", "stage", "run_class", "days_ago", "elapsed", "failed_before"],
+  feature_day: ["event", "run_class", "days_ago", "features"],
+  outcome_usage: ["event", "run_class", "counters"],
+  model_outcome: ["event", "provider", "model", "counters"],
+  provider_picker_usage: ["event", "counters"],
+  shell_usage: ["event", "counters"],
+  feedback_response: ["event", "prompt", "answer", "reason"],
+  client_health: ["event", "counters"],
+};
+
+export const LOCAL_EVENT_NAMES = Object.keys(LOCAL_EVENT_FIELDS);
+
+export const LOCAL_SINGLETON_EVENTS = [
+  "outcome_usage", "provider_picker_usage", "shell_usage", "client_health",
+] as const;
+
 export const FUNNEL_SCHEMA_VERSION = 5;
 export const FUNNEL_NOTICE_VERSION = 7;
 export const FUNNEL_COUNTER_FIELDS = [
@@ -348,6 +452,8 @@ const INSTALL_ID_RE =
 /** `^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`, plus the inferred length ceiling. */
 const VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/;
 
+const LOCAL_VERSION_RE = /^(0|[1-9]\d?)\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(-[0-9A-Za-z.]+)?$/;
+
 /** First 12 lowercase hex chars — `envelope::short_hex_sha`. */
 const GIT_SHA_RE = /^[0-9a-f]{12}$/;
 
@@ -369,6 +475,8 @@ function isProviderId(value: unknown, version: number): value is string {
       (value === "siliconflow-CN" || value === "modelstudio-coding-plan-anthropic"))
   );
 }
+
+const LOCAL_PROVIDER_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,38}[A-Za-z0-9])?$/;
 
 const U32_MAX = 4294967295;
 
@@ -453,8 +561,13 @@ export const WEBSITE_FUNNEL_SCHEMA = {
 
 // ------------------------------------------------------------------ validation
 
-/** A rejection carries a reason for the tests. It is never sent to a client. */
-export type Rejection = { ok: false; reason: string };
+export type RejectKind = "schema_version" | "envelope" | "event";
+
+/**
+ * A rejection carries a reason for the tests and a closed kind for the ingest
+ * health count. The reason is never sent to a client and never stored.
+ */
+export type Rejection = { ok: false; kind: RejectKind; reason: string };
 
 /** A batch that satisfies every published rule. */
 export type Accepted = { ok: true; batch: Batch };
@@ -467,7 +580,57 @@ export type ProductCounters = Record<(typeof PRODUCT_COUNTER_FIELDS)[number], nu
 
 export type FunnelCounters = Record<(typeof FUNNEL_COUNTER_FIELDS)[number], number>;
 
+type PickerCounters = Record<(typeof PICKER_COUNTER_FIELDS)[number], number>;
+
+export type RunClass = (typeof RUN_CLASSES)[number];
+
+export type LocalEvent =
+  | {
+      event: "activity_day";
+      scope: (typeof SCOPES)[number];
+      level: (typeof LEVELS)[number];
+      run_class: RunClass;
+      days_ago: number;
+      gap_days: number | null;
+      age_days: number;
+    }
+  | {
+      event: "activation";
+      stage: (typeof STAGES)[number];
+      run_class: RunClass;
+      days_ago: number;
+      elapsed: (typeof ELAPSED)[number];
+      failed_before: (typeof FAILED_BEFORE)[number];
+    }
+  | {
+      event: "feature_day";
+      run_class: RunClass;
+      days_ago: number;
+      features: Partial<Record<(typeof FEATURES)[number], (typeof FEATURE_STAGES)[number]>>;
+    }
+  | {
+      event: "outcome_usage";
+      run_class: RunClass;
+      counters: Record<(typeof OUTCOME_COUNTER_FIELDS)[number], number>;
+    }
+  | {
+      event: "model_outcome";
+      provider: string;
+      model: string;
+      counters: Record<(typeof MODEL_OUTCOME_COUNTER_FIELDS)[number], number>;
+    }
+  | { event: "provider_picker_usage"; counters: PickerCounters }
+  | { event: "shell_usage"; counters: Record<(typeof SHELL_COUNTER_FIELDS)[number], number> }
+  | {
+      event: "feedback_response";
+      prompt: (typeof PROMPTS)[number];
+      answer: (typeof ANSWERS)[number];
+      reason: (typeof REASONS)[number] | null;
+    }
+  | { event: "client_health"; counters: Record<(typeof HEALTH_COUNTER_FIELDS)[number], number> };
+
 export type Event =
+  | LocalEvent
   | { event: "install_or_upgrade"; kind: string; previous_version: string | null }
   | { event: "session_start"; source: string; install_age?: string | null }
   | {
@@ -509,6 +672,22 @@ export interface Batch {
   libc: string;
   tty: boolean;
   events: Event[];
+}
+
+export type LocalBatch = Batch & {
+  schema_version: typeof LOCAL_SCHEMA_VERSION;
+  notice_version: typeof LOCAL_NOTICE_VERSION;
+  events: LocalEvent[];
+};
+
+export function isLocalBatch(batch: Batch): batch is LocalBatch {
+  return batch.schema_version === LOCAL_SCHEMA_VERSION;
+}
+
+export function knownSchemaVersion(value: unknown): number | null {
+  if (!isPlainObject(value)) return null;
+  const version = value.schema_version;
+  return (KNOWN_SCHEMA_VERSIONS as readonly unknown[]).includes(version) ? (version as number) : null;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -732,6 +911,162 @@ function validateEvent(value: unknown, where: string, version: number): string |
   }
 }
 
+function boundedInt(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function validateLocalEvent(value: unknown, where: string, surface: unknown): string | null {
+  if (!isPlainObject(value)) return `${where}: not an object`;
+  const name = value.event;
+  if (typeof name !== "string" || !Object.hasOwn(LOCAL_EVENT_FIELDS, name)) {
+    return `${where}: unknown event discriminant`;
+  }
+  const keyError = keysExactly(value, LOCAL_EVENT_FIELDS[name], `${where}(${name})`);
+  if (keyError) return keyError;
+
+  switch (name) {
+    case "activity_day": {
+      const enumError =
+        enumString(value.scope, SCOPES, `${where}.scope`) ??
+        enumString(value.level, LEVELS, `${where}.level`) ??
+        enumString(value.run_class, RUN_CLASSES, `${where}.run_class`);
+      if (enumError) return enumError;
+      if (!boundedInt(value.days_ago, 0, MAX_DAYS_AGO)) return `${where}.days_ago: out of range`;
+      if (!boundedInt(value.age_days, 0, MAX_AGE_DAYS)) return `${where}.age_days: out of range`;
+      if (value.gap_days !== null && !boundedInt(value.gap_days, 1, MAX_GAP_DAYS)) {
+        return `${where}.gap_days: out of range`;
+      }
+      if ((value.gap_days === null) !== (value.age_days === 0)) {
+        return `${where}: age_days is 0 exactly when gap_days is null`;
+      }
+      return value.gap_days === null || value.gap_days <= value.age_days
+        ? null
+        : `${where}: gap_days is never greater than age_days`;
+    }
+    case "activation": {
+      const enumError =
+        enumString(value.stage, STAGES, `${where}.stage`) ??
+        enumString(value.run_class, RUN_CLASSES, `${where}.run_class`) ??
+        enumString(value.elapsed, ELAPSED, `${where}.elapsed`) ??
+        enumString(value.failed_before, FAILED_BEFORE, `${where}.failed_before`);
+      if (enumError) return enumError;
+      if (!boundedInt(value.days_ago, 0, MAX_DAYS_AGO)) return `${where}.days_ago: out of range`;
+      if (value.stage === "first_launch" && value.elapsed !== "lt_5m") {
+        return `${where}.elapsed: first_launch reports lt_5m`;
+      }
+      if (value.stage !== "first_turn_ok" && value.failed_before !== "0") {
+        return `${where}.failed_before: only first_turn_ok counts failures`;
+      }
+      return null;
+    }
+    case "feature_day": {
+      const classError = enumString(value.run_class, RUN_CLASSES, `${where}.run_class`);
+      if (classError) return classError;
+      if (!boundedInt(value.days_ago, 0, MAX_DAYS_AGO)) return `${where}.days_ago: out of range`;
+      const features = value.features;
+      if (!isPlainObject(features)) return `${where}.features: not an object`;
+      const names = Object.keys(features);
+      if (names.length === 0) return `${where}.features: empty`;
+      for (const feature of names) {
+        const featureError =
+          enumString(feature, FEATURES, `${where}.features`) ??
+          enumString(features[feature], FEATURE_STAGES, `${where}.features.${feature}`);
+        if (featureError) return featureError;
+      }
+      return null;
+    }
+    case "outcome_usage":
+      return (
+        enumString(value.run_class, RUN_CLASSES, `${where}.run_class`) ??
+        countMap(value.counters, OUTCOME_COUNTER_FIELDS, `${where}.counters`, LOCAL_MAX_COUNTER)
+      );
+    case "model_outcome":
+      if (typeof value.provider !== "string" || !LOCAL_PROVIDER_RE.test(value.provider)) {
+        return `${where}.provider: not a provider id`;
+      }
+      if (typeof value.model !== "string" || !MODEL_RE.test(value.model)) {
+        return `${where}.model: not a catalogued model id`;
+      }
+      return countMap(value.counters, MODEL_OUTCOME_COUNTER_FIELDS, `${where}.counters`, LOCAL_MAX_COUNTER);
+    case "provider_picker_usage": {
+      const surfaceError = enumString(surface, PICKER_SURFACES, `${where}: surface`);
+      if (surfaceError) return surfaceError;
+      const error = countMap(value.counters, PICKER_COUNTER_FIELDS, `${where}.counters`, MAX_PICKER_OPENS);
+      if (error) return error;
+      const { opens, selections } = value.counters as PickerCounters;
+      return opens > 0 && selections <= opens ? null : `${where}.counters: inconsistent picker totals`;
+    }
+    case "shell_usage":
+      return (
+        enumString(surface, SHELL_SURFACES, `${where}: surface`) ??
+        countMap(value.counters, SHELL_COUNTER_FIELDS, `${where}.counters`, LOCAL_MAX_COUNTER)
+      );
+    case "feedback_response": {
+      const enumError =
+        enumString(value.prompt, PROMPTS, `${where}.prompt`) ??
+        enumString(value.answer, ANSWERS, `${where}.answer`);
+      if (enumError) return enumError;
+      if (value.reason === null) return null;
+      if (value.answer !== "no") return `${where}.reason: only a no answer carries a reason`;
+      return enumString(value.reason, REASONS, `${where}.reason`);
+    }
+    case "client_health":
+      return countMap(value.counters, HEALTH_COUNTER_FIELDS, `${where}.counters`, LOCAL_MAX_COUNTER);
+    default:
+      return `${where}: unknown event discriminant`;
+  }
+}
+
+function localFactKey(event: Record<string, unknown>): string | null {
+  switch (event.event) {
+    case "activity_day":
+      return JSON.stringify(["activity_day", event.scope, event.level, event.run_class, event.days_ago]);
+    case "activation":
+      return JSON.stringify(["activation", event.stage, event.run_class]);
+    case "feature_day":
+      return JSON.stringify(["feature_day", event.run_class, event.days_ago]);
+    case "model_outcome":
+      return JSON.stringify(["model_outcome", event.provider, event.model]);
+    default:
+      return null;
+  }
+}
+
+function validateLocalEvents(events: unknown[], surface: unknown): string | null {
+  if (events.length < LOCAL_MIN_EVENTS || events.length > LOCAL_MAX_EVENTS) {
+    return "events: schema v7 carries 1 to 32 events";
+  }
+  const seen = new Map<string, number>();
+  const facts = new Set<string>();
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    const eventError = validateLocalEvent(event, `events[${index}]`, surface);
+    if (eventError) return eventError;
+    const name = (event as { event: string }).event;
+    const fact = localFactKey(event as Record<string, unknown>);
+    if (fact !== null) {
+      if (facts.has(fact)) return `events: the same ${name} fact appears twice`;
+      facts.add(fact);
+    }
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    if ((LOCAL_SINGLETON_EVENTS as readonly string[]).includes(name) && count > 1) {
+      return `events: at most one ${name} per batch`;
+    }
+    if (name === "model_outcome" && count > MAX_MODEL_OUTCOMES) {
+      return "events: too many model_outcome events";
+    }
+    if (name === "feedback_response" && count > MAX_FEEDBACK_RESPONSES) {
+      return "events: too many feedback_response events";
+    }
+  }
+  return null;
+}
+
+function reject(kind: RejectKind, reason: string): Rejection {
+  return { ok: false, kind, reason };
+}
+
 /**
  * Validate one decoded batch against the published schema.
  *
@@ -740,7 +1075,7 @@ function validateEvent(value: unknown, where: string, version: number): string |
  * echoing a parse error back is a way to learn what the endpoint stores.
  */
 export function validateBatch(value: unknown): Accepted | Rejection {
-  if (!isPlainObject(value)) return { ok: false, reason: "batch: not an object" };
+  if (!isPlainObject(value)) return reject("envelope", "batch: not an object");
 
   const version = value.schema_version;
   const legacy = version === 1;
@@ -749,88 +1084,107 @@ export function validateBatch(value: unknown): Accepted | Rejection {
   const v4 = version === SCHEMA_VERSION;
   const funnel = version === FUNNEL_SCHEMA_VERSION;
   const v6 = version === V6_SCHEMA_VERSION;
+  const local = version === LOCAL_SCHEMA_VERSION;
   const preUsage = legacy || explicitConsent || v3;
-  if (!legacy && !explicitConsent && !v3 && !v4 && !funnel && !v6) {
-    return { ok: false, reason: "batch.schema_version: unsupported" };
+  if (!preUsage && !v4 && !funnel && !v6 && !local) {
+    return reject("schema_version", "batch.schema_version: unsupported");
   }
   const fields = legacy ? LEGACY_ENVELOPE_FIELDS : explicitConsent ? V2_ENVELOPE_FIELDS : ENVELOPE_FIELDS;
   const keyError = keysExactly(value, fields, "batch");
-  if (keyError) return { ok: false, reason: keyError };
+  if (keyError) return reject("envelope", keyError);
   if (explicitConsent && value.consent_version !== CONSENT_VERSION) {
-    return { ok: false, reason: "batch.consent_version: explicit current consent required" };
+    return reject("envelope", "batch.consent_version: explicit current consent required");
   }
-  if (
-    !legacy &&
-    !explicitConsent &&
-    value.notice_version !== (funnel ? FUNNEL_NOTICE_VERSION : v6 ? V6_NOTICE_VERSION : preUsage ? V3_NOTICE_VERSION : NOTICE_VERSION)
-  ) {
-    return { ok: false, reason: "batch.notice_version: current policy required" };
+  const requiredNotice = local ? LOCAL_NOTICE_VERSION
+    : v6 ? V6_NOTICE_VERSION
+    : funnel ? FUNNEL_NOTICE_VERSION
+    : v3 ? V3_NOTICE_VERSION
+    : NOTICE_VERSION;
+  if (!legacy && !explicitConsent && value.notice_version !== requiredNotice) {
+    return reject("envelope", "batch.notice_version: current policy required");
   }
   if (typeof value.sent_at !== "string" || !SENT_AT_RE.test(value.sent_at)) {
-    return { ok: false, reason: "batch.sent_at: not RFC3339 UTC seconds" };
+    return reject("envelope", "batch.sent_at: not RFC3339 UTC seconds");
   }
   if (
     typeof value.install_id !== "string" ||
     !INSTALL_ID_RE.test(value.install_id)
   ) {
-    return { ok: false, reason: "batch.install_id: not a v4 uuid" };
+    return reject("envelope", "batch.install_id: not a v4 uuid");
   }
   if (
     typeof value.app_version !== "string" ||
     value.app_version.length > MAX_VERSION_LEN ||
     !VERSION_RE.test(value.app_version)
   ) {
-    return { ok: false, reason: "batch.app_version: not a release version" };
+    return reject("envelope", "batch.app_version: not a release version");
+  }
+  if (local && !LOCAL_VERSION_RE.test(value.app_version)) {
+    return reject("envelope", "batch.app_version: outside the schema v7 version bounds");
   }
   if (value.git_sha !== null) {
     if (typeof value.git_sha !== "string" || !GIT_SHA_RE.test(value.git_sha)) {
-      return { ok: false, reason: "batch.git_sha: not 12 hex chars or null" };
+      return reject("envelope", "batch.git_sha: not 12 hex chars or null");
     }
   }
-  if (funnel && (value.surface !== "website" || value.git_sha !== null || value.os !== "other" || value.arch !== "other" || value.libc !== "none" || value.tty !== false)) {
-    return { ok: false, reason: "batch: schema v5 requires the website no-fingerprint envelope" };
+  if ((funnel || local) && (
+    value.git_sha !== null || value.arch !== "other" || value.libc !== "none" || value.tty !== false
+  )) {
+    return reject("envelope", "batch: aggregate requires a no-fingerprint envelope");
   }
+  if (funnel && value.os !== "other") {
+    return reject("envelope", "batch: aggregate requires a no-fingerprint envelope");
+  }
+  const surfaces = local ? LOCAL_SURFACES : funnel ? ["website"] : legacy ? LEGACY_SURFACES : SURFACES;
   const enumErrors =
-    enumString(value.surface, legacy ? LEGACY_SURFACES : SURFACES, "batch.surface") ??
+    enumString(value.surface, surfaces, "batch.surface") ??
     enumString(value.os, OSES, "batch.os") ??
     enumString(value.arch, ARCHES, "batch.arch") ??
     enumString(value.libc, LIBCS, "batch.libc");
-  if (enumErrors) return { ok: false, reason: enumErrors };
+  if (enumErrors) return reject("envelope", enumErrors);
 
   if (typeof value.tty !== "boolean") {
-    return { ok: false, reason: "batch.tty: not a boolean" };
+    return reject("envelope", "batch.tty: not a boolean");
   }
   if (!Array.isArray(value.events)) {
-    return { ok: false, reason: "batch.events: not an array" };
+    return reject("envelope", "batch.events: not an array");
   }
   if (value.events.length > BATCH_MAX_EVENTS) {
-    return { ok: false, reason: "batch.events: over BATCH_MAX_EVENTS" };
+    return reject("envelope", "batch.events: over BATCH_MAX_EVENTS");
   }
-  if (funnel && value.events.length === 0) return { ok: false, reason: "events: schema v5 requires an aggregate" };
+  if (local) {
+    const localError = validateLocalEvents(value.events, value.surface);
+    if (localError) return reject("event", localError);
+    return { ok: true, batch: value as unknown as Batch };
+  }
+  if (funnel && value.events.length === 0) return reject("event", "events: schema v5 requires an aggregate");
   for (let index = 0; index < value.events.length; index += 1) {
     const event = value.events[index];
     if (isPlainObject(event)) {
+      if (typeof event.event === "string" && Object.hasOwn(LOCAL_EVENT_FIELDS, event.event)) {
+        return reject("event", "events: local aggregate events require schema v7");
+      }
       if (funnel && event.event !== "funnel_usage" && event.event !== "product_usage") {
-        return { ok: false, reason: "events: schema v5 website accepts aggregate product/funnel events only" };
+        return reject("event", "events: schema v5 website accepts aggregate product/funnel events only");
       }
       if (event.event === "funnel_usage" && (!funnel || value.surface !== "website")) {
-        return { ok: false, reason: "events: funnel_usage requires schema v5 website" };
+        return reject("event", "events: funnel_usage requires schema v5 website");
       }
       if (legacy && (event.event === "product_usage" || event.event === "operations_summary")) {
-        return { ok: false, reason: "events: aggregate product/operations events require schema v2 or v3" };
+        return reject("event", "events: aggregate product/operations events require schema v2 or v3");
       }
       if (preUsage && (event.event === "model_usage" || event.event === "tool_usage")) {
-        return { ok: false, reason: "events: model_usage and tool_usage require schema v4 or later" };
+        return reject("event", "events: model_usage and tool_usage require schema v4 or later");
       }
       if (preUsage && event.event === "session_start" && event.source === "ci") {
-        return { ok: false, reason: "events: the ci session source requires schema v4" };
+        return reject("event", "events: the ci session source requires schema v4");
       }
       if (event.event === "operations_summary" && value.surface !== "control-plane") {
-        return { ok: false, reason: "events: operations_summary requires control-plane surface" };
+        return reject("event", "events: operations_summary requires control-plane surface");
       }
     }
     const eventError = validateEvent(event, `events[${index}]`, version);
-    if (eventError) return { ok: false, reason: eventError };
+    if (eventError) return reject("event", eventError);
   }
 
   return { ok: true, batch: value as unknown as Batch };

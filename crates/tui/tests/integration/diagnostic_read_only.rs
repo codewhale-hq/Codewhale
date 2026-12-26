@@ -418,6 +418,7 @@ fn doctor_json_does_not_inherit_an_ambient_legacy_secret_from_an_explicit_home()
         .current_dir(&workspace)
         .args(["doctor", "--json"])
         .env_clear()
+        .env("CODEWHALE_TELEMETRY", "0")
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", &home)
         .env("USERPROFILE", &home)
@@ -564,7 +565,7 @@ fn doctor_text_probe_uses_a_legacy_key_without_migrating_it() {
             "doctor",
             "--probe-local",
         ])
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
+        .env("OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_DISABLE_CLOUD_FACTS", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
@@ -851,6 +852,7 @@ fn run_sealed_diagnostic<const N: usize>(args: [&str; N]) -> Output {
         .current_dir(&workspace)
         .args(args)
         .env_clear()
+        .env("CODEWHALE_TELEMETRY", "0")
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", &sealed_home)
         .env("USERPROFILE", &sealed_home)
@@ -891,6 +893,7 @@ fn diagnostic_command(workspace: &std::path::Path, home: &std::path::Path) -> Co
     command
         .current_dir(workspace)
         .env_clear()
+        .env("CODEWHALE_TELEMETRY", "0")
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", home)
         .env("USERPROFILE", home)

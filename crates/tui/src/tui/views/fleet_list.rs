@@ -743,7 +743,9 @@ fn legacy_profile_file_count(workspace: &std::path::Path) -> usize {
             .count();
     }
     let ws_dir = workspace.join(".codewhale").join("agents");
-    if let Ok(read) = std::fs::read_dir(ws_dir) {
+    if crate::agent_profiles::project_destination_block(workspace).is_none()
+        && let Ok(read) = std::fs::read_dir(ws_dir)
+    {
         count += read
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
@@ -1178,6 +1180,7 @@ members = []"#;
         let home = tempfile::TempDir::new().unwrap();
         let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
         let ws = tempfile::TempDir::new().unwrap();
+        crate::test_support::trust_workspace(ws.path());
 
         // No legacy profiles: no banner.
         let view = FleetListView::new(&app_in(ws.path().to_path_buf()), &Config::default());

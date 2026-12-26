@@ -23,7 +23,7 @@ use regex::Regex;
 use codewhale_config::ProviderKind;
 use codewhale_config::voice::{AsrBackend, TtsBackend};
 use codewhale_notify::audio::trusted_system_executable;
-use codewhale_runtime::config::{Config, explicit_cli_api_key_override};
+use codewhale_runtime::config::{Config, base_url_uses_local_host, explicit_cli_api_key_override};
 
 /// Transcription model requested from the provider's chat-completions API.
 const ASR_MODEL: &str = "mimo-v2.5-asr";
@@ -31,7 +31,8 @@ const MIMO_TTS_MODEL: &str = "mimo-v2.5-tts";
 const GROQ_ASR_MODEL: &str = "whisper-large-v3-turbo";
 pub const UPLOAD_AUDIO_MAX_BYTES: usize = crate::deepseek_media::DEEPSEEK_ASR_MAX_BYTES;
 const LOCAL_WHISPER_BINS: &[&str] = &["whisper-cli", "whisper.cpp", "whisper-cpp"];
-pub const LOCAL_ASR_DEPENDENCY: &str = "local whisper is missing: install whisper.cpp and place ggml-tiny.bin in the Codewhale models directory or set CODEWHALE_WHISPER_MODEL to an absolute model path";
+const DETECT_ONLY_WHISPER_BINS: &[&str] = &["whisper", "faster-whisper"];
+pub const LOCAL_ASR_DEPENDENCY: &str = "local whisper is missing: install whisper.cpp in a trusted system location and place ggml-tiny.bin in the Codewhale models directory or set CODEWHALE_WHISPER_MODEL to an absolute model path. To send the recording to a cloud service instead, set asr under [voice] to groq, deepseek or xiaomi-mimo";
 /// Model used for the AI-assisted voice-control pipeline.
 const VOICE_CONTROL_MODEL: &str = "mimo-v2.5";
 
@@ -454,6 +455,22 @@ fn local_whisper(config: &Config) -> Option<(PathBuf, PathBuf)> {
         .map(|bin| (bin, model))
 }
 
+fn whisper_on_path() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .any(|dir| {
+                LOCAL_WHISPER_BINS
+                    .iter()
+                    .chain(DETECT_ONLY_WHISPER_BINS)
+                    .any(|name| {
+                        dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+                            .is_file()
+                    })
+            })
+    })
+}
+
 /// Transcribe via local whisper.cpp (free, offline, cross-platform).
 async fn transcribe_local_whisper(
     config: &Config,
@@ -580,8 +597,8 @@ fn configured_asr_model(config: &Config, kind: &str, default: &str) -> String {
             let model = voice.asr_model.as_deref()?.trim();
             let local_model = voice.selected_asr() == AsrBackend::LocalWhisper
                 || (voice.selected_asr() == AsrBackend::Auto
-                    && kind != "provider"
-                    && Path::new(model).is_absolute());
+                    && Path::new(model).is_absolute()
+                    && (kind != "provider" || Path::new(model).is_file()));
             (!local_model && !model.is_empty() && model != "auto").then_some(model)
         })
         .unwrap_or(default)
@@ -594,15 +611,22 @@ fn allows_chat_audio(config: &Config) -> bool {
         && !deepseek_endpoint(&config.active_route_base_url())
 }
 
+fn local_or_custom_route(config: &Config) -> bool {
+    config.active_provider_identity().is_ok_and(|identity| {
+        config.provider_uses_custom_endpoint(&identity)
+            || base_url_uses_local_host(&config.active_route_base_url())
+    })
+}
+
 pub fn resolve_asr_choice(config: &Config) -> (String, String) {
     let read = || {
-        let explicit = std::env::var("CODEWHALE_ASR_MODEL")
-            .ok()
-            .filter(|value| !value.trim().is_empty());
+        let explicit = std::env::var("CODEWHALE_ASR_MODEL").ok().filter(|value| {
+            let value = value.trim();
+            !value.is_empty() && !value.eq_ignore_ascii_case("auto")
+        });
         let (kind, model) = if let Some(value) = explicit {
             match explicit_asr_choice(&value) {
                 Some(("provider", _)) if !allows_chat_audio(config) => ("unsupported", ""),
-                Some(("deepseek", _)) if !uses_deepseek(config) => ("unsupported", ""),
                 Some(choice) => choice,
                 None => ("unsupported", ""),
             }
@@ -617,10 +641,17 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
                 AsrBackend::XiaomiMimo => ("xiaomi-mimo", ASR_MODEL),
                 AsrBackend::Groq => ("groq", GROQ_ASR_MODEL),
                 AsrBackend::LocalWhisper => ("local-whisper", "ggml-tiny.bin"),
-                AsrBackend::Auto if local_whisper(config).is_some() => {
+                AsrBackend::Auto if local_whisper(config).is_some() || whisper_on_path() => {
                     ("local-whisper", "ggml-tiny.bin")
                 }
                 AsrBackend::Auto if groq_key().is_some() => ("groq", GROQ_ASR_MODEL),
+                AsrBackend::Auto if local_or_custom_route(config) => {
+                    if allows_chat_audio(config) {
+                        ("provider", ASR_MODEL)
+                    } else {
+                        ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL)
+                    }
+                }
                 AsrBackend::Auto if active_mimo_tts_ready(config) => ("xiaomi-mimo", ASR_MODEL),
                 AsrBackend::Auto
                     if voice_provider(config, ProviderKind::Deepseek)
@@ -658,9 +689,8 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
 
 fn explicit_asr_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "local" | "local-whisper" | "whisper.cpp" | "whisper-cpp" | "faster-whisper" => {
-            Some(("local-whisper", "tiny"))
-        }
+        "local" | "local-whisper" | "local_whisper" | "whisper.cpp" | "whisper-cpp"
+        | "faster-whisper" => Some(("local-whisper", "tiny")),
         "groq" | "whisper" | GROQ_ASR_MODEL => Some(("groq", GROQ_ASR_MODEL)),
         "deepseek" | crate::deepseek_media::DEEPSEEK_ASR_MODEL => {
             Some(("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL))
@@ -1682,7 +1712,13 @@ mod tests {
     fn explicit_local_whisper_is_not_routed_to_groq() {
         // C01-10: every local spelling contains "whisper"; none may reach the
         // hosted Groq backend (which needs a key and sends audio off-host).
-        for local in ["local-whisper", "whisper.cpp", "whisper-cpp", " LOCAL "] {
+        for local in [
+            "local-whisper",
+            "local_whisper",
+            "whisper.cpp",
+            "whisper-cpp",
+            " LOCAL ",
+        ] {
             assert_eq!(
                 explicit_asr_choice(local),
                 Some(("local-whisper", "tiny")),
@@ -1865,9 +1901,11 @@ mod tests {
         let _home = EnvVarGuard::set("CODEWHALE_HOME", temp.path());
         let _asr = EnvVarGuard::remove("CODEWHALE_ASR_MODEL");
         let _local = EnvVarGuard::set("CODEWHALE_WHISPER_MODEL", temp.path().join("missing.bin"));
+        let _path = EnvVarGuard::set("PATH", temp.path());
         let _groq = EnvVarGuard::remove("GROQ_API_KEY");
         let _base = EnvVarGuard::remove("CODEWHALE_BASE_URL");
         let _ds_base = EnvVarGuard::remove("DEEPSEEK_BASE_URL");
+        let _openai_base = EnvVarGuard::remove("OPENAI_BASE_URL");
         let _cli_key = EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
         let mut config = Config::from_saved_document(
             "provider = 'openai'\n[providers.deepseek]\napi_key = 'fixture-key'\n[voice]\ntts_voice = 'auto'\n",
@@ -1880,6 +1918,15 @@ mod tests {
             asr_choice(&config),
             ("deepseek".into(), "deepseek-asr".into())
         );
+        for selector in ["deepseek", "auto", " AUTO "] {
+            let _selector = EnvVarGuard::set("CODEWHALE_ASR_MODEL", selector);
+            assert_eq!(
+                asr_choice(&config),
+                ("deepseek".into(), "deepseek-asr".into()),
+                "{selector}"
+            );
+            assert!(check_asr(&config, "deepseek").is_ok());
+        }
         assert_eq!(
             config.active_provider_identity().unwrap().provider,
             ProviderKind::Openai
@@ -1911,6 +1958,145 @@ mod tests {
             "missing_dependency"
         );
         assert!(!upload_available(&config));
+    }
+
+    #[test]
+    fn automatic_asr_does_not_upload_past_a_whisper_program_it_cannot_use() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", temp.path());
+        let _path = EnvVarGuard::set("PATH", temp.path());
+        let _asr = EnvVarGuard::remove("CODEWHALE_ASR_MODEL");
+        let _local = EnvVarGuard::set("CODEWHALE_WHISPER_MODEL", temp.path().join("missing.bin"));
+        let _groq = EnvVarGuard::set("GROQ_API_KEY", "fixture-key");
+        let mut config = Config::default();
+        assert_eq!(asr_choice(&config).0, "groq");
+
+        for name in LOCAL_WHISPER_BINS.iter().chain(DETECT_ONLY_WHISPER_BINS) {
+            let program = temp
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&program, b"").unwrap();
+            let (kind, _) = asr_choice(&config);
+            assert_eq!(kind, "local-whisper", "{name}");
+            assert_eq!(
+                check_asr(&config, &kind).unwrap_err().reason(),
+                "missing_dependency",
+                "{name}"
+            );
+            assert!(!upload_available(&config), "{name}");
+            std::fs::remove_file(&program).unwrap();
+        }
+
+        let program = temp
+            .path()
+            .join(format!("whisper{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&program, b"").unwrap();
+        config.voice.get_or_insert_with(Default::default).asr = Some(AsrBackend::Groq);
+        assert_eq!(asr_choice(&config).0, "groq");
+    }
+
+    #[tokio::test]
+    async fn automatic_asr_keeps_a_local_or_custom_route_off_other_services() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{ "message": { "content": "heard locally" } }]
+            })))
+            .mount(&server)
+            .await;
+
+        let _lock = lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", temp.path());
+        let _path = EnvVarGuard::set("PATH", temp.path());
+        let _local = EnvVarGuard::set("CODEWHALE_WHISPER_MODEL", temp.path().join("missing.bin"));
+        let _env = [
+            "CODEWHALE_ASR_MODEL",
+            "GROQ_API_KEY",
+            "CODEWHALE_BASE_URL",
+            "DEEPSEEK_BASE_URL",
+            "DEEPSEEK_API_KEY",
+            "OLLAMA_BASE_URL",
+            "VLLM_BASE_URL",
+            "OPENAI_BASE_URL",
+            codewhale_config::CLI_API_KEY_ENV,
+        ]
+        .map(EnvVarGuard::remove);
+        let load = |document: &str| Config::from_saved_document(document, None).unwrap();
+        let with_saved_keys = |route: &str| {
+            load(&format!(
+                "{route}[providers.deepseek]\napi_key = 'fixture-key'\n[providers.xiaomi_mimo]\napi_key = 'fixture-key'\n"
+            ))
+        };
+
+        for (route, expected) in [
+            ("provider = 'ollama'\n", "provider"),
+            ("provider = 'vllm'\n", "provider"),
+            (
+                "provider = 'openai'\n[providers.openai]\napi_key = 'own-key'\nbase_url = 'http://127.0.0.1:9/v1'\n",
+                "provider",
+            ),
+            (
+                "provider = 'speech-box'\n[providers.speech-box]\nkind = 'openai-compatible'\nbase_url = 'https://speech.example.test/v1'\nauth_mode = 'none'\n",
+                "provider",
+            ),
+            (
+                "provider = 'openai'\n[providers.openai]\napi_key = 'own-key'\nbase_url = 'https://api.deepseek.com/v1'\n",
+                "deepseek",
+            ),
+        ] {
+            let config = with_saved_keys(route);
+            assert_eq!(asr_choice(&config).0, expected, "{route}");
+            assert!(upload_available(&config), "{route}");
+        }
+
+        let keyless_deepseek = load(
+            "provider = 'deepseek'\n[providers.deepseek]\nbase_url = 'http://127.0.0.1:9/v1'\n[providers.xiaomi_mimo]\napi_key = 'fixture-key'\n",
+        );
+        assert_eq!(asr_choice(&keyless_deepseek).0, "deepseek");
+        assert_eq!(
+            check_asr(&keyless_deepseek, "deepseek")
+                .unwrap_err()
+                .reason(),
+            "no_provider_auth"
+        );
+
+        let mut ollama = with_saved_keys(&format!(
+            "provider = 'ollama'\n[providers.ollama]\nbase_url = '{}/v1'\n",
+            server.uri()
+        ));
+        let whisper_model = temp.path().join("ggml-base.bin");
+        std::fs::write(&whisper_model, b"").unwrap();
+        ollama.voice.get_or_insert_with(Default::default).asr_model =
+            Some(whisper_model.to_string_lossy().into_owned());
+        let wav = encode_wav(&[0; 320]);
+        let outcome =
+            transcribe_uploaded_audio(&ollama, &wav, "audio/wav", DictateMode::Insert, None)
+                .await
+                .unwrap();
+        assert_eq!(outcome.asr_kind, "provider");
+        assert_eq!(outcome.text, "heard locally");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["model"], ASR_MODEL);
+
+        {
+            let _groq = EnvVarGuard::set("GROQ_API_KEY", "fixture-key");
+            assert_eq!(asr_choice(&ollama).0, "groq");
+        }
+        let profile = ollama.voice.get_or_insert_with(Default::default);
+        profile.asr_model = None;
+        profile.asr = Some(AsrBackend::Deepseek);
+        assert_eq!(asr_choice(&ollama).0, "deepseek");
+        assert!(upload_available(&ollama));
     }
 
     #[test]

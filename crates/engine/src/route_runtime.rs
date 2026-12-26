@@ -12,7 +12,7 @@ use crate::codex_model_cache::model_roster_for;
 use codewhale_config::ProviderKind;
 use codewhale_models::DIRECT_KIMI_K3_MAX_OUTPUT_TOKENS;
 use codewhale_models::KIMI_CODE_K3_CONTEXT_WINDOW_TOKENS;
-use codewhale_runtime::codex_model_roster::{CodexModelCacheFreshness, CodexModelRoster};
+use codewhale_runtime::codex_model_roster::CodexModelRoster;
 use codewhale_runtime::config::{
     Config, ProviderIdentity, is_exact_direct_moonshot_k3_route, is_exact_kimi_code_bare_k3_route,
     is_kimi_code_k31_route, is_kimi_k31_on_direct_platform_route, validate_kimi_code_api_model_id,
@@ -474,7 +474,7 @@ fn classify_provider_route_preflight_next_step(
             )
         } else {
             format!(
-                "Run /provider setup {identity_key} and remove its custom base URL; ChatGPT plan access only works on the official public API route."
+                "Run /connect {identity_key} and remove its custom base URL; ChatGPT plan access only works on the official public API route."
             )
         });
     }
@@ -489,7 +489,7 @@ fn classify_provider_route_preflight_next_step(
             "Run `codewhale auth chatgpt` to Sign in with ChatGPT.".to_string()
         } else {
             format!(
-                "Run `codewhale auth chatgpt` or /provider setup {identity_key} to Sign in with ChatGPT."
+                "Run `codewhale auth chatgpt` or /connect {identity_key} to Sign in with ChatGPT."
             )
         });
     }
@@ -502,7 +502,7 @@ fn classify_provider_route_preflight_next_step(
     {
         if !headless {
             return Some(format!(
-                "Run /auth or /provider setup {identity_key} to configure credentials."
+                "Run /auth or /connect {identity_key} to configure credentials."
             ));
         }
         // The reason usually names its own command (`codewhale auth set`,
@@ -540,7 +540,7 @@ fn classify_provider_route_preflight_next_step(
         return Some(if headless {
             format!("Fix base_url/TLS settings in [providers.{identity_key}] of config.toml.")
         } else {
-            format!("Run /provider setup {identity_key} to fix base URL/TLS settings.")
+            format!("Run /connect {identity_key} to fix base URL/TLS settings.")
         });
     }
     if lower.contains("provider")
@@ -567,7 +567,7 @@ fn classify_provider_route_preflight_next_step(
     Some(if headless {
         "Run `codewhale doctor` to review this route configuration.".to_string()
     } else {
-        format!("Run /provider setup {identity_key} to review this route configuration.")
+        format!("Run /connect {identity_key} to review this route configuration.")
     })
 }
 
@@ -982,7 +982,7 @@ fn plan_limit_overrides(
     let mut codex_roster_reported = false;
     if provider == ProviderKind::OpenaiCodex {
         // Models.dev describes the public API offering, not the account-scoped
-        // ChatGPT OAuth route. Strip API-only limits, then carry the fresh
+        // ChatGPT OAuth route. Strip API-only limits, then carry the
         // Codex roster's per-model context into every runtime consumer.
         overrides.push(SourcedLimitOverride {
             field: LimitField::InputTokens,
@@ -996,7 +996,6 @@ fn plan_limit_overrides(
         });
         if configured.is_none() && !declared_field(LimitField::ContextTokens) {
             let roster_context = codex_roster
-                .filter(|roster| roster.freshness == CodexModelCacheFreshness::Fresh)
                 .and_then(|roster| roster.metadata_for(resolved.wire_model_id().as_str()))
                 .and_then(|metadata| metadata.context_window)
                 .filter(|window| *window > 0)
@@ -1238,6 +1237,7 @@ pub fn resolve_runtime_route_for_identity(
             identity.key.as_str(),
             &base_url,
         );
+        let missing_ollama_model = crate::local_ollama::missing_model_reason(&status);
         let mut catalog = crate::provider_lake::runtime_catalog_resolver_for_identity(
             provider,
             Some(identity.key.as_str()),
@@ -1260,10 +1260,7 @@ pub fn resolve_runtime_route_for_identity(
                     || codewhale_runtime::config::is_unresolved_local_ollama_model(model)
             });
         if needs_local_default && !catalog.endpoint_catalog_authoritative {
-            return Err(
-                "Local Ollama has no fresh model catalog for this endpoint; select an explicit model or refresh its catalog."
-                    .to_string(),
-            );
+            return Err(missing_ollama_model.to_string());
         }
         let cloud_default = (model_selector.is_none()
             && saved_provider_model.is_none()
@@ -1304,9 +1301,8 @@ pub fn resolve_runtime_route_for_identity(
             &RouteResolver::new().with_chatgpt_image_inputs(
                 codex_roster
                     .iter()
-                    .filter(|roster| {
-                        roster.freshness == CodexModelCacheFreshness::Fresh
-                            && identity.key.as_str() == ProviderKind::OpenaiCodex.as_str()
+                    .filter(|_| {
+                        identity.key.as_str() == ProviderKind::OpenaiCodex.as_str()
                             && !route_config.provider_uses_custom_endpoint(&identity)
                     })
                     .flat_map(|roster| &roster.models)
@@ -1324,7 +1320,7 @@ pub fn resolve_runtime_route_for_identity(
     if provider == ProviderKind::Ollama
         && codewhale_runtime::config::is_unresolved_local_ollama_model(&model)
     {
-        return Err("Local Ollama did not report an executable default model.".to_string());
+        return Err(crate::local_ollama::NO_CHAT_MODEL.to_string());
     }
     set_model_for_route(&mut route_config, &identity, &model)?;
     let identity = route_config.active_provider_identity()?;
@@ -1635,9 +1631,10 @@ mod tests {
 
         assert!(formatted.starts_with("Custom provider 'lm-studio' API key not found."));
         assert!(formatted.contains("Failed to configure provider route lm-studio / local-model."));
-        assert!(formatted.contains(
-            "Next step: Run /auth or /provider setup lm-studio to configure credentials."
-        ));
+        assert!(
+            formatted
+                .contains("Next step: Run /auth or /connect lm-studio to configure credentials.")
+        );
     }
 
     #[test]
@@ -1653,7 +1650,7 @@ mod tests {
         );
         assert!(!formatted.contains(".."), "{formatted}");
         assert!(!formatted.contains("/auth"), "{formatted}");
-        assert!(!formatted.contains("/provider"), "{formatted}");
+        assert!(!formatted.contains("/connect"), "{formatted}");
         assert!(!formatted.contains("Next step"), "{formatted}");
 
         let bare = anyhow::anyhow!("DeepSeek API key not found.");
@@ -1706,7 +1703,7 @@ mod tests {
             RouteErrorSurface::Interactive,
         );
         assert!(missing_formatted.contains(
-            "Next step: Run `codewhale auth chatgpt` or /provider setup openai-codex to Sign in with ChatGPT."
+            "Next step: Run `codewhale auth chatgpt` or /connect openai-codex to Sign in with ChatGPT."
         ));
 
         let custom = anyhow::anyhow!(
@@ -1719,7 +1716,7 @@ mod tests {
             RouteErrorSurface::Interactive,
         );
         assert!(custom_formatted.contains(
-            "Next step: Run /provider setup openai-codex and remove its custom base URL; ChatGPT plan access only works on the official public API route."
+            "Next step: Run /connect openai-codex and remove its custom base URL; ChatGPT plan access only works on the official public API route."
         ));
     }
 
@@ -1741,8 +1738,7 @@ mod tests {
         );
         assert!(formatted.contains("Failed to configure provider route lm-studio / local-model."));
         assert!(
-            formatted
-                .contains("Next step: Run /provider setup lm-studio to fix base URL/TLS settings.")
+            formatted.contains("Next step: Run /connect lm-studio to fix base URL/TLS settings.")
         );
     }
 
@@ -3251,6 +3247,11 @@ mod tests {
         let path = snapshot_path(&config).unwrap();
         codewhale_config::persistence::atomic_write(&path, &serde_json::to_vec(&stale).unwrap())
             .unwrap();
+        invalidate_roster_cache();
+        assert_eq!(support(&config, "gpt-6.3-astra"), Supported);
+        assert_eq!(support(&config, "text-model"), Unsupported);
+        assert_eq!(support(&config, "empty"), Unknown);
+        std::fs::remove_file(&path).unwrap();
         invalidate_roster_cache();
         assert_eq!(support(&config, "gpt-6.3-astra"), Unknown);
     }

@@ -341,7 +341,26 @@ impl WorkspaceDriveLease {
         client: Option<&str>,
         store_root: Option<&Path>,
     ) -> Result<LeaseAttempt> {
-        let path = Self::lease_path(workspace)?;
+        Self::try_acquire_path(Self::lease_path(workspace)?, client, store_root)
+    }
+
+    pub fn try_acquire_writer(workspace: &Path, label: &str) -> Result<LeaseAttempt> {
+        anyhow::ensure!(
+            cfg!(any(unix, windows)),
+            "No native writer lock on this platform"
+        );
+        Self::try_acquire_path(
+            Self::lease_path(workspace)?.with_extension("writer"),
+            Some(label),
+            None,
+        )
+    }
+
+    fn try_acquire_path(
+        path: PathBuf,
+        client: Option<&str>,
+        store_root: Option<&Path>,
+    ) -> Result<LeaseAttempt> {
         let parent = path.parent().context("Workspace lease has no parent")?;
         let state_root = parent
             .parent()
@@ -446,7 +465,14 @@ impl WorkspaceDriveLease {
     /// Read the recorded holder, if any. Missing or malformed data is `None`;
     /// filesystem errors remain explicit, and the record may be stale.
     pub fn read_holder(workspace: &Path) -> Result<Option<WorkspaceLeaseHolder>> {
-        let path = Self::lease_path(workspace)?;
+        Self::read_record(Self::lease_path(workspace)?)
+    }
+
+    pub fn last_writer(workspace: &Path) -> Result<Option<WorkspaceLeaseHolder>> {
+        Self::read_record(Self::lease_path(workspace)?.with_extension("writer"))
+    }
+
+    fn read_record(path: PathBuf) -> Result<Option<WorkspaceLeaseHolder>> {
         let parent = path.parent().context("Workspace lease has no parent")?;
         let name = path
             .file_name()
@@ -647,6 +673,41 @@ mod tests {
         assert!(
             matches!(third, LeaseAttempt::Acquired(_)),
             "lease frees after drop"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn writer_lease_is_independent_of_drive_and_old_receipts() {
+        let workspace = temp_workspace("writer");
+        let drive = WorkspaceDriveLease::try_acquire(&workspace, Some("tui"), None).unwrap();
+        assert!(matches!(drive, LeaseAttempt::Acquired(_)));
+        let first = WorkspaceDriveLease::try_acquire_writer(&workspace, "one").unwrap();
+        assert!(matches!(first, LeaseAttempt::Acquired(_)));
+        assert!(matches!(
+            WorkspaceDriveLease::try_acquire_writer(&workspace, "two").unwrap(),
+            LeaseAttempt::Contended
+        ));
+        drop(first);
+        assert_eq!(
+            WorkspaceDriveLease::last_writer(&workspace)
+                .unwrap()
+                .unwrap()
+                .client
+                .as_deref(),
+            Some("one")
+        );
+        assert!(matches!(
+            WorkspaceDriveLease::try_acquire_writer(&workspace, "two").unwrap(),
+            LeaseAttempt::Acquired(_)
+        ));
+        assert_eq!(
+            WorkspaceDriveLease::read_holder(&workspace)
+                .unwrap()
+                .unwrap()
+                .client
+                .as_deref(),
+            Some("tui")
         );
     }
 

@@ -15,8 +15,8 @@ use super::themes::{
     UiTheme, parse_hex_rgb_color, theme_label_for_mode, ui_theme_from_settings,
 };
 use super::tokens::{
-    ACCENT_REASONING_LIVE, DIFF_ADDED, DIFF_ADDED_BG, DIFF_DELETED_BG, GRAYSCALE_BORDER,
-    GRAYSCALE_ELEVATED, GRAYSCALE_PANEL, GRAYSCALE_REASONING, GRAYSCALE_SURFACE,
+    ACCENT_REASONING_LIVE, BORDER_COLOR, DIFF_ADDED, DIFF_ADDED_BG, DIFF_DELETED_BG,
+    GRAYSCALE_BORDER, GRAYSCALE_ELEVATED, GRAYSCALE_PANEL, GRAYSCALE_REASONING, GRAYSCALE_SURFACE,
     GRAYSCALE_TEXT_BODY, GRAYSCALE_TEXT_HINT, GRAYSCALE_TEXT_SOFT, LIGHT_ACTION, LIGHT_BORDER,
     LIGHT_DANGER, LIGHT_ELEVATED, LIGHT_ERROR, LIGHT_HUMAN, LIGHT_LIVE, LIGHT_PANEL,
     LIGHT_REASONING, LIGHT_SELECTION_BG, LIGHT_SUCCESS, LIGHT_SUCCESS_FG, LIGHT_SURFACE,
@@ -1340,6 +1340,81 @@ fn a_customized_theme_remaps_only_the_colors_it_changes() {
         adapt_fg_for_theme(TEXT_BODY, ThemeId::Whale, &UI_THEME),
         TEXT_BODY
     );
+}
+
+#[test]
+fn a_light_imported_theme_keeps_its_colors_through_the_light_remap() {
+    let source = r##"scheme: "Warm Light"
+base00: "#fbf4ea"
+base01: "#efe4d4"
+base02: "#e0d2bd"
+base03: "#8d7b66"
+base04: "#6b5a48"
+base05: "#3a2c20"
+base06: "#2c2018"
+base07: "#1d140e"
+base08: "#a3262a"
+base09: "#a04e12"
+base0A: "#7d5a00"
+base0B: "#3f6b1f"
+base0C: "#1f6b62"
+base0D: "#8a4312"
+base0E: "#7a3a86"
+base0F: "#6b4426"
+"##;
+    let imported = super::parse_theme_import("warm-light.yaml", source).unwrap();
+    let theme = imported.theme;
+    assert_eq!(imported.base, ThemeId::WhaleLight);
+
+    for (source, expected) in [
+        (TEXT_BODY, theme.text_body),
+        (TEXT_HINT, theme.text_hint),
+        (BORDER_COLOR, theme.border),
+        (WHALE_ACTION, theme.accent_primary),
+        (STATUS_WARNING, theme.warning),
+        (STATUS_ERROR, theme.error_fg),
+    ] {
+        let themed = adapt_fg_for_theme(source, imported.base, &theme);
+        assert_eq!(
+            adapt_fg_for_palette_mode(themed, theme.surface_bg, theme.mode),
+            expected
+        );
+    }
+    for (source, expected) in [
+        (WHALE_BG, theme.surface_bg),
+        (WHALE_PANEL, theme.panel_bg),
+        (SELECTION_BG, theme.selection_bg),
+        (DIFF_ADDED_BG, theme.diff_added_bg),
+        (SURFACE_ERROR, theme.error_surface),
+    ] {
+        let themed = adapt_bg_for_theme(source, imported.base, &theme);
+        assert_eq!(adapt_bg_for_palette_mode(themed, theme.mode), expected);
+    }
+}
+
+#[test]
+fn a_system_theme_is_compared_with_the_mode_it_resolved_to() {
+    let changed = Color::Rgb(201, 87, 33);
+    for mode in [PaletteMode::Dark, PaletteMode::Light] {
+        let stock = UiTheme::for_mode(mode).with_background_color(Color::Rgb(1, 2, 3));
+        for source in [TEXT_BODY, TEXT_HINT, BORDER_COLOR, WHALE_ACTION] {
+            assert_eq!(adapt_fg_for_theme(source, ThemeId::System, &stock), source);
+        }
+        for source in [WHALE_PANEL, SELECTION_BG, SURFACE_REASONING] {
+            assert_eq!(adapt_bg_for_theme(source, ThemeId::System, &stock), source);
+        }
+
+        let mut custom = stock;
+        custom.accent_primary = changed;
+        assert_eq!(
+            adapt_fg_for_theme(WHALE_ACTION, ThemeId::System, &custom),
+            changed
+        );
+        assert_eq!(
+            adapt_fg_for_theme(TEXT_BODY, ThemeId::System, &custom),
+            TEXT_BODY
+        );
+    }
 }
 
 #[test]

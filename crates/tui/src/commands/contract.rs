@@ -41,9 +41,15 @@ mod fleet_lane;
 mod hooks;
 mod model_reference;
 mod model_setup;
+mod plugin_labels;
 mod workflow;
 use core_navigation::{NavigationAdapter, VoiceInputAdapter};
 use fleet_lane::{FleetAdapter, LaneAdapter};
+use plugin_labels::localized_approver_label;
+pub(crate) use plugin_labels::{
+    localized_plugin_approver, localized_plugin_description, localized_plugin_turned_on_by,
+    plugin_review_pages,
+};
 pub(in crate::commands) mod config_policy;
 #[cfg(test)]
 mod config_policy_baseline;
@@ -786,6 +792,9 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             .ok_or_else(|| "The fork command has no active provider configuration.".to_string())?
             .clone();
         let mut app = self.host.app.borrow_mut();
+        if let Some(reason) = crate::tui::external_agent::agent_busy_reason(&app) {
+            return Err(reason);
+        }
         let manager = match codewhale_engine::session_manager::SessionManager::default_location() {
             Ok(m) => m,
             Err(err) => {
@@ -1744,6 +1753,9 @@ pub(crate) fn import_session_container(
     app: &mut App,
     container: codewhale_runtime::session_tree::SessionImportContainer,
 ) -> Result<ResumeImportReceipt, String> {
+    if let Some(reason) = crate::tui::external_agent::agent_busy_reason(app) {
+        return Err(reason);
+    }
     let manager = match codewhale_engine::session_manager::SessionManager::default_location() {
         Ok(m) => m,
         Err(e) => return Err(format!("could not open sessions directory: {e}")),
@@ -1788,7 +1800,8 @@ pub(crate) fn import_session_container(
     app.current_session_metadata = Some(imported.metadata.clone());
     app.window_title.clone_from(&imported.window_title);
     app.composer_color.clone_from(&imported.composer_color);
-    app.fleet_coordination_mode = imported.fleet_coordination_mode && app.external_agent.is_none();
+    crate::tui::external_agent::clear_external_agent(app);
+    app.fleet_coordination_mode = imported.fleet_coordination_mode;
     app.install_session_role(imported.session_role.clone());
     app.restore_api_messages(imported.messages.clone(), &imported);
     let picker = crate::tui::session_picker::SessionPickerView::new_selecting(
@@ -2182,7 +2195,7 @@ fn project_history_cell(cell: &HistoryCell) -> HistoryEntry {
             role: "assistant".to_string(),
             body: content.clone(),
         },
-        HistoryCell::System { .. } => HistoryEntry::Literal {
+        HistoryCell::System { .. } | HistoryCell::Notice(_) => HistoryEntry::Literal {
             role: "system".to_string(),
             body: "[internal context omitted]".to_string(),
         },
@@ -2307,12 +2320,12 @@ impl CommandSessionContext for SessionAdapter<'_> {
     }
 
     fn remove_queued_message(&mut self, index: usize) -> Result<(), String> {
-        self.host
-            .app
-            .borrow_mut()
+        let mut app = self.host.app.borrow_mut();
+        let dropped = app
             .remove_queued_message(index)
-            .map(|_| ())
-            .ok_or_else(|| format!("queued message index {index} out of bounds"))
+            .ok_or_else(|| format!("queued message index {index} out of bounds"))?;
+        crate::tui::ui::release_dropped_mission(&mut app, dropped.fleet_mission);
+        Ok(())
     }
 
     fn total_tokens(&self) -> u64 {
@@ -2647,6 +2660,7 @@ pub(crate) fn resolve_message_id(key: &str) -> Option<MessageId> {
         .or_else(|| config_messages::resolve(key))
         .or_else(|| core_navigation::resolve_message(key))
         .or_else(|| core_policy::resolve_message(key))
+        .or_else(|| plugin_labels::resolve_message(key))
 }
 
 impl CommandPresentationContext for PresentationAdapter<'_> {
@@ -3659,6 +3673,7 @@ impl CommandSkillGroupContext for SkillGroupAdapter<'_> {
             });
             app.active_skill = Some(instruction);
             app.active_skill_provenance = plugin_provenance;
+            codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Skills);
             Ok(SkillActivationOutcome {
                 name: skill.name,
                 description: skill.description,
@@ -4040,45 +4055,6 @@ fn portable_marketplace_diagnostic(
     }
 }
 
-/// Localize who approved a plugin using the same English phrases as
-/// `codewhale_plugins::host_services::approver_label`.
-pub(crate) fn localized_approver_label(
-    locale: Locale,
-    approver: Option<&codewhale_plugins::host_services::PluginApprover>,
-) -> String {
-    use codewhale_plugins::host_services::{AgentPosture, PluginApprover};
-    let id = match approver {
-        Some(PluginApprover::Person { .. }) => MessageId::CmdPluginAuditApprovedByYou,
-        Some(PluginApprover::Agent(agent)) => match agent.posture {
-            AgentPosture::FullAccess => MessageId::CmdPluginAuditApprovedByAgentFullAccess,
-            AgentPosture::AutoReview => MessageId::CmdPluginAuditApprovedByAgentAutoReview,
-            AgentPosture::CommandLine => MessageId::CmdPluginAuditApprovedByAgentShell,
-        },
-        Some(PluginApprover::CommandLine) => MessageId::CmdPluginAuditApprovedByCommandLine,
-        None => MessageId::CmdPluginAuditApprovedByUnknown,
-    };
-    tr(locale, id).into_owned()
-}
-
-/// Localize who turned a plugin on.
-pub(crate) fn localized_turned_on_by_label(
-    locale: Locale,
-    approver: Option<&codewhale_plugins::host_services::PluginApprover>,
-) -> String {
-    use codewhale_plugins::host_services::{AgentPosture, PluginApprover};
-    let id = match approver {
-        Some(PluginApprover::Person { .. }) => MessageId::CmdPluginAuditTurnedOnByYou,
-        Some(PluginApprover::Agent(agent)) => match agent.posture {
-            AgentPosture::FullAccess => MessageId::CmdPluginAuditTurnedOnByAgentFullAccess,
-            AgentPosture::AutoReview => MessageId::CmdPluginAuditTurnedOnByAgentAutoReview,
-            AgentPosture::CommandLine => MessageId::CmdPluginAuditTurnedOnByAgentShell,
-        },
-        Some(PluginApprover::CommandLine) => MessageId::CmdPluginAuditTurnedOnByCommandLine,
-        None => MessageId::CmdPluginAuditTurnedOnByUnknown,
-    };
-    tr(locale, id).into_owned()
-}
-
 /// Convert a TUI-owned loaded plugin into the portable list summary.
 fn portable_summary(
     plugin: &codewhale_plugins::types::LoadedPlugin,
@@ -4097,10 +4073,7 @@ fn portable_summary(
         None
     };
     let approver = if plugin.trusted() || plugin.approved_by.is_some() {
-        Some(localized_approver_label(
-            locale,
-            plugin.approved_by.as_ref(),
-        ))
+        Some(localized_plugin_approver(locale, plugin))
     } else {
         None
     };
@@ -4110,7 +4083,7 @@ fn portable_summary(
         .map(|ts| short_review_date(ts).to_string());
     let enabled_by = plugin
         .enabled
-        .then(|| localized_turned_on_by_label(locale, plugin.enabled_by.as_ref()));
+        .then(|| localized_plugin_turned_on_by(locale, plugin));
     let reach_folder = plugin
         .approved_by
         .as_ref()
@@ -4282,10 +4255,7 @@ pub(crate) fn portable_detail(
         None
     };
     let approver = if plugin.trusted() || plugin.approved_by.is_some() {
-        Some(localized_approver_label(
-            locale,
-            plugin.approved_by.as_ref(),
-        ))
+        Some(localized_plugin_approver(locale, plugin))
     } else {
         None
     };
@@ -4295,7 +4265,7 @@ pub(crate) fn portable_detail(
         .map(|ts| short_review_date(ts).to_string());
     let enabled_by = plugin
         .enabled
-        .then(|| localized_turned_on_by_label(locale, plugin.enabled_by.as_ref()));
+        .then(|| localized_plugin_turned_on_by(locale, plugin));
     let agent_thread_id = match plugin.approved_by.as_ref() {
         Some(PluginApprover::Agent(agent)) => agent.thread_id.clone(),
         _ => None,
@@ -4872,6 +4842,16 @@ impl CommandPluginContext for PluginAdapter<'_> {
         }
         detail.profiles = profiles.into_iter().collect();
         Ok(detail)
+    }
+
+    fn about(&self, selector: &str) -> Option<codewhale_command_contract::facets::PluginAbout> {
+        let app = self.host.app.borrow();
+        let plugin = app.plugin_registry.get(selector)?;
+        Some(plugin_labels::plugin_about(app.ui_locale, plugin))
+    }
+
+    fn enable_needs_review(&self, selector: &str) -> bool {
+        plugin_labels::enable_needs_review(&self.host.app.borrow().plugin_registry, selector)
     }
 
     fn registry_diagnostics(&self) -> Vec<PluginDiagnostic> {
@@ -6031,6 +6011,7 @@ mod tests {
             display: "q".to_string(),
             skill_instruction: None,
             fleet_coordination: false,
+            fleet_mission: None,
             skill_provenance: None,
             extension_command: None,
             approved_plan: None,

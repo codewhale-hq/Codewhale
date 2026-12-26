@@ -513,15 +513,17 @@ where
     A: FnMut(&mut McpPool) -> Result<()> + Send,
 {
     let cancel = tokio_util::sync::CancellationToken::new();
-    call_tool_unlocked_with_cancel(pool, name, input, rules, decision, &cancel, admit).await
+    call_tool_unlocked_with_cancel(pool, name, input, rules, decision, None, &cancel, admit).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn call_tool_unlocked_with_cancel<A>(
     pool: &tokio::sync::Mutex<McpPool>,
     name: &str,
     input: serde_json::Value,
     rules: &[String],
     decision: Option<&crate::core::engine::HumanDecision>,
+    sign_in: Option<u64>,
     cancel: &tokio_util::sync::CancellationToken,
     mut admit: A,
 ) -> Result<serde_json::Value>
@@ -622,6 +624,7 @@ where
             McpToolCallStep::Call(call) => call,
         };
         connected = false;
+        call.ensure_sign_in(sign_in)?;
         let outcome = call.run(decision).await;
         if let Ok(result) = outcome.result {
             if let McpCallTarget::Helper {

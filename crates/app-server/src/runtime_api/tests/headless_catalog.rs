@@ -286,3 +286,168 @@ async fn startup_probe_publishes_a_cold_loopback_roster_and_survives_an_unreacha
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn background_checks_follow_new_settings_and_retry_a_list_that_failed() -> Result<()> {
+    use super::super::catalog_refresh::{CHECK_INTERVAL, SWEEP_INTERVAL, check};
+    let _workshop = codewhale_runtime::active_workshop::active_workshop_test_guard();
+    let _offline = EnvVarGuard::set("CODEWHALE_DISABLE_CLOUD_FACTS", "1");
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _probe = EnvVarGuard::set("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE", "1");
+    let _reset = CatalogReset;
+    cold_process();
+
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .mount(&upstream)
+        .await;
+    let config = config_with_loopback_and_unreachable_routes(&format!("{}/v1", upstream.uri()));
+    let active = config
+        .active_provider_identity()
+        .map_err(anyhow::Error::msg)?;
+    let live = parking_lot::RwLock::new(Config::default());
+    let start = std::time::SystemTime::now();
+    let mut last_sweep = start;
+    *live.write() = config.clone();
+
+    check(&live, &mut last_sweep, start + SWEEP_INTERVAL);
+    assert_eq!(last_sweep, start + SWEEP_INTERVAL);
+    let mut failed = false;
+    for _ in 0..400 {
+        if codewhale_engine::provider_lake::catalog_retry_due(&config, &active) {
+            failed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(failed, "the sweep must reach the route added after startup");
+
+    upstream.reset().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/models"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"data":[{"id":LOOPBACK_MODEL}]})),
+        )
+        .mount(&upstream)
+        .await;
+    check(
+        &live,
+        &mut last_sweep,
+        start + SWEEP_INTERVAL + CHECK_INTERVAL,
+    );
+    let mut published = false;
+    for _ in 0..400 {
+        if provider_models_for_api(&config, &active).contains(&LOOPBACK_MODEL.to_string()) {
+            published = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        published,
+        "a list that failed must be retried before the next sweep"
+    );
+    assert_eq!(last_sweep, start + SWEEP_INTERVAL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_checks_leave_a_running_ollama_alone_until_it_is_active() -> Result<()> {
+    use super::super::catalog_refresh::{CHECK_INTERVAL, SWEEP_INTERVAL, check};
+    let _workshop = codewhale_runtime::active_workshop::active_workshop_test_guard();
+    let _offline = EnvVarGuard::set("CODEWHALE_DISABLE_CLOUD_FACTS", "1");
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    let _probe = EnvVarGuard::set("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE", "1");
+    let ollama = wiremock::MockServer::start().await;
+    let ollama_url = format!("{}/v1", ollama.uri());
+    let _ollama = EnvVarGuard::set("OLLAMA_BASE_URL", &ollama_url);
+    let active = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .mount(&active)
+        .await;
+    let active_url = format!("{}/v1", active.uri());
+
+    for saved_ollama in [false, true] {
+        let home = tempfile::tempdir()?;
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let _reset = CatalogReset;
+        cold_process();
+        let mut config = config_with_loopback_and_unreachable_routes(&active_url);
+        if saved_ollama {
+            config
+                .providers
+                .get_or_insert_with(Default::default)
+                .ollama
+                .base_url = Some(ollama_url.clone());
+        }
+        let identity = config
+            .active_provider_identity()
+            .map_err(anyhow::Error::msg)?;
+        let before = request_count(&active).await;
+        let _manager = open_server_manager(&config, home.path())?;
+        assert!(wait_for_request(&active, before).await);
+        assert!(wait_for_failed_list(&config, &identity).await);
+
+        let live = parking_lot::RwLock::new(config.clone());
+        let start = std::time::SystemTime::now();
+        let mut last_sweep = start;
+        for now in [
+            start + SWEEP_INTERVAL,
+            start + SWEEP_INTERVAL + CHECK_INTERVAL,
+        ] {
+            let before = request_count(&active).await;
+            let mut requested = false;
+            for _ in 0..100 {
+                check(&live, &mut last_sweep, now);
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if request_count(&active).await > before {
+                    requested = true;
+                    break;
+                }
+            }
+            assert!(requested);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(request_count(&ollama).await, 0, "saved: {saved_ollama}");
+
+        if saved_ollama {
+            config.provider = Some("ollama".to_string());
+            *live.write() = config;
+            check(&live, &mut last_sweep, start + SWEEP_INTERVAL * 2);
+            assert!(wait_for_request(&ollama, 0).await);
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_failed_list(
+    config: &Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+) -> bool {
+    for _ in 0..400 {
+        if codewhale_engine::provider_lake::catalog_retry_due(config, identity) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    false
+}
+
+async fn request_count(server: &wiremock::MockServer) -> usize {
+    server.received_requests().await.unwrap_or_default().len()
+}
+
+async fn wait_for_request(server: &wiremock::MockServer, before: usize) -> bool {
+    for _ in 0..400 {
+        if request_count(server).await > before {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    false
+}

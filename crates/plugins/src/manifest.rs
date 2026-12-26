@@ -918,6 +918,20 @@ impl PluginManifest {
         Ok(())
     }
 
+    #[must_use]
+    pub fn provider_hosts(&self) -> Vec<String> {
+        let mut hosts = self
+            .providers
+            .values()
+            .flat_map(|declaration| declaration.endpoints())
+            .filter_map(|endpoint| reqwest::Url::parse(endpoint).ok())
+            .filter_map(|url| url.host_str().map(str::to_ascii_lowercase))
+            .collect::<Vec<_>>();
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+
     fn inventory(&self, components: &ResolvedPluginComponents) -> Result<PluginInventory, String> {
         let stdio_mcp_servers = self.mcp_servers.as_ref().map_or(0, |servers| {
             servers
@@ -947,15 +961,7 @@ impl PluginManifest {
                 }
             }
         }
-        for declaration in self.providers.values() {
-            for endpoint in declaration.endpoints() {
-                if let Ok(url) = reqwest::Url::parse(endpoint)
-                    && let Some(host) = url.host_str()
-                {
-                    network_hosts.push(host.to_ascii_lowercase());
-                }
-            }
-        }
+        network_hosts.extend(self.provider_hosts());
         network_hosts.sort();
         network_hosts.dedup();
 

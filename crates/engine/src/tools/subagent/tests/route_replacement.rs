@@ -305,6 +305,7 @@ replacements = ["fixture-backup-model"]
 /// reviewer role to a provider whose account refuses authorization, while
 /// the parent route works.
 async fn write_refusing_reviewer_profile(root: &std::path::Path) {
+    crate::test_support::trust_workspace(root);
     let dir = root.join(".codewhale/agents");
     tokio::fs::create_dir_all(&dir).await.unwrap();
     tokio::fs::write(

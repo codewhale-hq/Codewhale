@@ -53,6 +53,14 @@ impl Rig {
         token: Option<&str>,
         task_executor: Option<Arc<dyn TaskExecutor>>,
     ) -> Result<Option<Self>> {
+        Self::with_config(token, task_executor, None).await
+    }
+
+    async fn with_config(
+        token: Option<&str>,
+        task_executor: Option<Arc<dyn TaskExecutor>>,
+        config: Option<Config>,
+    ) -> Result<Option<Self>> {
         let root = tempfile::tempdir()?;
         let (automation_tx, automation_rx) = oneshot::channel();
         let (web, web_nonce) = web::RuntimeWebState::new();
@@ -73,6 +81,7 @@ impl Rig {
                     web: Some(web),
                     mobile: Some(mobile),
                     task_executor,
+                    config,
                     ..Default::default()
                 },
             )
@@ -871,6 +880,63 @@ async fn an_unauthenticated_runtime_answers_only_its_own_and_listed_pages() -> R
         }
         server.abort();
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_policy_refuses_only_an_explicit_raise_and_keeps_the_saved_permission() -> Result<()> {
+    let policy = tempfile::tempdir()?;
+    let requirements = policy.path().join("requirements.toml");
+    let mut config = Config::default().with_legacy_root(
+        Some("runtime-api-test-key".to_string()),
+        Some("http://127.0.0.1:1/v1".to_string()),
+    );
+    config.requirements_path = Some(requirements.display().to_string());
+    let Some(rig) = Rig::with_config(Some(OWNER), None, Some(config)).await? else {
+        return Ok(());
+    };
+    let path = format!("/v1/threads/{}", rig.thread(full_access_thread()).await?);
+    let rename = |title: &str| json!({"title": title});
+    let (status, answer) = rig
+        .call(&rig.host, "PATCH", &path, rename("before"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer.get("allowed_permission_posture").is_none());
+
+    fs::write(
+        &requirements,
+        "allowed_approval_policies = ['on-request']\n",
+    )?;
+    let (status, answer) = rig.call(&rig.host, "PATCH", &path, rename("after")).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["permission_posture"], "full_access");
+    assert_eq!(answer["allowed_permission_posture"], "ask");
+
+    let (status, answer) = rig
+        .call(
+            &rig.host,
+            "PATCH",
+            &path,
+            json!({"permission_posture": "ask"}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["permission_posture"], "ask");
+    assert!(answer.get("allowed_permission_posture").is_none());
+
+    let (status, answer) = rig
+        .call(
+            &rig.host,
+            "PATCH",
+            &path,
+            json!({"permission_posture": "full_access"}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"]["code"], "managed_policy");
+    let (_, thread) = rig.call(&rig.host, "GET", &path, Value::Null).await?;
+    let thread = thread.get("thread").unwrap_or(&thread);
+    assert_eq!(thread["permission_posture"], "ask");
     Ok(())
 }
 

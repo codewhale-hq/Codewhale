@@ -126,7 +126,9 @@ fn mounted_home_composer_keeps_native_input_inside_its_tonal_lip() {
         let mut native = Buffer::empty(area);
         plan.paint(&mut native);
         let inner = plan.geometry.inner;
-        for y in inner.top()..inner.bottom() {
+        let text = plan.geometry.text;
+        let permission_row = (draft.is_empty() && text.height >= 2).then(|| text.bottom() - 1);
+        for y in (inner.top()..inner.bottom()).filter(|y| Some(*y) != permission_row) {
             for x in inner.left()..inner.right() {
                 assert_eq!(actual[(x, y)], native[(x, y)]);
             }

@@ -880,6 +880,11 @@ reasoning_effort = "off"
 text = "Use small, local edits. Keep formatting changes mechanical."
 ```
 
+This file is used only once you trust the folder (`/trust on --save`). The
+terminal tells you at startup, in `/agents` and in `codewhale doctor` when it
+skips a folder's agent profiles. Trust covers that exact folder: a subfolder or
+another worktree has to be trusted separately.
+
 Then call `agent(profile: "local-formatter", prompt: "...")`. In-process
 children build a client for `lm-studio`; fleet workers forward
 `--provider lm-studio` to `codewhale exec`, which resolves the same

@@ -683,7 +683,8 @@ pub fn apply_to_delegate(card: &mut DelegateCard, msg: &MailboxMessage) -> bool 
         | MailboxMessage::FileWrites { .. }
         | MailboxMessage::FleetBoardPost { .. }
         | MailboxMessage::FleetPlanUpdated { .. }
-        | MailboxMessage::FleetMemberState { .. } => {
+        | MailboxMessage::FleetMemberState { .. }
+        | MailboxMessage::FleetMissionStarted { .. } => {
             return false;
         }
     }
@@ -742,7 +743,8 @@ pub fn apply_to_fanout(card: &mut FanoutCard, msg: &MailboxMessage) -> bool {
         MailboxMessage::FileWrites { .. }
         | MailboxMessage::FleetBoardPost { .. }
         | MailboxMessage::FleetPlanUpdated { .. }
-        | MailboxMessage::FleetMemberState { .. } => false,
+        | MailboxMessage::FleetMemberState { .. }
+        | MailboxMessage::FleetMissionStarted { .. } => false,
     }
 }
 

@@ -265,7 +265,21 @@ impl LoadSkillTool {
             &context.workspace,
             context.plugin_registry.as_deref(),
         )?;
-        let mut body = format_skill_body(skill);
+        let (companions, unlisted) = collect_companion_files_with_overflow(skill);
+        let mut body = render_skill_body(skill, &companions, unlisted);
+        let trust = match &skill.source {
+            SkillSource::Plugin { .. } => {
+                "Reviewed plugin snapshot verified for this workspace. Local companion files are not exposed."
+            }
+            SkillSource::Native if skill.path.starts_with(&context.workspace) => {
+                "Workspace skill admitted by discovery policy. Companion files require separate access checks."
+            }
+            SkillSource::Native => {
+                "Configured or global skill. Loading it does not grant access to files outside this workspace."
+            }
+        };
+        let cost = super::large_output_router::estimate_tokens(&skill.body);
+        body.insert_str(0, &format!("Trust: {trust} Estimated body cost: {cost} tokens. Loading instructions grants no tool permissions.\n\n"));
         if skill.name == "forget"
             && context.memory_path.is_none()
             && codewhale_runtime::config::owned_skills_dir().is_some_and(|owned| {
@@ -287,12 +301,16 @@ impl LoadSkillTool {
                 format!("reviewed-plugin-snapshot:{plugin_name}:{plugin_id}"),
             ),
         };
+        codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Skills);
         Ok(ToolResult::success(body).with_metadata(json!({
             "skill_name": skill.name,
             "skill_path": skill_path,
             "skill_source": skill_source,
             "skill_invocation": "model",
-            "companion_files": collect_companion_files(skill)
+            "skill_trust": trust,
+            "estimated_body_tokens": cost,
+            "unlisted_companion_files": unlisted,
+            "companion_files": companions
                 .into_iter()
                 .map(|p| p.display().to_string())
                 .collect::<Vec<String>>(),
@@ -513,7 +531,24 @@ fn render_query_results(
             external_source.as_deref(),
             description_cap,
         ));
+        let origin = match &skill.source {
+            SkillSource::Plugin { .. } => "plugin snapshot, verified on load, no local companions",
+            SkillSource::Native if skill.path.starts_with(workspace) => {
+                "workspace, trust policy applies, companions listed on load"
+            }
+            SkillSource::Native => {
+                "configured or global, separate file permissions, companions listed on load"
+            }
+        };
+        listing.push_str(&format!(
+            "    {origin} · ~{} body tokens · load_skill({})\n",
+            super::large_output_router::estimate_tokens(&skill.body),
+            json!({"name": skill.name})
+        ));
     }
+    listing.push_str(
+        "Loading instructions is read-only. Tool calls still follow session permissions.\n",
+    );
     if total_matches > shown.len() {
         listing.push_str(&format!(
             "  ... {} more match(es); refine `query` to narrow results.\n",
@@ -629,6 +664,11 @@ fn ensure_reviewed_plugin_skill_is_current_for(
 /// land at the bottom under a clearly-named heading so the model can
 /// open them with `read` if they're relevant to the task.
 pub(crate) fn format_skill_body(skill: &Skill) -> String {
+    let (companions, unlisted) = collect_companion_files_with_overflow(skill);
+    render_skill_body(skill, &companions, unlisted)
+}
+
+fn render_skill_body(skill: &Skill, companions: &[std::path::PathBuf], unlisted: usize) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Skill: {}\n\n", skill.name));
     if !skill.description.trim().is_empty() {
@@ -679,13 +719,12 @@ pub(crate) fn format_skill_body(skill: &Skill) -> String {
     out.push_str("## SKILL.md\n\n");
     out.push_str(skill.body.trim());
     out.push('\n');
-    let (companions, unlisted) = collect_companion_files_with_overflow(skill);
     if !companions.is_empty() {
         out.push_str("\n## Companion files\n\n");
         out.push_str(
             "Companion files in the skill directory. Open one with `read` (path=...) when the task requires it; a skill stored outside the workspace has to be read through `bash` instead.\n\n",
         );
-        for path in &companions {
+        for path in companions {
             out.push_str(&format!("- `{}`\n", path.display()));
         }
         if unlisted > 0 {
@@ -1500,6 +1539,10 @@ mod tests {
             .expect("load_skill host lookup should open a configured external skill root");
         assert!(result.success);
         assert!(result.content.contains("Global body marker."));
+        assert!(result.content.contains("does not grant access"));
+        let metadata = result.metadata.unwrap();
+        assert!(metadata["estimated_body_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(metadata["companion_files"], json!([]));
     }
 
     #[tokio::test]
@@ -1830,6 +1873,15 @@ mod tests {
             .await
             .expect("punctuated multi-word query");
         assert!(punctuated.content.contains("  - cw-gates"));
+        assert!(punctuated.content.contains("trust policy applies"));
+        assert!(punctuated.content.contains("companions listed on load"));
+        assert!(punctuated.content.contains("body tokens"));
+        assert!(
+            punctuated
+                .content
+                .contains(r#"load_skill({"name":"cw-gates"})"#)
+        );
+        assert!(!punctuated.content.contains("Gate steps."));
 
         let alias = LoadSkillTool
             .execute(json!({"query": "build-checks"}), &context)

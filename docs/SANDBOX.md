@@ -65,6 +65,93 @@ If the probe fails or `sandbox-exec` is unavailable, Codewhale reports no OS
 sandbox and launches the command without a Seatbelt wrapper. It does not set a
 Seatbelt marker on that fallback.
 
+## Git metadata in workspace-write mode
+
+In `workspace-write` mode a command can stage, commit, branch, stash, rebase and
+fetch. It cannot change the Git settings, hooks and repository pointers of the
+repositories that were in the workspace when it started. This covers the
+workspace's own repository and those in folders inside it: clones, bare
+repositories, checked-out submodules and linked worktrees. The `.git` folder of
+such a repository, and the folders that lead to it, cannot be renamed or
+removed, and on macOS their permissions cannot change either. A command also
+cannot create a file named `HEAD` at the top of these work trees. When the
+workspace is a folder inside a larger repository, a command cannot turn that
+folder into a repository of its own.
+
+A command can still clone or initialize new repositories in other folders and
+set them up. When the next command starts, they count as existing ones.
+
+These need an approved unsandboxed command:
+
+- `git config` and hook edits in an existing repository
+- commands that write Git settings as part of their work: `git remote add`,
+  `git push -u` (the push itself works), `git sparse-checkout init` or `set`,
+  and `git init` in a repository that exists already
+- `git branch -m`: Git renames the branch first and then stops with an error,
+  because it cannot update the settings
+- `git switch`, `git checkout` or `git worktree add` for a branch that exists
+  only on a remote: the branch is created, but Git cannot save its upstream. It
+  reports the failure and may still say the branch is set up to track
+- deleting or moving an existing clone or linked worktree, and
+  `git worktree remove` or `prune` for one. `rm -rf` removes the other files and
+  leaves a `.git` folder with the settings and hooks. Tools that delete and
+  clone again what they downloaded into the project, such as CMake
+  FetchContent, SwiftPM and Mix, can stop with an error for this reason
+- `git submodule update` for a submodule that is already checked out, and
+  `git submodule update --init` for one that is not registered yet; both write
+  Git settings. After `git submodule init`, a first `git submodule update` works.
+- in a worktree that sits inside its own bare repository, such as
+  `store.git/side`: deleting branches or tags, `git pack-refs`, `git gc`,
+  `git worktree add` and settings changes. Commits, new branches, stashes and
+  rebases work there, but Git may still print
+  `Unable to create '.../packed-refs.lock'` after one that succeeded
+
+Some repositories are not locked:
+
+- Codewhale does not look inside folders named `node_modules` and `target`. It
+  finds a repository there only when the Git index of the workspace records it.
+- In a very large workspace the first look continues in the background, and it
+  stops after 60,000 folders. The nearest folders come first.
+- The operating system limits how many repositories one command can lock: about
+  150 on Linux, and usually several hundred or more on macOS. Repositories that
+  were there before the first command come first.
+- Outside the workspace, in a writable folder such as `/tmp`, only a repository
+  at the top of that folder is locked.
+- When the hooks folder is a link to a folder that does not exist yet, or a hook
+  is a link to a file in the work tree, a command can create or change what the
+  link leads to. The output says when a hook there can start.
+
+The command's output names the folders that were not looked at and the
+repositories that were not locked. For a repository Codewhale found but could
+not lock, and for a new one, the output says when it has new settings or hooks
+that can start programs. Check them before you run Git there. If a command is
+stopped and its output is lost, the output of the next command says it.
+
+Codewhale cannot see repositories inside a folder you cannot read. Within the
+limits above, it locks folders you own that were already closed before the
+first command, then folders closed later. The output names the folders it
+locked. Run `chmod u+rwx` on a folder you own to open it again. If a command
+closes the workspace folder or a folder leading to a known repository,
+Codewhale tries to restore your access and reports the result.
+
+On Linux, Codewhale waits up to a second for changing folder permissions to
+settle. If it still cannot check a repository or loses access to a writable
+folder during setup, it refuses the command. Check the permissions and retry
+when the other command has finished.
+
+On Linux, when a protected entry appears while a command is running, Codewhale
+moves it aside, keeps it next to the original name, and says so in the command's
+output. It cannot tell who made the entry, so this can also happen to a first
+hook or a worktree setting that you add yourself while a sandboxed command, such
+as a development server, is running. Move it back when that command has ended. A
+sample hooks folder and the settings of `git sparse-checkout` stay. In a project
+with nested repositories, a rename across their parent folders can fail with a
+cross-device error; `mv` copies instead.
+
+When `core.hooksPath` or another setting already points to files in the work
+tree, as some hook managers set up, a command can change those files like any
+other project file.
+
 ## Linux: default bubblewrap
 
 Linux command sandboxing is on by default whenever bubblewrap works. Set the
@@ -94,6 +181,8 @@ wrapper derives its mounts and network namespace from the resolved
   --bind <writable-root> <writable-root> ... \
   --ro-bind <protected-descendant> <protected-descendant> ... \
   [--ro-bind <extra-ro-root> <extra-ro-root> ...] \
+  --tmpfs /run \
+  [--ro-bind <resolver-file> <resolver-file> ...] \
   --chdir <cwd> \
   -- <program> <args>
 ```
@@ -113,7 +202,9 @@ existing policy root is mounted read-write: the working directory, configured
 additional roots, `/tmp` and `TMPDIR` unless excluded, and verified Git
 worktree metadata roots. Existing `.codewhale` and `.deepseek` descendants are
 remounted read-only after their writable parent. Missing paths, non-directory
-paths, and `/` are not promoted to writable mounts.
+paths, and `/` are not promoted to writable mounts. For a worktree inside its
+own bare repository, Codewhale first creates the repository's `logs` folder if it
+is missing, because commits there need it.
 
 For `read-only`, there are no writable binds, so the working directory remains
 inside the read-only root view; `TMPDIR` (with `TMP`, `TEMP` and `TMPPREFIX`)
@@ -123,7 +214,9 @@ by default. Codewhale adds `--share-net` only when the policy's
 `network_access` is true. The agent `read_only: true` shell mode turns it on
 only in Full Access (see [Subagents](SUBAGENTS.md)); it then shares the host
 network namespace, including loopback and abstract unix sockets, like a
-networked `workspace-write` shell. Bubblewrap does not filter either.
+networked `workspace-write` shell. Bubblewrap does not filter either; sockets
+that are files in the folders listed under
+[System and desktop sockets](#system-and-desktop-sockets) are hidden either way.
 `danger-full-access` and `external-sandbox` bypass the local wrapper entirely.
 
 If the user opts out, or `/usr/bin/bwrap` is missing, non-executable, or
@@ -138,6 +231,43 @@ Install bubblewrap separately to get enforcement on Linux:
 - Arch: `pacman -S bubblewrap`
 
 Codewhale does not vendor bubblewrap.
+
+### System and desktop sockets
+
+A read-only mount does not stop a program from connecting to a socket, so every
+sandboxed command sees these host folders as empty: `/run` (and `/var/run`
+where it is a separate folder), the folder `XDG_RUNTIME_DIR` names, and
+`/mnt/wslg`. Where the command shares the host's `/tmp`, `/tmp/.X11-unix`,
+`/tmp/.ICE-unix` and your tmux folder in `/tmp` are empty too. The sockets that
+`SSH_AUTH_SOCK`, `TMUX` and `DBUS_SESSION_BUS_ADDRESS` name are covered wherever
+they are. The command does not get those variables, nor `XDG_RUNTIME_DIR`,
+`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` and the others that point at a desktop
+session. A sandboxed command therefore cannot use the user's systemd, D-Bus, a
+container engine listening under `/run`, the SSH or GPG agent, the desktop, an
+existing tmux server, or Windows programs from WSL. Run such a command with Full
+Access. What a command writes to an emptied folder disappears with the sandbox.
+
+Codewhale puts back only:
+
+- with network access, the files that `/etc/resolv.conf`, `/etc/hosts` and
+  `/etc/nsswitch.conf` link to, so name lookup keeps working with
+  systemd-resolved, NetworkManager and WSL;
+- the `/run/current-system`, `/run/booted-system` and `/run/opengl-driver` links
+  on NixOS and Guix;
+- links that a `PATH` entry goes through, when they lead out of the hidden
+  folders, such as the one fnm keeps for each shell. Programs stored in a hidden
+  folder itself are not available;
+- the workspace, its Git folders, the policy's writable roots and
+  `bwrap_ro_roots` when they lie below a hidden folder, such as a project on a
+  drive under `/run/media`. Naming `/run`, the runtime directory or a folder
+  around it opens nothing in it, and neither does a `read_only` entry in a
+  project overlay. A working directory below a hidden folder that none of these
+  cover is refused.
+
+Still reachable: sockets in other places, such as Docker Desktop's in the home
+folder or another program's in a shared `/tmp`, and abstract sockets when the
+command has network access. Add a folder to `sandbox_denied_read_paths` to hide
+it. A runtime directory that contains the home folder is not hidden.
 
 ### Running tools as another user
 
@@ -323,6 +453,23 @@ deny = ["secrets/*.key", "**/*.pem"]
   and control characters are rejected.
 - **Default deny globs:** `~/.ssh`, `~/.aws`, `.env`, and `.env.*` remain
   blocked by default for every sandboxed profile (with or without an overlay).
+  On Linux, `.env.*` files, `.env` files in subfolders and `deny` patterns with
+  wildcards are found by a search before each command. It covers up to 16,384
+  entries and about eight folder levels, and checks a folder's own files before
+  the folders inside it, so in a very large repository a file deep in the tree
+  can be missed. Name such a file in `deny` without wildcards to block it.
+- **Which folder's rules apply:** the overlay, its relative paths and the `.env`
+  rules start at the workspace folder, whatever folder the command starts in. A
+  repository or overlay between the workspace and the command's folder adds its
+  own limits, and so does the project around a command that starts outside the
+  workspace; only the workspace's own overlay can add `read_write` folders.
+  A sub-agent in its own Git worktree uses that worktree as its workspace, and
+  the limits of the session's workspace apply as well.
+  `codewhale sandbox run` uses the Git repository around its working directory,
+  else the nearest folder with an overlay, else the working directory.
+- **Unusable overlay:** if `.codewhale/sandbox.toml` exists but cannot be read
+  or has a mistake in it, sandboxed commands do not run, and the error names the
+  folder and the mistake.
 - **macOS (Seatbelt):** `read_only` emits last-match-wins `(deny file-write* (subpath ...))`
   rules and `deny` globs compile to anchored `(deny file-read* file-write* (regex #"..."))`
   rules enforced by the kernel.

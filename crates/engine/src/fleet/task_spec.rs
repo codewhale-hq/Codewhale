@@ -1588,23 +1588,101 @@ mod tests {
         assert_eq!(doc.name.as_deref(), Some("dogfood smoke"));
         let ids: Vec<_> = doc.tasks.iter().map(|task| task.id.as_str()).collect();
         assert_eq!(ids, ["cargo-check", "protocol-review"]);
+        assert_eq!(example_tools(&doc.tasks[0]), ["Run"]);
+        assert_eq!(example_tools(&doc.tasks[1]), ["read", "grep_files"]);
+    }
+
+    fn example_tools(task: &FleetTaskSpec) -> &[String] {
+        use crate::tools::spec::{ToolMutationAuthority, ToolVerificationAuthority};
+
+        let workspace = TempDir::new().unwrap();
+        let local = crate::fleet::manager::default_local_worker("local");
+        let spec = crate::fleet::worker_runtime::fleet_task_to_worker_spec_with_profiles(
+            "local",
+            "example",
+            task,
+            &local,
+            "auto",
+            workspace.path(),
+            workspace.path(),
+            &[],
+            None,
+        )
+        .unwrap_or_else(|error| panic!("cannot prepare {}: {error}", task.id));
+        let scope = crate::fleet::executor::authority_envelope_for_worker(&spec, task)
+            .expect("the example must have a valid runtime scope");
+        let tools = &task.worker.as_ref().expect("example worker").tools;
+        if tools.iter().any(|tool| tool == "write") {
+            assert_eq!(scope.authority, ToolMutationAuthority::ScopedWrite);
+            assert_eq!(scope.writable_roots, ["fleet-gap-note.md"]);
+        } else {
+            assert_eq!(scope.authority, ToolMutationAuthority::ReadOnly);
+        }
+        let verification = if tools.iter().any(|tool| tool == "Run") {
+            ToolVerificationAuthority::Bounded
+        } else {
+            ToolVerificationAuthority::None
+        };
+        assert_eq!(scope.verification, verification, "task {}", task.id);
+        tools
+    }
+
+    #[test]
+    fn fleet_guide_worker_examples_use_codewhale_tools_in_both_languages() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("tasks.json");
+        for prefix in ["docs", "docs/zh_hans"] {
+            let guide = std::fs::read_to_string(repo_doc(&format!("{prefix}/FLEET.md"))).unwrap();
+            let mut seen = Vec::new();
+            for block in guide.split("```json\n").skip(1) {
+                let code = block.split_once("```").unwrap().0;
+                if !["local smoke", "smoke check", "Deep review", "CI gate"]
+                    .iter()
+                    .any(|name| code.contains(&format!("\"name\": \"{name}\"")))
+                {
+                    continue;
+                }
+                std::fs::write(&path, code).unwrap();
+                let doc = load_task_spec_document(&path).unwrap();
+                for task in doc.tasks {
+                    let expected: &[&str] = match task.id.as_str() {
+                        "packages" => &["read"],
+                        "lint" | "check" => &["Run"],
+                        "deep-review" | "security" => &["read", "grep_files"],
+                        id => panic!("unexpected task {id}"),
+                    };
+                    assert_eq!(example_tools(&task), expected);
+                    seen.push(task.id);
+                }
+            }
+            assert_eq!(
+                seen,
+                ["packages", "lint", "deep-review", "check", "security"]
+            );
+        }
     }
 
     #[test]
     fn fleet_workflow_tutorial_json_spec_parses_and_validates() {
-        let tutorial = std::fs::read_to_string(repo_doc("docs/FLEET_WORKFLOW_TUTORIAL.md"))
-            .expect("read fleet tutorial");
-        let start = tutorial
-            .find("```json\n")
-            .expect("tutorial should carry a JSON task spec")
-            + "```json\n".len();
-        let end = start + tutorial[start..].find("```").expect("closed JSON fence");
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("tasks.json");
-        std::fs::write(&path, &tutorial[start..end]).unwrap();
-        let doc = load_task_spec_document(&path)
-            .expect("the tutorial's tasks.json must stay a valid fleet spec");
-        assert_eq!(doc.name.as_deref(), Some("docs readiness check"));
-        assert_eq!(doc.tasks.len(), 2);
+        for prefix in ["docs", "docs/zh_hans"] {
+            let tutorial =
+                std::fs::read_to_string(repo_doc(&format!("{prefix}/FLEET_WORKFLOW_TUTORIAL.md")))
+                    .unwrap();
+            let code = tutorial
+                .split_once("```json\n")
+                .unwrap()
+                .1
+                .split_once("```")
+                .unwrap()
+                .0;
+            let tmp = TempDir::new().unwrap();
+            let path = tmp.path().join("tasks.json");
+            std::fs::write(&path, code).unwrap();
+            let doc = load_task_spec_document(&path).expect("valid tutorial tasks");
+            assert_eq!(doc.name.as_deref(), Some("docs readiness check"));
+            assert_eq!(doc.tasks.len(), 2);
+            assert_eq!(example_tools(&doc.tasks[0]), ["read", "grep_files"]);
+            assert_eq!(example_tools(&doc.tasks[1]), ["read", "write"]);
+        }
     }
 }

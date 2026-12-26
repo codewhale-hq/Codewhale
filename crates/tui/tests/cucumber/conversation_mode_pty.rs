@@ -33,7 +33,6 @@ fn shipped_binary_lists_creator_disabled_and_refuses_new_creator_with_the_reason
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
         .env("NO_ANIMATIONS", "1")
         .env("RUST_LOG", "warn")
         .args([
@@ -46,7 +45,7 @@ fn shipped_binary_lists_creator_disabled_and_refuses_new_creator_with_the_reason
         .size(32, 100)
         .spawn()
         .expect("start TUI");
-    tui.wait_for_text("New session", WAIT).unwrap();
+    super::launch_card_pty::wait_for_home(&mut tui);
     tui.wait_for_idle(Duration::from_millis(250), Duration::from_secs(5))
         .unwrap();
 

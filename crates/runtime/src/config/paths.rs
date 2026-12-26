@@ -13,6 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::Config;
+
 pub fn default_config_path() -> anyhow::Result<PathBuf> {
     try_default_config_path()
 }
@@ -278,4 +280,15 @@ pub fn clipboard_images_dir_for_home(workspace: &Path, home: Option<&Path>) -> P
         return home.join(".codewhale").join("clipboard-images");
     }
     workspace.join("clipboard-images")
+}
+
+impl Config {
+    #[must_use]
+    pub fn organization_requirements_present(&self) -> bool {
+        self.requirements_path
+            .as_deref()
+            .map(expand_path)
+            .or_else(default_requirements_path)
+            .is_some_and(|path| path.try_exists().unwrap_or(true))
+    }
 }

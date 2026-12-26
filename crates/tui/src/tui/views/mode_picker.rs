@@ -595,6 +595,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn mode_picker_lists_conversation_modes_first_and_locks_after_first_message() {
+        let _home = crate::test_support::SealedHome::new();
         let _available = CreatorAvailabilityGuard::set(None);
         let table = conversation_modes::current_table(Default::default(), true).await;
         for (w, h) in [(80, 24), (120, 32)] {
@@ -669,6 +670,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn creator_row_is_listed_disabled_with_its_reason_while_unavailable() {
+        let _home = crate::test_support::SealedHome::new();
         let runtime_missing =
             "Creator mode needs a plugin runtime (Node.js or Bun), and none was found.";
         for reason in [CREATOR_KEY_OFF_REASON, runtime_missing] {

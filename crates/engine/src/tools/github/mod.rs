@@ -18,6 +18,7 @@ use crate::tools::spec::{
 };
 
 mod actions;
+mod auto_merge;
 mod cli;
 pub mod host;
 pub mod report;
@@ -37,11 +38,32 @@ use serde_json::json;
 #[cfg(all(test, unix))]
 use std::path::PathBuf;
 
+const PR_FIELDS: &str = "number,title,state,author,body,comments,reviews,reviewDecision,statusCheckRollup,baseRefName,headRefName,headRefOid,baseRefOid,files,url,createdAt,updatedAt,isDraft,mergeable,mergeStateStatus,autoMergeRequest,closingIssuesReferences";
+
+fn issue_fields(comments: bool) -> &'static str {
+    if comments {
+        "number,title,state,author,labels,assignees,milestone,body,url,createdAt,updatedAt,stateReason,closedByPullRequestsReferences,comments"
+    } else {
+        "number,title,state,author,labels,assignees,milestone,body,url,createdAt,updatedAt,stateReason,closedByPullRequestsReferences"
+    }
+}
+
+fn pr_status(mut raw: Value) -> Value {
+    if let Some(request) = raw
+        .get_mut("autoMergeRequest")
+        .and_then(Value::as_object_mut)
+    {
+        request.retain(|key, _| matches!(key.as_str(), "enabledAt" | "mergeMethod"));
+    }
+    raw
+}
+
 /// Actions the Plan-mode read-only surface exposes.
 const READ_ACTIONS: &[&str] = &["issue_context", "pr_context", "report_read"];
 const ALL_ACTIONS: &[&str] = &[
     "issue_context",
     "pr_context",
+    "enable_auto_merge",
     "comment",
     "close_issue",
     "close_pr",
@@ -115,7 +137,7 @@ impl ToolSpec for GithubTool {
         if self.read_only {
             "Read GitHub issue/PR context using gh (issue_context, pr_context), or read a local current-session Codewhale issue draft with report_read. Local report publication is unavailable."
         } else {
-            "GitHub context (issue_context, pr_context) and guarded comment/close_issue/close_pr actions. Closes are rejected when the worktree is dirty unless allow_dirty=true. Also report_draft and report_read: save/revise/read a LOCAL structured Codewhale issue draft in this session, without network or publication. When you observe evidence of a likely Codewhale/runtime/tool defect, you may draft it yourself, separate observations from inferences, offer /feedback review, and continue the original task. Ordinary user-code failures alone are not Codewhale defects; avoid repeated reports. Include only bounded narrative evidence, never prompts, logs, private code, credentials or paths. report_draft revises an existing draft when revises is supplied; exact repeats converge. Draft publication and duplicate search are unavailable: do not use other tools to post the draft without separate explicit user authorization. No push/merge."
+            "GitHub context (issue_context, pr_context) and guarded comment/close_issue/close_pr actions. Closes are rejected when the worktree is dirty unless allow_dirty=true. Also report_draft and report_read: save/revise/read a LOCAL structured Codewhale issue draft in this session, without network or publication. When you observe evidence of a likely Codewhale/runtime/tool defect, you may draft it yourself, separate observations from inferences, offer /feedback review, and continue the original task. Ordinary user-code failures alone are not Codewhale defects; avoid repeated reports. Include only bounded narrative evidence, never prompts, logs, private code, credentials or paths. report_draft revises an existing draft when revises is supplied; exact repeats converge. Draft publication and duplicate search are unavailable: do not use other tools to post the draft without separate explicit user authorization. enable_auto_merge previews GitHub auto-merge for an approved PR under an explicit repository policy. Pass repo, number, head_oid and base_oid from pr_context. Only dry_run=false submits. No push or direct merge."
         }
     }
 
@@ -166,6 +188,23 @@ impl ToolSpec for GithubTool {
                 .await;
         }
         match action {
+            "enable_auto_merge" => {
+                let request = host::Request::capture(action, &input, context)?;
+                let cancel = context.cancel_token.clone().unwrap_or_default();
+                let result = host::run(
+                    request,
+                    Some(context.clone()),
+                    cancel,
+                    || async { Ok(()) },
+                    Default::default(),
+                )
+                .await?;
+                let receipt = &result.projection["raw"];
+                let mut output=ToolResult::json(&serde_json::json!({"summary":format!("PR #{}: {}",receipt["number"],receipt["title"].as_str().unwrap_or_default()),"pr":receipt}))
+                    .map_err(|e| ToolError::execution_failed(e.to_string()))?;
+                output.metadata = result.metadata;
+                Ok(output)
+            }
             "report_draft" => report::draft(input, context),
             "report_read" => report::read(input, context),
             "issue_context" => self.execute_issue_context(&input, context).await,
@@ -232,12 +271,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            Git::output(&["config", "status.showUntrackedFiles", "no"], tmp.path())
+                .unwrap()
+                .status
+                .success()
+        );
         std::fs::write(tmp.path().join("work.txt"), "uncommitted work").unwrap();
         assert!(
             !super::cli::git_status_porcelain(&context)
                 .unwrap()
                 .is_empty()
         );
+        let status =
+            super::cli::host_git_status(&context, &tokio_util::sync::CancellationToken::new())
+                .await
+                .unwrap();
+        assert!(status.contains("?? work.txt"), "{status}");
         // A real Git failure can have empty stdout; that is not a clean tree.
         std::fs::write(tmp.path().join(".git/index"), "invalid index").unwrap();
         let input = json!({
@@ -348,6 +398,7 @@ mod tests {
         for action in [
             "issue_context",
             "pr_context",
+            "enable_auto_merge",
             "comment",
             "close_issue",
             "close_pr",
@@ -381,6 +432,11 @@ mod tests {
             json!(["issue_context", "pr_context", "report_read"])
         );
         assert!(!schema["properties"]["body"].is_object());
+        assert!(
+            tool.resolve_action(&json!({"action":"enable_auto_merge"}))
+                .is_err()
+        );
+        assert!(!schema["properties"]["head_oid"].is_object());
         assert_eq!(tool.approval_requirement(), ApprovalRequirement::Auto);
         assert!(tool.is_read_only());
     }

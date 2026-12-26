@@ -138,7 +138,7 @@ pub async fn run_models(
                     created: None,
                     context_window: metadata.and_then(|model| model.context_window),
                     effective_context_window_percent: None,
-                    image_input: image_roster.and_then(|roster| roster.fresh_image_input(id)),
+                    image_input: image_roster.and_then(|roster| roster.image_input(id)),
                     reasoning: metadata.and_then(|model| model.reasoning),
                     efforts: metadata
                         .map(|model| model.efforts.clone())

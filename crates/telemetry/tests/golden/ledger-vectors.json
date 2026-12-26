@@ -1,0 +1,1287 @@
+[
+  {
+    "name": "new interactive home: launch, engage, return next day, then after a week",
+    "preexisting": false,
+    "steps": [
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "launch",
+        "runClass": "interactive",
+        "day": "2026-12-01"
+      },
+      {
+        "op": "stage",
+        "surface": "tui",
+        "runClass": "interactive",
+        "stage": "first_launch",
+        "nowSec": 1000,
+        "day": "2026-12-01"
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-01"
+      },
+      {
+        "op": "stage",
+        "surface": "tui",
+        "runClass": "interactive",
+        "stage": "first_turn_submitted",
+        "nowSec": 1200,
+        "day": "2026-12-01"
+      },
+      {
+        "op": "failedTurn",
+        "runClass": "interactive"
+      },
+      {
+        "op": "stage",
+        "surface": "tui",
+        "runClass": "interactive",
+        "stage": "first_turn_ok",
+        "nowSec": 1700,
+        "day": "2026-12-01"
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-01"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-01",
+        "ok": true
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "launch",
+        "runClass": "interactive",
+        "day": "2026-12-02"
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-02"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-02",
+        "ok": true
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "launch",
+        "runClass": "interactive",
+        "day": "2026-12-09"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-09",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "tui",
+        "today": "2026-12-01",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activation",
+            "stage": "first_launch",
+            "run_class": "interactive",
+            "elapsed": "lt_5m",
+            "failed_before": "0",
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activation",
+            "stage": "first_turn_submitted",
+            "run_class": "interactive",
+            "elapsed": "lt_5m",
+            "failed_before": "0",
+            "days_ago": 0
+          },
+          {
+            "event": "activation",
+            "stage": "first_turn_ok",
+            "run_class": "interactive",
+            "elapsed": "5_60m",
+            "failed_before": "1_2",
+            "days_ago": 0
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "tui",
+        "today": "2026-12-02",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": 1,
+            "age_days": 1,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": 1,
+            "age_days": 1,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 1,
+            "age_days": 1,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 1,
+            "age_days": 1,
+            "days_ago": 0
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      },
+      {
+        "surface": "tui",
+        "today": "2026-12-09",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": 7,
+            "age_days": 8,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": 7,
+            "age_days": 8,
+            "days_ago": 0
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {
+        "home|launch|interactive": {
+          "first": "2026-12-01",
+          "last": "2026-12-09"
+        },
+        "tui|launch|interactive": {
+          "first": "2026-12-01",
+          "last": "2026-12-09"
+        },
+        "home|engaged|interactive": {
+          "first": "2026-12-01",
+          "last": "2026-12-02"
+        },
+        "tui|engaged|interactive": {
+          "first": "2026-12-01",
+          "last": "2026-12-02"
+        }
+      },
+      "features": {},
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  },
+  {
+    "name": "pre-existing home reports unknown gap and age and no activation",
+    "preexisting": true,
+    "steps": [
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "launch",
+        "runClass": "interactive",
+        "day": "2026-12-10"
+      },
+      {
+        "op": "stage",
+        "surface": "tui",
+        "runClass": "interactive",
+        "stage": "first_launch",
+        "nowSec": 5,
+        "day": "2026-12-10"
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-10"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-10",
+        "ok": true
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-12"
+      },
+      {
+        "op": "feature",
+        "surface": "tui",
+        "runClass": "interactive",
+        "feature": "agent",
+        "day": "2026-12-12"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-12",
+        "ok": true
+      },
+      {
+        "op": "active",
+        "surface": "desktop",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2027-02-01"
+      },
+      {
+        "op": "feature",
+        "surface": "desktop",
+        "runClass": "interactive",
+        "feature": "fleet",
+        "day": "2027-02-01"
+      },
+      {
+        "op": "send",
+        "surface": "desktop",
+        "today": "2027-02-01",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "tui",
+        "today": "2026-12-10",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "tui",
+        "today": "2026-12-12",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 2,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 2,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "feature_day",
+            "run_class": "interactive",
+            "days_ago": 0,
+            "features": {
+              "agent": "returning"
+            }
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      },
+      {
+        "surface": "desktop",
+        "today": "2027-02-01",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "feature_day",
+            "run_class": "interactive",
+            "days_ago": 0,
+            "features": {
+              "fleet": "first"
+            }
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {
+        "home|launch|interactive": {
+          "first": "2026-12-10",
+          "last": "2026-12-10",
+          "pre": true
+        },
+        "tui|launch|interactive": {
+          "first": "2026-12-10",
+          "last": "2026-12-10",
+          "pre": true
+        },
+        "home|engaged|interactive": {
+          "first": "2026-12-10",
+          "last": "2027-02-01",
+          "pre": true
+        },
+        "tui|engaged|interactive": {
+          "first": "2026-12-10",
+          "last": "2026-12-12",
+          "pre": true
+        },
+        "desktop|engaged|interactive": {
+          "first": "2027-02-01",
+          "last": "2027-02-01"
+        }
+      },
+      "features": {
+        "interactive|agent": "2026-12-12",
+        "interactive|fleet": "2027-02-01"
+      },
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  },
+  {
+    "name": "feedback answers wait for a successful send and carry no day offset",
+    "preexisting": false,
+    "steps": [
+      {
+        "op": "feedback",
+        "surface": "tui",
+        "day": "2026-12-05",
+        "prompt": "did_that_fix_it",
+        "answer": "no",
+        "reason": "wrong_result"
+      },
+      {
+        "op": "feedback",
+        "surface": "tui",
+        "day": "2026-12-05",
+        "prompt": "was_this_helpful",
+        "answer": "yes",
+        "reason": "slow"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-05",
+        "ok": false
+      },
+      {
+        "op": "send",
+        "surface": "desktop",
+        "today": "2026-12-06",
+        "ok": true
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-07",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "tui",
+        "today": "2026-12-05",
+        "ok": false,
+        "events": [
+          {
+            "event": "feedback_response",
+            "prompt": "did_that_fix_it",
+            "answer": "no",
+            "reason": "wrong_result"
+          },
+          {
+            "event": "feedback_response",
+            "prompt": "was_this_helpful",
+            "answer": "yes",
+            "reason": null
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "desktop",
+        "today": "2026-12-06",
+        "ok": true,
+        "events": [],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 0,
+            "flush_failed": 1,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      },
+      {
+        "surface": "tui",
+        "today": "2026-12-07",
+        "ok": true,
+        "events": [
+          {
+            "event": "feedback_response",
+            "prompt": "did_that_fix_it",
+            "answer": "no",
+            "reason": "wrong_result"
+          },
+          {
+            "event": "feedback_response",
+            "prompt": "was_this_helpful",
+            "answer": "yes",
+            "reason": null
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {},
+      "features": {},
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  },
+  {
+    "name": "terminal and Desktop on one home: home scope counts once, each surface once",
+    "preexisting": false,
+    "steps": [
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-03"
+      },
+      {
+        "op": "active",
+        "surface": "desktop",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-12-03"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-03",
+        "ok": true
+      },
+      {
+        "op": "send",
+        "surface": "desktop",
+        "today": "2026-12-03",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "tui",
+        "today": "2026-12-03",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "desktop",
+        "today": "2026-12-03",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {
+        "home|engaged|interactive": {
+          "first": "2026-12-03",
+          "last": "2026-12-03"
+        },
+        "tui|engaged|interactive": {
+          "first": "2026-12-03",
+          "last": "2026-12-03"
+        },
+        "desktop|engaged|interactive": {
+          "first": "2026-12-03",
+          "last": "2026-12-03"
+        }
+      },
+      "features": {},
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  },
+  {
+    "name": "failed sends keep day facts for seven days, then expire them",
+    "preexisting": false,
+    "steps": [
+      {
+        "op": "active",
+        "surface": "exec",
+        "level": "launch",
+        "runClass": "automation",
+        "day": "2026-12-01"
+      },
+      {
+        "op": "send",
+        "surface": "exec",
+        "today": "2026-12-01",
+        "ok": false
+      },
+      {
+        "op": "active",
+        "surface": "exec",
+        "level": "launch",
+        "runClass": "automation",
+        "day": "2026-12-04"
+      },
+      {
+        "op": "send",
+        "surface": "exec",
+        "today": "2026-12-04",
+        "ok": false
+      },
+      {
+        "op": "send",
+        "surface": "exec",
+        "today": "2026-12-08",
+        "ok": true
+      },
+      {
+        "op": "active",
+        "surface": "exec",
+        "level": "launch",
+        "runClass": "automation",
+        "day": "2026-12-20"
+      },
+      {
+        "op": "send",
+        "surface": "exec",
+        "today": "2026-12-29",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "exec",
+        "today": "2026-12-01",
+        "ok": false,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "exec",
+        "today": "2026-12-04",
+        "ok": false,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 3
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 3
+          },
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": 3,
+            "age_days": 3,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": 3,
+            "age_days": 3,
+            "days_ago": 0
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 0,
+            "flush_failed": 1,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      },
+      {
+        "surface": "exec",
+        "today": "2026-12-08",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 7
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 7
+          },
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": 3,
+            "age_days": 3,
+            "days_ago": 4
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "launch",
+            "run_class": "automation",
+            "gap_days": 3,
+            "age_days": 3,
+            "days_ago": 4
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 0,
+            "flush_failed": 2,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      },
+      {
+        "surface": "exec",
+        "today": "2026-12-29",
+        "ok": true,
+        "events": [],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 2,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {
+        "home|launch|automation": {
+          "first": "2026-12-01",
+          "last": "2026-12-20"
+        },
+        "exec|launch|automation": {
+          "first": "2026-12-01",
+          "last": "2026-12-20"
+        }
+      },
+      "features": {},
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  },
+  {
+    "name": "features: first, repeat within 28 days, returning after, one report per day",
+    "preexisting": false,
+    "steps": [
+      {
+        "op": "feature",
+        "surface": "tui",
+        "runClass": "interactive",
+        "feature": "agent",
+        "day": "2026-10-01"
+      },
+      {
+        "op": "feature",
+        "surface": "tui",
+        "runClass": "interactive",
+        "feature": "agent",
+        "day": "2026-10-01"
+      },
+      {
+        "op": "feature",
+        "surface": "tui",
+        "runClass": "interactive",
+        "feature": "code_mode",
+        "day": "2026-10-01"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-10-01",
+        "ok": true
+      },
+      {
+        "op": "feature",
+        "surface": "tui",
+        "runClass": "interactive",
+        "feature": "agent",
+        "day": "2026-10-20"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-10-21",
+        "ok": true
+      },
+      {
+        "op": "feature",
+        "surface": "tui",
+        "runClass": "interactive",
+        "feature": "agent",
+        "day": "2026-12-01"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-12-01",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "tui",
+        "today": "2026-10-01",
+        "ok": true,
+        "events": [
+          {
+            "event": "feature_day",
+            "run_class": "interactive",
+            "days_ago": 0,
+            "features": {
+              "agent": "first",
+              "code_mode": "first"
+            }
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "tui",
+        "today": "2026-10-21",
+        "ok": true,
+        "events": [
+          {
+            "event": "feature_day",
+            "run_class": "interactive",
+            "days_ago": 1,
+            "features": {
+              "agent": "repeat"
+            }
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      },
+      {
+        "surface": "tui",
+        "today": "2026-12-01",
+        "ok": true,
+        "events": [
+          {
+            "event": "feature_day",
+            "run_class": "interactive",
+            "days_ago": 0,
+            "features": {
+              "agent": "returning"
+            }
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {},
+      "features": {
+        "interactive|agent": "2026-12-01",
+        "interactive|code_mode": "2026-10-01"
+      },
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  },
+  {
+    "name": "gap and age cap at 31; a clock that moves backwards reports nothing",
+    "preexisting": false,
+    "steps": [
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-09-01"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-09-01",
+        "ok": true
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-11-15"
+      },
+      {
+        "op": "active",
+        "surface": "tui",
+        "level": "engaged",
+        "runClass": "interactive",
+        "day": "2026-11-10"
+      },
+      {
+        "op": "send",
+        "surface": "tui",
+        "today": "2026-11-15",
+        "ok": true
+      }
+    ],
+    "sends": [
+      {
+        "surface": "tui",
+        "today": "2026-09-01",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": null,
+            "age_days": 0,
+            "days_ago": 0
+          }
+        ],
+        "health": null
+      },
+      {
+        "surface": "tui",
+        "today": "2026-11-15",
+        "ok": true,
+        "events": [
+          {
+            "event": "activity_day",
+            "scope": "home",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          },
+          {
+            "event": "activity_day",
+            "scope": "surface",
+            "level": "engaged",
+            "run_class": "interactive",
+            "gap_days": 31,
+            "age_days": 31,
+            "days_ago": 0
+          }
+        ],
+        "health": {
+          "event": "client_health",
+          "counters": {
+            "flush_ok": 1,
+            "flush_failed": 0,
+            "events_dropped": 0,
+            "spools_recovered": 0,
+            "spools_expired": 0,
+            "reports_expired": 0,
+            "restart_loop_suppressed": 0
+          }
+        }
+      }
+    ],
+    "final": {
+      "tracks": {
+        "home|engaged|interactive": {
+          "first": "2026-09-01",
+          "last": "2026-11-15"
+        },
+        "tui|engaged|interactive": {
+          "first": "2026-09-01",
+          "last": "2026-11-15"
+        }
+      },
+      "features": {},
+      "pending": 0,
+      "health": {
+        "flush_ok": 1,
+        "flush_failed": 0,
+        "events_dropped": 0,
+        "spools_recovered": 0,
+        "spools_expired": 0,
+        "reports_expired": 0,
+        "restart_loop_suppressed": 0
+      }
+    }
+  }
+]

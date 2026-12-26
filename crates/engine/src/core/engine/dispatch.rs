@@ -320,7 +320,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) interactive: bool,
     pub(super) approval_required: bool,
     pub(super) approval_description: String,
-    pub(super) mcp_always_binding: Option<u64>,
+    pub(super) mcp_binding: crate::mcp::McpCallBinding,
     pub(super) approval_force_prompt: bool,
     pub(super) supports_parallel: bool,
     pub(super) read_only: bool,
@@ -963,7 +963,7 @@ pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Valu
     match crate::mcp::mcp_tool_approval_hint(name) {
         _ if mcp_tool_is_read_only(name) => format!("Read-only MCP tool '{name}'"),
         Some(crate::mcp::McpToolApprovalHint::TrustedReadOnly) => {
-            format!("Read-only MCP tool '{name}' (declared by a reviewed plugin)")
+            format!("Read-only MCP tool '{name}' (declared by a trusted server)")
         }
         Some(crate::mcp::McpToolApprovalHint::DeclaredReadOnly) => {
             format!("MCP tool '{name}' is declared read-only by its server")

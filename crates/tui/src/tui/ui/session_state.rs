@@ -500,6 +500,14 @@ pub(crate) fn reconcile_turn_liveness_supervised(
     if app.external_agent.is_some() {
         return false;
     }
+    let answered = app
+        .runtime_turn_id
+        .as_deref()
+        .is_some_and(|turn_id| engine.turn_heartbeat().model_answered(turn_id));
+    crate::tui::model_wait::note(app, heartbeat.phase, answered, now);
+    if crate::tui::model_wait::repaint_due(app, now) {
+        app.needs_redraw = true;
+    }
     let turn_in_progress = matches!(app.runtime_turn_status.as_deref(), Some("in_progress"));
     if (app.is_loading || matches!(app.runtime_turn_status.as_deref(), Some("in_progress")))
         && let Some(stall) = heartbeat.stall.as_ref()
@@ -1167,6 +1175,7 @@ pub(crate) fn recover_unstarted_external_message(
     error: &str,
 ) {
     app.dispatch_in_flight = false;
+    app.sending_mission = None;
     match recovery {
         DispatchRecovery::Immediate | DispatchRecovery::Initial => {
             restore_failed_immediate_submit(app, message, &anyhow::Error::msg(error.to_string()));
@@ -1202,6 +1211,7 @@ pub(crate) fn restore_message_submit_denial(
     denial: String,
 ) {
     app.dispatch_in_flight = false;
+    app.sending_mission = None;
     match recovery {
         DispatchRecovery::Immediate | DispatchRecovery::Initial => {
             app.restore_unsent_message(message);
@@ -1509,7 +1519,7 @@ pub(crate) async fn switch_workspace(
 /// A message submitted with no usable key (#6566). Nothing reached a model:
 /// the caller has already rolled back the optimistic echo, so the text goes
 /// back into the composer — not lost, and sent once when the person presses
-/// Enter after connecting, not doubled. One transcript line says what
+/// Enter after connecting, not doubled. One transcript notice says what
 /// happened and the provider picker opens.
 ///
 /// A new user never chose a provider, so the line does not name the built-in
@@ -1527,21 +1537,14 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
     );
     app.restore_unsent_message(message);
 
-    let new_user = app.onboarding_had_provider_step;
-    let mut content = app.tr(MessageId::DispatchNotSentNoModel).into_owned();
-    if !new_user
-        && let Some(save) = error
-            .lines()
-            .map(str::trim)
-            .find(|line| line.starts_with("codewhale auth set"))
-    {
-        content.push('\n');
-        content.push_str(
-            &app.tr(MessageId::DispatchNotSentSaveKey)
-                .replace("{command}", save),
-        );
-    }
-    app.add_message(HistoryCell::System { content });
+    let new_user = !app.route_was_chosen();
+    let save_command = error
+        .lines()
+        .map(str::trim)
+        .find(|line| !new_user && line.starts_with("codewhale auth set"));
+    app.add_message(HistoryCell::Notice(
+        crate::tui::notices::no_model_connected(app.ui_locale, save_command),
+    ));
     app.onboarding_needs_api_key = true;
     // From the composer, the saved route is the one missing its key: this is
     // missing-key recovery, as after `/logout`, so Esc returns to the
@@ -1552,6 +1555,7 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
         app.onboarding_provider = app.api_provider;
     }
     app.onboarding = OnboardingState::Provider;
+    app.setup_opened_from_home = true;
     // The footer keeps the provider's full message for a returning user; a
     // new user's footer says only that no model is connected.
     let reason = if new_user {
@@ -1572,12 +1576,20 @@ pub(crate) fn keep_unsent_message_for_connect(app: &mut App, message: QueuedMess
 
 /// The engine reported this turn's message as never sent: a key rejected
 /// before any model output (#6566). Take the message back, and its bubble
-/// out of the live transcript when nothing has landed after it, so sending it
-/// again shows it once. `None` when no dispatched message is on record.
+/// out of the live transcript when nothing but the permission line has landed
+/// after it, so sending it again shows it once. The permission line stays.
+/// `None` when no dispatched message is on record.
 pub(crate) fn take_back_unsent_submission(app: &mut App) -> Option<QueuedMessage> {
     let submission = app.unanswered_submission.take()?;
     let cell = submission.history_cell;
-    let painted = 1 + usize::from(submission.message.submit_rewrite.is_some());
+    let permission_line = app
+        .history
+        .last()
+        .filter(|last| app.guidance.is_permission_line(last))
+        .cloned();
+    let painted = 1
+        + usize::from(submission.message.submit_rewrite.is_some())
+        + usize::from(permission_line.is_some());
     let bubble_is_last = cell + painted == app.history.len()
         && matches!(
             &app.history[cell],
@@ -1585,6 +1597,9 @@ pub(crate) fn take_back_unsent_submission(app: &mut App) -> Option<QueuedMessage
         );
     if bubble_is_last {
         app.truncate_history_to(cell);
+        if let Some(line) = permission_line {
+            app.add_message(line);
+        }
     }
     Some(submission.message)
 }
@@ -1604,6 +1619,7 @@ pub(crate) fn restore_failed_immediate_submit(
         "immediate user message dispatch failed; restored composer"
     );
     app.stash_typed_draft_before_restore();
+    app.fleet_board.keep_unsent(message.fleet_mission);
     app.input = message.authored_text().to_owned();
     app.cursor_position = app.input.chars().count();
     app.active_skill = message.skill_instruction;
@@ -1980,6 +1996,137 @@ mod stall_outbox_tests {
     use super::*;
     use crate::tui::app::TuiOptions;
 
+    fn slow_turn(now: Instant, waited: Duration) -> App {
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        let started = now.checked_sub(waited).expect("the clock has run");
+        app.is_loading = true;
+        app.runtime_turn_id = Some("turn-1".to_string());
+        app.runtime_turn_status = Some("in_progress".to_string());
+        app.turn_started_at = Some(started);
+        app.turn_last_activity_at = Some(started);
+        app
+    }
+
+    #[tokio::test]
+    async fn a_first_tool_call_ends_the_wait_before_any_text() {
+        use codewhale_engine::core::engine::turn_heartbeat::TurnPhase;
+        let now = Instant::now();
+        let mut app = slow_turn(now, Duration::from_secs(20));
+        let engine = codewhale_engine::core::engine::mock_engine_handle();
+        let heartbeat = engine.handle.turn_heartbeat();
+        heartbeat.begin_turn("turn-1");
+        heartbeat.enter(
+            TurnPhase::AwaitingModel,
+            None,
+            Some(Duration::from_secs(330)),
+        );
+        reconcile_turn_liveness_supervised(&mut app, now, &heartbeat.snapshot(), &engine.handle);
+        assert!(crate::tui::model_wait::elapsed(&app).is_some());
+        heartbeat.stream_progress(Duration::from_secs(330));
+        reconcile_turn_liveness_supervised(&mut app, now, &heartbeat.snapshot(), &engine.handle);
+        assert!(crate::tui::model_wait::elapsed(&app).is_some());
+        heartbeat.note_output();
+        reconcile_turn_liveness_supervised(&mut app, now, &heartbeat.snapshot(), &engine.handle);
+        assert_eq!(crate::tui::model_wait::elapsed(&app), None);
+        assert!(app.is_loading);
+    }
+
+    #[tokio::test]
+    async fn turn_clocks_repaint_once_a_second_in_still_mode_and_when_scrolled_up() {
+        use codewhale_engine::core::engine::turn_heartbeat::{HeartbeatSnapshot, TurnPhase};
+        let start = Instant::now();
+        let heartbeat = |phase| HeartbeatSnapshot {
+            phase,
+            since_progress: Duration::ZERO,
+            bound: Some(Duration::from_secs(330)),
+            stall: None,
+        };
+        for scrolled in [false, true] {
+            let mut app = slow_turn(start, Duration::ZERO);
+            app.low_motion = false;
+            app.fancy_animations = scrolled;
+            if scrolled {
+                app.viewport.transcript_scroll =
+                    codewhale_tui_kit::scrolling::TranscriptScroll::at_line(0);
+            }
+            assert!(!should_tick_status_animation(
+                &app, false, false, false, false
+            ));
+            let engine = codewhale_engine::core::engine::mock_engine_handle();
+            let repaints = |app: &mut App, millis: u64, phase| {
+                app.needs_redraw = false;
+                reconcile_turn_liveness_supervised(
+                    app,
+                    start + Duration::from_millis(millis),
+                    &heartbeat(phase),
+                    &engine.handle,
+                );
+                app.needs_redraw
+            };
+            let waiting = TurnPhase::AwaitingModel;
+            let due: Vec<u64> = (0..=11_000)
+                .step_by(250)
+                .filter(|millis| repaints(&mut app, *millis, waiting))
+                .collect();
+            assert_eq!(
+                due,
+                (0..=11).map(|second| second * 1_000).collect::<Vec<_>>(),
+                "scrolled: {scrolled}"
+            );
+            assert!(repaints(&mut app, 11_100, TurnPhase::Tools));
+            assert!(!repaints(&mut app, 11_900, TurnPhase::Tools));
+            assert!(repaints(&mut app, 12_000, TurnPhase::Tools));
+            assert!(!repaints(&mut app, 12_900, TurnPhase::Streaming));
+            assert!(repaints(&mut app, 13_000, TurnPhase::Streaming));
+        }
+    }
+
+    #[tokio::test]
+    async fn watching_for_a_slow_reply_leaves_stuck_turn_recovery_alone() {
+        use codewhale_engine::core::engine::turn_heartbeat::{HeartbeatSnapshot, TurnPhase};
+        let dir = tempfile::tempdir().expect("tempdir");
+        codewhale_runtime::stall_report::set_test_stall_record_dir(Some(dir.path().to_path_buf()));
+        let now = Instant::now();
+        for (phase, bound, recovers) in [
+            (
+                TurnPhase::AwaitingModel,
+                Some(Duration::from_secs(330)),
+                false,
+            ),
+            (TurnPhase::Idle, None, true),
+        ] {
+            for already_waiting in [false, true] {
+                let mut app = slow_turn(now, TURN_STALL_WATCHDOG_TIMEOUT + Duration::from_secs(1));
+                let started = app.turn_started_at.expect("a running turn");
+                let engine = codewhale_engine::core::engine::mock_engine_handle();
+                if already_waiting {
+                    crate::tui::model_wait::note(
+                        &mut app,
+                        TurnPhase::AwaitingModel,
+                        false,
+                        started,
+                    );
+                }
+                let heartbeat = HeartbeatSnapshot {
+                    phase,
+                    since_progress: Duration::from_secs(1),
+                    bound,
+                    stall: None,
+                };
+                assert_eq!(
+                    reconcile_turn_liveness_supervised(&mut app, now, &heartbeat, &engine.handle),
+                    recovers,
+                    "{phase:?} {already_waiting}"
+                );
+                assert_eq!(app.is_loading, !recovers);
+                assert_eq!(engine.handle.is_cancelled(), recovers);
+            }
+        }
+        codewhale_runtime::stall_report::set_test_stall_record_dir(None);
+    }
+
     /// `recover_stalled_runtime_turn` must emit a `turn_stalled` lifecycle
     /// outbox event naming the wedged turn — the first scriptable stall
     /// signal. The outbox is opt-in, so the test enables it through config.
@@ -2303,7 +2450,9 @@ mod launch_resume_tests {
             crate::tui::test_support::test_tui_options(dir.path()),
             &Config::default(),
         );
-        app.onboarding_had_provider_step = true;
+        app.startup_route_configured = false;
+        app.route_was_in_use = false;
+        app.api_key_env_only = false;
         let cells_before = app.history.len();
         keep_unsent_message_for_connect(
             &mut app,
@@ -2312,9 +2461,10 @@ mod launch_resume_tests {
         );
         assert_eq!(app.input, "hello", "the unsent message is not lost");
         assert_eq!(app.history.len(), cells_before + 1);
-        let Some(HistoryCell::System { content }) = app.history.last() else {
-            panic!("keyless submit must leave a transcript line");
+        let Some(HistoryCell::Notice(notice)) = app.history.last() else {
+            panic!("keyless submit must leave a transcript notice");
         };
+        let content = notice.source_text();
         assert!(content.starts_with("No model is connected"), "{content}");
         // A new user never chose DeepSeek; the line must not blame its key.
         assert!(!content.contains("DeepSeek"), "{content}");
@@ -2346,19 +2496,21 @@ mod launch_resume_tests {
         app.onboarding = OnboardingState::None;
         app.onboarding_missing_key_recovery = false;
         app.onboarding_had_provider_step = false;
+        app.startup_route_configured = true;
         keep_unsent_message_for_connect(
             &mut app,
             crate::tui::app::QueuedMessage::new("hello".to_string(), None),
             "DeepSeek API key not found.\n\n 1. Get a key:  https://platform.deepseek.com/api_keys\n 2. Save it (works in every folder, no OS prompts):\n        codewhale auth set --provider deepseek\n\n Alternatives:\n   • export DEEPSEEK_API_KEY=<your-key>. Failed to configure provider route deepseek / deepseek-flash.",
         );
-        let Some(HistoryCell::System { content }) = app.history.last() else {
-            panic!("keyless submit must leave a transcript line");
+        let Some(HistoryCell::Notice(notice)) = app.history.last() else {
+            panic!("keyless submit must leave a transcript notice");
         };
+        let content = notice.source_text();
         assert!(
             content.contains("codewhale auth set --provider deepseek"),
             "{content}"
         );
-        assert!(content.contains("F3"), "{content}");
+        assert!(content.contains("/connect"), "{content}");
         // The footer keeps the full help page; the transcript keeps two facts.
         assert!(!content.contains("Alternatives"), "{content}");
         assert!(!content.contains("Failed to configure"), "{content}");
@@ -2369,6 +2521,90 @@ mod launch_resume_tests {
         assert_eq!(app.onboarding, OnboardingState::None);
         assert!(app.onboarding_needs_api_key);
         assert_eq!(app.input, "hello");
+    }
+
+    fn unconnected_home() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(dir.path()),
+            &Config::default(),
+        );
+        app.onboarding = OnboardingState::None;
+        app.onboarding_needs_api_key = true;
+        app.onboarding_missing_key_recovery = false;
+        app.onboarding_had_provider_step = false;
+        app.startup_route_configured = false;
+        app.route_was_in_use = false;
+        app.api_key_env_only = false;
+        app.launch.visible = true;
+        app.launch.return_to_session = false;
+        (dir, app)
+    }
+
+    #[test]
+    fn a_first_message_waits_for_a_connection_and_esc_returns_home_with_it() {
+        let (_dir, mut app) = unconnected_home();
+        let cells = app.history.len();
+        app.input = "explain this folder".to_string();
+        app.launch.dissolve_card(app.ambient_clock_ms);
+
+        assert!(hold_message_for_connection(&mut app, &Config::default()));
+        assert_eq!(app.onboarding, OnboardingState::Provider);
+        assert!(!app.onboarding_recovers_configured_route());
+        assert_eq!(app.input, "explain this folder");
+        assert_eq!(app.history.len(), cells);
+        assert!(app.launch.visible);
+        assert!(app.current_session_id.is_none());
+        assert!(
+            app.setup_notice()
+                .is_some_and(|notice| notice.text.contains("Your message is saved")),
+            "{:?}",
+            app.setup_notice()
+        );
+
+        back_from_provider_onboarding(&mut app);
+        assert_eq!(app.onboarding, OnboardingState::None);
+        assert_eq!(app.input, "explain this folder");
+        assert!(app.launch.visible);
+        assert_eq!(app.launch.dissolve_started_ms, None);
+    }
+
+    #[test]
+    fn local_input_offline_use_and_a_chosen_route_are_never_held() {
+        let config = Config::default();
+        for input in ["", "/settings", "!pwd"] {
+            let (_dir, mut app) = unconnected_home();
+            app.input = input.to_string();
+            assert!(!hold_message_for_connection(&mut app, &config), "{input}");
+        }
+        let changes: [fn(&mut App); 7] = [
+            |app| app.offline_mode = true,
+            |app| app.startup_route_configured = true,
+            |app| app.route_was_in_use = true,
+            |app| app.api_key_env_only = true,
+            |app| app.onboarding_needs_api_key = false,
+            |app| app.launch.return_to_session = true,
+            |app| app.launch.visible = false,
+        ];
+        for change in changes {
+            let (_dir, mut app) = unconnected_home();
+            app.input = "explain this folder".to_string();
+            change(&mut app);
+            assert!(!hold_message_for_connection(&mut app, &config));
+            assert_eq!(app.onboarding, OnboardingState::None);
+        }
+    }
+
+    #[test]
+    fn closing_setup_keeps_a_conversation_that_has_started() {
+        let (_dir, mut app) = unconnected_home();
+        app.launch.visible = false;
+        app.setup_opened_from_home = true;
+        app.add_message(HistoryCell::User {
+            content: "first turn".into(),
+        });
+        return_home_after_setup(&mut app);
+        assert!(!app.launch.visible);
     }
 
     #[test]
@@ -2384,6 +2620,7 @@ mod launch_resume_tests {
             app.low_motion = reduced;
             app.onboarding = crate::tui::app::OnboardingState::None;
             app.launch.visible = true;
+            app.launch.saved_sessions = 1;
             app.ui_locale = codewhale_localization::Locale::En;
             app.ambient_clock_ms = 500;
             crate::tui::underwater::refresh_launch_row_hitboxes(&mut app, area);
@@ -2474,6 +2711,9 @@ pub(crate) fn begin_fresh_session(
     draft: Option<String>,
     session_role: Option<codewhale_engine::session_roles::SessionRole>,
 ) -> Result<(), String> {
+    if crate::tui::thread_session::start_another(app) {
+        return Ok(());
+    }
     if app.session_transition_blocked() || app.remote_control.runtime_chat_blocks_local_dispatch() {
         return Err("Cannot start a new session while the current session is busy.".to_string());
     }

@@ -102,6 +102,7 @@ pub mod budget_handback;
 pub mod coord;
 mod delivery;
 pub mod engine;
+mod fleet_board;
 mod governor;
 mod lifecycle;
 pub mod mailbox;
@@ -146,6 +147,7 @@ pub use coord::{
     AgentsCoordinateTool, AgentsFollowupTool, AgentsInterruptTool, AgentsListTool,
     AgentsMessageTool, AgentsWaitTool, CoordinationDetailProjection,
 };
+use fleet_board::FleetBoardLink;
 pub use mailbox::{Mailbox, MailboxEnvelope, MailboxMessage, MailboxReceiver};
 pub use naming::explicit_nickname;
 use naming::generated_whale_name_base;
@@ -9837,209 +9839,6 @@ impl SubAgentManager {
         )
     }
 
-    pub fn fleet_board_post(
-        &mut self,
-        session: &str,
-        author: String,
-        channel: Option<String>,
-        explicit_mentions: Vec<String>,
-        body: String,
-        kind: board::FleetBoardPostKind,
-    ) -> board::FleetBoardPost {
-        self.fleet_boards
-            .entry(session.to_string())
-            .or_default()
-            .append_post(author, channel, explicit_mentions, body, kind)
-    }
-
-    pub fn fleet_board_read(
-        &mut self,
-        session: &str,
-        reader: &str,
-        since: u64,
-        channel: Option<&str>,
-        limit: usize,
-        include_status: bool,
-    ) -> Value {
-        self.fleet_boards
-            .entry(session.to_string())
-            .or_default()
-            .read_for(reader, since, channel, limit, include_status)
-    }
-
-    pub fn fleet_board_set_plan(
-        &mut self,
-        session: &str,
-        plan: board::FleetPlan,
-    ) -> board::FleetPlan {
-        self.fleet_boards
-            .entry(session.to_string())
-            .or_default()
-            .set_plan(plan)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn fleet_board_set_member_state(
-        &mut self,
-        session: &str,
-        name: &str,
-        agent_id: Option<String>,
-        role: Option<String>,
-        model: Option<String>,
-        workspace: Option<String>,
-        state: board::FleetBoardMemberState,
-        parked_on: Option<String>,
-    ) -> board::FleetBoardMemberCursor {
-        self.fleet_boards
-            .entry(session.to_string())
-            .or_default()
-            .upsert_member_state(name, agent_id, role, model, workspace, state, parked_on)
-    }
-
-    pub fn fleet_board_update_member_by_agent_id(
-        &mut self,
-        session: &str,
-        agent_id: &str,
-        state: board::FleetBoardMemberState,
-        parked_on: Option<String>,
-    ) -> Option<board::FleetBoardMemberCursor> {
-        self.fleet_boards
-            .get_mut(session)?
-            .update_member_state_by_agent_id(agent_id, state, parked_on)
-    }
-
-    pub fn fleet_board_notify(&mut self, session: &str) -> Arc<tokio::sync::Notify> {
-        Arc::clone(
-            &self
-                .fleet_boards
-                .entry(session.to_string())
-                .or_default()
-                .notify,
-        )
-    }
-
-    #[must_use]
-    pub fn fleet_board_snapshot(&self, session: &str) -> Option<board::FleetBoardSnapshot> {
-        self.fleet_boards
-            .get(session)
-            .map(board::FleetBoardState::snapshot)
-    }
-
-    #[must_use]
-    pub fn fleet_board_matching_posts(
-        &self,
-        session: &str,
-        since: u64,
-        channel: Option<&str>,
-        mentions_for: Option<&str>,
-        limit: usize,
-    ) -> (Vec<board::FleetBoardPost>, u64) {
-        match self.fleet_boards.get(session) {
-            Some(board) => (
-                board.matching_posts(since, channel, mentions_for, limit),
-                board.head_seq(),
-            ),
-            None => (Vec::new(), 0),
-        }
-    }
-
-    #[must_use]
-    pub fn fleet_board_resolve_caller_name(&self, caller_agent_id: Option<&str>) -> String {
-        let Some(agent_id) = caller_agent_id else {
-            return "coordinator".to_string();
-        };
-        if let Some(agent) = self.agents.get(agent_id) {
-            let trimmed = agent.session_name.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-        agent_id.to_string()
-    }
-
-    pub fn fleet_board_route_mentions(
-        &mut self,
-        session: &str,
-        post: &board::FleetBoardPost,
-    ) -> Vec<String> {
-        if post.mentions.is_empty() {
-            return Vec::new();
-        }
-        let author_key = board::normalize_member_key(&post.author);
-        let broadcast_all = post.mentions.iter().any(|m| m == "all");
-        let targets: Vec<(String, String)> = self
-            .agents
-            .iter()
-            .filter(|(_, agent)| {
-                agent.status == SubAgentStatus::Running && agent.owner_session_id == session
-            })
-            .filter_map(|(id, agent)| {
-                let trimmed = agent.session_name.trim();
-                let display = if trimmed.is_empty() {
-                    id.as_str()
-                } else {
-                    trimmed
-                };
-                let display_key = board::normalize_member_key(display);
-                let id_key = board::normalize_member_key(id);
-                if display_key == author_key || id_key == author_key {
-                    return None;
-                }
-                let matched = broadcast_all
-                    || post
-                        .mentions
-                        .iter()
-                        .any(|m| m == &display_key || m == &id_key);
-                matched.then(|| (id.clone(), display.to_string()))
-            })
-            .collect();
-        let note = format!(
-            "[fleet board #{} from @{}]: {}",
-            post.seq, post.author, post.body
-        );
-        let mut routed = Vec::new();
-        for (agent_id, display) in targets {
-            if self
-                .queue_running_parent_message_for_session(session, &agent_id, note.clone())
-                .is_ok()
-            {
-                routed.push(display);
-            }
-        }
-        routed
-    }
-
-    pub fn check_and_nudge_fleet_stall(
-        &mut self,
-        session: &str,
-        coordinator_busy: bool,
-        now_ms: u64,
-    ) -> Option<board::FleetBoardPost> {
-        let nudge = {
-            let board = self.fleet_boards.get(session)?;
-            board::evaluate_fleet_stall(board, coordinator_busy, now_ms)?
-        };
-        if let Some(board) = self.fleet_boards.get_mut(session) {
-            board.last_stall_nudge = Some((nudge.head_seq, nudge.target.clone(), now_ms));
-        }
-        let body = format!(
-            "@{} [stall] unread #{} — {}",
-            nudge.target, nudge.head_seq, nudge.reason
-        );
-        let post = self.fleet_board_post(
-            session,
-            "monitor".to_string(),
-            None,
-            vec![nudge.target],
-            body,
-            board::FleetBoardPostKind::Stall,
-        );
-        if !post.is_coordinator_stall() {
-            let _ = self.fleet_board_route_mentions(session, &post);
-        }
-        Some(post)
-    }
-
     fn resume_from_checkpoint_with_policy_and_override(
         &mut self,
         manager_handle: SharedSubAgentManager,
@@ -10118,6 +9917,9 @@ impl SubAgentManager {
                 }
             }
         }
+        let runtime = self.fleet_member_resume_runtime(&agent_id, runtime);
+        let fleet = FleetBoardLink::of(&runtime);
+        let followup_text = &self.fleet_board_followup_text(&agent_id, followup_text, &fleet);
         let saved_identity = self.worker_records.get(&agent_id).map(|record| {
             (
                 record.spec.parent_run_id.clone(),
@@ -10368,6 +10170,7 @@ impl SubAgentManager {
             // captures inline there, as before (#6210).
             None,
         )?;
+        self.fleet_board_continue_worker(&agent_id, &resumed, &fleet);
         Ok(ParentMailReceipt {
             agent_id: resumed.agent_id.clone(),
             status: subagent_status_name(&resumed.status).to_string(),
@@ -13339,33 +13142,10 @@ impl SubAgentManager {
                 .retain(|record| record.claim.owner != agent_id);
             self.coordination.prune_claim_scopes();
         }
-        let terminal_board_state = match self.agents.get(agent_id).map(|a| &a.status) {
-            Some(SubAgentStatus::Completed) => Some(board::FleetBoardMemberState::Done),
-            Some(SubAgentStatus::Cancelled) => Some(board::FleetBoardMemberState::Killed),
-            Some(
-                SubAgentStatus::Interrupted(_)
-                | SubAgentStatus::Failed(_)
-                | SubAgentStatus::BudgetExhausted,
-            ) => Some(board::FleetBoardMemberState::Stopped),
-            _ => None,
-        };
+        let board_messages = self.fleet_board_settle_worker(agent_id);
         if let Some((event_tx, session_id)) = refresh_target {
-            if let Some(board_state) = terminal_board_state
-                && let Some(member) = self.fleet_board_update_member_by_agent_id(
-                    &session_id,
-                    agent_id,
-                    board_state,
-                    None,
-                )
-            {
-                emit_fleet_mailbox_event(
-                    Some(&event_tx),
-                    &session_id,
-                    MailboxMessage::FleetMemberState {
-                        agent_id: agent_id.to_string(),
-                        member,
-                    },
-                );
+            for message in board_messages {
+                emit_fleet_mailbox_event(Some(&event_tx), &session_id, message);
             }
             let _ = event_tx.try_send(self.agent_list_event(&session_id));
         }
@@ -14778,12 +14558,13 @@ fn emit_fleet_mailbox_event(
         return;
     };
     let seq = FLEET_BOARD_MAILBOX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let _ = tx.try_send(Event::SubAgentMailbox {
+    let event = Event::SubAgentMailbox {
         owner_session_id: session_id.to_string(),
         turn_id: "fleet_board".to_string(),
         seq,
         message,
-    });
+    };
+    send_terminal_event(tx, event);
 }
 
 fn normalize_fork_start_input(input: &mut Value) -> Result<(), ToolError> {
@@ -15622,34 +15403,30 @@ impl ToolSpec for AgentTool {
                     let mut manager = self.manager.write().await;
                     let author = manager
                         .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
+                    let board = self.caller_board(&manager, &context.state_namespace);
                     let post = manager.fleet_board_post(
-                        &context.state_namespace,
+                        &board,
                         author,
                         channel,
                         explicit_mentions,
                         body,
                         board::FleetBoardPostKind::Message,
                     );
-                    let routed =
-                        manager.fleet_board_route_mentions(&context.state_namespace, &post);
+                    let routed = manager.fleet_board_route_mentions(&board, &post);
                     let head = manager
                         .fleet_boards
-                        .get(&context.state_namespace)
+                        .get(&board)
                         .map_or(post.seq, board::FleetBoardState::head_seq);
+                    self.emit_board(
+                        &context.state_namespace,
+                        &board,
+                        MailboxMessage::FleetBoardPost {
+                            agent_id: self.fleet_caller(),
+                            post: post.clone(),
+                        },
+                    );
                     (post, routed, head)
                 };
-                emit_fleet_mailbox_event(
-                    self.runtime.event_tx.as_ref(),
-                    &context.state_namespace,
-                    MailboxMessage::FleetBoardPost {
-                        agent_id: self
-                            .runtime
-                            .parent_agent_id
-                            .clone()
-                            .unwrap_or_else(|| "coordinator".to_string()),
-                        post: post.clone(),
-                    },
-                );
                 let payload = json!({
                     "action": "post_board",
                     "seq": post.seq,
@@ -15668,22 +15445,14 @@ impl ToolSpec for AgentTool {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let limit = input
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .map(|v| usize::try_from(v).unwrap_or(board::MAX_BOARD_READ_LIMIT))
-                    .unwrap_or(board::DEFAULT_BOARD_READ_LIMIT);
-                let include_status = input
-                    .get("include_status")
-                    .or_else(|| input.get("status"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let payload = {
+                let (limit, include_status) = board::read_options(&input);
+                let mut payload = {
                     let mut manager = self.manager.write().await;
                     let reader = manager
                         .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
+                    let board = self.caller_board(&manager, &context.state_namespace);
                     manager.fleet_board_read(
-                        &context.state_namespace,
+                        &board,
                         &reader,
                         since,
                         channel.as_deref(),
@@ -15691,6 +15460,22 @@ impl ToolSpec for AgentTool {
                         include_status,
                     )
                 };
+                if include_status
+                    && since == 0
+                    && channel.is_none()
+                    && let Some(config) = &self.runtime.api_config
+                {
+                    let root = self.manager.read().await.caller_project_root(
+                        &context.workspace,
+                        self.runtime.parent_agent_id.as_deref(),
+                    );
+                    board::include_project_notes(
+                        &mut payload,
+                        root,
+                        config.account_profile.clone(),
+                    )
+                    .await;
+                }
                 return ToolResult::json(&payload)
                     .map_err(|error| ToolError::execution_failed(error.to_string()));
             }
@@ -15713,14 +15498,15 @@ impl ToolSpec for AgentTool {
                     let mut manager = self.manager.write().await;
                     let caller = manager
                         .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
-                    let notify = manager.fleet_board_notify(&context.state_namespace);
+                    let board = self.caller_board(&manager, &context.state_namespace);
+                    let notify = manager.fleet_board_notify(&board);
                     (caller, notify)
                 };
                 let mentions_filter = mentions_only.then_some(caller_name.as_str());
                 let (initial_posts, initial_head) = {
                     let manager = self.manager.read().await;
                     manager.fleet_board_matching_posts(
-                        &context.state_namespace,
+                        &self.caller_board(&manager, &context.state_namespace),
                         since,
                         channel.as_deref(),
                         mentions_filter,
@@ -15729,8 +15515,9 @@ impl ToolSpec for AgentTool {
                 };
                 if !initial_posts.is_empty() {
                     let mut manager = self.manager.write().await;
+                    let board = self.caller_board(&manager, &context.state_namespace);
                     let _ = manager.fleet_board_read(
-                        &context.state_namespace,
+                        &board,
                         &caller_name,
                         since,
                         channel.as_deref(),
@@ -15753,8 +15540,9 @@ impl ToolSpec for AgentTool {
                 };
                 {
                     let mut manager = self.manager.write().await;
+                    let board = self.caller_board(&manager, &context.state_namespace);
                     let member = manager.fleet_board_set_member_state(
-                        &context.state_namespace,
+                        &board,
                         &caller_name,
                         self.runtime.parent_agent_id.clone(),
                         None,
@@ -15763,15 +15551,11 @@ impl ToolSpec for AgentTool {
                         board::FleetBoardMemberState::Waiting,
                         Some(parked_on),
                     );
-                    emit_fleet_mailbox_event(
-                        self.runtime.event_tx.as_ref(),
+                    self.emit_board(
                         &context.state_namespace,
+                        &board,
                         MailboxMessage::FleetMemberState {
-                            agent_id: self
-                                .runtime
-                                .parent_agent_id
-                                .clone()
-                                .unwrap_or_else(|| "coordinator".to_string()),
+                            agent_id: self.fleet_caller(),
                             member,
                         },
                     );
@@ -15786,7 +15570,7 @@ impl ToolSpec for AgentTool {
                     {
                         let manager = self.manager.read().await;
                         let (posts, head) = manager.fleet_board_matching_posts(
-                            &context.state_namespace,
+                            &self.caller_board(&manager, &context.state_namespace),
                             since,
                             channel.as_deref(),
                             mentions_filter,
@@ -15818,8 +15602,9 @@ impl ToolSpec for AgentTool {
                 }
                 {
                     let mut manager = self.manager.write().await;
+                    let board = self.caller_board(&manager, &context.state_namespace);
                     let _ = manager.fleet_board_read(
-                        &context.state_namespace,
+                        &board,
                         &caller_name,
                         since,
                         channel.as_deref(),
@@ -15827,7 +15612,7 @@ impl ToolSpec for AgentTool {
                         false,
                     );
                     let member = manager.fleet_board_set_member_state(
-                        &context.state_namespace,
+                        &board,
                         &caller_name,
                         self.runtime.parent_agent_id.clone(),
                         None,
@@ -15836,15 +15621,11 @@ impl ToolSpec for AgentTool {
                         board::FleetBoardMemberState::Working,
                         None,
                     );
-                    emit_fleet_mailbox_event(
-                        self.runtime.event_tx.as_ref(),
+                    self.emit_board(
                         &context.state_namespace,
+                        &board,
                         MailboxMessage::FleetMemberState {
-                            agent_id: self
-                                .runtime
-                                .parent_agent_id
-                                .clone()
-                                .unwrap_or_else(|| "coordinator".to_string()),
+                            agent_id: self.fleet_caller(),
                             member,
                         },
                     );
@@ -15941,9 +15722,10 @@ impl ToolSpec for AgentTool {
                     threads,
                     updated_at_ms: 0,
                 };
-                let (saved_plan, post) = {
+                let saved_plan = {
                     let mut manager = self.manager.write().await;
-                    let saved = manager.fleet_board_set_plan(&context.state_namespace, plan_input);
+                    let board = self.caller_board(&manager, &context.state_namespace);
+                    let saved = manager.fleet_board_set_plan(&board, plan_input);
                     let summary = saved
                         .goal
                         .as_ref()
@@ -15951,7 +15733,7 @@ impl ToolSpec for AgentTool {
                         .or_else(|| saved.title.as_ref().map(|t| format!("Plan: {t}")));
                     let post = summary.map(|body| {
                         manager.fleet_board_post(
-                            &context.state_namespace,
+                            &board,
                             "coordinator".to_string(),
                             None,
                             Vec::new(),
@@ -15959,26 +15741,26 @@ impl ToolSpec for AgentTool {
                             board::FleetBoardPostKind::Plan,
                         )
                     });
-                    (saved, post)
-                };
-                emit_fleet_mailbox_event(
-                    self.runtime.event_tx.as_ref(),
-                    &context.state_namespace,
-                    MailboxMessage::FleetPlanUpdated {
-                        agent_id: "coordinator".to_string(),
-                        plan: saved_plan.clone(),
-                    },
-                );
-                if let Some(post) = post {
-                    emit_fleet_mailbox_event(
-                        self.runtime.event_tx.as_ref(),
+                    self.emit_board(
                         &context.state_namespace,
-                        MailboxMessage::FleetBoardPost {
+                        &board,
+                        MailboxMessage::FleetPlanUpdated {
                             agent_id: "coordinator".to_string(),
-                            post,
+                            plan: saved.clone(),
                         },
                     );
-                }
+                    if let Some(post) = post {
+                        self.emit_board(
+                            &context.state_namespace,
+                            &board,
+                            MailboxMessage::FleetBoardPost {
+                                agent_id: "coordinator".to_string(),
+                                post,
+                            },
+                        );
+                    }
+                    saved
+                };
                 let payload = json!({
                     "action": "plan",
                     "plan": saved_plan,
@@ -16009,7 +15791,7 @@ impl ToolSpec for AgentTool {
                     }
                     _ => (None, raw_model.clone()),
                 };
-                let (target_id, original_display_name) = {
+                let (target_id, held_run) = {
                     let mut manager = self.manager.write().await;
                     manager
                         .ensure_caller_controls_descendant_for_session(
@@ -16022,11 +15804,6 @@ impl ToolSpec for AgentTool {
                     let initial_resolved = manager
                         .resolve_agent_ref_for_session(&context.state_namespace, &agent_ref)
                         .map_err(|err| ToolError::invalid_input(err.to_string()))?;
-                    let original_name = manager
-                        .agents
-                        .get(&initial_resolved)
-                        .map(|a| a.session_name.trim().to_string())
-                        .filter(|s| !s.is_empty());
                     let resolved = manager
                         .continuation_target(&initial_resolved)
                         .unwrap_or(initial_resolved);
@@ -16034,14 +15811,17 @@ impl ToolSpec for AgentTool {
                         .agents
                         .get(&resolved)
                         .is_some_and(|a| a.status == SubAgentStatus::Running);
+                    let mut held_run = None;
                     if is_running {
+                        held_run =
+                            manager.fleet_board_hold_result(&context.state_namespace, &resolved);
                         let _ = manager.interrupt_child(
                             &resolved,
                             self.runtime.parent_agent_id.as_deref(),
                             format!("Switching model to {raw_model}: {reason}"),
                         );
                     }
-                    (resolved, original_name)
+                    (resolved, held_run)
                 };
                 let wait_deadline = Instant::now() + Duration::from_secs(5);
                 loop {
@@ -16071,31 +15851,41 @@ impl ToolSpec for AgentTool {
                 let handoff = format!(
                     "Model switched to {raw_model} (reason: {reason}). Continue your assigned work from where you left off."
                 );
-                let (receipt, post, member) = {
+                let receipt = {
                     let mut manager = self.manager.write().await;
-                    let receipt = manager
-                        .switch_worker_model_for_session(
-                            &context.state_namespace,
-                            Arc::clone(&self.manager),
-                            self.runtime.clone(),
-                            &target_id,
-                            provider_override,
-                            model_override.clone(),
-                            thinking.clone(),
-                            &handoff,
-                        )
-                        .map_err(|err| ToolError::execution_failed(err.to_string()))?;
-                    let display_name = original_display_name
-                        .or_else(|| {
-                            manager
-                                .agents
-                                .get(&target_id)
-                                .map(|a| a.session_name.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                        })
-                        .unwrap_or_else(|| target_id.clone());
-                    let member = manager.fleet_board_set_member_state(
+                    let switched = manager.switch_worker_model_for_session(
                         &context.state_namespace,
+                        Arc::clone(&self.manager),
+                        self.runtime.clone(),
+                        &target_id,
+                        provider_override,
+                        model_override.clone(),
+                        thinking.clone(),
+                        &handoff,
+                    );
+                    let receipt = match switched {
+                        Ok(receipt) => receipt,
+                        Err(error) => {
+                            for message in manager.fleet_board_release_result(
+                                &context.state_namespace,
+                                &target_id,
+                                held_run,
+                            ) {
+                                emit_fleet_mailbox_event(
+                                    self.runtime.event_tx.as_ref(),
+                                    &context.state_namespace,
+                                    message,
+                                );
+                            }
+                            return Err(ToolError::execution_failed(error.to_string()));
+                        }
+                    };
+                    let board =
+                        manager.fleet_board_key(&context.state_namespace, Some(&receipt.agent_id));
+                    let display_name =
+                        manager.fleet_board_resolve_caller_name(Some(&receipt.agent_id));
+                    let member = manager.fleet_board_set_member_state(
+                        &board,
                         &display_name,
                         Some(receipt.agent_id.clone()),
                         None,
@@ -16105,31 +15895,31 @@ impl ToolSpec for AgentTool {
                         None,
                     );
                     let post = manager.fleet_board_post(
-                        &context.state_namespace,
+                        &board,
                         "coordinator".to_string(),
                         None,
                         vec![display_name.clone()],
                         format!("Switched @{display_name} to {raw_model}: {reason}"),
                         board::FleetBoardPostKind::System,
                     );
-                    (receipt, post, member)
+                    self.emit_board(
+                        &context.state_namespace,
+                        &board,
+                        MailboxMessage::FleetMemberState {
+                            agent_id: receipt.agent_id.clone(),
+                            member,
+                        },
+                    );
+                    self.emit_board(
+                        &context.state_namespace,
+                        &board,
+                        MailboxMessage::FleetBoardPost {
+                            agent_id: "coordinator".to_string(),
+                            post,
+                        },
+                    );
+                    receipt
                 };
-                emit_fleet_mailbox_event(
-                    self.runtime.event_tx.as_ref(),
-                    &context.state_namespace,
-                    MailboxMessage::FleetMemberState {
-                        agent_id: receipt.agent_id.clone(),
-                        member,
-                    },
-                );
-                emit_fleet_mailbox_event(
-                    self.runtime.event_tx.as_ref(),
-                    &context.state_namespace,
-                    MailboxMessage::FleetBoardPost {
-                        agent_id: "coordinator".to_string(),
-                        post,
-                    },
-                );
                 let payload = json!({
                     "action": "switch_model",
                     "from_agent_id": target_id,
@@ -16187,10 +15977,6 @@ impl ToolSpec for AgentTool {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ToolError::missing_field("prompt"))?
                 .to_string();
-            let requested_worktree = input
-                .get("worktree")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let fleet_mode_active = self.runtime.fleet_coordination_active();
             let mut workers = Vec::new();
             let mut errors = Vec::new();
@@ -16224,65 +16010,14 @@ impl ToolSpec for AgentTool {
                 .await
                 {
                     Ok((snapshot, _)) => {
-                        let resolved_name = subagent_result_display_name(&snapshot);
-                        if fleet_mode_active {
-                            let role_name = snapshot.agent_type.as_str().to_string();
-                            let model_name = snapshot.model.clone();
-                            let workspace_kind = if requested_worktree {
-                                "worktree".to_string()
-                            } else {
-                                "shared".to_string()
-                            };
-                            let brief_body = format!(
-                                "@{resolved_name} {}",
-                                board::truncate_utf8_bytes(worker_prompt.trim(), 600)
-                            );
-                            let (member, post) = {
-                                let mut manager = self.manager.write().await;
-                                let caller = manager.fleet_board_resolve_caller_name(
-                                    self.runtime.parent_agent_id.as_deref(),
-                                );
-                                let member = manager.fleet_board_set_member_state(
-                                    &context.state_namespace,
-                                    &resolved_name,
-                                    Some(snapshot.agent_id.clone()),
-                                    Some(role_name),
-                                    Some(model_name),
-                                    Some(workspace_kind),
-                                    board::FleetBoardMemberState::Working,
-                                    None,
-                                );
-                                let post = manager.fleet_board_post(
-                                    &context.state_namespace,
-                                    caller,
-                                    None,
-                                    vec![resolved_name.clone()],
-                                    brief_body,
-                                    board::FleetBoardPostKind::Brief,
-                                );
-                                (member, post)
-                            };
-                            emit_fleet_mailbox_event(
-                                self.runtime.event_tx.as_ref(),
-                                &context.state_namespace,
-                                MailboxMessage::FleetMemberState {
-                                    agent_id: snapshot.agent_id.clone(),
-                                    member,
-                                },
-                            );
-                            emit_fleet_mailbox_event(
-                                self.runtime.event_tx.as_ref(),
-                                &context.state_namespace,
-                                MailboxMessage::FleetBoardPost {
-                                    agent_id: self
-                                        .runtime
-                                        .parent_agent_id
-                                        .clone()
-                                        .unwrap_or_else(|| "coordinator".to_string()),
-                                    post,
-                                },
-                            );
-                        }
+                        let resolved_name = if fleet_mode_active {
+                            self.manager
+                                .read()
+                                .await
+                                .fleet_board_resolve_caller_name(Some(&snapshot.agent_id))
+                        } else {
+                            subagent_result_display_name(&snapshot)
+                        };
                         workers.push(json!({
                             "name": resolved_name,
                             "agent_id": snapshot.agent_id,
@@ -16311,16 +16046,6 @@ impl ToolSpec for AgentTool {
         }
         let mut runtime = self.runtime.clone();
         runtime.context.execution.child_activation = context.execution.child_activation.clone();
-        let raw_prompt_for_board = input
-            .get("prompt")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let requested_worktree = input
-            .get("worktree")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let fleet_mode_active = self.runtime.fleet_coordination_active();
         let (snapshot, _spawn_metadata) = spawn_subagent_from_input(
             input,
             self.manager.clone(),
@@ -16331,64 +16056,6 @@ impl ToolSpec for AgentTool {
             None,
         )
         .await?;
-        if fleet_mode_active {
-            let worker_name = subagent_result_display_name(&snapshot);
-            let role_name = snapshot.agent_type.as_str().to_string();
-            let model_name = snapshot.model.clone();
-            let workspace_kind = if requested_worktree {
-                "worktree".to_string()
-            } else {
-                "shared".to_string()
-            };
-            let brief_body = format!(
-                "@{worker_name} {}",
-                board::truncate_utf8_bytes(raw_prompt_for_board.trim(), 600)
-            );
-            let (member, post) = {
-                let mut manager = self.manager.write().await;
-                let caller = manager
-                    .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
-                let member = manager.fleet_board_set_member_state(
-                    &context.state_namespace,
-                    &worker_name,
-                    Some(snapshot.agent_id.clone()),
-                    Some(role_name),
-                    Some(model_name),
-                    Some(workspace_kind),
-                    board::FleetBoardMemberState::Working,
-                    None,
-                );
-                let post = manager.fleet_board_post(
-                    &context.state_namespace,
-                    caller,
-                    None,
-                    vec![worker_name.clone()],
-                    brief_body,
-                    board::FleetBoardPostKind::Brief,
-                );
-                (member, post)
-            };
-            emit_fleet_mailbox_event(
-                self.runtime.event_tx.as_ref(),
-                &context.state_namespace,
-                MailboxMessage::FleetMemberState {
-                    agent_id: snapshot.agent_id.clone(),
-                    member,
-                },
-            );
-            emit_fleet_mailbox_event(
-                self.runtime.event_tx.as_ref(),
-                &context.state_namespace,
-                MailboxMessage::FleetBoardPost {
-                    agent_id: self
-                        .runtime
-                        .parent_agent_id
-                        .clone()
-                        .unwrap_or_else(|| "coordinator".to_string()),
-                    post,
-                },
-            );
-        }
         let worker_record = {
             let manager = self.manager.read().await;
             manager.get_worker_record_for_session(&context.state_namespace, &snapshot.agent_id)
@@ -17190,6 +16857,10 @@ async fn spawn_subagent_from_input(
     if !inherit_session_route && exact_fleet_binding.is_none() {
         refresh_spawn_route_sources(&mut runtime);
     }
+    let board_brief = input
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(|text| board::truncate_utf8_bytes(text.trim(), 600));
     let mut spawn_request = parse_spawn_request(&input)?;
     spawn_request.max_steps = None;
     spawn_request.wall_time = None;
@@ -17412,6 +17083,15 @@ async fn spawn_subagent_from_input(
     apply_spawn_write_authority(&mut child_runtime, &spawn_request);
     profile_limits::narrow_runtime(&mut child_runtime, profile_member.as_ref());
     let write_capable = spawn_request_is_write_capable(&spawn_request);
+    let board_launch = (child_runtime.fleet_coordination_active()
+        && (workflow_identity.is_some() || response_schema.is_none()))
+    .then(|| {
+        fleet_board::FleetBoardLaunch::new(
+            &runtime,
+            spawn_request.worktree.is_some(),
+            board_brief.unwrap_or_default(),
+        )
+    });
     child_runtime.workflow_response_schema = response_schema.filter(|_| !write_capable);
     let write_claim = write_capable.then(|| WriteScopeClaim {
         owner: String::new(),
@@ -17644,6 +17324,9 @@ async fn spawn_subagent_from_input(
                     commit_resident_lease(lease_key, &result.agent_id);
                 }
                 pending_worktree.0 = None;
+                if let Some(launch) = board_launch {
+                    launch.register(&mut manager_guard, &result);
+                }
                 Ok(result)
             }
             Err(error) => {
@@ -20701,7 +20384,7 @@ fn parse_optional_u64(input: &Value, keys: &[&str]) -> Result<Option<u64>, ToolE
 ///
 /// A deny-list handed over as a bare string used to vanish without a word,
 /// which silently *widened* the child's authority. Entries are trimmed and
-/// de-duplicated; blanks are dropped.
+/// de-duplicated. Only an actual empty allowlist requests a tool-free child.
 fn parse_tool_name_list(input: &Value, key: &str) -> Result<Option<Vec<String>>, ToolError> {
     let Some(value) = input.get(key).filter(|value| !value.is_null()) else {
         return Ok(None);
@@ -20718,6 +20401,11 @@ fn parse_tool_name_list(input: &Value, key: &str) -> Result<Option<Vec<String>>,
         if !trimmed.is_empty() && !tools.iter().any(|existing| existing == trimmed) {
             tools.push(trimmed.to_string());
         }
+    }
+    if key == "allowed_tools" && !array.is_empty() && tools.is_empty() {
+        return Err(ToolError::invalid_input(
+            "allowed_tools contains only blank names.",
+        ));
     }
     Ok(Some(tools))
 }
@@ -24269,50 +23957,33 @@ fn reject_subagent_terminal_takeover(name: &str, input: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the effective allowed-tools list for a child.
-///
-/// **v0.6.6 default: full inheritance.** Returning `Ok(None)` means the
-/// child sees the same tool surface as the parent's Agent mode — every
-/// family including `with_subagent_tools` so it can recurse. The narrowing
-/// path (`Ok(Some(list))`) is only used by:
-/// - `Custom` agent types (which require an explicit list).
-/// - Callers that pass `explicit_tools` (advanced / legacy use).
-///
-/// `allow_shell = false` no longer narrows the tool LIST — the child's
-/// registry simply doesn't register shell tools, which has the same
-/// effect without papering over the parent's choice with a deny-list.
+/// Resolve the effective allowed-tools list for a child. Custom roles require
+/// a non-empty list. Other roles inherit when the list is omitted.
 fn build_allowed_tools(
     agent_type: &FleetRole,
     explicit_tools: Option<Vec<String>>,
     _allow_shell: bool,
 ) -> Result<Option<Vec<String>>> {
-    if let Some(tools) = explicit_tools {
-        let mut deduped = Vec::new();
-        for tool in tools {
-            let name = tool.trim();
-            if !name.is_empty() && !deduped.iter().any(|existing: &String| existing == name) {
-                deduped.push(name.to_string());
-            }
-        }
-        if matches!(agent_type, FleetRole::Custom) && deduped.is_empty() {
-            return Err(anyhow!(
-                "Custom sub-agent requires a non-empty allowed_tools list"
-            ));
-        }
-        return Ok(Some(deduped));
-    }
-
-    if matches!(agent_type, FleetRole::Custom) {
+    if matches!(agent_type, FleetRole::Custom) && explicit_tools.as_ref().is_none_or(Vec::is_empty)
+    {
         return Err(anyhow!(
             "Custom sub-agent requires a non-empty allowed_tools list"
         ));
     }
-
-    // Default: full registry inheritance from the parent. The child sees every
-    // tool the parent has, including the sub-agent management family. The
-    // registry execution guard still blocks approval-gated tools unless the
-    // parent runtime is auto-approved.
-    Ok(None)
+    let Some(tools) = explicit_tools else {
+        return Ok(None);
+    };
+    let mut deduped = Vec::new();
+    for tool in &tools {
+        let name = tool.trim();
+        if !name.is_empty() && !deduped.iter().any(|existing: &String| existing == name) {
+            deduped.push(name.to_string());
+        }
+    }
+    if !tools.is_empty() && deduped.is_empty() {
+        return Err(anyhow!("allowed_tools contains only blank names."));
+    }
+    Ok(Some(deduped))
 }
 
 /// Render a sub-agent model failure with its full error chain. `to_string()`
@@ -24688,12 +24359,26 @@ const VERIFIER_AGENT_INTRO: &str = concat!(
 
 // === Tests ===
 
+#[test]
+fn blank_tool_names_do_not_request_a_tool_free_child() {
+    let parse =
+        |tools: Value| parse_tool_name_list(&json!({"allowed_tools":tools}), "allowed_tools");
+    assert!(parse(json!([" ", "\t"])).is_err());
+    assert!(parse(json!([])).unwrap().is_some_and(|v| v.is_empty()));
+    let blank = Some(vec![" ".into()]);
+    assert!(build_allowed_tools(&FleetRole::Worker, blank, true).is_err());
+}
+
 #[cfg(test)]
 mod budget_handback_tests;
 #[cfg(test)]
 mod completion_usage_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod fleet_board_tests;
+#[cfg(test)]
+mod fleet_mission_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -25861,6 +25546,7 @@ pub async fn start_fleet_member(
         "name": start.member_id,
         "prompt": start.prompt,
     });
+    let runtime = runtime.with_fleet_coordination(true);
     let (result, _) = spawn_subagent_from_input(
         input,
         Arc::clone(&manager),

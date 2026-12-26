@@ -49,7 +49,7 @@ pub fn execute(contexts: CommandContexts<'_>, _arg: Option<&str>) -> CommandResu
     CommandResult::message(format_status(&status.snapshot(), &messages))
 }
 
-/// Models.dev live-layer freshness: source, row count, and age (#4187).
+/// Public model list freshness: row count and age (#4187).
 fn catalog_summary(view: &ConfigStatusView, locale: &Messages) -> Option<String> {
     let st = &view.catalog;
     let mut out = tr(

@@ -110,7 +110,7 @@ Auto-Review 是一种权限姿态：Codewhale 自己审核每一次工具调用�
 
 本页中的“无人值守”指 `Background`、`Headless`，或任何 `owner_present` 为假的回合。
 
-**你在场时。** 由别的东西强制产生的提示会弹出正常的审批卡片，而不是被跳过或失败关闭：带类型的 `permissions.toml` `ask` 规则、回答 `ask` 的 `tool_call_before` 钩子、Computer Use 同意与脚本卡片这类仅限提示的工具，以及需要人参与的仓库保护规则拦截。例外是硬阻断（`hidden_unicode` 或配置的 `auto_review.block` 规则）。在运行时线程上，只有所有者的界面（`desktop`、`tui` 或 `web`）可以回答这类卡片。
+**你在场时。** 由别的东西强制产生的提示会弹出正常的审批卡片，而不是被跳过或失败关闭：带类型的 `permissions.toml` `ask` 规则、回答 `ask` 的 `tool_call_before` 钩子、Computer Use 同意与脚本卡片这类仅限提示的工具，以及需要人参与的仓库保护规则拦截。例外是硬阻断（`hidden_unicode` 或配置的 `auto_review.block` 规则）。在运行时线程上，只有所有者的界面（`desktop`、`tui` 或 `web`）或登录了所有者账号的已关联设备可以回答这类卡片。已关联设备可以拒绝；远程审批开启时，也可以仅允许本次。
 
 **你不在场时。** 绝不弹出审批卡片。强制提示会点名该规则被拒绝，且不登记待决审批；需要人参与的仓库保护规则拦截则直接阻断。
 

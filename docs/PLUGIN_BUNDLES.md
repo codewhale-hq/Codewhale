@@ -221,8 +221,8 @@ The accept/reject behavior is deliberately loud, never silent:
   `capabilities.filesystem_roots`, or
   `capabilities.lifecycle_mutation = true`) parses and is validated like any
   component (contained, present, link-free). It is counted in the inventory,
-  hashed into the capability receipt, shown in review and `/plugin show` as
-  inactive, and never executed (for `native`, only while the plugin host
+  hashed into the capability receipt, shown in review and
+  `/plugin show <name> details` as inactive, and never executed (for `native`, only while the plugin host
   flag is off). A reviewed, trusted, applicable mixed bundle
   can still be enabled: supported declarative components become active, and
   the inactive surfaces stay named as inactive.
@@ -264,12 +264,15 @@ Use the in-session command surface:
 /plugin list
 /plugin validate example
 /plugin show example
+/plugin show example details
 /plugin enable example
 ```
 
-The first `enable` opens a review showing source, component inventory,
-requested permissions, sanitized MCP endpoints, full content and capability
-hashes, and inactive declarations. It also prints an exact confirmation:
+The first `enable` opens a two-page review. Page one says in plain words what
+the bundle does, what it adds and everything it can access. Page two has the
+source, component inventory, requested permissions, sanitized MCP endpoints,
+full content and capability hashes, and inactive declarations. Confirming either
+page runs the same exact command:
 
 ```text
 /plugin trust example <full-content-sha256>.<full-capability-sha256>
@@ -486,6 +489,7 @@ and renders every candidate with an honest install plan:
 /plugin marketplace list                # catalogs + candidates + diagnostics
 /plugin marketplace show <name>          # one catalog in detail
 /plugin marketplace remove <name>        # forget a catalog (plugins unaffected)
+/plugin marketplace preview <catalog> <candidate>
 /plugin marketplace install <catalog> <candidate>
 ```
 

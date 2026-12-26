@@ -15,7 +15,8 @@ pub(crate) async fn spawn_kernel(
 ) -> Result<PythonRuntime, String> {
     let interpreter = codewhale_dependencies::Python::resolve().ok_or(NO_INTERPRETER)?;
     let (program, fixed_args) = codewhale_dependencies::split_interpreter_spec(&interpreter);
-    PythonRuntime::spawn(context, round_timeout, |kernel_args| {
+    let mut sandbox = None;
+    let mut runtime = PythonRuntime::spawn(context, round_timeout, |kernel_args| {
         let mut args = fixed_args;
         args.extend(kernel_args);
         crate::tools::shell::sandboxed_runner_command(
@@ -25,7 +26,19 @@ pub(crate) async fn spawn_kernel(
             &tool_context.workspace,
             codewhale_repl::INLINE_ROUND_TIMEOUT,
         )
+        .map(|prepared| {
+            let (command, held) = prepared.into_parts();
+            sandbox = held;
+            command
+        })
         .map_err(|error| error.to_string())
     })
-    .await
+    .await?;
+    if let Some(sandbox) = sandbox {
+        let mut sandbox = Some(sandbox);
+        runtime.check_after_rounds(Box::new(move || {
+            crate::tools::shell::running_sandbox_notice(&mut sandbox)
+        }));
+    }
+    Ok(runtime)
 }

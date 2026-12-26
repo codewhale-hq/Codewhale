@@ -1,5 +1,29 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct McpCallBinding {
+    pub always: Option<u64>,
+    pub sign_in: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct McpSignIns {
+    servers: HashMap<String, u64>,
+    tools: HashMap<String, u64>,
+}
+
+impl McpSignIns {
+    pub(crate) fn of(&self, name: &str, named_server: Option<&str>) -> Option<u64> {
+        match name {
+            "mcp_read_resource" | "read_mcp_resource" | "mcp_get_prompt" => {
+                self.servers.get(named_server?)
+            }
+            _ => self.tools.get(name),
+        }
+        .copied()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct McpReadScope {
     ancestors: Vec<PathBuf>,
@@ -91,6 +115,7 @@ impl McpPool {
         self.last_mtimes.clone_from(&fresh.last_mtimes);
         self.config_hash = fresh.config_hash;
         self.config = config.clone();
+        self.skipped_servers.clone_from(&fresh.skipped_servers);
         self.abort_background_connects();
         let generation = self.catalog_generation.fetch_add(1, Ordering::SeqCst) + 1;
         for connection in self.connections.values_mut() {
@@ -385,6 +410,32 @@ impl McpPool {
                 while self.background_connects.try_join_next().is_some() {}
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_sign_in(&mut self, server: &str, sign_in: u64) {
+        if let Some(connection) = self.connections.get_mut(server) {
+            connection.sign_in = Some(sign_in);
+        }
+    }
+
+    pub(crate) fn sign_ins(&self) -> McpSignIns {
+        let mut sign_ins = McpSignIns::default();
+        for (server, connection) in &self.connections {
+            let Some(sign_in) = connection.sign_in else {
+                continue;
+            };
+            sign_ins.servers.insert(server.clone(), sign_in);
+            for tool in connection.tools() {
+                let name = format!("mcp_{server}_{}", tool.name);
+                sign_ins.tools.insert(name, sign_in);
+            }
+        }
+        sign_ins
+    }
+
+    pub(crate) fn sign_in_of(&self, name: &str, named_server: Option<&str>) -> Option<u64> {
+        self.sign_ins().of(name, named_server)
     }
 
     pub fn set_network_policy(&mut self, policy: Option<NetworkPolicyDecider>) {

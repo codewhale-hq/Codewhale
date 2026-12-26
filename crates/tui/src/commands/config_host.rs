@@ -40,7 +40,6 @@ pub(crate) fn config_action_to_app_action(action: ConfigAction) -> AppAction {
         ConfigAction::StartXaiDeviceLogin => AppAction::StartXaiDeviceLogin,
         ConfigAction::StartChatgptPkceLogin => AppAction::StartChatgptPkceLogin,
         ConfigAction::StartChatgptRevoke => AppAction::StartChatgptRevoke,
-        ConfigAction::StartOrcarouterPkceLogin => AppAction::StartOrcarouterPkceLogin,
         ConfigAction::StartOrcarouterRevoke => AppAction::StartOrcarouterRevoke,
         ConfigAction::OpenConfigView => AppAction::OpenConfigView,
         ConfigAction::OpenModePicker => AppAction::OpenModePicker,
@@ -49,6 +48,10 @@ pub(crate) fn config_action_to_app_action(action: ConfigAction) -> AppAction {
         ConfigAction::OpenThemePicker => AppAction::OpenThemePicker,
         ConfigAction::OpenStatusPicker => AppAction::OpenStatusPicker,
         ConfigAction::OpenProviderPicker => AppAction::OpenProviderPicker,
+        ConfigAction::OpenProviderKeys => AppAction::OpenProviderKeys,
+        ConfigAction::OpenProviderSetup { provider } => AppAction::OpenProviderSetup {
+            provider: Some(ProviderId::from(provider.0)),
+        },
         ConfigAction::StartPluginLogin { provider } => AppAction::StartPluginLogin { provider },
         ConfigAction::StartPluginLogout { provider } => AppAction::StartPluginLogout { provider },
         ConfigAction::SetWorkspaceTrust { trusted, save } => {
@@ -106,7 +109,6 @@ pub(crate) fn app_action_to_config_action(action: AppAction) -> Option<ConfigAct
         AppAction::StartXaiDeviceLogin => ConfigAction::StartXaiDeviceLogin,
         AppAction::StartChatgptPkceLogin => ConfigAction::StartChatgptPkceLogin,
         AppAction::StartChatgptRevoke => ConfigAction::StartChatgptRevoke,
-        AppAction::StartOrcarouterPkceLogin => ConfigAction::StartOrcarouterPkceLogin,
         AppAction::StartOrcarouterRevoke => ConfigAction::StartOrcarouterRevoke,
         AppAction::OpenConfigView => ConfigAction::OpenConfigView,
         AppAction::OpenModePicker => ConfigAction::OpenModePicker,
@@ -114,6 +116,7 @@ pub(crate) fn app_action_to_config_action(action: AppAction) -> Option<ConfigAct
         AppAction::OpenThemePicker => ConfigAction::OpenThemePicker,
         AppAction::OpenStatusPicker => ConfigAction::OpenStatusPicker,
         AppAction::OpenProviderPicker => ConfigAction::OpenProviderPicker,
+        AppAction::OpenProviderKeys => ConfigAction::OpenProviderKeys,
         AppAction::StartPluginLogin { provider } => ConfigAction::StartPluginLogin { provider },
         AppAction::StartPluginLogout { provider } => ConfigAction::StartPluginLogout { provider },
         AppAction::SetWorkspaceTrust { trusted, save } => {

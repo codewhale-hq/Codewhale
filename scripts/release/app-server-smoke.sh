@@ -26,6 +26,7 @@
 #   '-' replaced by '_', e.g. SMOKE_MODEL_XIAOMI_MIMO=mimo-7b.
 
 set -euo pipefail
+export CODEWHALE_TELEMETRY=0
 
 PASS=0
 FAIL=0

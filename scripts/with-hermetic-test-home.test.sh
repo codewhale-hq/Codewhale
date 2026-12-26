@@ -23,6 +23,7 @@ run_fixture() {
     DEEPSEEK_HOME="$fixture/outer/legacy-home" \
     CODEX_HOME="$fixture/outer/codex" \
     OPENAI_API_KEY=synthetic-outer-key \
+    CODEWHALE_TELEMETRY_ENDPOINT=https://collector.invalid/v1/telemetry \
     RUST_MIN_STACK="$fixture_stack" \
     CARGO_HOME="$fixture/cargo" RUSTUP_HOME="$fixture/rustup" \
     TEST_FIXTURE="$fixture" TEST_TOOLCHAIN="$fixture/toolchain" \
@@ -54,6 +55,8 @@ run_isolated sh -c '
   test -d "$XDG_CONFIG_HOME"
   test -d "$CODEX_HOME"
   test -z "$OPENAI_API_KEY"
+  test -n "${CODEWHALE_TELEMETRY_ENDPOINT+x}"
+  test -z "$CODEWHALE_TELEMETRY_ENDPOINT"
   test "$RUST_MIN_STACK" = 20971520
   test "$CARGO_HOME" = "$1/cargo"
   test "$RUSTUP_HOME" = "$1/rustup"

@@ -80,12 +80,27 @@ pub(super) fn handle_tool_call_started(
         return;
     }
 
-    if semantic_name == "task_shell_wait"
-        && let Some(task_id) = plain_shell_poll_task_id(input)
-        && has_shell_origin_row(app, task_id)
-    {
-        app.ignored_tool_calls.insert(id, input.clone());
-        return;
+    if semantic_name == "task_shell_wait" {
+        let origin =
+            plain_shell_poll_task_id(input).and_then(|task| shell_origin_command(app, task));
+        let folded = origin.is_some();
+        let target = origin
+            .or_else(|| {
+                let task = input.get("task_id")?.as_str()?;
+                let summary = &app
+                    .task_panel
+                    .iter()
+                    .find(|entry| entry.id == task)?
+                    .prompt_summary;
+                Some(summary.strip_prefix("shell: ").unwrap_or(summary))
+            })
+            .and_then(super::model_wait::shell_target);
+        app.model_wait
+            .queue_shell_poll(&id, app.turn_started_at, input, target);
+        if folded {
+            app.ignored_tool_calls.insert(id, input.clone());
+            return;
+        }
     }
 
     if is_exec_tool(semantic_name) {
@@ -414,6 +429,9 @@ pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, act
 }
 
 pub(crate) fn handle_tool_execution_started(app: &mut App, tool_id: &str) {
+    if app.model_wait.begin_shell_poll(tool_id) {
+        app.needs_redraw = true;
+    }
     if let Some(&(virtual_index, entry_idx)) = app.exploring_entries.get(tool_id) {
         let changed = if let Some(HistoryCell::Tool(ToolCell::Exploring(explore))) =
             app.cell_at_virtual_index_mut(virtual_index)
@@ -870,6 +888,7 @@ pub(super) fn handle_tool_call_complete(
     name: &str,
     result: &Result<ToolResult, ToolError>,
 ) {
+    app.model_wait.finish_shell_poll(id);
     let ignored_input = app.ignored_tool_calls.remove(id);
     if let Some(input) = ignored_input.as_ref()
         && tool_status_from_result(result) != ToolStatus::Failed
@@ -1834,14 +1853,17 @@ fn plain_shell_poll_task_id(input: &serde_json::Value) -> Option<&str> {
         .filter(|task_id| !task_id.trim().is_empty())
 }
 
-fn has_shell_origin_row(app: &App, task_id: &str) -> bool {
-    (0..app.virtual_cell_count()).any(|index| {
-        matches!(
-            app.cell_at_virtual_index(index),
+fn shell_origin_command<'a>(app: &'a App, task_id: &str) -> Option<&'a str> {
+    (0..app.virtual_cell_count())
+        .rev()
+        .find_map(|index| match app.cell_at_virtual_index(index) {
             Some(HistoryCell::Tool(ToolCell::Exec(exec)))
-                if exec.interaction.is_none() && exec.shell_task_id.as_deref() == Some(task_id)
-        )
-    })
+                if exec.interaction.is_none() && exec.shell_task_id.as_deref() == Some(task_id) =>
+            {
+                Some(exec.command.as_str())
+            }
+            _ => None,
+        })
 }
 
 pub(super) fn refreshes_workspace_context_on_completion(name: &str) -> bool {

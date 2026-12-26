@@ -461,6 +461,8 @@ pub struct ThreadRecord {
     pub pull_request: Option<ThreadPullRequestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_role: Option<crate::session_roles::SessionRole>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_turns_ask: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -691,25 +693,6 @@ impl std::fmt::Display for StaleSessionBinding {
 }
 
 impl std::error::Error for StaleSessionBinding {}
-
-/// The session document a Runtime thread writes under when nothing bound it
-/// to one yet (#6144).
-///
-/// A Runtime thread's engine used to mint a random conversation id every time
-/// it was loaded, so everything it kept under its session directory —
-/// compaction transfers, background-shell evidence, truncation spills — went
-/// to a directory no document would ever name, and even the thread lost it at
-/// the next load. Exporting the thread (`POST /v1/sessions`) minted yet
-/// another id. Deriving the id from the thread makes all three agree, and
-/// makes the export idempotent: a retry after a crash between "save the
-/// document" and "bind the checkpoint" finds the document it already wrote.
-pub fn thread_session_id(thread_id: &str) -> String {
-    // The thread's own id: the same id its engine runs under (see
-    // `ensure_engine_loaded`, #6621), so the export, the engine's session
-    // directory and the thread all name one conversation, and the export
-    // stays idempotent because the id is fixed by the thread.
-    thread_id.to_string()
-}
 
 /// Stored item correlation is a projection of the existing history identity.
 /// Explicit executions never fall back to legacy provider ids. New non-model
@@ -2781,16 +2764,32 @@ impl RuntimeThreadStore {
     }
 
     /// Persist a goal the model created mid-turn through `create_goal`, but
-    /// only when the thread still has no durable goal: a concurrent explicit
-    /// PUT/DELETE is the newer revision and always wins. Returns the adopted
-    /// goal_id when this call created the record, `None` otherwise.
-    fn create_goal_from_snapshot_if_absent(
+    /// only when the durable goal is still the one the turn was admitted with
+    /// and that goal is absent or complete: a concurrent explicit PUT/DELETE
+    /// is the newer revision and always wins. Returns the adopted goal_id when
+    /// this call created the record, `None` otherwise.
+    fn adopt_goal_from_snapshot(
         &self,
         thread_id: &str,
+        admitted_goal_id: Option<&str>,
         snapshot: &crate::tools::goal::GoalSnapshot,
     ) -> Result<Option<String>> {
+        if !snapshot.is_active()
+            || (admitted_goal_id.is_some()
+                && (snapshot.goal_id.is_none() || snapshot.goal_id.as_deref() == admitted_goal_id))
+        {
+            return Ok(None);
+        }
         let _guard = self.goal_mutation.lock();
-        if !snapshot.is_active() || self.load_goal(thread_id)?.is_some() {
+        let replaceable = match (self.load_goal(thread_id)?, admitted_goal_id) {
+            (None, None) => true,
+            (Some(goal), Some(admitted)) => {
+                goal.goal_id == admitted
+                    && goal.status == codewhale_protocol::ThreadGoalStatus::Complete
+            }
+            _ => false,
+        };
+        if !replaceable {
             return Ok(None);
         }
         let Some(objective) = snapshot
@@ -7088,6 +7087,7 @@ pub mod thread_graph;
 mod turn_artifacts;
 mod turn_index;
 pub use pull_request::{ThreadPullRequestRef, ThreadPullRequestState};
+pub use thread_graph::thread_session_id;
 pub use turn_artifacts::{
     FileChangeKind, TurnArtifactKind, TurnArtifactRef, TurnWorkspaceArtifacts, TurnWorkspaceReason,
     TurnWorkspaceState,

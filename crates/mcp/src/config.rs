@@ -212,6 +212,8 @@ pub struct McpServerConfig {
     /// Only the runtime registration boundary can attach this provenance.
     #[serde(skip)]
     pub runtime_added: bool,
+    #[serde(skip)]
+    pub desktop_browser_verified: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]

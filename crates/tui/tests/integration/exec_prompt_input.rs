@@ -79,7 +79,7 @@ async fn run_exec(server: &MockServer, exec_args: &[&str], stdin: Stdin) -> Outc
     std::fs::create_dir_all(home.path().join(".codewhale")).expect("config dir");
 
     let mut command = Command::new(crate::binary::codewhale());
-    command.env_clear();
+    command.env_clear().env("CODEWHALE_TELEMETRY", "0");
     for key in ["PATH", "TMPDIR", "TERM", "LANG", "LC_ALL"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -254,4 +254,53 @@ async fn piped_stdin_is_appended_to_the_prompt_and_is_the_prompt_alone() {
     let alone = run_exec(&server, &[], Stdin::Bytes("summarize the pipe prompt\n")).await;
     assert!(alone.success, "stderr:\n{}", alone.stderr);
     assert!(alone.dispatched.contains("summarize the pipe prompt"));
+}
+
+#[test]
+fn exec_with_no_model_connected_stops_with_a_valid_receipt() {
+    let workspace = TempDir::new().expect("workspace");
+    let home = TempDir::new().expect("home");
+    let config = home.path().join(".codewhale").join("config.toml");
+    std::fs::create_dir_all(config.parent().expect("config dir")).expect("config dir");
+    std::fs::write(
+        &config,
+        "[providers.openrouter]\napi_key = \"fixture-not-a-key\"\n",
+    )
+    .expect("key without a provider line");
+    let mut command = Command::new(crate::binary::codewhale());
+    command.env_clear();
+    for key in ["PATH", "TMPDIR", "TERM", "LANG", "LC_ALL"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let output = command
+        .current_dir(workspace.path())
+        .arg("--workspace")
+        .arg(workspace.path())
+        .args(["--no-project-config", "exec", "--json", "say hello"])
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("CODEWHALE_CONFIG_PATH", &config)
+        .env("CODEWHALE_SECRET_BACKEND", "file")
+        .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
+        .env("CODEWHALE_DISABLE_CLOUD_FACTS", "1")
+        .env("CODEWHALE_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run codewhale exec");
+    assert!(!output.status.success());
+    let receipt: Value =
+        serde_json::from_slice(&output.stdout).expect("stdout is one JSON receipt");
+    assert!(
+        receipt.to_string().contains("No model is connected"),
+        "{receipt}"
+    );
+    assert!(
+        receipt
+            .to_string()
+            .contains("codewhale --provider <provider> exec"),
+        "{receipt}"
+    );
 }

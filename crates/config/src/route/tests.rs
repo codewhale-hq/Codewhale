@@ -62,6 +62,54 @@ fn models_dev_route_resolver() -> RouteResolver {
     RouteResolver::from_offerings(offerings)
 }
 
+#[test]
+fn a_paid_model_name_is_never_sent_as_the_free_variant() {
+    let resolver_listing = |ids: &[&str]| {
+        let models: serde_json::Map<String, serde_json::Value> = ids
+            .iter()
+            .map(|id| {
+                let row = serde_json::json!({
+                    "id": id,
+                    "canonical_model_id": "vendor/model",
+                    "modalities": { "input": ["text"], "output": ["text"] },
+                    "limit": { "context": 128000, "output": 32768 }
+                });
+                ((*id).to_string(), row)
+            })
+            .collect();
+        let raw = serde_json::json!({ "providers": { "openrouter": { "models": models } } });
+        let catalog = ModelsDevCatalog::parse_json(&raw.to_string()).expect("fixture parses");
+        RouteResolver::from_offerings(
+            catalog
+                .provider_offerings("openrouter")
+                .expect("openrouter offerings"),
+        )
+    };
+    for (listed, asked, wire) in [
+        (&["vendor/model:free"][..], "vendor/model", "vendor/model"),
+        (&["vendor/model:free"][..], "Vendor/Model", "Vendor/Model"),
+        (
+            &["vendor/model:free"][..],
+            "vendor/model:free",
+            "vendor/model:free",
+        ),
+        (
+            &["vendor/model:free", "vendor/model"][..],
+            "vendor/model",
+            "vendor/model",
+        ),
+    ] {
+        let out = resolver_listing(listed)
+            .resolve(&req(Some(ProviderKind::Openrouter), Some(asked)))
+            .unwrap_or_else(|e| panic!("{asked} should resolve: {e}"));
+        assert_eq!(
+            out.wire_model_id().as_str(),
+            wire,
+            "{asked} among {listed:?}"
+        );
+    }
+}
+
 /// Concentrate ids pass through verbatim (plain catalog id, upstream
 /// `provider/model` pin) and only the gateway's own `concentrate/` namespace
 /// is stripped, so `concentrate/auto` reaches the gateway's `auto` router

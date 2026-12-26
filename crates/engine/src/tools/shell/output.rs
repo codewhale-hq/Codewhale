@@ -192,6 +192,16 @@ impl BoundedOutputAccumulator {
         Ok(())
     }
 
+    /// Add a sentence from Codewhale itself after the command's own output.
+    fn append_notice(&mut self, notice: &str) {
+        if let Some(temp) = self.temp.as_mut()
+            && let Err(error) = temp.write_all(notice.as_bytes())
+        {
+            self.stream_error = Some(error.to_string());
+        }
+        self.append_decoded(notice.as_bytes());
+    }
+
     pub(super) fn record_error(&mut self, error: &io::Error) {
         self.stream_error = Some(error.to_string());
     }
@@ -1074,6 +1084,73 @@ pub(super) fn tail_text(text: &str, max_chars: usize) -> String {
     format!("...{tail}")
 }
 
+/// Sentences about what a sandboxed program did to Git metadata, ready to
+/// follow the program's own output.
+pub(super) fn sandbox_notice(
+    sandbox: &mut Option<codewhale_sandbox::ScratchDir>,
+) -> Option<String> {
+    notice_text(&sandbox.take()?.finish())
+}
+
+/// The same for a program that keeps running.
+pub fn running_sandbox_notice(
+    sandbox: &mut Option<codewhale_sandbox::ScratchDir>,
+) -> Option<String> {
+    notice_text(&sandbox.as_mut()?.check())
+}
+
+/// The notices that ended up in the output of a finished job.
+pub fn sandbox_notices_in(output: &str) -> String {
+    let notices: Vec<String> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("[Codewhale] "))
+        .map(str::to_string)
+        .collect();
+    notice_text(&notices).unwrap_or_default()
+}
+
+fn notice_text(notices: &[String]) -> Option<String> {
+    (!notices.is_empty()).then(|| format!("\n[Codewhale] {}\n", notices.join("\n[Codewhale] ")))
+}
+
+pub(super) fn with_sandbox_notices(
+    result: anyhow::Result<super::ShellResult>,
+    env: &mut codewhale_sandbox::ExecEnv,
+) -> anyhow::Result<super::ShellResult> {
+    let Some(notice) = sandbox_notice(&mut env.scratch) else {
+        return result;
+    };
+    match result {
+        Ok(mut result) => {
+            result.stderr_len += notice.len();
+            result.stderr.push_str(&notice);
+            Ok(result)
+        }
+        Err(error) => {
+            let message = format!("{error}{notice}");
+            Err(error.context(message))
+        }
+    }
+}
+
+impl super::BackgroundShell {
+    pub(super) fn finish_sandbox(&mut self) {
+        let Some(notice) = sandbox_notice(&mut self.scratch) else {
+            return;
+        };
+        self.stdout_buffer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .append(notice.as_bytes());
+        if let Some(output) = &self.bounded_output {
+            output
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append_notice(&notice);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1085,6 +1162,25 @@ mod tests {
     };
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn notices_are_found_after_the_output_of_a_job() {
+        let notice = super::notice_text(&["One.".to_string(), "Two.".to_string()]).expect("text");
+        let output = format!("running{notice}");
+        assert_eq!(super::sandbox_notices_in(&output), notice);
+        assert_eq!(super::sandbox_notices_in("running\n"), "");
+    }
+
+    #[test]
+    fn a_cancelled_tool_stays_cancelled_with_a_notice() {
+        use crate::tools::spec::ToolError;
+        let error =
+            super::super::error_with_notice(ToolError::cancelled("stopped"), Some(" Look."));
+        assert!(
+            matches!(&error, ToolError::Cancelled { message } if message == "stopped Look."),
+            "{error:?}"
+        );
+    }
 
     struct TestArtifactRootGuard {
         _lock: std::sync::MutexGuard<'static, ()>,

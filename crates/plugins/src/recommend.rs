@@ -157,7 +157,8 @@ pub fn idle_and_catalog_keyword_matches(
 
 /// True when a catalog entry's `when.os` (if any) admits `os`. Binary gates
 /// are left to install review: the binary may arrive with the plugin.
-fn catalog_os_allows(when: Option<&super::manifest::PluginWhen>, os: &str) -> bool {
+#[must_use]
+pub fn catalog_os_allows(when: Option<&super::manifest::PluginWhen>, os: &str) -> bool {
     when.and_then(|when| when.os.as_ref())
         .is_none_or(|os_list| os_list.iter().any(|entry| entry.eq_ignore_ascii_case(os)))
 }

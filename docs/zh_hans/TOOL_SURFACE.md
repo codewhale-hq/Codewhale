@@ -64,7 +64,7 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `agent` | 被委派的任务以及可选的作用域/上下文控制项 | 启动或查看专注的子智能体任务。 |
 | `grep_files` | `pattern`、可选的搜索控制项 | 在工作区文件中查找匹配内容。 |
 | `todo_write` | `{content, status}` 条目的完整替换列表 | 为真正的多步工作保留可选的、由智能体自己维护的进度笔记。 |
-| `create_goal` | 目标文本以及可选预算 | 启动本回合所追求的会话目标（goal）。 |
+| `create_goal` | 目标文本以及可选预算 | 提议一个持久目标（goal）和可选预算，用户确认后才会开始。 |
 | `get_goal` | 无 | 读取当前生效的目标及其进度。 |
 | `update_goal` | 终态状态 | 把目标标记为完成或受阻。 |
 | `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或门禁证据时使用。 |

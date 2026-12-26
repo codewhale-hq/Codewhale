@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -59,7 +59,7 @@ cargo install codewhale-cli --locked                              # builds from 
 ターミナルでは：
 
 1. 作業内容をコミットまたはスタッシュし、git リポジトリのルートで `codewhale` を起動します。
-2. `/provider`（または `F3`）でプロバイダーを選び、API キーを貼り付けてモデルを指定します。デフォルトは DeepSeek です。キー未設定でもローカルの Ollama サーバーが応答していれば、最初のメッセージ送信時にローカルモデルを提案します。
+2. `/connect` を実行し、Codewhale にサインインするか、お持ちのアカウントまたは API キーを使うか、このコンピューター上のモデルを使います。後から `/provider` または `F3` で変更できます。
 3. タスクを入力します：
 
 ```text
@@ -103,7 +103,7 @@ Ask、Accept Edits、Auto-Review では、対応 OS のサンドボックス内�
 codewhale config set telemetry false
 ```
 
-起動時には GitHub の新リリース確認（`CODEWHALE_NO_UPDATE_CHECK=1` でスキップ）と、24 時間ごとの公開 `models.dev` モデルカタログ更新も行います（`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` または `[catalog] auto_refresh = false` でスキップ、CI 環境と `DO_NOT_TRACK` では自動抑止）。詳細は [認可順序](../AUTHORIZATION_ORDER.md)、[サンドボックス](../SANDBOX.md)、[テレメトリ](../TELEMETRY.md) を参照してください。
+起動時には GitHub の新リリース確認（`CODEWHALE_NO_UPDATE_CHECK=1` でスキップ）と、約 1 時間ごとの新しいモデルの確認も行います。確認先は `codewhale.net` で、応答できない場合は `models.dev` です（`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` または `[catalog] auto_refresh = false` でスキップ、CI 環境と `DO_NOT_TRACK` では自動抑止）。詳細は [認可順序](../AUTHORIZATION_ORDER.md)、[サンドボックス](../SANDBOX.md)、[テレメトリ](../TELEMETRY.md) を参照してください。
 
 ## ドキュメント
 

@@ -30,6 +30,9 @@ use serde::{Deserialize, Serialize};
 
 use codewhale_config::{ConfigToml, is_sensitive_config_key};
 
+mod authority_keys;
+use authority_keys::{child_path, is_machine_bound_top_level_key, path_below};
+
 /// Maximum accepted bundle size, both for reads and remote fetches.
 /// Matches the skill installer's 5 MiB cap.
 pub const MAX_BUNDLE_BYTES: u64 = 5 * 1024 * 1024;
@@ -317,16 +320,12 @@ fn value_rejection_reason_at(path: &str, value: &toml::Value, depth: usize) -> O
             .map(|reason| format!("array contains an entry where {reason}")),
         toml::Value::Table(map) => {
             for (key, nested_value) in map {
-                let child_path = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                if let Some(reason) = nonportable_path_reason(&child_path) {
+                let child = child_path(path, key);
+                if let Some(reason) = nonportable_path_reason(&child) {
                     return Some(format!("nested key {key:?} {reason}"));
                 }
                 if let Some(reason) =
-                    value_rejection_reason_at(&child_path, nested_value, depth + 1)
+                    value_rejection_reason_at(path_below(path, &child), nested_value, depth + 1)
                 {
                     return Some(format!("nested under {key:?}, {reason}"));
                 }
@@ -481,45 +480,6 @@ fn is_credential_authority_key(key: &str) -> bool {
     key.split('.')
         .map(normalize_bundle_key)
         .any(|segment| segment == "auth")
-}
-
-fn is_machine_bound_top_level_key(key: &str) -> bool {
-    key.split('.')
-        .next()
-        .map(normalize_bundle_key)
-        .is_some_and(|root| {
-            matches!(
-                root.as_str(),
-                // Trust posture: a bundle must not widen what the agent may
-                // run or approve on the receiving machine.
-                "allow_shell"
-                    | "approval_policy"
-                    | "sandbox_mode"
-                    | "sandbox_network_access"
-                    | "yolo"
-                    // Machine-local read-denylist paths.
-                    | "sandbox_denied_read_paths"
-                    | "sandbox_read_denylist_defaults"
-                    | "sandbox_read_denylist_exempt"
-                    // Local executables, outbound event sinks, and control
-                    // endpoints.
-                    | "control_socket"
-                    | "extension_host"
-                    | "external_agents"
-                    | "lifecycle_outbox"
-                    | "auto_review"
-                    | "hooks"
-                    | "instructions"
-                    | "managed_config_path"
-                    | "project_instruction_imports"
-                    | "projects"
-                    | "requirements_path"
-                    | "route_preferences_version"
-                    | "route_preferences_migration"
-                    | "runtime_api"
-                    | "workspace"
-            )
-        })
 }
 
 fn is_nonportable_lsp_authority_key(key: &str) -> bool {
@@ -1103,8 +1063,12 @@ fn sanitize_export_value_at(path: &str, value: &toml::Value, depth: usize) -> Op
         toml::Value::Table(table) => {
             let mut scrubbed = toml::map::Map::new();
             for (key, value) in table {
-                let child_path = format!("{path}.{key}");
-                if let Some(value) = sanitize_export_value_at(&child_path, value, depth + 1) {
+                let child = child_path(path, key);
+                if nonportable_path_reason(&child).is_some() {
+                    continue;
+                }
+                let below = path_below(path, &child);
+                if let Some(value) = sanitize_export_value_at(below, value, depth + 1) {
                     scrubbed.insert(key.clone(), value);
                 }
             }

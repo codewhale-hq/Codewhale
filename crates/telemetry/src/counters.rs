@@ -87,7 +87,7 @@ pub enum Counter {
     ToolCalls,
     /// A fleet dispatch started.
     FleetDispatch,
-    /// A `workflow_run` action was parsed and executed.
+    /// A workflow started execution.
     WorkflowRun,
     /// A sub-agent was spawned.
     SubagentSpawn,
@@ -124,6 +124,7 @@ impl SessionCounters {
     /// Bump a feature counter by one.
     pub fn bump(&self, counter: Counter) {
         self.slot(counter).fetch_add(1, Ordering::Relaxed);
+        crate::local::counter_bumped(counter);
     }
 
     /// Bump an error counter by one.

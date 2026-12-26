@@ -64,7 +64,7 @@ fn open(workspace: &SealedWorkspace, store: &Path, rows: u16, cols: u16) -> Harn
         .size(rows, cols)
         .spawn()
         .unwrap();
-    wait(&mut tui, "New session");
+    super::launch_card_pty::wait_for_home(&mut tui);
     send(&mut tui, "/automation");
     send(&mut tui, key::enter());
     wait(&mut tui, "Scheduled automations");

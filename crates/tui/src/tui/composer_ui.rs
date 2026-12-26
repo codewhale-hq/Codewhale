@@ -18,6 +18,8 @@ pub(crate) enum EscapeAction {
 pub(crate) fn next_escape_action(app: &App, slash_menu_open: bool) -> EscapeAction {
     if slash_menu_open {
         EscapeAction::CloseSlashMenu
+    } else if crate::tui::thread_session::can_stop(app) {
+        EscapeAction::CancelRequest
     } else if app.queued_draft.is_some() {
         EscapeAction::DiscardQueuedDraft
     } else if app.paused || app.paused_goal_objective.is_some() {

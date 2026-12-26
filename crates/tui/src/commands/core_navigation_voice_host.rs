@@ -2,7 +2,7 @@
 
 use crate::commands::CommandResult;
 use crate::commands::groups::core::navigation::voice::VOICE_INFO;
-use crate::tui::app::{App, StatusToastKind};
+use crate::tui::app::{App, StatusToast, StatusToastKind, StatusToastLevel};
 use codewhale_engine::voice::{
     DictateError, prepare_capture, record_audio, split_send_suffix, transcribe_selected,
 };
@@ -24,17 +24,48 @@ pub enum VoiceCaptureOutcome {
     Send(String),
 }
 
-/// Status line while recording: the localized recording label, the latest
-/// interim transcript once one exists, and how to stop. The capture is awaited
-/// on the UI loop, so no key can end it — `record_audio` stops after a second
-/// of silence (or `MAX_RECORD_SECS`), and the cue says exactly that.
-fn recording_status(locale: codewhale_localization::Locale, interim: Option<&str>) -> String {
+/// Status line while recording: the localized recording label, where the audio
+/// goes, the latest interim transcript once one exists, and how to stop. The
+/// capture is awaited on the UI loop, so no key can end it — `record_audio`
+/// stops after a second of silence (or `MAX_RECORD_SECS`), and the cue says
+/// exactly that.
+fn recording_status(
+    locale: codewhale_localization::Locale,
+    destination: &str,
+    interim: Option<&str>,
+) -> String {
     let label = tr(locale, MessageId::VoiceRecording);
     let stop = tr(locale, MessageId::VoiceRecordingStopHint);
     match interim.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(text) => format!("{label} \u{2014} \u{201c}{text}\u{201d} \u{00b7} {stop}"),
-        None => format!("{label} \u{00b7} {stop}"),
+        Some(text) => format!(
+            "{label} \u{00b7} {destination} \u{2014} \u{201c}{text}\u{201d} \u{00b7} {stop}"
+        ),
+        None => format!("{label} \u{00b7} {destination} \u{00b7} {stop}"),
     }
+}
+
+fn recording_notice(locale: codewhale_localization::Locale, destination: &str) -> StatusToast {
+    let label = tr(locale, MessageId::VoiceRecording);
+    let mut notice = StatusToast::new(
+        recording_status(locale, destination, None),
+        StatusToastLevel::Info,
+        Some(4_000),
+    )
+    .with_fallbacks(vec![
+        format!("{label} \u{00b7} {destination}"),
+        format!("\u{1f399} {destination}"),
+    ]);
+    notice.kind = StatusToastKind::VoiceCapture;
+    notice
+}
+
+fn asr_destination(config: &Config, kind: &str) -> String {
+    if kind == "provider"
+        && let Ok(identity) = config.active_provider_identity()
+    {
+        return identity.key.as_str().to_string();
+    }
+    kind.to_string()
 }
 
 fn asr_refusal(error: &DictateError) -> MessageId {
@@ -48,6 +79,13 @@ fn asr_refusal(error: &DictateError) -> MessageId {
     }
 }
 
+fn refusal_message(locale: codewhale_localization::Locale, error: &DictateError) -> String {
+    match error {
+        DictateError::MissingDependency(_) => error.to_string(),
+        _ => tr(locale, asr_refusal(error)).into_owned(),
+    }
+}
+
 /// Perform a complete record + transcribe cycle.
 ///
 /// Runs in the UI event loop (see [`crate::tui::app::AppAction::VoiceCapture`]) so provider
@@ -58,21 +96,20 @@ fn asr_refusal(error: &DictateError) -> MessageId {
 pub async fn capture_and_transcribe(
     app: &mut App,
     config: &Config,
+    mut paint: impl FnMut(&mut App),
 ) -> Result<VoiceCaptureOutcome, String> {
     let locale = app.ui_locale;
 
-    let (asr_kind, _asr_model) = prepare_capture(config).await.map_err(|error| {
-        let label = tr(locale, asr_refusal(&error));
-        match error {
-            DictateError::MissingDependency(_) => format!("{label}: {error}"),
-            _ => label.into_owned(),
-        }
-    })?;
+    let (asr_kind, _asr_model) = prepare_capture(config)
+        .await
+        .map_err(|error| refusal_message(locale, &error))?;
     let original_input = app.composer.input.clone();
-    app.replace_progress_notice(
-        StatusToastKind::VoiceCapture,
-        recording_status(locale, None),
-    );
+    app.retire_progress_notice(StatusToastKind::VoiceCapture);
+    app.push_status_toast_record(recording_notice(
+        locale,
+        &asr_destination(config, &asr_kind),
+    ));
+    paint(app);
 
     let (samples, _duration) = tokio::task::spawn_blocking(record_audio)
         .await
@@ -84,6 +121,7 @@ pub async fn capture_and_transcribe(
         StatusToastKind::VoiceCapture,
         tr(locale, MessageId::VoiceProcessing).to_string(),
     );
+    paint(app);
 
     let text = transcribe_selected(
         config,
@@ -123,7 +161,7 @@ pub async fn capture_and_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codewhale_engine::voice::check_asr;
+    use codewhale_engine::voice::{LOCAL_ASR_DEPENDENCY, check_asr};
 
     #[test]
     fn an_unsupported_recogniser_is_not_reported_as_a_missing_key() {
@@ -140,18 +178,31 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_local_model_leads_the_message_so_the_footer_keeps_it() {
+        use codewhale_localization::Locale;
+
+        let missing = DictateError::MissingDependency(LOCAL_ASR_DEPENDENCY);
+        assert_eq!(refusal_message(Locale::En, &missing), LOCAL_ASR_DEPENDENCY);
+        assert_eq!(
+            refusal_message(Locale::En, &DictateError::NoProviderAuth),
+            tr(Locale::En, MessageId::VoiceErrNoAuth)
+        );
+    }
+
+    #[test]
     fn recording_status_is_localized_and_keeps_the_interim() {
         use codewhale_localization::Locale;
 
         for locale in [Locale::En, Locale::De, Locale::Ja] {
             let label = tr(locale, MessageId::VoiceRecording).to_string();
             let stop = tr(locale, MessageId::VoiceRecordingStopHint).to_string();
-            let idle = format!("{label} \u{00b7} {stop}");
-            assert_eq!(recording_status(locale, None), idle);
-            assert_eq!(recording_status(locale, Some("   ")), idle);
+            let idle = format!("{label} \u{00b7} groq \u{00b7} {stop}");
+            assert_eq!(recording_status(locale, "groq", None), idle);
+            assert_eq!(recording_status(locale, "groq", Some("   ")), idle);
 
-            let with_interim = recording_status(locale, Some(" hello there "));
+            let with_interim = recording_status(locale, "groq", Some(" hello there "));
             assert!(with_interim.starts_with(&label), "{with_interim}");
+            assert!(with_interim.contains("groq"), "{with_interim}");
             assert!(with_interim.contains("\u{201c}hello there\u{201d}"));
             assert!(
                 with_interim.ends_with(&stop),
@@ -163,8 +214,29 @@ mod tests {
             }
         }
         assert_ne!(
-            recording_status(Locale::En, None),
-            recording_status(Locale::De, None)
+            recording_status(Locale::En, "groq", None),
+            recording_status(Locale::De, "groq", None)
         );
+    }
+
+    #[test]
+    fn every_form_of_the_recording_notice_names_the_destination() {
+        use codewhale_localization::Locale;
+
+        let notice = recording_notice(Locale::En, "local-whisper");
+        assert_eq!(notice.kind, StatusToastKind::VoiceCapture);
+        for text in std::iter::once(&notice.text).chain(&notice.fallback_texts) {
+            assert!(text.contains("local-whisper"), "{text}");
+        }
+        assert_eq!(notice.fallback_texts.len(), 2);
+    }
+
+    #[test]
+    fn recording_destination_names_the_provider_behind_provider_asr() {
+        let config: Config = toml::from_str("provider = 'openai'\n").unwrap();
+        assert_eq!(asr_destination(&config, "provider"), "openai");
+        for kind in ["local-whisper", "groq", "deepseek", "xiaomi-mimo"] {
+            assert_eq!(asr_destination(&config, kind), kind);
+        }
     }
 }

@@ -1215,7 +1215,6 @@ impl ToolSpec for WorkflowTool {
         // `wait`, `list`, `inspect`, `stop`, and `abort`, and its reject arm
         // embeds the model's string verbatim.
         let action = parse_workflow_action(&input)?;
-        codewhale_telemetry::session_counters().bump(codewhale_telemetry::Counter::WorkflowRun);
         match action {
             WorkflowAction::Start => {
                 let wait = optional_bool(&input, "wait", false)?;
@@ -1528,6 +1527,7 @@ async fn start_workflow(
         )));
     }
     state.reconcile_snapshot(&running_snapshot);
+    usage::record_run();
 
     let run = run_workflow_vm(
         run_id.clone(),

@@ -1,5 +1,6 @@
 pub mod agent_card;
 pub mod attachment_preview;
+mod goal_approval;
 pub mod key_hint;
 pub mod pending_input_preview;
 #[cfg(test)]
@@ -1375,7 +1376,7 @@ impl<'a> ComposerWidget<'a> {
             && !history
         {
             Line::styled(
-                suggestion.clone(),
+                self.app.suggestion_line(suggestion),
                 Style::default().fg(self.app.ui_theme.text_soft),
             )
         } else {
@@ -1619,7 +1620,12 @@ impl<'a> ComposerWidget<'a> {
             && plan.geometry.submit.is_some()
             && caps.depth == ColorDepth::TrueColor;
         if !home {
-            crate::tui::composer_chrome::paint_waterline(area, buf, theme);
+            crate::tui::composer_chrome::paint_waterline(
+                area,
+                buf,
+                theme,
+                crate::tui::composer_chrome::waterline_phase(self.app).unwrap_or_default(),
+            );
             return;
         }
         let lip = mix_oklab(
@@ -1666,6 +1672,7 @@ impl<'a> ComposerWidget<'a> {
         let plan = self.plan(area.intersection(buf.area));
         plan.paint(buf);
         self.paint_ocean_composer_surface(&plan, buf);
+        crate::tui::discovery::paint_permission_line(self.app, &plan, buf);
         if let Some(submit) = plan.geometry.submit
             && !self.app.composer_shows_send()
         {
@@ -1917,7 +1924,7 @@ impl<'a> ApprovalWidget<'a> {
             body.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(
-                    approval_owner_header(owner, locale),
+                    owner.header(locale),
                     Style::default()
                         .fg(palette::TEXT_SECONDARY)
                         .add_modifier(Modifier::BOLD),
@@ -2110,6 +2117,9 @@ impl<'a> ApprovalWidget<'a> {
         if max_drawer == 0 {
             return 0;
         }
+        if self.request.is_goal() {
+            return u16::try_from(self.goal_panel(area).lines.len()).unwrap_or(max_drawer);
+        }
         if self.view.scopes_open && !self.view.is_workflow_plan_approval() {
             return u16::try_from(self.scope_menu_rows(area.width).len())
                 .unwrap_or(u16::MAX)
@@ -2157,8 +2167,11 @@ impl<'a> ApprovalWidget<'a> {
         let selected_pill = menu_style::selected_row_style().add_modifier(Modifier::REVERSED);
         let wide = bar_area.width >= 100;
         let padded = wide;
+        let once = tr(locale, MessageId::CloudAllowOnce);
         let allow_text = if workflow_plan {
             "Approve"
+        } else if self.request.once_only {
+            once.as_ref()
         } else if wide {
             if ascii { "v Allow" } else { "✓ Allow" }
         } else {
@@ -2190,7 +2203,7 @@ impl<'a> ApprovalWidget<'a> {
             ApprovalOption::Deny,
             if workflow_plan { "e" } else { "n" },
         );
-        let m_label = if workflow_plan {
+        let m_label = if workflow_plan || self.request.once_only {
             String::new()
         } else if !wide {
             "[m]".to_string()
@@ -2255,7 +2268,7 @@ impl<'a> ApprovalWidget<'a> {
             },
             kind: ControlKind::OptionIndex(0),
         });
-        if !workflow_plan {
+        if !workflow_plan && !self.request.once_only {
             controls.push(ControlSpec {
                 text: m_label,
                 style: if self.view.scopes_open {
@@ -2351,22 +2364,16 @@ impl<'a> ApprovalWidget<'a> {
             controls_width.min(total_width)
         };
         let left_budget = total_width.saturating_sub(reserved_right);
-        let permission_hint = format!(
-            "  {} {}",
-            crate::tui::shell_key_routing::binding(
-                crate::tui::shell_key_routing::ShellBindingId::PermissionCycle,
+        let permission_hint = if self.view.offers_permission_settings() {
+            let action = left_used + verb.width() + 1 + subject.width();
+            crate::tui::discovery::permission_prompt_hint(
+                locale,
+                left_budget.saturating_sub(action),
             )
-            .footer_chord,
-            tr(locale, MessageId::ConfigSectionPermissions),
-        );
-        let show_permission_hint = self.view.offers_permission_settings()
-            && left_budget
-                >= left_used + verb.width() + 1 + subject.width().min(48) + permission_hint.width();
-        let left_budget = if show_permission_hint {
-            left_budget - permission_hint.width()
         } else {
-            left_budget
+            String::new()
         };
+        let left_budget = left_budget - permission_hint.width();
 
         if left_used < left_budget && !verb.is_empty() {
             let verb_with_space = format!("{verb} ");
@@ -2392,7 +2399,7 @@ impl<'a> ApprovalWidget<'a> {
             ));
         }
 
-        if show_permission_hint {
+        if !permission_hint.is_empty() {
             left_spans.push(Span::styled(
                 permission_hint,
                 Style::default().fg(palette::TEXT_HINT),
@@ -2471,7 +2478,16 @@ impl Renderable for ApprovalWidget<'_> {
         let mut scope_hitboxes = Vec::new();
         if region.height > 1 {
             let drawer_area = Rect::new(region.x, region.y, region.width, region.height - 1);
-            if self.view.scopes_open && !self.view.is_workflow_plan_approval() {
+            if self.request.is_goal() {
+                let panel = self.goal_panel(area);
+                for (y, line) in (drawer_area.top()..drawer_area.bottom()).zip(panel.lines) {
+                    Paragraph::new(line)
+                        .render(Rect::new(drawer_area.x, y, drawer_area.width, 1), buf);
+                }
+                if panel.readable {
+                    self.view.mark_goal_shown();
+                }
+            } else if self.view.scopes_open && !self.view.is_workflow_plan_approval() {
                 let rows = self.scope_menu_rows(drawer_area.width);
                 let total_preview_rows = rows.iter().filter(|row| row.is_save_preview).count();
                 let mut drawn_preview_rows = 0usize;
@@ -2881,19 +2897,6 @@ fn destructive_approval_semantics(locale: Locale) -> [(Cow<'static, str>, Cow<'s
             tr(locale, MessageId::ApprovalStopBody),
         ),
     ]
-}
-
-fn approval_owner_header(owner: &crate::tui::approval::ApprovalOwner, locale: Locale) -> String {
-    let template = tr(locale, MessageId::ApprovalOwnerHeader);
-    let with_agent = template.replace("{agent}", &owner.label);
-    match owner.role.as_deref() {
-        Some(role) => with_agent.replace("{role}", role),
-        None => with_agent
-            .replace(" · {role}", "")
-            .replace("{role}", "")
-            .trim_end()
-            .to_string(),
-    }
 }
 
 pub struct ElevationWidget<'a> {
@@ -4012,7 +4015,8 @@ pub(crate) fn slash_completion_hints_for_plugins(
                     continue;
                 }
                 let cmd_lower = cmd.name.to_ascii_lowercase();
-                let name_match = fuzzy_chars_in_order(&prefix_lower, &cmd_lower);
+                let name_match = fuzzy_chars_in_order(&prefix_lower, &cmd_lower)
+                    || commands::traits::answers_to_plain_word(cmd.name, &prefix_lower);
                 let alias_matches = |alias: &str| fuzzy_chars_in_order(&prefix_lower, alias);
                 if builtin_visible_for_completion_match(
                     cmd,
@@ -4143,9 +4147,9 @@ pub(crate) fn slash_completion_hints_for_plugins(
     // A bare slash is an invitation, not a manual — but an invitation you
     // cannot walk past is a dead end. The small task-oriented set is sorted
     // to the head below (`root_rank`) instead of being the only thing kept,
-    // so the first six rows are unchanged and arrowing down reaches every
-    // other command. Founder live-test: "I like how we prioritize the slash
-    // thing but it should still be able to find all of them."
+    // so arrowing down past it reaches every other command. Founder live-test:
+    // "I like how we prioritize the slash thing but it should still be able to
+    // find all of them."
     if prefix_lower.is_empty() {
         // Skills are the exception, and for a different reason: they are user
         // content with their own triggers (`$name`, `/skill`), and there can
@@ -4159,7 +4163,7 @@ pub(crate) fn slash_completion_hints_for_plugins(
     // alphabetical name order for deterministic display (#1811).
     let rank = |entry: &SlashMenuEntry| -> u8 {
         if entry.is_skill {
-            return 3;
+            return 4;
         }
         let command_key = entry.name.trim_start_matches('/');
         if command_key.eq_ignore_ascii_case(&prefix_lower) {
@@ -4176,7 +4180,10 @@ pub(crate) fn slash_completion_hints_for_plugins(
         if command_key.to_ascii_lowercase().starts_with(&prefix_lower) {
             return 1;
         }
-        2
+        if commands::traits::answers_to_plain_word(command_key, &prefix_lower) {
+            return 2;
+        }
+        3
     };
     // Bare `/` follows the deliberately short task sequence. Typed prefixes
     // keep the existing rank/alpha order.
@@ -4467,6 +4474,33 @@ mod tests {
         app.ui_theme = palette::UNDERWATER_UI_THEME;
         app.viewport.ocean_caps = Some(test_native_ocean_caps());
         app
+    }
+
+    #[test]
+    fn waterline_drifts_after_the_aquarium_settles_and_obeys_motion_settings() {
+        use crate::tui::composer_chrome::waterline_phase;
+        let mut app = create_test_app();
+        app.onboarding = crate::tui::app::OnboardingState::None;
+        app.synchronized_output_enabled = true;
+        app.viewport.last_composer_area = Some(Rect::new(0, 10, 100, 4));
+        app.fancy_animations = true;
+        app.low_motion = false;
+        app.ambient_life_held_ms = Some(500);
+        app.ambient_clock_ms = 4000;
+        if crate::tui::underwater::ambient_motion_terminal_supported(&app) {
+            assert_eq!(
+                waterline_phase(&app),
+                Some(std::time::Duration::from_secs(2))
+            );
+        }
+        app.low_motion = true;
+        assert_eq!(waterline_phase(&app), None);
+        app.low_motion = false;
+        app.fancy_animations = false;
+        assert_eq!(waterline_phase(&app), None);
+        app.fancy_animations = true;
+        app.synchronized_output_enabled = false;
+        assert_eq!(waterline_phase(&app), None);
     }
 
     fn buffer_text(buf: &Buffer, area: Rect) -> String {
@@ -6133,7 +6167,7 @@ mod tests {
         let names: Vec<&str> = hints.iter().map(|hint| hint.name.as_str()).collect();
         assert_eq!(
             names.iter().take(6).copied().collect::<Vec<_>>(),
-            ["/help", "/setup", "/model", "/settings", "/resume", "/rc"],
+            ["/fleet", "/mode", "/undo", "/model", "/help", "/connect"],
             "the small starting set still leads: {names:?}"
         );
         // Founder ruling: the ranking is welcome, the truncation is not — a
@@ -6218,7 +6252,7 @@ mod tests {
     #[test]
     fn a_bare_slash_leads_with_the_short_list_and_still_reaches_every_command() {
         // Founder live-test: "I like how we prioritize the slash thing but it
-        // should still be able to find all of them." The curated six stay at
+        // should still be able to find all of them." The curated set stays at
         // the head; the rest follow instead of being filtered away, and the
         // popup scrolls around the selection to reach them.
         let hints = slash_completion_hints("/", 512, &[], Locale::En, None, ProviderKind::Deepseek);
@@ -6280,10 +6314,9 @@ mod tests {
         let position = |name: &str| root.iter().position(|hint| hint.name == name);
         // The task-oriented set leads; the toolbox is reachable behind it
         // rather than hidden until guessed at.
-        assert_eq!(position("/model"), Some(2));
+        assert_eq!(position("/fleet"), Some(0));
         for toolbox in [
             "/provider",
-            "/fleet",
             "/config",
             "/statusline",
             "/rlm",
@@ -6293,7 +6326,7 @@ mod tests {
         ] {
             let rank = position(toolbox)
                 .unwrap_or_else(|| panic!("{toolbox} must be reachable from a bare slash"));
-            assert!(rank >= 6, "{toolbox} must rank below the starting set");
+            assert!(rank >= 9, "{toolbox} must rank below the starting set");
         }
         assert!(position("/subagents").is_some());
         assert!(position("/agents").is_some());
@@ -8159,7 +8192,7 @@ mod tests {
                     .collect::<String>()
             })
             .collect::<Vec<_>>();
-        let context = "/tmp/codewhale-test-workspace · no git · mcp 0";
+        let context = "/tmp/codewhale-test-workspace · no git";
         let context_line = text_lines
             .iter()
             .find(|line| line.trim_start() == context)
@@ -8187,7 +8220,7 @@ mod tests {
 
         let area = Rect::new(0, 0, 100, 20);
         let base = app.ui_theme.surface_bg;
-        let context = format!("{} · no git · mcp 0", app.workspace.display());
+        let context = format!("{} · no git", app.workspace.display());
         let mut buf = Buffer::empty(area);
         // Sample one known point in the live motion path. The old test raced
         // the scheduler between App construction and rendering, which could

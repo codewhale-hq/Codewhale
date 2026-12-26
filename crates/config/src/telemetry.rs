@@ -24,6 +24,8 @@ pub const CLI_API_KEY_ENV: &str = "CODEWHALE_CLI_API_KEY";
 /// Source marker paired with [`CLI_API_KEY_ENV`] on the CLI-to-TUI boundary.
 pub const CLI_API_KEY_SOURCE_ENV: &str = "CODEWHALE_CLI_API_KEY_SOURCE";
 
+pub const CLI_AGENT_MODEL_ENV: &str = "CODEWHALE_CLI_AGENT_MODEL";
+
 /// Read-only compatibility alias used by dispatchers before v0.9.12.
 pub const LEGACY_CLI_API_KEY_SOURCE_ENV: &str = "DEEPSEEK_API_KEY_SOURCE";
 
@@ -214,6 +216,17 @@ pub(crate) fn telemetry_consent_from_env(
     (on, source)
 }
 
+impl crate::ConfigToml {
+    #[must_use]
+    pub fn telemetry_off_in_profile(&self, profile: &str) -> bool {
+        self.extras
+            .get("profiles")
+            .and_then(|profiles| profiles.get(profile))
+            .and_then(|profile| profile.get("telemetry"))
+            .is_some_and(|value| value.as_bool() != Some(true))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_do_not_track_value;
@@ -231,6 +244,24 @@ mod tests {
                 !is_do_not_track_value(inactive),
                 "expected inactive for {inactive:?}"
             );
+        }
+    }
+
+    #[test]
+    fn telemetry_off_in_profile_reads_only_the_selected_profile() {
+        let config = crate::parse_config_toml(
+            "telemetry = true\n[profiles.quiet]\ntelemetry = false\n[profiles.odd]\ntelemetry = \"off\"\n\
+             [profiles.loud]\ntelemetry = true\n[profiles.plain]\nverbosity = \"concise\"\n",
+        )
+        .expect("parse config");
+        for (profile, off) in [
+            ("quiet", true),
+            ("odd", true),
+            ("loud", false),
+            ("plain", false),
+            ("missing", false),
+        ] {
+            assert_eq!(config.telemetry_off_in_profile(profile), off, "{profile}");
         }
     }
 }

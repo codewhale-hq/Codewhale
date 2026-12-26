@@ -46,6 +46,40 @@ Seatbelt profile。
 
 除此之外没有任何可写位置：工作区、主目录、Git 元数据和缓存都保持只读，所以 `git fetch`（要写 `.git/FETCH_HEAD`）会被拒绝，而 `git ls-remote` 只读取远端引用、不写盘。通过系统安全服务读取钥匙串不会被阻断，所以只要本次运行有网络，`gh` 就能找到已保存的令牌。Seatbelt 在任何沙箱里都不启动 setuid 程序，因此 `ps` 和 `top` 会以 `Operation not permitted` 失败，要列进程请改用 `pgrep -lf` 和 `lsof`。信号只能到达同一沙箱内的进程。
 
+## workspace-write 模式下的 Git 元数据
+
+在 `workspace-write` 模式下，命令可以暂存、提交、创建分支、贮藏（stash）、变基和拉取（fetch），但不能更改命令启动时工作区中已有仓库的 Git 设置、钩子和仓库指针。这包括工作区自身的仓库，以及其内部文件夹中的仓库：克隆、裸仓库、已检出的子模块和链接工作树。这类仓库的 `.git` 文件夹以及通向它的各级文件夹都不能重命名或删除；在 macOS 上，它们的权限也不能更改。命令也不能在这些工作树的顶层创建名为 `HEAD` 的文件。当工作区是某个更大仓库中的文件夹时，命令不能把该文件夹变成独立的仓库。
+
+命令仍可以在其他文件夹中克隆或初始化新仓库并完成设置。下一条命令启动时，它们就算作已有仓库。
+
+以下操作需要经批准的非沙箱命令：
+
+- 在已有仓库中运行 `git config` 或编辑钩子
+- 工作过程中会写入 Git 设置的命令：`git remote add`、`git push -u`（推送本身可以完成）、`git sparse-checkout init` 或 `set`，以及在已存在的仓库中运行 `git init`
+- `git branch -m`：Git 会先重命名分支，然后因无法更新设置而报错停止
+- 对只存在于远端的分支运行 `git switch`、`git checkout` 或 `git worktree add`：分支会创建，但 Git 无法保存其上游。Git 会报告失败，但仍可能提示该分支已设置为跟踪上游
+- 删除或移动已有的克隆或链接工作树，以及对其运行 `git worktree remove` 或 `prune`。`rm -rf` 会删除其他文件，但会留下包含设置和钩子的 `.git` 文件夹。CMake FetchContent、SwiftPM 和 Mix 等工具会删除并重新克隆下载到项目中的内容，因此可能报错停止
+- 对已检出的子模块运行 `git submodule update`，以及对尚未注册的子模块运行 `git submodule update --init`；两者都会写入 Git 设置。运行 `git submodule init` 之后，首次 `git submodule update` 可以正常工作。
+- 在位于自身裸仓库内部的工作树中（例如 `store.git/side`）：删除分支或标签、`git pack-refs`、`git gc`、`git worktree add` 以及更改设置。提交、新建分支、贮藏和变基在那里可以正常工作，但 Git 在操作成功后仍可能输出 `Unable to create '.../packed-refs.lock'`
+
+有些仓库不会被锁定：
+
+- Codewhale 不会查看名为 `node_modules` 和 `target` 的文件夹。只有工作区的 Git 索引记录了其中的仓库时，才会发现它。
+- 在非常大的工作区中，首次查找会在后台继续，并在查看 60,000 个文件夹后停止。最近的文件夹优先。
+- 操作系统限制了一条命令能锁定的仓库数量：Linux 上约 150 个，macOS 上通常为数百个或更多。第一条命令之前就存在的仓库优先。
+- 在工作区之外的可写文件夹（例如 `/tmp`）中，只锁定位于该文件夹顶层的仓库。
+- 当钩子文件夹是指向尚不存在的文件夹的链接，或某个钩子是指向工作树中文件的链接时，命令可以创建或更改链接指向的内容。如果那里的钩子可能启动，输出会说明。
+
+命令的输出会列出未查看的文件夹和未锁定的仓库。对于已发现但无法锁定的仓库以及新仓库，如果其中出现了能启动程序的新设置或钩子，输出会说明。在那里运行 Git 之前，请先检查它们。如果命令被停止且输出丢失，下一条命令的输出会补充说明。
+
+Codewhale 看不到你无法读取的文件夹中的仓库。在上述限制内，它会先锁定归你所有、且在第一条命令之前就已关闭访问权限的文件夹，然后是之后才关闭访问权限的文件夹。输出会列出它锁定的文件夹。要重新打开归你所有的文件夹，请对它运行 `chmod u+rwx`。如果命令关闭了工作区文件夹或通向已知仓库的文件夹的访问权限，Codewhale 会尝试恢复你的访问权限并报告结果。
+
+在 Linux 上，Codewhale 最多等待一秒，让正在变化的文件夹权限稳定下来。如果仍无法检查某个仓库，或在准备过程中失去对可写文件夹的访问权限，它会拒绝该命令。请检查权限，并在另一条命令结束后重试。
+
+在 Linux 上，如果命令运行期间出现了受保护的条目，Codewhale 会把它移开，保留在原名称旁边，并在命令输出中说明。它无法判断该条目由谁创建，因此当开发服务器等沙箱命令正在运行时，你自己添加的首个钩子或工作树设置也可能被移开。请在该命令结束后把它移回原处。示例钩子文件夹和 `git sparse-checkout` 的设置会保留。在包含嵌套仓库的项目中，跨越其父文件夹的重命名可能因跨设备错误而失败；`mv` 会改为复制。
+
+如果 `core.hooksPath` 或其他设置已经指向工作树中的文件（某些钩子管理器会这样设置），命令可以像更改其他项目文件一样更改这些文件。
+
 ## Linux：默认启用的 bubblewrap
 
 只要 bubblewrap 可用，Linux 下的命令沙箱默认启用。退出使用顶层配置项：
@@ -72,6 +106,8 @@ prefer_bwrap = false
   --bind <writable-root> <writable-root> ... \
   --ro-bind <protected-descendant> <protected-descendant> ... \
   [--ro-bind <extra-ro-root> <extra-ro-root> ...] \
+  --tmpfs /run \
+  [--ro-bind <resolver-file> <resolver-file> ...] \
   --chdir <cwd> \
   -- <program> <args>
 ```
@@ -89,14 +125,16 @@ prefer_bwrap = false
 确实存在的策略根都会以读写方式挂载：工作目录、配置的额外根目录、未被排除的
 `/tmp` 和 `TMPDIR`，以及经过校验的 Git worktree 元数据根。已经存在的
 `.codewhale` 和 `.deepseek` 子路径，会在可写父目录挂好之后重新挂为只读。不存在的
-路径、非目录路径以及 `/`，都不会被提升为可写挂载。
+路径、非目录路径以及 `/`，都不会被提升为可写挂载。对于位于自身裸仓库内部的工作树，
+如果仓库的 `logs` 文件夹不存在，Codewhale 会先创建它，因为在那里提交需要该文件夹。
 
 在 `read-only` 下没有任何可写绑定，所以工作目录仍留在只读根视图里。
 `--unshare-all` 默认隔离网络命名空间；只有当策略中的 `network_access` 为 true
 时，Codewhale 才补上 `--share-net`。智能体的 `read_only: true` shell 模式只在 Full
 Access（完全访问）下开启网络（见 [子智能体](SUBAGENTS.md)）；此时它与联网的
 `workspace-write` shell 一样共享主机网络命名空间，包括回环地址和抽象 unix 套接字，
-bubblewrap 对两者都不做过滤。`danger-full-access` 和 `external-sandbox`
+bubblewrap 对两者都不做过滤；[系统与桌面套接字](#系统与桌面套接字)所列文件夹中以文件
+形式存在的套接字在两种情况下都会隐藏。`danger-full-access` 和 `external-sandbox`
 完全绕过本地包装器。
 
 如果用户选择退出，或者 `/usr/bin/bwrap` 不存在、不可执行、或实际上无法
@@ -110,6 +148,19 @@ bubblewrap 对两者都不做过滤。`danger-full-access` 和 `external-sandbox
 - Arch：`pacman -S bubblewrap`
 
 Codewhale 不自带 bubblewrap。
+
+### 系统与桌面套接字
+
+只读挂载不能阻止程序连接套接字，因此每条沙箱命令看到的以下主机文件夹都是空的：`/run`（以及作为独立文件夹存在的 `/var/run`）、`XDG_RUNTIME_DIR` 指定的文件夹，以及 `/mnt/wslg`。当命令共享主机的 `/tmp` 时，`/tmp/.X11-unix`、`/tmp/.ICE-unix` 和 `/tmp` 中你的 tmux 文件夹也是空的。`SSH_AUTH_SOCK`、`TMUX` 和 `DBUS_SESSION_BUS_ADDRESS` 指定的套接字无论位于何处都会被遮住。命令不会收到这些变量，也不会收到 `XDG_RUNTIME_DIR`、`DISPLAY`、`WAYLAND_DISPLAY`、`XAUTHORITY` 以及其他指向桌面会话的变量。因此，沙箱命令不能使用用户的 systemd、D-Bus、在 `/run` 下监听的容器引擎、SSH 或 GPG 代理程序（agent）、桌面、已有的 tmux 服务器，也不能从 WSL 使用 Windows 程序。请用 Full Access（完全访问）运行这类命令。命令写入被清空文件夹的内容会随沙箱一起消失。
+
+Codewhale 只放回以下内容：
+
+- 能访问网络时，`/etc/resolv.conf`、`/etc/hosts` 和 `/etc/nsswitch.conf` 链接到的文件，使名称解析在 systemd-resolved、NetworkManager 和 WSL 下继续工作；
+- NixOS 和 Guix 上的 `/run/current-system`、`/run/booted-system` 和 `/run/opengl-driver` 链接；
+- `PATH` 条目所经过、并通向隐藏文件夹之外的链接，例如 fnm 为每个 shell 保留的链接。存放在隐藏文件夹自身中的程序不可用；
+- 位于隐藏文件夹之下的工作区、其 Git 文件夹、策略的可写根和 `bwrap_ro_roots`，例如 `/run/media` 下某个驱动器上的项目。指定 `/run`、运行时目录或包含它的文件夹，不会开放其中的任何内容；项目覆盖文件中的 `read_only` 条目也不会。如果工作目录位于隐藏文件夹之下，且不在上述任何一项的范围内，命令会被拒绝。
+
+仍可访问的内容：其他位置的套接字，例如主目录中 Docker Desktop 的套接字，或共享 `/tmp` 中其他程序的套接字；以及命令能访问网络时的抽象套接字。要隐藏某个文件夹，请将它加入 `sandbox_denied_read_paths`。包含主目录的运行时目录不会被隐藏。
 
 ### 以另一个用户运行工具
 
@@ -266,7 +317,9 @@ deny = ["secrets/*.key", "**/*.pem"]
 ```
 
 - **单调收紧：** 仓库级 `.codewhale/sandbox.toml` 只能收窄调用方当前的策略——绝不能把 `workspace` 或 `read-only` 放宽为 `off`，不能在调用方禁用网络时重新开启网络，并且将 `read_write` 严格限制在工作区内部（在 `read-only` 模式下忽略 `read_write`）。符号链接形式的 `.codewhale` 目录或 `sandbox.toml` 文件以及控制字符均会被拒绝。
-- **默认拒绝 glob：** `~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 在所有沙箱化配置中默认保持阻断（无论是否存在覆盖文件）。
+- **默认拒绝 glob：** `~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 在所有沙箱化配置方案中默认保持阻断（无论是否存在覆盖文件）。在 Linux 上，`.env.*` 文件、子文件夹中的 `.env` 文件以及带通配符的 `deny` 模式，由每条命令运行前的一次搜索来查找。搜索最多覆盖 16,384 个条目和大约八层文件夹，并先检查文件夹自身的文件，再检查其中的文件夹；因此在非常大的仓库中，目录树深处的文件可能会被漏掉。要阻断这样的文件，请在 `deny` 中不用通配符直接写出它。
+- **适用哪个文件夹的规则：** 无论命令从哪个文件夹启动，覆盖文件、其中的相对路径和 `.env` 规则都以工作区文件夹为起点。工作区与命令所在文件夹之间的仓库或覆盖文件会加上各自的限制；命令在工作区之外启动时，其所在的项目也会加上限制。只有工作区自身的覆盖文件可以添加 `read_write` 文件夹。在自己的 Git 工作树中运行的子智能体以该工作树为工作区，同时仍适用会话工作区的限制。`codewhale sandbox run` 使用其工作目录所在的 Git 仓库；没有仓库时，使用最近的含覆盖文件的文件夹；两者都没有时，使用工作目录。
+- **无法使用的覆盖文件：** 如果 `.codewhale/sandbox.toml` 存在但无法读取或内容有误，沙箱命令不会运行，错误信息会指出所在文件夹和具体错误。
 - **macOS（Seatbelt）：** `read_only` 生成后匹配优先的 `(deny file-write* (subpath ...))` 规则，`deny` glob 会编译为锚定的 `(deny file-read* file-write* (regex #"..."))` 规则并由内核强制执行。
 - **Linux（bubblewrap）：** `read_only` 路径会在可写绑定之后以 `--ro-bind` 重新挂载，`deny` glob 会展开为匹配路径并用 `--tmpfs`（目录）或 `--ro-bind /dev/null`（文件）遮蔽；网络命名空间隔离（使用 `--unshare-all` 而不传 `--share-net`）仅在 Linux 上提供。
 - **Windows：** 不对外声明本地操作系统沙箱包装器；`.codewhale/sandbox.toml` 在 Windows 上不会创建操作系统级文件系统或网络隔离。

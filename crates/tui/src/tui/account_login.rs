@@ -10,23 +10,14 @@ use codewhale_account_cli::{
     AccountClient, AccountLogin, AccountLoginCancellation, AccountLoginPoll, AccountModels,
 };
 use codewhale_localization::{Locale, MessageId, tr};
-use codewhale_palette as palette;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Padding, Paragraph, Widget, Wrap},
-};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::tui::shell_key_routing::{ShellBindingId, binding};
-use crate::tui::views::{
-    ActionHint, ModalKind, ModalView, SurfaceFrame, ViewAction, ViewEvent, centered_modal_area,
-    render_modal_footer, render_rounded_modal,
-};
+use crate::tui::views::setup_window::{SetupNotice, SetupRow, SetupText, SetupWindow, Tone};
+use crate::tui::views::{ActionHint, ModalKind, ModalView, ViewAction, ViewEvent};
 
 pub(crate) const ACCOUNT_SIGN_IN_ENABLED: bool = codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN;
 
@@ -39,6 +30,24 @@ pub enum AccountOperationOutcome {
     Expired,
     Failed,
     SignInClosed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionChoice {
+    Account,
+    Existing,
+    Local,
+    Offline,
+}
+
+static CONNECTION_CHOICES: [ConnectionChoice; 3] = [
+    ConnectionChoice::Account,
+    ConnectionChoice::Existing,
+    ConnectionChoice::Local,
+];
+
+fn connection_choices() -> &'static [ConnectionChoice] {
+    &CONNECTION_CHOICES[usize::from(!ACCOUNT_SIGN_IN_ENABLED)..]
 }
 
 enum WorkerResult {
@@ -69,7 +78,8 @@ pub(crate) struct AccountLoginView {
     code: Option<String>,
     next_poll: Instant,
     selected: usize,
-    buttons: RefCell<Vec<(usize, Rect)>>,
+    notice: Option<SetupNotice>,
+    buttons: RefCell<Vec<(Rect, usize)>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -170,9 +180,160 @@ impl AccountLoginView {
             code: None,
             next_poll: Instant::now(),
             selected: 0,
+            notice: None,
             buttons: RefCell::new(Vec::new()),
             cancelled,
         }
+    }
+
+    pub(crate) fn show_setup_notice(&mut self, notice: Option<SetupNotice>) {
+        self.notice = notice.filter(SetupNotice::is_problem);
+    }
+
+    fn status(&self) -> MessageId {
+        if self.signing_out {
+            MessageId::AccountLogoutStarting
+        } else if self.url.is_some() {
+            MessageId::AccountLoginWaiting
+        } else if self.models_unavailable && self.models_failed {
+            MessageId::AccountModelsLoadFailed
+        } else if self.models_unavailable {
+            MessageId::AccountModelsUnavailable
+        } else if self.connecting_models {
+            MessageId::AccountModelsLoading
+        } else {
+            MessageId::AccountLoginStarting
+        }
+    }
+
+    fn dismiss_label(&self) -> MessageId {
+        if self.signing_out {
+            MessageId::CtxInspActionClose
+        } else {
+            MessageId::PickerActionCancel
+        }
+    }
+
+    fn model_rows(&self, models: &AccountModels) -> Vec<SetupRow> {
+        let mut rows = models
+            .models
+            .iter()
+            .enumerate()
+            .map(|(index, model)| {
+                SetupRow::choice(index, plain_label(&model.label), index == self.selected)
+                    .status(Tone::Muted, plain_label(&model.provider))
+            })
+            .collect::<Vec<_>>();
+        rows.push(SetupRow::choice(
+            models.models.len(),
+            tr(self.locale, self.dismiss_label()),
+            self.selected == models.models.len(),
+        ));
+        rows
+    }
+
+    fn option_rows(&self) -> Vec<SetupRow> {
+        let dismiss = (
+            2,
+            self.dismiss_label(),
+            Some(ShellBindingId::AccountLoginCancel),
+        );
+        let options = if self.models_unavailable {
+            vec![
+                (0, MessageId::SetupActionRetry, None),
+                (1, MessageId::ConnectionSetupExisting, None),
+                dismiss,
+            ]
+        } else if self.url.is_some() {
+            vec![
+                (
+                    0,
+                    MessageId::AccountLoginOpenBrowser,
+                    Some(ShellBindingId::AccountLoginOpenBrowser),
+                ),
+                (
+                    1,
+                    MessageId::AccountLoginCopyLink,
+                    Some(ShellBindingId::AccountLoginCopyLink),
+                ),
+                dismiss,
+            ]
+        } else {
+            vec![dismiss]
+        };
+        let selected = if options.len() == 1 { 2 } else { self.selected };
+        options
+            .into_iter()
+            .map(|(index, label, shortcut)| {
+                SetupRow::choice(index, tr(self.locale, label), index == selected)
+                    .lead(shortcut.map_or("", |id| binding(id).footer_chord))
+            })
+            .collect()
+    }
+
+    fn window(&self) -> SetupWindow {
+        let mut window = SetupWindow::new(tr(
+            self.locale,
+            if self.signing_out {
+                MessageId::AccountLogoutTitle
+            } else if self.connecting_models && self.url.is_none() {
+                MessageId::AccountModelsTitle
+            } else {
+                MessageId::AccountLoginTitle
+            },
+        ));
+        window.notice(self.notice.as_ref());
+        if let Some(models) = &self.models {
+            if let Some(model) = models.models.get(self.selected) {
+                window.text(SetupText::new(
+                    Tone::Muted,
+                    tr(self.locale, MessageId::ProviderExternalBillingLine)
+                        .replace("{owner}", &plain_label(&model.provider)),
+                ));
+                window.gap();
+            }
+            window.list(self.model_rows(models));
+        } else {
+            window.text(SetupText::new(
+                if self.models_unavailable {
+                    Tone::Warning
+                } else {
+                    Tone::Normal
+                },
+                tr(self.locale, self.status()),
+            ));
+            window.gap();
+            if let Some(code) = &self.code {
+                window.text(SetupText::new(
+                    Tone::Normal,
+                    tr(self.locale, MessageId::AccountLoginCode).replace("{code}", code),
+                ));
+            }
+            if let Some(url) = &self.url {
+                window.text(SetupText::new(Tone::Accent, url.as_str()));
+                window.gap();
+            }
+            window.list(self.option_rows());
+        }
+        let mut actions = Vec::new();
+        if self.models.is_some() || self.url.is_some() || self.models_unavailable {
+            actions.push(ActionHint::new(
+                binding(ShellBindingId::AccountLoginSelect).footer_chord,
+                tr(self.locale, MessageId::PickerActionApply),
+            ));
+            actions.push(ActionHint::new(
+                binding(ShellBindingId::AccountLoginNext).footer_chord,
+                tr(self.locale, MessageId::PickerActionMove),
+            ));
+        }
+        if self.models.is_some() {
+            actions.push(ActionHint::new(
+                binding(ShellBindingId::AccountLoginCancel).footer_chord,
+                tr(self.locale, self.dismiss_label()),
+            ));
+        }
+        window.actions(actions);
+        window
     }
 
     fn finish(&self, outcome: AccountOperationOutcome) -> ViewAction {
@@ -216,7 +377,7 @@ impl AccountLoginView {
                     ViewAction::Redraw
                 }
                 1 => ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
-                    account: Some(false),
+                    choice: Some(ConnectionChoice::Existing),
                 }),
                 _ => self.finish(AccountOperationOutcome::Cancelled),
             };
@@ -312,6 +473,16 @@ fn preferred_account_model_index(
         .unwrap_or(0)
 }
 
+fn plain_label(text: &str) -> String {
+    let mut clean = String::new();
+    codewhale_sanitize::sanitize::strip_ansi_into(text, &mut clean);
+    clean
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(160)
+        .collect()
+}
+
 impl Drop for AccountLoginView {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
@@ -384,209 +555,18 @@ impl ModalView for AccountLoginView {
         if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             return ViewAction::None;
         }
-        let selected = self.buttons.borrow().iter().find_map(|(index, rect)| {
+        let selected = self.buttons.borrow().iter().find_map(|(rect, index)| {
             crate::tui::mouse_ui::mouse_hits_rect(mouse, Some(*rect)).then_some(*index)
         });
         selected.map_or(ViewAction::None, |selected| self.activate(selected))
     }
 
     fn occupied_region(&self, area: Rect) -> Rect {
-        centered_modal_area(area, 76, 18, 28, 8)
+        self.window().region(area)
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let popup = self.occupied_region(area);
-        let title = if self.signing_out {
-            MessageId::AccountLogoutTitle
-        } else if self.connecting_models && self.url.is_none() {
-            MessageId::AccountModelsTitle
-        } else {
-            MessageId::AccountLoginTitle
-        };
-        let (inner, _) = render_rounded_modal(
-            area,
-            popup,
-            buf,
-            SurfaceFrame::new(tr(self.locale, title))
-                .padding(Padding::symmetric(1, u16::from(popup.height >= 13))),
-        );
-        let dismiss_id = if self.signing_out {
-            MessageId::CtxInspActionClose
-        } else {
-            MessageId::PickerActionCancel
-        };
-        let mut hints = Vec::new();
-        if self.models.is_some() || self.models_unavailable {
-            hints.push(ActionHint::new(
-                binding(ShellBindingId::AccountLoginNext).footer_chord,
-                tr(self.locale, MessageId::PickerActionMove),
-            ));
-            hints.push(ActionHint::new(
-                binding(ShellBindingId::AccountLoginSelect).footer_chord,
-                tr(self.locale, MessageId::PickerActionApply),
-            ));
-        }
-        hints.push(ActionHint::new(
-            binding(ShellBindingId::AccountLoginCancel).footer_chord,
-            tr(self.locale, dismiss_id),
-        ));
-        let content = render_modal_footer(inner, buf, &hints);
-        let mut lines = Vec::new();
-        if let Some(code) = &self.code {
-            lines.push(Line::from(Span::styled(
-                tr(self.locale, MessageId::AccountLoginCode).replace("{code}", code),
-                Style::default()
-                    .fg(palette::WHALE_ACTION)
-                    .add_modifier(Modifier::BOLD),
-            )));
-        }
-        if let Some(url) = &self.url {
-            lines.push(Line::from(url.clone()));
-        }
-        lines.push(Line::from(
-            tr(
-                self.locale,
-                if self.signing_out {
-                    MessageId::AccountLogoutStarting
-                } else if self.url.is_some() {
-                    MessageId::AccountLoginWaiting
-                } else if self.models_unavailable && self.models_failed {
-                    MessageId::AccountModelsLoadFailed
-                } else if self.models_unavailable {
-                    MessageId::AccountModelsUnavailable
-                } else if self.connecting_models {
-                    MessageId::AccountModelsLoading
-                } else {
-                    MessageId::AccountLoginStarting
-                },
-            )
-            .into_owned(),
-        ));
-        if let Some(models) = &self.models {
-            let billing = models
-                .models
-                .get(self.selected)
-                .map(|model| {
-                    tr(self.locale, MessageId::ProviderExternalBillingLine)
-                        .replace("{owner}", &model.provider)
-                })
-                .unwrap_or_default();
-            let paragraph = Paragraph::new(billing).wrap(Wrap { trim: false });
-            let billing_height = (paragraph.line_count(content.width.max(1)) as u16)
-                .min(content.height.saturating_sub(2));
-            paragraph.render(
-                Rect {
-                    height: billing_height,
-                    ..content
-                },
-                buf,
-            );
-            let content = Rect {
-                y: content.y + billing_height,
-                height: content.height.saturating_sub(billing_height),
-                ..content
-            };
-            let mut buttons = self.buttons.borrow_mut();
-            buttons.clear();
-            let count = models.models.len() + 1;
-            let visible = usize::from(content.height);
-            let start = self.selected.saturating_sub(visible.saturating_sub(1));
-            for (row, index) in (start..count).take(visible).enumerate() {
-                let label = models
-                    .models
-                    .get(index)
-                    .map(|model| {
-                        let mut clean = String::new();
-                        codewhale_sanitize::sanitize::strip_ansi_into(
-                            &format!("{} · {}", model.label, model.provider),
-                            &mut clean,
-                        );
-                        clean
-                            .chars()
-                            .filter(|character| !character.is_control())
-                            .take(160)
-                            .collect::<String>()
-                    })
-                    .unwrap_or_else(|| tr(self.locale, dismiss_id).into_owned());
-                let rect = Rect::new(content.x, content.y + row as u16, content.width, 1);
-                let is_selected = index == self.selected;
-                let style = if is_selected {
-                    codewhale_tui_kit::menu_style::selected_row_style()
-                } else {
-                    Style::default().fg(palette::TEXT_PRIMARY)
-                };
-                let pointer = codewhale_tui_kit::glyphs::selection_marker(is_selected);
-                Paragraph::new(format!(" {pointer} {label}"))
-                    .style(style)
-                    .render(rect, buf);
-                buttons.push((index, rect));
-            }
-            return;
-        }
-        let options: Vec<(usize, MessageId, Option<ShellBindingId>)> = if self.models_unavailable {
-            vec![
-                (0, MessageId::SetupActionRetry, None),
-                (1, MessageId::ConnectionSetupLocal, None),
-                (2, dismiss_id, Some(ShellBindingId::AccountLoginCancel)),
-            ]
-        } else if self.url.is_some() {
-            vec![
-                (
-                    0,
-                    MessageId::AccountLoginOpenBrowser,
-                    Some(ShellBindingId::AccountLoginOpenBrowser),
-                ),
-                (
-                    1,
-                    MessageId::AccountLoginCopyLink,
-                    Some(ShellBindingId::AccountLoginCopyLink),
-                ),
-                (2, dismiss_id, Some(ShellBindingId::AccountLoginCancel)),
-            ]
-        } else {
-            vec![(2, dismiss_id, Some(ShellBindingId::AccountLoginCancel))]
-        };
-        let options_height = options.len().min(usize::from(content.height)) as u16;
-        let text_area = Rect {
-            height: content.height.saturating_sub(options_height),
-            ..content
-        };
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(text_area, buf);
-        let mut buttons = self.buttons.borrow_mut();
-        buttons.clear();
-        let start = self
-            .selected
-            .saturating_sub(usize::from(options_height.saturating_sub(1)));
-        for (row, (index, id, shortcut)) in options
-            .iter()
-            .skip(start)
-            .take(usize::from(options_height))
-            .enumerate()
-        {
-            let rect = Rect::new(
-                content.x,
-                content.bottom().saturating_sub(options_height) + row as u16,
-                content.width,
-                1,
-            );
-            let selected = *index == if options.len() == 1 { 2 } else { self.selected };
-            let style = if selected {
-                codewhale_tui_kit::menu_style::selected_row_style()
-            } else {
-                Style::default().fg(palette::TEXT_PRIMARY)
-            };
-            let pointer = codewhale_tui_kit::glyphs::selection_marker(selected);
-            let chord = shortcut.map(|id| binding(id).footer_chord).unwrap_or("");
-            let line = if chord.is_empty() {
-                format!(" {pointer} {}", tr(self.locale, *id))
-            } else {
-                format!(" {pointer} {chord}  {}", tr(self.locale, *id))
-            };
-            Paragraph::new(line).style(style).render(rect, buf);
-            buttons.push((*index, rect));
-        }
+        *self.buttons.borrow_mut() = self.window().render(area, buf).rows;
     }
 
     fn tick(&mut self) -> ViewAction {
@@ -695,22 +675,101 @@ impl ModalView for AccountLoginView {
 pub(crate) struct ConnectionSetupView {
     locale: Locale,
     selected: usize,
-    buttons: RefCell<Vec<(usize, Rect)>>,
+    offers_offline: bool,
+    notice: Option<SetupNotice>,
+    message_held: bool,
+    buttons: RefCell<Vec<(Rect, usize)>>,
 }
 
 impl ConnectionSetupView {
     pub(crate) fn new(locale: Locale) -> Self {
         Self {
             locale,
-            selected: usize::from(!ACCOUNT_SIGN_IN_ENABLED),
+            selected: 0,
+            offers_offline: false,
+            notice: None,
+            message_held: false,
             buttons: RefCell::new(Vec::new()),
         }
     }
 
-    fn choose(&self, selected: Option<usize>) -> ViewAction {
-        ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
-            account: selected.map(|selected| ACCOUNT_SIGN_IN_ENABLED && selected == 0),
-        })
+    pub(crate) fn show_setup_notice(&mut self, notice: Option<SetupNotice>, held: bool) {
+        let saved = tr(self.locale, MessageId::ConnectionMessageHeld);
+        self.message_held = held || notice.as_ref().is_some_and(|notice| notice.text == saved);
+        self.notice = notice.filter(|notice| notice.text != saved);
+    }
+
+    #[must_use]
+    pub(crate) fn with_offline(mut self, offers_offline: bool) -> Self {
+        self.offers_offline = offers_offline;
+        self
+    }
+
+    fn choose(&self, choice: Option<ConnectionChoice>) -> ViewAction {
+        ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { choice })
+    }
+
+    fn window(&self) -> SetupWindow {
+        let mut window = SetupWindow::new(tr(self.locale, MessageId::ConnectionSetupQuestion));
+        window.notice(self.notice.as_ref());
+        if self.message_held {
+            window.text(SetupText::new(
+                Tone::Normal,
+                tr(self.locale, MessageId::ConnectionMessageHeld),
+            ));
+            window.gap();
+        }
+        let mut rows = Vec::new();
+        for (index, choice) in connection_choices().iter().enumerate() {
+            let (name, detail) = match choice {
+                ConnectionChoice::Account => (
+                    MessageId::ConnectionSetupAccount,
+                    MessageId::ConnectionSetupAccountDetail,
+                ),
+                ConnectionChoice::Existing => (
+                    MessageId::ConnectionSetupExisting,
+                    MessageId::ConnectionSetupExistingDetail,
+                ),
+                ConnectionChoice::Local => (
+                    MessageId::ConnectionSetupLocal,
+                    MessageId::ConnectionSetupLocalDetail,
+                ),
+                ConnectionChoice::Offline => continue,
+            };
+            if !rows.is_empty() {
+                rows.push(SetupRow::blank());
+            }
+            rows.push(
+                SetupRow::choice(index, tr(self.locale, name), self.selected == index)
+                    .detail(tr(self.locale, detail)),
+            );
+        }
+        window.list(rows);
+        let mut actions = vec![
+            ActionHint::new(
+                binding(ShellBindingId::AccountLoginSelect).footer_chord,
+                tr(self.locale, MessageId::SetupActionContinue),
+            ),
+            ActionHint::new("↑↓", tr(self.locale, MessageId::PickerActionMove)),
+        ];
+        if self.offers_offline {
+            actions.push(ActionHint::new(
+                "Ctrl+O",
+                tr(self.locale, MessageId::OnboardProviderOffline),
+            ));
+        }
+        actions.push(ActionHint::new(
+            binding(ShellBindingId::AccountLoginCancel).footer_chord,
+            tr(self.locale, MessageId::SetupActionBack),
+        ));
+        window.actions(actions);
+        window
+    }
+
+    fn choose_row(&self, index: usize) -> ViewAction {
+        connection_choices()
+            .get(index)
+            .map_or(ViewAction::None, |choice| self.choose(Some(*choice)))
     }
 }
 
@@ -736,6 +795,9 @@ impl ModalView for ConnectionSetupView {
         {
             return self.choose(None);
         }
+        if self.offers_offline && crate::tui::ui::is_explore_offline_shortcut(&key) {
+            return self.choose(Some(ConnectionChoice::Offline));
+        }
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
@@ -743,13 +805,16 @@ impl ModalView for ConnectionSetupView {
             return ViewAction::None;
         }
         match key.code {
-            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab
-                if ACCOUNT_SIGN_IN_ENABLED =>
-            {
-                self.selected = 1 - self.selected;
+            KeyCode::Up | KeyCode::BackTab => {
+                let rows = connection_choices().len();
+                self.selected = (self.selected + rows - 1) % rows;
                 ViewAction::Redraw
             }
-            KeyCode::Enter => self.choose(Some(self.selected)),
+            KeyCode::Down | KeyCode::Tab => {
+                self.selected = (self.selected + 1) % connection_choices().len();
+                ViewAction::Redraw
+            }
+            KeyCode::Enter => self.choose_row(self.selected),
             _ => ViewAction::None,
         }
     }
@@ -758,109 +823,18 @@ impl ModalView for ConnectionSetupView {
         if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             return ViewAction::None;
         }
-        let selected = self.buttons.borrow().iter().find_map(|(index, rect)| {
+        let selected = self.buttons.borrow().iter().find_map(|(rect, index)| {
             crate::tui::mouse_ui::mouse_hits_rect(mouse, Some(*rect)).then_some(*index)
         });
-        selected.map_or(ViewAction::None, |selected| self.choose(Some(selected)))
-    }
-
-    fn tick(&mut self) -> ViewAction {
-        if ACCOUNT_SIGN_IN_ENABLED {
-            ViewAction::None
-        } else {
-            self.choose(Some(1))
-        }
+        selected.map_or(ViewAction::None, |selected| self.choose_row(selected))
     }
 
     fn occupied_region(&self, area: Rect) -> Rect {
-        centered_modal_area(area, 76, 13, 28, 8)
+        self.window().region(area)
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let popup = self.occupied_region(area);
-        let (inner, _) = render_rounded_modal(
-            area,
-            popup,
-            buf,
-            SurfaceFrame::new(tr(self.locale, MessageId::ConnectionSetupTitle))
-                .padding(Padding::symmetric(1, u16::from(popup.height >= 13))),
-        );
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new(
-                    binding(ShellBindingId::AccountLoginNext).footer_chord,
-                    tr(self.locale, MessageId::PickerActionMove),
-                ),
-                ActionHint::new(
-                    binding(ShellBindingId::AccountLoginSelect).footer_chord,
-                    tr(self.locale, MessageId::PickerActionApply),
-                ),
-                ActionHint::new(
-                    binding(ShellBindingId::AccountLoginCancel).footer_chord,
-                    tr(self.locale, MessageId::PickerActionCancel),
-                ),
-            ],
-        );
-        let mut buttons = self.buttons.borrow_mut();
-        buttons.clear();
-        let rows = [
-            (
-                MessageId::ConnectionSetupAccount,
-                MessageId::ConnectionSetupAccountDetail,
-            ),
-            (
-                MessageId::ConnectionSetupLocal,
-                MessageId::ConnectionSetupLocalDetail,
-            ),
-        ];
-        let visible = if ACCOUNT_SIGN_IN_ENABLED { 2 } else { 1 };
-        let height = content.height / visible;
-        for (index, (label, detail)) in rows.into_iter().enumerate() {
-            if !ACCOUNT_SIGN_IN_ENABLED && index == 0 {
-                continue;
-            }
-            let is_selected = self.selected == index;
-            if height == 0 && !is_selected {
-                continue;
-            }
-            let row = index - (2 - visible as usize);
-            let rect = Rect::new(
-                content.x,
-                content.y + row as u16 * height,
-                content.width,
-                height.max(1).min(content.height),
-            );
-            let pointer = codewhale_tui_kit::glyphs::selection_marker(is_selected);
-            let style = if is_selected {
-                codewhale_tui_kit::menu_style::selected_row_style()
-            } else {
-                Style::default().fg(palette::TEXT_PRIMARY)
-            };
-            let detail_style = if is_selected {
-                codewhale_tui_kit::menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
-            } else {
-                Style::default().fg(palette::TEXT_MUTED)
-            };
-            let mut lines = vec![Line::from(Span::styled(
-                format!(" {pointer} {}", tr(self.locale, label)),
-                Style::default().add_modifier(Modifier::BOLD),
-            ))];
-            let detail = format!("   {}", tr(self.locale, detail));
-            if Paragraph::new(detail.as_str())
-                .wrap(Wrap { trim: false })
-                .line_count(rect.width.max(1))
-                < usize::from(rect.height)
-            {
-                lines.push(Line::from(Span::styled(detail, detail_style)));
-            }
-            Paragraph::new(lines)
-                .style(style)
-                .wrap(Wrap { trim: false })
-                .render(rect, buf);
-            buttons.push((index, rect));
-        }
+        *self.buttons.borrow_mut() = self.window().render(area, buf).rows;
     }
 }
 
@@ -922,65 +896,155 @@ mod tests {
     }
 
     #[test]
-    fn connection_setup_waits_for_an_explicit_account_or_local_choice() {
+    fn the_sign_in_window_shows_its_link_and_answers_the_mouse_at_every_size() {
+        let (_sender, receiver) = mpsc::channel();
+        let mut view = AccountLoginView::waiting(
+            None,
+            false,
+            true,
+            Locale::En,
+            receiver,
+            Arc::new(AtomicBool::new(false)),
+        );
+        view.url = Some("https://example.com/sign-in".to_string());
+        view.code = Some("ABCD-1234".to_string());
+        for (width, height) in [(120, 36), (80, 24), (60, 20)] {
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf);
+            let shown = buf
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            for expected in ["https://example.com/sign-in", "Code: ABCD-1234"] {
+                assert!(shown.contains(expected), "{width}x{height}: {shown}");
+            }
+            let rows = view.buttons.borrow().clone();
+            assert_eq!(
+                rows.iter().map(|(_, index)| *index).collect::<Vec<_>>(),
+                [0, 1, 2]
+            );
+        }
+    }
+
+    fn chosen(action: ViewAction) -> Option<ConnectionChoice> {
+        match action {
+            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { choice }) => choice,
+            _ => panic!("the question must answer with a connection choice"),
+        }
+    }
+
+    #[test]
+    fn connection_setup_waits_for_one_of_three_explicit_choices() {
         const { assert!(ACCOUNT_SIGN_IN_ENABLED) };
         let mut view = ConnectionSetupView::new(Locale::En);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert!(matches!(view.tick(), ViewAction::None));
-        assert!(matches!(
-            view.handle_key(key(KeyCode::Enter)),
-            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
-                account: Some(true)
-            })
-        ));
-        assert!(matches!(
-            view.handle_key(key(KeyCode::Tab)),
-            ViewAction::Redraw
-        ));
-        assert!(matches!(
-            view.handle_key(key(KeyCode::Enter)),
-            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice {
-                account: Some(false)
-            })
-        ));
-        assert!(matches!(
-            view.handle_key(key(KeyCode::Esc)),
-            ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { account: None })
-        ));
+        for expected in [
+            ConnectionChoice::Account,
+            ConnectionChoice::Existing,
+            ConnectionChoice::Local,
+            ConnectionChoice::Account,
+        ] {
+            assert_eq!(chosen(view.handle_key(key(KeyCode::Enter))), Some(expected));
+            assert!(matches!(
+                view.handle_key(key(KeyCode::Tab)),
+                ViewAction::Redraw
+            ));
+        }
+        view.handle_key(key(KeyCode::Up));
+        view.handle_key(key(KeyCode::Up));
+        assert_eq!(
+            chosen(view.handle_key(key(KeyCode::Enter))),
+            Some(ConnectionChoice::Local)
+        );
+        assert_eq!(chosen(view.handle_key(key(KeyCode::Esc))), None);
     }
 
     #[test]
-    fn connection_setup_shows_two_clickable_routes_on_compact_and_wide_terminals() {
+    fn exploring_offline_is_offered_only_when_no_model_is_connected() {
+        let area = Rect::new(0, 0, 100, 30);
+        let ctrl_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        for offered in [false, true] {
+            let mut view = ConnectionSetupView::new(Locale::En).with_offline(offered);
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf);
+            let screen = buf
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert_eq!(screen.contains("Ctrl+O"), offered, "{screen}");
+            let action = view.handle_key(ctrl_o);
+            if offered {
+                assert_eq!(chosen(action), Some(ConnectionChoice::Offline));
+            } else {
+                assert!(matches!(action, ViewAction::None));
+            }
+        }
+    }
+
+    #[test]
+    fn connection_setup_shows_every_choice_on_compact_and_wide_terminals() {
         for (width, height) in [(40, 12), (60, 16), (80, 24), (140, 40)] {
-            let mut view = ConnectionSetupView::new(Locale::En);
+            let mut view = ConnectionSetupView::new(Locale::En).with_offline(true);
             let area = Rect::new(0, 0, width, height);
             let mut buf = Buffer::empty(area);
             view.render(area, &mut buf);
             let rows = view.buttons.borrow().clone();
-            assert_eq!(rows.len(), 2);
-            for (index, rect) in rows {
+            assert_eq!(rows.len(), 3);
+            for (rect, index) in rows {
                 assert!(rect.height > 0 && rect.bottom() <= area.bottom());
                 let line = (rect.left()..rect.right())
                     .map(|x| buf[(x, rect.top())].symbol())
                     .collect::<String>();
-                let label = if index == 0 {
-                    MessageId::ConnectionSetupAccount
-                } else {
-                    MessageId::ConnectionSetupLocal
-                };
-                assert!(
-                    line.contains(tr(Locale::En, label).as_ref()),
-                    "{width}×{height}: {line}"
-                );
+                let (label, choice) = [
+                    ("Sign in to Codewhale", ConnectionChoice::Account),
+                    ("Use an account or API key", ConnectionChoice::Existing),
+                    ("Use a model on this computer", ConnectionChoice::Local),
+                ][index];
+                assert!(line.contains(label), "{width}×{height}: {line}");
                 let action = view.handle_mouse(MouseEvent {
                     kind: MouseEventKind::Down(MouseButton::Left),
                     column: rect.x,
                     row: rect.y,
                     modifiers: KeyModifiers::NONE,
                 });
-                assert!(matches!(action, ViewAction::EmitAndClose(
-                    ViewEvent::AccountConnectionChoice { account: Some(account) }
-                ) if account == (index == 0)));
+                assert_eq!(chosen(action), Some(choice));
+            }
+        }
+    }
+
+    #[test]
+    fn connection_setup_shows_each_whole_label_in_a_small_terminal() {
+        for locale in [Locale::En, Locale::De] {
+            let view = ConnectionSetupView::new(locale).with_offline(true);
+            let area = Rect::new(0, 0, 40, 12);
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf);
+            let rows = view.buttons.borrow().clone();
+            assert_eq!(rows.len(), connection_choices().len());
+            for (rect, index) in rows {
+                let shown = (rect.top()..rect.bottom())
+                    .flat_map(|y| (rect.left()..rect.right()).map(move |x| (x, y)))
+                    .map(|position| buf[position].symbol())
+                    .collect::<String>()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join("");
+                let label = tr(
+                    locale,
+                    [
+                        MessageId::ConnectionSetupAccount,
+                        MessageId::ConnectionSetupExisting,
+                        MessageId::ConnectionSetupLocal,
+                    ][index],
+                )
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join("");
+                assert!(shown.contains(&label), "{locale:?}: {shown}");
             }
         }
     }

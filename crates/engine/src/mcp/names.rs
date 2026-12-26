@@ -27,12 +27,39 @@ pub(crate) fn mcp_server_name_is_valid(name: &str, reviewed_plugin: bool) -> boo
     is_safe_mcp_name(name) && (reviewed_plugin || !name.starts_with("plugin-"))
 }
 
-pub(crate) fn validate_config_server_names(config: &McpConfig) -> Result<()> {
+pub(super) fn shown_mcp_name(name: &str) -> String {
+    let mut shown: String = name.chars().take(MAX_MCP_NAME_BYTES).collect();
+    if shown.len() < name.len() {
+        shown.push_str("...");
+    }
+    format!("{shown:?}")
+}
+
+pub(super) fn mcp_server_name_rule() -> String {
+    format!(
+        "use 1-{MAX_MCP_NAME_BYTES} ASCII letters, digits, '.', '_' or '-', start with a letter, digit or '_', and do not use the reserved 'plugin-' prefix"
+    )
+}
+
+pub(super) fn ensure_server_name(name: &str, reviewed_plugin: bool) -> Result<()> {
+    anyhow::ensure!(
+        mcp_server_name_is_valid(name, reviewed_plugin),
+        "Invalid MCP server name {}: {}",
+        shown_mcp_name(name),
+        mcp_server_name_rule()
+    );
+    Ok(())
+}
+
+pub(super) fn ensure_added_server_names(
+    config: &McpConfig,
+    before: &serde_json::Value,
+) -> Result<()> {
+    let existing = before.get("servers");
     for (name, server) in &config.servers {
-        anyhow::ensure!(
-            mcp_server_name_is_valid(name, server.reviewed_plugin.is_some()),
-            "Invalid MCP server name in config: use 1-{MAX_MCP_NAME_BYTES} ASCII letters, digits, '.', '_' or '-', and do not use the reserved 'plugin-' prefix"
-        );
+        if existing.and_then(|servers| servers.get(name)).is_none() {
+            ensure_server_name(name, server.reviewed_plugin.is_some())?;
+        }
     }
     Ok(())
 }

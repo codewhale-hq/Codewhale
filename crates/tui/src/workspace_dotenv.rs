@@ -5,6 +5,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use codewhale_localization::{MessageId, resolve_locale, tr};
 
 const MAX_WORKSPACE_DOTENV_BYTES: u64 = 1024 * 1024;
 
@@ -49,7 +50,7 @@ pub(crate) fn load_at_startup(workspace: &Path) {
 
 /// Trust in the folder that holds the `.env` also covers work started in its
 /// subfolders, such as a Fleet task with its own root.
-fn dotenv_is_trusted(workspace: &Path) -> bool {
+pub(crate) fn dotenv_is_trusted(workspace: &Path) -> bool {
     use codewhale_runtime::config::is_workspace_trusted;
     is_workspace_trusted(workspace)
         || find_workspace_dotenv(workspace)
@@ -59,7 +60,16 @@ fn dotenv_is_trusted(workspace: &Path) -> bool {
             .unwrap_or(false)
 }
 
-const TRUST_STEPS: &str = "If you trust this folder, open Codewhale here, run /trust on --save, then start Codewhale again.";
+fn untrusted_note(id: MessageId, values: &[(&str, &str)]) -> String {
+    let settings =
+        codewhale_runtime::settings::Settings::load_persisted_read_only().unwrap_or_default();
+    let locale = resolve_locale(&settings.locale);
+    let mut note = tr(locale, id).into_owned();
+    for (name, value) in values {
+        note = note.replacen(name, value, 1);
+    }
+    format!("{note} {}", tr(locale, MessageId::TrustStartupSteps))
+}
 
 pub(crate) fn untrusted_folder_notes(workspace: &Path, project_config: bool) -> Vec<String> {
     if !project_config || codewhale_runtime::config::is_workspace_trusted(workspace) {
@@ -70,24 +80,31 @@ pub(crate) fn untrusted_folder_notes(workspace: &Path, project_config: bool) -> 
         Ok(Some(_)) if dotenv_is_trusted(workspace) => {}
         Ok(Some(path)) => match read_workspace_dotenv(&path) {
             Ok((_, credentials)) if credentials.is_empty() => {}
-            Ok((_, credentials)) => notes.push(format!(
-                "Codewhale did not use the API keys in {} ({}) because this folder is not trusted. {TRUST_STEPS} You can also save a key with codewhale auth set.",
-                path.display(),
-                display_env_key_set(&credentials.into_iter().map(|(key, _)| key).collect())
-            )),
-            Err(_) => notes.push(format!(
-                "Codewhale did not use {} because this folder is not trusted. {TRUST_STEPS}",
-                path.display()
+            Ok((_, credentials)) => {
+                let keys =
+                    display_env_key_set(&credentials.into_iter().map(|(key, _)| key).collect());
+                notes.push(untrusted_note(
+                    MessageId::TrustStartupKeys,
+                    &[("{keys}", &keys), ("{path}", &path.display().to_string())],
+                ));
+            }
+            Err(_) => notes.push(untrusted_note(
+                MessageId::TrustStartupEnv,
+                &[("{path}", &path.display().to_string())],
             )),
         },
         Ok(None) => {}
         Err(error) => notes.push(format!("Codewhale did not load workspace .env: {error}")),
     }
     if let Some(name) = codewhale_engine::fleet::store::ignored_workspace_selection(workspace) {
-        notes.push(format!(
-            "Codewhale did not use this folder's Fleet '{}' because this folder is not trusted. {TRUST_STEPS}",
-            codewhale_runtime::safe_label::SafeLabel::phrase(&name)
+        let name = codewhale_runtime::safe_label::SafeLabel::phrase(&name).to_string();
+        notes.push(untrusted_note(
+            MessageId::TrustStartupFleet,
+            &[("{name}", &name)],
         ));
+    }
+    if codewhale_engine::fleet::roster::untrusted_folder_has_agent_profiles(workspace) {
+        notes.push(untrusted_note(MessageId::TrustStartupAgents, &[]));
     }
     notes
 }

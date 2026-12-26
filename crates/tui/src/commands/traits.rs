@@ -61,8 +61,41 @@ pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &[];
 /// "remove /lane".
 pub(crate) const UNLISTED_COMMANDS: &[&str] = &["lane"];
 
-pub(crate) const BARE_SLASH_DISCOVERY_COMMANDS: &[&str] =
-    &["help", "setup", "model", "settings", "resume", "rc"];
+pub(crate) const BARE_SLASH_DISCOVERY_COMMANDS: &[&str] = &[
+    "fleet", "mode", "undo", "model", "help", "connect", "settings", "resume", "rc",
+];
+
+/// Everyday words that find a command whose name does not say them. Choosing
+/// a command this way fills the composer; a second Enter runs it.
+#[must_use]
+pub(crate) fn plain_words(name: &str) -> &'static [&'static str] {
+    match name {
+        "fleet" => &["team", "parallel", "agents", "swarm"],
+        "mode" => &["plan", "approve"],
+        "undo" => &["revert", "rollback"],
+        "resume" => &["continue", "history"],
+        "goal" => &["objective"],
+        _ => &[],
+    }
+}
+
+#[must_use]
+pub(crate) fn answers_to_plain_word(name: &str, typed: &str) -> bool {
+    typed.len() >= 3 && plain_words(name).iter().any(|word| word.starts_with(typed))
+}
+
+/// Whether Enter on a menu match fills the composer instead of running it:
+/// commands that end or replace work, `undo` picked from the bare menu, and any
+/// command `typed` does not name.
+#[must_use]
+pub(crate) fn menu_match_needs_second_enter(name: &str, typed: &str) -> bool {
+    let typed = typed.trim_start_matches('/').to_ascii_lowercase();
+    matches!(
+        name,
+        "exit" | "quit" | "clear" | "new" | "logout" | "restore"
+    ) || (name == "undo" && typed.is_empty())
+        || (answers_to_plain_word(name, &typed) && !name.starts_with(&typed))
+}
 
 #[must_use]
 pub(crate) fn bare_slash_discovery_rank(name: &str) -> Option<usize> {

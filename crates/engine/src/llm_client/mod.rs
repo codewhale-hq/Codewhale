@@ -23,6 +23,7 @@
 //! ```
 
 pub mod rate_limit;
+pub mod tool_support;
 
 pub use codewhale_error_taxonomy::RequestTransmission;
 

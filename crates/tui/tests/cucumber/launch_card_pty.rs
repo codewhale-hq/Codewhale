@@ -63,6 +63,23 @@ fn start_with_options(
     )
 }
 
+fn start_with_saved_provider(rows: u16, cols: u16, with_mcp: bool) -> (SealedWorkspace, Harness) {
+    let workspace = make_sealed_workspace().unwrap();
+    let config = workspace.home().join(".codewhale/config.toml");
+    let sealed = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("provider = \"deepseek\"\n{sealed}")).unwrap();
+    start_in(
+        workspace,
+        Launch {
+            rows,
+            cols,
+            with_mcp,
+            titles: &[TITLE],
+            ..Launch::default()
+        },
+    )
+}
+
 #[derive(Default)]
 struct Launch<'a> {
     rows: u16,
@@ -144,7 +161,6 @@ fn start_in(workspace: SealedWorkspace, launch: Launch<'_>) -> (SealedWorkspace,
         .seal_home(workspace.home())
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
         .env("NO_ANIMATIONS", if animated { "0" } else { "1" })
         .env("COLORTERM", "truecolor")
         .env("NO_COLOR", if no_color { "1" } else { "" })
@@ -158,7 +174,7 @@ fn start_in(workspace: SealedWorkspace, launch: Launch<'_>) -> (SealedWorkspace,
         .size(rows, cols)
         .spawn()
         .unwrap();
-    wait(&mut tui, "New session");
+    wait_for_home(&mut tui);
     if animated || keep_composer {
         return (workspace, tui);
     }
@@ -171,13 +187,29 @@ fn start_in(workspace: SealedWorkspace, launch: Launch<'_>) -> (SealedWorkspace,
 pub(crate) fn explore_offline_from_composer(tui: &mut Harness) {
     wait(tui, "Describe a task");
     tui.type_line("seed").expect("send a first message");
-    wait(tui, "Choose your model provider");
+    wait(tui, "How do you want to connect a model?");
     tui.send(keys::key::ctrl('o')).unwrap();
     wait(tui, "You're ready.");
     tui.send(keys::key::enter()).unwrap();
     tui.wait_for_idle(Duration::from_millis(300), WAIT).unwrap();
+    assert!(
+        tui.frame().contains("seed"),
+        "the draft was lost: {}",
+        tui.diagnostics()
+    );
     tui.send(keys::key::ctrl('u')).unwrap();
     tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
+    wait(tui, "Connect a model");
+}
+
+pub(crate) fn home_is_painted(text: &str) -> bool {
+    text.contains("New session") || text.contains("Explain this project")
+}
+
+pub(crate) fn wait_for_home(tui: &mut Harness) {
+    if let Err(error) = tui.wait_for(|frame| home_is_painted(&frame.text()), WAIT) {
+        panic!("waiting for home: {error}\n{}", tui.diagnostics());
+    }
 }
 
 fn wait(tui: &mut Harness, text: &str) {
@@ -270,6 +302,25 @@ fn raw_slash_input_keeps_a_steady_submit_cue_and_runs_on_enter_without_another_k
 }
 
 #[test]
+fn a_starter_task_on_a_fresh_home_fills_the_message_box_and_sends_nothing() {
+    let (_workspace, mut tui) = start_with_titles(24, 80, false, &[]);
+    assert!(
+        !tui.frame().contains("New session"),
+        "{}",
+        tui.diagnostics()
+    );
+    click_text(&mut tui, "Run the tests");
+    wait(&mut tui, "Run this project's tests");
+    tui.wait_for_idle(Duration::from_millis(300), WAIT).unwrap();
+    assert!(
+        !tui.frame().contains("Choose your model provider"),
+        "a starter task must not send: {}",
+        tui.diagnostics()
+    );
+    tui.shutdown();
+}
+
+#[test]
 fn clicking_send_on_fresh_home_opens_the_command_in_a_new_session() {
     let (_workspace, mut tui) = start_with_titles(24, 80, false, &[]);
     tui.paste("/mcp").unwrap();
@@ -323,9 +374,20 @@ fn launch_mcp_summary_opens_manager_by_click_and_keyboard() {
         tui.send(keys::key::esc()).unwrap();
         wait(&mut tui, "New session");
         assert!(!tui.frame().contains("launch-proof"));
-        for _ in 0..4 {
+        let highlighted = |frame: &qa_harness::frame::Frame| {
+            frame
+                .text()
+                .lines()
+                .any(|line| line.contains("▸ ") && line.contains("Connectors"))
+        };
+        for _ in 0..8 {
+            if highlighted(tui.frame()) {
+                break;
+            }
             tui.send(keys::key::down()).unwrap();
+            tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
         }
+        assert!(highlighted(tui.frame()), "{}", tui.frame().text());
         tui.send(keys::key::enter()).unwrap();
         wait_for_plugins_screen(&mut tui);
         wait(&mut tui, "launch-proof");
@@ -418,7 +480,7 @@ fn plugin_command_opens_plugins_screen_with_kind_filters() {
 fn workbench_settings_visual_evidence() {
     assert!(std::env::var_os("QA_LAUNCH_CAPTURE_DIR").is_some());
     for (command, title, name) in [
-        ("/model", "route ·", "models"),
+        ("/model", "Choose a model", "models"),
         ("/provider", "Provider", "providers"),
         ("/fleet members", "Coordinator", "fleet"),
         ("/plugin", "Installed", "plugins"),
@@ -426,7 +488,7 @@ fn workbench_settings_visual_evidence() {
         ("/statusline", "Status", "statusline"),
     ] {
         for (rows, cols) in SIZES {
-            let (_workspace, mut tui) = start(rows, cols, true);
+            let (_workspace, mut tui) = start_with_saved_provider(rows, cols, true);
             tui.paste(command).unwrap();
             tui.wait_for_idle(Duration::from_millis(300), WAIT).unwrap();
             tui.send(keys::key::enter()).unwrap();
@@ -598,26 +660,30 @@ fn underwater_motion_visual_evidence() {
 #[test]
 fn settings_catalog_controls_and_provider_search_work_with_mouse_and_keyboard() {
     for (rows, cols) in SIZES {
-        let (_workspace, mut tui) = start(rows, cols, false);
+        let (_workspace, mut tui) = start_with_saved_provider(rows, cols, false);
         tui.paste("/provider").unwrap();
         tui.send(keys::key::enter()).unwrap();
         wait(&mut tui, "Provider");
-        click_text(&mut tui, "browse all");
-        wait(&mut tui, "configured");
+        click_text(&mut tui, "All   Local");
+        wait(&mut tui, "▌All");
         tui.send("/Anthropic").unwrap();
-        wait(&mut tui, "search: Anthropic");
+        wait(&mut tui, "Anthropic▏");
         capture(&mut tui, "providers-search");
         tui.send(keys::key::esc()).unwrap();
-        wait(&mut tui, "Provider");
+        tui.wait_for(|frame| !frame.contains("Anthropic▏"), WAIT)
+            .unwrap();
+        tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
+        wait(&mut tui, "▌All");
         capture(&mut tui, "providers-catalog");
         tui.send(keys::key::esc()).unwrap();
+        tui.wait_for(|frame| !frame.contains("▌All"), WAIT).unwrap();
         // Let the standalone Escape decode before starting a bracketed paste.
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
         tui.paste("/model").unwrap();
         tui.send(keys::key::enter()).unwrap();
-        wait(&mut tui, "route ·");
-        click_text(&mut tui, "browse catalog");
-        wait(&mut tui, "catalog");
+        wait(&mut tui, "Choose a model");
+        click_text(&mut tui, "All models");
+        wait(&mut tui, "▌All models");
         capture(&mut tui, "models-catalog");
         tui.send(keys::key::esc()).unwrap();
         tui.shutdown();
@@ -633,7 +699,7 @@ fn fleet_roles_open_the_shared_model_picker_and_escape_returns_to_the_same_role(
         wait(&mut tui, "Coordinator");
         capture(&mut tui, "fleet-assignments");
         tui.send(keys::key::enter()).unwrap();
-        wait(&mut tui, "Model · Coordinator");
+        wait(&mut tui, "Choose a model for Coordinator");
         wait(&mut tui, "Current session");
         capture(&mut tui, "fleet-coordinator-model");
         // The roster footer ("saved teams") can stay visible behind the
@@ -641,10 +707,10 @@ fn fleet_roles_open_the_shared_model_picker_and_escape_returns_to_the_same_role(
         // picker itself to close and the screen to settle before the next
         // key: a key sent inside the Esc disambiguation window is read as
         // Alt+key and the role never changes.
-        close_picker(&mut tui, "Model · Coordinator");
+        close_picker(&mut tui, "Choose a model for Coordinator");
         tui.send(keys::key::down()).unwrap();
         tui.send(keys::key::enter()).unwrap();
-        wait(&mut tui, "Model · manager");
+        wait(&mut tui, "Choose a model for manager");
         capture(&mut tui, "fleet-role-model");
         tui.send("search-proof").unwrap();
         wait(&mut tui, "search-proof");
@@ -653,9 +719,9 @@ fn fleet_roles_open_the_shared_model_picker_and_escape_returns_to_the_same_role(
         tui.wait_for(|frame| !frame.contains("search-proof"), WAIT)
             .unwrap();
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
-        close_picker(&mut tui, "Model · manager");
+        close_picker(&mut tui, "Choose a model for manager");
         tui.send(keys::key::enter()).unwrap();
-        wait(&mut tui, "Model · manager");
+        wait(&mut tui, "Choose a model for manager");
         // Following Coordinator is a selectable local choice even without credentials.
         tui.send(keys::key::enter()).unwrap();
         wait(&mut tui, "Personal");

@@ -21,8 +21,9 @@ An interactive saved whale can set `whale.external_agent_id` and `whale.external
    [agent registry](../crates/engine/src/fleet/agents.rs) for recognized agents,
    minimum versions and upstream install links.
 2. Sign in or configure a model in the agent's own CLI. For example, run
-   `opencode auth login` for OpenCode. A provider key saved in Codewhale is
-   not passed to the other agent.
+   `opencode auth login` for OpenCode. Some agents can also sign in from
+   Codewhale; see [Sign in from Codewhale](#sign-in-from-codewhale). A provider
+   key saved in Codewhale is not passed to the other agent.
 3. Make sure the agent executable is on the server's `PATH`. For Claude Code,
    Codex or Muse Code, install the corresponding ACP adapter on `PATH` for full
    ACP transport. When an ACP adapter is not installed, `antigravity` (`agy`),
@@ -38,11 +39,31 @@ discover an existing installation with supported access. [Google account migrati
 | Codex | `npm i -g @agentclientprotocol/codex-acp` |
 | Muse Code | `npm i -g @bex-co/muse-code-acp` |
 
+### Sign in from Codewhale
+
+When an ACP agent requires sign-in for a message or `/model` and it
+offers its own sign-in over ACP, the TUI asks how you want to sign in. Nothing
+starts until you choose a method.
+
+- **Agent sign-in:** the agent runs its own flow, usually a page in your
+  browser on the computer that runs Codewhale. Press Esc to cancel. It times
+  out after 10 minutes.
+- **Terminal sign-in:** Codewhale shows the exact command, then hands this
+  terminal to the agent's own program until it exits. Ctrl+C goes to the agent.
+
+Your message is back in the composer, ready to send once you are signed in. The
+agent keeps its own login: Codewhale does not read, store or copy it, and discards
+what the agent prints or answers while signing in with the agent method.
+Methods that would need you to give Codewhale a key are not shown. If an agent
+offers no method, or runs over direct CLI, use the sign-in command shown. An
+agent that keeps its login only in memory will ask again in the next session.
+`codewhale exec` never starts a sign-in.
+
 ## Start a session
 
 ### From the terminal
 
-Open `/model` in the TUI to choose either a Codewhale model or an installed agent under **Agents**. Type `agents`, `Antigravity`, or `Devin` to find one. The route column shows ACP or direct CLI when discovery reports a transport. Sign in through the chosen agent’s own CLI. Agents that are installed but not ready show why (for example, a missing adapter or older version) alongside their sign-in command.
+Open `/model` in the TUI to choose either a Codewhale model or an installed agent under **Agents**. Type `agents`, `Antigravity`, or `Devin` to find one. The route column shows ACP or direct CLI when discovery reports a transport. Sign in through the chosen agent’s own CLI, or [from Codewhale](#sign-in-from-codewhale) when the agent offers it. Agents that are installed but not ready show why (for example, a missing adapter or older version) alongside their sign-in command.
 
 For scripts or direct launch, pass `--agent <id>` (and optionally
 `--agent-transport <acp|cli>` to pin the transport):
@@ -55,6 +76,14 @@ codewhale --agent claude --agent-transport cli
 codewhale exec --agent opencode "Summarize this project without changing files."
 codewhale exec --agent claude --agent-transport cli --output-format stream-json "Summarize this project."
 ```
+
+Add `--model` to choose one of the agent's own models, for example
+`codewhale --agent mistral-vibe --model mistral-5-0-nano`. The agent must offer
+that model. Leave it out to use the agent's default. Inside the session,
+`/model` lists the models the agent offers and `/model <name>` switches to one.
+An agent driven through its command line lists no models, so `/model <name>`
+passes the name on and `/model auto` returns to the agent's default. A custom
+command-line agent takes its model from its own settings.
 
 ## Configure custom external agents
 
@@ -172,7 +201,9 @@ model ID.
 | `adapter_missing` | Install the required ACP adapter and check the server's `PATH`. |
 | `below_min_version` | Update the CLI to the version shown or newer. |
 | `no_acp` | Check the CLI or adapter version and whether it can start in ACP mode. |
-| `needs_sign_in` | Sign in through the agent's own CLI, then retry. |
+| `needs_sign_in` | Choose a sign-in if the TUI offers one, or sign in through the agent's own CLI, then retry. |
+| `sign_in_timed_out` | Start the sign-in again and finish it within 10 minutes. |
+| `sign_in_failed` | Read the agent's reason, then retry or use its own CLI. |
 
 For request fields, permission policies and events, see the
 [Runtime API contract](RUNTIME_API.md#sessions-on-other-agents-external-agent-threads).

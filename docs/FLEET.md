@@ -19,6 +19,8 @@ Type `/fleet` and continue talking to the agent you already selected. You can al
 
 Use `/fleet board` to inspect missions and `/subagents` to inspect live children. Use `/agents` to manage individual agent profiles and `/fleet members` for the team roster. `/fleet off` returns this chat to ordinary turns. Workers already running keep their own lifecycle and approvals.
 
+Each mission has its own live board. `/fleet` with a task starts a new mission, and so does turning Fleet on after it was off. Follow-up messages and resumed workers continue the current one. Live boards aren't saved: the board starts empty after you restart Codewhale or change conversation, folder or profile. Saved decisions and pinned findings belong to the project folder and profile, so they are still there after a restart or in a new conversation. A worker still running from an earlier mission keeps posting to that mission’s board, and its result still returns to the chat.
+
 ## Naming and compatibility boundary
 
 **Fleet** is the public product noun. The durable ledger, saved rosters, config
@@ -146,6 +148,25 @@ path, Fleet stops and names both owners. No project files are overwritten.
 
 ## Project Coordinator and Shared Context
 
+Open `/fleet board` and press **2** to follow the live discussion. Scroll
+up to pause following and press End to see the latest replies. Press **4**
+to see saved project notes and the current mission’s posts, newest first
+in each group. Arrows move the selection. Enter reads the whole post.
+On a live post, press **p** to pin a finding or **d** to save a decision,
+then Enter to confirm. On a saved note, **x** followed by Enter removes
+it. Press **4** to refresh.
+
+Saving makes the text available to future agents on this computer in
+the same project and account profile. Review it first. The board holds
+128 one-line notes of up to 2,048 bytes each outside the repository.
+The first unfiltered `read_board` with `include_status` can return the
+latest 16 saved notes, up to 8 KiB of text, as untrusted context. An
+agent sees only the notes of the project its conversation works in; a
+worker in a separate worktree sees its coordinator’s project. If the notes
+can’t be read, the result says so instead of showing an empty board.
+Every mission in a project shares its saved notes. Private scratch notes
+and other missions’ live feeds stay separate.
+
 Fleet supports local-first multi-agent project coordination alongside the
 durable `.codewhale/fleet.jsonl` ledger, with no cloud dependency and full
 local resume across sleep or restarts:
@@ -230,10 +251,11 @@ requirements belong on executable role members and are refused on shortlist rows
   With no fleet selected, a user-global fleet named `My fleet` is created and
   selected first. `/fleet remove <provider> <model>` drops every row that pins
   the route; the operator route is changed with `/fleet save`, not removed.
-- In `/model`, `⇧F` adds or removes an explicit shortlist row for that exact
+- In `/model`, `Shift+F` adds or removes an explicit shortlist row for that exact
   route. It preserves saved role pins and the operator route;
-  fleet models are listed first, labelled `fleet · <roles>`, ahead of your
-  own `⇧P` pins and the provider lists. `/models` prints the fleet before the
+  fleet models are listed first, labelled `Fleet · <roles>` on the row when
+  there is room and named under the list when highlighted, ahead of your own
+  `Shift+P` pins and the provider lists. `/models` prints the fleet before the
   provider's list.
 
 The operator model reads this list when it assigns sub-agents (design
@@ -359,9 +381,11 @@ The **Destination** step is a focused two-option list:
 - **This project** writes `<workspace>/.codewhale/agents/<role>.toml`. It
   applies to this project only and takes precedence over a Personal profile
   with the same id. When project profiles are disabled for the session
-  (`--no-project-config`) or the workspace folder is unavailable, the option is
-  shown disabled with that reason; the wizard never falls back to Personal on
-  its own.
+  (`--no-project-config`), the folder is not trusted, or the workspace folder is
+  unavailable, the option is shown disabled with that reason; the wizard never
+  falls back to Personal on its own. Trust is checked again when you save. If a
+  folder has agent profiles but is not trusted, Codewhale skips them. The
+  terminal says so at startup, in `/agents` and in `codewhale doctor`.
 - **Personal** writes `$CODEWHALE_HOME/agents/<role>.toml` and is available in
   every project on this machine, except where a project has its own profile
   with the same id.
@@ -655,20 +679,24 @@ next recursive ring rather than trying to show the whole tree at once.
 
 ## Task Spec
 
-`codewhale fleet run` accepts JSON or TOML. `codewhale fleet run <spec> --check`
-runs every validation a real run performs (spec shape, roster members, agent
-profiles, model routes) and prints the same warnings, then stops: no ledger is
-created, no run is written, no worker starts, and nothing is spent. A minimal
-JSON spec:
+`codewhale fleet run` accepts JSON or TOML. Before starting a run, use
+`codewhale fleet run <spec> --check` to check the spec, roster, profiles and
+model routes. This prints warnings without creating a ledger or launching
+workers. At launch, the runtime also checks workspace access and tool
+permissions. A task that needs to write files must declare its writable paths
+or coordination contracts.
+
+Try this read-only example at the root of a Rust workspace.
 
 ```json
 {
   "name": "local smoke",
   "tasks": [
     {
-      "id": "lint",
-      "name": "Lint",
-      "instructions": "Run the lint check and report failures.",
+      "id": "packages",
+      "name": "List packages",
+      "instructions": "Read Cargo.toml and report the workspace members.",
+      "worker": { "role": "reviewer", "tools": ["read"] },
       "expected_artifacts": ["log"]
     }
   ]
@@ -739,9 +767,9 @@ reads them.
   "tasks": [
     {
       "id": "lint",
-      "name": "Lint check",
-      "instructions": "Run lint and report failures.",
-      "worker": { "role": "smoke-runner" },
+      "name": "Rust smoke check",
+      "instructions": "Use Run with action verifiers, profile rust, level quick and background false. Report the formatting and metadata results.",
+      "worker": { "role": "smoke-runner", "tools": ["Run"] },
       "expected_artifacts": ["log"]
     }
   ]
@@ -749,9 +777,14 @@ reads them.
 ```
 
 A role sets the worker's Runtime posture, and an unrecognized role name runs
-read-only. A role supplies no tool list, timeout, or retry defaults. Set those on
-the task with `worker.tools`, `timeout_seconds`, and `retry_policy`. They do not
-grant authority and remain subject to Runtime clamping:
+read-only. That includes a member you define in `[fleet.profiles]`: give it a
+built-in role name such as `builder` when it must write, and select it by id
+with `worker.agent_profile`. A role supplies no tool list, timeout, or retry
+defaults. Set those on the task with `worker.tools`, `timeout_seconds`, and
+`retry_policy`. They do not grant authority and remain subject to Runtime
+clamping. For a local worker, `worker.tools` lists the only Codewhale tools it
+may use, such as `read`, `grep_files` or `bash`. Program names such as `cargo`
+match no tool:
 
 ```json
 {
@@ -760,14 +793,12 @@ grant authority and remain subject to Runtime clamping:
   "instructions": "Review the entire crate for soundness issues.",
   "worker": {
     "role": "reviewer",
-    "tools": ["cargo", "rg", "git"],
-    "capabilities": ["rust"]
+    "tools": ["read", "grep_files"]
   },
-  "input_files": ["crates/**/*.rs"],
   "timeout_seconds": 600,
   "budget": { "max_tokens": 32000 },
   "expected_artifacts": ["log", "report"],
-  "scorer": { "kind": "regex_match", "path": ".codewhale/fleet/report.md", "pattern": "finding|all clear" }
+  "scorer": { "kind": "manual" }
 }
 ```
 
@@ -775,32 +806,25 @@ grant authority and remain subject to Runtime clamping:
 
 A single fleet run can dispatch several independent tasks in parallel:
 
+The parent session must allow verification. The `test` role uses `Run` to run predefined checks. For Rust, `quick` checks formatting and metadata. The `full` level adds compilation checks, Clippy and tests. Review each result before treating the run as a pass.
+
 ```json
 {
   "name": "CI gate",
   "tasks": [
     {
       "id": "check",
-      "name": "Compile check",
-      "instructions": "Run cargo check --workspace and report errors.",
-      "worker": { "role": "builder" },
-      "expected_artifacts": ["log"],
-      "scorer": { "kind": "exit_code" }
-    },
-    {
-      "id": "clippy",
-      "name": "Clippy lint",
-      "instructions": "Run cargo clippy --workspace and report warnings.",
-      "worker": { "role": "reviewer", "tools": ["cargo", "cargo-clippy"] },
-      "expected_artifacts": ["log"],
-      "scorer": { "kind": "exit_code" }
+      "name": "Rust checks",
+      "instructions": "Use Run with action verifiers, profile rust, level full and background false. Report the outcome of each check, including Clippy and tests. Flag any skipped checks.",
+      "worker": { "role": "test", "tools": ["Run"] },
+      "expected_artifacts": ["log", "report"],
+      "scorer": { "kind": "manual" }
     },
     {
       "id": "security",
       "name": "Secret audit",
-      "instructions": "Search for plaintext secrets and report any matches.",
-      "worker": { "role": "read-only", "tools": ["rg"] },
-      "input_files": ["crates/**/*.rs"],
+      "instructions": "Check crates for plaintext secrets. Report file paths and line numbers only. Omit secret values.",
+      "worker": { "role": "read-only", "tools": ["read", "grep_files"] },
       "expected_artifacts": ["log", "report"],
       "retry_policy": { "max_attempts": 1 }
     }

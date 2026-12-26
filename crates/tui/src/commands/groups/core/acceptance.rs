@@ -180,6 +180,7 @@ fn visible_message_window(world: &CoreCommandWorld) -> String {
             HistoryCell::ArchivedContext { summary, .. } => Some(summary.clone()),
             HistoryCell::Automation(cell) => Some(cell.plain_summary()),
             HistoryCell::ApprovalReceipt(cell) => Some(cell.plain_summary()),
+            HistoryCell::Notice(notice) => Some(notice.source_text()),
             HistoryCell::Tool(_) | HistoryCell::SubAgent(_) => None,
         })
         .collect::<Vec<_>>()

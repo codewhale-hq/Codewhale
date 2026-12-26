@@ -29,8 +29,9 @@ resolution:
 
 - [Provider routes](PROVIDERS.md) — per-provider credentials, base URLs, wire
   dialects and reasoning-effort mappings.
-- [Catalog refresh](CATALOG_REFRESH.md) — runtime Models.dev refresh, cache
-  layers and offline seed regeneration commands.
+- [Catalog refresh](CATALOG_REFRESH.md) — where the running app gets new models
+  (our list first, then Models.dev), cache layers and offline seed regeneration
+  commands.
 - [Signed cloud facts](CLOUD_FACTS.md) — Ed25519 envelope format, pinned key
   roles, rollback floors and public relay transport.
 - [Configuration](CONFIGURATION.md) — `config.toml` keys, environment variable

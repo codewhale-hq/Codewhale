@@ -9,6 +9,8 @@ Agent Fleet 是面向持久化多 worker 运行的本地优先名册（roster）
 
 输入 `/fleet` 后，继续给当前选定的智能体发消息，也可以直接输入 `/fleet <任务>`。这个智能体保留当前对话，分配工作，请其他成员验证结果，并在同一对话中向你汇报。后续要求也发给它。`/fleet off` 退出当前对话的协作模式，已经运行的成员仍可继续工作。
 
+每次协作任务都有自己的实时看板。带任务输入 `/fleet`，或在关闭后重新开启 Fleet，会开始新的协作任务；后续消息和恢复的成员会继续当前任务。实时看板不会保存：重启 Codewhale，或切换对话、文件夹或配置方案后，看板是空的。已保存的决定和固定的发现属于项目文件夹和配置方案，重启后或在新对话中仍可查看。上一次任务中仍在运行的成员只会更新原来的看板，结果仍会返回当前对话。同一项目的各次任务共享已保存的决定和发现。智能体只能看到其对话所属项目的记录；在独立工作树中运行的成员使用协调者所属项目的记录。如果无法读取这些记录，结果会明确说明，而不会显示为空看板。
+
 `/fleet board` 查看任务运行情况，`/subagents` 查看活动子智能体，`/agents` 管理单个已保存的智能体，`/fleet members` 查看团队名册。
 
 ## 命名与兼容边界
@@ -126,7 +128,7 @@ Fleet 在持久化的 `.codewhale/fleet.jsonl` 账本之外，还支持本地优
 
 - `/fleet models` 打印 fleet：`provider/model · roles · price · context · tools`，这些事实读自模型目录。没有选中 fleet 时，该行显示“Your fleet is the session model only”。
 - `/fleet add <provider> <model> [role…]` 添加一个模型（每个角色一行成员，无角色的添加则是一行 `shortlist = true`）。该 provider 必须是你已配置的；并且当目录已知该 provider 时，它必须确实提供这个确切的 id。当角色成员被要求运行 fleet 自己的 operator route 时，它会继承该 route 而不是固定它——operator 变动时角色随之变动；固定到任何其他 route 则是有意的退出。已经固定 operator route 的文件按继承来读取。没有选中 fleet 时，会先创建并选中一个名为 `My fleet` 的用户级 fleet。`/fleet remove <provider> <model>` 会删除所有固定该 route 的行；operator route 用 `/fleet save` 更改，不能被移除。
-- 在 `/model` 中，`⇧F` 为该确切 route 添加或移除一个显式候选行。它会保留已保存的角色固定项和 operator route；fleet 模型排在最前，标注为 `fleet · <roles>`，位于你自己的 `⇧P` 固定项和各 provider 列表之前。`/models` 会在 provider 列表之前先打印 fleet。
+- 在 `/model` 中，`Shift+F` 为该确切 route 添加或移除一个显式候选行。它会保留已保存的角色固定项和 operator route；fleet 模型排在最前，空间足够时在行上标注为 `Fleet · <roles>`，选中时会在列表下方说明，位于你自己的 `Shift+P` 固定项和各 provider 列表之前。`/models` 会在 provider 列表之前先打印 fleet。
 
 operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-ROUTING-CATALOG-20260901.md` §10，切片 F2）。面向模型的名册通过与启动时相同的 route 准入代码来解析角色。显式配置与手动的角色固定项仍然具有权威性；一个唯一的已保存角色固定项也适用于只指名该角色的启动。对于未固定的角色，可以选择任务级 model，但限于选中的模型加上会话 route。候选模型行各自独立地披露其确切 route，与任何角色固定项无关。
 
@@ -174,7 +176,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 **Destination** 步骤是一个聚焦的两选项列表：
 
-- **This project** 写入 `<workspace>/.codewhale/agents/<role>.toml`。它只作用于当前项目，并优先于 id 相同的 Personal 配置。当会话禁用了项目配置（`--no-project-config`）或工作区文件夹不可用时，该选项会连同理由一起显示为禁用；向导绝不会自行回退到 Personal。
+- **This project** 写入 `<workspace>/.codewhale/agents/<role>.toml`。它只作用于当前项目，并优先于 id 相同的 Personal 配置。当会话禁用了项目配置（`--no-project-config`）、文件夹未受信任，或工作区文件夹不可用时，该选项会连同理由一起显示为禁用；向导绝不会自行回退到 Personal。保存时会再次检查信任状态。如果文件夹中有 agent 配置但未受信任，Codewhale 会跳过它们，并在终端启动时、`/agents` 和 `codewhale doctor` 中说明。
 - **Personal** 写入 `$CODEWHALE_HOME/agents/<role>.toml`，在本机所有项目中可用，除非某个项目有 id 相同的自有配置。
 
 对于高亮选项，该步骤会显示确切文件、保存将新建文件还是**替换现有文件**，以及对名册的优先级影响。review 步骤会在“Saves to”下重复这些事实，并按效果命名最终动作——**Save to this project**、**Save as Personal profile** 或 **Replace …**。替换现有文件需要在保存控件上再确认一次。从 `/fleet` 重新打开已保存的成员时，会从磁盘上的内容开始：它的成员身份、route 和保存范围。Thinking（`inherit`、`off`、`low`、`medium`、`high`、`max` 或 `auto`）在 review 步骤调整，但它仍是 route 的执行设置，而不是成员 fleet 身份的一部分。
@@ -301,16 +303,19 @@ fleet 仍然是子智能体名册与成员选择表面。它拥有成员身份�
 
 ## Task Spec
 
-`codewhale fleet run` 接受 JSON 或 TOML。`codewhale fleet run <spec> --check` 会执行真实运行所做的每一项校验（规范结构、名册成员、智能体配置、模型 route），并打印相同的警告，然后停止：不创建账本、不写入运行、不启动 worker，也不产生任何花费。一个最小 JSON 规范：
+`codewhale fleet run` 接受 JSON 或 TOML。运行前可以用 `codewhale fleet run <spec> --check` 检查规范结构、名册成员、智能体配置和模型路由。这个命令会显示警告，不会创建账本或启动 worker。启动时，运行时还会检查工作区访问权限和工具权限。需要写入文件的任务必须声明可写路径或协调契约。
+
+可以在 Rust 工作区根目录试用下面的只读示例。
 
 ```json
 {
   "name": "local smoke",
   "tasks": [
     {
-      "id": "lint",
-      "name": "Lint",
-      "instructions": "Run the lint check and report failures.",
+      "id": "packages",
+      "name": "List packages",
+      "instructions": "Read Cargo.toml and report the workspace members.",
+      "worker": { "role": "reviewer", "tools": ["read"] },
       "expected_artifacts": ["log"]
     }
   ]
@@ -341,9 +346,9 @@ worker 在 `.codewhale/fleet/` 下写有界的 artifact 文件，账本只记录
 
 确定性的内置 scorer 是 `exit_code`、`file_exists`、`regex_match` 与 `json_path`。规范还可以声明 `command`、`code_whale_verifier_prompt` 或 `manual`；这些会记录部分（partial）回执，直到显式的 verifier 通过完成。
 
-### 使用 Role 预设
+### 使用角色
 
-任务可以引用语义角色名来选择一个唯一的名册成员。内置角色名（`smoke-runner`、`reviewer`、`builder`、`read-only`）为兼容起见仍然可用，也可以在 `[fleet.roles]` 中定义自定义角色。
+如果名册中只有一名成员符合某个角色，可以用 `worker.role` 选中该成员。内置角色包括 `smoke-runner`、`reviewer`、`builder` 和 `read-only`。要添加自定义角色，请在 `[fleet.profiles]` 中配置名册成员。旧的 `[fleet.roles]` 配置仍能解析，但不会生效。
 
 ```json
 {
@@ -351,16 +356,18 @@ worker 在 `.codewhale/fleet/` 下写有界的 artifact 文件，账本只记录
   "tasks": [
     {
       "id": "lint",
-      "name": "Lint check",
-      "instructions": "Run lint and report failures.",
-      "worker": { "role": "smoke-runner" },
+      "name": "Rust smoke check",
+      "instructions": "Use Run with action verifiers, profile rust, level quick and background false. Report the formatting and metadata results.",
+      "worker": { "role": "smoke-runner", "tools": ["Run"] },
       "expected_artifacts": ["log"]
     }
   ]
 }
 ```
 
-身份解析之后，兼容性的角色预设可以向受委派的协调者提供工具、超时或重试的默认值。这些默认值不授予权限，不改变选中的是哪个成员，并且仍受 Runtime 收紧。任务规范可以显式请求它的执行设置：
+角色决定 worker 的运行时权限姿态。无法识别的角色按只读处理，这条规则也适用于 `[fleet.profiles]` 中的成员。需要写入文件时，可以给成员指定 `builder` 等支持写入的内置角色，再用 `worker.agent_profile` 按 ID 选择该成员。
+
+请在任务中用 `worker.tools`、`timeout_seconds` 和 `retry_policy` 分别设置工具、超时和重试策略。角色不提供这些默认值，任务设置也不能扩大运行时授予的权限。为本地 worker 指定 `worker.tools` 后，它只能使用列表中的 Codewhale 工具，如 `read`、`grep_files` 和 `bash`。`cargo` 等程序名匹配不到工具。
 
 ```json
 {
@@ -369,13 +376,12 @@ worker 在 `.codewhale/fleet/` 下写有界的 artifact 文件，账本只记录
   "instructions": "Review the entire crate for soundness issues.",
   "worker": {
     "role": "reviewer",
-    "tools": ["cargo", "rg", "git"],
-    "capabilities": ["rust"]
+    "tools": ["read", "grep_files"]
   },
-  "input_files": ["crates/**/*.rs"],
+  "timeout_seconds": 600,
   "budget": { "max_tokens": 32000 },
   "expected_artifacts": ["log", "report"],
-  "scorer": { "kind": "regex_match", "path": ".codewhale/fleet/report.md", "pattern": "finding|all clear" }
+  "scorer": { "kind": "manual" }
 }
 ```
 
@@ -383,32 +389,25 @@ worker 在 `.codewhale/fleet/` 下写有界的 artifact 文件，账本只记录
 
 一次 fleet 运行可以并行派发几个独立任务：
 
+运行 Rust 检查需要父会话允许运行验证工具。`test` 角色通过 `Run` 执行预设检查。`quick` 只检查格式和元数据，`full` 还会编译检查、运行 Clippy 和测试。请查看每项检查的结果，不能仅凭 worker 已退出就判定检查通过。
+
 ```json
 {
   "name": "CI gate",
   "tasks": [
     {
       "id": "check",
-      "name": "Compile check",
-      "instructions": "Run cargo check --workspace and report errors.",
-      "worker": { "role": "builder" },
-      "expected_artifacts": ["log"],
-      "scorer": { "kind": "exit_code" }
-    },
-    {
-      "id": "clippy",
-      "name": "Clippy lint",
-      "instructions": "Run cargo clippy --workspace and report warnings.",
-      "worker": { "role": "reviewer", "tools": ["cargo", "cargo-clippy"] },
-      "expected_artifacts": ["log"],
-      "scorer": { "kind": "exit_code" }
+      "name": "Rust checks",
+      "instructions": "Use Run with action verifiers, profile rust, level full and background false. Report the outcome of each check, including Clippy and tests. Flag any skipped checks.",
+      "worker": { "role": "test", "tools": ["Run"] },
+      "expected_artifacts": ["log", "report"],
+      "scorer": { "kind": "manual" }
     },
     {
       "id": "security",
       "name": "Secret audit",
-      "instructions": "Search for plaintext secrets and report any matches.",
-      "worker": { "role": "read-only", "tools": ["rg"] },
-      "input_files": ["crates/**/*.rs"],
+      "instructions": "Check crates for plaintext secrets. Report file paths and line numbers only. Omit secret values.",
+      "worker": { "role": "read-only", "tools": ["read", "grep_files"] },
       "expected_artifacts": ["log", "report"],
       "retry_policy": { "max_attempts": 1 }
     }

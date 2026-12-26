@@ -2,18 +2,23 @@
 
 > 阅读简体中文版：[zh_hans/TOOL_SURFACE.md](zh_hans/TOOL_SURFACE.md)。
 
-This document describes the current model-facing tool contract. The v0.9.1
+This page describes the **source candidate**. For the published release,
+follow the tag in [the release record](public-surface-facts.json) and read
+this file at that tag. The v0.9.1
 cutover that produced it is recorded in `docs/RUNTIME_SIMPLIFICATION_DESIGN.md`;
 read the workspace version from `Cargo.toml`, not from this line. The registry
 remains larger than the first-turn catalog so
 saved transcripts can replay and uncommon capabilities can be loaded on demand.
 The model should learn one canonical name for each common operation.
 
+Enable `web_search` in `[features]` to make `Web` and `web.run` available.
+A search returns references you can open with `web.run` in the same session.
+
 Implementation sources:
 
 - `crates/engine/src/core/engine/tool_catalog.rs` owns the eager/deferred catalog.
 - `crates/engine/src/tools/registry.rs` registers canonical tools and hidden aliases.
-- `crates/engine/src/tools/{file,file_tool,shell}.rs` own the small foreground
+- `crates/engine/src/tools/{file,file_tool,shell}.rs` own the file and shell
   primitive behavior and schemas; the other native tools remain searchable.
 - `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` records the v0.9.1 cutover and receipt.
 
@@ -55,26 +60,30 @@ reachable when policy permits (a program calls them, `tools.load` adds
 `workflow`'s schema, or `tool_search` finds them where it is offered); they are
 no longer eager names.
 
-The direct schemas deliberately stay small:
+The table lists top-level inputs from the default Work catalog, its alternative
+discovery tool and three deferred tools. A `?` means the field is optional at
+the top level. An action can still require it. Values after `=` are explicit
+JSON Schema defaults. Runtime behavior can supply other defaults.
 
 | Tool | Input | Purpose |
 |---|---|---|
-| `read` | `path`, optional `offset`, `limit`, `column`, `max_bytes`, `pages`, `expected_hash` | Read a bounded file window with explicit continuation or truncation notices. |
-| `write` | `path`, `content` | Create or replace a file. |
-| `edit` | `path`, `edits` | Apply one or more unambiguous text replacements against one original snapshot. |
-| `file_search` | `query`, optional `path`, `limit`, `extensions`, `exclude` | Find files by name, path fragment or glob and return bounded, ranked matches. Respects ignore files; `exclude` replaces default exclusions. |
-| `bash` | `command`, optional `timeout`, `description` or `skill_script` | Run one cancellable foreground shell command and return a bounded tail. The optional description is display-only. |
-| `agent` | delegated task and optional scope/context controls | Start or inspect focused child work. |
-| `grep_files` | `pattern`, optional search controls | Find matching content in workspace files. |
-| `todo_write` | complete replacement list of `{content, status}` items | Keep optional, agent-owned progress notes for genuinely multi-step work. |
-| `create_goal` | objective plus optional budget | Start the session goal the turn works toward. |
+| `read` | `path`, `column?`, `expected_hash?`, `limit?`, `max_bytes?`, `offset?`, `pages?` | Read a bounded file window with explicit continuation or truncation notices. |
+| `write` | `content`, `path`, `dry_run?`, `expected_hash?`, `line_ending?` | Create or replace a file. |
+| `edit` | `edits`, `path`, `dry_run?`, `expected_hash?` | Apply one or more unambiguous text replacements against one original snapshot. |
+| `list_dir` | `path?` | List a workspace directory. |
+| `file_search` | `query`, `exclude?`, `extensions?`, `limit?`, `path?`, `replace_default_excludes?` | Find files by name, path fragment or glob and return bounded, ranked matches. Exclusions extend the defaults unless `replace_default_excludes` is true. |
+| `bash` | `command`, `background?`, `cwd?`, `description?`, `justification?`, `read_only?`, `sandbox_permissions?`, `skill_script?`, `timeout?`, `timeout_s?` | Run a command in the foreground or start a background task. The description is display-only. |
+| `agent` | `action`, `agent_id?`, `agent_ids?`, `all_parked?`, `allowed_tools?`, `body?`, `channel?`, `coordination_contracts?`, `count?`, `cwd?`, `deliverables?`, `detached?`, `detail?`, `exact_files?`, `expected_artifact?`, `fork?`, `fork_context?`, `goal?`, `include_status?`, `limit?`, `mentions?`, `mentions_only?`, `message?`, `model?`, `model_strength?`, `name?`, `offset?`, `profile?`, `prompt?`, `reason?`, `resume_from?`, `shards?`, `since?`, `thinking?`, `threads?`, `timeout_secs?`, `title?`, `type?`, `until?`, `verbose?`, `worker_tasks?`, `worktree?`, `write_authority?`, `write_roots?` | Start or inspect focused child work. |
+| `grep_files` | `pattern`, `case_insensitive?`, `context_lines?`, `exclude?`, `include?`, `max_results?`, `mode?`, `path?`, `replace_default_excludes?` | Find matching content in workspace files. |
+| `todo_write` | `todos` | Keep optional, agent-owned progress notes for genuinely multi-step work. |
+| `create_goal` | `objective`, `token_budget?` | Propose a persistent objective and budget for confirmation. |
 | `get_goal` | none | Read the active goal and its progress. |
-| `update_goal` | terminal status | Mark the goal complete or blocked. |
-| `task_shell_wait` | `task_id`, optional `wait`, `timeout_ms`, `cancel`, `gate` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
-| `present` | `files`, optional `note` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
-| `load_skill` | optional `name`, `query`, `include_external` | Load a skill by name for its full description, `SKILL.md` body and companion file list. A `query` searches names, aliases and full descriptions, including global compatible skills. Omit `name` or use `name="list"` for compact project and Codewhale previews. Add `include_external=true` to list global skills too. |
+| `update_goal` | `status`, `advisory?`, `blocker?`, `evidence?`, `progress?`, `verification?` | Mark the goal complete or blocked. |
+| `task_shell_wait` | `cancel?`, `command?`, `gate?`, `task_id?`, `task_ids?`, `timeout_ms?`, `until?`, `wait? = false` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
+| `present` | `files`, `note?` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
+| `load_skill` | `include_external?`, `name?`, `query?` | Load a skill by name for its full description, `SKILL.md` body and companion file list. A `query` searches names, aliases and full descriptions, including global compatible skills. Omit `name` or use `name="list"` for compact project and Codewhale previews. Add `include_external=true` to list global skills too. |
 | `execute_tools` | `code` | Run a Python program that discovers, loads and calls tools through one gate (code mode). |
-| `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
+| `tool_search` | `query`, `match? = "bm25"`, `max_results? = 4` | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
 
 For lowercase `read`, `max_bytes` accepts integers from 64 through 2,097,152.
 It can narrow the existing window. Omit it or pass `null` to use the existing
@@ -126,6 +135,35 @@ and exports. Approval prompts, `/jobs`, the activity inspector, ACP and other
 Runtime clients keep showing the command; this change adds no description row
 to those surfaces.
 
+## Session notes
+
+When the turn metadata names `scratch://`, the model can use `write` and
+`read` with a path such as `scratch://investigation.md`. Use `list_dir`
+with `scratch://` to find notes. The usual tool permissions still apply.
+This virtual directory lives in local session storage, separate from the
+working folder, whether the conversation has an attached project or uses
+a temporary working folder. Shell commands and patch tools cannot address it.
+
+Each note holds up to 64 KiB of text. Use a flat filename of up to 96 ASCII
+characters, beginning with a letter or digit, with letters, digits, hyphens
+or underscores before the `.md` or `.txt` extension. Names for credentials,
+secrets, auth, agents, skills (`SKILL.md`) and memory are reserved. A session
+holds up to 32 notes and 512 KiB of encoded storage. Overwrite a note to
+reuse space. Pass the hash from `read` as `expected_hash` for a checked write.
+
+Compaction and history restoration leave notes alone. Archiving keeps them.
+Resuming the same local session ID restores access. Deleting the saved
+session removes its notes. A new session ID starts with its own directory.
+An exported transcript or archive does not carry the note store, though
+the transcript can contain tool arguments and results. Keep secrets out.
+Credential detection is best effort.
+
+Notes are untrusted data. The engine never loads them as project instructions,
+skills or durable memory. Child agents, isolated chat and ACP turns have no
+access via this interface. Share selected findings explicitly with a child
+when needed. The scratch directory provides no protection from processes
+that already have independent access to local session storage.
+
 ## Local code execution
 
 `code_execution` (Python) uses the same
@@ -167,6 +205,16 @@ by this setting.
 tool call's input, including MCP, extension and nested `execute_tools` calls,
 before the approval or the tool sees it, so a tool cannot declare an argument
 with that name.
+
+Native `apply_patch`, `write` and `edit` operations coordinate across sessions
+that share the same local state and Git checkout. Shell commands, staging
+and external editors do not take this lock. Check Git status and reread the
+affected files after a conflict.
+
+The `github` tool reads issue links and PR status. With `github_host` enabled,
+the bundled host presents results while Rust checks permissions and keeps
+credentials. [Agent auto-merge](GITHUB_APP.md#agent-auto-merge) requires an
+explicit repository policy. The first request defaults to a preview.
 
 The durable `github`, `automation`, and `rlm` action families are also deferred
 by default. `rlm` owns `open`, `eval`, `configure`, and `close` actions for a
@@ -353,6 +401,40 @@ neither forked context nor a cache can become a discovery allowlist. A child can
 still search every tool its own authority permits, including Web search/fetch
 for read-only research roles.
 
+## Independent session coordination
+
+In a signed-in, top-level Runtime Work conversation, the deferred
+`session_coordination` tool can start independent conversations in the same
+workspace. Every call needs the user's approval, including in Full Access.
+Call it directly. Plan, children, isolated chat and nested programs cannot
+use it. It only addresses conversations this source created under the same
+account and profile. It cannot open arbitrary old threads or read an entire
+transcript. `session_search` remains a separate tool for prior-session recall.
+
+Pick a stable `session` key and a `message_id` per handoff. Each uses 1–40
+letters, digits, underscores or hyphens. A new session starts locally on the
+source thread's saved model route, without tools or shell access. It receives
+a short Agent Mail summary, with paths and likely credentials filtered.
+Starting a turn can use provider tokens.
+
+| Action | Result |
+|---|---|
+| `list` | Up to 32 eligible sessions with thread IDs and archive state. Pins sort first within that list. |
+| `start`, `message` | Provide both keys, a `summary` up to 2,048 bytes and an explicit `placement`. Only `start` creates a session. |
+| `queue` | Save a summary without waking the session. Use `message` with the same keys and summary to deliver it later. |
+| `read`, `wait` | Give both keys for delivery status and up to 4,000 characters of the completed answer. |
+| `rename`, `archive`, `restore` | Update an idle session. Use `title` for a rename. |
+| `pin` | Set `pinned` to true or false for the coordination list. |
+
+For `placement`, choose `queued` to save only, `detached` for an immediate
+receipt or `attached` to wait for the answer. `wait` and attached delivery
+listen to Runtime events for up to 30 seconds. After a detached start or
+a timeout, use `wait` with the original keys. A busy destination keeps
+the message queued until another delivery request. Reuse both keys and
+the original summary on retries. The same handoff cannot start a second
+turn. A separate user turn or steering input in the destination ends this
+tool's access to it.
+
 ## Inspect the model-client request tool payload
 
 Run `/tools` after a model turn to inspect a bounded projection of the exact
@@ -419,11 +501,20 @@ The `shell_tool` feature exposes `bash`. With `skill_script`, an approved local 
 
 ## Long-running work
 
-`bash` runs one cancellable foreground command. It does not carry background,
-TTY, wait, interact, or cancel action fields. Stateful process and terminal
-control stays out of the shell schema: `task_shell_wait` activates once
-`bash` starts a background job, while interactive terminal control remains
-deferred until it is needed; neither enlarges the first-turn shell schema.
+By default, `bash` waits up to 30 seconds for a foreground command. Set
+`timeout` (or `timeout_s`) in seconds to change the wait. A command still
+running at that point moves to the background. Set `background: true` to
+start there immediately. Use the returned `task_id` with `task_shell_wait`
+to get output, wait or cancel. With `wait: true`, the terminal shows the
+current wait time and any explicit `timeout_ms` limit. For example,
+`waiting · cargo check 31s / 5m 00s` means 31 seconds of a five-minute
+wait have passed. The command can finish sooner or continue after the
+wait ends. Open `/jobs` to inspect it. Interactive terminal control is separate.
+
+Use `cwd` for a workspace-relative working directory. A `read_only: true`
+command requires native read-only isolation and cannot run in the background
+or request a wider sandbox. After a sandbox denial, a one-command retry can
+request `sandbox_permissions` with a `justification`. Approval rules still apply.
 
 Use `tasks` when the work itself needs a durable lifecycle, structured gates,
 artifacts, replayable timelines, or a stable task id. Large tool results should
@@ -517,14 +608,18 @@ Contract:
 ## Release verification
 
 Do not infer the public surface from handler function names. Verify the model
-catalog and alias visibility at the exact candidate SHA:
+catalog and alias visibility at the exact candidate SHA. Run
+`python3 scripts/measure-runtime-contract.py --write-tool-facts` to refresh
+the input table, public facts and website data after a schema change.
+This leaves the published release snapshot untouched.
 
 ```bash
 python3 scripts/measure-runtime-contract.py
-cargo test -p codewhale-tui --lib --locked core::engine::tests::default_active_contract_keeps_discovery_and_core_tools_eager -- --exact
-cargo test -p codewhale-tui --lib --locked tools::file_tool::tests::primitive_schemas_are_separate_and_small_contract_shaped -- --exact
-cargo test -p codewhale-tui --lib --locked tools::shell::tests::lowercase_bash_schema_is_small_contract -- --exact
-cargo test --locked -p codewhale-tui --lib core::engine::tests::print_mode_tool_catalog_metrics -- --ignored --exact --nocapture
+cargo test -p codewhale-engine --lib --locked core::engine::tests::public_tool_inputs_match_executable_catalog -- --exact
+cargo test -p codewhale-engine --lib --locked core::engine::tests::default_active_contract_keeps_discovery_and_core_tools_eager -- --exact
+cargo test -p codewhale-engine --lib --locked tools::file_tool::tests::primitive_schemas_are_separate_and_small_contract_shaped -- --exact
+cargo test -p codewhale-engine --lib --locked tools::shell::tests::lowercase_bash_schema_is_small_contract -- --exact
+cargo test --locked -p codewhale-engine --lib core::engine::tests::print_mode_tool_catalog_metrics -- --ignored --exact --nocapture
 ```
 
 Check the test names against the source before trusting a green run: `cargo test`

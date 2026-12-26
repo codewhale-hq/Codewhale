@@ -146,9 +146,9 @@ runs the command and reports the output. Press `Ctrl-D` (with an empty input
 box) to quit. It prints the command to resume the session later.
 
 > **If nothing happens after you send your first message,** you have not
-> connected a model. Current releases show `no model connected · run /provider`
-> on the first screen and return your first message to the composer. Type `/provider`,
-> choose a provider or paste a Custom endpoint, then send it again. If messages say
+> connected a model. The first screen shows `Connect a model`, and your message
+> stays in the message box. Press Enter or type `/connect`, choose how to connect,
+> then send it again. If messages say
 > they were saved for later after you connect, quit with Ctrl+D and run `codewhale` again.
 
 ---
@@ -947,8 +947,8 @@ keyring. Note that in v0.10.0, `auth set` also writes
 the default `deepseek-flash` to the pricier Pro model. Change it back with
 `/model` in the TUI, or edit `~/.codewhale/config.toml`.
 
-**Inside the TUI.** Press **F3** (or type `/provider`), select DeepSeek, press
-Enter, paste the key (masked), pick a model, and confirm. This also writes the
+**Inside the TUI.** Type `/connect deepseek`, paste the key (masked), pick a
+model, and confirm. This also writes the
 secret store, and keeps `deepseek-flash`.
 
 **Config file.** `~/.codewhale/config.toml`:
@@ -1106,6 +1106,28 @@ the picker, and the default session lists until you resume one interactively;
 `codewhale resume <session-id>` (or `--resume <id>`) still opens it directly and
 makes it visible.
 
+`codewhale resume <id>` also opens a conversation that runs on one of your
+Codewhale cloud computers. Cloud computers are invite-only and not yet available
+to customers. Sign in with `codewhale login` first. A session saved on this
+computer always wins when the ID or prefix matches one.
+
+Start one with `codewhale --cloud`, or `codewhale --cloud "task"` to send the
+first message at once. If you are signed out, the browser sign-in opens and your
+task is kept. Codewhale uses a computer you already have when it can, and asks
+before it creates, starts or uses one. It asks before sending the model key from
+this computer to the cloud computer, where work can use it until that computer
+stops. `--provider` and `--model` choose the model. Files on this computer aren't
+sent, so attached images are refused. Flags that only apply to this computer,
+such as `--workspace`, `--sandbox-mode` or `--api-key`, are refused.
+
+In a cloud conversation, a message joins the running turn, Esc stops it, and
+permission requests are answered once each. A conversation shared with other
+people can only be read here. Use `/retry` to reconnect at once after a lost
+connection, and `/new` to start another cloud conversation. If the computer is
+asleep, your next message starts it again after asking. Quitting leaves the work
+running and prints the command that opens it again. To put a computer to sleep,
+use `codewhale account computers pause <id>`.
+
 ---
 
 ## 11. Terminal notes
@@ -1260,7 +1282,8 @@ down at all.
 
 Paths that install the watch: the model client and the API-key verification
 probe, the model-list and catalog clients, HTTP/1.1 fallback, web search, web
-run, vision, the MCP registry, `models.dev`, the profile constitution
+run, vision, the MCP registry, the public model list (`codewhale.net` and
+`models.dev`), the profile constitution
 check, the TUI balance poll and the remote-control relay. `doctor --probe-api`
 and `doctor --probe-local` go through the model client, so they are covered.
 

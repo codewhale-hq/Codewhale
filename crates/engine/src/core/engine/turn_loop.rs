@@ -197,6 +197,7 @@ struct StreamOutcome {
     pending_steers: Vec<handle::PendingSteer>,
     stream_start: Instant,
     first_token_at: Option<Instant>,
+    first_visible_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
     deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
@@ -735,50 +736,8 @@ pub fn usage_has_reported_data(usage: &Usage) -> bool {
         || usage.server_tool_use.is_some()
 }
 
-fn merge_stream_usage(total: &mut Usage, update: Usage) {
-    fn max_optional(current: &mut Option<u32>, update: Option<u32>) {
-        if let Some(update) = update {
-            *current = Some(current.unwrap_or(0).max(update));
-        }
-    }
-
-    total.input_tokens = total.input_tokens.max(update.input_tokens);
-    total.output_tokens = total.output_tokens.max(update.output_tokens);
-    max_optional(
-        &mut total.prompt_cache_hit_tokens,
-        update.prompt_cache_hit_tokens,
-    );
-    max_optional(
-        &mut total.prompt_cache_miss_tokens,
-        update.prompt_cache_miss_tokens,
-    );
-    max_optional(
-        &mut total.prompt_cache_write_tokens,
-        update.prompt_cache_write_tokens,
-    );
-    max_optional(&mut total.reasoning_tokens, update.reasoning_tokens);
-    max_optional(
-        &mut total.reasoning_replay_tokens,
-        update.reasoning_replay_tokens,
-    );
-    max_optional(&mut total.safety_tokens, update.safety_tokens);
-    if let Some(update) = update.server_tool_use {
-        let current = total.server_tool_use.get_or_insert_default();
-        max_optional(
-            &mut current.code_execution_requests,
-            update.code_execution_requests,
-        );
-        max_optional(
-            &mut current.tool_search_requests,
-            update.tool_search_requests,
-        );
-        max_optional(&mut current.web_search_requests, update.web_search_requests);
-        max_optional(&mut current.web_fetch_requests, update.web_fetch_requests);
-        max_optional(&mut current.tool_search, update.tool_search);
-        max_optional(&mut current.tool_fetch, update.tool_fetch);
-        max_optional(&mut current.tool_image_search, update.tool_image_search);
-    }
-}
+mod stream_usage;
+use stream_usage::merge_stream_usage;
 
 fn incomplete_tool_result(reason: &str) -> ToolResult {
     ToolResult {
@@ -2629,14 +2588,21 @@ impl Engine {
                 == ApprovalMode::Auto
                 && (source == ToolCallSource::Extension || direct_extension_caller.is_some());
 
-            let mut mcp_always_binding = None;
+            let mut mcp_binding = crate::mcp::McpCallBinding::default();
+            let mut browser_read_confirmed = false;
             if let Some(mut prepared) = prepared_policy {
-                if source == ToolCallSource::Model
-                    && tool_registry.is_some()
-                    && McpPool::is_mcp_tool(&tool_name)
+                if crate::profile_constitution::is_desktop_browser_tool(&tool_name) {
+                    let pool = match self.mcp_pool.as_ref() {
+                        Some(pool) => Some(pool.lock().await),
+                        None => None,
+                    };
+                    browser_read_confirmed = prepared.confirm_desktop_browser_read(pool.as_deref());
+                }
+                if McpPool::is_mcp_tool(&tool_name)
                     && let Some(pool) = self.mcp_pool.as_ref()
                 {
-                    mcp_always_binding = prepared.apply_mcp_always_allow(&*pool.lock().await);
+                    let model = source == ToolCallSource::Model && tool_registry.is_some();
+                    mcp_binding = prepared.bind_mcp(&*pool.lock().await, model);
                 }
                 let registered_non_bypassable =
                     call_forces_prompt(&tool_name, &prepared.call.input, prepared.call.approval);
@@ -2707,7 +2673,7 @@ impl Engine {
                 };
                 emit_tool_audit(json!({
                     "event": "tool.prepared",
-                    "mcp_always_allowed": mcp_always_binding.is_some(),
+                    "mcp_always_allowed": mcp_binding.always.is_some(),
                     "tool_id": tool_id.clone(),
                     "tool_name": tool_name.clone(),
                     "read_only": read_only,
@@ -3151,6 +3117,14 @@ impl Engine {
                             false
                         };
                         let mut pending_pause_reason = None;
+                        let decision = match decision {
+                            AutoReviewPlanDecision::ConsultReviewer(_)
+                                if browser_read_confirmed =>
+                            {
+                                AutoReviewPlanDecision::Allow
+                            }
+                            decision => decision,
+                        };
                         match decision {
                             AutoReviewPlanDecision::NoChange => {}
                             AutoReviewPlanDecision::Allow => {
@@ -3428,13 +3402,10 @@ impl Engine {
                     "metadata": result.metadata,
                 }))
                 .await;
-                // No user-facing status here: "retry the call with its
-                // visible schema" is addressed to the model, which already
-                // receives it in the tool result below (E3). The audit
-                // record above is the receipt.
-                // The provider did not advertise this schema in the current
-                // request and the call does not match it: return the schema
-                // now and require a corrected model call.
+                // No status: the model gets the tool result below (E3), and
+                // the audit record above is the receipt. The provider did not
+                // advertise this schema and the call does not match it, so
+                // return the schema now and require a corrected model call.
                 guard_result = Some(result);
             }
 
@@ -3448,7 +3419,9 @@ impl Engine {
                             "sandbox escalation requires an effective tool context",
                         ));
                     }
-                    Ok(Some((_policy, justification))) if batch_approval_mode.is_ask_family() => {
+                    Ok(Some((policy, justification))) if batch_approval_mode.is_ask_family() => {
+                        let person = crate::approval_log::ApprovalDecider::User;
+                        blocked_error = self.sandbox_beyond_managed_policy(&policy, person).await;
                         let escalation_description = format!(
                             "Sandbox escalation to '{}' for this exact call: {justification}",
                             tool_input["sandbox_permissions"]
@@ -3462,8 +3435,8 @@ impl Engine {
                         } else {
                             escalation_description
                         };
-                        approval_required = true;
-                        approval_force_prompt = true;
+                        approval_required = blocked_error.is_none();
+                        approval_force_prompt = approval_required;
                     }
                     Ok(Some(_)) => {
                         blocked_error = Some(ToolError::permission_denied(format!(
@@ -3488,7 +3461,23 @@ impl Engine {
                 {
                     approval_required = true;
                     approval_force_prompt = true;
-                    if crate::tools::approval_cache::deepseek_fetch(&tool_name, &tool_input) {
+                    if tool_name == "create_goal" {
+                        let objective = tool_input
+                            .get("objective")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        let budget = tool_input
+                            .get("token_budget")
+                            .and_then(|v| v.as_u64())
+                            .map_or_else(
+                                || "no token budget".to_owned(),
+                                |n| format!("{n} tokens"),
+                            );
+                        approval_description = format!(
+                            "Start a persistent goal ({budget})? Work can continue across turns until stopped. Use /goal pause or /goal clear.\n{objective}"
+                        );
+                    } else if crate::tools::approval_cache::deepseek_fetch(&tool_name, &tool_input)
+                    {
                         approval_description = "Share this exact public URL with DeepSeek for Markdown extraction. Only approve if the URL contains no private data.".into();
                     }
                 } else {
@@ -3587,7 +3576,7 @@ impl Engine {
                 interactive,
                 approval_required,
                 approval_description,
-                mcp_always_binding,
+                mcp_binding,
                 approval_force_prompt,
                 supports_parallel,
                 read_only,
@@ -3680,6 +3669,7 @@ impl Engine {
 
     async fn execute_tool_search_plan(
         &mut self,
+        tool_registry: Option<&crate::tools::ToolRegistry>,
         plan: ToolExecutionPlan,
         nested_gate_env: &mut NestedGateEnv<'_>,
         tool_catalog: &mut Vec<codewhale_models::Tool>,
@@ -3712,7 +3702,7 @@ impl Engine {
             .await;
         let result = discovery.and_then(|()| {
             super::tool_catalog::execute_tool_search_measured_for_mode(
-                &plan.name,
+                tool_registry,
                 &plan.input,
                 tool_catalog,
                 self.current_mode,
@@ -4197,7 +4187,7 @@ impl Engine {
                     let context_override =
                         tool_context_for_call(batch_tool_context.clone(), &plan.id).map(
                             |mut context| {
-                                context.mcp_always_binding = plan.mcp_always_binding;
+                                context.mcp_binding = plan.mcp_binding;
                                 if stoppable {
                                     context.cancel_token = Some(call_cancel.clone());
                                 }
@@ -4366,6 +4356,7 @@ impl Engine {
                             }
                             settled.push(
                                 self.execute_tool_search_plan(
+                                    tool_registry,
                                     plan,
                                     nested_gate_env,
                                     tool_catalog,
@@ -4445,6 +4436,7 @@ impl Engine {
                         let index = plan.index;
                         let outcome = self
                             .execute_tool_search_plan(
+                                tool_registry,
                                 plan,
                                 nested_gate_env,
                                 tool_catalog,
@@ -4957,7 +4949,7 @@ impl Engine {
                     .map(|mut context| {
                         // The batch may have waited for a person. Rebase the
                         // absolute deadline from the same paused Engine clock.
-                        context.mcp_always_binding = plan.mcp_always_binding;
+                        context.mcp_binding = plan.mcp_binding;
                         context.turn_deadline = self.nested_work_deadline();
                         context
                     });
@@ -5934,9 +5926,11 @@ impl Engine {
                 }
                 loaded
             } else {
-                super::tool_catalog::describe_tools_for_program(
+                super::tool_catalog::describe_tools_in_session(
                     &plan.input,
                     &super::tool_catalog::mode_visible_catalog(tool_catalog, mode),
+                    tool_registry,
+                    Some(mode),
                 )
             };
             activity
@@ -6106,6 +6100,7 @@ impl Engine {
                         && let Some(batch) =
                             crate::cost_status::child_usage_records_from_metadata(metadata)
                     {
+                        self.session.total_usage.record_batch_spend(&batch);
                         let residual_dropped_records = batch.dropped_records.saturating_sub(
                             u64::try_from(batch.drop_records.len()).unwrap_or(u64::MAX),
                         );
@@ -6682,11 +6677,7 @@ impl Engine {
         let mut tool_uses: Vec<ToolUseState> = Vec::new();
         let mut conversation_title: Option<String> = None;
         let mut refusal_text = String::new();
-        let mut usage = Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-            ..Usage::default()
-        };
+        let mut usage = Usage::default();
         // Flips when the provider actually reports usage for this call
         // (MessageStart and/or a usage-carrying delta). Per-step usage
         // events are only emitted for reported usage — a silent provider
@@ -6716,6 +6707,13 @@ impl Engine {
         let mut pending_steers: Vec<handle::PendingSteer> = Vec::new();
         let stream_start = Instant::now();
         let mut first_token_at: Option<Instant> = None;
+        let mut first_visible_at = None;
+        let mut visible_delta = |index: usize, content: String| {
+            if !content.trim().is_empty() {
+                first_visible_at.get_or_insert_with(Instant::now);
+            }
+            Event::MessageDelta { index, content }
+        };
         let mut stream_content_bytes: usize = 0;
         let (chunk_timeout_secs, chunk_timeout) = stream_chunk_timeout_budget(&self.config);
         // R1: the per-step stream caps are resolved from config rather than
@@ -6843,7 +6841,7 @@ impl Engine {
                     // produced false time-to-first-token measurements.
                     if !any_content_received && stream_event_has_actionable_content(&e) {
                         any_content_received = true;
-                        first_token_at.get_or_insert_with(Instant::now);
+                        first_token_at.get_or_insert_with(|| self.turn_heartbeat.note_output());
                     }
                     e
                 }
@@ -6997,10 +6995,7 @@ impl Engine {
                             .await;
                         if !filtered.is_empty() {
                             let _ = self
-                                .send_stream_event(Event::MessageDelta {
-                                    index: index as usize,
-                                    content: filtered,
-                                })
+                                .send_stream_event(visible_delta(index as usize, filtered))
                                 .await;
                         }
                     }
@@ -7212,10 +7207,7 @@ impl Engine {
                         if !filtered.is_empty() {
                             current_text_visible.push_str(&filtered);
                             let _ = self
-                                .send_stream_event(Event::MessageDelta {
-                                    index: index as usize,
-                                    content: filtered,
-                                })
+                                .send_stream_event(visible_delta(index as usize, filtered))
                                 .await;
                         }
                     }
@@ -7352,10 +7344,7 @@ impl Engine {
                             if !flushed.is_empty() {
                                 current_text_visible.push_str(&flushed);
                                 let _ = self
-                                    .send_stream_event(Event::MessageDelta {
-                                        index: index as usize,
-                                        content: flushed,
-                                    })
+                                    .send_stream_event(visible_delta(index as usize, flushed))
                                     .await;
                             }
                             pending_message_complete = true;
@@ -7529,6 +7518,7 @@ impl Engine {
             pending_steers,
             stream_start,
             first_token_at,
+            first_visible_at,
             request_dispatched_at,
             stream_error,
             deferred_unknown_outcome_error,
@@ -7952,6 +7942,7 @@ pub(super) fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> b
                 | "exec_shell_interact"
                 | "exec_wait"
                 | "exec_interact"
+                | "session_coordination"
                 | CODE_EXECUTION_TOOL_NAME
         )
 }
@@ -9284,6 +9275,8 @@ mod tests {
             Some("first_signature")
         );
         assert!(outcome.tool_uses[1].thought_signature.is_none());
+        assert!(outcome.first_token_at.is_some());
+        assert!(outcome.first_visible_at.is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -9599,6 +9592,7 @@ mod tests {
         assert!(matches!(&events[0], Event::MessageDelta { content, .. } if content == "first"));
         assert!(matches!(&events[1], Event::MessageDelta { content, .. } if content == "second"));
         assert_eq!(outcome.current_text_visible, "firstsecond");
+        assert!(outcome.first_visible_at.is_some());
         assert_eq!(outcome.usage.output_tokens, 9);
         assert_eq!(outcome.stop_reason.as_deref(), Some("end_turn"));
     }

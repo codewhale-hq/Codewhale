@@ -30,6 +30,7 @@ use transport::ReqwestTransport;
 
 mod claude_org;
 mod cloud_keys;
+mod cloud_start;
 mod computer;
 pub mod device_connector;
 mod device_start;
@@ -38,14 +39,30 @@ mod handoff;
 pub mod machine;
 mod region;
 mod session;
+mod session_stream;
+pub mod settings_sync;
 mod transport;
 
 pub use claude_org::{
     ClaudeOrgError, ClaudeOrgErrorKind, ClaudeOrgLinkFailure, ClaudeOrgLinkStatus, ClaudeOrgToken,
 };
+pub use cloud_keys::provider_label as cloud_provider_label;
+pub use cloud_start::{
+    CloudAnswer, CloudAnswerError, CloudComputer, CloudComputerUse, CloudConversation,
+    CloudKeyConsent, CloudKeyQuestion, CloudKeyReach, CloudLostWork, CloudModelChoice, CloudPower,
+    CloudRefusal, CloudRefusalReason, CloudRegionConsent, CloudRegionQuestion, CloudRoute,
+    CloudSent, CloudSkip, CloudSkipped, CloudStart, CloudStartCancel, CloudStartProgress,
+    CloudStartRequest, CloudStartState, CloudStartStep, CloudStopped, CloudWait,
+    MAX_CLOUD_MESSAGE_CHARS, PendingCloudCreate,
+};
+pub use region::ComputeRegion as CloudRegion;
 pub use session::{
     AccountAuthLease, AccountClient, AccountLogin, AccountLoginCancellation, AccountLoginPoll,
     AccountLoginPrompt, AccountModel, AccountModels, AccountStatus, account_api_base,
+};
+pub use session_stream::{
+    CloudAction, CloudActionOutcome, CloudEventSource, CloudSession, CloudSessionEnd,
+    CloudSessionInfo, CloudSessionOpenError, CloudSessionUpdate, is_cloud_session_id,
 };
 mod work;
 
@@ -113,10 +130,12 @@ enum CloudCommand {
     /// Link a Claude Platform organization so Anthropic bills it directly.
     #[command(name = "claude-org")]
     ClaudeOrg(claude_org::ClaudeOrgArgs),
-    /// Inspect the account document; local settings import is not available yet.
-    Pull(CloudPullArgs),
-    /// Push local settings to the account document (never automatic, --dry-run required).
-    Push(CloudPushArgs),
+    #[command(about = "Bring your theme, language and model choices from your account")]
+    Pull(settings_sync::TransferArgs),
+    #[command(about = "Save your theme, language and model choices to your account")]
+    Push(settings_sync::TransferArgs),
+    #[command(about = "Turn account settings sync on or off")]
+    Sync(settings_sync::SyncArgs),
 }
 
 #[derive(Debug, Args)]
@@ -131,20 +150,6 @@ struct CloudLoginArgs {
         value_parser = clap::value_parser!(u64).range(1..=MAX_LOGIN_TIMEOUT_SECONDS)
     )]
     timeout_seconds: u64,
-}
-
-#[derive(Debug, Args)]
-struct CloudPullArgs {
-    /// Inspect the account document without writing local files.
-    #[arg(long, default_value_t = false)]
-    dry_run: bool,
-}
-
-#[derive(Debug, Args)]
-struct CloudPushArgs {
-    /// Show what would be pushed without writing the remote document.
-    #[arg(long, default_value_t = false)]
-    dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -904,6 +909,14 @@ pub(crate) trait CloudTransport {
             bail!("This transport does not support idempotency keys");
         }
         self.execute(request)
+    }
+
+    fn execute_if(
+        &self,
+        _request: CloudRequest,
+        _precondition: settings_sync::Precondition,
+    ) -> Result<CloudResponse> {
+        bail!("This transport does not support conditional saves");
     }
 }
 
@@ -3142,6 +3155,23 @@ fn account_command_is_closed(sign_in_open: bool, command: &CloudCommand) -> bool
     !sign_in_open && matches!(command, CloudCommand::Login(_))
 }
 
+pub fn cloud_provider_secrets() -> Secrets {
+    #[cfg(debug_assertions)]
+    if let Some(secrets) = borrowed_provider_secrets(std::env::var_os(PROVIDER_KEYS_HOME_ENV)) {
+        return secrets;
+    }
+    Secrets::auto_detect()
+}
+
+#[cfg(debug_assertions)]
+const PROVIDER_KEYS_HOME_ENV: &str = "CODEWHALE_PROVIDER_KEYS_HOME";
+
+#[cfg(debug_assertions)]
+fn borrowed_provider_secrets(home: Option<std::ffi::OsString>) -> Option<Secrets> {
+    let home = PathBuf::from(home.filter(|home| !home.is_empty())?);
+    Some(Secrets::borrowed_file_read_only(&home))
+}
+
 fn cloud_session_secrets() -> Result<Secrets> {
     secure_account_session_secrets().map_err(|err| anyhow!(err.to_string()))
 }
@@ -3400,52 +3430,8 @@ fn run_with<T: CloudTransport, W: Write>(
             let agent = machine_client.agent(sleeper)?.agent;
             machine::write_agent(out, &agent)
         }
-        CloudCommand::Pull(args) => {
-            if !args.dry_run {
-                bail!(
-                    "Account settings import is not available yet; local config was not changed. Run `codewhale account pull --dry-run` to inspect the signed-in account."
-                );
-            }
-            let user = client.me()?;
-            // `/api/me` currently exposes account identity and key metadata,
-            // not a versioned settings document that can be applied locally.
-            // Stay read-only and explicit until that import contract exists.
-            writeln!(out, "Account settings (pull --dry-run):")?;
-            writeln!(out, "Account ID: {}", printable(&user.id))?;
-            writeln!(out, "Profile: {}", printable(profile))?;
-            writeln!(out, "API: {api_base}")?;
-            writeln!(
-                out,
-                "dry-run: remote settings import is not available; local config unchanged"
-            )?;
-            // Show the invariant: account session tokens stay in the private
-            // Codewhale secrets file, never in config.toml.
-            writeln!(
-                out,
-                "Secure custody: account session tokens stay in the private Codewhale secrets file, never in config.toml"
-            )?;
-            Ok(())
-        }
-        CloudCommand::Push(args) => {
-            let user = client.me()?;
-            if !args.dry_run {
-                bail!(
-                    "Push is never automatic; re-run with --dry-run to preview, then confirm explicitly"
-                );
-            }
-            writeln!(out, "Account settings (push --dry-run):")?;
-            writeln!(out, "Account ID: {}", printable(&user.id))?;
-            writeln!(out, "Profile: {}", printable(profile))?;
-            writeln!(out, "API: {api_base}")?;
-            writeln!(
-                out,
-                "dry-run: would PATCH /api/me/preferences with If-Match revision check (412 on conflict)"
-            )?;
-            writeln!(
-                out,
-                "No credentials, paths, or env are copied; only explicit fields (field-level last-writer-wins)"
-            )?;
-            Ok(())
+        CloudCommand::Pull(_) | CloudCommand::Push(_) | CloudCommand::Sync(_) => {
+            bail!("Settings sync is not available from this entry point")
         }
     }
 }
@@ -4019,37 +4005,4 @@ fn printable_max(value: &str, max_chars: usize) -> String {
 mod tests;
 
 #[cfg(test)]
-mod sign_in_gate_tests {
-    use super::*;
-
-    fn login() -> CloudCommand {
-        CloudCommand::Login(CloudLoginArgs {
-            no_open: true,
-            timeout_seconds: 1,
-        })
-    }
-
-    #[test]
-    fn account_sign_in_is_open_with_a_local_fallback_message() {
-        const { assert!(ACCOUNT_SIGN_IN_OPEN) };
-        let english = codewhale_localization::tr(
-            codewhale_localization::Locale::En,
-            codewhale_localization::MessageId::AccountSignInClosed,
-        );
-        assert!(english.contains("not open yet"));
-        assert!(english.contains("/provider"));
-    }
-
-    #[test]
-    fn closed_accounts_refuse_only_a_new_sign_in() {
-        assert!(account_command_is_closed(false, &login()));
-        for command in [
-            CloudCommand::Status,
-            CloudCommand::Whoami,
-            CloudCommand::Logout,
-        ] {
-            assert!(!account_command_is_closed(false, &command));
-        }
-        assert!(!account_command_is_closed(true, &login()));
-    }
-}
+mod sign_in_gate_tests;

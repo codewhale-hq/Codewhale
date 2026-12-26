@@ -389,6 +389,21 @@ impl ConfigStore {
         Ok(())
     }
 
+    pub fn save_telemetry(&mut self, enabled: bool) -> Result<()> {
+        let mut document = self
+            .original_raw
+            .as_deref()
+            .unwrap_or_default()
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("failed to edit config; file contents were omitted"))?;
+        document["telemetry"] = toml_edit::value(enabled);
+        let body = document.to_string();
+        replace_config_document_if_unchanged(&self.path, self.original_raw.as_deref(), &body)?;
+        self.original_raw = Some(body);
+        self.config.telemetry = Some(enabled);
+        Ok(())
+    }
+
     pub fn save_root_unset(&mut self, key: &str) -> Result<()> {
         if matches!(key, "provider" | "model" | "default_text_model")
             && !self.legacy_root.is_empty()

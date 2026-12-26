@@ -46,6 +46,7 @@ use tracing;
 use windows::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode};
 
 use crate::commands;
+use crate::tui::account_sync;
 use crate::tui::auto_router;
 use crate::tui::color_compat::ColorCompatBackend;
 use crate::tui::command_palette::{
@@ -276,7 +277,7 @@ const REQUIRED_RELEASE_ASSETS: &[&str] = &[
     "codewhale-artifacts-sha256.txt",
 ];
 
-type AppTerminal = Terminal<ColorCompatBackend<Stdout>>;
+pub(crate) type AppTerminal = Terminal<ColorCompatBackend<Stdout>>;
 
 type PendingToolUses = Vec<ContentBlock>;
 
@@ -343,6 +344,7 @@ pub(crate) enum OnboardingKeyRoute {
     /// setup even while the provider picker owns the screen, so the choice is
     /// never hidden behind a modal the user cannot satisfy.
     ExploreOffline,
+    Overlay,
     /// Fall through to the legacy onboarding key switch.
     Legacy,
 }
@@ -516,6 +518,8 @@ async fn spawn_tui_engine(
     handle.enable_terminal_transcripts();
     app.mcp_snapshot_generation = 0;
     app.mcp_snapshot_generation_invalidated = false;
+    app.fleet_board.engine_replaced();
+    dispatch::refresh_fleet_board_view(app);
     // Prime durable agent + coordination state through the same engine event
     // used by later refreshes. All TUI engine replacements use this wrapper,
     // so workspace switches and provider recovery cannot retain stale Work.
@@ -973,7 +977,9 @@ mod event_loop;
 mod handlers;
 mod human_requests;
 pub(crate) mod mcp_account;
+pub(crate) mod model_list;
 mod preference_reset;
+mod provider_refresh;
 
 pub(crate) use apply::*;
 pub(crate) use event_loop::*;
@@ -988,6 +994,7 @@ pub(crate) use mcp_account::{
 pub use event_loop::run_tui;
 
 mod compaction_flow;
+mod connection_test;
 pub(crate) use compaction_flow::*;
 pub(crate) use provider_setup::*;
 mod dispatch;
@@ -999,6 +1006,7 @@ pub(crate) mod fatal_signal_guard;
 // #6169: runtime half of the foreground-ownership contract — restore on stop,
 // rebuild on continue. Sits next to the fatal guard because both write the same
 // teardown table.
+mod browser_sign_in;
 pub(crate) mod job_control_guard;
 pub(crate) mod motion;
 mod observer_hooks;
@@ -1024,31 +1032,17 @@ pub(crate) use terminal::*;
 pub(crate) mod frame;
 mod overlays;
 mod provider_routes;
+mod read_aloud;
 mod session_state;
+mod setup_backdrop;
+mod trust_step;
 mod window_reroot;
 
 pub(crate) use frame::*;
 pub(crate) use overlays::*;
 pub(crate) use provider_routes::*;
 pub(crate) use session_state::*;
-
-fn poll_open_model_picker(app: &mut App, config: &Config, last: &mut Option<(u64, u64)>) -> bool {
-    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
-        *last = None;
-        return false;
-    }
-    let revision = codewhale_engine::provider_lake::catalog_revision();
-    match last.replace(revision) {
-        None => {
-            codewhale_engine::models_dev_live::spawn_picker_refresh(
-                config.catalog_auto_refresh_enabled(),
-            );
-            false
-        }
-        Some(previous) if previous == revision => false,
-        Some(_) => handlers::refresh_open_model_picker(app, config, None),
-    }
-}
+pub(crate) use setup_backdrop::trust_question_has_the_screen;
 
 #[cfg(test)]
 fn spawn_external_url_command(mut command: Command) -> Result<()> {
@@ -1072,7 +1066,9 @@ async fn execute_command_input(
         app.show_command_result("A new session is awaiting Engine confirmation; the current draft and transcript are preserved.".to_string(), StatusToastLevel::Warning);
         return Ok(false);
     }
-    let _ = app.note_manual_command_for_tip(input);
+    if crate::tui::thread_session::holds_input(app, input) {
+        return Ok(false);
+    }
     if let Some(parsed_index) = parse_queue_send_command(input) {
         match parsed_index {
             Ok(index) => {
@@ -1085,6 +1081,7 @@ async fn execute_command_input(
         return Ok(false);
     }
 
+    app.note_taught_command_used(input);
     let result = commands::execute_with_config(input, app, config);
     // The NOTES view reads the notes file off the render path on the
     // workspace-context tick; a `/note` change refreshes it at once (#6565).
@@ -1196,7 +1193,7 @@ fn mark_active_turn_cancelled_locally(app: &mut App) {
     app.turn_last_activity_at = None;
     app.runtime_turn_id = None;
     app.runtime_turn_status = None;
-    app.suppress_stream_events_until_turn_complete = true;
+    app.suppress_stream_events_until_turn_complete = app.external_agent.is_none();
     codewhale_runtime::retry_status::clear();
     crate::tui::notifications::clear_taskbar_progress();
     crate::tui::notifications::stop_title_animation_quietly();
@@ -1214,6 +1211,9 @@ pub(crate) fn escape_cancel_request(
     current_streaming_text: &mut String,
     stream_display_clock: &mut StreamDisplayClock,
 ) -> bool {
+    if crate::tui::thread_session::stop(app) {
+        return true;
+    }
     if try_cancel_purge(app, engine_handle) {
         return true;
     }
@@ -1229,7 +1229,9 @@ pub(crate) fn escape_cancel_request(
     if app.paused || app.paused_goal_objective.is_some() {
         clear_paused_command_state(app, engine_handle);
         if app.is_loading || matches!(app.runtime_turn_status.as_deref(), Some("in_progress")) {
-            engine_handle.cancel();
+            if !crate::tui::external_agent::interrupt_external_turn(app) {
+                engine_handle.cancel();
+            }
             mark_active_turn_cancelled_locally(app);
             current_streaming_text.clear();
             stream_display_clock.reset();
@@ -1246,7 +1248,9 @@ pub(crate) fn escape_cancel_request(
         false
     } else {
         let was_waiting = app.goal_continuation_waiting;
-        engine_handle.cancel();
+        if !crate::tui::external_agent::interrupt_external_turn(app) {
+            engine_handle.cancel();
+        }
         if was_waiting {
             app.goal_continuation_waiting = false;
             app.show_command_result(
@@ -2067,8 +2071,7 @@ mod provider_key_validation_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            rendered.contains("The provider accepted the key")
-                && rendered.contains("pick the model to use by default"),
+            rendered.contains("Pick a model") && rendered.contains("OpenRouter accepted your key."),
             "expected model-pick stage UI, got:\n{rendered}"
         );
     }
@@ -2077,23 +2080,22 @@ mod provider_key_validation_tests {
     async fn test_connection_records_models_probe_not_ready() {
         let config_env = ConfigPathEnvGuard::new();
         let mut app = create_test_app();
-        let mut engine = mock_engine_handle();
+        let engine = mock_engine_handle();
         let mut config = openrouter_config("https://mock.openrouter.test/v1");
         config.provider = Some("openrouter".to_string());
         if let Some(providers) = config.providers.as_mut() {
             providers.openrouter.api_key = Some("sk-saved".to_string());
         }
-        let verifier = MockProviderKeyVerifier::new(Ok(()));
+        let verifier = std::sync::Arc::new(MockProviderKeyVerifier::new(Ok(())));
         let identity = picker_provider_identity(&config, ProviderKind::Openrouter, None)
             .expect("OpenRouter identity");
 
-        apply_provider_picker_test_connection_with_verifier(
+        connection_test::test_connection_with_verifier(
             &mut app,
-            &mut engine.handle,
-            &mut config,
+            &engine.handle,
+            &config,
             identity,
-            false,
-            &verifier,
+            verifier.clone(),
         )
         .await;
 
@@ -2138,26 +2140,24 @@ mod provider_key_validation_tests {
             ),
             codewhale_engine::provider_readiness::ResolvedProviderReadiness::Ready,
         );
-        assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ProviderPicker));
     }
 
     #[tokio::test]
     async fn test_connection_without_key_does_not_mark_ready() {
         let config_env = ConfigPathEnvGuard::new();
         let mut app = create_test_app();
-        let mut engine = mock_engine_handle();
-        let mut config = openrouter_config("https://mock.openrouter.test/v1");
-        let verifier = MockProviderKeyVerifier::new(Ok(()));
+        let engine = mock_engine_handle();
+        let config = openrouter_config("https://mock.openrouter.test/v1");
+        let verifier = std::sync::Arc::new(MockProviderKeyVerifier::new(Ok(())));
         let identity = picker_provider_identity(&config, ProviderKind::Openrouter, None)
             .expect("OpenRouter identity");
 
-        apply_provider_picker_test_connection_with_verifier(
+        connection_test::test_connection_with_verifier(
             &mut app,
-            &mut engine.handle,
-            &mut config,
+            &engine.handle,
+            &config,
             identity,
-            false,
-            &verifier,
+            verifier.clone(),
         )
         .await;
 
@@ -2190,26 +2190,25 @@ mod provider_key_validation_tests {
     async fn test_connection_failure_redacts_the_api_key() {
         let config_env = ConfigPathEnvGuard::new();
         let mut app = create_test_app();
-        let mut engine = mock_engine_handle();
+        let engine = mock_engine_handle();
         let mut config = openrouter_config("https://mock.openrouter.test/v1");
         config.provider = Some("openrouter".to_string());
         if let Some(providers) = config.providers.as_mut() {
             providers.openrouter.api_key = Some("sk-saved".to_string());
         }
-        let verifier = MockProviderKeyVerifier::new(Err(
+        let verifier = std::sync::Arc::new(MockProviderKeyVerifier::new(Err(
             "HTTP 401: upstream echoed sk-saved in a long diagnostic body that must not stay visible"
                 .repeat(4),
-        ));
+        )));
         let identity = picker_provider_identity(&config, ProviderKind::Openrouter, None)
             .expect("OpenRouter identity");
 
-        apply_provider_picker_test_connection_with_verifier(
+        connection_test::test_connection_with_verifier(
             &mut app,
-            &mut engine.handle,
-            &mut config,
+            &engine.handle,
+            &config,
             identity,
-            true,
-            &verifier,
+            verifier.clone(),
         )
         .await;
 
@@ -2225,12 +2224,6 @@ mod provider_key_validation_tests {
             "probe toast leaked the API key: {status}"
         );
         assert!(status.contains("***"), "{status}");
-        assert!(
-            app.provider_picker_memory
-                .as_ref()
-                .is_some_and(|memory| memory.catalog_view),
-            "catalog browsing context must survive the probe"
-        );
         let verified_route = codewhale_engine::provider_readiness::route_identity_for_model(
             &config,
             &(config).test_identity_for_kind(ProviderKind::Openrouter),
@@ -2555,7 +2548,7 @@ api_key = "fixture-other-provider-key"
         assert!(
             app.setup_notice()
                 .map(|notice| notice.text.as_str())
-                .is_some_and(|status| status.contains("The provider did not accept this key")),
+                .is_some_and(|status| status.contains("OpenRouter did not accept this key")),
             "status names validation failure: {:?}",
             app.setup_notice()
         );
@@ -2574,7 +2567,7 @@ api_key = "fixture-other-provider-key"
             .join("\n");
         // #6566: a plain sentence with the next step, not the raw reply.
         assert!(
-            rendered.contains("The provider did not accept this key"),
+            rendered.contains("OpenRouter did not accept this key"),
             "{rendered}"
         );
         assert!(!rendered.contains("HTTP 401"), "{rendered}");

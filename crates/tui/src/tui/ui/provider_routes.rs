@@ -6,6 +6,8 @@
 
 use super::*;
 
+pub(crate) use crate::tui::provider_choice::{chosen_provider, switch_failed_receipt};
+
 pub(crate) fn complete_trust_directory_onboarding(
     app: &mut App,
     config: &Config,
@@ -37,13 +39,14 @@ pub(crate) fn complete_trust_directory_onboarding(
 pub(crate) fn continue_without_trusting_directory(app: &mut App) {
     app.trust_mode = false;
     app.show_onboarding_notice(
-        app.tr(MessageId::OnboardTrustUntrustedNotice).into_owned(),
+        commands::trust_note::untrusted_notice(app),
         StatusToastLevel::Warning,
     );
     advance_after_trust_directory_choice(app);
 }
 
 pub(crate) fn advance_after_trust_directory_choice(app: &mut App) {
+    app.trust_question = Default::default();
     if app.onboarding_workspace_trust_gate {
         app.finish_onboarding_without_feature_intro();
         if app.onboarding == OnboardingState::None {
@@ -58,11 +61,12 @@ pub(crate) fn advance_after_trust_directory_choice(app: &mut App) {
 
 /// Decide the onboarding route for one key press.
 ///
-/// Two invariants this encodes, both regressions reported in #4763:
+/// Three invariants this encodes, the first two reported in #4763:
 /// Ctrl+C quits from *any* onboarding state — a modal on the stack must not
 /// swallow it — and Escape is never intercepted on the picker's behalf, so
 /// the picker can back out one stage at a time instead of the shell popping
-/// the whole modal from a key/OAuth sub-stage.
+/// the whole modal from a key/OAuth sub-stage. A view open over the trust
+/// question takes every other key, so the covered question is never answered.
 pub(crate) fn onboarding_key_route(
     onboarding: OnboardingState,
     top_kind: Option<ModalKind>,
@@ -85,17 +89,23 @@ pub(crate) fn onboarding_key_route(
     if onboarding == OnboardingState::Provider && top_kind == Some(ModalKind::ProviderPicker) {
         return OnboardingKeyRoute::ProviderPicker;
     }
+    if matches!(
+        onboarding,
+        OnboardingState::Provider | OnboardingState::TrustDirectory
+    ) && top_kind.is_some()
+    {
+        return OnboardingKeyRoute::Overlay;
+    }
     OnboardingKeyRoute::Legacy
 }
 
 pub(crate) fn back_from_provider_onboarding(app: &mut App) {
     app.onboarding_key_rejected = None;
     if app.onboarding_missing_key_recovery {
-        // A returning user declined missing-key recovery: leave onboarding
-        // for the offline composer without mutating the saved route.
+        // The person closed setup: leave it without mutating the saved route.
         app.onboarding = OnboardingState::None;
         app.clear_setup_notice();
-        app.needs_redraw = true;
+        return_home_after_setup(app);
         return;
     }
     // Esc walks back to the previous decision this run actually asked: the
@@ -108,10 +118,61 @@ pub(crate) fn back_from_provider_onboarding(app: &mut App) {
     app.clear_setup_notice();
 }
 
+pub(crate) fn return_home_after_setup(app: &mut App) {
+    let opened_from_home = std::mem::take(&mut app.setup_opened_from_home);
+    let conversation_is_empty = app.api_messages.is_empty()
+        && app
+            .history
+            .iter()
+            .all(|cell| matches!(cell, HistoryCell::System { .. } | HistoryCell::Notice(_)));
+    if app.launch.visible {
+        if app.launch.dissolve_started_ms.is_some() {
+            app.launch.restore_card();
+        }
+    } else if opened_from_home
+        && app.onboarding_needs_api_key
+        && conversation_is_empty
+        && !app.offline_mode
+        && app.external_agent.is_none()
+    {
+        app.launch.restore_card();
+        app.launch.visible = true;
+        app.launch.return_to_session = app.current_session_id.is_some() || !app.history.is_empty();
+        app.clear_sticky_status();
+    }
+    app.needs_redraw = true;
+}
+
+pub(crate) fn hold_message_for_connection(app: &mut App, config: &Config) -> bool {
+    let input = app.input.trim();
+    let needs_model = !input.is_empty()
+        && !looks_like_slash_command_input(input)
+        && matches!(shell_command_from_bang_input(input), Ok(None))
+        && !should_intercept_memory_quick_add(config, input);
+    if !needs_model
+        || !app.needs_first_connection()
+        || !app.launch.visible
+        || app.launch.return_to_session
+        || app.pending_launch.is_some()
+        || app.onboarding != OnboardingState::None
+        || app.external_agent.is_some()
+    {
+        return false;
+    }
+    begin_first_connection_setup(app);
+    app.show_onboarding_notice(
+        app.tr(MessageId::ConnectionMessageHeld).into_owned(),
+        StatusToastLevel::Info,
+    );
+    app.needs_redraw = true;
+    true
+}
+
 pub(crate) fn begin_first_connection_setup(app: &mut App) {
     if app.onboarding == OnboardingState::None
         && app.onboarding_needs_api_key
         && !app.startup_route_configured
+        && !app.route_was_in_use
     {
         app.onboarding = OnboardingState::Provider;
         app.onboarding_missing_key_recovery = true;
@@ -127,58 +188,67 @@ pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: Provi
     // clean first run can finish on Ollama (or another non-DeepSeek route)
     // while the next launch silently reconstructs the old DeepSeek default.
     // The user-global `config.toml` owns this startup choice.
-    let provider_action_receipt = app
-        .route_receipt()
-        .map(|notice| (notice.text.clone(), notice.level));
-    let startup_default_receipt = match app.try_save_live_route_as_startup_default() {
-        Ok(receipt) => receipt,
-        Err(err) => {
-            // Persistence is part of completing first-run provider setup. Keep
-            // the provider step active on failure so the current session may
-            // use the selected route, but onboarding cannot claim that the
-            // next launch will restore it. The exact selected provider remains
-            // focused for an immediate retry.
-            app.onboarding_provider = provider;
-            app.onboarding_needs_api_key = true;
-            app.show_route_receipt(
-                match provider_action_receipt {
-                    Some((receipt, _)) if !receipt.trim().is_empty() => {
-                        format!("{receipt} · Save failed: {err}")
-                    }
-                    _ => format!("Save failed: {err}"),
-                },
-                StatusToastLevel::Error,
-            );
-            app.needs_redraw = true;
-            return;
-        }
-    };
+    let earlier = app.route_receipt().cloned();
+    if let Err(err) = app.try_save_live_route_as_startup_default() {
+        // Persistence is part of completing first-run provider setup. Keep
+        // the provider step active on failure so the current session may
+        // use the selected route, but onboarding cannot claim that the
+        // next launch will restore it. The exact selected provider remains
+        // focused for an immediate retry.
+        app.onboarding_provider = provider;
+        app.onboarding_needs_api_key = true;
+        let failure = app
+            .tr(MessageId::RouteSaveFailed)
+            .replace("{error}", &err.to_string());
+        app.show_route_receipt(
+            match earlier {
+                Some(receipt) if !receipt.text.trim().is_empty() => {
+                    format!("{} · {failure}", receipt.text)
+                }
+                _ => failure,
+            },
+            StatusToastLevel::Error,
+        );
+        app.needs_redraw = true;
+        return;
+    }
     app.onboarding_provider = provider;
     app.onboarding_needs_api_key = false;
     app.onboarding_key_rejected = None;
-    // The route now has its key, so a later local-Ollama probe must not treat
-    // this session as still recovering from a missing one.
     app.onboarding_missing_key_recovery = false;
     app.api_key_env_only = false;
+    app.route_was_in_use = true;
     app.offline_mode = false;
     onboarding::advance_onboarding_after_provider(app);
     // `advance_onboarding_after_provider` clears the previous switch status.
-    // Restore the persistence receipt last so an I/O failure remains visible
-    // instead of allowing onboarding to imply that the restart route landed.
-    let level = provider_action_receipt
-        .as_ref()
-        .map(|(_, level)| *level)
-        .filter(|level| matches!(level, StatusToastLevel::Error | StatusToastLevel::Warning))
-        .unwrap_or(StatusToastLevel::Success);
-    app.show_route_receipt(
-        match provider_action_receipt {
-            Some((receipt, _)) if !receipt.trim().is_empty() => {
-                format!("{receipt} · {startup_default_receipt}")
-            }
-            _ => startup_default_receipt,
-        },
-        level,
+    // Restore what the person still needs to know last: what happened to their
+    // key, or a problem. A plain route summary gives way to the saved default.
+    let kept = earlier.filter(|receipt| {
+        receipt.kind == StatusToastKind::ProviderKey
+            || matches!(
+                receipt.level,
+                StatusToastLevel::Error | StatusToastLevel::Warning
+            )
+    });
+    let (text, level) = match kept {
+        Some(receipt) if !receipt.text.trim().is_empty() => (receipt.text, receipt.level),
+        _ => (saved_default_receipt(app), StatusToastLevel::Success),
+    };
+    app.show_route_receipt(text, level);
+}
+
+fn saved_default_receipt(app: &App) -> String {
+    let provider = app.admitted_provider_identity().map_or_else(
+        |_| app.provider_identity_for_persistence().to_string(),
+        super::provider_setup::provider_name,
     );
+    let model = if app.auto_model {
+        "auto"
+    } else {
+        app.model.as_str()
+    };
+    app.tr(MessageId::RouteSaveRememberedDefault)
+        .replace("{route}", &format!("{provider} · {model}"))
 }
 
 pub(crate) fn complete_provider_picker_onboarding_if_switched(
@@ -520,7 +590,10 @@ pub(crate) fn rollback_provider_after_auth_failure(
         previous_onboarding,
         previous_onboarding_needs_api_key,
         previous_api_key_env_only,
+        previous_provider_choice,
+        previous_route_was_in_use,
     } = pending;
+    let requested = app.provider_identity_for_persistence().to_string();
 
     *config = previous_config;
 
@@ -556,6 +629,8 @@ pub(crate) fn rollback_provider_after_auth_failure(
     app.onboarding = previous_onboarding;
     app.onboarding_needs_api_key = previous_onboarding_needs_api_key;
     app.api_key_env_only = previous_api_key_env_only;
+    app.provider_choice = previous_provider_choice;
+    app.route_was_in_use = previous_route_was_in_use;
 
     // The failed switch never wrote config or settings, so the rollback has
     // nothing to undo on disk — and it must not leave a pending save decision
@@ -574,16 +649,10 @@ pub(crate) fn rollback_provider_after_auth_failure(
         ))
     };
 
+    let receipt = switch_failed_receipt(app, config, &requested);
     Some(match persistence_error {
-        Some(warning) => format!(
-            "Provider switch failed and has been rolled back to {}. {}",
-            previous_provider.as_str(),
-            warning
-        ),
-        None => format!(
-            "Provider switch failed and has been rolled back to {}.",
-            previous_provider.as_str()
-        ),
+        Some(warning) => format!("{receipt} · {warning}"),
+        None => receipt,
     })
 }
 
@@ -637,21 +706,117 @@ pub(crate) fn reasoning_effort_receipt_for_route(
     .unwrap_or(EffectiveReasoningEffort::Tier(tier))
 }
 
-pub(crate) async fn sync_mode_update(app: &mut App, engine_handle: &EngineHandle) {
-    if app.mode != AppMode::Agent || app.approval_mode != ApprovalMode::Auto {
+pub(super) struct InteractivePosture {
+    pub(super) mode: AppMode,
+    pub(super) approval: ApprovalMode,
+    pub(super) shell: bool,
+    pub(super) sandbox: Option<String>,
+    lowered: bool,
+}
+
+impl InteractivePosture {
+    pub(super) fn trust_mode(&self, requested: bool) -> bool {
+        requested && !self.lowered
+    }
+}
+
+pub(super) async fn interactive_posture(
+    config: Box<Config>,
+    mode: AppMode,
+    approval: ApprovalMode,
+    shell: bool,
+) -> anyhow::Result<InteractivePosture> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        let limits = config.policy_limits()?;
+        let wanted = (mode == AppMode::Agent).then_some(approval);
+        let held = limits.hold(&config, wanted, false);
+        let lowered = limits.hold(&config, Some(approval), false).approval != Some(approval);
+        Ok(InteractivePosture {
+            lowered,
+            mode: if held.approval.is_some() {
+                mode
+            } else {
+                AppMode::Plan
+            },
+            approval: held.approval.unwrap_or(
+                if mode == AppMode::Plan && !limits.manages_execution() {
+                    approval
+                } else {
+                    ApprovalMode::Suggest
+                },
+            ),
+            shell: shell && !limits.shell_is_off(),
+            sandbox: held.sandbox_mode.or(config.sandbox_mode),
+        })
+    })
+    .await?
+}
+
+pub(super) async fn current_interactive_posture(app: &mut App) -> InteractivePosture {
+    let mut config = app.policy_source.policy_only();
+    config.sandbox_mode.clone_from(&app.configured_sandbox_mode);
+    interactive_posture(config, app.mode, app.approval_mode, app.allow_shell)
+        .await
+        .unwrap_or_else(|error| {
+            app.show_command_result(error.to_string(), StatusToastLevel::Error);
+            InteractivePosture {
+                mode: AppMode::Plan,
+                approval: ApprovalMode::Never,
+                shell: false,
+                sandbox: Some("read-only".to_string()),
+                lowered: true,
+            }
+        })
+}
+
+pub(super) async fn shell_posture(app: &mut App) -> Option<InteractivePosture> {
+    let held = current_interactive_posture(app).await;
+    if held.sandbox != app.configured_sandbox_mode {
+        let message = app
+            .tr(MessageId::ManagedSandboxHeld)
+            .replace("{mode}", held.sandbox.as_deref().unwrap_or("read-only"));
+        app.show_command_result(message, StatusToastLevel::Warning);
+        return None;
+    }
+    Some(held)
+}
+
+async fn mode_update(app: &mut App) -> Op {
+    let held = current_interactive_posture(app).await;
+    if held.mode != AppMode::Agent || held.approval != ApprovalMode::Auto {
         app.revoke_approvable_auto_review_receipts();
     }
+    Op::ChangeMode {
+        mode: held.mode,
+        allow_shell: held.shell,
+        trust_mode: held.trust_mode(app.trust_mode),
+        auto_approve: held.approval == ApprovalMode::Bypass,
+        approval_mode: held.approval,
+        configured_sandbox_mode: held.sandbox,
+    }
+}
+
+pub(super) async fn sync_worker_posture(app: &mut App, engine_handle: &EngineHandle) {
+    if !app.is_loading {
+        sync_mode_update(app, engine_handle).await;
+        return;
+    }
+    let op = engine_handle.publish_without_raising(mode_update(app).await);
+    if let Ok(permit) = engine_handle.tx_op.clone().try_reserve_owned() {
+        engine_handle.send_reserved_op(permit, op);
+    }
+}
+
+pub(crate) async fn sync_mode_update(app: &mut App, engine_handle: &EngineHandle) {
+    let op = mode_update(app).await;
     // #6150: non-blocking send on the input path. ChangeMode is safe to drop
     // on a full channel — `try_send` still publishes the live authority
     // snapshot, which the drain applies before the next queued op.
-    let _ = engine_handle.try_send(Op::ChangeMode {
-        mode: app.mode,
-        allow_shell: app.allow_shell,
-        trust_mode: app.trust_mode,
-        auto_approve: app_auto_approve_enabled(app),
-        approval_mode: app.approval_mode,
-        configured_sandbox_mode: app.configured_sandbox_mode.clone(),
-    });
+    let _ = engine_handle.try_send(op);
     if app.is_loading {
         app.push_status_toast(
             format!(
@@ -676,28 +841,59 @@ pub(crate) async fn switch_provider(
     identity: codewhale_runtime::config::ProviderIdentity,
     model_override: Option<String>,
 ) -> bool {
-    switch_provider_inner(app, engine_handle, config, identity, model_override, None).await
+    if crate::tui::external_agent::refuse_while_agent_busy(app) {
+        return false;
+    }
+    let switched =
+        switch_provider_inner(app, engine_handle, config, identity, model_override, false).await;
+    if switched {
+        app.record_provider_choice();
+    }
+    switched
 }
 
-pub(super) async fn switch_provider_with_ollama_probe(
+fn saved_ollama_needs_model(app: &App) -> bool {
+    app.api_provider == ProviderKind::Ollama
+        && app.provider_identity_for_persistence() == "ollama"
+        && codewhale_runtime::config::is_unresolved_local_ollama_model(&app.model)
+}
+
+pub(super) fn spawn_saved_ollama_lookup(
+    app: &App,
+    config: &Config,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !saved_ollama_needs_model(app) {
+        return None;
+    }
+    let identity = config.active_provider_identity().ok()?;
+    let config = config.clone();
+    Some(tokio::spawn(async move {
+        codewhale_engine::provider_lake::refresh_local_ollama_catalog(&config, &identity).await;
+    }))
+}
+
+pub(super) async fn finish_saved_ollama_lookup(
     app: &mut App,
     engine_handle: &mut EngineHandle,
     config: &mut Config,
-    identity: codewhale_runtime::config::ProviderIdentity,
-    model: String,
-    endpoint: &str,
-    ticket: &codewhale_engine::provider_catalog_live::ProviderCatalogRefreshTicket,
-) -> bool {
-    switch_provider_inner(
-        app,
-        engine_handle,
-        config,
-        identity,
-        Some(model),
-        Some((endpoint, ticket)),
-    )
-    .await
+) {
+    if saved_ollama_needs_model(app)
+        && let Ok(identity) = config.active_provider_identity()
+    {
+        switch_provider_inner(app, engine_handle, config, identity, None, true).await;
+    }
 }
+
+fn ollama_lookup_failure(app: &App, reason: &str) -> Option<String> {
+    let id = match reason {
+        codewhale_engine::local_ollama::NOT_ANSWERING => MessageId::OllamaNotAnswering,
+        codewhale_engine::local_ollama::NO_CHAT_MODEL => MessageId::OllamaNoChatModel,
+        _ => return None,
+    };
+    Some(app.tr(id).replace("{command}", "ollama pull <model>"))
+}
+
+const OLLAMA_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn switch_provider_inner(
     app: &mut App,
@@ -705,10 +901,7 @@ async fn switch_provider_inner(
     config: &mut Config,
     identity: codewhale_runtime::config::ProviderIdentity,
     model_override: Option<String>,
-    probe: Option<(
-        &str,
-        &codewhale_engine::provider_catalog_live::ProviderCatalogRefreshTicket,
-    )>,
+    saved_lookup: bool,
 ) -> bool {
     app.clear_setup_notice();
     if app.is_loading {
@@ -724,6 +917,8 @@ async fn switch_provider_inner(
     }
     let target = identity.provider;
     let previous_provider = app.api_provider;
+    let previous_was_chosen = app.current_provider_is_chosen();
+    let quiet = saved_lookup || (app.launch.visible && app.nothing_chosen());
     let previous_identity = app.provider_identity_for_persistence().to_string();
     let requested_identity = identity.key.to_string();
     let previous_model = app.model.clone();
@@ -742,6 +937,8 @@ async fn switch_provider_inner(
         previous_onboarding: app.onboarding,
         previous_onboarding_needs_api_key: app.onboarding_needs_api_key,
         previous_api_key_env_only: app.api_key_env_only,
+        previous_provider_choice: app.provider_choice.clone(),
+        previous_route_was_in_use: app.route_was_in_use,
     });
 
     // A session-local switch keeps the same ownership rule the persisted
@@ -758,19 +955,16 @@ async fn switch_provider_inner(
         config.default_text_model = None;
     }
 
-    let resolution = if let Some((endpoint, _)) = probe {
-        if identity.provider != ProviderKind::Ollama
-            || identity.key.as_str() != "ollama"
-            || config.base_url_for_route(&identity) != endpoint
-        {
-            Err("The local model endpoint changed during discovery.".to_string())
-        } else {
-            resolve_runtime_route_for_identity(config, &identity, model_override.as_deref())
-        }
-    } else {
-        codewhale_engine::provider_lake::refresh_local_ollama_catalog(config, &identity).await;
-        resolve_runtime_route_for_identity(config, &identity, model_override.as_deref())
-    };
+    let mut lookup_timed_out = false;
+    if !saved_lookup {
+        let lookup =
+            codewhale_engine::provider_lake::refresh_local_ollama_catalog(config, &identity);
+        lookup_timed_out = tokio::time::timeout(OLLAMA_LOOKUP_TIMEOUT, lookup)
+            .await
+            .is_err();
+    }
+    let resolution =
+        resolve_runtime_route_for_identity(config, &identity, model_override.as_deref());
     let resolved_route = match resolution {
         Ok(route) => route,
         Err(reason) => {
@@ -785,7 +979,7 @@ async fn switch_provider_inner(
                 let runtime_status = query_provider_runtime_status(engine_handle).await;
                 if let Some(picker) =
                     crate::tui::provider_picker::ProviderPickerView::new_for_missing_auth(
-                        previous_provider,
+                        &*app,
                         &identity,
                         config,
                         runtime_status,
@@ -815,19 +1009,38 @@ async fn switch_provider_inner(
             }
             *config = previous_config;
             app.refresh_notification_settings(config);
-            app.add_message(HistoryCell::System {
-                content: format!(
-                    "Cannot switch to {}: {reason}\nProvider unchanged ({}).",
-                    requested_identity, previous_identity
-                ),
-            });
-            app.show_route_receipt(
-                format!(
-                    "Route rejected before provider switch: {}.",
-                    target.as_str()
-                ),
-                StatusToastLevel::Error,
+            let ollama_failure = ollama_lookup_failure(
+                app,
+                if lookup_timed_out && reason == codewhale_engine::local_ollama::NO_CHAT_MODEL {
+                    codewhale_engine::local_ollama::NOT_ANSWERING
+                } else {
+                    &reason
+                },
             );
+            let receipt = ollama_failure.clone().unwrap_or_else(|| {
+                if quiet {
+                    format!(
+                        "{} · {reason}",
+                        switch_failed_receipt(app, config, &requested_identity)
+                    )
+                } else {
+                    format!(
+                        "Route rejected before provider switch: {}.",
+                        target.as_str()
+                    )
+                }
+            });
+            if !quiet {
+                app.add_message(HistoryCell::Notice(
+                    crate::tui::notices::provider_switch_failed(
+                        app.ui_locale,
+                        &requested_identity,
+                        chosen_provider(app, config).as_deref(),
+                        ollama_failure.unwrap_or_else(|| reason.to_string()),
+                    ),
+                ));
+            }
+            app.show_route_receipt(receipt, StatusToastLevel::Error);
             return false;
         }
     };
@@ -837,15 +1050,28 @@ async fn switch_provider_inner(
             app.pending_provider_switch = None;
             *config = previous_config;
             app.refresh_notification_settings(config);
-            app.add_message(HistoryCell::System {
-                content: format!(
-                    "Failed to switch provider to {}: {err}\nProvider unchanged ({}).",
-                    requested_identity, previous_identity
-                ),
-            });
+            if quiet {
+                let receipt = format!(
+                    "{} · {err}",
+                    switch_failed_receipt(app, config, &requested_identity)
+                );
+                app.show_route_receipt(receipt, StatusToastLevel::Error);
+            } else {
+                app.add_message(HistoryCell::Notice(
+                    crate::tui::notices::provider_switch_failed(
+                        app.ui_locale,
+                        &requested_identity,
+                        chosen_provider(app, config).as_deref(),
+                        err.to_string(),
+                    ),
+                ));
+            }
             return false;
         }
     };
+    if !saved_lookup {
+        crate::tui::external_agent::leave_external_agent(app, &validated_route.model);
+    }
     let engine_route = validated_route.clone().into_resolved();
     let target_identity_record = validated_route.identity.clone();
     let target_identity = target_identity_record.key.to_string();
@@ -853,31 +1079,11 @@ async fn switch_provider_inner(
     let route_limits = validated_route.candidate.limits();
     let context_window = validated_route.context_window;
     let new_model = validated_route.model.clone();
-    let apply_route = || {
-        *config = *validated_route.config;
-        app.set_provider_identity_record(target_identity_record.clone());
-        app.set_model_selection(new_model.clone());
-        app.set_active_context_window_override(config, &target_identity_record);
-        app.set_active_route_resolution(new_base_url.clone(), route_limits, context_window);
-    };
-    let applied = if let Some((endpoint, ticket)) = probe {
-        codewhale_engine::provider_catalog_live::with_current_route_ticket(
-            ticket,
-            ProviderKind::Ollama,
-            "ollama",
-            endpoint,
-            apply_route,
-        )
-    } else {
-        apply_route();
-        Some(())
-    };
-    if applied.is_none() {
-        app.pending_provider_switch = None;
-        *config = previous_config;
-        app.refresh_notification_settings(config);
-        return false;
-    }
+    *config = *validated_route.config;
+    app.set_provider_identity_record(target_identity_record.clone());
+    app.set_model_selection(new_model.clone());
+    app.set_active_context_window_override(config, &target_identity_record);
+    app.set_active_route_resolution(new_base_url.clone(), route_limits, context_window);
     app.refresh_notification_settings(config);
     let new_endpoint = display_base_url_host(&new_base_url);
     let cache_scope_changed = previous_provider != target
@@ -886,11 +1092,12 @@ async fn switch_provider_inner(
     // Launch computed "needs a key" for the launch provider. A switch to a
     // route that has its credential answers that, even when the user left the
     // picker with Esc first; otherwise the stale flag keeps the info line on
-    // "model not connected" and keeps local-Ollama adoption armed against the
-    // provider the user just chose. An auth-failure rollback restores it.
+    // "model not connected". An auth-failure rollback restores it.
     app.onboarding_needs_api_key = !codewhale_engine::provider_readiness::has_api_key(config);
     if !app.onboarding_needs_api_key {
         app.onboarding_missing_key_recovery = false;
+        app.setup_opened_from_home = false;
+        app.route_was_in_use = true;
     }
     app.billing_presentation =
         codewhale_engine::route_billing::for_route(config, &target_identity_record);
@@ -939,18 +1146,23 @@ async fn switch_provider_inner(
     // route-save prompt offers the explicit persistence choices, so a
     // workspace's config file can never be silently rewritten by a switch
     // made in another folder.
-    app.note_session_route_change(&target_identity, &new_model);
+    if !saved_lookup {
+        app.note_session_route_change(&target_identity, &new_model);
+    }
     let persist_warning: Option<String> = None;
 
     // Re-selecting the same provider (the usual first-run key entry) is a
     // connection, not a switch: "deepseek → deepseek" read as a glitch (#6566).
-    let mut switch_summary = if previous_identity == target_identity {
-        format!("Connected: {target_identity}")
+    let mut switch_summary = if previous_identity == target_identity || !previous_was_chosen {
+        format!(
+            "Connected: {}",
+            super::provider_setup::provider_name(&target_identity_record)
+        )
     } else {
         format!("Provider switched: {previous_identity} → {target_identity}")
     };
     switch_summary.push(char::from(10));
-    if previous_model == new_model {
+    if previous_model == new_model || !previous_was_chosen {
         switch_summary.push_str(&format!("Model: {new_model}"));
     } else {
         switch_summary.push_str(&format!("Model: {previous_model} → {new_model}"));
@@ -961,9 +1173,12 @@ async fn switch_provider_inner(
         switch_summary.push(char::from(10));
         switch_summary.push_str(warning);
     }
-    app.add_message(HistoryCell::System {
-        content: switch_summary,
-    });
+    let returns_to_home = !previous_was_chosen && app.launch.visible && app.history.is_empty();
+    if !saved_lookup && !returns_to_home {
+        app.add_message(HistoryCell::System {
+            content: switch_summary,
+        });
+    }
 
     let mut summary = format!("Provider: {target_identity} via {new_endpoint}");
     let persisted = persist_warning.is_none();
@@ -1000,7 +1215,15 @@ pub(crate) fn display_base_url_host(base_url: &str) -> String {
 }
 
 pub(crate) fn sync_config_provider_from_app(config: &mut Config, app: &App) {
-    config.provider = Some(app.provider_identity_for_persistence().to_string());
+    let identity = app.provider_identity_for_persistence();
+    let only_the_built_in_default = app.nothing_chosen()
+        && config.provider.is_none()
+        && config
+            .active_provider_identity()
+            .is_ok_and(|active| active.key.as_str() == identity);
+    if !only_the_built_in_default {
+        config.provider = Some(identity.to_string());
+    }
 }
 
 pub(crate) fn provider_picker_model_override(
@@ -1293,4 +1516,47 @@ pub(crate) fn provider_verification_error_category(
     } else {
         codewhale_error_taxonomy::classify_error_message(reason)
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn interactive_posture_holds_the_shell_and_permission_together() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let managed = dir.path().join("managed.toml");
+    std::fs::write(
+        &managed,
+        "allow_shell = false\napproval_policy = 'ask'\nsandbox_mode = 'read-only'\n",
+    )?;
+    let mut config = Config::default();
+    config.managed_config_path = Some(managed.display().to_string());
+    config.requirements_path = Some(dir.path().join("requirements.toml").display().to_string());
+    let held = interactive_posture(
+        config.policy_only(),
+        AppMode::Agent,
+        ApprovalMode::Bypass,
+        true,
+    )
+    .await?;
+    assert!(!held.shell);
+    assert_eq!(held.approval, ApprovalMode::Suggest);
+    assert_eq!(held.sandbox.as_deref(), Some("read-only"));
+    assert!(!held.trust_mode(true), "a lowered permission loses trust");
+    let open = dir.path().join("open.toml");
+    std::fs::write(&open, "")?;
+    let mut config = Config::default();
+    config.managed_config_path = Some(open.display().to_string());
+    config.requirements_path = Some(dir.path().join("requirements.toml").display().to_string());
+    let held = interactive_posture(
+        config.policy_only(),
+        AppMode::Agent,
+        ApprovalMode::Suggest,
+        true,
+    )
+    .await?;
+    assert!(
+        held.trust_mode(true),
+        "Ask keeps /trust on without a policy"
+    );
+    assert!(!held.trust_mode(false));
+    Ok(())
 }

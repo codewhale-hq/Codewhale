@@ -280,7 +280,7 @@ models = [
   "z-ai/glm-5.3",
   "z-ai/glm-5.3-flash",
   "tencent/hy4",
-  "meta/muse-ember-1.1:free",
+  "meta/muse-ember-1.1",
   { id = "deepseek/deepseek-v4.1-flash-1214", base_model = "deepseek/deepseek-v4.1-flash-1214" },
 ]
 

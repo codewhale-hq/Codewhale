@@ -506,9 +506,10 @@ impl ComposerState {
 
     /// When the user starts editing a truncated oversized paste, restore the
     /// full text so they can see and edit the complete content (#3263).
-    fn auto_expand_oversized_paste(&mut self) {
+    pub(crate) fn auto_expand_oversized_paste(&mut self) {
         if let Some(full) = self.oversized_paste_full_text.take() {
             self.input = full;
+            self.pending_paste_reference = None;
             self.resync_command_line_claim();
             // Clamp cursor to the new length instead of resetting to 0,
             // so the user's position in the truncated preview is preserved.
@@ -754,7 +755,7 @@ impl App {
         }
         self.paste_burst.clear_after_explicit_paste();
         // Large pasted input stays editable and visible until submit. The
-        // submit-time safety net consolidates oversized composer content into
+        // submit-time safety net consolidates an oversized local message into
         // an @paste-...md mention before dispatch, so no path silently
         // truncates user input.
         // self.consolidate_large_input_if_oversized(); // deferred to submit time
@@ -1021,6 +1022,7 @@ impl App {
 
     /// Delete the word before the cursor.
     pub fn delete_word_backward(&mut self) {
+        self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
             return;
@@ -1066,6 +1068,7 @@ impl App {
 
     /// Delete from the cursor to the start of the line.
     pub fn delete_to_start_of_line(&mut self) {
+        self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
             return;
@@ -1095,6 +1098,7 @@ impl App {
 
     /// Delete the word after the cursor.
     pub fn delete_word_forward(&mut self) {
+        self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
             return;
@@ -1143,6 +1147,7 @@ impl App {
     ///
     /// Returns `true` when bytes were moved into the kill buffer.
     pub fn kill_to_end_of_line(&mut self) -> bool {
+        self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if let Some((start, end)) = self.selection_range() {
             let sb = byte_index_at_char(&self.input, start);
@@ -1197,6 +1202,7 @@ impl App {
         if self.kill_buffer.is_empty() {
             return false;
         }
+        self.auto_expand_oversized_paste();
         self.delete_selection();
         self.clear_input_history_navigation();
         let text = self.kill_buffer.clone();
@@ -1353,6 +1359,7 @@ impl App {
     /// Backspace), the outgoing text is stashed exactly like `Ctrl+U` so the
     /// destruction is recoverable with `Ctrl+Z` / the draft history.
     pub fn delete_selection(&mut self) -> bool {
+        self.auto_expand_oversized_paste();
         let Some((start, end)) = self.selection_range() else {
             self.selection_anchor = None;
             return false;
@@ -1446,6 +1453,7 @@ impl App {
 
     /// Delete the entire current logical line (vim `dd`).
     pub fn vim_delete_line(&mut self) {
+        self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         let text = self.input.clone();
         let cursor_byte = byte_index_at_char(&text, self.cursor_position);
@@ -1591,10 +1599,7 @@ impl App {
         self.backtrack.reset();
         self.disarm_quit();
         self.edit_in_progress = false;
-        self.clear_input_recoverable();
-        let _ = self.maybe_show_behavioral_tip(
-            crate::tui::behavioral_tips::BehavioralTip::ClearedInputRestore,
-        );
+        self.clear_input_with_receipt();
     }
 
     pub fn start_history_search(&mut self) {
@@ -1752,15 +1757,10 @@ impl App {
             };
             self.cursor_position = char_count(&self.input);
         }
-        // Safety net: if any earlier path filled the buffer above the
-        // safety cap without going through `insert_paste_text`, fold it
-        // into a workspace paste file now (#553). Bracketed pastes hit
-        // the consolidation in `insert_paste_text` first, so the user
-        // sees the @mention in the composer before submission.
+        // Safety net for a message run on this computer: a draft above the
+        // safety cap is folded into a workspace paste file now (#553). A
+        // cloud conversation cannot read that file, so it gets the full text.
         if !self.consolidate_large_input_if_oversized() {
-            // The paste file could not be written. Never send a silently
-            // truncated prompt: the full text stays in the composer and the
-            // error explains why Enter did nothing.
             return None;
         }
         // If consolidation created a paste file, submit only the @-mention so
@@ -1839,6 +1839,7 @@ impl App {
             return;
         }
         self.stash_typed_draft_before_restore();
+        self.fleet_board.keep_unsent(message.fleet_mission);
         self.input = message.display;
         self.resync_command_line_claim();
         self.cursor_position = char_count(&self.input);
@@ -2003,19 +2004,67 @@ impl App {
                 == ComposerSubmitAction::SendQueuedNow
     }
 
-    /// Public wrapper around [`Self::consolidate_large_input`] that no-ops
-    /// when the current input fits inside the safety cap. Both the paste-
-    /// insert path (visible-before-submit) and the submit-time safety net
-    /// route through here, so the cap is enforced exactly once even when
-    /// both paths fire on the same buffer.
-    ///
-    /// Returns `false` when the input is oversized and could not be backed
-    /// up to a paste file; the composer then still holds the full text.
-    pub(crate) fn consolidate_large_input_if_oversized(&mut self) -> bool {
-        if char_count(&self.input) > MAX_SUBMITTED_INPUT_CHARS {
-            return self.consolidate_large_input();
+    fn draft_is_command(&self) -> bool {
+        let line = self.input.trim_start();
+        if line.starts_with('!') || self.command_line_claimed() {
+            return true;
         }
+        if !looks_like_slash_command_input(line)
+            || (line.starts_with('$') && self.cloud_thread.is_some())
+        {
+            return false;
+        }
+        let Some(name) = line[1..].split_whitespace().next() else {
+            return false;
+        };
+        let key = name.to_ascii_lowercase();
+        if key == "new"
+            || self
+                .cached_skills
+                .iter()
+                .any(|(skill, _)| skill.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+        line.starts_with('/')
+            && (matches!(key.as_str(), "set" | "deepseek" | "doctor" | "retry")
+                || codewhale_engine::command_catalog::CommandCatalog::answers_to(
+                    &crate::commands::CommandTable,
+                    &key,
+                )
+                || crate::commands::user_registry::with_registry_for_app(self, |commands| {
+                    crate::commands::user_registry::lookup(commands, line).is_some()
+                }))
+    }
+
+    pub(crate) fn hold_oversized_command(&mut self) -> bool {
+        if self.input.len() <= MAX_SUBMITTED_INPUT_CHARS
+            || self.input.chars().nth(MAX_SUBMITTED_INPUT_CHARS).is_none()
+            || !self.draft_is_command()
+        {
+            return false;
+        }
+        let message = self
+            .tr(MessageId::ComposerCommandTooLong)
+            .replace("{limit}", &MAX_SUBMITTED_INPUT_CHARS.to_string());
+        self.hold_unproven_submit(&message);
         true
+    }
+
+    pub(crate) fn consolidate_startup_prompt_if_oversized(&mut self) -> bool {
+        self.cloud_thread.is_some()
+            || char_count(&self.input) <= MAX_SUBMITTED_INPUT_CHARS
+            || !self.draft_is_command()
+            || self.consolidate_large_input()
+    }
+
+    pub(crate) fn consolidate_large_input_if_oversized(&mut self) -> bool {
+        if self.hold_oversized_command() {
+            return false;
+        }
+        self.cloud_thread.is_some()
+            || char_count(&self.input) <= MAX_SUBMITTED_INPUT_CHARS
+            || self.consolidate_large_input()
     }
 
     /// When the composer input exceeds [`MAX_SUBMITTED_INPUT_CHARS`], write
@@ -2124,3 +2173,6 @@ impl App {
 
 #[cfg(test)]
 mod collapsed_selection_tests;
+
+#[cfg(test)]
+mod oversized_command_tests;

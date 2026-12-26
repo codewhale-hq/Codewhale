@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ A l’aplicació d’escriptori, tria la carpeta on vols treballar, tria Trust f
 Al terminal:
 
 1. Fes commit o `git stash` de la teva feina i executa `codewhale` des de l’arrel d’un repositori git.
-2. Executa `/provider` (o prem `F3`) per triar un proveïdor, enganxar una clau API i seleccionar un model. DeepSeek és el valor predeterminat; si no hi ha cap clau configurada i respon un servidor Ollama local, Codewhale t’ofereix els seus models al primer missatge.
+2. Executa `/connect` per iniciar sessió a Codewhale, fer servir un compte o una clau API que ja tens, o fer servir un model en aquest ordinador. Canvia-ho més tard amb `/provider` o `F3`.
 3. Dona-li una tasca:
 
 ```text
@@ -101,7 +101,7 @@ La telemetria agregada està activada per defecte (versió, SO, durada/resultat 
 codewhale config set telemetry false
 ```
 
-En iniciar-se, Codewhale també comprova nous llançaments a GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` per ometre) i actualitza el catàleg públic `models.dev` cada 24 hores (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` o `[catalog] auto_refresh = false` per ometre; desactivat automàticament en CI i amb `DO_NOT_TRACK`). Detalls: [ordre d'autorització](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) i [telemetria](../TELEMETRY.md).
+En iniciar-se, Codewhale també comprova nous llançaments a GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` per ometre) i, aproximadament cada hora, cerca models nous a `codewhale.net`, o a `models.dev` quan aquell no pot respondre (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` o `[catalog] auto_refresh = false` per ometre; desactivat automàticament en CI i amb `DO_NOT_TRACK`). Detalls: [ordre d'autorització](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) i [telemetria](../TELEMETRY.md).
 
 ## Documentació
 

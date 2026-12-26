@@ -446,6 +446,7 @@ impl ConfigToml {
             "log_level" => self.log_level.clone(),
             "telemetry" => self.telemetry.map(|v| v.to_string()),
             "telemetry_endpoint" => self.telemetry_endpoint.clone(),
+            "telemetry_cohort" => self.telemetry_cohort.clone(),
             "approval_policy" => self.approval_policy.clone(),
             "sandbox_mode" => self.sandbox_mode.clone(),
             "tools.always_load" => self.tools.as_ref().map(|tools| tools.always_load.join(",")),
@@ -653,6 +654,7 @@ impl ConfigToml {
             // batch would actually be sent, not here: a user must be able to
             // stage a value before the machinery that reads it exists.
             "telemetry_endpoint" => self.telemetry_endpoint = Some(value.to_string()),
+            "telemetry_cohort" => self.telemetry_cohort = Some(value.trim().to_string()),
             "approval_policy" => self.approval_policy = Some(value.to_string()),
             "sandbox_mode" => self.sandbox_mode = Some(value.to_string()),
             // The TUI reader (`ReasoningEffort::parse_strict`) owns this
@@ -737,6 +739,7 @@ impl ConfigToml {
             "log_level" => self.log_level = None,
             "telemetry" => self.telemetry = None,
             "telemetry_endpoint" => self.telemetry_endpoint = None,
+            "telemetry_cohort" => self.telemetry_cohort = None,
             "approval_policy" => self.approval_policy = None,
             "sandbox_mode" => self.sandbox_mode = None,
             "hook_sinks.unix_socket_path" => {
@@ -779,6 +782,9 @@ impl ConfigToml {
         }
         if let Some(v) = self.telemetry_endpoint.as_ref() {
             out.insert("telemetry_endpoint".to_string(), v.clone());
+        }
+        if let Some(v) = self.telemetry_cohort.as_ref() {
+            out.insert("telemetry_cohort".to_string(), v.clone());
         }
         if let Some(v) = self.approval_policy.as_ref() {
             out.insert("approval_policy".to_string(), v.clone());

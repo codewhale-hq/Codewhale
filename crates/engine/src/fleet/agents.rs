@@ -34,6 +34,11 @@ impl ExecutorUnavailable {
     pub const NO_ACP: &'static str = "no_acp";
     pub const VERSION_UNKNOWN: &'static str = "version_unknown";
     pub const EXECUTOR_NOT_SUPPORTED: &'static str = "executor_not_supported";
+    pub const SIGN_IN_METHOD_NOT_OFFERED: &'static str = "sign_in_method_not_offered";
+    pub const SIGN_IN_RUNNING: &'static str = "sign_in_running";
+    pub const SIGN_IN_CANCELLED: &'static str = "sign_in_cancelled";
+    pub const SIGN_IN_TIMED_OUT: &'static str = "sign_in_timed_out";
+    pub const SIGN_IN_FAILED: &'static str = "sign_in_failed";
     pub const ENVIRONMENT_NOT_SUPPORTED: &'static str = "environment_not_supported";
 
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
@@ -303,8 +308,8 @@ pub const AGENTS: &[ExternalAgent] = &[
         direct_cli: None,
         website: "https://mistral.ai/products/vibe",
         min_version: None,
-        upgrade: None,
-        login: None,
+        upgrade: Some("vibe update"),
+        login: Some("vibe --setup"),
         adapter: None,
         adapter_binary: None,
         adapter_cli_env: None,
@@ -707,7 +712,10 @@ async fn is_executable(path: &Path) -> bool {
 }
 
 pub fn install_hint(agent: &ExternalAgent) -> String {
-    let runs_itself = |command: &str| command.split_whitespace().next() == Some(agent.binary);
+    let runs_itself = |command: &str| {
+        let executable = command.split_whitespace().next();
+        executable == Some(agent.binary) || executable == agent.binary.strip_suffix("-acp")
+    };
     match agent.upgrade {
         Some(command) if !runs_itself(command) => format!(" Install it with `{command}`."),
         _ if !agent.website.is_empty() => format!(" See {} to install it.", agent.website),
@@ -1235,6 +1243,10 @@ mod tests {
 
     #[test]
     fn install_hint_never_offers_a_self_update_as_the_install() {
+        assert_eq!(
+            install_hint(find("mistral-vibe").unwrap()),
+            " See https://mistral.ai/products/vibe to install it."
+        );
         let agy = find("antigravity").unwrap();
         assert_eq!(
             not_installed(agy).message,
@@ -1447,6 +1459,11 @@ mod tests {
         assert_eq!(
             (grok.login, grok.upgrade),
             (Some("grok login"), Some("grok update"))
+        );
+        let vibe = find("mistral-vibe").unwrap();
+        assert_eq!(
+            (vibe.binary, vibe.login, vibe.upgrade),
+            ("vibe-acp", Some("vibe --setup"), Some("vibe update"))
         );
         let muse = find("muse").unwrap();
         assert_eq!(

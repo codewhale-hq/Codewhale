@@ -1101,13 +1101,13 @@
                 display: "queued message".to_string(),
                 skill_instruction: Some("Use skill".to_string()),
                 fleet_coordination: false,
-                skill_provenance: None,
+                ..QueuedSessionMessage::default()
             }],
             draft: Some(QueuedSessionMessage {
                 display: "draft message".to_string(),
                 skill_instruction: None,
                 fleet_coordination: false,
-                skill_provenance: None,
+                ..QueuedSessionMessage::default()
             }),
             ..OfflineQueueState::default()
         };
@@ -1145,7 +1145,7 @@
                 display: text.to_string(),
                 skill_instruction: None,
                 fleet_coordination: false,
-                skill_provenance: None,
+                ..QueuedSessionMessage::default()
             }],
             ..OfflineQueueState::default()
         }

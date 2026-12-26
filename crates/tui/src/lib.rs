@@ -40,10 +40,13 @@ mod exec;
 use exec::{exec_receipt_mode, run_exec_command};
 #[path = "lib/exec_export_args.rs"]
 mod exec_export_args;
+#[path = "lib/exec_posture.rs"]
+mod exec_posture;
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
-use launch_resume::{refuse_resume_mode_mismatch, resolve_auto_resume};
+pub use launch_resume::{cloud_flag_refusal, names_a_cloud_session, resumes_from_the_cloud};
+use launch_resume::{refuse_resume_mode_mismatch, resolve_auto_resume, resolve_session_id};
 mod mcp_cli;
 #[cfg(test)]
 mod sandbox_stay_tests;
@@ -57,6 +60,7 @@ mod session_choice;
 mod doctor_loader_tests;
 #[cfg(test)]
 mod session_control_acceptance;
+mod terminating_signals;
 #[cfg(test)]
 mod test_support;
 mod tui;
@@ -134,6 +138,8 @@ struct Cli {
     /// Initial prompt to submit in the interactive TUI.
     #[arg(short, long, value_name = "PROMPT", num_args = 1..)]
     prompt: Vec<String>,
+    #[arg(long)]
+    cloud: bool,
     /// Resume a previous session by ID or prefix.
     #[arg(short, long, conflicts_with = "continue_session")]
     resume: Option<String>,
@@ -1125,9 +1131,9 @@ enum FleetAlertAdapterArg {
 /// terminated-by-signal exit (no code, no terminal restore, no `session_end`).
 /// After this function returns, the signals are armed.
 fn spawn_signal_cleanup_task() {
-    let mut signals = TerminatingSignals::register();
+    let mut signals = terminating_signals::TerminatingSignals::register();
     tokio::spawn(async move {
-        let exit_code = signals.wait().await;
+        let exit_code = signals.wait_unless_child_owns_interrupt().await;
         codewhale_telemetry::record_session_end_blocking(codewhale_telemetry::ExitClass::Signal);
         let telemetry_send = tokio::task::spawn_blocking(|| {
             codewhale_telemetry::flush_for_termination(codewhale_telemetry::SIGNAL_FLUSH_TIMEOUT)
@@ -1161,71 +1167,6 @@ fn spawn_signal_cleanup_task() {
         }
         std::process::exit(exit_code);
     });
-}
-
-/// Terminating-signal streams, registered up front and awaited later.
-///
-/// Splitting registration from the await is the point: the OS disposition
-/// changes when `register` returns, not when the waiting task is first polled.
-#[cfg(unix)]
-struct TerminatingSignals {
-    sigint: Option<tokio::signal::unix::Signal>,
-    sigterm: Option<tokio::signal::unix::Signal>,
-    sighup: Option<tokio::signal::unix::Signal>,
-}
-
-#[cfg(unix)]
-impl TerminatingSignals {
-    /// Install the handlers. Failing to install any individual stream is
-    /// non-fatal: we still want the others to work.
-    fn register() -> Self {
-        use tokio::signal::unix::{SignalKind, signal};
-        Self {
-            sigint: signal(SignalKind::interrupt()).ok(),
-            sigterm: signal(SignalKind::terminate()).ok(),
-            sighup: signal(SignalKind::hangup()).ok(),
-        }
-    }
-
-    /// Resolve with 128 + signal number for whichever arrives first. The
-    /// fallback never-resolving future keeps `select!` well-typed when a
-    /// stream failed to register.
-    async fn wait(&mut self) -> i32 {
-        tokio::select! {
-            _ = async { match self.sigint.as_mut() { Some(s) => { s.recv().await; }, None => std::future::pending::<()>().await, } } => 130,
-            _ = async { match self.sigterm.as_mut() { Some(s) => { s.recv().await; }, None => std::future::pending::<()>().await, } } => 143,
-            _ = async { match self.sighup.as_mut() { Some(s) => { s.recv().await; }, None => std::future::pending::<()>().await, } } => 129,
-        }
-    }
-}
-
-/// Windows console events share the bounded cleanup path. Logoff and shutdown
-/// notifications are not handled here.
-#[cfg(not(unix))]
-struct TerminatingSignals {
-    ctrl_c: Option<tokio::signal::windows::CtrlC>,
-    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
-    ctrl_close: Option<tokio::signal::windows::CtrlClose>,
-}
-
-#[cfg(not(unix))]
-impl TerminatingSignals {
-    fn register() -> Self {
-        Self {
-            ctrl_c: tokio::signal::windows::ctrl_c().ok(),
-            ctrl_break: tokio::signal::windows::ctrl_break().ok(),
-            ctrl_close: tokio::signal::windows::ctrl_close().ok(),
-        }
-    }
-
-    async fn wait(&mut self) -> i32 {
-        tokio::select! {
-            _ = async { match self.ctrl_c.as_mut() { Some(s) => { s.recv().await; }, None => std::future::pending::<()>().await, } } => {},
-            _ = async { match self.ctrl_break.as_mut() { Some(s) => { s.recv().await; }, None => std::future::pending::<()>().await, } } => {},
-            _ = async { match self.ctrl_close.as_mut() { Some(s) => { s.recv().await; }, None => std::future::pending::<()>().await, } } => {},
-        }
-        130
-    }
 }
 
 fn join_prompt_parts(parts: &[String]) -> String {
@@ -1273,6 +1214,7 @@ fn resolve_exec_prompt(args: &ExecArgs) -> Result<String> {
 }
 
 const EXEC_STDIN_GRACE: Duration = Duration::from_secs(2);
+const NO_MODEL_CONNECTED: &str = "No model is connected. Run `codewhale` and type /connect, or save a key with `codewhale auth set --provider <provider>` and then run `codewhale --provider <provider> exec`.";
 
 #[cfg(unix)]
 fn read_stdin_context(grace: Duration) -> Result<Option<String>> {
@@ -2453,9 +2395,9 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
         "An inherited Runtime listener requires serve --http or app-server --http"
     );
     // #5098: project-scope fleet agent profiles (`.codewhale/agents/*.toml`)
-    // join the dispatch roster under the same trust decision as the rest of
-    // project-level config — `--no-project-config` opts the layer out for
-    // every roster read in this process.
+    // join the dispatch roster only in a trusted folder, and
+    // `--no-project-config` opts the layer out for every roster read in this
+    // process.
     codewhale_engine::fleet::roster::set_project_agent_profiles_enabled(!cli.no_project_config);
     let workspace = resolve_workspace(&cli);
     let inspect_plugin_cli = matches!(cli.command.as_ref(), Some(Commands::Plugins { .. }));
@@ -2747,6 +2689,7 @@ fn telemetry_command_is_read_only(command: Option<&Commands>) -> bool {
 /// source of truth.
 fn arm_telemetry_with_setup(
     config_path: Option<PathBuf>,
+    profile: Option<&str>,
     surface: codewhale_telemetry::Surface,
     source: codewhale_telemetry::SessionSource,
     setup_override: Option<&codewhale_config::SetupState>,
@@ -2772,8 +2715,18 @@ fn arm_telemetry_with_setup(
     else {
         return;
     };
+    if codewhale_telemetry::telemetry_off_for_run(&store.config, profile) {
+        return;
+    }
     codewhale_telemetry::init(consent.with_config_path(Some(store.path().to_path_buf())));
     codewhale_telemetry::record(codewhale_telemetry::Event::SessionStart { source });
+}
+
+fn telemetry_off_for_selected_profile(cli: &Cli) -> bool {
+    let profile = effective_config_profile(cli);
+    codewhale_config::ConfigStore::load(cli.config.clone()).is_ok_and(|store| {
+        codewhale_telemetry::telemetry_off_for_run(&store.config, profile.as_deref())
+    })
 }
 
 fn arm_telemetry(cli: &Cli, command: Option<&Commands>) {
@@ -2782,6 +2735,7 @@ fn arm_telemetry(cli: &Cli, command: Option<&Commands>) {
     }
     arm_telemetry_with_setup(
         cli.config.clone(),
+        effective_config_profile(cli).as_deref(),
         telemetry_surface(command),
         telemetry_session_source_for_run(command),
         None,
@@ -2905,7 +2859,9 @@ async fn run_async_main_inner(
     // does not gate the default-on policy; unreadable privacy state does.
     // Settings can disable this session and erase its pending aggregates.
     let surface = telemetry_surface(command.as_ref());
-    let telemetry_notice_plan = if surface == codewhale_telemetry::Surface::Tui {
+    let telemetry_notice_plan = if surface == codewhale_telemetry::Surface::Tui
+        && !telemetry_off_for_selected_profile(&cli)
+    {
         codewhale_engine::telemetry_notice::plan_if_due(
             cli.config.clone(),
             telemetry_session_source_for_run(command.as_ref()),
@@ -3453,7 +3409,17 @@ async fn run_async_main_dispatch(
     // Top-level prompt mode: submit the initial prompt, then keep the TUI alive
     // for follow-up messages. Use `codewhale exec` for explicit non-interactive
     // one-shot behavior (#2370).
-    let config = load_config_from_cli(&cli)?;
+    let config = tui::account_sync::launch_config(&cli)?;
+    if cli.cloud {
+        let notice = pending_telemetry_notice.take();
+        return Box::pin(launch_resume::run_in_the_cloud(
+            &cli,
+            &config,
+            notice,
+            plugin_registry,
+        ))
+        .await;
+    }
     if let Some(initial_input) = top_level_prompt_initial_input(&cli.prompt) {
         return Box::pin(run_interactive(
             &cli,
@@ -5132,19 +5098,24 @@ async fn run_doctor(
     );
     println!("{}", "==================".truecolor(sky_r, sky_g, sky_b));
     let local_route = if probes.probe_local {
-        let mut local = config.clone();
-        codewhale_engine::local_ollama::adopt_live_local_ollama_for_run(&mut local, true)
-            .await
-            .map(|tag| (local, tag))
+        codewhale_engine::local_ollama::check_unchosen(config).await
     } else {
         None
     };
-    if let Some((_, tag)) = &local_route {
-        println!(
-            "No cloud API key, so Codewhale and `codewhale exec` use local Ollama {tag}; this report checks that route, and no configuration was changed."
-        );
-    }
-    let config = local_route.as_ref().map_or(config, |(local, _)| local);
+    let local_route = match local_route {
+        Some(Ok((local, tag))) => {
+            println!(
+                "No model is connected. Ollama is running on this computer with {tag}, so this report checks it. Codewhale uses it only if you choose it."
+            );
+            Some(local)
+        }
+        Some(Err(reason)) => {
+            println!("No model is connected. {reason}");
+            None
+        }
+        None => None,
+    };
+    let config = local_route.as_ref().unwrap_or(config);
     // The answer comes before the detail (U7). A requested live probe runs
     // first so that answer can include it; the probe line is the only thing
     // printed while that check is in flight.
@@ -5197,21 +5168,12 @@ async fn run_doctor(
                 .and_then(|result| result.as_ref().err())
                 .and_then(|error| error.downcast_ref::<DoctorAccountListingError>())
                 .copied(),
-            local_discovery: !probes.probe_local
-                && identity.as_ref().is_some_and(|identity| {
-                    codewhale_engine::local_ollama::should_adopt_live_local_ollama(
-                        codewhale_engine::local_ollama::startup_route_configured(config),
-                        identity.provider,
-                        false,
-                        true,
-                    )
-                }),
             route_record_stale,
             route_credential_unavailable,
         },
     );
     if detail == crate::doctor::DoctorDetail::Short {
-        let checks = doctor_short_checks(
+        let mut checks = doctor_short_checks(
             config,
             config_path_override,
             &api_target,
@@ -5219,6 +5181,18 @@ async fn run_doctor(
             live_probe.as_ref(),
         )
         .await;
+        let mcp_path = config.mcp_config_path();
+        if let Ok(cfg) = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
+            &mcp_path, workspace, plugins,
+        ) {
+            checks.extend(
+                mcp_cli::skipped_mcp_servers(&mcp_path, workspace, plugins, &cfg)
+                    .into_iter()
+                    .filter(|row| row.enabled)
+                    .filter_map(|row| row.error)
+                    .map(crate::doctor::DoctorShortCheck::NeedsAttention),
+            );
+        }
         for (index, line) in crate::doctor::short_report_lines(&verdict, &checks)
             .into_iter()
             .enumerate()
@@ -5738,6 +5712,13 @@ async fn run_doctor(
         );
     }
 
+    let print_skipped_mcp = |cfg: &codewhale_mcp::config::McpConfig| {
+        for row in mcp_cli::skipped_mcp_servers(&mcp_config_path, workspace, plugins, cfg) {
+            if let Some(reason) = row.error {
+                println!("  {} {reason}", "!".truecolor(sky_r, sky_g, sky_b));
+            }
+        }
+    };
     match codewhale_engine::mcp::load_config_with_workspace_and_plugins(
         &mcp_config_path,
         workspace,
@@ -5745,6 +5726,7 @@ async fn run_doctor(
     ) {
         Ok(cfg) if cfg.servers.is_empty() => {
             println!("  {} 0 merged server(s) configured", "·".dimmed());
+            print_skipped_mcp(&cfg);
             if !mcp_config_path.exists() && !project_mcp_config_path.exists() {
                 println!("    Run `codewhale mcp init` or add `.codewhale/mcp.json`.");
             }
@@ -5755,6 +5737,7 @@ async fn run_doctor(
                 "·".dimmed(),
                 cfg.servers.len()
             );
+            print_skipped_mcp(&cfg);
             let duplicate_computer_use =
                 codewhale_engine::mcp::duplicate_computer_use_servers(&cfg);
             for (name, server) in &cfg.servers {
@@ -6523,7 +6506,6 @@ struct DoctorVerdictFacts {
     /// (#6889). A model the provider is still loading looks exactly like this.
     live_probe_timed_out: bool,
     live_probe_listing: Option<DoctorAccountListingError>,
-    local_discovery: bool,
     route_record_stale: bool,
     route_credential_unavailable: bool,
 }
@@ -6605,15 +6587,9 @@ fn doctor_verdict(
         }
         StepStatus::Configured | StepStatus::Verified => env_ready.unwrap_or_else(|| {
             if facts.route_credential_unavailable {
-                if facts.local_discovery {
-                    format!(
-                        "Not confirmed: the {provider} route has no verified key, so Codewhale and `codewhale exec` use a local Ollama model if one is running → `codewhale doctor --probe-local` checks for one; or save a key with /provider in Codewhale or `codewhale auth set --provider {provider}`."
-                    )
-                } else {
-                    format!(
-                        "Not ready: the {provider} route has no verified key → save one with /provider in Codewhale or `codewhale auth set --provider {provider}`; `codewhale doctor --probe-api` checks a key already saved."
-                    )
-                }
+                format!(
+                    "Not ready: the {provider} route has no verified key → save one with /connect in Codewhale or `codewhale auth set --provider {provider}`; `codewhale doctor --probe-api` checks a key already saved."
+                )
             } else {
                 "Not ready: first-run setup is unfinished → run `codewhale setup`.".to_string()
             }
@@ -6626,24 +6602,15 @@ fn doctor_verdict(
                 format!(
                     "Ready: onboarding is complete (saved {provider} key not checked offline; {PROBE_HINT})."
                 )
-            } else if facts.local_discovery {
-                format!(
-                    "Not confirmed: the {provider} route has no verified key, so Codewhale and `codewhale exec` use a local Ollama model if one is running → `codewhale doctor --probe-local` checks for one; or save a key with /provider in Codewhale or `codewhale auth set --provider {provider}`."
-                )
             } else {
                 format!(
-                    "Not ready: the {provider} route has no verified key → save one with /provider in Codewhale or `codewhale auth set --provider {provider}`; `codewhale doctor --probe-api` checks a key already saved."
+                    "Not ready: the {provider} route has no verified key → save one with /connect in Codewhale or `codewhale auth set --provider {provider}`; `codewhale doctor --probe-api` checks a key already saved."
                 )
             }
         }),
         _ => env_ready.unwrap_or_else(|| {
-            if facts.local_discovery {
-                "Not confirmed: no model provider is set up, so Codewhale and `codewhale exec` use a local Ollama model if one is running → `codewhale doctor --probe-local` checks for one; or run /provider in Codewhale, or `codewhale setup`."
-                    .to_string()
-            } else {
-                "Not ready: no model provider set up → run /provider in Codewhale, or `codewhale setup`."
-                    .to_string()
-            }
+            "Not ready: no model connected → run /connect in Codewhale, or `codewhale setup`."
+                .to_string()
         }),
     }
 }
@@ -6723,7 +6690,7 @@ mod doctor_verdict_tests {
             &super::DoctorVerdictFacts::default(),
         );
         assert!(verdict.starts_with("Not ready"), "{verdict}");
-        assert!(verdict.contains("/provider"), "{verdict}");
+        assert!(verdict.contains("/connect"), "{verdict}");
     }
 
     #[test]
@@ -6768,7 +6735,7 @@ mod doctor_verdict_tests {
         let verdict =
             super::doctor_verdict(&state, "deepseek", &super::DoctorVerdictFacts::default());
         assert!(verdict.starts_with("Not ready"), "{verdict}");
-        assert!(verdict.contains("/provider"), "{verdict}");
+        assert!(verdict.contains("/connect"), "{verdict}");
 
         state.set_step(
             SetupStep::ProviderModel,
@@ -6791,7 +6758,6 @@ mod doctor_verdict_tests {
             live_probe,
             live_probe_timed_out: false,
             live_probe_listing: None,
-            local_discovery: false,
             route_record_stale: false,
             route_credential_unavailable: false,
         }
@@ -7775,7 +7741,7 @@ fn print_doctor_setup_report(
         );
     }
     println!(
-        "  · next actions: /constitution (standing law), /setup report (readiness), /setup provider or /provider setup <name> (provider credentials), /model (route), /config (runtime posture), /setup fleet (Operate/Fleet readiness), /fleet setup (explicit profile authoring), /setup hotbar (optional shortcuts), /setup tools (Tools/MCP readiness), /setup remote (remote runtime on-ramp), /setup persistence (path review)"
+        "  · next actions: /constitution (standing law), /setup report (readiness), /connect or /connect <name> (connect a model), /model (route), /config (runtime posture), /setup fleet (Operate/Fleet readiness), /fleet setup (explicit profile authoring), /setup hotbar (optional shortcuts), /setup tools (Tools/MCP readiness), /setup remote (remote runtime on-ramp), /setup persistence (path review)"
     );
     for step in codewhale_config::SetupStep::ALL {
         let entry = state.steps.get(&step);
@@ -7821,6 +7787,11 @@ fn print_doctor_fleet_roster_layers(config: &Config, workspace: &Path) {
     );
     println!();
     println!("{}", "Fleet roster layers:".bold());
+    if codewhale_engine::fleet::roster::untrusted_folder_has_agent_profiles(workspace) {
+        println!(
+            "  ! this folder's agent profiles are not used because the folder is not trusted; `/trust on --save` trusts it"
+        );
+    }
     if let Some(error) = roster.load_error() {
         println!("  ! {error}");
         return;
@@ -8292,7 +8263,7 @@ fn doctor_provider_model_report_json(config: &Config) -> serde_json::Value {
             "next_action": if auth_present_or_local {
                 "/model"
             } else {
-                "/setup provider or /provider setup <name>"
+                "/connect or /connect <name>"
             },
         },
     })
@@ -8542,7 +8513,7 @@ fn doctor_setup_report_json(config: &Config, workspace: &Path) -> serde_json::Va
         "next_actions": {
             "constitution": "/constitution",
             "setup_report": "/setup report",
-            "provider_model": "/setup provider, /provider setup <name>, or /model",
+            "provider_model": "/connect, /connect <name>, or /model",
             "runtime_posture": "/config",
             "operate_fleet": "/setup fleet (readiness), /fleet setup (explicit profile authoring)",
             "hotbar": "/setup hotbar",
@@ -8715,6 +8686,7 @@ fn run_doctor_json(
                 .iter()
                 .map(|(name, server)| doctor_mcp_server_json(name, server))
                 .collect();
+            let skipped = mcp_cli::skipped_mcp_servers(&mcp_config_path, workspace, plugins, &cfg);
             json!({
                 "config_path": mcp_config_path.display().to_string(),
                 "present": mcp_present,
@@ -8723,6 +8695,7 @@ fn run_doctor_json(
                 "probe_scope": "configuration",
                 "live_health_checked": false,
                 "servers": servers,
+                "skipped": skipped.into_iter().filter_map(|row| row.error).collect::<Vec<_>>(),
             })
         }
         Err(_) => json!({
@@ -10010,9 +9983,7 @@ fn run_plugins_cli(
                     if plugin.trusted() {
                         println!(
                             "    {}",
-                            codewhale_plugins::host_services::approver_label(
-                                plugin.approved_by.as_ref()
-                            )
+                            codewhale_plugins::host_services::plugin_approver_label(plugin)
                         );
                     }
                     for diagnostic in &plugin.diagnostics {
@@ -11779,33 +11750,6 @@ fn run_orcarouter_revoke(config_path: Option<&Path>) -> Result<()> {
     codewhale_config::credentials::clear_provider_api_key(&mut store, &secrets, provider)?;
     println!("Removed Codewhale's saved OrcaRouter credential.");
     Ok(())
-}
-
-fn resolve_session_id(session_id: Option<String>, last: bool, workspace: &Path) -> Result<String> {
-    if last {
-        return latest_session_id_for_workspace(workspace)?.ok_or_else(|| {
-            let hint = SessionManager::default_location()
-                .ok()
-                .and_then(|manager| manager.missing_workspace_session_hint(workspace))
-                .map(|missing| {
-                    format!(
-                        " If you renamed {}, preview the move with `codewhale sessions migrate --old-path {} --new-path {} --dry-run`.",
-                        missing.display(),
-                        session_manager::shell_quote_path(&missing),
-                        session_manager::shell_quote_path(workspace),
-                    )
-                })
-                .unwrap_or_default();
-            anyhow!(
-                "No saved sessions found for workspace {}. Use `codewhale sessions` to list all sessions, or `codewhale resume <SESSION_ID>` to resume one explicitly.{hint}",
-                workspace.display()
-            )
-        });
-    }
-    if let Some(id) = session_id {
-        return Ok(id);
-    }
-    pick_session_id()
 }
 
 fn latest_session_id_for_workspace(workspace: &Path) -> std::io::Result<Option<String>> {
@@ -13842,26 +13786,27 @@ fn collect_base_commit_messages(
 }
 
 /// Outside a work tree `git diff` prints its whole `--no-index` usage; say
-/// what is actually wrong instead. Only git's own "not a git repository"
-/// becomes that one line; any other failure (dubious ownership, permissions,
-/// a corrupt repository) keeps git's stderr, which names the fix.
+/// what is actually wrong instead. Only git's own "not a git repository" and
+/// its refusal of a bare repository become those lines; any other failure
+/// (dubious ownership, permissions, a corrupt repository) keeps git's stderr,
+/// which names the fix.
 fn ensure_review_workspace_is_git_repo(workspace: &std::path::Path) -> Result<()> {
     let output = codewhale_dependencies::Git::review_command(workspace)?
         .current_dir(workspace)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .map_err(|e| anyhow::anyhow!("Failed to run git. Is git installed? ({e})"))?;
-    if output.status.success() {
-        if String::from_utf8_lossy(&output.stdout).trim() == "true" {
-            return Ok(());
-        }
+    if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true" {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || stderr.contains("safe.bareRepository") {
         // Inside `.git` or a bare repository: a repository, but no work tree.
         bail!(
             "Not inside a git work tree (cwd: {}); run review from a checkout, not a bare repository or .git directory",
             workspace.display()
         );
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.to_ascii_lowercase().contains("not a git repository") {
         bail!("Not inside a git repository (cwd: {})", workspace.display());
     }
@@ -14034,78 +13979,14 @@ async fn run_mcp_command(
             Ok(())
         }
         McpCommand::List { json } => {
-            let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
+            mcp_cli::list_mcp_servers(
                 &config_path,
                 workspace,
                 plugins,
-            )?;
-            if cfg.servers.is_empty() {
-                if json {
-                    println!("[]");
-                } else {
-                    println!(
-                        "No MCP servers configured in {} or {}",
-                        config_path.display(),
-                        codewhale_engine::mcp::workspace_mcp_config_path(workspace).display()
-                    );
-                }
-                return Ok(());
-            }
-            let duplicate_computer_use =
-                codewhale_engine::mcp::duplicate_computer_use_servers(&cfg);
-            let mut json_rows = Vec::new();
-            if !json {
-                println!("MCP servers ({}):", cfg.servers.len());
-            }
-            for (name, server) in cfg.servers {
-                let enabled = server.enabled && !server.disabled;
-                let status = if enabled { "enabled" } else { "disabled" };
-                let auth_status = codewhale_engine::mcp::oauth::auth_status_for_server(
-                    &name,
-                    &server,
-                    network_policy.as_ref(),
-                )
-                .await;
-                let auth_label =
-                    if auth_status == codewhale_engine::mcp::oauth::McpAuthStatus::Unsupported {
-                        None
-                    } else {
-                        Some(
-                            auth_status
-                                .to_string()
-                                .to_ascii_lowercase()
-                                .replace(' ', "-"),
-                        )
-                    };
-                let cmd_str = mcp_server_listing(
-                    server.command.as_deref(),
-                    &server.args,
-                    server.url.as_deref(),
-                );
-                if json {
-                    json_rows.push(serde_json::json!({
-                        "name": name,
-                        "enabled": enabled,
-                        "required": server.required,
-                        "auth": auth_label,
-                        "target": cmd_str,
-                    }));
-                } else {
-                    let auth = auth_label
-                        .as_deref()
-                        .map_or_else(String::new, |label| format!(" auth={label}"));
-                    let required = if server.required { " required" } else { "" };
-                    println!("  - {name} [{status}{required}{auth}] {cmd_str}");
-                }
-            }
-            if json {
-                println!("{}", serde_json::to_string_pretty(&json_rows)?);
-            } else {
-                for (name, _) in &duplicate_computer_use {
-                    println!("{}", duplicate_computer_use_warning(name));
-                }
-            }
-            Ok(())
+                network_policy.as_ref(),
+                json,
+            )
+            .await
         }
         McpCommand::Connect { server } => {
             let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
@@ -14391,6 +14272,7 @@ async fn run_mcp_command(
                 oauth_resource,
                 reviewed_plugin: None,
                 runtime_added: false,
+                desktop_browser_verified: false,
                 allow_private_network: false,
             };
             let can_suggest_oauth = added_server.url.is_some()
@@ -14545,6 +14427,7 @@ async fn run_mcp_command(
                         oauth_resource: None,
                         reviewed_plugin: None,
                         runtime_added: false,
+                        desktop_browser_verified: false,
                         allow_private_network: false,
                     },
                 );
@@ -14787,7 +14670,7 @@ fn run_sandbox_command(config: &Config, args: SandboxArgs) -> Result<()> {
     manager.set_denied_read_subpaths(
         codewhale_sandbox::read_guard::ReadDenylist::from_config(config).subtree_paths(),
     );
-    let exec_env = manager.try_prepare(&spec).map_err(anyhow::Error::msg)?;
+    let mut exec_env = manager.try_prepare(&spec).map_err(anyhow::Error::msg)?;
     if spec.sandbox_policy.should_sandbox() && !exec_env.is_sandboxed() {
         bail!(
             "no OS sandbox can enforce the {} policy on this host; nothing was run",
@@ -14846,6 +14729,9 @@ fn run_sandbox_command(config: &Config, args: SandboxArgs) -> Result<()> {
     });
 
     let status = wait_for_sandbox_output(child, tree, done_rx, exec_env.timeout)?;
+    for notice in exec_env.scratch.iter_mut().flat_map(|held| held.finish()) {
+        eprintln!("{notice}");
+    }
 
     let stderr = stderr_tail
         .lock()
@@ -15614,7 +15500,7 @@ fn policy_current_registry(
 }
 
 fn interactive_tui_allow_shell(yolo: bool, config: &Config) -> bool {
-    yolo || config.interactive_allow_shell()
+    (yolo || config.interactive_allow_shell()) && !config.shell_is_managed_off()
 }
 
 async fn run_interactive(
@@ -15663,7 +15549,9 @@ async fn run_interactive_with_notice(
 ) -> Result<()> {
     tui::ui::require_interactive_terminal(io::stdin().is_terminal(), io::stdout().is_terminal())?;
     let plugin_registry = policy_current_registry(plugin_registry);
-    let prepared = prepare_interactive_config(cli, config, resume_session_id.is_some())?;
+    let mut prepared = prepare_interactive_config(cli, config, resume_session_id.is_some())?;
+    prepared.cloud = launch_resume::cloud_session(cli, resume_session_id.as_deref()).await;
+    let resume_session_id = resume_session_id.filter(|_| prepared.cloud.is_none());
     let (prepared, resume_session_id) = if let Some(selector) = resume_session_id {
         refuse_resume_mode_mismatch(cli, &prepared.config, &selector, &prepared.workspace).await;
         let (prepared, id) = prepare_mounted_session(
@@ -15698,6 +15586,7 @@ fn exit_refused(program: &str, message: &str) -> ! {
 struct PreparedInteractiveConfig {
     config: Config,
     workspace: PathBuf,
+    cloud: Option<tui::thread_start::CloudLaunch>,
 }
 
 fn prepare_interactive_config(
@@ -15739,6 +15628,7 @@ fn prepare_interactive_config(
     Ok(PreparedInteractiveConfig {
         config: merged_config,
         workspace,
+        cloud: None,
     })
 }
 
@@ -15751,7 +15641,11 @@ async fn run_interactive_prepared(
     pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<()> {
-    let PreparedInteractiveConfig { config, workspace } = prepared;
+    let PreparedInteractiveConfig {
+        config,
+        workspace,
+        cloud,
+    } = prepared;
     let config = &config;
     let launch_conversation_mode = {
         let locale = codewhale_localization::resolve_locale("auto");
@@ -15838,29 +15732,7 @@ async fn run_interactive_prepared(
 
     startup_trace::mark("interactive_config");
 
-    // Seed ProviderLake from the secret-free Models.dev disk cache before any
-    // picker/inventory read, then kick a best-effort background refresh (#4187).
-    // Failures are quiet: bundled catalog rows always remain available.
-    codewhale_engine::models_dev_live::maybe_load_persisted_cache();
-    codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
-        config.catalog_auto_refresh_enabled(),
-    );
-    if cli.agent.is_none()
-        && identity
-            .as_ref()
-            .is_some_and(|route| route.provider == codewhale_config::ProviderKind::OpencodeGo)
-        && codewhale_runtime::config::explicit_launch_model_override()
-            .is_some_and(|model| !model.eq_ignore_ascii_case("auto"))
-    {
-        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
-    } else {
-        codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
-    }
-    // The picker lists every configured route, so the relays this session is
-    // not currently on are probed too; otherwise a relay's roster stays empty
-    // until the user switches to it.
-    codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(config);
-    codewhale_engine::codex_model_cache::spawn_refresh_if_stale(config);
+    launch_resume::refresh_model_catalogs(cli, config).await;
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk
@@ -15948,7 +15820,7 @@ async fn run_interactive_prepared(
         let (posture, mode) =
             tui::external_agent::resolve_external_agent_posture(cli.permission_mode, yolo, config);
         let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
-            model: None,
+            model: tui::external_agent::launch_model(),
             thought_level: None,
             transport: requested_transport,
         };
@@ -16004,6 +15876,7 @@ async fn run_interactive_prepared(
         launch_session_role,
         cli.permission_mode,
         launch_external_agent,
+        cloud,
     ))
     .await
 }
@@ -16130,6 +16003,13 @@ async fn run_workflow_tool_command_inner(
     let workspace = resolve_workspace(cli);
     let mut config = load_config_from_cli(cli)?;
     merge_user_workspace_config(&mut config, cli.config.clone(), &workspace);
+    let posture = exec_posture::resolve_exec_posture(
+        &mut config,
+        exec_posture::ExecPostureRequest::default(),
+    )?;
+    for notice in &posture.notices {
+        eprintln!("codewhale workflow: {notice}");
+    }
     if let Ok(env_url) =
         std::env::var("CODEWHALE_BASE_URL").or_else(|_| std::env::var("DEEPSEEK_BASE_URL"))
     {
@@ -16406,6 +16286,7 @@ async fn build_direct_workflow_tool(
     };
     use codewhale_engine::tools::todo::new_shared_todo_list;
     use codewhale_execpolicy::ApprovalMode;
+    use codewhale_sandbox::SandboxPolicy;
 
     let identity = config
         .active_provider_identity()
@@ -16422,23 +16303,10 @@ async fn build_direct_workflow_tool(
 
     let yolo = config.yolo.unwrap_or(false);
     let mode = AppMode::Agent;
-    let allow_shell = yolo || config.allow_shell();
+    let allow_shell = config.allow_shell_for_run(yolo);
     let shell_policy = shell_policy_for_mode(mode, allow_shell);
     let trusted = codewhale_runtime::workspace_trust::WorkspaceTrust::load_for(workspace);
-    let mut context = codewhale_engine::tools::ToolContext::with_auto_approve(
-        workspace.to_path_buf(),
-        yolo,
-        yolo,
-    )
-    .with_features(config.features())
-    .with_skills_config(
-        config.skills_dir(),
-        std::sync::Arc::new(config.skills_config()),
-    )
-    .with_plugin_registry(std::sync::Arc::clone(&plugin_registry))
-    .with_shell_policy(shell_policy)
-    .with_trusted_external_paths(trusted.paths().to_vec())
-    .with_elevated_sandbox_policy(codewhale_engine::core::authority::sandbox_policy_for_turn(
+    let sandbox_policy = codewhale_engine::core::authority::sandbox_policy_for_turn(
         mode,
         if yolo {
             ApprovalMode::Bypass
@@ -16450,7 +16318,22 @@ async fn build_direct_workflow_tool(
         codewhale_engine::core::authority::SandboxNetworkAccess::from_config(
             config.sandbox_network_access,
         ),
-    ));
+    );
+    let unsandboxed = yolo && matches!(sandbox_policy, SandboxPolicy::DangerFullAccess);
+    let mut context = codewhale_engine::tools::ToolContext::with_auto_approve(
+        workspace.to_path_buf(),
+        yolo,
+        unsandboxed,
+    )
+    .with_features(config.features())
+    .with_skills_config(
+        config.skills_dir(),
+        std::sync::Arc::new(config.skills_config()),
+    )
+    .with_plugin_registry(std::sync::Arc::clone(&plugin_registry))
+    .with_shell_policy(shell_policy)
+    .with_trusted_external_paths(trusted.paths().to_vec())
+    .with_elevated_sandbox_policy(sandbox_policy);
     context.accounting_origin = accounting_origin;
     let network_policy = config.network.clone().map(|network| {
         codewhale_net::network_policy::NetworkPolicyDecider::with_default_audit(
@@ -17382,7 +17265,7 @@ mod doctor_setup_state_tests {
         assert_eq!(report["next_actions"]["setup_report"], "/setup report");
         assert_eq!(
             report["next_actions"]["provider_model"],
-            "/setup provider, /provider setup <name>, or /model"
+            "/connect, /connect <name>, or /model"
         );
         assert_eq!(report["next_actions"]["runtime_posture"], "/config");
         assert_eq!(
@@ -17527,7 +17410,7 @@ mod doctor_setup_state_tests {
         assert_eq!(codex_report["provider_model"]["auth"]["oauth_only"], true);
         assert_eq!(
             codex_report["provider_model"]["health"]["next_action"],
-            "/setup provider or /provider setup <name>"
+            "/connect or /connect <name>"
         );
         assert_eq!(
             codewhale_runtime::external_credentials::side_effect_trap_counts(),
@@ -19741,6 +19624,7 @@ mod mounted_history_tests {
             PreparedInteractiveConfig {
                 config: prepared.config.clone(),
                 workspace: prepared.workspace.clone(),
+                cloud: None,
             },
             id.clone(),
             MountedHistoryIntent::Fork,
@@ -19771,6 +19655,7 @@ mod mounted_history_tests {
             PreparedInteractiveConfig {
                 config: recovered.config.clone(),
                 workspace: recovered.workspace.clone(),
+                cloud: None,
             },
             id.clone(),
             MountedHistoryIntent::Resume,
@@ -21177,6 +21062,7 @@ mod doctor_mcp_tests {
             oauth_resource: None,
             reviewed_plugin: None,
             runtime_added: false,
+            desktop_browser_verified: false,
             allow_private_network: false,
         }
     }

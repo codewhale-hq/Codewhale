@@ -1133,6 +1133,44 @@ pub(crate) fn agent_document_entries(
     }))
 }
 
+pub(super) fn folder_has_agent_profiles(workspace: &Path) -> bool {
+    let (state_root, profile_dir) = workspace_agent_profile_dir(workspace);
+    has_agent_profiles(
+        &state_root,
+        &profile_dir,
+        personal_agent_profile_dir().ok(),
+        true,
+    ) || has_agent_profiles(
+        workspace,
+        &workspace.join(CLAUDE_AGENT_DIR),
+        claude_user_agent_dir(),
+        false,
+    )
+}
+
+fn has_agent_profiles(root: &Path, dir: &Path, own_dir: Option<PathBuf>, toml: bool) -> bool {
+    let is_own = own_dir.is_some_and(|own| codewhale_util::files::same_directory(dir, &own));
+    !is_own
+        && agent_profile_paths(Some(root), dir).is_ok_and(|paths| {
+            paths.iter().any(|path| {
+                if path.extension().is_some_and(|ext| ext == "toml") {
+                    toml
+                } else {
+                    has_profile_header(root, path)
+                }
+            })
+        })
+}
+
+fn has_profile_header(root: &Path, path: &Path) -> bool {
+    use std::io::Read as _;
+    const HEADER_PROBE_BYTES: u64 = 4096;
+    let mut start = Vec::new();
+    codewhale_util::fs_confined::open_read(root, path)
+        .and_then(|file| file.take(HEADER_PROBE_BYTES).read_to_end(&mut start))
+        .is_ok_and(|_| !is_plain_markdown(path, &String::from_utf8_lossy(&start)))
+}
+
 fn is_plain_markdown(path: &Path, raw: &str) -> bool {
     path.extension().is_some_and(|ext| ext == "md")
         && raw

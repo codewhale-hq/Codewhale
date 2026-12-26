@@ -366,6 +366,15 @@ pub fn approver_label(approver: Option<&PluginApprover>) -> &'static str {
 }
 
 #[must_use]
+pub fn plugin_approver_label(plugin: &super::types::LoadedPlugin) -> &'static str {
+    if plugin.shipped_default() {
+        "comes with Codewhale"
+    } else {
+        approver_label(plugin.approved_by.as_ref())
+    }
+}
+
+#[must_use]
 pub fn recorded_approver_label(
     approver: Option<&str>,
     posture: Option<&str>,

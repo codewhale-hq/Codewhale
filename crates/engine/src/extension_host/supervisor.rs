@@ -1079,6 +1079,7 @@ fn wrap_host(
             data.to_path_buf(),
             Duration::ZERO,
         )
+        .with_workspace_root(data.to_path_buf())
         .with_policy(SandboxPolicy::WorkspaceWrite {
             writable_roots: Vec::new(),
             network_access: false,

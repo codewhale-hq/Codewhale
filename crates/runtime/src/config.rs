@@ -34,6 +34,9 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod managed_posture;
+pub use managed_posture::{HeldPosture, PolicyLimits, PostureLimit, RunPosture};
+use managed_posture::{RequirementsFile, apply_requirements};
 mod xiaomi_mimo_env;
 use xiaomi_mimo_env::{provider_env_api_key_named_for_route, provider_env_vars_for_identity};
 pub use xiaomi_mimo_env::{
@@ -2992,14 +2995,6 @@ struct ConfigFile {
     legacy_root: codewhale_config::legacy_root::LegacyRootMigration,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-struct RequirementsFile {
-    #[serde(default)]
-    allowed_approval_policies: Vec<String>,
-    #[serde(default)]
-    allowed_sandbox_modes: Vec<String>,
-}
-
 /// The highest-precedence source that can currently own approval policy.
 ///
 /// The resolved [`Config`] historically retained only the final string, which
@@ -3517,35 +3512,6 @@ impl Config {
         } else {
             ShellAccessControl::Unset
         }
-    }
-
-    /// Whether organization requirements, rather than a user-editable config
-    /// key, own approval posture. User config still outranks TUI settings, but
-    /// `/config approval_mode ... --save` may edit that user-owned key.
-    /// Sandbox requirements also lock posture: Full Access changes the implicit
-    /// sandbox. This conservatively locks even posture changes that would fit.
-    #[must_use]
-    pub fn approval_policy_is_requirements_managed(&self) -> bool {
-        let path = self
-            .requirements_path
-            .as_deref()
-            .map(expand_path)
-            .or_else(default_requirements_path);
-        let Some(path) = path else {
-            return false;
-        };
-        if !path.exists() {
-            return false;
-        }
-        // Fail closed if a present requirements file becomes unreadable or
-        // malformed between Config::load and App::new.
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|contents| toml::from_str::<RequirementsFile>(&contents).ok())
-            .is_none_or(|requirements| {
-                !requirements.allowed_approval_policies.is_empty()
-                    || !requirements.allowed_sandbox_modes.is_empty()
-            })
     }
 
     #[must_use]
@@ -8149,19 +8115,12 @@ pub fn ensure_config_file_exists(path: Option<PathBuf>) -> Result<Option<PathBuf
     }
 
     ensure_parent_dir(&config_path)?;
-    let content = format!(
-        r#"# codewhale Configuration
-# Get your API key from https://platform.deepseek.com
-# Save it with: codewhale auth set --provider deepseek
+    let content = r#"# Codewhale configuration
+# Choose a model provider with /connect in Codewhale, or set one here:
+# provider = "your-provider"
+# default_text_model = "your-model"
 
-# Base URL (default: https://api.deepseek.com/beta)
-# Set https://api.deepseek.com to opt out of beta features.
-# base_url = "https://api.deepseek.com/beta"
-
-# Default model
-default_text_model = "{DEFAULT_TEXT_MODEL}"
-
-# Thinking mode (DeepSeek V4 reasoning effort):
+# Reasoning effort:
 # "auto" | "off" | "low" | "medium" | "high" | "max"
 # Ctrl+T in the TUI (or /effort) cycles the active model's effort levels.
 reasoning_effort = "auto"
@@ -8171,9 +8130,8 @@ reasoning_effort = "auto"
 check_for_updates = true
 # check_interval_hours = 1
 # update_uri = "https://internal.mirror.example/codewhale/releases/latest"
-"#
-    );
-    write_config_file_secure(&config_path, &content)
+"#;
+    write_config_file_secure(&config_path, content)
         .with_context(|| format!("Failed to write config to {}", config_path.display()))?;
     Ok(Some(config_path))
 }
@@ -11330,91 +11288,6 @@ fn config_defines_base_url_for_effective_route(source: &Config, effective: &Conf
         .is_some_and(|base| !base.trim().is_empty())
 }
 
-fn apply_requirements(config: &mut Config) -> Result<()> {
-    let path = config
-        .requirements_path
-        .as_deref()
-        .map(expand_path)
-        .or_else(default_requirements_path);
-    let Some(path) = path else {
-        return Ok(());
-    };
-    if !path.exists() {
-        return Ok(());
-    }
-    let contents = fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read requirements file: {}", path.display()))?;
-    let requirements: RequirementsFile = toml::from_str(&contents).map_err(|err| {
-        format_config_parse_error(
-            &format!(
-                "Failed to parse requirements file {}",
-                codewhale_config::quote_os_path(&path)
-            ),
-            &contents,
-            &err,
-            false,
-        )
-    })?;
-
-    if !requirements.allowed_approval_policies.is_empty() {
-        use codewhale_execpolicy::ApprovalMode;
-
-        let policy = config
-            .approval_policy
-            .as_deref()
-            .unwrap_or("on-request")
-            .to_ascii_lowercase();
-        if !requirements.allowed_approval_policies.iter().any(|p| {
-            match (
-                ApprovalMode::from_config_value(p),
-                ApprovalMode::from_config_value(&policy),
-            ) {
-                (Some(allowed), Some(effective)) => allowed == effective,
-                _ => p.eq_ignore_ascii_case(&policy),
-            }
-        }) {
-            anyhow::bail!(
-                "approval_policy '{policy}' is not allowed by requirements ({})",
-                requirements.allowed_approval_policies.join(", ")
-            );
-        }
-    }
-    if !requirements.allowed_sandbox_modes.is_empty() {
-        // At config load there is no live turn mode yet. Check the Agent
-        // baseline that the engine's resolver derives from the same approval
-        // posture; Plan can narrow it later.
-        // Explicit settings retain their existing allow-list check.
-        let mode = config
-            .sandbox_mode
-            .as_deref()
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_else(|| {
-                use codewhale_execpolicy::ApprovalMode;
-
-                // Sandbox requirements lock approval posture at startup,
-                // excluding saved preferences and every YOLO override.
-                let approval = config
-                    .approval_policy
-                    .as_deref()
-                    .and_then(ApprovalMode::from_config_value)
-                    .unwrap_or_default();
-                approval.agent_baseline_sandbox_mode().to_string()
-            });
-        if !requirements
-            .allowed_sandbox_modes
-            .iter()
-            .any(|m| m.eq_ignore_ascii_case(&mode))
-        {
-            anyhow::bail!(
-                "sandbox_mode '{mode}' is not allowed by requirements ({})",
-                requirements.allowed_sandbox_modes.join(", ")
-            );
-        }
-    }
-
-    Ok(())
-}
-
 fn merge_features(
     base: Option<FeaturesToml>,
     override_cfg: Option<FeaturesToml>,
@@ -11712,25 +11585,22 @@ fn save_api_key_to_config_file(api_key: &str, table: &str) -> Result<PathBuf> {
     } else {
         // Create new minimal config
         let content = format!(
-            r#"# codewhale Configuration
+            r#"# Codewhale configuration
 # Set provider credentials in this file or via environment variables.
 # See /links in the TUI for provider-specific credential pages.
 
 auth_mode = "api_key"
 
 # Default model (unset follows the provider default)
-# default_text_model = "{DEFAULT_TEXT_MODEL}"
+# default_text_model = "your-model"
 
-# Thinking mode (DeepSeek V4 reasoning effort):
+# Reasoning effort:
 # "auto" | "off" | "low" | "medium" | "high" | "max"
 # Ctrl+T in the TUI (or /effort) cycles the active model's effort levels.
 reasoning_effort = "auto"
 
 [providers.{table}]
 api_key = "{api_key}"
-# Base URL (default: https://api.deepseek.com/beta)
-# Set https://api.deepseek.com to opt out of beta features.
-# base_url = "https://api.deepseek.com/beta"
 "#
         );
         crate::config_persistence::write_config_toml_atomic(&config_path, &content)

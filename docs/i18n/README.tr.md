@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ Masaüstü uygulamasında çalışmak istediğiniz klasörü seçin, Codewhale b
 Terminalde:
 
 1. Çalışmanızı commit veya stash yapın, ardından bir git deposunun kök dizininde `codewhale` komutunu çalıştırın.
-2. Bir sağlayıcı seçmek, API anahtarı yapıştırmak ve model seçmek için `/provider` komutunu çalıştırın (veya `F3` tuşuna basın). DeepSeek varsayılandır; anahtar yapılandırılmadıysa ve yerel bir Ollama sunucusu yanıt veriyorsa, Codewhale ilk mesajınızda onun modellerini önerir.
+2. Codewhale’e giriş yapmak, zaten sahip olduğunuz bir hesabı veya API anahtarını kullanmak ya da bu bilgisayardaki bir modeli kullanmak için `/connect` komutunu çalıştırın. Daha sonra `/provider` veya `F3` ile değiştirebilirsiniz.
 3. Bir görev verin:
 
 ```text
@@ -101,7 +101,7 @@ Toplu telemetri varsayılan olarak açıktır (sürüm, işletim sistemi, oturum
 codewhale config set telemetry false
 ```
 
-Codewhale başlangıçta GitHub'da yeni sürüm olup olmadığını da denetler (atlamak için `CODEWHALE_NO_UPDATE_CHECK=1`) ve genel `models.dev` model kataloğunu her 24 saatte bir yeniler (atlamak için `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` veya `[catalog] auto_refresh = false`; CI ortamlarında ve `DO_NOT_TRACK` etkinken otomatik olarak kapatılır). Ayrıntılar: [yetkilendirme sırası](../AUTHORIZATION_ORDER.md), [sandbox](../SANDBOX.md) ve [telemetri](../TELEMETRY.md).
+Codewhale başlangıçta GitHub'da yeni sürüm olup olmadığını da denetler (atlamak için `CODEWHALE_NO_UPDATE_CHECK=1`) ve yaklaşık saatte bir `codewhale.net` üzerinde, o yanıt veremezse `models.dev` üzerinde yeni modelleri denetler (atlamak için `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` veya `[catalog] auto_refresh = false`; CI ortamlarında ve `DO_NOT_TRACK` etkinken otomatik olarak kapatılır). Ayrıntılar: [yetkilendirme sırası](../AUTHORIZATION_ORDER.md), [sandbox](../SANDBOX.md) ve [telemetri](../TELEMETRY.md).
 
 ## Belgeler
 

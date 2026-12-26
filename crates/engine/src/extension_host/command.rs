@@ -350,6 +350,7 @@ pub async fn run(
         agent_id,
         origin_turn_id: None,
     });
+    codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Plugins);
     let value: Value = host
         .call(request, Some(registration.owner.plugin_id.clone()))
         .await

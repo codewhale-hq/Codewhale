@@ -1,5 +1,18 @@
 use super::*;
 
+#[derive(Debug, thiserror::Error)]
+#[error("The connector sign-in changed. Try the call again.")]
+pub(crate) struct McpSignInChanged;
+
+impl McpLeasedCall {
+    pub(super) fn ensure_sign_in(&self, expected: Option<u64>) -> Result<()> {
+        if expected.is_some_and(|sign_in| self.leased.connection.sign_in != Some(sign_in)) {
+            return Err(McpSignInChanged.into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) enum LeaseError {
     Busy(Arc<McpCallLane>),
     Changed,
@@ -21,10 +34,10 @@ impl McpConnection {
         &mut self,
         turn: Option<McpCallTurn>,
     ) -> std::result::Result<LeasedConnection, LeaseError> {
-        if turn
-            .as_ref()
-            .is_some_and(|held| held.lane.workspace_generation != self.workspace_generation)
-        {
+        if turn.as_ref().is_some_and(|held| {
+            held.lane.workspace_generation != self.workspace_generation
+                || held.lane.sign_in != self.sign_in
+        }) {
             return Err(LeaseError::Changed);
         }
         let lane = self.call_lane();
@@ -41,6 +54,7 @@ impl McpConnection {
         let transport = Arc::clone(&lane.transport).lock_owned().await;
         let connection = McpConnection {
             workspace_generation: self.workspace_generation,
+            sign_in: self.sign_in,
             auth_context: Arc::clone(&self.auth_context),
             name: self.name.clone(),
             transport: Box::new(LeasedTransport {

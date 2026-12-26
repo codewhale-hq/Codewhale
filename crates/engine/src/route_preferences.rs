@@ -254,7 +254,7 @@ fn project_root_key<'a>(path: &Path, key: &'a str) -> Option<&'a str> {
     .then_some(key)
 }
 
-fn saved_config(store: &codewhale_config::ConfigStore) -> Result<Config> {
+pub(crate) fn saved_config(store: &codewhale_config::ConfigStore) -> Result<Config> {
     let rendered;
     let body = if let Some(original) = store.original_body() {
         original
@@ -432,7 +432,11 @@ fn model_not_available(provider: ProviderKind, requested: &str) -> anyhow::Error
 
 /// Save one explicit route preference after atomically adopting legacy choices.
 pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
-    persistence::mutate_config_document(path, |doc| set_document(path, doc, key, value))
+    persistence::mutate_config_document(path, |doc| set_document(path, doc, key, value))?;
+    if matches!(key, "model" | "default_text_model") {
+        crate::account_settings::remember_saved_model(Some(path));
+    }
+    Ok(())
 }
 
 /// Prepare a validated snapshot for a caller's preview and atomic save.

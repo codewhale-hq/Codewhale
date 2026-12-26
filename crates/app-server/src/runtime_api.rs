@@ -119,12 +119,15 @@ mod authority;
 mod automations;
 mod avatars;
 mod builtin_commands;
+mod catalog_refresh;
 mod computer_display;
 mod context;
 mod customizations;
 mod diagnostics;
 mod external_agent_options;
+mod external_agent_sign_in;
 mod external_agents;
+use self::external_agent_sign_in::external_agent_refusal;
 pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
 };
@@ -144,6 +147,7 @@ mod mobile;
 mod plans;
 mod plugin_index;
 mod plugins;
+mod remote_control;
 mod remote_pairings;
 pub(crate) mod review;
 mod secrets;
@@ -328,6 +332,8 @@ pub struct RuntimeApiState {
     provider_switches: Arc<tokio::sync::Mutex<()>>,
     provider_connect: secrets::ProviderConnect,
     mcp_auth: Arc<mcp_auth::McpAuthRegistry>,
+    remote_control: Arc<crate::remote_control::threads::ThreadRemoteControls>,
+    remote_computer: Arc<crate::remote_control::computer::ComputerRemote>,
     #[cfg(test)]
     compat_stream_test_hook: Option<tokio::sync::mpsc::UnboundedSender<CompatStreamTestPoint>>,
     #[cfg(test)]
@@ -1790,6 +1796,8 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
     RuntimeCapabilities {
         client_token_intents: true,
         account_session: true,
+        thread_remote_control: true,
+        computer_remote_control: true,
         account_model_owner: true,
         session_provider_keys: false,
         threads: true,
@@ -2250,24 +2258,7 @@ pub(crate) fn open_runtime_threads_for_host(
     // Publish the saved lists before turns: route resolution needs their facts.
     codewhale_engine::models_dev_live::maybe_load_persisted_cache();
     codewhale_engine::provider_catalog_live::maybe_load_persisted_cache_for_config(config);
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        if let Ok(identity) = config.active_provider_identity()
-            && identity.provider == ProviderKind::Ollama
-        {
-            let config = config.clone();
-            handle.spawn(async move {
-                codewhale_engine::provider_lake::refresh_local_ollama_catalog(&config, &identity)
-                    .await;
-            });
-        } else {
-            codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(
-                config,
-            );
-        }
-        codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(
-            config,
-        );
-    }
+    catalog_refresh::sweep(config);
     codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
         config.catalog_auto_refresh_enabled(),
     );
@@ -2674,11 +2665,14 @@ pub async fn run_http_server(
         provider_switches: Arc::new(tokio::sync::Mutex::new(())),
         provider_connect: Default::default(),
         mcp_auth: Default::default(),
+        remote_control: Default::default(),
+        remote_computer: Default::default(),
         #[cfg(test)]
         compat_stream_test_hook: None,
         #[cfg(test)]
         automation_admission_test_hook: Default::default(),
     };
+    tokio::spawn(catalog_refresh::keep_current(Arc::downgrade(&state.config)));
     #[cfg(any(unix, windows))]
     let (owner_endpoint, control_state) = bind_captured_runtime_frontends(
         &state,
@@ -3875,6 +3869,11 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             "/v1/agents/external/{id}/options",
             get(external_agent_options::get_external_agent_options),
         )
+        .route(
+            "/v1/agents/external/{id}/sign-in",
+            get(external_agent_sign_in::get_external_agent_sign_in)
+                .post(external_agent_sign_in::start_external_agent_sign_in),
+        )
         .route("/v1/providers", get(list_providers))
         .route("/v1/providers/{id}/models", get(list_provider_models))
         .route(
@@ -4034,6 +4033,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         ))
         .merge(api_routes)
         .merge(account::routes(&state))
+        .merge(remote_control::routes(&state))
         .fallback(web::web_fallback)
         .layer(cors_layer(
             &state.cors_origins,
@@ -4328,9 +4328,8 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
     }
     let model = provider_default_model_for_api(config, &identity);
     if model.is_empty() {
-        return Err(ApiError::bad_request(
-            "The active provider has no available default model; refresh its catalog or select an explicit model.",
-        ));
+        let reason = codewhale_engine::local_ollama::missing_default_reason(config, &identity);
+        return Err(ApiError::bad_request(reason));
     }
     Ok(model)
 }
@@ -4897,16 +4896,7 @@ async fn follow_up_agent_run(
         ))
         .with_code("worker_unprovable"));
     }
-    let Some(engine) = state
-        .runtime_threads
-        .loaded_engine(&record.owner_session_id)
-        .await
-    else {
-        return Err(ApiError::conflict(format!(
-            "agent run '{run_id}' belongs to a session this runtime is not hosting"
-        ))
-        .with_code("worker_unprovable"));
-    };
+    let engine = members::followup_engine(&state, &record.owner_session_id, &run_id).await?;
     let mut events = state.runtime_threads.subscribe_events();
     engine
         .send(codewhale_engine::core::ops::Op::FollowUpSubAgent {
@@ -6921,6 +6911,8 @@ async fn runtime_info(
     let session_only = state.config.read().session_provider_keys_only;
     let mut capabilities = default_runtime_capabilities();
     capabilities.watch_event_turns = state.runtime_token.is_some();
+    capabilities.thread_remote_control = state.runtime_token.is_some();
+    capabilities.computer_remote_control = state.runtime_token.is_some();
     capabilities.session_provider_keys = session_only;
     capabilities.fleet_run_create = !session_only;
     capabilities.fleet_run_start = !session_only;
@@ -7936,6 +7928,7 @@ fn mcp_server_config_from_write_request(
         oauth_resource: req.oauth_resource.flatten(),
         reviewed_plugin: None,
         runtime_added: false,
+        desktop_browser_verified: false,
         allow_private_network: false,
     }
 }
@@ -9057,7 +9050,7 @@ async fn update_thread(
     axum::Extension(caller): axum::Extension<auth::RuntimeAuthCaller>,
     Path(id): Path<String>,
     Json(req): Json<UpdateThreadRequest>,
-) -> Result<Json<ThreadRecord>, ApiError> {
+) -> Result<Json<authority::UpdatedThread>, ApiError> {
     let authority = authority::caller_authority(&state, caller);
     authority::update_thread(state, authority, id, req).await
 }
@@ -10145,10 +10138,7 @@ async fn retry_thread_turn(
                 trust_mode: None,
                 auto_approve: None,
                 dynamic_tools: req.dynamic_tools,
-                environment_id: None,
-                model_provider: None,
-                model_provider_id: None,
-                user_command: None,
+                ..StartTurnRequest::default()
             },
         )
         .await
@@ -10280,7 +10270,7 @@ async fn start_thread_turn_for_caller(
     let mut req: StartTurnRequest = serde_json::from_value(value)
         .map_err(|error| ApiError::unprocessable(error.to_string()))?;
     if scope.is_some() {
-        sanitize_remote_turn_request(&mut req)?;
+        remote_pairings::sanitize_turn_request(&mut req)?;
     }
     let target = state
         .runtime_threads
@@ -10345,33 +10335,6 @@ async fn start_thread_turn_for_caller(
             user_command,
         }),
     ))
-}
-
-fn sanitize_remote_turn_request(req: &mut StartTurnRequest) -> Result<(), ApiError> {
-    if req.mode.is_some()
-        || req.permission_posture.is_some()
-        || req.allowed_tools.is_some()
-        || !req.dynamic_tools.is_empty()
-        || req.model.is_some()
-        || req.model_provider.is_some()
-        || req.model_provider_id.is_some()
-        || req.account_model_owner.is_some()
-        || req.profile_constitution.is_some()
-        || req.reasoning_effort.is_some()
-        || req.max_output_tokens.is_some()
-        || req.environment_id.is_some()
-        || req.allow_shell == Some(true)
-        || req.trust_mode == Some(true)
-        || req.auto_approve == Some(true)
-    {
-        return Err(ApiError::forbidden(
-            "paired remote devices cannot override turn posture, tools, model, or environment",
-        ));
-    }
-    req.allow_shell = None;
-    req.trust_mode = None;
-    req.auto_approve = None;
-    Ok(())
 }
 
 async fn get_thread_turn_operation(
@@ -12342,6 +12305,8 @@ struct ProviderEntry {
     /// GUI should render a free-text input instead of calling
     /// `/v1/providers/{id}/models`.
     has_model_catalog: bool,
+    #[serde(rename = "modelListRefresh")]
+    model_list_refresh: &'static str,
     /// Sanitized structural credential classification for the exact route.
     /// This deliberately contains no credential, endpoint, path, environment
     /// variable, consent-source, or token metadata.
@@ -12855,11 +12820,6 @@ fn provider_model_entry_for_api(
     }
     if provider == ProviderKind::OpenaiCodex {
         let roster = codewhale_engine::codex_model_cache::model_roster_for(config);
-        if roster.freshness
-            != codewhale_runtime::codex_model_roster::CodexModelCacheFreshness::Fresh
-        {
-            return entry;
-        }
         let Some(metadata) = roster.metadata_for(&entry.id) else {
             return entry;
         };
@@ -13062,7 +13022,8 @@ pub(crate) fn runtime_chat_relay_catalog(
     let models = runtime_chat_safe_models(provider_models_for_api(config, &identity))?;
     let requested_default = provider_default_model_for_api(config, &identity);
     if provider == ProviderKind::Ollama && requested_default.is_empty() {
-        return Err("The active local provider has no fresh default model catalog.".to_string());
+        let reason = codewhale_engine::local_ollama::missing_default_reason(config, &identity);
+        return Err(reason);
     }
     let default_model = models
         .iter()
@@ -13165,6 +13126,9 @@ fn provider_entry_for_api(
             .unwrap_or_else(|| format!("{} (custom)", identity.key)),
         default_model: provider_default_model_for_api(config, identity),
         has_model_catalog: !provider_models_for_api(config, identity).is_empty(),
+        model_list_refresh: codewhale_engine::client::CodewhaleClient::catalog_refresh_timing(
+            config, identity,
+        ),
         credential_state: codewhale_engine::provider_readiness::credential_state_for_provider(
             config, identity,
         )
@@ -13201,7 +13165,7 @@ async fn list_providers(
         let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, state.runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
         providers.extend(config.unadmitted_provider_keys().into_iter().map(|key| ProviderEntry {
             id: key.to_string(), model_provider_id: Some(key.to_string()), display_name: format!("{key} (unavailable)"),
-            default_model: String::new(), has_model_catalog: false,
+            default_model: String::new(), has_model_catalog: false, model_list_refresh: "manual",
             credential_state: ProviderCredentialState::Legacy, credential_source: secrets::ProviderCredentialSource::None,
             credential_writable: false, credential_writable_reason: Some("This configured route is unavailable; repair its exact provider definition before using it."),
             browser_connect: false,
@@ -15524,20 +15488,6 @@ fn mode_refusal(err: &anyhow::Error) -> Option<ApiError> {
     })
 }
 
-fn external_agent_refusal(err: &anyhow::Error) -> Option<ApiError> {
-    use codewhale_engine::fleet::agents::ExecutorUnavailable;
-    let error = err.downcast_ref::<ExecutorUnavailable>()?;
-    Some(ApiError {
-        status: if error.code == ExecutorUnavailable::NEEDS_SIGN_IN {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::FAILED_DEPENDENCY
-        },
-        message: error.message.clone(),
-        code: Some(error.code),
-    })
-}
-
 fn map_thread_err(err: anyhow::Error) -> ApiError {
     if err.is::<codewhale_engine::runtime_threads::manager::UserCommandDenied>() {
         return ApiError::unprocessable(err.to_string()).with_code("user_command_denied");
@@ -15933,6 +15883,8 @@ base_url = "http://127.0.0.1:9/v1"
             provider_switches: Arc::new(tokio::sync::Mutex::new(())),
             provider_connect: Default::default(),
             mcp_auth: Default::default(),
+            remote_control: Default::default(),
+            remote_computer: Default::default(),
             compat_stream_test_hook: None,
             #[cfg(test)]
             automation_admission_test_hook: Default::default(),

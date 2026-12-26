@@ -16,10 +16,13 @@ The founder delegated the visual direction and explicitly allowed replacing
 the previous appearance when it improved the experience.
 
 The launch screen centers the canonical braille whale beside the codewhale
-wordmark, build version, workspace and branch. The mark grows with the space
-left after the controls fit. New session, recent work and setup actions use
-tonal rows below the identity. The full-width composer uses the same input
-and permission handling as the conversation.
+wordmark, version, workspace and branch. The mark grows with the space left
+after the controls fit. New session, recent work and setup actions use tonal
+rows below the identity. Before the first saved session, three starter tasks
+take the place of New session; they fill the composer and never send. On a short
+window, blank rows, the import notice and the release notes go before them. The
+full-width composer uses the same input and permission handling as the
+conversation.
 
 This document describes implemented terminal behavior, not the website's
 Tidal Folio system. Source owns values and actions; this file records how
@@ -85,9 +88,9 @@ explicit truncation marker rather than silently running under a border.
 The home screen is the transcript's launch empty state, implemented by
 `underwater::launch_empty_state`. The collapsed action lane is capped at 60
 text cells and expands to 72 for recent work or notices. A two-cell gutter
-marks keyboard selection where space permits. The build version sits beside
-the wordmark and can use open space to the right of the action lane to show
-the full stamp. The workspace caption includes the branch when available.
+marks keyboard selection where space permits. The version sits beside the
+wordmark, with `(dev)` on developer builds. The workspace caption includes the
+branch when available.
 
 Recent expands to show session titles and ages. Connectors reports its
 configured count or required-connection problems and opens `/mcp`. Skills

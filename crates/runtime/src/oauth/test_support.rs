@@ -43,6 +43,40 @@ impl SiwcSigningFixture {
     }
 }
 
+#[cfg(test)]
+pub(super) struct MockFormClient {
+    responses: Mutex<Vec<(u16, String)>>,
+    pub(super) posts: Mutex<Vec<MockPost>>,
+}
+
+#[cfg(test)]
+impl MockFormClient {
+    pub(super) fn new(responses: Vec<(u16, String)>) -> Self {
+        Self {
+            responses: Mutex::new(responses),
+            posts: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[cfg(test)]
+impl OAuthFormClient for MockFormClient {
+    fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
+        self.posts.lock().expect("posts").push((
+            url.to_string(),
+            form.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        ));
+        let mut responses = self.responses.lock().expect("responses");
+        anyhow::ensure!(
+            !responses.is_empty(),
+            "mock issuer has no remaining responses"
+        );
+        Ok(responses.remove(0))
+    }
+}
+
 struct SiwcRefreshClient {
     pub(super) keys: ChatgptKeys,
     access: String,

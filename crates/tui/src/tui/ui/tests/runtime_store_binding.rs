@@ -1389,5 +1389,6 @@ fn fixture_thread(
         agent_preset: None,
         pull_request: None,
         session_role: None,
+        automatic_turns_ask: false,
     }
 }

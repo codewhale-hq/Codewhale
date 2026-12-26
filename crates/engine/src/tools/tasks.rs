@@ -6,7 +6,6 @@ use std::time::Instant;
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::{Value, json};
-use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::task_manager::{
@@ -42,7 +41,7 @@ fn build_gate_command(
     cwd: &Path,
     context: &ToolContext,
     timeout: std::time::Duration,
-) -> Result<Command, ToolError> {
+) -> Result<crate::tools::shell::SandboxedCommand, ToolError> {
     let (program, args) = build_gate_command_parts(command);
     crate::tools::shell::sandboxed_runner_command(context, &program, args, cwd, timeout)
 }
@@ -604,6 +603,7 @@ impl TasksTool {
             tokio::time::sleep(std::time::Duration::from_millis(timeout_ms)),
         )
         .await;
+        let sandbox_notice = cmd.sandbox_notice().unwrap_or_default();
 
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (exit_code, stdout, stderr, timed_out, spawn_error) = match output {
@@ -628,7 +628,7 @@ impl TasksTool {
         };
 
         let full_log = format!(
-            "$ {command}\n\n[stdout]\n{stdout}\n\n[stderr]\n{stderr}\n{}",
+            "$ {command}\n\n[stdout]\n{stdout}\n\n[stderr]\n{stderr}\n{}{sandbox_notice}",
             spawn_error
                 .as_ref()
                 .map(|e| format!("\n[spawn_error]\n{e}\n"))
@@ -667,11 +667,14 @@ impl TasksTool {
             recorded_at: Utc::now(),
         };
 
-        let content = json!({
+        let mut content = json!({
             "gate": gate_record,
             "stdout_summary": summarize(&stdout, MAX_SUMMARY_CHARS),
             "stderr_summary": summarize(&stderr, MAX_SUMMARY_CHARS),
         });
+        if !sandbox_notice.is_empty() {
+            content["sandbox_notice"] = json!(sandbox_notice.trim());
+        }
         let mut metadata = json!({
             "command": command,
             "cwd": cwd,

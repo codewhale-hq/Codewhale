@@ -7,6 +7,7 @@
     rustdoc::private_intra_doc_links
 )]
 
+pub mod account_settings;
 pub mod agent_roster;
 pub mod approval_log;
 pub mod auto_reasoning;
@@ -42,6 +43,7 @@ pub mod models_dev_live;
 pub mod operate;
 pub mod pricing;
 pub mod profile_constitution;
+pub mod project_board;
 pub mod project_context;
 pub mod project_context_cache;
 pub mod prompts;
@@ -57,6 +59,7 @@ pub mod request_tuning;
 pub mod rlm;
 pub mod route_billing;
 pub mod route_budget;
+pub mod route_choice;
 pub mod route_preferences;
 pub mod route_receipt;
 pub mod route_runtime;

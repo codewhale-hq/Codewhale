@@ -28,7 +28,7 @@ function integer(value, fallback, min, max) {
 }
 
 export function settings(env) {
-  if (!/^v\d+\.\d+\.\d+$/.test(env.CW_VERSION || '')) stop('configuration_missing', 'exact_release_required');
+  if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(env.CW_VERSION || '')) stop('configuration_missing', 'exact_release_required');
   const provider = env.CW_PROVIDER || '';
   if (!provider) stop('configuration_missing', 'provider_required');
   const model = env.CW_MODEL || '';
@@ -188,7 +188,7 @@ export function run(env = process.env, execute = command) {
     const childEnv = Object.fromEntries(['PATH', 'SystemRoot', 'TMPDIR', 'LANG'].filter(k => env[k]).map(k => [k, env[k]]));
     Object.assign(childEnv, { HOME: join(root, 'home'), CODEWHALE_HOME: join(root, 'home', '.codewhale'),
       GH_TOKEN: env.GH_TOKEN, GH_HOST: 'github.com', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', NO_COLOR: '1', CI: 'true' });
+      GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', NO_COLOR: '1', CI: 'true', CODEWHALE_TELEMETRY: '0' });
     childEnv[config.provider === 'codewhale' ? 'CODEWHALE_API_KEY' : KEYS[config.provider]] =
       env[config.provider === 'codewhale' ? 'CODEWHALE_API_KEY' : KEYS[config.provider]];
     if (config.outputTokens) childEnv.CODEWHALE_MAX_OUTPUT_TOKENS = String(config.outputTokens);

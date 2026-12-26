@@ -89,6 +89,14 @@ impl Engine {
         // instant (connection setup included), and time-to-first-token is
         // the gap to the first content-bearing stream event.
         let request_dispatched_at = Instant::now();
+        turn.first_dispatch.get_or_insert(request_dispatched_at);
+        super::super::turn_telemetry::note_offered_tools(
+            stream_request
+                .tools
+                .iter()
+                .flatten()
+                .map(|tool| tool.name.as_str()),
+        );
         let awaiting_detail = format!(
             "{} / {}",
             self.api_provider_identity
@@ -209,6 +217,7 @@ impl Engine {
                             client.create_message_stream(stream_request.clone()).await
                         }
                     });
+                let opening = crate::client::attempt_telemetry::observe(opening);
                 tokio::pin!(opening);
                 tokio::select! {
                     biased;
@@ -217,7 +226,10 @@ impl Engine {
                         opening_steer = Some(pending);
                         None
                     },
-                    result = &mut opening => Some(result),
+                    (result, failure) = &mut opening => {
+                        turn.request_failure = failure;
+                        Some(result)
+                    },
                 }
             }
         };
@@ -457,6 +469,22 @@ impl Engine {
                 let display_message = self.decorate_auth_error_message(
                     initial_stream_error_user_message(&self.config.locale_tag, &e),
                 );
+                let display_message = if self.child_host.is_none()
+                    && self.rlm_host.is_none()
+                    && stream_request
+                        .tools
+                        .as_ref()
+                        .is_some_and(|tools| !tools.is_empty())
+                {
+                    crate::llm_client::tool_support::lead_with_next_step(
+                        display_message,
+                        &e,
+                        &stream_request.model,
+                        codewhale_localization::resolve_locale(&self.config.locale_tag),
+                    )
+                } else {
+                    display_message
+                };
                 // Classified from the error's types across its whole
                 // context chain, before `e` moves into the envelope: an
                 // adapter's outer context must not hide a connect error,
@@ -607,6 +635,7 @@ impl Engine {
             pending_steers,
             stream_start,
             first_token_at,
+            first_visible_at,
             request_dispatched_at,
             stream_error,
             deferred_unknown_outcome_error,
@@ -618,6 +647,12 @@ impl Engine {
                 request_receipt,
             )
             .await;
+        self.session.total_usage.record_spend(accounting.as_ref());
+        if turn.first_output.is_none() {
+            turn.first_output = first_visible_at
+                .zip(turn.first_dispatch)
+                .map(|(at, start)| at.saturating_duration_since(start));
+        }
         self.turn_heartbeat.enter(
             super::turn_heartbeat::TurnPhase::Preparing,
             None,

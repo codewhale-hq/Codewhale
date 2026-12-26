@@ -385,6 +385,79 @@ fn unified_live_models_extract_extended_limits_and_capabilities() {
 }
 
 #[test]
+fn openrouter_partial_top_provider_does_not_cap_the_model() {
+    let listing = parse_openrouter_models_response(
+        r#"{"data":[
+            {"id":"deepseek/deepseek-v4.1-flash-1214","context_length":1048576,
+             "top_provider":{"context_length":131072,"max_completion_tokens":4096}},
+            {"id":"vendor/new-model","context_length":1048576,
+             "top_provider":{"context_length":131072,"max_completion_tokens":4096}},
+            {"id":"vendor/small-model","context_length":131072,
+             "top_provider":{"context_length":131072,"max_completion_tokens":8192}}
+        ]}"#,
+    )
+    .expect("openrouter parses");
+    let limits: Vec<_> = listing
+        .iter()
+        .map(|item| {
+            let limit = openrouter_to_catalog_offering(item, "openrouter", "fp", 1)
+                .expect("offering")
+                .limit
+                .expect("limit");
+            (limit.context, limit.output)
+        })
+        .collect();
+    let documented =
+        codewhale_models::max_output_tokens_for_model("deepseek/deepseek-v4.1-flash-1214")
+            .map(u64::from);
+    assert!(documented.is_some_and(|tokens| tokens >= 64_000));
+    assert_eq!(
+        limits,
+        [
+            (Some(1_000_000), documented),
+            (Some(131_072), Some(4096)),
+            (Some(131_072), Some(8192)),
+        ]
+    );
+}
+
+#[test]
+fn openrouter_listing_raises_one_providers_output_cap_to_the_documented_limit() {
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Openrouter,
+        "openrouter".to_string(),
+        "https://relay.example/api/v1",
+        r#"{"data":[
+            {"id":"deepseek/deepseek-v4.1-flash-1214","context_length":1048576,
+             "top_provider":{"context_length":1048576,"max_completion_tokens":4096}},
+            {"id":"vendor/new-model","context_length":1048576,
+             "top_provider":{"context_length":1048576,"max_completion_tokens":4096}}
+        ]}"#,
+        &[],
+    )
+    .expect("openrouter delta");
+    let limits: Vec<_> = delta
+        .offerings
+        .iter()
+        .map(|row| {
+            let limit = row.limit.as_ref().expect("limit");
+            (limit.context, limit.output)
+        })
+        .collect();
+    let documented =
+        codewhale_models::max_output_tokens_for_model("deepseek/deepseek-v4.1-flash-1214")
+            .map(u64::from);
+    assert!(documented.is_some_and(|tokens| tokens >= 64_000));
+    assert_eq!(
+        limits,
+        [
+            (Some(1_048_576), documented),
+            (Some(1_048_576), Some(4096)),
+        ]
+    );
+}
+
+#[test]
 fn generic_listing_omitting_tools_stays_unclaimed() {
     let delta = catalog_delta_from_models_body(
         ProviderKind::Custom,

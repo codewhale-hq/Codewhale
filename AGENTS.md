@@ -42,6 +42,12 @@ directories. Where a directory has no guide, follow its nearest ancestor.
 | Existing behavior | Review the [behavioral guards](crates/engine/tests/behavioural_guards.rs). Change a guard with the promise it represents. The [triage guide](docs/ISSUE_TRIAGE.md) defines regressions. |
 | Simplified Chinese docs and locale | Follow [docs/zh_hans/GLOSSARY.md](docs/zh_hans/GLOSSARY.md) when editing `docs/zh_hans/`, `crates/localization/locales/zh-Hans.json`, or `docs/i18n/README.zh-CN.md`. PRs touching these paths request `@SparkofSpike` via the `zh-hans-review` commit status and wait for his approval before merging unless a maintainer explicitly adds `zh-review:bypass` (for first-time fork PRs where GitHub holds `zh-hans-review-signal.yml`, approve that signal run or dispatch `zh-hans-review.yml` with `pull_number`). |
 
+## Before starting an issue
+
+Read its comments, assignees and linked pull requests. If a contributor has
+claimed it, leave the work to them and offer a review instead, unless a
+maintainer says otherwise after seeing the claim.
+
 ## Claiming a test passed
 
 Use `scripts/dev-test.sh <area-or-path> [filter]` to select a focused Rust

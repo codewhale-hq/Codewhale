@@ -4,6 +4,7 @@
 > 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 曾补齐流传输、脚本工具及用户等待契约。
 > ChatGPT 登录相关内容于 2026-10-01 按当前实现更新。
+> 2026-12-24 补齐工作树设置命令和配置包导入规则。
 
 Codewhale 从 TOML 文件加环境变量读取配置。进程启动时，它还可能从工作区本地的 `.env` 文件加载字面(literal)的内置提供商凭据。请以受跟踪的 `.env.example` 为模板；把它复制为 `.env`，然后只添加凭据值。
 
@@ -15,11 +16,13 @@ Codewhale 从 TOML 文件加环境变量读取配置。进程启动时，它还�
 
 在终端 `/settings` 中选中一行，按 **F2** 可查看当前生效值、保存值、来源和存储路径。对于可移除的偏好设置，**Ctrl+R** 会先清除当前会话的覆盖值。再次重置可以删除当前设置文件中的相应字段。显式保存的默认值也可以移除。受策略、环境或终端控制的设置会标明来源。更改安全设置请使用专用的权限和沙箱控件。重置思考偏好后，将恢复当前配置或路由的默认强度。若由 Fleet 操作员控制，设置会显示所选 Fleet 为来源。
 
-### Worktree 准备命令
+### 工作树设置命令
 
-`.codewhale/worktrees.toml` 可以列出为每个新建 Git worktree 做准备的命令。只有仓库已获信任，且你批准了该确切文件时，这些命令才会运行。打开 `/worktree`，选中检出，按 **s** 读取文件，然后按 **a** 批准或按 **r** 撤销。文件任何改动都需要重新批准。在批准之前，Codewhale 会创建 worktree、跳过这些命令并说明情况，对子智能体和 `codewhale exec` 也一样。
+`.codewhale/worktrees.toml` 可以列出用于准备每个新 Git 工作树的命令。只有仓库已受信任，且你批准了该文件的确切内容，这些命令才会运行。打开 `/worktree`，选择检出目录，按 **s** 阅读文件，再按 **a** 批准或按 **r** 撤销。文件有任何改动都需要重新批准。在此之前，Codewhale 会照常创建工作树、跳过这些命令并说明情况，子智能体和 `codewhale exec` 也是如此。
 
-这些命令在 OS 沙箱内以 `sh -c` 运行，Windows 上用 `cmd /C`。它们可以写入新的 worktree、其 Git 元数据和临时目录。沙箱可能阻止创建 `.env` 文件，在 Linux 上还可能阻止写入主目录里的软件包缓存。只有当会话自身的命令具备网络访问时（`sandbox_network_access = true`），这些命令才有网络访问，而且它们不会拿到你的提供商密钥。在 macOS 上它们还可以写入软件包缓存。Full Access 会话运行已批准的命令时不套沙箱，但所有工具都经由工具启动器运行的主机除外。`external-sandbox` 会话依赖外层沙箱。在没有 OS 沙箱的电脑上，这些命令只在 Full Access 会话中运行。
+命令通过 `sh -c`（Windows 上为 `cmd /C`）在操作系统沙箱中运行，可以写入新工作树、它的 Git 元数据和临时文件夹。沙箱可能会阻止创建 `.env` 文件；在 Linux 上，还可能阻止写入主目录中的包缓存。只有会话自身的命令能访问网络时（`sandbox_network_access = true`），这些命令才能访问网络；它们不会收到你的提供商密钥。在 macOS 上，它们还可以写入包缓存。Full Access（完全访问）会话会在沙箱之外运行已批准的命令，但所有工具都经由工具启动器运行的主机除外。`external-sandbox` 会话依靠外层的沙箱。在没有操作系统沙箱的计算机上，它们只在 Full Access 会话中运行。
+
+在沙箱中，设置命令还会保留会话工作区的限制，该工作区通常就是你的主仓库。它们不能读取其中的 `.env` 和 `.env.*` 文件（`.env.example` 这类模板仍可读取），也不能读取其 `.codewhale/sandbox.toml` 中 `deny` 指定的文件。因此，`cp "$CODEWHALE_REPO_ROOT/.env" .env` 这样的命令不会复制你的值。macOS 会拒绝它。在 Linux 上，该文件被一个空的替身遮住，所以视命令而定，设置要么报错停止，要么报告成功却留下一个空的 `.env`。如果新工作树需要该文件，请在 Full Access 会话中创建工作树，或从设置命令中去掉这一步，之后自行复制文件。
 
 ## 从 CLI 读取和检查配置
 
@@ -242,7 +245,7 @@ allow_shell = true
 | `max_subagents` | 为受限仓库限制子智能体并发(钳制到 `1..=128`) |
 | `allow_shell` | `false` 可禁用 shell 访问；`true` 被忽略 |
 
-在 `/model` 选择器中，高亮模型即可看到操作。点击固定或按 `Shift+P` 将它固定在列表上方，再次操作即可取消个人固定。按 `Enter` 只切换本次会话的模型和思考级别。点击设为启动默认或按 `Shift+D` 会同时应用所选路由，并将它保存到 `~/.codewhale/config.toml` 和 `settings.toml` 供以后启动使用。输入筛选词时，可用 `Ctrl+P` 切换固定状态，用 `Alt+D` 设置启动默认值。
+在 `/model` 中，直接输入即可搜索；按 `Enter` 只切换本次会话的模型和思考级别；按 `?` 查看其他所有按键，列表中的每一行也可以点击。按 `Shift+P` 将模型固定在列表上方，再按一次即可取消个人固定。按 `Shift+D` 会同时应用所选路由，并将它保存到 `~/.codewhale/config.toml` 和 `settings.toml` 供以后启动使用，已保存的模型会标注“启动时使用”。按 `Shift+W` 打开所选模型的上下文窗口选项。搜索时，可用 `Ctrl+P` 切换固定状态，用 `Alt+D` 设置启动默认值，用 `Alt+W` 打开上下文窗口选项。
 
 如果选中的模型由当前项目指定，`Shift+D` 会保留原有的全局默认值。保存其他模型时，界面会提示当前项目仍使用自己指定的模型。
 
@@ -258,8 +261,8 @@ allow_shell = true
 
 ### 账号提供商密钥
 
-`/connect` 提供“在此电脑上连接”；在 0.10.6 中还提供“使用 Codewhale 继续”（见[账号](ACCOUNT.md)）。
-账号方式会登录，并列出账号服务报告的可用模型连接。没有就绪的连接时，可以重试或改为在本机设置。
+`/connect` 会询问你想如何连接模型：登录 Codewhale（见[账号](ACCOUNT.md)）、使用你已有的账号或 API 密钥，或使用此电脑上的模型。
+选择登录 Codewhale 会登录，并列出账号服务报告的可用模型连接。没有就绪的连接时，可以重试，或使用你已有的账号或 API 密钥。
 仅登录账号不会提供模型访问权限，也不会更改已选择的模型。使用本地提供商密钥或本地模型从不需要账号；
 请用 `/provider` 或 `codewhale auth set --provider <provider>` 管理它们。
 
@@ -284,7 +287,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 
 `codewhale config import <FILE|HTTPS_URL|-> [--dry-run] [--yes] [--project]` 应用一份配置包。信封是严格的（`schema_version = 1`，kind 为 `codewhale.portable-config`；未知字段会失败）。导入会打印一份确定性的计划——新增 / 更改 / 跳过 / 冲突 / 拒绝——然后征求同意，除非给了 `--yes`；无头使用则必须带它。形似凭据的条目会按键名和值的形态被拒绝；拒绝信息会指出字段，绝不会指出值。远程配置包只允许来自 HTTPS（loopback 的 http 除外），上限 5 MiB。首次请求和每一次重定向都遵守 `[network]` 策略，并拒绝 loopback、私有、链路本地和云元数据地址（包括解析到这些地址的主机名）；仅有的例外是你自己输入的 loopback URL，以及你在 `network.allow` 中列出的 `localhost` 名称或私有 IP 地址（重定向到其他主机时不适用）。当设置了 `HTTPS_PROXY`（或 `HTTP_PROXY`，且未被 `NO_PROXY` 命中）时，非本地跳转会将解析交给代理服务器，并跳过本地 DNS 解析检查。应用时会把目标文档备份到 `<config>.bundle-backup-<timestamp>-<random>`，任何失败都会回滚，并且重新导入已应用过的配置包不会改变任何东西。
 
-导入还会拒绝导出所省略的那些不可移植的权限类别，包括嵌套/驼峰/点号形式的凭据键和 cookie 头。这样，手工编写的或远程的配置包就无法重新引入机器信任、本地凭据访问，或本地导出会拒绝携带的可自动执行命令。结构化的表会被深度合并：可移植的模型或偏好更新不会抹掉目标本地的提供商凭据、端点、hooks 或可执行定义——这些是刻意从配置包中省略的。数组和标量值仍会替换对应的可移植值。
+导入还会拒绝导出所省略的那些不可移植的权限类别，包括嵌套/驼峰/点号形式的凭据键和 cookie 头。这样，手工编写的或远程的配置包就无法重新引入机器信任、本地凭据访问，或本地导出会拒绝携带的可自动执行命令。同样的规则也适用于每个命名配置档（profile）中的设置；`extras` 表会被拒绝，因为它的内容会移到配置的顶层。结构化的表会被深度合并：可移植的模型或偏好更新不会抹掉目标本地的提供商凭据、端点、hooks 或可执行定义——这些是刻意从配置包中省略的。数组和标量值仍会替换对应的可移植值。
 
 各节对应作用域：`[project]` 条目只会落入工作区文档（`--project`，必须指向真实的工作区配置），`[global]` 只会落入用户全局文档；`preferences`、`profiles` 和 `plugins` 在任一作用域都适用。全局配置包操作会拒绝工作区文档，正如项目操作会拒绝用户全局文档一样。
 
@@ -683,7 +686,7 @@ codewhale config unset 'providers.command_code.model_context_windows."MiniMaxAI/
 
 ### “(unverified)”是什么意思
 
-`model-name hint` 和 `fallback` 这两级仍会驱动真实的预算——压缩触发、上下文计量和输出预留都使用该数字——但它们是猜测，而不是有人核实过的能力。每个渲染这类窗口的界面都会在其来源标签后追加 `(unverified)`（状态行、上下文压力消息、`/status`、`/config` 和模型选择器芯片），这样，一个你没有配置、提供商也没有报告的窗口，永远不会被读成经过验证的上限（#5239、#5441）。上面的 `context_window` 和 `model_context_windows` 提供商表键就是修法：配置的窗口是硬覆盖，会渲染为 `configured`（或 `configured (per-model)`），不带标记。
+`model-name hint` 和 `fallback` 这两级仍会驱动真实的预算——压缩触发、上下文计量和输出预留都使用该数字——但它们是猜测，而不是有人核实过的能力。每个渲染这类窗口的界面都会在其来源标签后追加 `(unverified)`（状态行、上下文压力消息、`/status` 和 `/config`）；`/model` 则在大小前加 `~`，并在选中该模型时说明这是估计值。这样，一个你没有配置、提供商也没有报告的窗口，永远不会被读成经过验证的上限（#5239、#5441）。上面的 `context_window` 和 `model_context_windows` 提供商表键就是修法：配置的窗口是硬覆盖，会渲染为 `configured`（或 `configured (per-model)`），不带标记。
 
 输出上限也遵循这一区分（#5440）：目录未描述的 Anthropic 家族模型仍按 64K Messages 基线限制输出，但回执和选择器会把该值标为 `unverified`（或“假定基线”），而不是 `documented`。官方 ChatGPT 预览路由不发送输出上限字段；保守的内部预算不代表提供商公布的输出能力。
 
@@ -1113,7 +1116,7 @@ condition = { type = "tool_name", name = "exec_shell" }
 
 ### 项目本地 hooks
 
-仓库可以在 `<workspace>/.codewhale/hooks.toml` 中携带策略，使用与 `[hooks]` 表相同的形态(顶层字段加 `[[hooks]]` 条目)。项目 hooks 是可执行的 shell 配置，所以 Codewhale 只会在工作区通过信任提示或 `[projects."<workspace>"] trust_level = "trusted"` 条目在用户自有配置中被信任之后才加载它们。会话 `/trust on` 模式本身不启用仓库提供的 hooks。一旦受信任，项目 hooks 会追加到 `config.toml` 的全局 hooks 之后，所以它们最后运行，并且对于 `updatedInput`，在平局时胜出。格式错误的受信任项目文件记录警告，启动回退到仅全局 hooks。
+仓库可以在 `<workspace>/.codewhale/hooks.toml` 中携带策略，使用与 `[hooks]` 表相同的形态(顶层字段加 `[[hooks]]` 条目)。项目 hooks 是可执行的 shell 配置，所以 Codewhale 需要两个步骤才会加载它们。首先，工作区必须通过信任提示、`/trust on --save` 或 `[projects."<workspace>"] trust_level = "trusted"` 条目在用户自有配置中被信任。然后，你必须批准该文件的确切内容：先用 `/hooks review` 查看，再运行 `/hooks approve <digest>`。会话 `/trust on` 模式本身不启用仓库提供的 hooks。批准之后，项目 hooks 会追加到 `config.toml` 的全局 hooks 之后，所以它们最后运行，并且对于 `updatedInput`，在平局时胜出。格式错误的受信任项目文件记录警告，启动回退到仅全局 hooks。
 
 ```toml
 # .codewhale/hooks.toml
@@ -1378,7 +1381,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `verbosity`(字符串，可选)：`normal` 或 `concise`。`normal` 保持默认的对话式提示。`concise` 追加一块提示纪律，用于直接、少废话的输出；CLI 非交互命令(`exec` 和 `eval`)默认 `concise`，除非 config/环境/CLI 覆盖它。用 `CODEWHALE_VERBOSITY` 或旧别名 `DEEPSEEK_VERBOSITY` 按进程覆盖。
 
-- `telemetry`（bool，可选）：使用统计，**默认 `true`**。第 `6` 版告知列明 Codewhale，并说明退出策略；不会替默认用户虚构一次同意。此前已明确退出的选择继续保持关闭。这里的显式 `false` 是持久的*退出*：它会删除随机的安装 id、清空缓冲的和 dry-run 的事件，并留下一个只要该设置为 false 就会被重新声明的 tombstone。它是底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它。用 `/settings` 或 `codewhale config set telemetry true`，可以经由现有的隐私转换流程为新会话显式重新开启使用统计。`CODEWHALE_TELEMETRY`（旧别名 `DEEPSEEK_TELEMETRY`）和 `--telemetry false` 提供作用于单次运行的关闭开关，停止采集和发送，但不擦除所有者的状态。仓库本地的 `.codewhale/config.toml` 不能设置这个偏好。`codewhale config telemetry` 显示告知，`codewhale config get telemetry` 报告偏好和隐私状态。完整 schema 和退出行为：[`TELEMETRY.md`](TELEMETRY.md)。
+- `telemetry`（bool，可选）：使用统计，**默认 `true`**。每份报告都带有一个随机生成的安装 ID，该 ID 每 90 天更换一次。第 `6` 版告知列明 Codewhale，并说明退出策略；不会替默认用户虚构一次同意。此前已明确退出的选择继续保持关闭。这里的显式 `false` 是持久的*退出*：它会删除随机的安装 ID、清空缓冲的和 dry-run 的事件，并留下一个只要该设置为 false 就会被重新声明的 tombstone。它是底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它。用 `/settings` 或 `codewhale config set telemetry true`，可以经由现有的隐私转换流程为新会话显式重新开启计数。`CODEWHALE_TELEMETRY`（旧别名 `DEEPSEEK_TELEMETRY`）和 `--telemetry false` 提供作用于单次运行的关闭开关，停止采集和发送，但不擦除所有者的状态。仓库本地的 `.codewhale/config.toml` 不能设置这个偏好。`codewhale config telemetry` 显示告知，`codewhale config get telemetry` 报告偏好和隐私状态。完整 schema 和退出行为：[`TELEMETRY.md`](TELEMETRY.md)。
 
 - `telemetry_endpoint`(字符串，可选)：批次 POST 到哪。保持未设置会选择随附默认 **`https://telemetry.codewhale.net/v1/telemetry`**——[`TELEMETRY.md`](TELEMETRY.md) 中描述的第一方接入服务，其源码在 `telemetry-ingest/`。这个键只决定*被允许的会话*发送到哪里；它不能覆盖选择退出。把它设为**空字符串**是保持启用且不联系任何人的方式：每个批次随后写入 `$CODEWHALE_HOME/telemetry/dryrun.jsonl`，完全不构造 HTTP 客户端，所以你可以读到原本会发送的确切内容。任何其他值直接替换默认值。要求 `https://`;普通 `http://` 只接受直接写出的回环 IP 地址，并且没有环境变量可以覆盖该拒绝。被拒绝的端点会让遥测在本次运行关闭，而不是回退到明文或默认值。用 `CODEWHALE_TELEMETRY_ENDPOINT`(旧别名 `DEEPSEEK_TELEMETRY_ENDPOINT`)按进程覆盖，其中空值意味着同样的"不联系任何人"。仓库本地的 `.codewhale/config.toml` 不能设置它。
 
@@ -1808,7 +1811,7 @@ quiet = false
 
 旧版事件提示对完成、子智能体完成、输入和模型通知使用一声铃；审批/提权提示使用两声。每个类别的重复间隔在设置刷新后仍然保留。旧的未知事件名在加载时被忽略；新的 CLI/TUI 编辑要求使用上面六个类别中的名称。
 
-当外部通知被静音时，本地的审批/输入/提权提示和错误回执仍然可用。操作提示使用所选的界面语言，并在该请求结案时撤下。反复出现的实时通知保留其最初的过期时间；之后的例行更新不会在完成时隐藏一个尚未解决的警告。可选的插件建议 toast 和上下文提示共享同一个会话引导预算。`/config contextual_tips off` 会隐藏这些 toast，同时保留必要的通知和显式的插件审查请求。
+当外部通知被静音时，本地的审批/输入/提权提示和错误回执仍然可用。操作提示使用所选的界面语言，并在该请求结案时撤下。反复出现的实时通知保留其最初的过期时间；之后的例行更新不会在完成时隐藏一个尚未解决的警告。可选的插件建议 toast 和上下文提示共享同一个会话引导预算：每个会话最多主动出现一条。上下文提示是在你刚做完某件事之后显示的一行文字，例如第三次批准请求、回合超过十分钟或一个回合改动了十个文件；也可能是文件改动之后，空输入框中的一条 `/fleet` 示例。每条提示显示两次后，或在你用过它介绍的功能后，就不再出现。此外，一个会话中第一次 MCP 调用失败时，会提示 `/mcp validate`。示例只在 `prompt_suggestion` 关闭时出现。`/config contextual_tips off` 会隐藏所有这些提示，同时保留必要的通知和显式的插件审查请求。
 
 #### 通知可以包含什么
 
@@ -2144,6 +2147,8 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 ```
 
 如果配置值违反需求，启动以描述性错误失败。
+
+`codewhale exec` 遵循受管审批策略的方式与终端相同。
 
 ## 关于 `codewhale doctor` 的说明
 

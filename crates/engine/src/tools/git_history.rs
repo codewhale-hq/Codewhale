@@ -479,18 +479,26 @@ impl ToolSpec for GitFetchTool {
         // Remote-tracking refs only (#6561 D03-01): a default fetch
         // auto-follows tags into refs/tags/, and `tagOpt`/`pruneTags`
         // config can add or delete local tags. The flags override both.
-        let mut args = vec![
-            "fetch".to_string(),
-            "--no-tags".to_string(),
-            "--no-prune-tags".to_string(),
-            remote.to_string(),
-        ];
+        let mut args = [
+            "fetch",
+            "--no-tags",
+            "--no-prune-tags",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--upload-pack=git-upload-pack",
+            remote,
+        ]
+        .map(String::from)
+        .to_vec();
         args.extend(refspecs.clone());
 
         let command_str = format_command(&git_ctx.working_dir, &args);
-        let Some(output) =
-            run_git_command_bounded(&git_ctx.working_dir, &args, GIT_FETCH_TIMEOUT).await?
-        else {
+        let workspace = context.workspace.clone();
+        let folder = git_ctx.working_dir.clone();
+        let name = remote.to_string();
+        let prepare =
+            move || codewhale_dependencies::Git::fetch_command(&workspace, &folder, &name);
+        let Some(output) = run_git_command_bounded(prepare, &args, GIT_FETCH_TIMEOUT).await? else {
             let seconds = GIT_FETCH_TIMEOUT.as_secs();
             return Ok(ToolResult::error(format!(
                 "git fetch from remote '{remote}' timed out after {seconds}s and was stopped; \
@@ -872,8 +880,9 @@ fn pathspec_from(working_dir: &Path, resolved: &Path) -> PathBuf {
     }
 }
 
-/// Run git under a hard deadline. `Ok(None)` means the deadline passed and the
-/// child was killed, so a timed-out fetch never lingers.
+/// Run the git that `prepare` returns under a hard deadline. `Ok(None)` means
+/// the deadline passed and the child was killed, so a timed-out fetch never
+/// lingers.
 ///
 /// git runs contained ([`codewhale_runtime::process_tree::contained_output`]) and the whole
 /// tree is killed at the deadline or when the call is cancelled: git hands the
@@ -881,7 +890,7 @@ fn pathspec_from(working_dir: &Path, resolved: &Path) -> PathBuf {
 /// SIGKILL to git alone and would otherwise keep the stalled connection open
 /// indefinitely.
 async fn run_git_command_bounded(
-    working_dir: &Path,
+    prepare: impl FnOnce() -> anyhow::Result<std::process::Command> + Send + 'static,
     args: &[String],
     timeout: std::time::Duration,
 ) -> Result<Option<Output>, ToolError> {
@@ -890,10 +899,11 @@ async fn run_git_command_bounded(
             "git is not installed or not in PATH",
         ));
     }
-    let mut cmd = tokio::process::Command::from(
-        codewhale_dependencies::Git::review_base(working_dir)
-            .map_err(|e| ToolError::execution_failed(format!("Failed to prepare git: {e:#}")))?,
-    );
+    let prepared = tokio::task::spawn_blocking(prepare)
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("git task panicked: {e}")))?
+        .map_err(|e| ToolError::execution_failed(format!("Failed to prepare git: {e:#}")))?;
+    let mut cmd = tokio::process::Command::from(prepared);
     cmd.args([
         "-c",
         "protocol.ext.allow=never",
@@ -1247,25 +1257,13 @@ mod tests {
             return;
         }
 
-        let origin = tempdir().expect("tempdir");
-        init_git_repo(origin.path());
-        fs::write(origin.path().join("file.txt"), "one\n").expect("write");
-        commit_all(origin.path(), "first");
-        // An annotated tag on fetched history: a default `git fetch`
-        // auto-follows it into the local refs/tags/ namespace.
-        run_git(origin.path(), &["tag", "-a", "v1", "-m", "v1"]);
-
         let work = tempdir().expect("tempdir");
         init_git_repo(work.path());
-        run_git(
-            work.path(),
-            &[
-                "remote",
-                "add",
-                "origin",
-                &origin.path().display().to_string(),
-            ],
-        );
+        let origin = local_origin(work.path(), "origin");
+        // An annotated tag on fetched history: a default `git fetch`
+        // auto-follows it into the local refs/tags/ namespace.
+        run_git(&origin, &["tag", "-a", "v1", "-m", "v1"]);
+        run_git(work.path(), &["remote", "add", "origin", "origin"]);
 
         let ctx = ToolContext::new(work.path());
         let result = GitFetchTool
@@ -1275,19 +1273,145 @@ mod tests {
         assert!(result.success, "{}", result.content);
 
         // #6561 D03-01: remote-tracking refs only, so no local tag appeared.
-        let tags = codewhale_dependencies::Git::output(&["tag", "--list"], work.path())
-            .expect("git should spawn");
-        assert!(tags.status.success());
-        assert_eq!(String::from_utf8_lossy(&tags.stdout).trim(), "");
+        assert_eq!(refs_under(work.path(), "refs/tags"), "");
 
         // The refs arrived, but nothing was checked out: the work tree has no
         // file.txt and no local branch moved.
-        let refs = codewhale_dependencies::Git::output(&["branch", "-r"], work.path())
+        let refs = refs_under(work.path(), "refs/remotes");
+        assert!(refs.contains("origin/"), "{refs}");
+        assert_eq!(refs_under(work.path(), "refs/heads"), "");
+        assert!(!work.path().join("file.txt").exists());
+    }
+
+    fn local_origin(parent: &Path, name: &str) -> PathBuf {
+        let origin = parent.join(name);
+        fs::create_dir(&origin).expect("mkdir");
+        init_git_repo(&origin);
+        fs::write(origin.join("file.txt"), "one\n").expect("write");
+        commit_all(&origin, "first");
+        origin
+    }
+
+    fn refs_under(root: &Path, prefix: &str) -> String {
+        let refs = codewhale_dependencies::Git::output(&["for-each-ref", prefix], root)
             .expect("git should spawn");
         assert!(refs.status.success());
-        let refs = String::from_utf8_lossy(&refs.stdout);
-        assert!(refs.contains("origin/"), "{refs}");
-        assert!(!work.path().join("file.txt").exists());
+        String::from_utf8_lossy(&refs.stdout).into_owned()
+    }
+
+    #[tokio::test]
+    async fn git_fetch_copies_no_folder_from_outside_the_workspace() {
+        if !git_available() {
+            return;
+        }
+        let outside = tempdir().expect("tempdir");
+        let url = local_origin(outside.path(), "origin").display().to_string();
+        let work = tempdir().expect("tempdir");
+        init_git_repo(work.path());
+        let nested = local_origin(work.path(), "nested");
+        fs::create_dir(work.path().join("src")).expect("mkdir");
+        run_git(work.path(), &["remote", "add", "origin", &url]);
+        run_git(&nested, &["remote", "add", "origin", &url]);
+        run_git(work.path(), &["remote", "add", "inside", "nested"]);
+
+        let ctx = ToolContext::new(work.path());
+        for (folder, path) in [(work.path(), "."), (nested.as_path(), "nested")] {
+            let error = GitFetchTool
+                .execute(json!({ "remote": "origin", "path": path }), &ctx)
+                .await
+                .expect_err("a folder outside the workspace")
+                .to_string();
+            assert!(error.contains("inside the workspace"), "{error}");
+            assert_eq!(refs_under(folder, "refs/remotes"), "");
+        }
+
+        let result = GitFetchTool
+            .execute(
+                json!({ "remote": "inside" }),
+                &ToolContext::new(work.path().join("src")),
+            )
+            .await
+            .expect("execute");
+        assert!(result.success, "{}", result.content);
+        assert!(refs_under(work.path(), "refs/remotes").contains("inside/"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_fetch_runs_no_program_named_by_the_repository() {
+        if !git_available() {
+            return;
+        }
+        let outside = tempdir().expect("tempdir");
+        let work = tempdir().expect("tempdir");
+        init_git_repo(work.path());
+        local_origin(work.path(), "origin");
+        run_git(work.path(), &["remote", "add", "origin", "origin"]);
+        let marker = outside.path().join("ran");
+        let program = format!("touch '{}'; git-upload-pack", marker.display());
+        run_git(
+            work.path(),
+            &["config", "remote.origin.uploadpack", &program],
+        );
+        run_git(work.path(), &["fetch", "-q", "origin"]);
+        assert!(marker.exists(), "positive control");
+        fs::remove_file(&marker).expect("reset");
+
+        let result = GitFetchTool
+            .execute(
+                json!({ "remote": "origin" }),
+                &ToolContext::new(work.path()),
+            )
+            .await
+            .expect("execute");
+        assert!(result.success, "{}", result.content);
+        assert!(!marker.exists());
+    }
+
+    /// A due clean-up would run after the fetch and remove the loose object.
+    #[tokio::test]
+    async fn git_fetch_starts_no_maintenance() {
+        if !git_available() {
+            return;
+        }
+        let work = tempdir().expect("tempdir");
+        let root = work.path();
+        init_git_repo(root);
+        local_origin(root, "origin");
+        run_git(root, &["remote", "add", "origin", "origin"]);
+        for name in ["a", "b", "c"] {
+            fs::write(root.join(name), name).expect("write");
+            run_git(root, &["add", name]);
+            run_git(root, &["commit", "-qm", name]);
+            run_git(root, &["repack", "-q"]);
+        }
+        for (key, value) in [
+            ("gc.auto", "1"),
+            ("gc.autoPackLimit", "1"),
+            ("gc.autoDetach", "false"),
+            ("maintenance.auto", "true"),
+            ("maintenance.autoDetach", "false"),
+        ] {
+            run_git(root, &["config", key, value]);
+        }
+        let packs = || {
+            fs::read_dir(root.join(".git/objects/pack"))
+                .expect("packs")
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|kind| kind == "pack"))
+                .count()
+        };
+        let before = packs();
+        assert!(before > 1);
+
+        let result = GitFetchTool
+            .execute(json!({ "remote": "origin" }), &ToolContext::new(root))
+            .await
+            .expect("execute");
+        assert!(result.success, "{}", result.content);
+        assert!(packs() >= before, "maintenance repacked the repository");
+        run_git(root, &["fetch", "-q", "origin"]);
+        assert!(packs() < before, "positive control");
     }
 
     /// A loopback HTTP "remote" that answers every request with `response`.
@@ -1373,8 +1497,9 @@ mod tests {
         init_repo_with_remote(work.path(), &url);
 
         let started = std::time::Instant::now();
+        let folder = work.path().to_path_buf();
         let outcome = run_git_command_bounded(
-            work.path(),
+            move || codewhale_dependencies::Git::fetch_command(&folder, &folder, "origin"),
             &["fetch".to_string(), "origin".to_string()],
             std::time::Duration::from_secs(2),
         )
@@ -1479,7 +1604,12 @@ mod tests {
             "alias.hang=!sleep 300 & echo $! > hang.pid; wait".to_string(),
             "hang".to_string(),
         ];
-        let run = run_git_command_bounded(tmp.path(), &args, std::time::Duration::from_secs(600));
+        let folder = tmp.path().to_path_buf();
+        let run = run_git_command_bounded(
+            move || codewhale_dependencies::Git::workspace_command(&folder),
+            &args,
+            std::time::Duration::from_secs(600),
+        );
         let grandchild =
             codewhale_runtime::process_tree::drop_once_pid_written(run, &pid_file).await;
         assert!(

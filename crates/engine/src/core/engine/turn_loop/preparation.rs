@@ -91,6 +91,7 @@ impl Engine {
             turn.stop_diagnostics
                 .permission_denial_rounds_without_progress = 0;
         }
+        self.start_queued_fleet_mission().await;
         if self.record_fleet_coordination_context(self.turn_fleet_coordination) {
             self.emit_session_updated().await;
         }
@@ -135,6 +136,7 @@ impl Engine {
                 ));
             }
         }
+        self.remind_fleet_worker_to_post(turn).await;
         if turn.at_max_steps() {
             turn.stop_diagnostics.reason = Some(TurnStopReason::StepBudgetExhausted);
             if self.child_host.is_none()
@@ -1001,8 +1003,12 @@ impl Engine {
         }
         let mut notices = Vec::new();
         notices.extend(self.due_rate_limit_notice());
-        if can_prune
-            && let Some(notice) = high_context_notice(estimated_input as u64, window_tokens)
+        let compaction = &self.config.compaction;
+        let trigger = compaction
+            .enabled
+            .then_some(compaction.token_threshold as u64);
+        if let Some(notice) =
+            high_context_notice(estimated_input as u64, window_tokens, trigger, can_prune)
             && !self
                 .session
                 .messages
@@ -1056,15 +1062,30 @@ fn harness_notices_disabled() -> bool {
     std::env::var("CODEWHALE_HARNESS_METER").is_ok_and(|raw| is_disabled_env_value(&raw))
 }
 
-fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Option<String> {
+fn high_context_notice(
+    estimated_input: u64,
+    window_tokens: Option<u64>,
+    trigger: Option<u64>,
+    can_prune: bool,
+) -> Option<String> {
     let window = window_tokens.filter(|&window| window > 0)?;
     let percent = (estimated_input.saturating_mul(100) / window).min(100);
-    (percent >= HIGH_CONTEXT_NOTICE_PERCENT).then(|| {
-        format!(
-            "{}{percent}% full ({estimated_input} / {window} tokens). The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
-            crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
-        )
-    })
+    let near_trigger = trigger
+        .is_some_and(|tokens| tokens > 0 && estimated_input >= tokens.saturating_sub(tokens / 10));
+    if !near_trigger && (!can_prune || percent < HIGH_CONTEXT_NOTICE_PERCENT) {
+        return None;
+    }
+    let mut notice = format!(
+        "{}{percent}% full ({estimated_input} / {window} tokens).",
+        crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
+    );
+    if trigger.is_some() {
+        notice.push_str(" Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.");
+    }
+    if can_prune {
+        notice.push_str(" The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.");
+    }
+    Some(notice)
 }
 
 #[cfg(test)]
@@ -1073,12 +1094,25 @@ mod harness_notice_tests {
 
     #[test]
     fn high_context_notice_starts_at_half_the_window() {
-        assert_eq!(high_context_notice(99_999, Some(200_000)), None);
-        assert_eq!(high_context_notice(99_999, None), None);
-        let notice = high_context_notice(110_000, Some(200_000)).unwrap();
+        assert_eq!(high_context_notice(99_999, Some(200_000), None, true), None);
+        assert_eq!(high_context_notice(99_999, None, None, true), None);
+        let notice = high_context_notice(110_000, Some(200_000), None, true).unwrap();
         assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
         assert!(notice.contains("`prune_context`"));
         assert!(notice.contains("without provider cache reuse"));
+    }
+
+    #[test]
+    fn early_compaction_warning_does_not_advertise_an_unavailable_tool() {
+        let warning = |used| high_context_notice(used, Some(200_000), Some(40_000), false);
+        assert!(warning(35_999).is_none());
+        let notice = warning(36_000).unwrap();
+        assert!(notice.starts_with("Context is 18% full"));
+        assert!(notice.contains("Automatic compaction"));
+        assert!(!notice.contains("prune_context"));
+        assert!(high_context_notice(120_000, Some(200_000), None, false).is_none());
+        let message = crate::runtime_handoff::harness_notice_runtime_message(&notice);
+        assert!(crate::runtime_handoff::is_high_context_notice(&message));
     }
 
     #[test]

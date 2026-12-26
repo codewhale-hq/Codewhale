@@ -811,8 +811,7 @@ mod tests {
         assert!(result.message.is_some());
         let msg = result.message.unwrap();
         assert!(msg.contains("Invalid model"));
-        assert!(msg.contains("active provider"));
-        assert!(msg.contains("deepseek"));
+        assert!(msg.contains("a model this provider offers"));
         assert!(!msg.contains("Common DeepSeek models"));
         assert!(result.action.is_none());
     }
@@ -828,7 +827,7 @@ mod tests {
 
         let message = result.message.expect("invalid model message");
         assert!(message.contains("Invalid model"));
-        assert!(message.contains("active provider"));
+        assert!(message.contains("a model this provider offers"));
         assert!(result.action.is_none());
         assert_eq!(app.api_provider, codewhale_config::ProviderKind::Deepseek);
         assert_eq!(app.model, "deepseek-v4-pro");

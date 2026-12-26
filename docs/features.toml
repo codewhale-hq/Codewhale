@@ -39,7 +39,7 @@
 [[feature]]
 id = "undo-range"
 name = "Request range undo"
-summary = "/undo select rewinds a chosen request and its file changes; Runtime clients can preview and confirm an exact turn range."
+summary = "/undo select rewinds a chosen request and its files. Clients can preview an exact range. A big turn may point to /undo."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -79,7 +79,7 @@ owner = "crates/release/src/autoupdate.rs"
 [[feature]]
 id = "cloud-computer-dispatch"
 name = "Cloud computer conversations"
-summary = "Run cloud conversations in terminal and Desktop. Creating or starting a computer needs your agreement to its region."
+summary = "Open the same cloud conversation in the terminal and Desktop. Confirm the region before creating or starting a computer."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -89,7 +89,7 @@ owner = "crates/account-cli/src/computer.rs"
 [[feature]]
 id = "shell-tool"
 name = "Shell tool"
-summary = "Runs commands under approval and sandbox rules. Disabling shell_tool removes it from delegated sessions too."
+summary = "Shell commands keep the session sandbox when changing folders. Turning off shell_tool also affects delegated sessions."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"
@@ -100,7 +100,7 @@ owner = "crates/engine/src/tools/shell.rs"
 [[feature]]
 id = "local-code-execution"
 name = "Local code execution"
-summary = "Runs Python and Node with the shared execution policy and explicitly approved per-call elevation."
+summary = "Run Python or Node under the session's execution policy. Output and errors include any sandbox notices."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/TOOL_SURFACE.md#local-code-execution"
@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Subagents share the parent’s MCP settings, keep separate budgets and need explicit grants for interactive tools."
+summary = "Subagents use separate budgets and share project decisions through the board. Interactive tools need explicit grants."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -120,7 +120,7 @@ owner = "crates/engine/src/tools/subagent"
 [[feature]]
 id = "web-search"
 name = "Web search"
-summary = "Searches and fetches the web, with DeepSeek Search and optional SpecStream and TinyFish (web.run, alias web_search)."
+summary = "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream and TinyFish."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"
@@ -141,7 +141,7 @@ owner = "crates/engine/src/tools/web/consent.rs"
 [[feature]]
 id = "apply-patch"
 name = "apply_patch"
-summary = "Applies reviewable, reversible edits and suggests rereading files when patch context is missing or ambiguous."
+summary = "Applies reversible edits and coordinates checkout writes with other Codewhale sessions that share local state."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"
@@ -152,7 +152,7 @@ owner = "crates/engine/src/tools/apply_patch.rs"
 [[feature]]
 id = "mcp-client"
 name = "MCP connectors"
-summary = "Connects MCP servers, lists tools and status in a stable order, and reconnects or switches an OAuth account."
+summary = "Use /mcp to check connector status, inspect tools, reconnect a server or switch OAuth accounts."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -163,7 +163,7 @@ owner = "crates/mcp"
 [[feature]]
 id = "mcp-security-hardening"
 name = "MCP security hardening"
-summary = "Approve project servers before use. OAuth needs HTTPS or loopback. Unsafe names and metadata are filtered."
+summary = "Project servers need approval. Codewhale filters unsafe names and metadata and limits OAuth to HTTPS or loopback."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MCP.md#safety-notes"
@@ -172,7 +172,7 @@ owner = "crates/engine/src/mcp.rs"
 [[feature]]
 id = "mcp-tool-approval"
 name = "MCP tool approval rules"
-summary = "Global Always, Ask and Off rules apply per tool and server. Required consent still applies."
+summary = "Set Always, Ask or Off by tool and server. A saved rule cannot skip a required confirmation."
 status = "experimental"
 surfaces = { tui = "partial", api = "preview" }
 since = "0.10.3"
@@ -182,7 +182,7 @@ owner = "crates/engine/src/core/engine/tool_preparation.rs"
 [[feature]]
 id = "mcp-apps"
 name = "MCP Apps"
-summary = "Desktop and web show sandboxed MCP views in chat and the side panel. App-only tools stay hidden from the model."
+summary = "Open sandboxed MCP views in chat or the side panel on Desktop and web. Models cannot call app-only tools."
 status = "experimental"
 surfaces = { desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/MCP.md#mcp-apps"
@@ -191,7 +191,7 @@ owner = "crates/engine/src/mcp.rs"
 [[feature]]
 id = "exec-policy"
 name = "Execution policy"
-summary = "Decides allow, ask or deny for each tool call from layered permission rules."
+summary = "The shell checks commands against your execution policy. An approval leaves sandbox restrictions in place."
 status = "stable"
 surfaces = { tui = "stable", api = "preview" }
 since = "0.1.0"
@@ -213,7 +213,7 @@ owner = "crates/engine/src/vision"
 [[feature]]
 id = "code-mode"
 name = "Code mode"
-summary = "Python programs discover and call tools under normal permissions."
+summary = "Python programs call tools under normal permissions. MCP calls check the approved sign-in before they run."
 status = "experimental"
 surfaces = { tui = "stable" }
 since = "0.10.0"
@@ -244,7 +244,7 @@ owner = "crates/engine/src/core/engine/purge.rs"
 [[feature]]
 id = "extension-host"
 name = "Plugin host"
-summary = "Engine approvals govern sidecar tools, commands and bounded Git reviews. Extension tools run one at a time."
+summary = "Plugin tools run one at a time under Engine approvals. Use /plugin show <name> details to inspect activation failures."
 status = "flagged"
 surfaces = { tui = "preview", web = "none", api = "preview" }
 since = "0.10.1"
@@ -255,7 +255,7 @@ owner = "crates/engine/src/extension_host"
 [[feature]]
 id = "plugin-creator"
 name = "Plugin creator"
-summary = "The plugin_creator setting enables plugin_manager and the Creator mode host. Engine permissions still apply."
+summary = "Enable plugin_creator to use plugin_manager and Creator mode. The Engine checks permissions on each tool call."
 status = "experimental"
 surfaces = { tui = "preview", web = "none", api = "preview" }
 since = "0.10.3"
@@ -320,7 +320,7 @@ owner = "crates/engine/src/tools/image_ocr.rs"
 [[feature]]
 id = "github-host"
 name = "GitHub host"
-summary = "Routes opted-in GitHub operations through the bundled Native host while Rust retains credentials and approvals."
+summary = "The bundled GitHub host shows issue links and auto-merge status. Rust checks permissions and keeps credentials."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"
@@ -384,7 +384,7 @@ owner = "crates/execpolicy/src/approval_mode.rs"
 [[feature]]
 id = "sandbox"
 name = "Command sandbox"
-summary = "Seatbelt on macOS; verified bubblewrap on Linux by default. Sandboxed PTYs require util-linux setsid."
+summary = "Use Seatbelt on macOS or verified bubblewrap on Linux. Sandboxed Linux terminals also need util-linux setsid."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/SANDBOX.md"
@@ -393,7 +393,7 @@ owner = "crates/sandbox/src"
 [[feature]]
 id = "providers"
 name = "Providers"
-summary = "Provider routes including Tinker, Tencent TokenHub and Cysuo, with scoped facts, limits and prices."
+summary = "Provider routes including Tinker, Tencent TokenHub and Cysuo, with scoped facts, limits, prices and free key checks."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/PROVIDERS.md"
@@ -411,7 +411,7 @@ owner = "crates/engine/src/model_routing.rs"
 [[feature]]
 id = "model-catalog-refresh"
 name = "Model catalog refresh"
-summary = "Codewhale checks its website for new models and signed provider updates without changing your selection."
+summary = "The model picker keeps your selection while Codewhale checks for new models and verifies signed provider updates."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.3"
@@ -429,9 +429,19 @@ docs = "docs/CONFIGURATION.md#reasoning-only-recovery-reasoning_only"
 owner = "crates/engine/src/core/engine/turn_loop/continuation.rs"
 
 [[feature]]
+id = "terminal-discovery"
+name = "What Codewhale can do"
+summary = "The launch screen and /help show what Codewhale can do, with examples that fill the prompt and never send it."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.6"
+docs = "docs/MODES.md"
+owner = "crates/tui/src/tui/discovery.rs"
+
+[[feature]]
 id = "slash-command-discovery"
 name = "Slash command discovery"
-summary = "Slash completion, /help and codewhale docs-manifest expose registered commands, aliases and supported command forms."
+summary = "Slash completion, /help and docs-manifest list commands, aliases and forms. Everyday words such as team find them."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/GUIDE.md#6-slash-commands"
@@ -440,7 +450,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Coordinate workers and review results. Imported Claude agents with empty tool lists use the read-only explore role."
+summary = "Follow each mission on its own live board. Save decisions and pin findings for future missions in the same project."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -467,7 +477,7 @@ owner = "crates/workflow-py"
 [[feature]]
 id = "evolution-search-workflow"
 name = "Evolution search workflow"
-summary = "Repairs a tested candidate over two or three isolated rounds and returns a proposal; needs Linux with bubblewrap."
+summary = "Test and refine a candidate over two or three isolated rounds on Linux with bubblewrap. Review the proposed changes."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.6"
@@ -477,7 +487,7 @@ owner = "crates/engine/src/tools/workflow/verified_candidate"
 [[feature]]
 id = "automatic-workflows"
 name = "Automatic workflows"
-summary = "Turns a broad request into a sandboxed Python Workflow script."
+summary = "Sandboxed Python scripts coordinate parallel tasks and retries. Subagents handle file, shell and network access."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/AUTOMATIC_WORKFLOWS.md"
@@ -486,7 +496,7 @@ owner = "crates/engine/src/tools/workflow"
 [[feature]]
 id = "goals"
 name = "Goals"
-summary = "/goal keeps one objective across turns; optional [goal] judges verify complete/blocked with a read-only sub-agent."
+summary = "/goal keeps one objective across turns. You confirm any goal proposed by the agent before it starts."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md#goal-loop-goal"
@@ -495,7 +505,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "send_later, automations and /v1/triggers deliver scheduled turns; a run parked on a human answer pauses its wall clock."
+summary = "Schedule a message with send_later or /v1/triggers. Use automations for recurring turns in a conversation."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -505,7 +515,7 @@ owner = "crates/engine/src/automation_manager.rs"
 [[feature]]
 id = "task-suggestions"
 name = "Suggested tasks"
-summary = "The tasks tool's suggest action offers the person a task as a Start/Hide card; it starts nothing and needs no approval."
+summary = "The tasks tool can suggest work in Desktop. A suggestion starts nothing until you choose Start."
 status = "experimental"
 surfaces = { desktop = "preview" }
 since = "0.10.6"
@@ -542,7 +552,7 @@ owner = "crates/engine/src/receipts.rs"
 [[feature]]
 id = "preview-request"
 name = "Request preview"
-summary = "/preview-request shows the redacted outbound request and bounded route-omission facts without sending it."
+summary = "/preview-request shows a redacted preview of the next model request without sending it or changing the conversation."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/PREVIEW_REQUEST.md"
@@ -598,7 +608,7 @@ owner = "crates/engine/src/tools/read_media.rs"
 [[feature]]
 id = "clipboard-image-preview"
 name = "Clipboard image paste preview"
-summary = "Attaches an image from the clipboard and previews it as a truecolor cell thumbnail above the composer."
+summary = "Paste an image with Ctrl+V to attach it and see a thumbnail above the message box in a truecolor terminal."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/READ_MEDIA.md"
@@ -638,7 +648,7 @@ owner = "crates/memory"
 [[feature]]
 id = "skills"
 name = "Skill plugins"
-summary = "Install six starter skills, discover optional packs, and track native skill reads and verified companion launches."
+summary = "Use /skills to browse and manage skills. Codewhale loads project skills only after you trust the folder."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/SKILLS.md"
@@ -647,7 +657,7 @@ owner = "crates/skills/src"
 [[feature]]
 id = "plugins"
 name = "Plugins"
-summary = "Review, install and trust bundles, authorize DSH UI and restore snapshots. Saved catalogs share a 1 MiB limit."
+summary = "See what a plugin does and can access, then trust it. Authorize DSH UI and restore snapshots. Catalogs share 1 MiB."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/PLUGINS.md"
@@ -665,7 +675,7 @@ owner = "crates/plugins/src/marketplace"
 [[feature]]
 id = "script-tools"
 name = "Script tools"
-summary = "Scripts in ~/.codewhale/tools become approval-gated tools; [tools.overrides] disables built-ins, never replaces them."
+summary = "Scripts in ~/.codewhale/tools follow session approval settings. They cannot replace built-in tools."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/CONFIGURATION.md#script-tools-and-overrides"
@@ -674,7 +684,7 @@ owner = "crates/engine/src/tools/plugin.rs"
 [[feature]]
 id = "claude-plugin-compat"
 name = "Claude plugin compatibility"
-summary = "Loads Claude Code plugin bundles and skill folders where their features are supported."
+summary = "Use Claude Code SKILL.md folders and install compatible plugin bundles with skills, commands and MCP servers."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/CLAUDE_PLUGIN_COMPAT.md"
@@ -709,7 +719,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "The local API serves threads, approvals, provider and model catalogs, Fleet receipts, MCP tools and plugin access."
+summary = "The local API serves thread summaries, approvals, model and provider catalogs, Fleet receipts and scoped MCP tools."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -718,7 +728,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Replay watch events with their sources or recover read-only. Starting a watch turn requires the master bearer."
+summary = "Review the source of each replayed watch event. Starting a watch turn requires the master bearer token."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -738,7 +748,7 @@ owner = "crates/app-server/src/lib.rs"
 [[feature]]
 id = "runtime-provider-keys"
 name = "Runtime provider keys"
-summary = "Runtime API provider keys: durable or process-only memory, with a session-only policy that disables stored fallback."
+summary = "The Runtime API can save provider keys or keep them in memory. Clearing a saved ChatGPT key signs you out locally."
 status = "stable"
 surfaces = { api = "stable" }
 since = "0.10.2"
@@ -748,7 +758,7 @@ owner = "crates/app-server/src/runtime_api/secrets.rs"
 [[feature]]
 id = "headless-exec"
 name = "Headless exec"
-summary = "codewhale exec reports usage in JSON. ATIF exports default to v1.7 and support v2.0 NDJSON trajectories or live events."
+summary = "codewhale exec respects managed shell restrictions and can export ATIF v1.7 traces or stream v2.0 events."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -765,9 +775,19 @@ docs = "docs/GUIDE.md#how-do-i-continue-previous-work"
 owner = "crates/engine/src/session_visibility.rs"
 
 [[feature]]
+id = "github-auto-merge"
+name = "GitHub auto-merge"
+summary = "Check linked issues and PR status. A repository policy can let the agent request GitHub auto-merge."
+status = "experimental"
+surfaces = { tui = "preview" }
+since = "0.10.6"
+docs = "docs/GITHUB_APP.md#agent-auto-merge"
+owner = "crates/engine/src/tools/github/auto_merge.rs"
+
+[[feature]]
 id = "github-review"
 name = "GitHub PR review"
-summary = "codewhale review --pr N writes an advisory review; posting to GitHub is opt-in."
+summary = "Review a PR with codewhale review --pr N. Check linked issues and merge status with the GitHub tool."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/GITHUB_APP.md"
@@ -796,7 +816,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "Inspect and reset preference overrides in Settings. The CLI generates an editor schema and locates TOML errors."
+summary = "Inspect and reset overrides in Settings. The CLI makes a schema and finds TOML errors. Saving drops retired tip counts."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -815,7 +835,7 @@ owner = "crates/tui/src/whats_new.rs"
 [[feature]]
 id = "themes"
 name = "Themes"
-summary = "/theme picks a theme; /theme import converts terminal color schemes with WCAG AA checks and live reload."
+summary = "Choose a theme with /theme or use /theme import to convert a terminal color scheme and check its contrast."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -834,7 +854,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "15 locales cover tool activity and file receipts. Simplified Chinese also covers MCP sign-in and sign-out."
+summary = "15 locales cover Home, Help and tool activity. Simplified Chinese includes MCP sign-in and sign-out messages."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -843,7 +863,7 @@ owner = "crates/localization"
 [[feature]]
 id = "voice"
 name = "Voice input"
-summary = "/voice, /voicecontrol and /voicesend use the selected ASR backend without switching providers."
+summary = "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"
@@ -851,7 +871,7 @@ owner = "crates/engine/src/voice.rs"
 [[feature]]
 id = "voice-setup-read-aloud"
 name = "Voice setup and read aloud"
-summary = "Set up speech and transcription with codewhale voice setup, and right-click completed assistant replies to read aloud."
+summary = "Run codewhale voice setup for dictation and speech. Right-click a finished reply to hear it read aloud."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"
@@ -888,7 +908,7 @@ owner = "crates/tui/src/commands/groups/core/home.rs"
 [[feature]]
 id = "home-question-resume"
 name = "Answer-required row on Home"
-summary = "An unanswered request_user_input shows a row on Home that reopens the same question sheet."
+summary = "An unanswered request_user_input shows a row on Home, in place of the examples, that reopens the same question sheet."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -898,7 +918,7 @@ owner = "crates/tui/src/tui/underwater.rs"
 [[feature]]
 id = "answer-message"
 name = "Answer as a transcript message"
-summary = "A chosen request_user_input answer becomes the person's own message and a pinned jump target, rebuilt on resume."
+summary = "Your answer appears as your own message under the question. You can jump back to it even after /resume."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -908,7 +928,7 @@ owner = "crates/tui/src/tui/ui/human_requests.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Sign in with codewhale login or /login. Opt in to device approval for short-lived access to account models."
+summary = "Sign in with codewhale login or /login; /connect adds any other model. Device approval is opt-in for account models."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"
@@ -925,7 +945,7 @@ owner = "crates/account-cli/src/claude_org.rs"
 [[feature]]
 id = "account-computer-files"
 name = "Account computer files"
-summary = "Save computer files as account versions, restore with revision checks, and download verified bytes."
+summary = "Save file versions to your account, verify downloads and check the current revision before restoring over a file."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.2"
@@ -1013,7 +1033,7 @@ owner = "crates/tui/src/tui/work_surface/terminal.rs"
 [[feature]]
 id = "telemetry"
 name = "Telemetry"
-summary = "Usage counts tied to a random install id that changes every 90 days. Disclosed at first launch, with a saved off switch."
+summary = "Inspect pending reports or turn them off. Each report carries a random install id that changes every 90 days."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/TELEMETRY.md"
@@ -1047,9 +1067,19 @@ docs = "docs/HarmonyOS.md"
 owner = ".github/workflows/release-artifacts.yml"
 
 [[feature]]
+id = "mistral-vibe-sign-in"
+name = "Sign in with Mistral Vibe"
+summary = "Choose the installed Vibe agent or a Mistral API key in /connect mistral."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.6"
+docs = "docs/MISTRAL_VIBE.md"
+owner = "crates/tui/src/tui/provider_picker.rs"
+
+[[feature]]
 id = "chatgpt-plan-sign-in"
 name = "Sign in with ChatGPT"
-summary = "Official OAuth and the selected account catalog serve ChatGPT plan requests, with distinct token-verification errors."
+summary = "Use /connect openai-codex to sign in with OAuth. The Runtime API reports whether ChatGPT confirmed sign-out."
 status = "experimental"
 surfaces = { tui = "preview", api = "partial", web = "none" }
 since = "0.10.1"
@@ -1068,13 +1098,13 @@ owner = "crates/plugins/src/providers.rs"
 
 [[feature]]
 id = "orcarouter-sign-in"
-name = "Sign in with OrcaRouter"
-summary = "OrcaRouter provider: sk-orca- API key or OAuth 2.0 + PKCE sign-in, plus a live chat model catalog."
+name = "Browser sign-in for API keys"
+summary = "/connect openrouter or orcarouter: paste an API key, or sign in with your browser and Codewhale gets one."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview", web = "none" }
 since = "0.10.1"
 docs = "docs/PROVIDERS.md"
-owner = "crates/runtime/src/oauth.rs"
+owner = "crates/runtime/src/oauth/key_sign_in.rs"
 
 # Community marketing website, separate from the Runtime's local web client.
 [[feature]]
@@ -1100,7 +1130,7 @@ owner = "crates/engine/src/whale_soul.rs"
 [[feature]]
 id = "profile-constitution"
 name = "Profile constitution"
-summary = "The Engine previews account preferences per turn and checks profile identity for temporary plugin access."
+summary = "Each turn can use a snapshot of your account preferences that stays the same across retries and compaction."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"
@@ -1139,7 +1169,7 @@ owner = "crates/engine/src/project_context/budget.rs"
 [[feature]]
 id = "github-action-review"
 name = "GitHub Action review"
-summary = "Generate pinned workflows for automatic or authorized mention reviews; publish findings with recorded evidence."
+summary = "Review pull requests automatically or with @codewhale review. The Action posts comments without approving changes."
 status = "experimental"
 since = "0.10.1"
 surfaces = { tui = "preview" }
@@ -1247,12 +1277,62 @@ owner = "crates/app-server/src/runtime_api/customizations.rs"
 [[feature]]
 id = "session-roles"
 name = "Session roles"
-summary = "Gives a conversation a named role as recorded guidance; it never changes permissions."
+summary = "Choose a role such as code reviewer at the start of a chat. It guides the conversation without changing permissions."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.6"
 docs = "docs/SESSION_ROLES.md"
 owner = "crates/engine/src/session_roles.rs"
+
+[[feature]]
+id = "account-settings-sync"
+name = "Account settings sync"
+summary = "Theme, language and model choices can follow your account once the service supports it. Off until you say yes."
+status = "experimental"
+surfaces = { tui = "preview" }
+since = "0.10.6"
+docs = "docs/ACCOUNT.md#settings-sync"
+owner = "crates/account-cli/src/settings_sync.rs"
+
+[[feature]]
+id = "thread-remote-control"
+name = "Remote Control for a conversation"
+summary = "Preview: follow a conversation on a linked device and turn remote approvals on or off separately."
+status = "experimental"
+surfaces = { api = "preview" }
+since = "0.10.6"
+docs = "docs/RUNTIME_API.md#remote-control-for-one-conversation"
+owner = "crates/app-server/src/remote_control/threads.rs"
+
+[[feature]]
+id = "computer-remote-control"
+name = "Remote Control for a computer"
+summary = "Preview, once the service accepts this version: signed-in devices can start sessions in a computer's shared folders."
+status = "experimental"
+surfaces = { api = "preview" }
+since = "0.10.6"
+docs = "docs/RUNTIME_API.md#remote-control-for-the-whole-computer"
+owner = "crates/app-server/src/remote_control/computer.rs"
+
+[[feature]]
+id = "cloud-session-view"
+name = "Cloud conversation in the terminal"
+summary = "codewhale --cloud runs a conversation on a cloud computer in your account, and codewhale resume opens it again."
+status = "experimental"
+surfaces = { tui = "preview" }
+since = "0.10.6"
+docs = "docs/INSTALL.md"
+owner = "crates/tui/src/tui/thread_session.rs"
+
+[[feature]]
+id = "session-coordination"
+name = "Independent session coordination"
+summary = "Approve a local session handoff, queue a message or wait for a reply in the same account and workspace."
+status = "experimental"
+surfaces = { api = "partial" }
+since = "0.10.6"
+docs = "docs/TOOL_SURFACE.md#independent-session-coordination"
+owner = "crates/engine/src/runtime_threads/manager/session_coordination.rs"
 
 [[feature]]
 id = "website-model-list"

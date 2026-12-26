@@ -378,7 +378,7 @@ impl Engine {
         disallowed_tools: &[String],
         decision: Option<&super::HumanDecision>,
         account_fence: Option<&crate::profile_constitution::AccountFence>,
-        always_binding: Option<u64>,
+        binding: crate::mcp::McpCallBinding,
         delegated: Option<Arc<crate::mcp::DelegatedMcpRead>>,
     ) -> Result<RichToolResult, ToolError> {
         Self::execute_mcp_tool_with_pool_and_cancel(
@@ -389,7 +389,7 @@ impl Engine {
             disallowed_tools,
             decision,
             account_fence,
-            always_binding,
+            binding,
             delegated,
             None,
         )
@@ -405,7 +405,7 @@ impl Engine {
         disallowed_tools: &[String],
         decision: Option<&super::HumanDecision>,
         account_fence: Option<&crate::profile_constitution::AccountFence>,
-        always_binding: Option<u64>,
+        binding: crate::mcp::McpCallBinding,
         delegated: Option<Arc<crate::mcp::DelegatedMcpRead>>,
         cancel_token: Option<&CancellationToken>,
     ) -> Result<RichToolResult, ToolError> {
@@ -484,9 +484,10 @@ impl Engine {
             input,
             disallowed_tools,
             decision,
+            binding.sign_in,
             cancel,
             |pool| {
-                if let Some(expected) = always_binding {
+                if let Some(expected) = binding.always {
                     if let Err(error) = pool.refresh_config_if_changed() {
                         reload_error = Some(error.to_string());
                         anyhow::bail!("MCP configuration could not be reloaded");
@@ -512,6 +513,9 @@ impl Engine {
         match result {
             Ok(result) => {
                 Ok(crate::tools::registry::mcp_result_to_bounded_rich_tool_result(result))
+            }
+            Err(error) if error.is::<crate::mcp::McpSignInChanged>() => {
+                Err(ToolError::permission_denied(error.to_string()))
             }
             Err(error) => {
                 // A credential the server stopped accepting mid-session
@@ -898,7 +902,8 @@ impl Engine {
                         account_fence,
                         context_override
                             .as_ref()
-                            .and_then(|context| context.mcp_always_binding),
+                            .map(|context| context.mcp_binding)
+                            .unwrap_or_default(),
                         child_mcp_call
                             .as_ref()
                             .and_then(|_| registry?.delegated_mcp_read(&tool_name)),
@@ -974,6 +979,15 @@ impl Engine {
         if tool_name == "memory_search" {
             telemetry.bump(codewhale_telemetry::Counter::MemorySearch);
         }
+        codewhale_telemetry::local::tool_finished(
+            &tool_name,
+            dispatch == "mcp",
+            match &outcome {
+                Ok(result) if result.result.success => codewhale_telemetry::ToolEnd::Ok,
+                Err(ToolError::Cancelled { .. }) => codewhale_telemetry::ToolEnd::Cancelled,
+                _ => codewhale_telemetry::ToolEnd::Failed,
+            },
+        );
         match &outcome {
             Ok(result) => {
                 tracing::debug!(

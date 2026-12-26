@@ -521,6 +521,8 @@ pub struct StoredMcpOAuthTokens {
     pub expires_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<McpOAuthAccount>,
+    #[serde(default)]
+    pub sign_in: u64,
 }
 
 impl PartialEq for StoredMcpOAuthTokens {
@@ -531,6 +533,7 @@ impl PartialEq for StoredMcpOAuthTokens {
             || self.binding != other.binding
             || self.expires_at != other.expires_at
             || self.account != other.account
+            || self.sign_in != other.sign_in
         {
             return false;
         }
@@ -570,6 +573,7 @@ struct McpOAuthRuntimeInner {
     server_name: String,
     url: String,
     binding: McpOAuthBinding,
+    sign_in: u64,
     configured_client_id: Option<String>,
     manager: Arc<Mutex<AuthorizationManager>>,
     last_tokens: Mutex<Option<StoredMcpOAuthTokens>>,
@@ -1034,6 +1038,7 @@ impl McpOAuthRuntime {
                 server_name: server_name.to_string(),
                 url: url.to_string(),
                 binding,
+                sign_in: tokens.sign_in,
                 configured_client_id: configured_client_id.map(str::to_owned),
                 manager: Arc::new(Mutex::new(manager)),
                 last_tokens: Mutex::new(Some(tokens)),
@@ -1043,11 +1048,15 @@ impl McpOAuthRuntime {
         })
     }
 
+    pub(super) fn sign_in(&self) -> u64 {
+        self.inner.sign_in
+    }
+
     pub async fn authorization_header(&self) -> Result<Option<String>> {
         self.refresh_if_needed().await?;
         // Never send a credential the provider already rejected; the request
         // goes out unauthenticated and the server's 401 drives the reactive
-        // refresh, which adopts a peer's login or reports auth-required.
+        // refresh, which adopts a peer's refresh or reports auth-required.
         if self.is_invalidated().await {
             return Ok(None);
         }
@@ -1103,9 +1112,9 @@ impl McpOAuthRuntime {
         // A credential the provider definitively rejected is never replayed:
         // the `AuthorizationManager` still holds it, but every later refresh
         // with that grant is a guaranteed `invalid_grant`. The only way back
-        // is a credential another process stored since (a completed login),
-        // so adopt that when present and otherwise report auth-required
-        // without touching the token endpoint.
+        // is a credential a peer refreshed and stored since, so adopt that
+        // when present and otherwise report auth-required without touching
+        // the token endpoint. A new sign-in needs a new connection.
         if self.is_invalidated().await {
             if !self.adopt_rotated_on_disk_tokens().await? {
                 let reason = self
@@ -1141,9 +1150,9 @@ impl McpOAuthRuntime {
             Err(err) => err,
         };
         // Refresh-race tolerance: another codewhale process sharing this token
-        // store (a concurrent `mcp login`, or a peer session's refresh) may
-        // have rotated the credential after this runtime loaded its copy, and
-        // single-use refresh tokens then fail here with `invalid_grant`.
+        // store (a peer session's refresh) may have rotated the credential
+        // after this runtime loaded its copy, and single-use refresh tokens
+        // then fail here with `invalid_grant`.
         // Re-read the store once; when the on-disk credential changed, adopt
         // it — using it directly while fresh, or retrying the refresh exactly
         // once with the rotated grant — before surfacing failure. When the
@@ -1214,6 +1223,10 @@ impl McpOAuthRuntime {
                 && stored.binding.as_ref() == Some(&self.inner.binding),
             "Stored MCP credential requires OAuth reauthentication: server, issuer or resource changed"
         );
+        anyhow::ensure!(
+            stored.sign_in == self.inner.sign_in,
+            "Stored MCP credential requires OAuth reauthentication: a different sign-in replaced it"
+        );
         if let Some(client_id) = self.inner.configured_client_id.as_deref() {
             anyhow::ensure!(
                 stored.client_id == client_id,
@@ -1232,11 +1245,11 @@ impl McpOAuthRuntime {
     /// definitively rejected it. Never deletes a newer durable winner: when
     /// the on-disk credential no longer matches the one we hold, another
     /// process rotated it after our copy loaded, and that credential — not
-    /// ours — is the one the next connect must try. The manager is rebuilt
-    /// around that winner exactly like initial construction; remembering
-    /// the rotated token while keeping our dead grant would make the next
-    /// `invalid_grant` compare an "unchanged" store and delete the newer
-    /// valid credential.
+    /// ours — is the one the next connect must try. A winner from the same
+    /// sign-in is rebuilt into the manager exactly like initial
+    /// construction; remembering the rotated token while keeping our dead
+    /// grant would make the next `invalid_grant` compare an "unchanged"
+    /// store and delete the newer valid credential.
     ///
     /// The comparison and the delete are one step under the secret store's
     /// entry lock (the same lock every save takes), so a login that lands
@@ -1292,6 +1305,7 @@ impl McpOAuthRuntime {
         };
         let account = last.as_ref().and_then(|previous| previous.account.clone());
         let stored = StoredMcpOAuthTokens {
+            sign_in: self.inner.sign_in,
             server_name: self.inner.server_name.clone(),
             url: self.inner.url.clone(),
             client_id,
@@ -2557,6 +2571,7 @@ impl OauthLoginFlow {
                 expires_at: compute_expires_at_millis(&credentials),
                 token_response: WrappedOAuthTokenResponse(credentials),
                 account,
+                sign_in: uuid::Uuid::new_v4().as_u128() as u64,
             };
             save_oauth_tokens(&stored)
         }

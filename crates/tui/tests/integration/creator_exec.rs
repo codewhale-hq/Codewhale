@@ -339,7 +339,7 @@ fn run_exec_binary(
     exec_args: &[&str],
 ) -> std::process::Output {
     let mut command = Command::new(crate::binary::codewhale());
-    command.env_clear();
+    command.env_clear().env("CODEWHALE_TELEMETRY", "0");
     for key in [
         "PATHEXT",
         "SystemRoot",
@@ -415,7 +415,6 @@ fn run_exec_binary(
         .env("CODEWHALE_MODEL", TEST_MODEL)
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
         .env("RUST_LOG", "warn")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

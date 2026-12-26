@@ -5,6 +5,8 @@ use codewhale_command_contract::handler::{CommandCapabilities, CommandContexts, 
 use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
 
 use crate::commands::CommandResult;
+use crate::commands::groups::plugins::overview;
+use crate::commands::groups::plugins::render::ReviewTextContext;
 use crate::tui::app::{AppAction, McpUiAction};
 
 const GITHUB_MCP_URL: &str = "https://api.githubcopilot.com/mcp/";
@@ -16,7 +18,7 @@ const CONTAINER_USE_SOURCE: &str = "https://github.com/dagger/container-use";
 pub(in crate::commands) const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "mcp",
     aliases: &["mcps"],
-    usage: "/mcp [init|review|approve <digest>|revoke|import|import approve <name>|import decline <name>|recommendations|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|retry <name>|reconnect <name>|switch-account <name>|doctor|validate|restart|reload]",
+    usage: "/mcp [init|review|approve <digest>|revoke|import|import approve <name>|import decline <name>|recommendations [id]|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|retry <name>|reconnect <name>|switch-account <name>|doctor|validate|restart|reload]",
     description_key: "cmd_mcp_description",
 };
 
@@ -69,7 +71,13 @@ fn mcp(presentation: &mut dyn CommandPresentationContext, args: Option<&str>) ->
         },
         "revoke" => CommandResult::action(AppAction::Mcp(McpUiAction::ProjectRevoke)),
         "recommend" | "recommended" | "recommendations" => {
-            CommandResult::message(recommended_mcp_text(presentation))
+            match parts
+                .next()
+                .and_then(|id| recommended_browser(id, cfg!(windows)))
+            {
+                Some(browser) => review_recommended_browser(presentation, &browser),
+                None => CommandResult::message(recommended_mcp_text(presentation)),
+            }
         }
         "add" => parse_add(presentation, parts.collect()),
         "enable" => match parse_name(parts.next(), "Usage: /mcp enable <name>") {
@@ -150,7 +158,7 @@ fn mcp(presentation: &mut dyn CommandPresentationContext, args: Option<&str>) ->
         },
         "reload" | "restart" => CommandResult::action(AppAction::Mcp(McpUiAction::Reload)),
         _ => CommandResult::error(
-            "Usage: /mcp [init|review|approve <digest>|revoke|import|recommendations|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|login <name>|logout <name>|retry <name>|reconnect <name>|switch-account <name>|doctor|validate|restart|reload]",
+            "Usage: /mcp [init|review|approve <digest>|revoke|import|recommendations [id]|add recommended <id>|add stdio <name> <command> [args...]|add http <name> <url>|enable <name>|disable <name>|remove <name>|login <name>|logout <name>|retry <name>|reconnect <name>|switch-account <name>|doctor|validate|restart|reload]",
         ),
     }
 }
@@ -175,6 +183,15 @@ fn parse_add_for_platform(
         .first()
         .is_some_and(|part| part.eq_ignore_ascii_case("recommended"))
     {
+        if let [_, id] = parts.as_slice()
+            && let Some(browser) = recommended_browser(id, windows)
+        {
+            return CommandResult::action(AppAction::Mcp(McpUiAction::AddStdio {
+                name: browser.id.to_string(),
+                command: browser.program.to_string(),
+                args: browser.args.iter().map(|arg| (*arg).to_string()).collect(),
+            }));
+        }
         return match parts.as_slice() {
             [_, id] if id.eq_ignore_ascii_case("hugging-face") || id.eq_ignore_ascii_case("hf") => {
                 CommandResult::action(AppAction::Mcp(McpUiAction::AddHttp {
@@ -188,27 +205,6 @@ fn parse_add_for_platform(
                     name: "github".to_string(),
                     url: GITHUB_MCP_URL.to_string(),
                     transport: None,
-                }))
-            }
-            [_, id]
-                if id.eq_ignore_ascii_case("chrome-devtools")
-                    || id.eq_ignore_ascii_case("chrome") =>
-            {
-                CommandResult::action(AppAction::Mcp(McpUiAction::AddStdio {
-                    name: "chrome-devtools".to_string(),
-                    command: recommended_npx_command_for(windows).to_string(),
-                    args: vec!["-y".to_string(), CHROME_DEVTOOLS_MCP_PACKAGE.to_string()],
-                }))
-            }
-            [_, id] if id.eq_ignore_ascii_case("playwright") => {
-                CommandResult::action(AppAction::Mcp(McpUiAction::AddStdio {
-                    name: "playwright".to_string(),
-                    command: recommended_npx_command_for(windows).to_string(),
-                    args: vec![
-                        "-y".to_string(),
-                        PLAYWRIGHT_MCP_PACKAGE.to_string(),
-                        "--isolated".to_string(),
-                    ],
                 }))
             }
             [_, id]
@@ -288,33 +284,8 @@ fn recommended_mcp_text(presentation: &mut dyn CommandPresentationContext) -> St
                 "• github — GitHub's official remote MCP endpoint\n  endpoint: {GITHUB_MCP_URL}"
             )
         });
-    let chrome = presentation
-        .translate(
-            "mcp_recommendation_chrome",
-            &[
-                ("package", CHROME_DEVTOOLS_MCP_PACKAGE),
-                ("launcher", "npx/npx.cmd"),
-                ("restart_command", "/mcp restart"),
-                ("add_command", "/mcp add recommended chrome-devtools"),
-            ],
-        )
-        .unwrap_or_else(|_| {
-            format!("• chrome-devtools — official Chrome DevTools MCP via pinned npm package\n  package: {CHROME_DEVTOOLS_MCP_PACKAGE}")
-        });
-    let playwright = presentation
-        .translate(
-            "mcp_recommendation_playwright",
-            &[
-                ("package", PLAYWRIGHT_MCP_PACKAGE),
-                ("source", PLAYWRIGHT_MCP_SOURCE),
-                ("launcher", "npx/npx.cmd"),
-                ("restart_command", "/mcp restart"),
-                ("add_command", "/mcp add recommended playwright"),
-            ],
-        )
-        .unwrap_or_else(|_| {
-            format!("• playwright — Microsoft's official Playwright MCP via pinned npm package\n  package: {PLAYWRIGHT_MCP_PACKAGE}")
-        });
+    let chrome = chrome_text(presentation);
+    let playwright = playwright_text(presentation);
     let container_use = presentation
         .translate(
             "mcp_recommendation_container_use",
@@ -347,6 +318,137 @@ fn recommended_mcp_text(presentation: &mut dyn CommandPresentationContext) -> St
            /mcp import approve <name> — create managed connector after consent\n\
            /mcp import decline <name> — durable decline until source content changes\n\
          enabled=false is a hard block and will never import. Nothing is auto-imported."
+    )
+}
+
+fn chrome_text(presentation: &dyn CommandPresentationContext) -> String {
+    presentation
+        .translate(
+            "mcp_recommendation_chrome",
+            &[
+                ("package", CHROME_DEVTOOLS_MCP_PACKAGE),
+                ("launcher", "npx/npx.cmd"),
+                ("restart_command", "/mcp restart"),
+                ("add_command", "/mcp add recommended chrome-devtools"),
+            ],
+        )
+        .unwrap_or_else(|_| {
+            format!("• chrome-devtools — official Chrome DevTools MCP via pinned npm package\n  package: {CHROME_DEVTOOLS_MCP_PACKAGE}")
+        })
+}
+
+fn playwright_text(presentation: &dyn CommandPresentationContext) -> String {
+    presentation
+        .translate(
+            "mcp_recommendation_playwright",
+            &[
+                ("package", PLAYWRIGHT_MCP_PACKAGE),
+                ("source", PLAYWRIGHT_MCP_SOURCE),
+                ("launcher", "npx/npx.cmd"),
+                ("restart_command", "/mcp restart"),
+                ("add_command", "/mcp add recommended playwright"),
+            ],
+        )
+        .unwrap_or_else(|_| {
+            format!("• playwright — Microsoft's official Playwright MCP via pinned npm package\n  package: {PLAYWRIGHT_MCP_PACKAGE}")
+        })
+}
+
+struct RecommendedBrowser {
+    id: &'static str,
+    name: &'static str,
+    author: &'static str,
+    about: &'static str,
+    access: &'static str,
+    program: &'static str,
+    args: &'static [&'static str],
+}
+
+fn recommended_browser(id: &str, windows: bool) -> Option<RecommendedBrowser> {
+    let program = recommended_npx_command_for(windows);
+    if id.eq_ignore_ascii_case("playwright") {
+        Some(RecommendedBrowser {
+            id: "playwright",
+            name: "Playwright Browser",
+            author: "Microsoft",
+            about: "cmd_plugin_page_about_playwright",
+            access: "cmd_plugin_page_connector_fresh_browser",
+            program,
+            args: &["-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated"],
+        })
+    } else if id.eq_ignore_ascii_case("chrome-devtools") || id.eq_ignore_ascii_case("chrome") {
+        Some(RecommendedBrowser {
+            id: "chrome-devtools",
+            name: "Chrome DevTools",
+            author: "Chrome DevTools",
+            about: "cmd_plugin_page_about_chrome",
+            access: "cmd_plugin_page_connector_browser",
+            program,
+            args: &["-y", CHROME_DEVTOOLS_MCP_PACKAGE],
+        })
+    } else {
+        None
+    }
+}
+
+fn review_recommended_browser(
+    presentation: &dyn CommandPresentationContext,
+    browser: &RecommendedBrowser,
+) -> CommandResult {
+    let context = ReviewTextContext::Plain;
+    let mut content = browser.name.to_string();
+    let purpose = [
+        overview::line(presentation, browser.about, &[]),
+        overview::line(
+            presentation,
+            "cmd_plugin_page_by_author",
+            &[("author", browser.author)],
+        ),
+    ];
+    overview::section(
+        presentation,
+        &mut content,
+        "cmd_plugin_page_what_it_does",
+        &purpose,
+    );
+    let program = overview::command_line(browser.program, browser.args.iter().copied(), context);
+    let access = [
+        overview::line(
+            presentation,
+            "cmd_plugin_page_starts_program",
+            &[("command", &program)],
+        ),
+        overview::line(presentation, "cmd_plugin_page_first_run_download", &[]),
+        overview::line(presentation, browser.access, &[]),
+        overview::line(presentation, "cmd_plugin_page_tool_approval", &[]),
+    ];
+    overview::section(
+        presentation,
+        &mut content,
+        "cmd_plugin_page_what_it_can_access",
+        &access,
+    );
+    let safety = overview::line(
+        presentation,
+        "mcp_recommendations_safety",
+        &[("restart_command", "/mcp restart")],
+    );
+    content.push_str("\n\n");
+    content.push_str(&safety);
+    let details = if browser.id == "playwright" {
+        playwright_text(presentation)
+    } else {
+        chrome_text(presentation)
+    };
+    let command = format!("/mcp add recommended {}", browser.id);
+    CommandResult::with_message_and_action(
+        format!("{content}\n\n{command}"),
+        AppAction::OpenCommandReview {
+            title: browser.name.to_string(),
+            content,
+            details: Some(details),
+            command,
+        },
     )
 }
 

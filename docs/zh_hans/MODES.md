@@ -42,7 +42,7 @@ Plan 会把命令执行类工具从交互式请求定义、可用的工具搜索
 ### Plan 与 Work
 
 - **Plan**：设计优先的提示方式。原语（primitive）的名称保持不变，仍是大家熟悉的那些，但运行时会集中拒绝文件修改和 shell 执行。只读检查与策略允许的研究仍然可用，包括延迟加载的 Web 搜索与抓取。Plan 回合成功结束时，只要回复非空，TUI 就会询问如何继续；纯文字的计划也算非空回复。四条可选路径是 Work（Ask）、Work（Accept Edits）、Work（Auto-Review）和继续规划。选择 Work 会把已批准的原文作为普通后续消息发送，并保留该回合已有的 To-dos；没有待办时追加一个待办的计划项，而不替换无关的工作。
-- **Work**（内部为 `agent`）：普通的多步执行。第一回合的工具箱包含 `read`、`write`、`edit`、`file_search`、`grep_files`、`bash`、`agent`、`todo_write`、`present` 和 `load_skill`，以及 `create_goal`、`get_goal`、`update_goal` 和 `task_shell_wait`，所以目标与后台 shell 控制无需先搜索即可使用。`permissions.toml` 里的权限规则必须使用规范名称 `read_file`、`write_file` 和 `edit_file`；用 `write` 或 `edit` 写的规则目前匹配不到任何东西。当请求属于一个持久的目标时，智能体会调用 `create_goal`；宿主从不根据措辞推断目标，契约也不得让模型以为可以这样做。审批、沙箱、仓库保护规则（repository law）和托管策略决定什么可以执行。
+- **Work**（内部为 `agent`）：普通的多步执行。第一回合的工具箱包含 `read`、`write`、`edit`、`list_dir`、`file_search`、`grep_files`、`bash`、`agent`、`todo_write`、`present` 和 `load_skill`，以及 `create_goal`。后续目标管理和后台 shell 工具会按需启用。`permissions.toml` 里的权限规则必须使用规范名称 `read_file`、`write_file` 和 `edit_file`；用 `write` 或 `edit` 写的规则目前匹配不到任何东西。智能体可以调用 `create_goal` 提议跨回合目标，经你确认后才会启动。审批、沙箱、仓库保护规则（repository law）和托管策略决定什么可以执行。
 - **Operate 已退役。** 它曾是带编排约定的 Work，而这份约定现在存在于每个会话的宪章中：把持久请求变成目标，保持计划可见，把独立工作扇出给并行子智能体，并让独立审查者尝试反驳非平凡的改动。保存的 `default_mode = "operate"` 会按 Work 加载并提示一次；Runtime API 中 `mode: "operate"` 的请求会以 `agent` 加默认姿态（Accept Edits）运行，每个进程记录一次提示，绝不报错。从旧 Operate 对话分叉出的智能体不会继承其约定。多智能体工作在所有模式下都通过 `agent`、`workflow` 和 `/fleet`进行。
 
 `Act` 和 `/mode act` 仍然是 Work 的兼容别名。保存的设置仍然规范化为内部值 `agent`。
@@ -82,9 +82,11 @@ Plan 会把命令执行类工具从交互式请求定义、可用的工具搜索
 
 快速的 `deepseek-v4-flash` / 关闭思考路径，在产品语言中叫 Fin。Fin 是用于路由、摘要、低成本子调用和协调工作的切入点；它不改变审批行为。
 
-编排类控制不会占据起始界面，但仍然可用：`/auto` 打开 Auto-Review，让智能体直接开工；`/goal` 跨回合保持同一个目标；`/workflow` 准备一个可重复的有序或扇出工作流。它们都可以直接调用，也可以在完整命令面板中搜索到，但不会固定在起始斜杠菜单、空闲欢迎页、页脚或默认 Hotbar 上。单独输入 `/` 会打开一个精简的、面向任务的起始命令集；完整清单请用 `/help` 或命令面板查看。
+编排类控制不会占据起始界面，但仍然可用：`/auto` 打开 Auto-Review，让智能体直接开工；`/goal` 跨回合保持同一个目标；`/workflow` 准备一个可重复的有序或扇出工作流。它们都可以直接调用，也可以在完整命令面板中搜索到，但不会固定在起始斜杠菜单、空闲欢迎页、页脚或默认 Hotbar 上。单独输入 `/` 时，列表以 `/fleet`、`/mode`、`/undo`、`/model` 和 `/help` 开头；输入 `team`、`parallel` 等日常英文词也能找到对应的命令。`/help` 先介绍 Codewhale 能做什么，然后依次列出示例、快捷键和全部命令。
 
-`/goal <objective>` 设置一个带可选 token 预算的会话目标，并让处于活动状态的目标作为 Work 上下文保持可见。当直接请求描述一个需要多于一回合才能完成的可验证最终状态时（"直到测试通过"、"让 X 端到端工作"），智能体也可以自己创建目标；此时它会显示一行回执，你可以用 `/goal pause` 暂停或 `/goal clear` 清除它。裸 `/goal` 显示进度（状态、已用时间、延续次数，以及没有回合运行时如何继续）；没有目标且还没有对话时，打印用法。`/goal pause` 停止目标延续而不改变目标，`/goal resume` 恢复并把目标送回回合中，`/goal complete` 标记完成，`/goal blocked` 标记受阻，`/goal clear` 移除它。目标状态不改变活动的 TUI 模式、权限姿态或模型路由。这与只控制模型和思考强度选择的 `--model auto` 仍然是两回事。
+新会话在你开始输入之前，会在输入框下方用一行文字说明当前权限设置的作用。按 `Shift+Tab` 切换权限时，这行文字会随之变化。如果你从未保存过权限设置，而且还没有保存过任何会话，第一次请求时还会说明一次 Codewhale 可以不经询问做什么。这行说明在请求开始时显示在你的消息下方，并留在对话中；即使关闭提示也会显示。如果第一次请求在 Plan 模式下运行、使用只对单个会话生效的权限，或受已配置的审批策略控制，这行说明会留到之后使用默认权限的请求再显示。
+
+`/goal <objective>` 设置一个带可选 token 预算的会话目标，并让处于活动状态的目标作为 Work 上下文保持可见。对于需要多个回合的任务，智能体可以提议目标。即使在 Full Access 下，也要等你确认目标和预算后才能启动。无人确认时，提议不会生效。你可以用 `/goal pause` 暂停，也可以用 `/goal clear` 清除目标。单独输入 `/goal` 显示进度（状态、已用时间、延续次数，以及没有回合运行时如何继续）；没有目标且还没有对话时，打印用法。`/goal pause` 停止目标延续而不改变目标，`/goal resume` 恢复并把目标送回回合中，`/goal complete` 标记完成，`/goal blocked` 标记受阻，`/goal clear` 移除它。目标状态不改变活动的 TUI 模式、权限姿态或模型路由。这与只控制模型和思考强度选择的 `--model auto` 仍然是两回事。
 
 工作流建立在同样的分离之上：目标可以让智能体持续工作，而 Workflow 为大规模扇出提供可重复的工作流和进度界面。在 UI 中，Workflow 运行应该作为主屏幕上的覆盖层显示，而不是作为 Plan 和 Work 旁边的另一个模式。
 
@@ -237,7 +239,9 @@ Kimi Code 在提交 [`1414d4602898f406e540b23342cb18db23ff9efc`](https://github.
 /trust on
 ```
 
-不带参数的 `/trust`（同 `/trust status`）只*报告*当前设置——不会启用任何东西。用 `/trust off` 再次限制访问。
+不带参数的 `/trust`（同 `/trust status`）只*报告*——不会启用任何东西。它会用两行分别显示此文件夹已保存的信任，以及本会话的文件访问。用 `/trust off` 再次限制访问。
+
+`/trust on --save` 会同时做两件事：在本会话中允许访问文件夹之外的文件，并保存对此文件夹的 `.env` 密钥、Fleet、项目技能、命令和上下文的信任。项目钩子和 MCP 服务器仍需要 `/hooks approve` 和 `/mcp approve`。
 
 Full Access 自动启用信任模式。
 
@@ -245,7 +249,7 @@ Full Access 自动启用信任模式。
 
 MCP 工具以 `mcp_<server>_<tool>` 暴露，走审批流程（Full Access 下跳过，但 Computer Use 同意、注册与脚本卡片例外）、`permissions.toml` 里的精确名称规则（不带 `path`），以及服务器上的 `enabled_tools`／`disabled_tools`。策略允许时，只读 MCP 辅助工具可以在 Ask 和 Auto-Review 中自动运行；可能有副作用的 MCP 工具需要审批。本地 stdio MCP 服务器以普通子进程运行，环境经过清理，外面没有操作系统沙箱包装器，Codewhale 也不拿 MCP 工具的参数去对照工作区边界、读取拒绝列表或仓库保护规则。在 Full Access 下，显式的 `deny` 规则与 `disabled_tools` 仍会阻断 MCP 工具，而仓库保护规则不适用于 MCP 工具。
 
-工具自带的 MCP 注解，只在其来源可信时才被采信。来自已审查且已启用插件的工具，如果声明了 `readOnlyHint: true`，就像内置的只读辅助工具一样运行，不弹提示。来自其他任何服务器的同样声明，在 Ask 与 Accept Edits 下不放宽任何东西；Auto-Review 只有在工具声明了 `readOnlyHint: true` 且未声明 `destructiveHint: true` 时才免询问审核者。未带任何注解的工具绝不会以这种方式获得批准，而针对该工具的显式 `deny` 或 `ask` 规则仍然优先。声明了 `destructiveHint: true` 的工具永远得不到这种放宽，即使来自已审查的插件也一样，其审批卡片会写明该服务器把它标记为破坏性。Full Access 仍会不经提示直接运行它，与其他本来会询问的工具一样。
+工具自带的 MCP 注解，只在其来源可信时才被采信。来自已审查且已启用插件的工具，如果声明了 `readOnlyHint: true`，就像内置的只读辅助工具一样运行，不弹提示。桌面应用自带的侧边浏览器中声明了同样内容的工具也是如此，但前提是 Engine 已验证该应用的签名注册；仅仅使用 `codewhale-browser` 这个名称的服务器不会获得这种信任。来自其他任何服务器的同样声明，在 Ask 与 Accept Edits 下不放宽任何东西；Auto-Review 只有在工具声明了 `readOnlyHint: true` 且未声明 `destructiveHint: true` 时才免询问审核者。未带任何注解的工具绝不会以这种方式获得批准，而针对该工具的显式 `deny` 或 `ask` 规则仍然优先。声明了 `destructiveHint: true` 的工具永远得不到这种放宽，即使来自已审查的插件也一样，其审批卡片会写明该服务器把它标记为破坏性。Full Access 仍会不经提示直接运行它，与其他本来会询问的工具一样。
 
 参见 [MCP.md](MCP.md)。
 
@@ -254,7 +258,7 @@ MCP 工具以 `mcp_<server>_<tool>` 暴露，走审批流程（Full Access 下�
 运行 `codewhale --help` 获取完整的规范列表。常见标志：
 
 - `-p, --prompt <TEXT>`：打开交互式会话，并把该提示词作为第一条消息提交；非交互式运行请使用 `codewhale exec`
-- `codewhale exec --auto --output-format stream-json <PROMPT>`：运行带工具的非交互式智能体，并为 harness 和后端封装层每行输出一个 JSON 对象。传入 `--json-schema <JSON|@file>`（不可与 `--agent` 同用）可对最终回复执行失败关闭校验：文本模式仅输出校验通过的 JSON，`--json` 和 `stream-json` 的 `metadata` 携带 `structured_output`，非法 JSON 或模式校验失败会以 `termination_reason: "unresolved"` 返回退出码 `1`。`--auto` 默认启用 Full Access（完全访问；没有 Codewhale shell 沙箱，开启信任模式）；加上 `--sandbox workspace-write` 可保留 shell 沙箱和文件工具的工作区限制，并关闭信任模式。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭；`external-sandbox` 依赖你自行提供的隔离。向模型提供工具的 exec 运行会在所有输出格式下保存。退出码：`0` 表示成功，`1` 表示失败。使用 `--json` 时，每次运行都会输出一个汇总对象，包括在调用模型之前就失败的运行：`success`、`status`、`termination_reason`、`stop_reason`（引擎的停止原因，未观察到时为 `null`）、`usage`（提供商未报告时为 `null`）、`usage_status`（`complete`、`partial` 或 `unreported`；当某个请求、某次被丢弃的结算或某个子智能体没有用量回执时为 `partial`）以及 `agents`（每个子智能体的 `id`、`model` 和 `usage`）。流式输出末尾的 `metadata` 事件携带 `usage_status`，观察到停止原因时携带 `stop_reason`，并省略提供商未报告的 token 计数；在回合开始之前就失败的运行改为输出一个 `error` 事件。网络和超时错误不能授权监督进程重复执行命令：原请求可能已经执行，或用户消息可能已经保存。流式输出末尾的 `metadata` 事件保留 `error_category` 供诊断使用，但它不是幂等性回执。
+- `codewhale exec --auto --output-format stream-json <PROMPT>`：运行带工具的非交互式智能体，并为 harness 和后端封装层每行输出一个 JSON 对象。传入 `--json-schema <JSON|@file>`（不可与 `--agent` 同用）可对最终回复执行失败关闭校验：文本模式仅输出校验通过的 JSON，`--json` 和 `stream-json` 的 `metadata` 携带 `structured_output`，非法 JSON 或模式校验失败会以 `termination_reason: "unresolved"` 返回退出码 `1`。`--auto` 默认启用 Full Access（完全访问；没有 Codewhale shell 沙箱，开启信任模式）；加上 `--sandbox workspace-write` 可保留 shell 沙箱和文件工具的工作区限制，并关闭信任模式。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭；`external-sandbox` 依赖你自行提供的隔离。`codewhale exec` 遵循[受管审批策略](CONFIGURATION.md#受管配置与需求managed-configuration-and-requirements)的方式与终端相同。向模型提供工具的 exec 运行会在所有输出格式下保存。退出码：`0` 表示成功，`1` 表示失败。使用 `--json` 时，每次运行都会输出一个汇总对象，包括在调用模型之前就失败的运行：`success`、`status`、`termination_reason`、`stop_reason`（引擎的停止原因，未观察到时为 `null`）、`usage`（提供商未报告时为 `null`）、`usage_status`（`complete`、`partial` 或 `unreported`；当某个请求、某次被丢弃的结算或某个子智能体没有用量回执时为 `partial`）以及 `agents`（每个子智能体的 `id`、`model` 和 `usage`）。流式输出末尾的 `metadata` 事件携带 `usage_status`，观察到停止原因时携带 `stop_reason`，并省略提供商未报告的 token 计数；在回合开始之前就失败的运行改为输出一个 `error` 事件。网络和超时错误不能授权监督进程重复执行命令：原请求可能已经执行，或用户消息可能已经保存。流式输出末尾的 `metadata` 事件保留 `error_category` 供诊断使用，但它不是幂等性回执。
 - 请把 exec 标志放在提示词前。以 `-` 开头的提示词需要先加上 `--`，例如 `codewhale exec -- "- explain this option"`。单独的 `-` 是字面文本。提示词之后出现的已知 exec 长标志（包括 `--flag=value`）会被拒绝，除非它们位于显式的 `--` 之后，此时才按字面提示词文本处理。
 - `codewhale exec --prompt-file <PATH>` / `cat prompt.txt | codewhale exec --prompt-file -`：从文件或 stdin 读取提示词而不是命令行参数，用于超过操作系统单个参数长度上限（Linux 约 128 KiB）的提示词。不能与位置参数形式的提示词同时使用，位置参数 `-` 按字面文本处理；`--parent-death-watch` 占用 stdin，因此 `--prompt-file -` 与它一起使用会被拒绝
 - `codewhale exec --atif-trajectory <PATH>`：写入一份原子性的 ATIF-v1.7 JSON 轨迹，内容包括未经截断的完整推理、从溢出产物中恢复的工具输出、每步 token 指标、压实标记，以及关联的子智能体轨迹。写入时机是每一步完成时，以及运行退出、报错、取消或 EOF 时。不能与 `--agent` 同用。

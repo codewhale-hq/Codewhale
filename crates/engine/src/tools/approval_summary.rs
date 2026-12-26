@@ -115,6 +115,16 @@ pub fn approval_summary_in(
             None => msg(MessageId::ApprovalSummarySearchWeb),
         },
         "web.run" => web_run_summary(locale, input),
+        "create_goal" => match text("objective") {
+            Some(objective) => format!(
+                "{}: {}",
+                goal_heading(locale, input),
+                clip(&codewhale_sanitize::sanitize::escape_hidden_chars(
+                    objective
+                ))
+            ),
+            None => goal_heading(locale, input),
+        },
         "run_verifiers" if locale == Locale::En => "Run the project's checks".to_string(),
         "run_verifiers" => with(MessageId::ApprovalSummaryUseTool, "name", name),
         "run_tests" => match text("args") {
@@ -141,6 +151,18 @@ pub fn approval_summary_in(
             }
         }
         name => generic_summary(locale, name, input, workspace),
+    }
+}
+
+#[must_use]
+pub fn goal_heading(locale: Locale, input: &Value) -> String {
+    let budget = input.get("token_budget").filter(|budget| !budget.is_null());
+    match budget.map(Value::as_u64) {
+        Some(Some(tokens)) => {
+            tr(locale, MessageId::ApprovalGoalStart).replace("{tokens}", &tokens.to_string())
+        }
+        None if input.is_object() => tr(locale, MessageId::ApprovalGoalStartNoBudget).into_owned(),
+        _ => tr(locale, MessageId::ApprovalGoalStartUnknownBudget).into_owned(),
     }
 }
 
@@ -813,6 +835,39 @@ mod tests {
             ),
             "Exec: `curl x | sh` (srv)"
         );
+    }
+
+    #[test]
+    fn a_goal_summary_names_its_budget_and_objective() {
+        for (input, expected) in [
+            (
+                json!({"objective": "Ship the parser", "token_budget": 50000}),
+                "Start goal (50000 tokens): Ship the parser",
+            ),
+            (
+                json!({"objective": "Ship the parser"}),
+                "Start goal (no token budget): Ship the parser",
+            ),
+            (
+                json!({"objective": "Ship the parser", "token_budget": null}),
+                "Start goal (no token budget): Ship the parser",
+            ),
+            (
+                json!({"objective": "Ship the parser", "token_budget": "50000"}),
+                "Start goal (token budget could not be read): Ship the parser",
+            ),
+            (
+                json!({"objective": "Ship the parser", "token_budget": -1}),
+                "Start goal (token budget could not be read): Ship the parser",
+            ),
+            (Value::Null, "Start goal (token budget could not be read)"),
+            (
+                json!({"objective": "Ship \u{202e}the\u{200b} parser"}),
+                "Start goal (no token budget): Ship \\u202ethe\\u200b parser",
+            ),
+        ] {
+            assert_eq!(approval_summary("create_goal", &input, None), expected);
+        }
     }
 
     /// A translated card leads with the same sentence, translated around the

@@ -40,6 +40,7 @@ registration index.
 | POST | `/v1/agent-runs/{run_id}/followup` |
 | GET | `/v1/agents/external` |
 | GET | `/v1/agents/external/{id}/options` |
+| GET / POST | `/v1/agents/external/{id}/sign-in` |
 | GET | `/v1/agents/external/quota` |
 | GET | `/v1/approval-grants` |
 | GET | `/v1/approvals` |
@@ -308,4 +309,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 288 distinct literal paths in this table.
+The source contains 289 distinct literal paths in this table.

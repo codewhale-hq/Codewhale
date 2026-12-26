@@ -3,6 +3,7 @@
 //!
 //! Moved verbatim out of `ui.rs`.
 
+pub(crate) use super::setup_backdrop::render;
 use super::window_reroot::{consume_window_reroot_event, record_window_reroot};
 use super::*;
 use crate::tui::infoline::{InfoLine, InfoSegment, InfoSegmentId, infoline_hitboxes};
@@ -87,6 +88,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     let quiet = app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet;
     let shows = |item: StatusItem| {
         app.status_items.contains(&item)
+            && (item == StatusItem::Model || app.cloud_thread.is_none())
             && (!quiet
                 || match item {
                     StatusItem::Model | StatusItem::ContextPercent => true,
@@ -99,6 +101,12 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     };
     let pct = info_context_percent(app);
     let context_label = app.tr(MessageId::InfoLineContext);
+    let context_value = format_context_percent_with_drop(
+        pct,
+        app.context_drop_notice,
+        crate::tui::color_compat::ascii_safe_enabled(),
+    );
+    let shows_context = shows(StatusItem::ContextPercent) && context_value != "0%";
 
     // Where this session writes (#6112): the workspace leaf and the branch
     // the next commit lands on. Both read cached state only — the branch
@@ -153,7 +161,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
         // A keyless first run carries a default model id but nothing can
         // answer it: the chip says "not connected", matching the launch
         // card's no-model line (U3), instead of naming a route that fails.
-        if model.is_empty() || app.onboarding_needs_api_key {
+        if model.is_empty() || (app.onboarding_needs_api_key && app.external_agent.is_none()) {
             segments.push(InfoSegment::new(
                 InfoSegmentId::Model,
                 app.tr(MessageId::StartupDefaultSubjectModel).as_ref(),
@@ -170,7 +178,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                     text: crate::tui::phase_strip::bare_model_reading(
                         model,
                         width,
-                        shows(StatusItem::ContextPercent).then_some((context_label.as_ref(), pct)),
+                        shows_context.then_some((context_label.as_ref(), pct)),
                     ),
                 }]
             });
@@ -181,18 +189,10 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
         }
     }
 
-    // The context reading: painted here and nowhere else, at every
-    // fullness. The 0.9.12 row went silent below 50% and left most of a
-    // session with no context signal at all (#5950); watching the number
-    // climb from 4% is the whole point of the reading. At the 80% cap the
-    // whole reading turns to the error token — it is the one fact on this
-    // row that becomes a problem rather than a status.
-    if shows(StatusItem::ContextPercent) {
-        let context_value = format_context_percent_with_drop(
-            pct,
-            app.context_drop_notice,
-            crate::tui::color_compat::ascii_safe_enabled(),
-        );
+    // The context reading: painted here and nowhere else, from 1% up, so the
+    // number is seen climbing (#5950). At the 80% cap the whole reading turns
+    // to the attention token.
+    if shows_context {
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
             context_label.as_ref(),
@@ -363,7 +363,7 @@ fn info_route_fields(
     tier: crate::tui::underwater::ShellTier,
     budget: usize,
 ) -> Option<Vec<crate::tui::phase_strip::RouteIdentityField>> {
-    if app.onboarding_needs_api_key {
+    if app.onboarding_needs_api_key && app.external_agent.is_none() {
         return None;
     }
     crate::tui::phase_strip::route_identity_fields(app, tier, budget)
@@ -981,6 +981,7 @@ pub(crate) fn build_preview_request_inputs(
         display: prompt.clone(),
         skill_instruction: app.active_skill.clone(),
         fleet_coordination: app.fleet_coordination_mode,
+        fleet_mission: None,
         skill_provenance: app.active_skill_provenance.clone(),
         extension_command: None,
         approved_plan: None,
@@ -1674,7 +1675,7 @@ pub(crate) fn build_pending_input_preview(app: &App) -> PendingInputPreview {
     preview
 }
 
-pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(u16, u16)> {
+pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(u16, u16)> {
     app.viewport.working_glow_visible = false;
     app.viewport.activity_sweep_visible = false;
     app.viewport.settle_flash_visible = false;
@@ -2507,7 +2508,7 @@ pub(crate) fn draw_app_frame_inner(
     if resized.is_some() {
         terminal.backend_mut().clear_forced_size();
     }
-    result
+    result.inspect(|_| super::trust_step::note_drawn(app))
 }
 
 /// End and flush the synchronized frame even when resizing or drawing fails.
@@ -2536,10 +2537,9 @@ where
 /// stays accurate even mid-stream (the streaming Assistant cell never
 /// counts as a user turn).
 pub(crate) fn count_user_history_cells(app: &App) -> usize {
-    app.history
-        .iter()
-        .filter(|cell| matches!(cell, HistoryCell::User { .. }))
-        .count()
+    let editable = app.cloud_thread.is_none();
+    let user = |cell: &&HistoryCell| editable && matches!(cell, HistoryCell::User { .. });
+    app.history.iter().filter(user).count()
 }
 
 /// Find the absolute index of the Nth-from-tail `HistoryCell::User` in
@@ -3181,7 +3181,6 @@ mod tests {
             ReasoningEffort::High,
             ReasoningEffort::XHigh,
             ReasoningEffort::Ultra,
-            ReasoningEffort::Auto,
             ReasoningEffort::Max,
         ] {
             app.reasoning_effort = effort;
@@ -3347,7 +3346,8 @@ mod tests {
         assert!(!row.contains("high"), "{row:?}");
 
         // First-party routes are unchanged: the tier label stays.
-        let app = app_with_context_percent(10);
+        let mut app = app_with_context_percent(10);
+        app.reasoning_effort = codewhale_engine::reasoning_preference::ReasoningEffort::High;
         let label = app
             .provable_reasoning_effort_label()
             .expect("a first-party route proves its tier");

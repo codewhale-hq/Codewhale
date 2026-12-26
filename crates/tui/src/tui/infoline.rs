@@ -24,7 +24,7 @@
 //!
 //! The context reading is painted here and only here — the posture bar above
 //! used to print the same percentage a second time from the same snapshot —
-//! and at every fullness, not only from 50% up (#5950).
+//! and at every fullness from 1% up (#5950).
 //!
 //! Shed order as width drops: cache, output count and billing tier, the help
 //! hint, then rate and TTFT, then cost and balance, followed by goal and update

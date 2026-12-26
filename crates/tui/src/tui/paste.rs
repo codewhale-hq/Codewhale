@@ -210,6 +210,7 @@ pub(crate) enum PasteSource<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PasteTarget {
+    TrustQuestion,
     TerminalPanel,
     HistorySearch,
     ProviderPicker,
@@ -234,7 +235,9 @@ const PENDING_PASTE_LIMIT: Duration = Duration::from_secs(15);
 const PENDING_PASTE_POLL: Duration = Duration::from_millis(16);
 
 fn paste_target(app: &App) -> PasteTarget {
-    if app.focus() == Focus::TerminalPanel && app.work_surface.last_area.is_some() {
+    if super::ui::trust_question_has_the_screen(app) {
+        PasteTarget::TrustQuestion
+    } else if app.focus() == Focus::TerminalPanel && app.work_surface.last_area.is_some() {
         PasteTarget::TerminalPanel
     } else if app.view_stack.top_kind() == Some(ModalKind::ProviderPicker) {
         PasteTarget::ProviderPicker
@@ -268,7 +271,7 @@ pub(crate) fn handle_paste(app: &mut App, source: PasteSource<'_>) -> bool {
             true
         }
         PasteSource::Shortcut => match target {
-            PasteTarget::TerminalPanel | PasteTarget::Modal => false,
+            PasteTarget::TrustQuestion | PasteTarget::TerminalPanel | PasteTarget::Modal => false,
             _ => {
                 request_clipboard(app, target, false, false);
                 true
@@ -381,6 +384,7 @@ fn finish_paste(
 
 fn deliver_text(app: &mut App, target: PasteTarget, text: &str) {
     match target {
+        PasteTarget::TrustQuestion => {}
         PasteTarget::TerminalPanel => {
             crate::tui::work_surface::handle_terminal_paste(app, text);
         }

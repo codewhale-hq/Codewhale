@@ -57,6 +57,7 @@ impl CommandPaletteEntry {
             ViewEvent::ExternalAgentSelected {
                 agent_id: agent_id.clone(),
                 agent_name: agent_name.clone(),
+                new_session: false,
             }
         } else {
             ViewEvent::CommandPaletteSelected {
@@ -533,7 +534,10 @@ fn build_mcp_entries(
     }
 
     for server in &snapshot.servers {
-        if server.enabled && server.error.is_some() {
+        if server.enabled
+            && server.error.is_some()
+            && codewhale_engine::mcp::is_safe_mcp_name(&server.name)
+        {
             entries.push(CommandPaletteEntry {
                 section: PaletteSection::Action,
                 label: format!("recover:mcp:{}", server.name),
@@ -2924,6 +2928,7 @@ mod tests {
             ViewAction::EmitAndClose(ViewEvent::ExternalAgentSelected {
                 agent_id,
                 agent_name,
+                new_session: false,
             }) if agent_id == "codex" && agent_name == "Codex"
         ));
     }

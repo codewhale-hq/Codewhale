@@ -1576,6 +1576,31 @@ fn provider_key_identity(
     Ok(identity)
 }
 
+pub(super) fn disconnect_chatgpt(
+    config: &parking_lot::RwLock<codewhale_runtime::config::Config>,
+    config_path: Option<&std::path::Path>,
+) -> Result<Option<bool>, ApiError> {
+    let confirmed =
+        codewhale_runtime::oauth::sign_out_of_chatgpt(config_path).map_err(|error| {
+            ApiError::internal(format!("ChatGPT could not be disconnected: {error}"))
+        })?;
+    config
+        .write()
+        .clear_codewhale_owned_chatgpt_oauth()
+        .map_err(|error| {
+            ApiError::conflict(format!("{error}{}", unconfirmed_sign_out(confirmed)))
+        })?;
+    Ok(confirmed)
+}
+
+fn unconfirmed_sign_out(confirmed: Option<bool>) -> &'static str {
+    if confirmed == Some(false) {
+        ". ChatGPT is signed out on this computer but did not confirm it; end the session in ChatGPT Settings"
+    } else {
+        ""
+    }
+}
+
 /// `DELETE /v1/providers/{id}/key` — remove a Codewhale-owned credential.
 ///
 /// Shares `PUT`'s credential-ownership checks: reporting "cleared" for a
@@ -1587,6 +1612,7 @@ pub(super) async fn clear_provider_key(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     tokio::task::spawn_blocking(move || {
@@ -1627,20 +1653,25 @@ pub(super) async fn clear_provider_key(
                 "backend": "memory",
             })));
         }
-        let kind = identity.provider;
-
         let secrets = codewhale_runtime::config::credential_secret_store().ok_or_else(|| {
             ApiError::internal("no credential store is available in this environment")
         })?;
 
+        let kind = identity.provider;
+        let remote_revoked = (kind == ProviderKind::OpenaiCodex)
+            .then(|| disconnect_chatgpt(&state.config, state.config_path.as_deref()))
+            .transpose()?
+            .flatten();
+        let unconfirmed = unconfirmed_sign_out(remote_revoked);
+
         let store_path = state.config_path.clone();
         let outcome = {
             let mut store = ConfigStore::load(store_path).map_err(|error| {
-                ApiError::internal(format!("config store unavailable: {error}"))
+                ApiError::internal(format!("config store unavailable: {error}{unconfirmed}"))
             })?;
             let mut credential_store =
                 codewhale_config::credentials::credential_metadata_store(&store)
-                    .map_err(|error| ApiError::internal(format!("credential store: {error}")))?;
+                    .map_err(|error| ApiError::internal(format!("credential store: {error}{unconfirmed}")))?;
             let target = credential_store.as_mut().unwrap_or(&mut store);
             let slot = codewhale_config::credentials::provider_slot(kind);
             codewhale_runtime::credentials::store::with_provider_write_lock(slot, || {
@@ -1649,7 +1680,7 @@ pub(super) async fn clear_provider_key(
             .map_err(|error| {
                 // Clear errors name slots and paths only; no key material can
                 // reach this message because none was read.
-                ApiError::internal(format!("credential clear failed: {error}"))
+                ApiError::internal(format!("credential clear failed: {error}{unconfirmed}"))
             })
         }?;
 
@@ -1662,15 +1693,22 @@ pub(super) async fn clear_provider_key(
             let mut config = state.config.write();
             config
                 .verify_provider_identity(&identity)
-                .map_err(ApiError::conflict)?;
+                .map_err(|error| ApiError::conflict(format!("{error}{unconfirmed}")))?;
             let entry = config
                 .provider_config_for_mut(&identity)
-                .map_err(|error| ApiError::conflict(error.to_string()))?;
+                .map_err(|error| ApiError::conflict(format!("{error}{unconfirmed}")))?;
             entry.api_key = None;
             if kind == ProviderKind::Xai {
                 entry.auth_mode = None;
                 entry.external_credentials = None;
                 entry.oauth_credential_generation = None;
+            }
+        }
+
+        if kind == ProviderKind::OpenaiCodex {
+            let signed_out = state.config.read().clone();
+            if let Err(error) = runtime.block_on(state.runtime_threads.reload_config(signed_out)) {
+                tracing::warn!(target: "codewhale::oauth", %error, "open chats keep their settings until the next reload");
             }
         }
 
@@ -1683,16 +1721,20 @@ pub(super) async fn clear_provider_key(
 
         if let Some(error) = outcome.secret_store_error {
             return Err(ApiError::internal(format!(
-                "the config entry was cleared, but the secret store refused to delete {}: {error}",
+                "the config entry was cleared, but the secret store refused to delete {}: {error}{unconfirmed}",
                 outcome.slot
             )));
         }
 
-        Ok(Json(json!({
+        let mut response = json!({
             "provider": identity.key,
             "cleared": true,
             "credentialState": credential_state,
-        })))
+        });
+        if let Some(revoked) = remote_revoked {
+            response["remoteRevoked"] = json!(revoked);
+        }
+        Ok(Json(response))
     })
     .await
     .map_err(|_| ApiError::internal("credential clear task failed"))?

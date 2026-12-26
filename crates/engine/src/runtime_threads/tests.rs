@@ -13,9 +13,8 @@ use codewhale_execpolicy::ApprovalMode;
 use codewhale_models::{SystemPrompt, ToolCaller};
 use codewhale_protocol::agent_mail::{
     AGENT_MAIL_EVENT_DELIVERED, AGENT_MAIL_EVENT_DELIVERING, AGENT_MAIL_EVENT_QUEUED,
-    AgentMailSendRequest,
+    AgentMailDeliveryMode, AgentMailSendRequest, AgentMailSender, AgentMailStatus,
 };
-use codewhale_protocol::agent_mail::{AgentMailDeliveryMode, AgentMailSender, AgentMailStatus};
 use codewhale_runtime::config::Config;
 use codewhale_runtime::runtime_policy::RuntimePolicyProjection;
 use std::time::{Duration, Instant};
@@ -3078,6 +3077,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         agent_preset: None,
         pull_request: None,
         session_role: None,
+        automatic_turns_ask: false,
         disallowed_tools: Vec::new(),
     }
 }
@@ -3474,7 +3474,7 @@ async fn explicit_local_thread_model_does_not_require_an_unrelated_default_catal
         .await
         .unwrap_err();
     assert!(
-        error.to_string().contains("no fresh model catalog"),
+        error.to_string().contains("Ollama isn't running"),
         "{error}"
     );
     let thread = manager
@@ -11878,59 +11878,6 @@ async fn start_turn_passes_effective_auto_approve_to_engine() -> Result<()> {
         })) => {
             assert!(auto_approve);
             assert_eq!(approval_mode, ApprovalMode::Bypass);
-        }
-        other => panic!("expected SendMessage op, got {other:?}"),
-    }
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn start_turn_can_override_thread_auto_approve_to_false() -> Result<()> {
-    let manager = test_manager(test_runtime_dir())?;
-    let thread = manager
-        .create_thread(CreateThreadRequest {
-            model: None,
-            workspace: None,
-            mode: None,
-            allow_shell: None,
-            trust_mode: None,
-            auto_approve: Some(true),
-            archived: false,
-            system_prompt: None,
-            task_id: None,
-            ..Default::default()
-        })
-        .await?;
-
-    let harness = install_mock_engine(&manager, &thread.id).await;
-    let mut rx_op = harness.rx_op;
-
-    let turn = manager
-        .start_turn(
-            &thread.id,
-            StartTurnRequest {
-                prompt: "disable approval".to_string(),
-                input_summary: None,
-                model: None,
-                mode: None,
-                allow_shell: None,
-                trust_mode: None,
-                auto_approve: Some(false),
-                ..Default::default()
-            },
-        )
-        .await?;
-    assert_eq!(turn.permission_posture.as_deref(), Some("accept_edits"));
-
-    match rx_op.recv().await {
-        Some(Op::SendMessage(TurnSpec {
-            auto_approve,
-            approval_mode,
-            ..
-        })) => {
-            assert!(!auto_approve);
-            assert_eq!(approval_mode, ApprovalMode::AcceptEdits);
         }
         other => panic!("expected SendMessage op, got {other:?}"),
     }
@@ -23062,11 +23009,15 @@ mod acp_hooks {
     }
 }
 
+mod ask_ceiling;
 mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod goal_adoption;
 mod item_index;
+mod linked_device_approvals;
 mod literal_auto;
+mod managed_policy;
 mod session_role;
 mod setup_offers;
 mod steer_images;

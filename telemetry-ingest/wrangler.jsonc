@@ -4,19 +4,45 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-04-01",
 
-  // Write-only ingest. One POST route, no assets, no KV, no D1, no queues, no
-  // cron. Nothing here reads back what was written; querying is the SQL API,
-  // authenticated with the owner's token, out of band. See README.md.
+  // Write-only ingest. One POST route, no assets, no KV, no queues, no cron.
+  // Storage is Analytics Engine rows plus additive daily totals in D1, and
+  // this Worker never reads either; querying is out of band, through the SQL
+  // API with the owner's token or the separate `telemetry-stats/` Worker. See
+  // README.md.
 
-  // Workers Analytics Engine is the only storage. The dataset is created
-  // implicitly on the first successful `writeDataPoint`, so there is no
-  // resource to provision ahead of the deploy.
+  // Analytics Engine datasets are created implicitly on the first successful
+  // `writeDataPoint`, so there is no resource to provision ahead of the
+  // deploy. `TELEMETRY` holds schema 1 to 6 event rows and schema 7 provider
+  // picker rows; `HEALTH` holds one payload-free row per ingest outcome. The
+  // D1 database is the exception: `TALLY` holds the schema 7 daily totals in
+  // the `exact_daily` table, which the `telemetry-stats/` Worker's migrations
+  // create, so there is no `migrations_dir` here. Its id is a placeholder, as
+  // it is in `telemetry-stats/wrangler.jsonc`, and must be the real one before
+  // a deploy. A Worker without this binding, or without
+  // `INGEST_RATE_LIMITER`, answers schema 7 with 503 and writes nothing.
+  // `LOCAL_VERSION_LINES` lists the released major.minor lines whose versions
+  // may be stored as a key; any other version is stored as `other`.
   "analytics_engine_datasets": [
     {
       "binding": "TELEMETRY",
       "dataset": "codewhale_telemetry"
+    },
+    {
+      "binding": "HEALTH",
+      "dataset": "codewhale_telemetry_health"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "TALLY",
+      "database_name": "codewhale-telemetry-stats",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+
+  "vars": {
+    "LOCAL_VERSION_LINES": "0.10,0.11"
+  },
 
   // Rate limiting without network addresses: `INGEST_RATE_LIMITER` enforces a
   // server-keyed per-location ceiling before parsing/delivery so rotating

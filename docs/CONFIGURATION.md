@@ -9,7 +9,8 @@ Codewhale reads a folder's `.env`, and uses the Fleet that folder selects, only
 when you trust the folder. In a folder you have not trusted, it names what it
 ignored at startup. To trust the folder, open Codewhale there, run
 `/trust on --save`, then start Codewhale again. Trusting the folder that holds
-the `.env` also covers work started in its subfolders. Your own Fleet selection, saved
+the `.env` also covers work started in its subfolders. `/trust on --save` also
+lets file tools reach files outside the folder for that session. Your own Fleet selection, saved
 keys, and exported variables work in every folder. `--no-project-config` ignores
 the folder's `.env` and Fleet selection, including for sub-agents.
 
@@ -42,6 +43,17 @@ session runs approved commands without the sandbox, except on hosts that run all
 tools through a tool launcher. An `external-sandbox` session relies on that
 outer sandbox.
 On a computer without an OS sandbox they run only in a Full Access session.
+
+In the sandbox, setup commands also keep the limits of the session's workspace,
+normally your main repository. They cannot read its `.env` and `.env.*` files
+(templates such as `.env.example` stay readable) or the files that `deny` in its
+`.codewhale/sandbox.toml` names. A command such as
+`cp "$CODEWHALE_REPO_ROOT/.env" .env` therefore does not copy your values. macOS
+refuses it. On Linux an empty stand-in covers the file, so depending on the
+command the setup stops with an error, or it reports success and leaves an empty
+`.env`. If a new worktree needs that file, create the worktree in a Full Access
+session, or take the copy out of the setup commands and copy the file yourself
+afterwards.
 
 In terminal `/settings`, select a row and press **F2** to read its effective and saved values, source, and storage path. For removable preferences, **Ctrl+R** clears the winning session override first. A second reset can remove the saved field from the active settings file. An explicitly saved default is removable. Settings controlled by policy, the environment, or the terminal identify their owner. Security changes use the dedicated permission and sandbox controls. Resetting a thinking preference restores the active configuration or route default. Fleet operator thinking identifies the selected Fleet as its owner.
 
@@ -490,12 +502,14 @@ Supported keys in the project overlay (top-level fields only):
 | `max_subagents` | clamp sub-agent concurrency for a constrained repo (clamped to 1..=128) |
 | `allow_shell` | `false` can disable shell access; `true` is ignored |
 
-In `/model`, highlight a model to see its actions. Click **Pin** or press
-**Shift+P** to keep it near the top of the picker. **Unpin** removes your
-personal pin. **Enter** uses the selected model and thinking level for the
-current session. Click **Set startup** or press **Shift+D** to apply the route
-and save it for future sessions. While filtering, use **Ctrl+P** to toggle
-the pin and **Alt+D** to set startup. The startup selection is stored in
+In `/model`, type to search, press **Enter** to use the highlighted model and
+thinking level for the current session, and press **?** to see every other key.
+Each line in that list can also be clicked. **Shift+P** pins the model near the
+top of the list, or removes your personal pin. **Shift+D** applies the route
+and saves it for future sessions; the saved model is marked "Used at startup".
+**Shift+W** opens the context window choices for the highlighted model. While
+searching, use **Ctrl+P** to toggle the pin, **Alt+D** to set startup and
+**Alt+W** for the context window. The startup selection is stored in
 `~/.codewhale/config.toml` and `settings.toml`. Shift+D on the model this
 project pins saves nothing, so one repo's choice never becomes the default in
 every other workspace; saving a different model notes that the project still
@@ -515,16 +529,18 @@ the key in the local secret store (a private file under `~/.codewhale/secrets/`
 by default; the OS keychain is an explicit option), rather than writing it
 into that config file. Legacy `~/.deepseek/config.toml` is migrated on first
 launch when needed. `codewhale --model deepseek-v4-flash` is forwarded to the
-TUI as `CODEWHALE_MODEL`. The dispatcher no longer writes `DEEPSEEK_*` twins;
+TUI as `CODEWHALE_MODEL`. With `--agent`, `--model` names one of that agent's
+own models and leaves your provider settings alone. The dispatcher no longer writes `DEEPSEEK_*` twins;
 a value you set yourself remains a legacy alias when its `CODEWHALE_*`
 equivalent is unset.
 
 ### Account provider keys
 
-`/connect` offers Connect on this computer, and Continue with Codewhale
-in 0.10.6 (see [Account](ACCOUNT.md)). The
-account path signs in and lists usable model connections reported by the
-account service. When none are ready, it offers retry or on-computer setup.
+`/connect` asks how you want to connect a model: sign in to Codewhale (see
+[Account](ACCOUNT.md)), use an account or API key you already have, or use a
+model on this computer. The Codewhale choice signs in and lists usable model
+connections reported by the account service. When none are ready, it offers
+retry or an account or API key you already have.
 Sign-in alone does not supply model access or change the selected model.
 Local provider keys and local models never need an account; use `/provider`
 or `codewhale auth set --provider <provider>` to manage them.
@@ -612,7 +628,9 @@ Import also rejects the non-portable authority classes omitted by export,
 including nested/camel/dotted credential keys and cookie headers. This keeps a
 hand-authored or remote bundle from reintroducing machine trust, local
 credential access, or automatically executable commands that a local export
-would refuse to carry. Structured tables are deep-merged: a portable model or
+would refuse to carry. The same rules apply to the settings inside each named
+profile, and an `extras` table is refused because its contents move to the top
+level of your config. Structured tables are deep-merged: a portable model or
 preference update does not erase target-local provider credentials, endpoints,
 hooks, or executable definitions that were deliberately omitted from the
 bundle. Arrays and scalar values still replace the corresponding portable
@@ -1363,9 +1381,10 @@ The `model-name hint` and `fallback` rungs still drive real budgets — the
 compaction trigger, the context meter, and the output reservation all use the
 number — but they are guesses, not capabilities anyone checked. Every surface
 that renders one of these windows appends `(unverified)` to its source label
-(the status line, the context-pressure message, `/status`, `/config`, and the
-model picker chip), so a window you did not configure and no provider reported
-can never read as a verified limit (#5239, #5441). The `context_window` and
+(the status line, the context-pressure message, `/status` and `/config`), and
+`/model` puts `~` before the size and says that it is an estimate when the
+model is highlighted, so a window you did not configure and no provider
+reported can never read as a verified limit (#5239, #5441). The `context_window` and
 `model_context_windows` provider-table keys above are the fix: a configured
 window is a hard override and renders as `configured` (or
 `configured (per-model)`) with no marker.
@@ -1529,7 +1548,9 @@ If a profile is selected but missing, codewhale exits with an error listing avai
 For local Ollama, omit `providers.ollama.model` to select a tag whose native
 catalog confirms completion support. `/provider ollama`, exec, and Runtime API
 default-model admission refresh that catalog; embedding-only catalogs have no
-automatic chat default. An explicit model keeps its exact tag.
+automatic chat default. An explicit model keeps its exact tag. Codewhale looks
+for Ollama only when you choose it, or when you run
+`codewhale doctor --probe-local`, which only reports what it finds.
 
 A loaded model's `/api/ps` context observation is usable for 60 seconds.
 `/api/show` reports the trained maximum, which does not establish the served
@@ -2086,11 +2107,12 @@ metacharacters in the pattern are matched literally.
 Repositories can ship policy in `<workspace>/.codewhale/hooks.toml`,
 using the same shape as the `[hooks]` table (top-level fields plus
 `[[hooks]]` entries). Project hooks are executable shell
-configuration, so Codewhale only loads them after the workspace has
-been trusted in user-owned config through the trust prompt or a
-`[projects."<workspace>"] trust_level = "trusted"` entry. Session
-`/trust on` mode does not enable repo-supplied hooks by itself.
-Once trusted, project hooks are appended after global
+configuration, so Codewhale only loads them after two steps. First, the
+workspace must be trusted in user-owned config through the trust prompt,
+`/trust on --save` or a `[projects."<workspace>"] trust_level = "trusted"`
+entry. Then you must approve the exact file: review it with `/hooks review`
+and run `/hooks approve <digest>`. Session `/trust on` mode does not enable
+repo-supplied hooks by itself. Once approved, project hooks are appended after global
 hooks from `config.toml`, so they run last and, for `updatedInput`,
 win ties. A malformed trusted project file logs a warning and startup
 falls back to global hooks only.
@@ -2592,6 +2614,8 @@ deferred follow-up.
   durable *opt-out*: it deletes the random install id, truncates buffered and
   dry-run events, and leaves a tombstone reasserted while the setting is false.
   It is a floor: `--telemetry true` and `CODEWHALE_TELEMETRY=1` lose to it.
+  `false` in the managed config, or in the profile Codewhale starts with, turns
+  counting off for those runs without deleting anything.
   Use `/settings` or `codewhale config set telemetry true` to turn counting
   back on explicitly for new sessions through the existing privacy transition. `CODEWHALE_TELEMETRY`
   (legacy alias `DEEPSEEK_TELEMETRY`) and `--telemetry false` provide a run-scoped
@@ -2616,6 +2640,11 @@ deferred follow-up.
   per process with `CODEWHALE_TELEMETRY_ENDPOINT` (legacy alias
   `DEEPSEEK_TELEMETRY_ENDPOINT`), where an empty value means the same "contact
   nobody". A repo-local `.codewhale/config.toml` cannot set it.
+- `telemetry_cohort` (string, optional): set to `internal` on a staff machine so
+  its usage counts are reported under the `internal` run class and never as
+  customer usage. No other value is recognised. Override per process with
+  `CODEWHALE_TELEMETRY_COHORT=internal`. A repo-local `.codewhale/config.toml`
+  and a workspace `.env` cannot set it.
 - `allow_shell` (bool, optional): in interactive TUI Agent sessions, omitting
   this keeps shell tools available with approval prompts; setting it to `false`
   hides shell tools. Headless, durable-task, and other noninteractive profiles
@@ -3607,7 +3636,14 @@ external notifications are muted. Action prompts use the selected UI language
 and retire when that request settles. Repeated live notices keep their first
 expiry; a later routine update does not hide an unresolved warning at completion.
 Optional plugin suggestion toasts and contextual tips share one session guidance
-budget. `/config contextual_tips off` hides those toasts while preserving
+budget: Codewhale volunteers at most one of them per session. A contextual tip is
+one line in the conversation after something you just did, such as a third
+approval, a turn longer than ten minutes or one that changed ten files, or an
+example `/fleet` prompt in the empty composer after file changes. Each tip stops
+for good after two showings or once you use what it names. Separately, the first
+failed MCP call of a session names `/mcp validate`. The example prompt
+appears only while `prompt_suggestion` is off.
+`/config contextual_tips off` hides all of them while preserving
 required notices and explicit plugin review requests. Add `--save` to keep it
 off and to stop Desktop agents from offering connector setup or plugin review,
 because Desktop reads the saved setting.
@@ -4292,6 +4328,8 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 
 If configured values violate requirements, startup fails with a descriptive error.
 
+`codewhale exec` follows a managed approval policy the same way the terminal does.
+
 Any `sandbox_denied_read_paths` set in managed (or user) configuration apply to
 Codewhale's built-in read-side tools (listed under the read deny-list above) and
 to sandboxed shell commands only. Full
@@ -4328,7 +4366,8 @@ APIs, local provider endpoints, or MCP processes, and they do not load a
 workspace credential `.env`. Use `--check-updates`,
 `--probe-api`, `--probe-local`, or `--probe-mcp` to opt into the corresponding
 live boundary; `--probe-local` may start a desktop-managed service such as
-Ollama. Only the explicit API/local probe paths may load workspace credential
+Ollama, and with no model connected it reports whether Ollama is running. Only
+the explicit API/local probe paths may load workspace credential
 `.env` values. Live flags conflict with `--json`, so machine-readable doctor
 output is always offline. Top-level keys include `version`, `paths`, `secret_backend`,
 `config_path`, `config_present`, `workspace`, `api_key.source`,
@@ -4496,6 +4535,10 @@ session files (`~/.codewhale/sessions/*.json` and their checkpoints) and
 Runtime API thread items (their text and tool metadata) do not store a
 credential-shaped value from tool output. With the confirmed opt-out above,
 tool output is stored as the model saw it.
+
+Sessions with an external agent are the exception: their tool, command and file
+change items are saved as the agent reported them. `codewhale doctor --full` and
+`codewhale sessions scrub-secrets` (below) check those items too.
 
 Not yet masked: large outputs spilled to `~/.codewhale/tool_outputs`, shell
 completion evidence artifacts, and tool-call *inputs* (for example a

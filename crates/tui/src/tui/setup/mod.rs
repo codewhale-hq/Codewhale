@@ -499,10 +499,10 @@ impl SetupRuntimeFacts {
             &readiness,
             codewhale_engine::provider_readiness::ResolvedProviderReadiness::SavedLastCheckFailed { .. }
         ) {
-            format!("{}; retry or open /provider", readiness.label())
+            format!("{}; retry or run /connect", readiness.label())
         } else if app.api_provider == codewhale_config::ProviderKind::OpenaiCodex {
             format!(
-                "{}; Sign in with ChatGPT via `codewhale auth chatgpt` or /provider setup openai-codex (subscription billing). Codex CLI import remains an explicit alternative.",
+                "{}; Sign in with ChatGPT via `codewhale auth chatgpt` or /connect openai-codex (subscription billing). Codex CLI import remains an explicit alternative.",
                 readiness.label()
             )
         } else if let Some(url) = codewhale_runtime::config::credential_help_for_provider_route(
@@ -512,12 +512,12 @@ impl SetupRuntimeFacts {
         .credential_url
         {
             format!(
-                "{}; credentials: {url}; open /provider to repair the route",
+                "{}; credentials: {url}; run /connect to repair the route",
                 readiness.label()
             )
         } else {
             format!(
-                "{}; {}; open /provider to repair the route",
+                "{}; {}; run /connect to repair the route",
                 readiness.label(),
                 codewhale_runtime::config::credential_help_for_provider_route(
                     app.api_provider,

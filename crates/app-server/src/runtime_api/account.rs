@@ -90,6 +90,17 @@ pub(super) async fn status_receipt(state: RuntimeApiState) -> Result<Value, ApiE
         .map_err(|_| ApiError::internal("Codewhale account operation failed"))?
 }
 
+pub(super) fn signed_in_account(state: &RuntimeApiState) -> Option<String> {
+    let status = client(state).ok()?.status().ok()?.account;
+    matches!(
+        status.state,
+        codewhale_secrets::account::AccountSessionState::Authenticated
+            | codewhale_secrets::account::AccountSessionState::OfflineCached
+    )
+    .then_some(status.account_id)
+    .flatten()
+}
+
 async fn status(State(state): State<RuntimeApiState>) -> Result<Response, ApiError> {
     Ok(Json(status_receipt(state).await?).into_response())
 }

@@ -626,7 +626,7 @@ impl RuntimeThreadManager {
                 StartTurnRequest {
                     account_model_owner: None,
                     profile_constitution: None,
-                    expected_workspace: None,
+                    expected_workspace: Some(thread.workspace.clone()),
                     max_output_tokens: None,
                     prompt,
                     images: Vec::new(),
@@ -641,10 +641,7 @@ impl RuntimeThreadManager {
                     trust_mode: None,
                     auto_approve: None,
                     dynamic_tools: Vec::new(),
-                    environment_id: None,
-                    model_provider: None,
-                    model_provider_id: None,
-                    user_command: None,
+                    ..StartTurnRequest::default()
                 },
                 RuntimeTurnInputSource::AgentMail {
                     message_id: message_id.to_string(),

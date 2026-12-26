@@ -1744,7 +1744,7 @@ mod tests {
             ("gpt-6.2-sol", 1_050_000, 128_000),
             ("gpt-6.3-astra", 1_050_000, 128_000),
             ("muse-ember-1.0", 1_048_576, 524_288),
-            ("meta/muse-ember-1.1:free", 1_048_576, 524_288),
+            ("meta/muse-ember-1.1", 1_048_576, 524_288),
         ] {
             assert_eq!(context_window_for_model(model), Some(context), "{model}");
             assert_eq!(max_output_tokens_for_model(model), Some(output), "{model}");

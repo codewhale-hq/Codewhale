@@ -95,6 +95,13 @@ This check leaves files that already exceed the limit untouched.
 
 Codewhale is helpful about plugins, not pushy. The rules:
 
+- **The Plugins screen starts with what you have.** The filters are Installed,
+  Marketplace, Skills, Connectors, Hooks and Command. Below your own plugins,
+  Installed can list up to three things to add: Computer Use, Playwright and
+  Chrome DevTools. It leaves out anything you already have or asked not to see,
+  and links to the full Marketplace. Choosing one shows what it does and what
+  it can access. Nothing is downloaded or added until you confirm. Marketplace
+  rows name the author and say why something can't be installed.
 - **One proactive surface.** In the terminal, sending a task can show one quiet
   toast when the prompt matches an installed-but-idle plugin or a catalog
   candidate you do not have yet, for example `/plugin trust supabase` or
@@ -224,6 +231,39 @@ This is a compatible subset: hooks, LSP declarations, custom MCP file paths, and
 plugin is installed. Installing a remote MCP declaration does not complete its
 authentication. Plugin-contributed remote servers retain the existing explicit
 credential requirements; this importer does not enable plugin OAuth.
+
+## What a plugin page shows
+
+Opening a plugin, or reviewing it before you trust it, shows two pages. Use the
+left and right arrow keys to move between them. The title shows which page you
+are on, and the keys at the bottom name the other page.
+
+- **Page one** is in plain words: what the plugin does, what it adds, what it
+  can access and its status. It lists every program it starts, with the exact
+  arguments, every address it connects to, and the names of the environment
+  variables it reads or sends. Values are never shown. If a connector limits its
+  tools, the page names them. Anything the plugin asks for that isn't used right
+  now says so. If Codewhale found problems, or the plugin host could not run the
+  plugin, the page says how many problems there are.
+- **Page two**, Technical details, has the hashes, ids, source and paths, the
+  full text of any problems, recent plugin host messages, the names of settings
+  you configured, and connector settings such as timeouts and whether a
+  connector is required.
+
+`/plugin show <name>` prints page one, and `/plugin show <name> details` prints
+the full technical text. The confirmation command is the same on both pages, and
+you still press `y` twice to confirm. `codewhale plugins show` and its `--json`
+output keep their technical form. The shell wording changed only for Agent Teams:
+until you review it yourself, `codewhale plugins list`, `codewhale plugins show`
+and the `review` text in `show --json` say it "comes with Codewhale" instead of
+naming an unrecorded reviewer. The `list --json` fields are unchanged.
+
+`/plugin marketplace preview` on a plugin you already trust shows its page and
+asks for nothing, so looking at a running plugin leaves it on.
+
+Agent Teams comes with Codewhale and is on by default, so its page says that
+instead of naming a reviewer. It needs the plugin host. While the host is off,
+Agent Teams does not run and its row says so.
 
 ## The guided flow
 

@@ -2131,6 +2131,7 @@ pub(crate) enum ContextMenuOutcome {
         path: std::path::PathBuf,
         line: u32,
     },
+    ModelPicker,
 }
 
 /// Apply a context-menu action to `App`. Terminal work comes back as an
@@ -2180,6 +2181,8 @@ pub(crate) fn apply_context_menu_action(
         ContextMenuAction::Row(action) => {
             outcome = ContextMenuOutcome::Events(apply_sidebar_row_action(app, action));
         }
+        ContextMenuAction::Dismiss => {}
+        ContextMenuAction::CodewhaleModelPicker => outcome = ContextMenuOutcome::ModelPicker,
         ContextMenuAction::Extension { item_id, verb } => {
             match app.view_stack.extensions_menu_action(&item_id, verb) {
                 Some(events) => outcome = ContextMenuOutcome::Events(events),
@@ -2200,9 +2203,7 @@ pub(crate) fn apply_context_menu_action(
                 app.show_copy_notice(receipt, StatusToastLevel::Error, App::STICKY_ERROR_TTL_MS);
             }
         },
-        ContextMenuAction::ToggleWindowPin => {
-            crate::tui::window_control::toggle_pin(app);
-        }
+        ContextMenuAction::ToggleWindowPin => crate::tui::window_control::toggle_pin(app),
         ContextMenuAction::OpenCommandPalette => {
             codewhale_telemetry::session_counters()
                 .bump(codewhale_telemetry::Counter::CommandPaletteOpen);
@@ -2219,12 +2220,9 @@ pub(crate) fn apply_context_menu_action(
                 ),
             ));
         }
-        ContextMenuAction::OpenContextInspector => {
-            open_context_inspector(app);
-        }
+        ContextMenuAction::OpenContextInspector => open_context_inspector(app),
         ContextMenuAction::OpenHelp => {
-            let help =
-                HelpView::new_for_app(app, false).with_groups_expanded(app.help_expand_groups);
+            let help = HelpView::new_for_app(app).with_groups_expanded(app.help_expand_groups);
             app.view_stack.push(help);
         }
         ContextMenuAction::OpenFileAtLine { path, line } => {
@@ -2529,6 +2527,7 @@ pub(crate) fn copy_failed_receipt(app: &App, error: impl std::fmt::Display) -> S
 /// clipboard confirmed the copy; an OSC 52 / tmux copy is never confirmed,
 /// so the text stays and the receipt says why.
 pub(crate) fn cut_selection(app: &mut App) {
+    app.auto_expand_oversized_paste();
     let sel = app.selected_text();
     if sel.is_empty() {
         return;

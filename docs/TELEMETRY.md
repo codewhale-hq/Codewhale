@@ -14,14 +14,14 @@ Read the disclosure with `codewhale config telemetry`. Turn usage off in
 `/settings` or run `codewhale config set telemetry false`. Turning it back on
 in Settings or with `codewhale config set telemetry true` updates the existing
 durable preference and privacy records for new sessions. The compatibility
-command `codewhale config telemetry --accept-notice 5` remains available, but
+command `codewhale config telemetry --accept-notice 6` remains available, but
 is not required for a fresh installation. Collection never includes work content or credentials.
 
 The PostHog sink is optional and inert until the ingest operator explicitly
 configures a project token and approved regional host, and records staging
 proof that the actual egress path does not forward the original client IP.
 Only validated schema-3 / notice-5 and legacy schema-2 / consent-4 batches are
-eligible for that optional sink; schema 4, 5, 6 and v1 remain first-party only.
+eligible for that optional sink; schemas 1, 4, 5, 6 and 7 remain first-party only.
 Source readiness does not establish a deployment, an activated processor,
 an egress receipt, or a retention setting.
 
@@ -39,8 +39,9 @@ the endpoint does" below.
 
 **To send nothing anywhere, turn telemetry off** (see "Turning it off"). To stay
 enabled but contact nobody, set `telemetry_endpoint = ""`: batches are then
-appended to `$CODEWHALE_HOME/telemetry/dryrun.jsonl` on your own machine, byte
-for byte what the server would have received, and no HTTP client is ever
+appended to `$CODEWHALE_HOME/telemetry/dryrun.jsonl` on your own machine.
+Schema 7 uses the fixed example UUID `00000000-0000-4000-8000-000000000000`
+in both local files. The per-request UUID is never saved. No HTTP client is
 constructed. That file is how you audit this document against reality.
 
 This document is the schema. It is not a summary of the schema: a test in
@@ -68,7 +69,8 @@ codewhale --telemetry false              # the same kill switch, for one command
 `--telemetry true` and `CODEWHALE_TELEMETRY=1` both lose to it, because a
 setting you can undo by accident from a wrapper script is not a setting. It
 deletes the random install id, deletes every spool, truncates every dry-run
-record, and writes a tombstone. Appends, identity/state writes, and delivery all
+record, deletes the local ledger and the record of sent bodies, and writes a
+tombstone. Appends, identity/state writes, and delivery all
 share the wipe's ordering lock, so once opt-out returns no pre-opt-out write or
 POST remains in flight. If any part of that wipe fails, the tombstone is still
 there and no spool can be sent — a failed wipe fails closed. Every later
@@ -84,6 +86,15 @@ that sets `CODEWHALE_TELEMETRY=0` for one command must not silently discard the
 install id and the dry-run records of the person who owns the machine. If you
 want the erasing kind, use the config file.
 
+**`telemetry = false` in a managed configuration file, or in the profile
+Codewhale starts with, is a kill switch too.** It covers every run started
+under that file or profile, `--telemetry true` and `CODEWHALE_TELEMETRY=1` lose
+to it, and it erases nothing. `telemetry = true` there does not undo your own
+opt-out. Switching with `/profile` does not stop a session that is already
+counting. If a managed file applies and cannot be read, telemetry is off. The
+managed file named by the environment, the default path or the top level of
+your config is read again before each send.
+
 `CODEWHALE_TELEMETRY` (and its `DEEPSEEK_TELEMETRY` alias) accepts
 `0`, `1`, `true`, `false`, `yes`, `no`, `on`, `off`, `enabled`, `disabled`.
 A value this list cannot read also resolves to off — a typo in a kill switch
@@ -93,9 +104,17 @@ The first-run notice is not shown when telemetry is already persistently off or
 a run-scoped kill switch is active. The notice never rewrites a
 `telemetry = false` you put there yourself.
 
-A repo-local `.codewhale/config.toml` can set neither `telemetry` nor
-`telemetry_endpoint`, and a workspace `.env` can set neither. Someone else's
-repository cannot turn your telemetry on or aim it at a host of their choosing.
+A repo-local `.codewhale/config.toml` can set none of `telemetry`,
+`telemetry_endpoint` and `telemetry_cohort`, and a workspace `.env` can set
+none of them or their environment variables. Someone else's repository cannot
+turn your telemetry on, aim it at a host of their choosing, or relabel your
+usage.
+
+One more key in your own config file changes how usage is labelled:
+`telemetry_cohort = "internal"` (or `CODEWHALE_TELEMETRY_COHORT=internal` in
+the environment) marks a machine as staff. Its local aggregates are reported
+under the `internal` run class so they are never counted as customer usage. No
+other value is recognised.
 
 ## Where it lives, and how much of your disk it uses
 
@@ -110,6 +129,8 @@ Everything is under `$CODEWHALE_HOME/telemetry/` (`0700`), every file `0600`:
 | `dryrun.jsonl` | where batches go when the endpoint is configured empty |
 | `state.json` | the last app version seen and the last flush attempt |
 | `install_id.json` | the random install id and when it was minted |
+| `ledger.json` | not created yet, because local aggregates are not started. The local ledger: the day it was created; for each kind of activity, the first and last UTC day it was reported; the last day each feature was used; first-use milestones already reported; the facts still waiting to be sent; and reporting health counts. It holds days, closed categories and counts, and no identifier |
+| `sent.jsonl` | the last 20 sent or dry-run bodies with their times and schema 7 request UUIDs replaced |
 | `disabled` | the tombstone; present means nothing is appended or sent |
 
 The nonce is random, names a file on your disk and is never sent. Each spool and
@@ -118,6 +139,27 @@ The nonce is random, names a file on your disk and is never sent. Each spool and
 footprint ceiling is therefore **256 KiB for each running process, 256 KiB for
 `dryrun.jsonl`, and at most four leftover spools of ended processes kept after
 each TUI, `exec` or `serve` start**, plus a few hundred bytes of metadata.
+`ledger.json` keeps at most 256 waiting facts and `sent.jsonl` at most 20
+bodies; each is capped at 256 KiB.
+
+Short CLI commands such as `config` and `auth` never create, read or change
+`ledger.json`. Once local aggregates are started, it is created by the first TUI, `exec`, `serve` or MCP server
+start with telemetry on, and neither file is created or touched while a kill
+switch is in force.
+
+To see what is waiting and what was delivered, run:
+
+```sh
+codewhale config telemetry --show-pending   # facts waiting in the ledger, and session reports not sent yet
+codewhale config telemetry --show-sent      # recent bodies the collector accepted, with schema 7 request UUIDs replaced
+```
+
+Both only read. They say whether reporting is on and why, start no telemetry
+session, and create no file. `--show-pending` lists the events in every spool,
+including those of sessions still running and of short commands, which leave
+their report for the next TUI, `exec` or `serve` start. Sums a running session
+keeps in memory are added when that session ends, so they appear under
+`--show-sent` afterwards.
 
 The install id is a random v4 UUID. It is never derived from your hostname,
 MAC address, `machine-id`, home directory, username, or executable path — a
@@ -191,9 +233,36 @@ managed `[network]` policy is present, each applicable policy must allow the
 host. Deny rules take precedence. Telemetry cannot prompt for network access,
 so a prompt decision also stops the send.
 
-Any failure — DNS, connect, TLS, timeout, non-2xx — drops the batch. There is
-no retry, no backoff, and no re-queue. A permanently offline machine attempts at
-most once per flush point and never grows a queue.
+Local aggregates are not started yet, so the request in this paragraph is not
+sent today. Once they are, a TUI, `exec`, `serve` or MCP server session may make **one more `POST`** at each
+of the flush points above (a normal end, an early end, and a start that finds
+facts an earlier session left) for its local aggregates. It follows the session's own
+request inside the same time bound, uses the same client, endpoint, headers and
+checks, and re-resolves your setting and the tombstone again immediately before
+it is sent. Its `install_id` is a random value made for that one request; it is
+never stored and is never the install id in `install_id.json`, which this
+request does not read. With `telemetry_endpoint = ""` it is appended to
+`dryrun.jsonl` like every other batch. Short CLI commands never send it.
+
+Any failure — DNS, connect, TLS, timeout, non-2xx — drops the batch, with one
+bounded exception. There is no backoff and no retry within a session, and a
+session's events and sums are sent once and never re-queued. The exception is
+the day facts in `ledger.json` (a day's activity, a feature's first use that
+day, a first-use milestone, an answer to a feedback question): they are removed
+from the ledger only when a request carrying them is accepted, so a later flush
+point sends them again. A fact still undelivered after seven days is dropped and
+counted. While a request is in flight its facts are marked, so two sessions
+cannot send the same fact; a mark left by a session that died is ignored after
+60 seconds. A permanently offline machine attempts at most once per flush point,
+and its ledger never holds more than 256 waiting facts.
+
+Once local aggregates are started, a server that is restart-looping stays quiet. When a `serve` or MCP server
+process exits with an error within 60 seconds of starting, the ledger notes it.
+Once three such exits fall inside one hour, a further one reports nothing: its
+own spool is deleted unsent, no request is made, and the run is only counted
+locally (`restart_loop_suppressed`). The first three failures are reported as
+usual, so the failure itself stays visible, and an hour without a short failure
+ends the suppression.
 
 ---
 
@@ -358,7 +427,7 @@ The workhorse. Everything a session accumulated ships here, once.
 
 **`cold_start_bucket`** — from `startup_trace::elapsed_ms()`, which reads `PROCESS_START` directly and is independent of the startup summary's buffer clear (`crates/runtime/src/startup_trace.rs:39-45`). Boundaries: `lt_250`, `250_1000`, `1000_3000`, `gte_3000`. Absent on non-TUI surfaces.
 
-**`providers`** — sorted, deduplicated array of `ProviderKind::as_str()` (`crates/config/src/provider_kind.rs:295`, a `&'static str` from a closed enum; `Custom` yields the literal `"custom"`). **The API takes `ProviderKind` by value, never `&str`.** Do not call `ProviderKind::parse` or `parse_config_identity` (`:300`, `:330`) — those are for config-table resolution. **Do not read** `provider_identity_for_persistence()` (`crates/tui/src/tui/app.rs:5049`), `provider_id_for_persistence()` (`:5058`), `ExecStreamMeta.provider_id` (`crates/app-server/src/exec_agent.rs`), or `PlannedTurnRoute.effective_provider_label` (`crates/engine/src/turn_route_plan.rs:189-193`) — all four return the customer's own `[providers.<name>]` table key when the route is Custom. This is the single most likely leak in the feature: it is one field away from the natural seam and `/status` already prints it (`crates/tui/src/commands/groups/config/status.rs:24-28`). **Custom, private, and local model ids are never sent** — `crates/runtime/src/safe_label.rs:11-15` documents that a custom model id can be a path, a URL, or a deployment id that is itself a credential; only lowercased model ids matching the bundled public catalog are emitted in `model_usage` below (everything else maps to `"other"`).
+**`providers`** — recorded at each inference attempt on every wire, so a provider whose requests all failed is still listed. Sorted, deduplicated array of `ProviderKind::as_str()` (`crates/config/src/provider_kind.rs:295`, a `&'static str` from a closed enum; `Custom` yields the literal `"custom"`). **The API takes `ProviderKind` by value, never `&str`.** Do not call `ProviderKind::parse` or `parse_config_identity` (`:300`, `:330`) — those are for config-table resolution. **Do not read** `provider_identity_for_persistence()` (`crates/tui/src/tui/app.rs:5049`), `provider_id_for_persistence()` (`:5058`), `ExecStreamMeta.provider_id` (`crates/app-server/src/exec_agent.rs`), or `PlannedTurnRoute.effective_provider_label` (`crates/engine/src/turn_route_plan.rs:189-193`) — all four return the customer's own `[providers.<name>]` table key when the route is Custom. This is the single most likely leak in the feature: it is one field away from the natural seam and `/status` already prints it (`crates/tui/src/commands/groups/config/status.rs:24-28`). **Custom, private, and local model ids are never sent** — `crates/runtime/src/safe_label.rs:11-15` documents that a custom model id can be a path, a URL, or a deployment id that is itself a credential; only lowercased model ids matching the bundled public catalog are emitted in `model_usage` below (everything else maps to `"other"`).
 
 **`counters`** — closed field set. Every bump happens at the **call site**, never inside a conditionally-entered handler:
 
@@ -367,7 +436,7 @@ The workhorse. Everything a session accumulated ships here, once.
 | `turns` | `record_model_turn_telemetry` in `crates/engine/src/core/engine.rs`, called once per turn the engine runs, before the zero-usage early return, so a turn that reported no tokens still counts. The engine counts on every surface (terminal UI, `exec`, `serve`, desktop), so an `exec` or `serve` session reports the turns it ran. It counts turns of the session's own engine only: a sub-agent's or an RLM call's child engine adds no session turn, though its model usage rows still count. The terminal UI no longer counts a turn itself. Autonomous continuation turns and review turns are turns the engine runs and count. Compared with the earlier terminal-UI count, shell-command turns (`!` commands), rejected submissions, history purges and turns that failed before the model was called no longer count. The call site never lives inside a conditionally entered handler such as the turn-end hook. |
 | `tool_calls` | `execute_tool_with_lock` in `crates/engine/src/core/engine/tool_execution.rs` — surface-agnostic, fires for exec and CLI too |
 | `fleet_dispatch` | `create_queued_run_with_descriptor` in `crates/engine/src/fleet/manager.rs` — the single funnel that `create_run` and `create_queued_run` both land in; counting at either caller would double-count a plain `fleet run`. |
-| `workflow_run` | bumped in `WorkflowTool::execute` (`crates/engine/src/tools/workflow/mod.rs`) only after `parse_workflow_action` returns an `Ok(WorkflowAction)`, never from `input["action"]`. The JSON Schema `enum` in `WorkflowTool::input_schema` is what is published *to the model* — a declaration, not a guard; the real parse also accepts `spawn\|wait\|list\|inspect\|stop\|abort`, and its reject arm (`Invalid workflow action '…'`) embeds the model string verbatim, so a rejected action is never counted. |
+| `workflow_run` | counted in `start_workflow` when execution starts. Status checks, list requests and rejected actions do not count. |
 | `subagent_spawn` | `spawn_subagent_from_input` in `crates/engine/src/tools/subagent/mod.rs`, after the sub-agent has been registered; surface-agnostic, so `exec` and `serve` count it too. A refused spawn is not counted. |
 | `mcp_server_connected` | bumped when a server snapshot's `.connected` is true, in `snapshot_from_config` (`crates/engine/src/mcp.rs`); never `name`, `command_or_url`, or `error` — server names are user-chosen and routinely internal infra |
 | `memory_search` | `tool_name == "memory_search"` (the tool registered in `crates/engine/src/tools/native_memory.rs`), counted at the same `execute_tool_with_lock` choke point |
@@ -380,11 +449,11 @@ The workhorse. Everything a session accumulated ships here, once.
 | field | source anchor |
 |---|---|
 | `auth_preflight_failed` | discriminant of `CredentialReadiness` (`crates/workflow/src/fleet_preflight.rs:37-58`) / `ProviderAuthClass` (`crates/engine/src/provider_readiness.rs:32`). Discriminant only — `Missing { detail }` carries free text |
-| `provider_http_4xx` | `status.as_u16() / 100 == 4`, captured at `crates/engine/src/client/chat.rs:595` and `:673` **before** the `bail!`. One row per field, because the doc-match test reads this table field for field |
-| `provider_http_5xx` | `status.as_u16() / 100 == 5`, same capture points |
+| `provider_http_4xx` | Each 4xx response to an inference request counts once, at the physical HTTP attempt in `CodewhaleClient::dispatch_authorized` (`crates/engine/src/client/attempt_telemetry.rs`), from the status alone and before any error is built. Every wire goes through that function: Chat Completions, Responses, Anthropic Messages and Gemini. A retry and the replay after a refreshed organization token are separate attempts and count separately. Read-only inventory requests are excluded. |
+| `provider_http_5xx` | Each 5xx response on the same path counts once per attempt. |
 | `tool_denied_by_policy` | the `permission_denied` arm of the 8-variant match at `crates/engine/src/core/engine/tool_execution.rs:512-531` |
 | `tool_timeout` | the `timeout` arm, same match |
-| `network_error` | `retry_reason_label_and_human()`'s `&'static str` half, `crates/engine/src/client.rs:2659` |
+| `network_error` | One per inference attempt that got no HTTP response (the connect, request and timeout error variants), one per expired stream header wait, and one when the whole non-streaming request envelope expires. Not counted: an error reading a response body after its headers arrived, and a `200` whose body carries a provider error. |
 
 Why discriminants and nothing else: `ToolError::PathEscape`'s `Display` *is* an absolute path (`crates/tools/src/lib.rs:61`); `fim.rs:48-50`'s `Display` *is* a literal source fragment the model emitted; `secrets/src/lib.rs:50`'s `Display` carries the secret store's absolute path; every `LlmError` variant carries the raw provider HTTP body verbatim (`crates/engine/src/llm_client/mod.rs:327`), and a 400 from a content filter routinely echoes the prompt.
 
@@ -539,7 +608,7 @@ This section was a gate on configuring any non-loopback endpoint. The endpoint i
 
 **What it is.** `https://telemetry.codewhale.net/v1/telemetry` — a Cloudflare Worker named `codewhale-telemetry-ingest`, whose complete source is in this repository at [`telemetry-ingest/`](../telemetry-ingest/). It is the single schema and storage authority; browser applications may use a same-origin proxy that forwards only the body. There is no telemetry queue or additional runtime collector. It is write-only: nothing in the Worker can read back what was stored, and querying happens out of band: the owner's token against Cloudflare's SQL API, or the separate private [`telemetry-stats/`](../telemetry-stats/) Worker, which reads the dataset in place through an account binding with no token. The hostname is deliberately self-describing, so anyone inspecting their own network traffic can tell what it is from the name alone.
 
-**What it stores.** Everything in this document and nothing else, in Workers Analytics Engine — one row per event. The validator in `telemetry-ingest/src/schema.ts` is a **closed** field set: an unknown key anywhere in a batch rejects the whole batch with `400`. A future client bug that starts attaching a path, a prompt, or a provider table name gets refused by the server rather than quietly stored. `telemetry-ingest/test/schema-doc.test.ts` parses the field names and enum spellings back out of *this file* and asserts set equality against the validator, and `telemetry-ingest/test/ingest.test.ts` posts the Rust client's own pinned golden batch and asserts it is accepted byte for byte — so this document, the client, and the endpoint cannot drift apart without a red test.
+**What it stores.** Schemas 1–6 write one Analytics Engine row per event. The schema 7 candidate writes daily D1 totals, a separate picker row when applicable and bounded ingest health counts. The validator in `telemetry-ingest/src/schema.ts` is a **closed** field set: an unknown key anywhere in a batch rejects the whole batch with `400`. A future client bug that starts attaching a path, a prompt, or a provider table name gets refused by the server rather than quietly stored. `telemetry-ingest/test/schema-doc.test.ts` parses the field names and enum spellings back out of *this file* and asserts set equality against the validator, and `telemetry-ingest/test/ingest.test.ts` posts the Rust client's own pinned golden batch and asserts it is accepted byte for byte — so this document, the client, and the endpoint cannot drift apart without a red test.
 
 Batches are **IP-stripped at ingest**. No IP is stored, logged, or joined to `install_id` — and that is structural rather than a setting anyone could flip. An Analytics Engine row is exactly `_sample_interval`, `blob1`–`blob20`, `dataset`, `double1`–`double20`, `index1`, and `timestamp`. Every one of those columns is written by the Worker's own `writeDataPoint` call; there is no implicit column, so **there is no IP, country, or geo column** — no slot one could occupy even if the code wanted it there. And the code cannot want it:
 
@@ -547,17 +616,17 @@ Batches are **IP-stripped at ingest**. No IP is stored, logged, or joined to `in
 - It never touches the request's `cf` property, so country, colo, city, region, ASN, timezone, and coordinates are never in scope.
 - The function that builds every stored row cannot see the request at all; its input type is the validated batch body.
 - Nothing logs. `invocation_logs` is off in `wrangler.jsonc` — Cloudflare describes those as "enriched with information available to Cloudflare in the context of the invocation", which is exactly the class of automatic per-request record this service will not keep — and there is no `console.*` call in the source.
-- Rate limiting is keyed on `install_id` from the validated body, never on a network address. An IP-keyed limiter would mean this Worker handles IPs. It is the weaker limiter and it is the right trade.
+- The route limit applies before parsing. Only schemas 1–6 use a second limit keyed on `install_id`. Neither uses a network address.
 - `telemetry-ingest/test/no-ip.test.ts` reads the shipped source as text and fails the build if any address or geo name appears, if the set of headers read grows past two, if a `console.*` call is added, or if a `Response` is ever constructed with a body.
 
-**Retention: three months.** That is Cloudflare's fixed window for Analytics Engine and it is not configurable, so it is a ceiling rather than a policy — there is no setting that could make it longer. Separately from the ingest Worker, which stays write-only, the owner runs a private stats page behind Cloudflare Access that shows aggregate charts only (never install ids) read in place from Analytics Engine, and a daily rollup keeps per-day totals with no install ids in our own Cloudflare storage beyond three months while raw rows still age out at three months.
+**Retention: three months.** That is Cloudflare's fixed window for Analytics Engine and it is not configurable, so it is a ceiling rather than a policy — there is no setting that could make it longer. Separately from the ingest Worker, which stays write-only, the source includes a private stats page behind Cloudflare Access that shows aggregate charts only (never install ids) read in place from Analytics Engine, and a daily rollup keeps per-day totals with no install ids in our own Cloudflare storage beyond three months while raw rows still age out at three months.
 
 **Optional PostHog processor.** After first-party storage, an explicitly
 configured ingest may forward validated schema-v3 / notice-v5 batches and
 legacy schema-v2 / consent-v4 batches to
 PostHog's [batch capture API](https://posthog.com/docs/api/capture). The only
 permitted origins are `https://us.i.posthog.com` and `https://eu.i.posthog.com`.
-Schema-v1, schema-v4, schema-v5, and schema-v6 batches cannot reach that path in this source. PostHog receives the same bounded
+Schema-v1, schema-v4, schema-v5, schema-v6 and schema-v7 batches cannot reach that path in this source. PostHog receives the same bounded
 envelope and event fields, the batch timestamp as its event timestamp, and
 `codewhale:<install_id>` as its `distinct_id`. Events are named
 `codewhale_install_or_upgrade`, `codewhale_session_start`,
@@ -590,7 +659,7 @@ is established by this source change.
 
 `install_id` rotates client-side every 90 days (`rotated_at` in `install_id.json`), so no single identifier spans a long history. This costs longitudinal accuracy and the docs say so: **no count derived from `install_id` is a user count.** It is a lower bound on distinct machine-installs in a window, and it undercounts a returning user across a rotation.
 
-**Turning it off deletes what was kept locally, not what was already sent.** `codewhale config set telemetry false` erases the install id, every spool, and the dry-run records on your machine, and stops anything further. Rows already accepted by the endpoint are keyed only by a rotating random id that is now gone; first-party rows age out with the three-month window. If PostHog processing is activated, already-delivered processor records follow that project’s configured retention. The client has no remote deletion API and does not claim that local opt-out erases delivered records.
+**Turning it off deletes what was kept locally, not what was already sent.** `codewhale config set telemetry false` erases the install id, every spool, and the dry-run records on your machine, and stops anything further. Legacy Analytics Engine rows use a rotating ID and expire after three months. Schema 7 daily totals retain no installation ID and have no automatic expiry. If PostHog processing is activated, already-delivered processor records follow that project’s configured retention. The client has no remote deletion API and does not claim that local opt-out erases delivered records.
 
 ### What the owner reads back — observed active installs
 
@@ -612,6 +681,579 @@ Prompts; completions; tool arguments; diffs; patches; file contents; filenames; 
 Two named traps for the implementer. `crates/state/src/lib.rs` persists `git_sha`, `git_branch`, `git_origin_url`, `cwd`, and `path` on the threads table (`:93, :399, :653`): a payload builder that accepts a `Thread` or `ThreadMeta` and derives `Serialize` breaches the contract in one line. **Never derive `Serialize` over an existing state type** — build every telemetry struct from scratch with explicit fields. And `crates/core/src/lib.rs:1389-1398` is the one place in the tree where the word `telemetry` sits inside a JSON object next to `prompt`, `base_url`, and `has_api_key`. It is the object someone will copy. Do not.
 
 ---
+
+## Local aggregates in the source candidate (schema 7)
+
+The collector source can validate and total a separate schema `7` batch with
+notice version `9`. The client contains the code for these requests but does
+not start it yet, so it keeps no `ledger.json` and sends no schema 7 batch. What
+this page says about the ledger and local aggregates describes how they work
+once started.
+Keep development runs on a loopback endpoint or in dry-run mode. Client reporting, collector
+deployment and the updated disclosure are three separate steps, each pending
+and each gated on its own approval. The existing opt-out, the kill switches and
+`DO_NOT_TRACK` apply to schema 7 exactly as they apply to every other schema.
+
+### Principle
+
+Schema 1 to 6 batches carry a random `install_id` that rotates every 90 days
+and are stored row by row in Analytics Engine, which samples. Counting
+installations from those rows is unreliable: sampling drops rows, a temporary
+home directory mints a new id, and ids rotate.
+
+A schema 7 batch carries **no installation identifier**. The device keeps a
+small ledger file beside the other telemetry state. The ledger holds no
+identifier. It holds the first and last active day of each track, the last day
+each feature was used, when each run class first launched and which activation
+steps it has reported, delivery health counts, and facts that have not been
+delivered yet. From it the device reports bounded facts ("this is my first
+engaged day in three days") and sums. The collector adds each fact to a pre-declared daily total and keeps
+no per-report row, with one exception: the provider picker counts, below. The
+totals are added up before any sampling, so they are exact sums of the reports
+received.
+
+The totals are marginal on purpose. No stored row holds both a version and an
+operating system, and gap and age are never stored together with either. Sums
+are kept the same way: one total by version and a separate, shorter total by
+operating system. This limits what can be learned about one device. It does
+not make it impossible: where two totals for the same day each rest on one or
+two reports, their counter values can be matched to pair a version with an
+operating system for one report. The reader of the totals hides every
+breakdown cell built from fewer than 20 reports, and access to the table
+itself is restricted to operators.
+
+Never in any schema 7 field: prompts, completions, code, file names, paths,
+commands, repository or branch names, credentials, custom or private model
+names, provider table names, MCP server or tool names, raw error text,
+screenshots, keystrokes, account ids, network addresses.
+
+A persistent opt-out deletes the ledger with the rest of the local telemetry
+state. While telemetry is off for any reason the ledger is not created and not
+updated.
+
+### Envelope
+
+The envelope keeps the twelve existing keys and no others.
+
+```jsonc
+{
+  "schema_version": 7,
+  "notice_version": 9,
+  "sent_at":     "2026-12-20T12:00:00Z",
+  "install_id":  "5b1f6c2e-9d43-4a7b-8c55-0e2f4a6b8d10",
+  "app_version": "0.10.5",
+  "git_sha":     null,
+  "surface":     "desktop",
+  "os":          "macos",
+  "arch":        "other",
+  "libc":        "none",
+  "tty":         false,
+  "events":      [ … ]
+}
+```
+
+- `install_id` is a fresh random UUIDv4 generated for this one POST. It is
+  never stored on the device and is never the persistent install id. The
+  collector checks its format and discards it. It is not stored, not logged
+  and not used as a rate-limit key. The collector cannot verify that a client
+  generated a new value.
+- `git_sha` is `null`, `arch` is `other`, `libc` is `none` and `tty` is `false`
+  in every schema 7 batch.
+- `os` is the real operating system class from the existing list.
+- `app_version` is `X.Y.Z` with an optional pre-release suffix, as in every
+  schema. Schema 7 also bounds it: major at most 99, minor at most 999 and
+  patch at most 999, with no leading zeros. A batch outside those bounds is
+  rejected.
+- `surface` is one of the seven values in the table below.
+- `events` holds between 1 and 32 events.
+- A batch holds at most one each of `outcome_usage`, `provider_picker_usage`,
+  `shell_usage` and `client_health`, at most 16 `model_outcome` events and at
+  most 4 `feedback_response` events. `activity_day`, `feature_day` and
+  `activation` may repeat, but never as the same fact twice: no two
+  `activity_day` events share scope, level, run class and `days_ago`; no two
+  `activation` events share stage and run class; no two `feature_day` events
+  share run class and `days_ago`; and no two `model_outcome` events share
+  provider and model.
+- Every counter in `outcome_usage`, `model_outcome`, `shell_usage` and
+  `client_health` is at most 1000000 per batch.
+- `shell_usage` requires surface `desktop` or `web-app`.
+  `provider_picker_usage` requires surface `tui`, `desktop` or `web-app`.
+- Each fact has one sender, so nothing is counted twice. `shell_usage`,
+  `feedback_response` and `provider_picker_usage` are sent only from
+  interactive use. For the Desktop and web applications the application window
+  sends `activation`, `shell_usage` and `feedback_response`, and the Engine it
+  starts sends `activity_day`, `feature_day`, `outcome_usage` and
+  `model_outcome`. Either may send `client_health`. The collector cannot check
+  who the sender was; this is a rule for clients.
+- Any unknown key, event or value rejects the whole batch. Schema 7 events are
+  refused in every other schema, and the events of schemas 1 to 6 are refused
+  in schema 7.
+
+### Shared values
+
+| Field | Values | Meaning |
+|---|---|---|
+| `surface` | `tui \| exec \| serve \| mcp-server \| desktop \| web-app \| vscode-extension` | The surface that sent the batch. |
+| `run_class` | `interactive \| automation \| service \| ci \| dev \| internal` | What kind of run produced the fact. See "Run class". |
+| `scope` | `home \| surface` | Whether an activity fact is about the whole Codewhale home or about the sending surface. |
+| `level` | `launch \| engaged` | Started, or submitted at least one top-level turn. |
+| `stage` | `first_launch \| model_ready \| first_turn_submitted \| first_turn_ok` | An activation step. |
+| `elapsed` | `lt_5m \| 5_60m \| 1_24h \| 1_7d \| gte_7d` | Time since the first launch, bucketed. |
+| `failed_before` | `0 \| 1_2 \| 3_plus` | Failed top-level turns before the first successful one, bucketed. |
+| `features` key | `agent \| fleet \| workflow \| mcp \| skills \| code_mode \| web_search \| memory \| automations \| plan \| review \| hooks \| plugins` | A feature family. Never a tool, server, skill or plugin name. |
+| `features` value | `first \| repeat \| returning` | How this use relates to the previous use on the same ledger. |
+| `prompt` | `did_that_fix_it \| was_this_helpful \| setup_blocker` | Which feedback question was shown. |
+| `answer` | `yes \| no \| skip \| ignored \| never_ask` | The choice made. `ignored` means the question went away without a choice. |
+| `reason` | `setup \| slow \| wrong_result \| permissions \| confusing \| other` | A fixed reason after a `no` answer. |
+
+### Run class
+
+The device decides the run class. The first matching rule wins.
+
+1. `internal`: `CODEWHALE_TELEMETRY_COHORT=internal` is set in the environment,
+   or `telemetry_cohort = "internal"` is set in user config. Staff machines set
+   this deliberately.
+2. `ci`: a CI environment. One of `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`,
+   `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, `TF_BUILD` or `TEAMCITY_VERSION` is
+   set to something other than an empty value, `0` or `false`.
+3. `dev`: the binary is not a release build. It has no release commit stamp.
+4. `interactive`: the terminal UI with a real terminal and an interactive,
+   resume or fork start, or an Engine started by the Desktop app, the VS Code
+   extension or `codewhale web`.
+5. `service`: `serve` and `mcp-server` processes that rule 4 does not cover.
+6. `automation`: everything else, including `exec`, scripted runs and runs
+   started by an agent.
+
+Short `cli` commands such as `config`, `auth` and `update` never touch the
+ledger and never send schema 7.
+
+### `activity_day`
+
+```jsonc
+{
+  "event": "activity_day",
+  "scope": "home",
+  "level": "engaged",
+  "run_class": "interactive",
+  "days_ago": 0,
+  "gap_days": 3,
+  "age_days": 12
+}
+```
+
+One report per ledger track per UTC day. A track is one scope, level and run
+class. A `home` track covers every surface that shares the Codewhale home
+directory. A `surface` track covers the surface named in the envelope.
+
+- `level` `launch`: Codewhale was started in this run class on that day.
+- `level` `engaged`: at least one top-level turn was submitted in this run
+  class on that day. Sub-agent turns and internal helper turns do not count.
+- `days_ago`: an integer from 0 to 7. The number of UTC days between the active
+  day and the day the report is sent. A report that cannot be delivered within
+  7 days is dropped.
+- `gap_days`: `null` when this is the track's first active day on this ledger.
+  Otherwise an integer from 1 to 31: the number of UTC days since the track's
+  previous active day. 31 means 31 or more, or unknown.
+- `age_days`: an integer from 0 to 31. The number of UTC days since the track's
+  first active day. 31 means 31 or more, or unknown. `gap_days` is never
+  greater than `age_days`. `age_days` is 0 exactly
+  when `gap_days` is `null`.
+
+A ledger created on a machine that already had Codewhale telemetry state is
+pre-existing. Its history before the ledger is unknown, so every track first
+marked within 31 days of the ledger's creation carries `gap_days` 31 on its
+first report and `age_days` 31 on every report. A track first marked later
+than that reports normally. A pre-existing ledger never sends `activation`
+events. An existing installation therefore does not look new on the day its
+ledger is created and is never counted as part of a starting group.
+
+Days come from the device clock. A ledger that is deleted, or a home directory
+that is recreated, starts again as new. The totals count ledgers, not people.
+
+### `activation`
+
+```jsonc
+{
+  "event": "activation",
+  "stage": "first_turn_ok",
+  "run_class": "interactive",
+  "days_ago": 0,
+  "elapsed": "5_60m",
+  "failed_before": "1_2"
+}
+```
+
+Each stage is reported at most once per ledger and run class, and only by
+ledgers that are not pre-existing. `days_ago` is an integer from 0 to 7.
+`elapsed` is the time since that run class's `first_launch`; `first_launch`
+itself reports `lt_5m`. `failed_before` is the number of failed top-level turns
+before the first successful one. It is `0` for every stage other than
+`first_turn_ok`. `model_ready` is optional for clients that cannot observe it.
+
+### `feature_day`
+
+```jsonc
+{
+  "event": "feature_day",
+  "run_class": "interactive",
+  "days_ago": 0,
+  "features": { "agent": "repeat", "code_mode": "first" }
+}
+```
+
+`features` holds one or more of the thirteen feature families. A family is
+present when it was used for the first time that UTC day on this ledger in this
+run class. Its value is `first` (never used before on this ledger), `repeat`
+(the previous use was within 28 days) or `returning` (the previous use was more
+than 28 days ago, or the history is unknown because this is the first recorded
+use on a pre-existing ledger within 31 days of its creation). Each family is
+reported once per day and run class.
+`days_ago` is an integer from 0 to 7.
+
+What counts as a use: `agent`, a sub-agent was spawned. `fleet`, a Fleet
+dispatch started. `workflow`, a workflow run started; status, list and wait do
+not count. `mcp`, an MCP tool was called. `skills`, a skill was loaded by the
+model or invoked by the person. `code_mode`, `execute_tools` or
+`code_execution` was called. `web_search`, a web search or fetch tool was
+called. `memory`, a memory search or write ran. `automations`, an automation
+was created or run. `plan`, the plan or todo tool was used. `review`, a review
+ran. `hooks`, a user hook executed. `plugins`, a tool or command provided by a
+plugin was used. The report says that a family was used. It never says which
+tool, server, skill, hook or plugin.
+
+### `outcome_usage`
+
+```jsonc
+{
+  "event": "outcome_usage",
+  "run_class": "interactive",
+  "counters": {
+    "sessions": 2,
+    "sessions_with_turn": 2,
+    "sessions_ended_on_failure": 1,
+    "turns_submitted": 12,
+    "turns_ok": 9,
+    "turns_failed": 2,
+    "turns_interrupted": 1,
+    "auto_retries": 3,
+    "turns_ok_after_retry": 2,
+    "recovered_provider": 1,
+    "repeat_failure_provider": 0,
+    "unresolved_provider": 0,
+    "recovered_network": 0,
+    "repeat_failure_network": 0,
+    "unresolved_network": 1,
+    "recovered_auth": 0,
+    "repeat_failure_auth": 0,
+    "unresolved_auth": 0,
+    "recovered_other": 0,
+    "repeat_failure_other": 0,
+    "unresolved_other": 0,
+    "ttft_lt_1s": 4,
+    "ttft_1_3s": 5,
+    "ttft_3_10s": 1,
+    "ttft_gte_10s": 0,
+    "first_response_lt_30s": 1,
+    "first_response_30_120s": 1,
+    "first_response_2_10m": 0,
+    "first_response_gte_10m": 0,
+    "first_response_none": 0,
+    "tool_calls": 41,
+    "tool_errors": 3,
+    "tool_errors_recovered": 2,
+    "tool_cancelled": 1,
+    "code_mode_offered": 1,
+    "code_mode_used": 1,
+    "code_mode_succeeded": 1
+  }
+}
+```
+
+Sums for the sessions of the reporting process. Every counter is required and
+is a whole number from 0 to 1000000. The sums are sent once and are not retried.
+
+- A turn is a top-level turn. `turns_interrupted` counts an explicit
+  interruption by the person or by the runtime.
+- A failed turn has one failure class. `provider`: the provider answered with
+  a 4xx or 5xx status. `network`: there was no HTTP response (connect, TLS or
+  timeout). `auth`: credentials were missing or rejected. `other`: anything
+  else. Only the class is counted, never the status, the message or the
+  provider.
+- Recovery is decided inside the same session. After a failed turn, if the
+  next top-level turn starts within 10 minutes and succeeds, the count goes to
+  `recovered_` and the class. If it fails, to `repeat_failure_` and the class.
+  If no turn starts within 10 minutes, or the session ends first, to
+  `unresolved_` and the class. Unresolved does not mean the person gave up. It
+  means no retry was observed.
+- `sessions_ended_on_failure`: sessions whose last top-level turn failed.
+- `ttft_` counters: one count per top-level turn that produced output, by the
+  time from the start of the request to the first visible output.
+- `first_response_` counters: one count per session, by the time from the
+  start of the session to the completion of its first successful turn.
+  `first_response_none` counts sessions that had no successful turn.
+- `tool_errors_recovered`: a failed tool call followed, in the same turn, by a
+  successful call of the same tool.
+- `code_mode_offered`, `code_mode_used` and `code_mode_succeeded` add 0 or 1
+  per session: the tool was in the catalog, it was called, a call succeeded.
+
+### `model_outcome`
+
+```jsonc
+{
+  "event": "model_outcome",
+  "provider": "anthropic",
+  "model": "claude-opus-5-5",
+  "counters": {
+    "turns_ok": 9,
+    "turns_failed": 1,
+    "turns_interrupted": 0,
+    "auto_retries": 2,
+    "ttft_lt_1s": 4,
+    "ttft_1_3s": 5,
+    "ttft_3_10s": 1,
+    "ttft_gte_10s": 0,
+    "wall_lt_5s": 2,
+    "wall_5_30s": 5,
+    "wall_30_120s": 2,
+    "wall_gte_120s": 1
+  }
+}
+```
+
+`provider` and `model` follow the `model_usage` rules exactly: a known provider
+id, and a model id from the public model catalog bundled with Codewhale, or
+`other`. A custom, local, fine-tuned or private model name is never sent. All
+twelve counters are required whole numbers from 0 to 1000000. The `wall_` counters
+bucket each turn's wall time. The collector checks the shape of `provider` and
+`model` and stores either one as `other` when it is not in the generated list
+of built-in provider ids or bundled catalog model ids, so a name outside those
+lists is never stored even if a client sends one.
+
+### `provider_picker_usage`
+
+```jsonc
+{
+  "event": "provider_picker_usage",
+  "counters": { "opens": 6, "selections": 4 }
+}
+```
+
+Count each interaction when the picker closes or a row is activated. `opens`
+counts each visible list once, including dismissals. Redraws, background loads
+and direct links that skip the list do not count. `selections` counts at most
+one explicit row activation per open. It says nothing about which provider was
+chosen, a successful connection or a model request. Each event has 1 to 200
+opens, and selections range from zero to the number of opens. No provider
+names, row labels or search terms are included.
+
+This is the one schema 7 event the collector also writes as an Analytics
+Engine row, because the owner report already reads it there. The row holds the
+two counts, the event name, the surface and the schema and notice versions,
+under a fresh server-generated key prefixed by `picker:`. The key cannot match
+an install id. The row omits the submitted UUID, the operating system, the app
+version and the client timestamp.
+
+### `shell_usage`
+
+```jsonc
+{
+  "event": "shell_usage",
+  "counters": {
+    "window_ready": 2,
+    "first_run_view": 1,
+    "engine_blocked_view": 1,
+    "engine_blocked_recovered": 1,
+    "model_setup_started": 1,
+    "model_setup_done": 1,
+    "sign_in_ok": 1,
+    "sign_in_failed": 0,
+    "workspace_opened": 2,
+    "session_created": 3,
+    "message_sent": 12,
+    "steer_sent": 1,
+    "reply_ok": 9,
+    "reply_failed": 2,
+    "reply_interrupted": 1,
+    "reply_wait_lt_10s": 5,
+    "reply_wait_10_30s": 4,
+    "reply_wait_30_120s": 2,
+    "reply_wait_gte_120s": 1,
+    "retry_clicked": 2,
+    "retry_recovered": 1,
+    "settings_opened": 2,
+    "privacy_settings_opened": 1,
+    "model_picker_opened": 3,
+    "model_selected": 2,
+    "fleet_opened": 1,
+    "fleet_mission_created": 0,
+    "plugins_opened": 1,
+    "skills_opened": 1,
+    "connectors_opened": 0,
+    "automations_opened": 0,
+    "feedback_opened": 1,
+    "feedback_submitted": 1
+  }
+}
+```
+
+Workflow counts from the Desktop and web application windows. They count what
+the person did in the application window. They are not Engine turns and are
+never added to `outcome_usage`, so the same activity is not counted twice.
+Every counter is a required whole number from 0 to 1000000. The counters say how often
+a view was shown or an action happened. They never say which workspace,
+session, model, plugin, skill or connector was involved, and no text typed
+into the application is included.
+
+### `feedback_response`
+
+```jsonc
+{
+  "event": "feedback_response",
+  "prompt": "did_that_fix_it",
+  "answer": "no",
+  "reason": "wrong_result"
+}
+```
+
+One event per feedback question shown. `reason` is `null` unless `answer` is
+`no`. After a `no` it is `null` or one of the six fixed reasons. There is no
+free text field, and nothing from the conversation is attached. The event has
+no `days_ago` and is counted on the day it is received.
+
+### `client_health`
+
+```jsonc
+{
+  "event": "client_health",
+  "counters": {
+    "flush_ok": 3,
+    "flush_failed": 1,
+    "events_dropped": 0,
+    "spools_recovered": 0,
+    "spools_expired": 0,
+    "reports_expired": 0,
+    "restart_loop_suppressed": 0
+  }
+}
+```
+
+Counts since the last delivered health report, used to measure how much
+reporting is being lost. `flush_failed`: a flush that reached the network step
+and did not get a 2xx answer. `events_dropped`: events lost to ring limits or
+bounds checks. `reports_expired`: ledger facts dropped after 7 days
+undelivered. `restart_loop_suppressed`: service starts that were not reported
+because the process was restart-looping.
+
+### What the collector stores for schema 7
+
+One table of additive daily totals in a first-party Cloudflare D1 database,
+shared with the private stats Worker:
+
+```sql
+CREATE TABLE IF NOT EXISTS exact_daily (
+  day TEXT NOT NULL, metric TEXT NOT NULL,
+  k1 TEXT NOT NULL, k2 TEXT NOT NULL, k3 TEXT NOT NULL, k4 TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  PRIMARY KEY (day, metric, k1, k2, k3, k4)
+) WITHOUT ROWID;
+```
+
+The only statement the collector runs against it adds to a total: an insert
+that, when the row exists, sets `value = value + excluded.value`. The collector
+never reads the table. `day` is the UTC day the batch was received, minus
+`days_ago` for `activity_day`, `activation` and `feature_day`. `version` below
+is the batch `app_version` reduced to `X.Y.Z`; a pre-release suffix becomes
+`X.Y.Z-pre`. Unused key columns hold an empty string. Counters whose value is
+zero are not written.
+
+Keys are closed when they are written. A `provider` is stored only when it is
+a known built-in provider id, and a `model` only when it is a model id from
+the bundled public catalog; both lists are generated from the catalog files
+committed in this repository. Anything else is stored as `other`, never as the
+submitted string. A `version` is stored only when its major and minor numbers
+are one of the released lines the collector is configured with; any other
+version is stored as `other`. The batch is still accepted in each case.
+
+ In the totals that hold sums, the `reports` row counts
+the events that contributed to that key group, so a reader can tell how many
+reports a sum was built from and hide groups built from too few.
+
+| Metric | k1 | k2 | k3 | k4 | Adds |
+|---|---|---|---|---|---|
+| `activity_gap` | `home` or the surface | run class | level | `new` or `1` to `31` | 1 per `activity_day` |
+| `activity_age` | `home` or the surface | run class | level | `0` to `31` | 1 per `activity_day` |
+| `activity_first_return` | `home` or the surface | run class | level | `1` to `30` | 1 when `gap_days` equals `age_days` and `age_days` is at most 30 |
+| `activity_version` | version | run class | level | empty | 1 per home-scope `activity_day` |
+| `activity_os` | os | run class | level | empty | 1 per home-scope `activity_day` |
+| `activation` | surface | run class | stage | elapsed | 1 per `activation` |
+| `activation_failed_before` | surface | run class | `first_turn_ok` | failed_before | 1 per `first_turn_ok` |
+| `feature` | surface | run class | feature | stage | 1 per feature key |
+| `outcome` | surface | run class | version | counter name or `reports` | the counter value, and 1 for `reports` |
+| `outcome_os` | os | run class | empty | one of nine counter names, or `reports` | the counter value, and 1 for `reports` |
+| `model` | provider | model | version | counter name or `reports` | the counter value, and 1 for `reports` |
+| `picker` | surface | empty | empty | `opens`, `selections` or `batches` | the counts, and 1 for `batches` |
+| `shell` | surface | empty | version | counter name or `reports` | the counter value, and 1 for `reports` |
+| `shell_os` | surface | os | empty | one of nine counter names, or `reports` | the counter value, and 1 for `reports` |
+| `feedback` | surface | prompt | answer | reason or `none` | 1 per response |
+| `health` | surface | empty | version | counter name or `reports` | the counter value, and 1 for `reports` |
+| `ingest` | `7` | empty | empty | `batches` or `events` | 1, and the number of events |
+
+The operating system totals keep only a short list of counters, so that they
+do not repeat the whole counter set of the version totals. `outcome_os` keeps
+`sessions`, `sessions_with_turn`, `sessions_ended_on_failure`,
+`turns_submitted`, `turns_ok`, `turns_failed`, `turns_interrupted`,
+`tool_calls` and `tool_errors`. `shell_os` keeps `window_ready`,
+`first_run_view`, `engine_blocked_view`, `engine_blocked_recovered`,
+`model_setup_started`, `model_setup_done`, `message_sent`, `reply_ok` and
+`reply_failed`.
+
+Nothing else from a schema 7 batch is stored. The submitted UUID, `sent_at`
+and the full version string are not written anywhere, and no row describes a
+single report. The picker row described above is the only Analytics Engine row
+a schema 7 batch produces.
+
+The collector waits for the totals write before it answers. The write is one
+transaction: every total in the batch is added, or none is. When it succeeds
+the collector writes the picker row and then answers `204`; once the totals
+are stored the answer is `204` even if the picker row or the health count
+cannot be written. When the totals database or the per-route rate limiter is
+not attached, or the write fails, the collector answers `503` and
+writes nothing, the picker row included; the failure is counted, and nothing
+about the batch is logged. After a `503` the device keeps its day facts
+(`activity_day`, `activation`, `feature_day` and `feedback_response`) and
+sends them again for up to 7 days. The sums in that batch (`outcome_usage`,
+`model_outcome`, `provider_picker_usage` and `shell_usage`) are sent once and
+are lost. The per-route rate limit applies to schema 7 and is its only rate
+limit. The limit keyed on `install_id` is not used for schema 7, so the
+throwaway UUID never leaves the request that carried it.
+
+The collector source also counts its own outcomes in a second Analytics Engine
+dataset, so that rejected batches are visible. For each request that gets as
+far as the body size check it writes one row holding three values; requests
+refused earlier for a wrong method, path or content type are not counted. The
+three values are: the outcome (`accepted`,
+`rejected`, `rate_limited` or `tally_failed`), the schema version when the
+body parsed and named a known version (otherwise `unknown`), and for a
+rejection one fixed class (`not_json`, `schema_version`, `envelope`, `event`
+or `too_large`). The row never holds the reason, the offending field or
+anything else from the body. Like everything in this section it is not
+deployed.
+
+Health rows would age out with Analytics Engine's fixed three-month window.
+The daily totals have no automatic expiry: a D1 row stays until it is deleted,
+and the collector cannot delete. A retention period for the totals has not
+been set, and setting one is part of what remains before deployment.
+
+### What these totals can and cannot say
+
+The reports are made by the device and cannot be verified or deduplicated by
+the collector. A write that succeeded whose answer was lost on the way back
+may be sent again and counted twice. A ledger that is lost starts over as new. A device clock that is
+wrong moves a fact to the wrong day, and a clock that moves backwards reports
+nothing. Opted-out installations and clients older than schema 7 are not in
+the totals at all. The totals count ledgers, and a ledger is not a person:
+one person with two machines has two, and several people sharing one home
+directory have one.
 
 ## Website funnel aggregates in the source candidate
 

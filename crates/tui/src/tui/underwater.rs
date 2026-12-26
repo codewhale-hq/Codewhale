@@ -58,7 +58,8 @@ pub enum LaunchAction {
     ShowRecent,
     /// Inspect and manage the servers counted by the MCP summary.
     McpManager,
-    Skills,
+    /// Put one worked example in the composer without sending it.
+    Example(crate::tui::discovery::Example),
     Help,
 }
 
@@ -84,8 +85,8 @@ pub struct LaunchCardRow {
     pub id: crate::tui::app::LaunchRowId,
     pub label: String,
     pub detail: String,
-    /// The new-session entry paints prominent (bold accent) when it is
-    /// neither keyboard-selected nor hovered.
+    /// The card's leading action paints prominent when it is neither
+    /// keyboard-selected nor hovered.
     pub prominent: bool,
     warning: bool,
 }
@@ -100,10 +101,10 @@ pub struct LaunchRecentEntry {
     pub detail: String,
 }
 
-/// The card's rows in paint/click/keyboard order: the prominent
+/// The session rows in paint/click/keyboard order: the prominent
 /// new-session entry first, then recent work, then the see-all overflow
-/// when more sessions sit behind the inline list. The single ordering
-/// keyboard, mouse, and paint share.
+/// when more sessions sit behind the inline list. The card leaves the
+/// new-session entry out while there is no session to be new beside.
 #[must_use]
 pub fn launch_card_rows(
     locale: Locale,
@@ -302,14 +303,35 @@ fn launch_extension_rows(app: &App) -> Vec<LaunchCardRow> {
             warning: required_problems > 0,
         });
     }
-    rows.push(LaunchCardRow {
-        id: LaunchRowId::Skills,
-        label: tr(app.ui_locale, MessageId::HelpSkills).into_owned(),
-        detail: "/skills".into(),
+    rows
+}
+
+/// The way into the list of what Codewhale can do.
+fn launch_guide_row(locale: Locale) -> LaunchCardRow {
+    LaunchCardRow {
+        id: crate::tui::app::LaunchRowId::Capabilities,
+        label: tr(locale, MessageId::HelpGroupCapabilities).into_owned(),
+        detail: "F1".into(),
         prominent: false,
         warning: false,
-    });
-    rows
+    }
+}
+
+fn launch_example_rows(
+    examples: &[crate::tui::discovery::Example],
+    locale: Locale,
+    lane: usize,
+) -> Vec<LaunchCardRow> {
+    examples
+        .iter()
+        .map(|example| LaunchCardRow {
+            id: crate::tui::app::LaunchRowId::Example(*example),
+            label: example.label_within(locale, lane).into_owned(),
+            detail: example.detail(locale),
+            prominent: false,
+            warning: false,
+        })
+        .collect()
 }
 
 /// The card's rows for live `App` state, for keyboard navigation and Enter.
@@ -337,6 +359,12 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
         app.onboarding_needs_api_key && !app.launch.return_to_session,
     );
     superset.extend(launch_extension_rows(app));
+    superset.push(launch_guide_row(app.ui_locale));
+    superset.extend(launch_example_rows(
+        crate::tui::discovery::launch_examples(app),
+        app.ui_locale,
+        usize::MAX,
+    ));
     app.launch
         .row_hitboxes
         .iter()
@@ -394,7 +422,8 @@ pub fn launch_row_click_action(id: &crate::tui::app::LaunchRowId) -> LaunchActio
         crate::tui::app::LaunchRowId::SeeAll => LaunchAction::BrowseSessions,
         crate::tui::app::LaunchRowId::ShowRecent => LaunchAction::ShowRecent,
         crate::tui::app::LaunchRowId::McpManager => LaunchAction::McpManager,
-        crate::tui::app::LaunchRowId::Skills => LaunchAction::Skills,
+        crate::tui::app::LaunchRowId::Capabilities => LaunchAction::Help,
+        crate::tui::app::LaunchRowId::Example(example) => LaunchAction::Example(*example),
     }
 }
 
@@ -472,8 +501,21 @@ pub fn reopen_pending_question(app: &mut App) -> bool {
     true
 }
 
-/// Run the card's highlighted row. Enter on the card is the list's runner;
-/// an untouched list runs nothing.
+#[must_use]
+pub(crate) fn effective_launch_selection(
+    app: &App,
+    first_row: Option<&crate::tui::app::LaunchRowId>,
+) -> Option<usize> {
+    let connect_is_default = first_row == Some(&crate::tui::app::LaunchRowId::ConnectModel)
+        && app.launch.dissolve_started_ms.is_none()
+        && !app.launch.return_to_session
+        && app.input.trim().is_empty();
+    app.launch
+        .menu_selected
+        .or_else(|| connect_is_default.then_some(0))
+}
+
+/// Run the card's highlighted row. Enter on the card is the list's runner.
 pub fn run_launch_card_row(rows: &[LaunchCardRow], menu_selected: Option<usize>) -> LaunchAction {
     let Some(selected) = menu_selected else {
         return LaunchAction::None;
@@ -556,10 +598,11 @@ pub fn handle_launch_composer_key(app: &mut App, key: KeyEvent) -> LaunchCompose
                 app.insert_str(&pending);
             }
             let row_selected = card_up
-                && app
-                    .launch
-                    .menu_selected
-                    .is_some_and(|index| index < app.launch.row_hitboxes.len());
+                && effective_launch_selection(
+                    app,
+                    app.launch.row_hitboxes.first().map(|(id, _)| id),
+                )
+                .is_some_and(|index| index < app.launch.row_hitboxes.len());
             if row_selected && (app.launch.return_to_session || app.input.trim().is_empty()) {
                 LaunchComposerKey::MenuRun
             } else if app.composer_shows_send() {
@@ -873,7 +916,14 @@ pub(crate) type PostureChip = (Cow<'static, str>, ChromeInk);
 /// phrase in [`header_permission_ink`]. The filesystem scope notice, when it
 /// deviates, folds into the chip's text.
 pub(crate) fn dial_chip(app: &App) -> PostureChip {
-    let mut chip = dial_chip_for(app.ui_locale, app.mode, app.approval_mode);
+    let mut chip = if app.mode == AppMode::Plan {
+        dial_chip_for(app.ui_locale, app.mode, app.approval_mode)
+    } else {
+        (
+            permission_label(app),
+            header_permission_ink(app.approval_mode),
+        )
+    };
     if let Some(scope) = filesystem_scope_notice(app) {
         chip.0 = format!("{} · {scope}", chip.0).into();
     }
@@ -1082,6 +1132,9 @@ pub(crate) fn mode_label(locale: Locale, mode: AppMode) -> Cow<'static, str> {
 /// earns header columns when it is worth reading — see
 /// [`filesystem_scope_notice`].
 pub(crate) fn permission_label(app: &App) -> Cow<'static, str> {
+    if crate::tui::discovery::accept_edits_asks_here(app) {
+        return tr(app.ui_locale, MessageId::ChipPermissionAskBeforeEdits);
+    }
     codewhale_engine::core::authority::permission_label_for(
         app.ui_locale,
         app.mode,
@@ -1119,8 +1172,7 @@ fn filesystem_scope_notice(app: &App) -> Option<Cow<'static, str>> {
             app.configured_sandbox_network,
         ),
     );
-    // A policy is an intent; enforcement needs a backend. On default Linux
-    // (bubblewrap is opt-in) and on all Windows there is none. Say
+    // A policy is an intent; enforcement needs a backend. Say
     // "unenforced" rather than name a boundary that is not applied.
     // `DangerFullAccess` is already honest, and `ExternalSandbox` is enforced
     // by the external runner, not by us.
@@ -1132,10 +1184,10 @@ fn filesystem_scope_notice(app: &App) -> Option<Cow<'static, str>> {
         );
     match policy {
         codewhale_sandbox::SandboxPolicy::ReadOnly { .. } if unenforced => {
-            Some(Cow::Borrowed("files: read-only (unenforced)"))
+            Some(tr(app.ui_locale, MessageId::ChipFilesReadOnlyUnenforced))
         }
         codewhale_sandbox::SandboxPolicy::ReadOnly { .. } => {
-            (app.mode != AppMode::Plan).then_some(Cow::Borrowed("files: read-only"))
+            (app.mode != AppMode::Plan).then(|| tr(app.ui_locale, MessageId::ChipFilesReadOnly))
         }
         // `DangerFullAccess` only ever arises from the Bypass posture
         // (`sandbox_policy_for_turn`), whose permission chip already reads
@@ -1145,10 +1197,10 @@ fn filesystem_scope_notice(app: &App) -> Option<Cow<'static, str>> {
         // *narrower* than the name implies (the WorkspaceWrite arm below).
         codewhale_sandbox::SandboxPolicy::DangerFullAccess => None,
         codewhale_sandbox::SandboxPolicy::ExternalSandbox { .. } => {
-            Some(Cow::Borrowed("files: external sandbox"))
+            Some(tr(app.ui_locale, MessageId::ChipFilesExternalSandbox))
         }
         codewhale_sandbox::SandboxPolicy::WorkspaceWrite { .. } if unenforced => {
-            Some(Cow::Borrowed("files: workspace (unenforced)"))
+            Some(tr(app.ui_locale, MessageId::ChipFilesWorkspaceUnenforced))
         }
         // The unremarkable case: writes are confined to the workspace and the
         // OS is actually enforcing it. Saying so on every frame of every
@@ -1160,9 +1212,9 @@ fn filesystem_scope_notice(app: &App) -> Option<Cow<'static, str>> {
         // to mean unrestricted disk writes), and that pairing is reachable:
         // Bypass with a configured `workspace-write` is clamped to this policy
         // by `sandbox_policy_for_turn`.
-        codewhale_sandbox::SandboxPolicy::WorkspaceWrite { .. } => {
-            (app.approval_mode == ApprovalMode::Bypass).then_some(Cow::Borrowed("files: workspace"))
-        }
+        codewhale_sandbox::SandboxPolicy::WorkspaceWrite { .. } => (app.approval_mode
+            == ApprovalMode::Bypass)
+            .then(|| tr(app.ui_locale, MessageId::ChipFilesWorkspace)),
     }
 }
 
@@ -1295,17 +1347,18 @@ fn empty_state_caption(
     // Leave a margin so the line is visibly inset rather than merely fitting,
     // and scale it, because "four columns" is only a margin at 60 columns.
     let budget = width.saturating_sub((width / 6).max(4)).max(8);
-    let candidates = [
-        format!("{workspace} · {branch} · {mcp_label} {mcp_count}"),
+    let with_connectors =
+        (mcp_count > 0).then(|| format!("{workspace} · {branch} · {mcp_label} {mcp_count}"));
+    let candidates = with_connectors.into_iter().chain([
         format!("{workspace} · {branch}"),
         workspace.to_string(),
         format!("{} · {branch}", shorten_workspace(workspace, 2)),
         shorten_workspace(workspace, 2),
         shorten_workspace(workspace, 1),
-    ];
-    for candidate in &candidates {
+    ]);
+    for candidate in candidates {
         if candidate.width() <= budget {
-            return candidate.clone();
+            return candidate;
         }
     }
     // Nothing fit: the last resort is the folder name alone, and the caller
@@ -1350,6 +1403,8 @@ const LAUNCH_ROW_MIN_TITLE: usize = 28;
 const LAUNCH_SEPARATORS: usize = 3;
 /// Blank rows per separator when the pane can afford them.
 const LAUNCH_GAP_ROOMY: usize = 2;
+/// Below this width the examples lose their heading.
+const LAUNCH_EXAMPLES_FULL_WIDTH: usize = 80;
 /// Below this width the block gives up its left indent.
 const LAUNCH_INDENT_MIN_WIDTH: usize = 12;
 
@@ -1448,8 +1503,9 @@ fn fade_lines(lines: &mut [Line<'static>], dissolve: f32, water: Color) {
     }
 }
 
-/// How much of the card fits the pane. `New session` is never shed: it is the
-/// screen's one actionable choice.
+/// How much of the card fits the pane. `New session` is never shed, though a
+/// first run leaves it out while its starter tasks are on screen, and the row
+/// that lists what Codewhale can do goes only when almost nothing fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LaunchFit {
     brand: bool,
@@ -1462,11 +1518,16 @@ struct LaunchFit {
     /// The unanswered-question row. Shed only after every other optional
     /// line: the engine is parked on it.
     question: bool,
+    new_session: bool,
     heading: bool,
     blanks: usize,
     shown: usize,
     see_all: bool,
     extensions: usize,
+    guide: bool,
+    examples: usize,
+    /// The blank row and heading above the examples.
+    examples_heading: bool,
     /// Blank rows per separator. A pane with height to spare spends it on
     /// breathing room before it spends it on more content: one blank line
     /// between blocks packs the card into the top-left corner of a tall
@@ -1485,17 +1546,22 @@ impl LaunchFit {
             + (self.setup as usize)
             + (self.question as usize)
             + self.blanks * self.gap
-            + 1
+            + (self.new_session as usize)
             + (self.heading as usize)
             + self.shown
             + (self.see_all as usize)
             + self.extensions
+            + (self.guide as usize)
+            + self.examples
+            + 2 * (self.examples_heading as usize)
     }
 }
 
-/// Shed the card down to `height`, in a fixed order: rhythm, the migration
-/// notice, release notes, identity/help chrome, then the tail of
-/// the recent list. The overflow row keeps any hidden sessions reachable.
+/// Shed the card down to `height`, in a fixed order: rhythm, the examples,
+/// the migration notice, release notes, identity/help chrome, then the tail of
+/// the recent list. A first run keeps its examples until every blank row, the
+/// migration notice and the release notes have gone. The overflow row keeps any
+/// hidden sessions reachable.
 /// The "no model connected" line goes last of all: on a keyless first run
 /// it is the only thing on the card that explains why nothing will answer.
 ///
@@ -1512,6 +1578,9 @@ fn launch_fit(
     extensions: usize,
     setup: bool,
     question: bool,
+    examples: usize,
+    examples_heading: bool,
+    first_run: bool,
 ) -> LaunchFit {
     let expanded = recent.is_some();
     let recent = recent.unwrap_or_default();
@@ -1523,11 +1592,15 @@ fn launch_fit(
         whats_new,
         setup,
         question,
+        new_session: !first_run || examples == 0,
         heading: expanded && (recent > 0 || has_more),
         blanks: if expanded { LAUNCH_SEPARATORS } else { 1 },
         shown: recent,
         see_all: has_more,
         extensions,
+        guide: true,
+        examples,
+        examples_heading: examples_heading && examples > 0,
         gap: LAUNCH_GAP_ROOMY,
     };
     let mut step = 0u8;
@@ -1535,33 +1608,40 @@ fn launch_fit(
         match step {
             // Breathing room is the first luxury to go, before any content.
             0 => fit.gap = 1,
-            1 => fit.blanks = 1,
-            2 => fit.blanks = 0,
-            3 => {
+            1 => fit.examples_heading = false,
+            2 if first_run => {}
+            2 | 7 => {
+                fit.examples = 0;
+                fit.new_session = true;
+            }
+            3 => fit.blanks = 1,
+            4 => fit.blanks = 0,
+            5 => {
                 fit.extensions = fit.extensions.min(1);
                 if fit.rows() > height {
                     fit.notice = false;
                 }
             }
-            4 => {
+            6 => {
                 while fit.whats_new > 0 && fit.rows() > height {
                     fit.whats_new -= 1;
                 }
             }
-            5 => fit.help = false,
-            6 => fit.context = false,
-            7 => fit.heading = false,
-            8 => fit.brand = false,
-            9 => {
+            8 => fit.help = false,
+            9 => fit.context = false,
+            10 => fit.heading = false,
+            11 => fit.brand = false,
+            12 => {
                 while fit.shown > 0 && fit.rows() > height {
                     fit.shown -= 1;
                     fit.see_all = true;
                 }
             }
-            10 => fit.extensions = 0,
-            11 => fit.see_all = false,
-            12 => fit.setup = false,
-            13 => fit.question = false,
+            13 => fit.extensions = 0,
+            14 => fit.see_all = false,
+            15 => fit.guide = false,
+            16 => fit.setup = false,
+            17 => fit.question = false,
             _ => break,
         }
         step += 1;
@@ -1599,10 +1679,10 @@ fn whats_new_launch_lines(app: &App, text_width: usize) -> Vec<(String, bool)> {
 }
 
 pub fn launch_empty_state(app: &App, area: Rect) -> LaunchEmptyState {
-    build_launch_card(app, area, env!("CODEWHALE_BUILD_VERSION"))
+    build_launch_card(app, area, env!("CODEWHALE_DEVELOPER_BUILD") == "true")
 }
 
-fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyState {
+fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmptyState {
     if area.width == 0 || area.height == 0 {
         return LaunchEmptyState {
             lines: Vec::new(),
@@ -1662,6 +1742,9 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
     let no_model_connected = app.onboarding_needs_api_key && !app.launch.return_to_session;
     let extensions = launch_extension_rows(app);
     let whats_new_lines = whats_new_launch_lines(app, text_width);
+    let narrow = width < LAUNCH_EXAMPLES_FULL_WIDTH;
+    let examples = crate::tui::discovery::launch_examples(app);
+    let first_run = crate::tui::discovery::launch_is_first_run(app);
     let fit = launch_fit(
         height,
         app.launch.recent_expanded.then_some(entries.len()),
@@ -1671,6 +1754,9 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         extensions.len(),
         no_model_connected,
         app.pending_user_input_prompt.is_some(),
+        examples.len(),
+        !narrow && !first_run,
+        first_run,
     );
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
     let mark = if fit.brand && fit.context && !ascii {
@@ -1689,7 +1775,29 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
     if !fit.question {
         card_rows.retain(|row| row.id != crate::tui::app::LaunchRowId::AnswerQuestion);
     }
+    if !fit.new_session {
+        card_rows.retain(|row| row.id != crate::tui::app::LaunchRowId::NewSession);
+    }
+    let lane = text_width.saturating_sub(usize::from(text_width >= LAUNCH_INDENT_MIN_WIDTH));
+    let mut example_rows = launch_example_rows(&examples[..fit.examples], locale, lane);
+    if first_run {
+        let see_all = card_rows
+            .iter()
+            .position(|row| row.id == crate::tui::app::LaunchRowId::SeeAll)
+            .map(|index| card_rows.remove(index));
+        if card_rows.is_empty()
+            && let Some(row) = example_rows.first_mut()
+        {
+            row.prominent = true;
+        }
+        card_rows.append(&mut example_rows);
+        card_rows.extend(see_all);
+    }
     card_rows.extend(extensions.into_iter().take(fit.extensions));
+    if fit.guide {
+        card_rows.push(launch_guide_row(locale));
+    }
+    card_rows.append(&mut example_rows);
 
     // The text column, in order. `None` is a blank row.
     let mut text: Vec<Option<Line<'static>>> = Vec::new();
@@ -1700,13 +1808,18 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
             Style::default().fg(theme.text_body).bold(),
         )];
         let room = width.saturating_sub(text_indent + mark_width + brand.len() + 2);
-        if let Some(version) = [build_version, env!("CARGO_PKG_VERSION")]
-            .into_iter()
-            .find(|v| v.len() < room)
+        let version = env!("CARGO_PKG_VERSION");
+        if let Some(version) = [
+            developer_build.then(|| format!("{version} (dev)")),
+            Some(version.to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|v| v.len() < room)
         {
             spans.push(Span::styled(
                 format!("  v{version}"),
-                Style::default().fg(theme.text_muted),
+                Style::default().fg(theme.text_soft),
             ));
         }
         text.push(Some(Line::from(spans)));
@@ -1736,7 +1849,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         {
             spans.push(Span::styled(
                 if ascii { " / " } else { " · " },
-                Style::default().fg(theme.text_muted),
+                Style::default().fg(theme.text_soft),
             ));
             spans.push(Span::styled(
                 crate::tui::workspace_context::truncate_left(&branch, branch_width),
@@ -1809,7 +1922,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
     }
     for (line, muted) in whats_new_lines.iter().take(fit.whats_new) {
         let ink = if *muted {
-            theme.text_muted
+            theme.text_soft
         } else {
             theme.text_body
         };
@@ -1823,7 +1936,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
     if fit.notice {
         text.push(Some(Line::from(Span::styled(
             semantic_truncate(&tr(locale, MessageId::LaunchNoticeClaude), text_width),
-            Style::default().fg(theme.text_muted),
+            Style::default().fg(theme.text_soft),
         ))));
     }
     if fit.blanks >= 1 {
@@ -1832,6 +1945,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         }
     }
 
+    let enter_row = effective_launch_selection(app, card_rows.first().map(|row| &row.id));
     for (index, row) in card_rows.iter().enumerate() {
         let style = if row.warning {
             Style::default().fg(theme.warning)
@@ -1845,7 +1959,15 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
                 text.push(None);
             }
         }
-        let lane = text_width.saturating_sub(usize::from(text_width >= LAUNCH_INDENT_MIN_WIDTH));
+        if fit.examples_heading
+            && matches!(row.id, crate::tui::app::LaunchRowId::Example(example) if example == examples[0])
+        {
+            text.push(None);
+            text.push(Some(Line::from(Span::styled(
+                semantic_truncate(&tr(locale, MessageId::LaunchTryOne), text_width),
+                Style::default().fg(theme.text_soft).bold(),
+            ))));
+        }
         // Age is context: when the lane cannot hold a readable title
         // beside it, drop the age whole
         // rather than ellipsing the title to a stub. This is also the
@@ -1855,9 +1977,9 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         } else {
             row.label.width()
         };
-        let cue = if app.launch.menu_selected == Some(index) {
+        let cue = if enter_row == Some(index) {
             Some(("Enter", tr(locale, MessageId::LaunchHintOpen)))
-        } else if index == 0 && app.launch.menu_selected.is_none() {
+        } else if index == 0 && enter_row.is_none() {
             let arrows = if ascii { "Up/Down" } else { "↑↓" };
             Some((arrows, tr(locale, MessageId::LaunchHintMove)))
         } else {
@@ -1975,7 +2097,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
     let mut row_offsets = Vec::with_capacity(block_rows);
     for (row, line) in text.iter().take(block_rows).enumerate() {
         let action = rows.iter().position(|(_, y)| *y == row);
-        let selected = action.is_some_and(|i| app.launch.menu_selected == Some(i));
+        let selected = action.is_some_and(|i| enter_row == Some(i));
         let hovered = action.is_some_and(|i| app.launch.hovered_row == Some(i));
         let style = if selected {
             codewhale_tui_kit::menu_style::theme_selected_row_style(theme)
@@ -2046,12 +2168,14 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
 #[cfg(test)]
 mod launch_card_tests {
     use super::{
-        LAUNCH_CARD_MEASURE, LaunchAction, launch_empty_state, launch_fit, launch_recent_entries,
+        LAUNCH_CARD_MEASURE, LaunchAction, LaunchComposerKey, effective_launch_selection,
+        handle_launch_composer_key, launch_empty_state, launch_fit, launch_recent_entries,
         launch_rows_for_app, refresh_launch_row_hitboxes, reopen_pending_question,
         run_launch_card_row, text_display_width,
     };
     use crate::tui::app::{App, LaunchRecentSession, LaunchRowId};
     use codewhale_localization::{Locale, MessageId, tr};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::layout::Rect;
     use ratatui::text::Line;
     use unicode_segmentation::UnicodeSegmentation;
@@ -2369,6 +2493,7 @@ mod launch_card_tests {
         let mut app = with_mcp(app_with_recent(&["Private draft title"], 1));
         app.onboarding_needs_api_key = false;
         app.launch.recent_expanded = false;
+        app.launch.saved_sessions = crate::tui::discovery::EXAMPLE_SESSIONS;
         for (width, height) in [(40, 8), (80, 24), (140, 36)] {
             let area = Rect::new(0, 0, width, height);
             refresh_launch_row_hitboxes(&mut app, area);
@@ -2379,19 +2504,19 @@ mod launch_card_tests {
                     LaunchRowId::NewSession,
                     LaunchRowId::ShowRecent,
                     LaunchRowId::McpManager,
-                    LaunchRowId::Skills,
+                    LaunchRowId::Capabilities,
                 ]
             );
             assert_eq!(app.launch.menu_selected, None);
             let text = painted(&app, width, height).join("\n");
             assert!(text.contains("Recent") && text.contains("/mcp"), "{text}");
             assert!(
-                text.contains("Skills") && text.contains("/skills"),
+                text.contains("What Codewhale can do") && text.contains("F1"),
                 "{text}"
             );
             assert_eq!(
                 run_launch_card_row(&launch_rows_for_app(&app), Some(3)),
-                LaunchAction::Skills
+                LaunchAction::Help
             );
             for hidden in [
                 "Private draft title",
@@ -2421,24 +2546,27 @@ mod launch_card_tests {
     }
 
     #[test]
-    fn build_stamp_uses_the_space_beside_the_whale() {
+    fn the_version_sits_beside_the_whale_without_a_commit() {
         let mut app = with_mcp(app_with_recent(&["one"], 1));
         app.onboarding_needs_api_key = false;
         app.launch.recent_expanded = false;
-        let build = "0.10.5 (123456789abc)";
-        for (width, height, full) in [(110, 36, true), (48, 8, true), (30, 8, false)] {
-            let state = super::build_launch_card(&app, Rect::new(0, 0, width, height), build);
+        let release = env!("CARGO_PKG_VERSION");
+        let developer = format!("{release} (dev)");
+        for (width, height, developer_build, version) in [
+            (110, 36, false, release),
+            (48, 8, false, release),
+            (110, 36, true, developer.as_str()),
+            (48, 8, true, developer.as_str()),
+            (26, 8, true, release),
+        ] {
+            let state =
+                super::build_launch_card(&app, Rect::new(0, 0, width, height), developer_build);
             let identity = state
                 .lines
                 .iter()
                 .map(flatten)
                 .find(|line| line.contains("codewhale  v"))
                 .expect("versioned identity");
-            let version = if full {
-                build
-            } else {
-                env!("CARGO_PKG_VERSION")
-            };
             assert!(
                 identity.ends_with(&format!("codewhale  v{version}")),
                 "{identity}"
@@ -2482,7 +2610,14 @@ mod launch_card_tests {
                                         mcp,
                                         setup,
                                         question,
+                                        3,
+                                        true,
+                                        false,
                                     );
+                                    assert!(fit.new_session, "{fit:?}");
+                                    if fit.examples > 0 {
+                                        assert!(fit.guide && fit.shown == recent, "{fit:?}");
+                                    }
                                     assert!(
                                         fit.rows() <= height.max(1),
                                         "{height} {recent}: {fit:?}"
@@ -2541,15 +2676,275 @@ mod launch_card_tests {
     }
 
     #[test]
+    fn enter_on_an_untouched_card_connects_a_model_and_a_draft_keeps_enter() {
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let area = Rect::new(0, 0, 100, 30);
+        let mut app = app_with_recent(&["Fix the parser"], 1);
+        app.onboarding_needs_api_key = true;
+        refresh_launch_row_hitboxes(&mut app, area);
+        let connect_line = |app: &App| {
+            painted(app, 100, 30)
+                .into_iter()
+                .find(|line| line.contains("Connect a model"))
+                .expect("connect row")
+        };
+        assert_eq!(app.launch.menu_selected, None);
+        assert!(connect_line(&app).contains("Enter"));
+        assert_eq!(
+            handle_launch_composer_key(&mut app, enter),
+            LaunchComposerKey::MenuRun
+        );
+        let rows = launch_rows_for_app(&app);
+        let selected = effective_launch_selection(&app, rows.first().map(|row| &row.id));
+        assert_eq!(
+            run_launch_card_row(&rows, selected),
+            LaunchAction::ConnectModel
+        );
+
+        app.input = "explain this folder".to_string();
+        assert!(!connect_line(&app).contains("Enter"));
+        assert_eq!(
+            handle_launch_composer_key(&mut app, enter),
+            LaunchComposerKey::Submit
+        );
+
+        app.input.clear();
+        app.onboarding_needs_api_key = false;
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert_eq!(
+            handle_launch_composer_key(&mut app, enter),
+            LaunchComposerKey::Consumed
+        );
+    }
+
+    #[test]
     fn empty_workspace_omits_recent_section_but_hidden_history_stays_reachable() {
         let app = app_with_recent(&[], 0);
         let text = painted(&app, 100, 24).join("\n");
         assert!(text.contains("New session"));
         assert!(!text.contains("Recent"));
         assert!(!text.contains("No recent sessions"));
-        assert!(!launch_fit(24, Some(0), false, false, 0, 0, false, false).heading);
-        assert!(launch_fit(24, Some(0), true, false, 0, 0, false, false).heading);
-        assert!(launch_fit(24, Some(0), true, false, 0, 0, false, false).see_all);
+        let fit = |has_more| {
+            launch_fit(
+                24,
+                Some(0),
+                has_more,
+                false,
+                0,
+                0,
+                false,
+                false,
+                0,
+                false,
+                false,
+            )
+        };
+        assert!(!fit(false).heading);
+        assert!(fit(true).heading && fit(true).see_all);
+    }
+
+    fn first_run_app() -> App {
+        let mut app = app_with_recent(&[], 0);
+        app.launch.recent_expanded = false;
+        app.launch.has_scoped_sessions = false;
+        app.launch.saved_sessions = 0;
+        app.onboarding_needs_api_key = false;
+        app.mcp_snapshot = None;
+        app.mcp_configured_count = 0;
+        app.set_contextual_tips_enabled(true);
+        app
+    }
+
+    #[test]
+    fn a_first_run_leads_with_starter_tasks_before_and_after_a_model() {
+        use crate::tui::discovery::Example;
+        let tasks = Example::LAUNCH.map(LaunchRowId::Example);
+        let mut app = first_run_app();
+        for (width, height) in [(60, 16), (80, 24), (140, 40)] {
+            for keyless in [false, true] {
+                app.onboarding_needs_api_key = keyless;
+                refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, width, height));
+                let mut expected = tasks.to_vec();
+                if keyless {
+                    expected.insert(0, LaunchRowId::ConnectModel);
+                }
+                expected.push(LaunchRowId::Capabilities);
+                assert_eq!(row_ids(&app), expected, "{width}x{height}");
+
+                let state = launch_empty_state(&app, Rect::new(0, 0, width, height));
+                for (index, (_, row)) in state.rows.iter().enumerate() {
+                    let ground = state.lines[*row].spans.last().unwrap().style.bg;
+                    let selected =
+                        codewhale_tui_kit::menu_style::theme_selected_row_style(&app.ui_theme).bg;
+                    let highlighted = ground
+                        == if keyless {
+                            selected
+                        } else {
+                            Some(app.ui_theme.elevated_bg)
+                        };
+                    assert_eq!(highlighted, index == 0, "{width}x{height} row {index}");
+                }
+                let text = painted(&app, width, height).join("\n");
+                for absent in ["New session", "Skills", "/fleet", "/mode"] {
+                    assert!(!text.contains(absent), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_first_run_row_runs_what_it_says() {
+        let mut app = first_run_app();
+        app.onboarding_needs_api_key = true;
+        app.mcp_configured_count = 2;
+        let area = Rect::new(0, 0, 100, 30);
+        refresh_launch_row_hitboxes(&mut app, area);
+        let rows = launch_rows_for_app(&app);
+        assert_eq!(rows.len(), 6);
+        let lines = painted(&app, 100, 30);
+        for (index, row) in rows.iter().enumerate() {
+            let (id, hit) = &app.launch.row_hitboxes[index];
+            assert_eq!(id, &row.id);
+            assert!(lines[usize::from(hit.y)].contains(&row.label), "{row:?}");
+            let action = run_launch_card_row(&rows, Some(index));
+            match id {
+                LaunchRowId::Example(example) => {
+                    assert_eq!(action, LaunchAction::Example(*example));
+                }
+                _ => assert_ne!(action, LaunchAction::None),
+            }
+        }
+    }
+
+    #[test]
+    fn new_session_returns_with_the_first_saved_session_or_without_starter_tasks() {
+        let area = Rect::new(0, 0, 100, 30);
+        let mut app = first_run_app();
+        app.launch.saved_sessions = 1;
+        refresh_launch_row_hitboxes(&mut app, area);
+        let ids = row_ids(&app);
+        assert_eq!(ids.first(), Some(&LaunchRowId::NewSession), "{ids:?}");
+        assert!(
+            ids.iter().any(|id| matches!(id, LaunchRowId::Example(_))),
+            "{ids:?}"
+        );
+
+        let mut app = first_run_app();
+        app.set_contextual_tips_enabled(false);
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert_eq!(
+            row_ids(&app),
+            [LaunchRowId::NewSession, LaunchRowId::Capabilities]
+        );
+    }
+
+    #[test]
+    fn a_first_run_fits_any_pane_and_always_leaves_something_to_press() {
+        for keyless in [false, true] {
+            let mut app = first_run_app();
+            app.onboarding_needs_api_key = keyless;
+            for width in [12u16, 32, 40, 80, 120] {
+                for height in 1u16..=24 {
+                    let state = launch_empty_state(&app, Rect::new(0, 0, width, height));
+                    assert!(state.lines.len() <= usize::from(height), "{width}x{height}");
+                    assert!(!state.rows.is_empty(), "{width}x{height}");
+                    let has_task = state
+                        .rows
+                        .iter()
+                        .any(|(id, _)| matches!(id, LaunchRowId::Example(_)));
+                    let has_new = state
+                        .rows
+                        .iter()
+                        .any(|(id, _)| *id == LaunchRowId::NewSession);
+                    assert_ne!(has_task, has_new, "{width}x{height}: {:?}", state.rows);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_run_sheds_blank_rows_and_notices_before_its_starter_tasks() {
+        for height in 1usize..=24 {
+            let fit = launch_fit(height, None, false, true, 2, 0, true, false, 3, false, true);
+            assert_eq!(fit.examples > 0, height >= 7, "{height}: {fit:?}");
+            assert_eq!(fit.new_session, fit.examples == 0, "{height}: {fit:?}");
+            if fit.examples == 0 {
+                assert_eq!(
+                    (fit.blanks, fit.notice, fit.whats_new),
+                    (0, false, 0),
+                    "{height}: {fit:?}"
+                );
+            }
+        }
+
+        let mut app = first_run_app();
+        app.onboarding_needs_api_key = true;
+        app.launch.claude_code_detected = true;
+        for width in [60u16, 80] {
+            for (height, tasks, notice) in [
+                (10u16, true, true),
+                (9, true, true),
+                (8, true, true),
+                (7, true, false),
+                (6, false, false),
+            ] {
+                refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, width, height));
+                let ids = row_ids(&app);
+                for example in crate::tui::discovery::Example::LAUNCH {
+                    assert_eq!(
+                        ids.contains(&LaunchRowId::Example(example)),
+                        tasks,
+                        "{width}x{height}: {ids:?}"
+                    );
+                }
+                assert_eq!(ids.contains(&LaunchRowId::NewSession), !tasks);
+                let text = painted(&app, width, height).join("\n");
+                assert_eq!(
+                    text.contains("Claude Code found"),
+                    notice,
+                    "{width}x{height}:\n{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_sessions_do_not_end_a_first_run_and_stay_reachable() {
+        let mut app = first_run_app();
+        app.onboarding_needs_api_key = true;
+        app.launch.has_scoped_sessions = true;
+        let mut expected = vec![LaunchRowId::ConnectModel];
+        expected.extend(crate::tui::discovery::Example::LAUNCH.map(LaunchRowId::Example));
+        expected.extend([LaunchRowId::SeeAll, LaunchRowId::Capabilities]);
+        refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
+        assert_eq!(row_ids(&app), expected);
+        let rows = launch_rows_for_app(&app);
+        assert_eq!(
+            run_launch_card_row(&rows, Some(4)),
+            LaunchAction::BrowseSessions
+        );
+    }
+
+    #[test]
+    fn the_name_version_and_folder_never_use_the_muted_ink() {
+        let mut app = first_run_app();
+        app.workspace_context = Some("main | clean".to_string());
+        app.launch.claude_code_detected = true;
+        app.launch.whats_new = Some(crate::whats_new::WhatsNewNotice::for_version(
+            Locale::En,
+            env!("CARGO_PKG_VERSION"),
+        ));
+        app.theme_id = codewhale_palette::ThemeId::Underwater;
+        app.ui_theme = codewhale_palette::UNDERWATER_UI_THEME;
+        let state = launch_empty_state(&app, Rect::new(0, 0, 130, 36));
+        let first = state.rows[0].1;
+        for span in state.lines[..first].iter().flat_map(|line| &line.spans) {
+            assert!(
+                span.content.trim().is_empty() || span.style.fg != Some(app.ui_theme.text_muted),
+                "{:?}",
+                span.content
+            );
+        }
     }
 
     #[test]
@@ -2821,15 +3216,7 @@ mod launch_card_tests {
             let line = rest.lines[first].to_string();
             assert!(line.contains(&rows[0].label), "{width}: {line}");
             assert!(line.contains("/connect"), "{width}: {line}");
-            let hint = if crate::tui::color_compat::ascii_safe_enabled() {
-                if width == 40 {
-                    "Up/Down"
-                } else {
-                    "Up/Down move"
-                }
-            } else {
-                "↑↓ move"
-            };
+            let hint = if width == 40 { "Enter" } else { "Enter open" };
             assert!(line.contains(hint), "{width}: {line}");
             let new_session = rows
                 .iter()
@@ -3034,6 +3421,18 @@ mod empty_state_caption_tests {
         assert!(
             tight.contains("app"),
             "{tight:?} should still name the folder"
+        );
+    }
+
+    #[test]
+    fn caption_counts_connectors_only_when_there_are_some() {
+        assert_eq!(
+            empty_state_caption("~/code/app", "main", "MCP", 0, 120),
+            "~/code/app · main"
+        );
+        assert_eq!(
+            empty_state_caption("~/code/app", "main", "MCP", 2, 120),
+            "~/code/app · main · MCP 2"
         );
     }
 

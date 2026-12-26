@@ -546,11 +546,11 @@ impl Engine {
                             ));
                         }
                         ApprovalDecision::RetryWithPolicy { id, policy, by } if id == tool_id => {
-                            self.commit_published_approval_decision(
-                                tool_id,
-                                ApprovalOutcome::RetryWithPolicy { policy: policy.clone() },
-                                Some(by), None, publication,
-                            ).await?;
+                            if let Some(refusal) = self.sandbox_beyond_managed_policy(&policy, by).await {
+                                self.commit_published_approval_decision(tool_id, ApprovalOutcome::Denied, Some(ApprovalDecider::Posture), None, publication).await?;
+                                return Err(refusal);
+                            }
+                            self.commit_published_approval_decision(tool_id, ApprovalOutcome::RetryWithPolicy { policy: policy.clone() }, Some(by), None, publication).await?;
                             if self.cancel_token.is_cancelled() || withdraw.is_some_and(CancellationToken::is_cancelled) {
                                 return Err(ToolError::cancelled("Request cancelled after its approval was committed; sandbox retry blocked"));
                             }

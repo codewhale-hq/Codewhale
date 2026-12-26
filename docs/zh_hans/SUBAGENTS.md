@@ -451,6 +451,8 @@ reasoning_effort = "off"
 text = "Use small, local edits. Keep formatting changes mechanical."
 ```
 
+只有在你信任该文件夹之后（`/trust on --save`），才会使用此文件。跳过某个文件夹的智能体配置时，终端会在启动时、`/agents` 和 `codewhale doctor` 中告诉你。信任只覆盖该文件夹本身：子文件夹或另一个工作树需要单独信任。
+
 然后调用 `agent(profile: "local-formatter", prompt: "...")`。进程内的子智能体会为 `lm-studio` 构建一个客户端；Fleet `worker` 会把 `--provider lm-studio` 转发给 `codewhale exec`，由它解析同一个 `[providers.lm-studio]` 表。未知或未配置的提供商 id 会让生成失败，而不是悄悄回退到父智能体的提供商。
 
 ## 单步 API 超时（#1806、#1808）

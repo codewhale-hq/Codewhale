@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -59,7 +59,7 @@ Trong ứng dụng desktop, chọn thư mục bạn muốn làm việc, chọn T
 Trong terminal:
 
 1. Commit hoặc stash công việc hiện tại, sau đó chạy `codewhale` từ thư mục gốc của kho git.
-2. Chạy `/provider` (hoặc nhấn `F3`) để chọn nhà cung cấp, dán khóa API và chọn mô hình. Mặc định là DeepSeek; nếu chưa cấu hình khóa và máy chủ Ollama cục bộ đang chạy, Codewhale sẽ đề xuất mô hình cục bộ ở tin nhắn đầu tiên.
+2. Chạy `/connect` để đăng nhập Codewhale, dùng tài khoản hoặc khóa API bạn đã có, hoặc dùng một mô hình trên máy tính này. Đổi lại sau bằng `/provider` hoặc `F3`.
 3. Nhập tác vụ:
 
 ```text
@@ -103,7 +103,7 @@ Dữ liệu đo từ xa tổng hợp được bật mặc định (phiên bản,
 codewhale config set telemetry false
 ```
 
-Khi khởi động, Codewhale cũng kiểm tra bản phát hành mới trên GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` để bỏ qua) và làm mới danh mục mô hình công khai `models.dev` mỗi 24 giờ (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` hoặc `[catalog] auto_refresh = false` để bỏ qua; tự động tắt trong CI và khi bật `DO_NOT_TRACK`). Chi tiết: [thứ tự ủy quyền](../AUTHORIZATION_ORDER.md), [sandbox](../SANDBOX.md) và [đo từ xa](../TELEMETRY.md).
+Khi khởi động, Codewhale cũng kiểm tra bản phát hành mới trên GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` để bỏ qua) và khoảng mỗi giờ kiểm tra mô hình mới trên `codewhale.net`, hoặc trên `models.dev` khi trang đó không thể trả lời (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` hoặc `[catalog] auto_refresh = false` để bỏ qua; tự động tắt trong CI và khi bật `DO_NOT_TRACK`). Chi tiết: [thứ tự ủy quyền](../AUTHORIZATION_ORDER.md), [sandbox](../SANDBOX.md) và [đo từ xa](../TELEMETRY.md).
 
 ## Tài liệu
 

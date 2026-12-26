@@ -92,8 +92,8 @@ On first launch, Codewhale opens the composer, even with no key or route.
 With no key or route, workspace trust is asked once a provider is connected;
 otherwise only when the folder requires a decision. A provider is asked for
 when you send your first message: the message stays in the box while you sign
-in or use your own key, and a local model is offered only when a local Ollama
-server answers. The provider step also has an explicit offline route.
+in, use your own key, or choose a model on this computer. The provider step also
+has an explicit offline route.
 
 Everything optional stays available after that. Use `/setup` for the
 progressive setup and repair guide, `/settings` for the full typed editor, and
@@ -101,8 +101,8 @@ progressive setup and repair guide, `/settings` for the full typed editor, and
 The localized telemetry choice appears only after the workspace is ready and
 does not block the composer.
 
-DeepSeek is the default provider. If you want to configure its key before or
-after the first launch, the most direct setup path is:
+No provider is chosen for you. You can also save a key before or after the
+first launch. For example, for DeepSeek:
 
 ```bash
 codewhale auth set --provider deepseek
@@ -798,10 +798,10 @@ recovery steps.
 
 ### Is Codewhale only for DeepSeek?
 
-DeepSeek is the default and first-class route, but Codewhale also supports
-other hosted and local OpenAI-compatible providers. Use `/provider` or
+No. Codewhale supports DeepSeek and other hosted and local OpenAI-compatible
+providers. Use `/connect` or
 `codewhale --provider <id>` to choose a provider. Keep the provider registry
-open when configuring a non-default route.
+open when configuring one.
 
 ### Which mode should I use first?
 
@@ -924,15 +924,33 @@ Close any open session before running `--apply`. Export first with
 `codewhale sessions export <id>` if you also want a standalone `.tar.xz`
 backup.
 
+> Note: Remote Control works from another device only once the Codewhale service
+> accepts 0.10.6. Until then, `/rc` says that the service does not accept this
+> build.
+
 To continue the exact running session from the web app, type `/rc` or launch
-with `codewhale rc`. Approve the one-time code in the system browser. While the
-lease is active, the browser owns new prompts and approvals and the terminal is
-a readable safety surface. Once connected, the banner and a transcript note
+with `codewhale rc`. Approve the one-time code in the system browser. While
+connected, the terminal and the browser can both send prompts and answer
+approvals. One turn runs at a time, and the first answer to an approval counts.
+A prompt from the browser has the same access as one typed in the terminal,
+including Full Access.
+
+The same rule applies when you share a conversation from a linked computer.
+Messages use the conversation’s current permissions. If a tool asks for approval,
+you can allow it once or deny it from the linked device, including requests that
+only the owner may answer. Remote approvals
+start on for each shared conversation. To disable them, a client on the host can set
+[`remoteApprovals` to `false`](RUNTIME_API.md#remote-control-for-one-conversation).
+The linked device can still send messages and deny requests. Changing this
+setting does not make Full Access ask before running tools. Sharing respects
+organization policy.
+
+Once connected, the banner and a transcript note
 show the live session link; `/rc open` opens it in your browser and `/rc link`
 prints it. The hosted browser app at app.codewhale.net is not open yet. `/rc status`
-shows ownership, `/rc stop` returns it to the terminal, and interrupt remains
-available. A dropped connection keeps local input locked until the last web
-lease expires so two controllers never race. Every folder you enroll from one
+shows the connection, `/rc stop` ends it, and interrupt remains available. After
+a dropped connection the terminal still works, but `/rc` may have to wait for the
+previous lease to end before it can connect again. Every folder you enroll from one
 terminal shares a single stable device id, so the web app lists one computer
 per machine rather than one per session.
 

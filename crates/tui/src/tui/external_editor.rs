@@ -255,12 +255,12 @@ pub(crate) fn spawn_editor_for_input(
 /// Restoration is best-effort and runs on every path, including a `body` that
 /// failed: leaving raw mode or the alt screen wrong is worse than the error
 /// being reported.
-fn with_suspended_tui(
+pub(crate) fn with_suspended_tui<T>(
     terminal: &mut Terminal<ColorCompatBackend<Stdout>>,
     use_mouse_capture: bool,
     use_bracketed_paste: bool,
-    body: impl FnOnce() -> io::Result<EditorOutcome>,
-) -> io::Result<EditorOutcome> {
+    body: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     // 0. Stop reading the tty.
     // #6165: suspending crossterm state is not enough. The input pump runs on
     // its own thread and keeps calling `event::read()` whatever mode the

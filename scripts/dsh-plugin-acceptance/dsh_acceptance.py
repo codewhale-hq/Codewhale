@@ -203,7 +203,7 @@ class Engine:
     def env(self) -> dict:
         env = dict(os.environ)
         env.update({"CODEWHALE_HOME": str(self.home), "HOME": str(self.home), "USERPROFILE": str(self.home),
-                    "CODEWHALE_RUNTIME_TOKEN": self.token})
+                    "CODEWHALE_RUNTIME_TOKEN": self.token, "CODEWHALE_TELEMETRY_ENDPOINT": ""})
         return env
 
     def start(self) -> None:

@@ -29,11 +29,18 @@ use codewhale_engine::{
     git_status::normalize_observed_git_repo,
 };
 
+mod commands;
+use commands::{parse_remote_command, refuse_command, refuse_run, refuse_waiting_commands};
+pub mod computer;
 mod runner_account;
-use runner_account::{Binding, enroll_device};
+use runner_account::{Binding, delete_persisted_enrollment, enroll_device};
+#[cfg(test)]
+use runner_account::{load_persisted_enrollment, save_persisted_enrollment};
+pub mod threads;
+pub use threads::RemoteHost;
 
 const PRODUCTION_CONTROL_PLANE: &str = "https://api.codewhale.net/";
-const ENROLLMENT_SECRET_SLOT: &str = "cwc-remote-control-enrollment-v1";
+
 /// Machine-stable device identity. It outlives individual enrollments so the
 /// control plane can fold every folder enrolled from this terminal into one
 /// computer instead of one row per `/rc`.
@@ -155,11 +162,16 @@ pub struct RemoteStart {
     /// is a Git checkout. This is a display receipt, never a path or GitHub App
     /// grant.
     pub git_remote: Option<String>,
+    pub host: RemoteHost,
 }
 
 #[derive(Debug, Clone)]
 pub enum RemoteEvent {
     Notice(String),
+    Authorize {
+        url: String,
+        code: String,
+    },
     Connected {
         account_ref: String,
         runner_id: String,
@@ -858,6 +870,7 @@ pub struct RemoteControlController {
     event_rx: Option<mpsc::UnboundedReceiver<RemoteEvent>>,
     worker: Option<tokio::task::JoinHandle<()>>,
     applying_remote_command: bool,
+    carried_turn: Option<String>,
     ownership_blocked_until: Option<Instant>,
     journal: Option<RuntimeEventJournal>,
     /// At most one deferred (unsent, still coalescible) delta seq per run.
@@ -917,6 +930,7 @@ impl Default for RemoteControlController {
             runtime_chat_refresh_release_requested: false,
             runtime_chat_attachment: None,
             uploaded_runtime_catalog_receipt: HashMap::new(),
+            carried_turn: None,
         }
     }
 }
@@ -1382,6 +1396,9 @@ impl RemoteControlController {
             .entry(lease.run_id.clone())
             .and_modify(|known| *known = (*known).max(lease.seq_floor))
             .or_insert(lease.seq_floor);
+        if self.carried_turn.is_some() {
+            return Ok(());
+        }
         let recovery_turn_id = lease
             .turn_id
             .clone()
@@ -1839,6 +1856,7 @@ impl RemoteControlController {
                 }
             }
             RemoteEvent::Notice(_)
+            | RemoteEvent::Authorize { .. }
             | RemoteEvent::Command { .. }
             | RemoteEvent::OwnershipRestored { .. } => {}
         }
@@ -1975,10 +1993,14 @@ impl RemoteControlController {
     }
 
     fn settle_pending_approval(&mut self, tool_id: &str, decision: &str, decided_by: &str) -> bool {
-        let gate = projected_approval_id(tool_id);
-        if self.pending_approvals.remove(&gate).is_none() {
+        let Some(gate) = self
+            .pending_approvals
+            .iter()
+            .find_map(|(id, entry)| (entry.tool_id == tool_id).then(|| id.clone()))
+        else {
             return false;
-        }
+        };
+        self.pending_approvals.remove(&gate);
         if let Some(active) = self.active_run.clone() {
             self.upload_envelope(
                 &active.run_id,
@@ -2203,15 +2225,16 @@ impl RemoteControlController {
     /// an existing binding is never replaced and no runtime envelope is
     /// emitted by this method itself.
     pub fn attach_current_local_turn(&mut self, turn_id: Option<&str>) -> bool {
-        if self.status != Status::Connected || self.has_active_run() {
+        let turn_id = turn_id.map(str::trim).filter(|turn_id| !turn_id.is_empty());
+        if self.status != Status::Connected || self.blocks_attach(turn_id) {
             return false;
         }
         let Some(run_id) = self.attached_run_id.clone() else {
             return false;
         };
-        match turn_id.map(str::trim).filter(|turn_id| !turn_id.is_empty()) {
+        match turn_id {
             Some(turn_id) => {
-                if self.activate_prompt(&run_id, turn_id).is_err() {
+                if self.activate_local_turn(&run_id, turn_id).is_err() {
                     return false;
                 }
             }
@@ -2235,7 +2258,7 @@ impl RemoteControlController {
 
     pub async fn attach_current_local_turn_async(&mut self, turn_id: Option<&str>) -> bool {
         if self.status != Status::Connected
-            || self.has_active_run()
+            || self.blocks_attach(turn_id.map(str::trim))
             || self.attached_run_id.is_none()
         {
             return false;
@@ -2569,7 +2592,23 @@ impl RemoteControlController {
         _approval_key: &str,
         _intent_summary: Option<&str>,
     ) -> String {
-        let gate = projected_approval_id(tool_id);
+        self.share_pending_approval(
+            tool_id,
+            tool_name,
+            description,
+            true,
+            projected_approval_id(tool_id),
+        )
+    }
+
+    fn share_pending_approval(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
+        description: &str,
+        remote_approvals: bool,
+        gate: String,
+    ) -> String {
         self.pending_approvals.insert(
             gate.clone(),
             PendingRemoteApproval {
@@ -2585,6 +2624,7 @@ impl RemoteControlController {
                     "id": gate,
                     "approval_id": gate,
                     "tool_name": tool_name,
+                    "remote_approvals": remote_approvals,
                     "description": description,
                 }),
             );
@@ -2676,22 +2716,7 @@ impl RemoteControlController {
                     TurnOutcomeStatus::Interrupted => "interrupted",
                     TurnOutcomeStatus::Failed => "failed",
                 };
-                let terminal_durable = self.upload_envelope(
-                    &active.run_id,
-                    "turn.completed",
-                    Some(&active.turn_id),
-                    json!({ "turn": { "status": status, "usage": usage } }),
-                );
-                if terminal_durable && self.finish_classic_lease().is_ok() {
-                    if self.resync_required.remove(&active.run_id) {
-                        // Deltas were shed under pressure during this turn; the UI
-                        // must now upload a bounded current snapshot so account
-                        // truth is restored at the terminal boundary.
-                        self.resync_ready.push(active.run_id.clone());
-                    }
-                    self.active_run = None;
-                    self.pending_local_turn_run = None;
-                }
+                self.complete_active_run(&active, status, json!(usage));
             }
             EngineEvent::Error {
                 envelope,
@@ -2700,6 +2725,25 @@ impl RemoteControlController {
                 self.fail_active_run(&envelope.code, &envelope.message);
             }
             _ => {}
+        }
+    }
+
+    fn complete_active_run(&mut self, active: &ActiveRelayRun, status: &str, usage: Value) {
+        let terminal_durable = self.upload_envelope(
+            &active.run_id,
+            "turn.completed",
+            Some(&active.turn_id),
+            json!({ "turn": { "status": status, "usage": usage } }),
+        );
+        if terminal_durable && self.finish_classic_lease().is_ok() {
+            if self.resync_required.remove(&active.run_id) {
+                // Deltas were shed under pressure during this turn; the UI
+                // must now upload a bounded current snapshot so account
+                // truth is restored at the terminal boundary.
+                self.resync_ready.push(active.run_id.clone());
+            }
+            self.active_run = None;
+            self.pending_local_turn_run = None;
         }
     }
 
@@ -3538,16 +3582,12 @@ async fn relay_worker(
     binding: Binding,
 ) -> Result<(), String> {
     let base = runner_control_plane_base()?;
-    let client = codewhale_net::proxy::install_loopback_proxy(
-        codewhale_release::tls::reqwest_client_builder(),
-    )
-    .https_only(!cfg!(debug_assertions))
-    .redirect(reqwest::redirect::Policy::none())
-    .timeout(Duration::from_secs(20))
-    .build()
-    .map_err(|_| "Remote control could not initialize secure networking.".to_string())?;
+    let client = computer::runner_client()?;
 
     let mut enrollment = runner_account::open(&client, &base, &start, &event_tx, &binding).await?;
+    if !start.host.accepts(&enrollment.persisted.account_ref) {
+        return Err(runner_account::STALE.to_string());
+    }
 
     let connection = connect_runner(&client, &enrollment, &start)
         .await
@@ -3561,6 +3601,16 @@ async fn relay_worker(
     // disconnect that must stay fail-closed.
     *phase = RelayPhase::Leased;
     let mut runner_id = connection.runner_id.clone();
+    let attached_run = connection.attachment.run_id.clone();
+    if start.host.refuses_waiting() {
+        let reason = commands::SENT_WHILE_OFF;
+        if start.host.shares_computer() {
+            refuse_run(&client, &enrollment, &runner_id, &attached_run, reason).await?;
+        } else {
+            refuse_waiting_commands(&client, &enrollment, &runner_id, &attached_run, reason)
+                .await?;
+        }
+    }
     event_tx
         .send(RemoteEvent::Connected {
             account_ref: enrollment.persisted.account_ref.clone(),
@@ -3571,6 +3621,8 @@ async fn relay_worker(
         })
         .map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
     let mut last_heartbeat = Instant::now() - HEARTBEAT_INTERVAL;
+    let mut last_sync = SystemTime::now();
+    let patient = start.host != RemoteHost::Terminal;
     let mut command_cursor: HashMap<String, u64> = HashMap::new();
     let mut delivered: HashMap<(String, u64), String> = HashMap::new();
     let mut runtime_outbox = RuntimeTransportOutbox::default();
@@ -3602,15 +3654,8 @@ async fn relay_worker(
                             continue;
                         }
                         let body = Some(json!({ "acknowledgements": acknowledgements, "envelopes": envelopes }));
-                        let result = runner_request(
-                            &client,
-                            &enrollment,
-                            Method::POST,
-                            &["api", "local-runners", &runner_id, "runs", &run_id, "events"],
-                            &[],
-                            body.clone(),
-                        )
-                        .await;
+                        let segments = ["api", "local-runners", &runner_id, "runs", &run_id, "events"];
+                        let result = commands::acknowledge(&client, &enrollment, &segments, &body, patient).await;
                         if let Err(err) = result {
                             if err == "runner_access_token_expired" {
                                 refresh_enrollment_and_reconnect(
@@ -3668,6 +3713,14 @@ async fn relay_worker(
                             Instant::now() + STOP_DRAIN_DEADLINE,
                         )
                         .await?;
+                        if matches!(start.host, RemoteHost::App { .. }) {
+                            let refusing = refuse_waiting_commands(&client, &enrollment, &runner_id, &attached_run, commands::SENT_WHILE_OFF);
+                            let _ = tokio::time::timeout(commands::REFUSE_ON_STOP, refusing).await;
+                        }
+                        if start.host.shares_computer() {
+                            let _ = event_tx.send(RemoteEvent::Stopped);
+                            return Ok(());
+                        }
                         let hb = post_heartbeat(&client, &enrollment, &runner_id, &start, "offline").await;
                         if let Err(err) = hb {
                             if err == "runner_access_token_expired" {
@@ -3741,11 +3794,15 @@ async fn relay_worker(
                 }
             }
             _ = sync_tick.tick() => {
+                if patient && threads::lapsed(last_sync) {
+                    return Err(threads::ASLEEP.to_string());
+                }
+                last_sync = SystemTime::now();
                 if enrollment_needs_refresh(&enrollment) {
                     // Proactive refresh before expiry; reconnect to keep runner lease valid.
                     refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
                 }
-                if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                if !start.host.shares_computer() && last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
                     let hb = post_heartbeat(&client, &enrollment, &runner_id, &start, "active").await;
                     if let Err(err) = hb {
                         if err == "runner_access_token_expired" {
@@ -3758,13 +3815,13 @@ async fn relay_worker(
                             )
                             .await?;
                             post_heartbeat(&client, &enrollment, &runner_id, &start, "active").await?;
-                        } else {
+                        } else if !(patient && commands::transient(&err)) {
                             return Err(err);
                         }
                     }
                     last_heartbeat = Instant::now();
                 }
-                let runs = match list_runs(&client, &enrollment, &runner_id).await {
+                let mut runs = match list_runs(&client, &enrollment, &runner_id).await {
                     Ok(v) => v,
                     Err(err) if err == "runner_access_token_expired" => {
                         refresh_enrollment_and_reconnect(
@@ -3777,8 +3834,16 @@ async fn relay_worker(
                         .await?;
                         list_runs(&client, &enrollment, &runner_id).await?
                     }
+                    Err(err) if patient && commands::transient(&err) => continue,
                     Err(err) => return Err(err),
                 };
+                if start.host.shares_computer() {
+                    runs.retain(|run| *run == attached_run);
+                    if runs.is_empty() {
+                        let _ = event_tx.send(RemoteEvent::Stopped);
+                        return Ok(());
+                    }
+                }
                 for run_id in runs {
                     let since = command_cursor.get(&run_id).copied().unwrap_or(0);
                     let listed_commands = match list_commands(
@@ -3802,6 +3867,7 @@ async fn relay_worker(
                             .await?;
                             list_commands(&client, &enrollment, &runner_id, &run_id, since).await?
                         }
+                        Err(err) if patient && commands::transient(&err) => continue,
                         Err(err) => return Err(err),
                     };
                     for listed in listed_commands {
@@ -3842,7 +3908,20 @@ async fn relay_worker(
                             command_cursor.insert(run_id.clone(), seq);
                             continue;
                         }
-                        let command = parse_remote_command(&listed.command, &run_id)?;
+                        let command = match parse_remote_command(&listed.command, &run_id) {
+                            Ok(command) => command,
+                            Err(error) => {
+                                let refused = refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await;
+                                if refused.as_ref().is_err_and(|err| err == "runner_access_token_expired") {
+                                    refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
+                                    refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await?;
+                                } else {
+                                    refused?;
+                                }
+                                command_cursor.insert(run_id.clone(), seq);
+                                continue;
+                            }
+                        };
                         let fingerprint = command_fingerprint(&command);
                         let key = (run_id.clone(), seq);
                         if let Some(existing) = delivered.get(&key) {
@@ -3850,7 +3929,7 @@ async fn relay_worker(
                                 return Err("The control plane replayed a changed command sequence.".to_string());
                             }
                         } else {
-                            delivered.insert(key, fingerprint);
+                            delivered.insert(key.clone(), fingerprint);
                             // Runtime Chat reports `applied` only after the
                             // durable native thread manager has accepted the
                             // exact operation key. Leaving the command
@@ -3885,6 +3964,9 @@ async fn relay_worker(
                                             &command,
                                         )
                                         .await?;
+                                    } else if patient && commands::transient(&err) {
+                                        delivered.remove(&key);
+                                        break;
                                     } else {
                                         return Err(err);
                                     }
@@ -4073,8 +4155,7 @@ impl PersistedEnrollment {
         self.schema_version == 1
             && self.control_plane_base == base
             && self.target_ref == start.target_ref
-            && self.runtime_version == start.runtime_version
-            && self.runtime_commit == start.runtime_commit
+            && start.host.accepts(&self.account_ref)
             && valid_opaque_ref(&self.runner_enrollment_id)
             && valid_opaque_ref(&self.account_ref)
             && valid_opaque_ref(&self.device_id)
@@ -4168,14 +4249,22 @@ async fn refresh_enrollment(
         .send()
         .await
         .map_err(|_| "Remote-control credential refresh could not reach Codewhale.".to_string())?;
-    if matches!(
-        response.status(),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
-        return Err("runner_enrollment_revoked".to_string());
-    }
     if !response.status().is_success() {
-        return Err("Remote-control credential refresh was rejected.".to_string());
+        let refused = matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        );
+        let body = read_bounded_json(response).await.unwrap_or_default();
+        let removed = refused
+            && matches!(
+                rejection_code(&body),
+                Some("runner_device_inactive" | "runner_enrollment_revoked")
+            );
+        return Err(if removed {
+            runner_account::REVOKED.to_string()
+        } else {
+            "Remote-control credential refresh was rejected.".to_string()
+        });
     }
     let value = read_bounded_json(response).await?;
     let record = value
@@ -4185,10 +4274,6 @@ async fn refresh_enrollment(
     if record.get("id").and_then(Value::as_str) != Some(persisted.runner_enrollment_id.as_str())
         || record.get("userId").and_then(Value::as_str) != Some(persisted.account_ref.as_str())
         || record.get("deviceId").and_then(Value::as_str) != Some(persisted.device_id.as_str())
-        || record.get("runtimeVersion").and_then(Value::as_str)
-            != Some(persisted.runtime_version.as_str())
-        || record.get("runtimeCommit").and_then(Value::as_str)
-            != Some(persisted.runtime_commit.as_str())
         || !exact_capabilities(record.get("capabilities"))
     {
         return Err("Codewhale returned a mismatched refreshed credential.".to_string());
@@ -4242,22 +4327,16 @@ fn connect_runner_body(enrollment: &LiveEnrollment, start: &RemoteStart) -> Valu
     {
         body["gitRemote"] = json!(repo);
     }
+    start.host.address_computer_run(&mut body);
     body
 }
 
-fn parse_runner_connection(
-    value: &Value,
+fn parse_runner_lease<'a>(
+    runner: Option<&'a Value>,
     enrollment: &LiveEnrollment,
     start: &RemoteStart,
-) -> Result<RunnerConnection, String> {
-    let response = value
-        .as_object()
-        .filter(|record| {
-            record.len() == 2 && record.contains_key("runner") && record.contains_key("attachment")
-        })
-        .ok_or_else(|| "Codewhale returned an invalid runner attachment response.".to_string())?;
-    let runner = response
-        .get("runner")
+) -> Result<(&'a serde_json::Map<String, Value>, String), String> {
+    let runner = runner
         .and_then(Value::as_object)
         .ok_or_else(|| "Codewhale returned an invalid runner lease.".to_string())?;
     let runner_id = runner
@@ -4282,6 +4361,21 @@ fn parse_runner_connection(
     if !runner_binding_matches {
         return Err("Codewhale returned a runner lease for a different session.".to_string());
     }
+    Ok((runner, runner_id))
+}
+
+fn parse_runner_connection(
+    value: &Value,
+    enrollment: &LiveEnrollment,
+    start: &RemoteStart,
+) -> Result<RunnerConnection, String> {
+    let response = value
+        .as_object()
+        .filter(|record| {
+            record.len() == 2 && record.contains_key("runner") && record.contains_key("attachment")
+        })
+        .ok_or_else(|| "Codewhale returned an invalid runner attachment response.".to_string())?;
+    let (runner, runner_id) = parse_runner_lease(response.get("runner"), enrollment, start)?;
 
     let attachment = response
         .get("attachment")
@@ -4591,182 +4685,6 @@ async fn recover_run(
     .map(|_| ())
 }
 
-fn parse_remote_command(value: &Value, expected_run_id: &str) -> Result<RemoteCommand, String> {
-    if value.get("runId").and_then(Value::as_str) != Some(expected_run_id) {
-        return Err("A remote command targeted a different run.".to_string());
-    }
-    match value.get("type").and_then(Value::as_str) {
-        Some("prompt.request") => {
-            let watch_fields = [
-                "watchEvent",
-                "watch_event",
-                "inputProvenance",
-                "input_provenance",
-            ];
-            if watch_fields.iter().any(|key| value.get(*key).is_some())
-                || value
-                    .get("metadata")
-                    .and_then(Value::as_object)
-                    .is_some_and(|metadata| {
-                        watch_fields.iter().any(|key| metadata.contains_key(*key))
-                    })
-            {
-                return Err("Automatic watch input is unsupported on this local coordinator; use the attested HTTP owner.".to_string());
-            }
-            if value.get("structuredReview").is_some() && value.get("runtimeBindingId").is_none() {
-                return Err(
-                    "A native review requires the authenticated Runtime binding.".to_string(),
-                );
-            }
-            if value.get("images").is_some() && value.get("runtimeBindingId").is_none() {
-                return Err("Image input is unavailable for legacy remote Work; use native Runtime or Runtime Chat.".to_string());
-            }
-            let exact_legacy_prompt = value.as_object().is_some_and(|record| {
-                record.len() == 4
-                    && ["type", "runId", "turnId", "prompt"]
-                        .iter()
-                        .all(|key| record.contains_key(*key))
-            });
-            if !exact_legacy_prompt {
-                // A managed Chat prompt has a rich deny-unknown schema. Any
-                // field beyond the exact legacy Work shape must satisfy that
-                // schema in full; missing binding/version/route/tool fields can
-                // never downgrade into the permissive Work parser.
-                let prompt: RuntimeChatPrompt =
-                    serde_json::from_value(value.clone()).map_err(|_| {
-                        "Codewhale sent an invalid Runtime Chat prompt contract.".to_string()
-                    })?;
-                prompt.validate_shape()?;
-                if prompt.run_id != expected_run_id {
-                    return Err("A Runtime Chat prompt targeted a different run.".to_string());
-                }
-                return Ok(RemoteCommand::RuntimeChatPrompt(Box::new(prompt)));
-            }
-            let turn_id = value
-                .get("turnId")
-                .and_then(Value::as_str)
-                .filter(|value| valid_opaque_ref(value))
-                .ok_or_else(|| "A remote prompt had no valid turn id.".to_string())?;
-            let prompt = value
-                .get("prompt")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty() && value.len() <= 128 * 1024)
-                .ok_or_else(|| "A remote prompt was empty or oversized.".to_string())?;
-            Ok(RemoteCommand::Prompt {
-                turn_id: turn_id.to_string(),
-                prompt: prompt.to_string(),
-            })
-        }
-        Some("approval.decision") => {
-            let exact_approval = value.as_object().is_some_and(|record| {
-                record.len() == 4
-                    && ["type", "runId", "gate", "decision"]
-                        .iter()
-                        .all(|key| record.contains_key(*key))
-            });
-            if !exact_approval {
-                return Err("Codewhale sent an invalid approval contract.".to_string());
-            }
-            let gate = value
-                .get("gate")
-                .and_then(Value::as_str)
-                .filter(|value| valid_opaque_ref(value))
-                .ok_or_else(|| "A remote approval had no valid gate id.".to_string())?;
-            let approved = match value.get("decision").and_then(Value::as_str) {
-                Some("approved") => true,
-                Some("denied") => false,
-                _ => return Err("A remote approval had an invalid decision.".to_string()),
-            };
-            Ok(RemoteCommand::Approval {
-                gate: gate.to_string(),
-                approved,
-            })
-        }
-        Some("run.control") => {
-            let rich_runtime_control =
-                value.get("runtimeBindingId").is_some() || value.get("runtimeThreadId").is_some();
-            if rich_runtime_control {
-                let record = value
-                    .as_object()
-                    .filter(|record| {
-                        record.len() == 7
-                            && record.contains_key("type")
-                            && record.contains_key("runId")
-                            && record.contains_key("action")
-                            && record.contains_key("reason")
-                            && record.contains_key("turnId")
-                            && record.contains_key("runtimeBindingId")
-                            && record.contains_key("runtimeThreadId")
-                    })
-                    .ok_or_else(|| {
-                        "Codewhale sent an invalid Runtime Chat interrupt contract.".to_string()
-                    })?;
-                if record.get("action").and_then(Value::as_str) != Some("interrupt") {
-                    return Err("Runtime Chat supports only an exact turn interrupt.".to_string());
-                }
-                let reason = record
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .filter(|reason| {
-                        !reason.trim().is_empty() && reason.len() <= 800 && !reason.contains('\0')
-                    })
-                    .ok_or_else(|| "A Runtime Chat interrupt reason is invalid.".to_string())?;
-                let _ = reason;
-                let turn_id = record
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "A Runtime Chat interrupt turn is invalid.".to_string())?
-                    .to_string();
-                let scope = RuntimeChatControlScope {
-                    runtime_binding_id: record
-                        .get("runtimeBindingId")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "A Runtime Chat interrupt binding is invalid.".to_string())?
-                        .to_string(),
-                    runtime_thread_id: record
-                        .get("runtimeThreadId")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "A Runtime Chat interrupt thread is invalid.".to_string())?
-                        .to_string(),
-                };
-                scope.validate_for_turn(&turn_id)?;
-                return Ok(RemoteCommand::Control {
-                    action: RemoteControlRequest::Interrupt,
-                    turn_id: Some(turn_id),
-                    runtime_chat: Some(scope),
-                });
-            }
-            let exact_legacy_control = value.as_object().is_some_and(|record| {
-                record.len() == 4
-                    && ["type", "runId", "action", "turnId"]
-                        .iter()
-                        .all(|key| record.contains_key(*key))
-            });
-            if !exact_legacy_control {
-                return Err("Codewhale sent an invalid run-control contract.".to_string());
-            }
-            let action = match value.get("action").and_then(Value::as_str) {
-                Some("interrupt") => RemoteControlRequest::Interrupt,
-                Some("cancel") => RemoteControlRequest::Cancel,
-                _ => return Err("A remote run-control command had an invalid action.".to_string()),
-            };
-            let turn_id = value
-                .get("turnId")
-                .and_then(Value::as_str)
-                .filter(|turn_id| valid_opaque_ref(turn_id))
-                .map(ToString::to_string)
-                .ok_or_else(|| "A remote run-control command had an invalid turn.".to_string())?;
-            Ok(RemoteCommand::Control {
-                action,
-                turn_id: Some(turn_id),
-                runtime_chat: None,
-            })
-        }
-        _ => Err("Codewhale sent an unsupported remote command.".to_string()),
-    }
-}
-
 async fn runner_request(
     client: &Client,
     enrollment: &LiveEnrollment,
@@ -4843,6 +4761,9 @@ async fn public_request(
 /// rejection-excerpt path.
 async fn rejection_excerpt(response: reqwest::Response) -> Option<String> {
     let status = response.status();
+    if let Some(reason) = build_refusal(status, None) {
+        return Some(reason.to_string());
+    }
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
@@ -4860,21 +4781,28 @@ async fn rejection_excerpt(response: reqwest::Response) -> Option<String> {
     sanitized_rejection_excerpt(&body, status)
 }
 
+fn rejection_code(body: &Value) -> Option<&str> {
+    body.get("code")
+        .or_else(|| body.pointer("/details/code"))
+        .and_then(Value::as_str)
+}
+
 fn sanitized_rejection_excerpt(body: &[u8], status: StatusCode) -> Option<String> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
-    match (
-        status,
-        parsed
-            .get("code")
-            .or_else(|| parsed.pointer("/details/code"))
-            .and_then(Value::as_str),
-    ) {
-        (StatusCode::SERVICE_UNAVAILABLE, Some("runner_runtime_identity_unavailable")) => {
-            Some("Remote control is temporarily unavailable because this service has not been configured for a Codewhale build. Try again later".to_string())
+    build_refusal(status, rejection_code(&parsed)).map(str::to_string)
+}
+
+fn build_refusal(status: StatusCode, code: Option<&str>) -> Option<&'static str> {
+    match (status, code) {
+        (StatusCode::UPGRADE_REQUIRED, _) => {
+            Some("Update Codewhale. This Codewhale build is too old for Remote Control")
         }
-        (StatusCode::UNPROCESSABLE_ENTITY, Some("runner_runtime_identity_unsupported")) => {
-            Some("This Codewhale build is not accepted by the remote-control service. Check your installed version or contact the service administrator".to_string())
-        }
+        (StatusCode::SERVICE_UNAVAILABLE, Some("runner_runtime_identity_unavailable")) => Some(
+            "Remote control is temporarily unavailable because this service has not been configured for a Codewhale build. Try again later",
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("runner_runtime_identity_unsupported")) => Some(
+            "This Codewhale build is not accepted by the remote-control service. Check your installed version or contact the service administrator",
+        ),
         _ => None,
     }
 }
@@ -4954,26 +4882,6 @@ fn control_plane_url(
     Ok(url)
 }
 
-fn load_persisted_enrollment() -> Result<Option<PersistedEnrollment>, String> {
-    let Some(raw) = remote_control_secrets()
-        .get(ENROLLMENT_SECRET_SLOT)
-        .map_err(|error| format!("Could not read the saved remote-control enrollment: {error}"))?
-    else {
-        return Ok(None);
-    };
-    serde_json::from_str(&raw)
-        .map(Some)
-        .map_err(|_| "The saved remote-control enrollment is invalid.".to_string())
-}
-
-fn save_persisted_enrollment(enrollment: &PersistedEnrollment) -> Result<(), String> {
-    let raw = serde_json::to_string(enrollment)
-        .map_err(|_| "Could not encode the remote-control enrollment.".to_string())?;
-    remote_control_secrets()
-        .set(ENROLLMENT_SECRET_SLOT, &raw)
-        .map_err(|error| format!("Could not securely save the remote-control enrollment: {error}"))
-}
-
 fn load_persisted_device_identity() -> Result<Option<PersistedDeviceIdentity>, String> {
     let Some(raw) = remote_control_secrets()
         .get(DEVICE_IDENTITY_SECRET_SLOT)
@@ -5005,12 +4913,6 @@ fn stable_device_id(enrollment_device_id: Option<&str>) -> Result<String, String
         })?;
     }
     Ok(device_id)
-}
-
-fn delete_persisted_enrollment() {
-    if let Err(error) = remote_control_secrets().delete(ENROLLMENT_SECRET_SLOT) {
-        tracing::warn!("could not delete revoked remote-control enrollment: {error}");
-    }
 }
 
 /// Remote-control enrollment/device receipts deliberately use Codewhale's
@@ -5062,6 +4964,9 @@ async fn refresh_enrollment_and_reconnect(
             reconnect_runner(client, enrollment, runner_id, start, event_tx).await
         }
         Err(err) if err == "runner_enrollment_revoked" => {
+            if start.host != RemoteHost::Terminal {
+                return Err(err);
+            }
             if enrollment.binding.as_ref().is_some_and(Binding::scoped) {
                 return Err(runner_account::STALE.into());
             }
@@ -5290,7 +5195,7 @@ mod tests {
         }
     }
 
-    fn fixture_start() -> RemoteStart {
+    pub(super) fn fixture_start() -> RemoteStart {
         RemoteStart {
             workspace_label: "private-project".to_string(),
             target_ref: "target_fixture".to_string(),
@@ -5299,10 +5204,11 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         }
     }
 
-    fn fixture_enrollment(base: &str) -> LiveEnrollment {
+    pub(super) fn fixture_enrollment(base: &str) -> LiveEnrollment {
         LiveEnrollment {
             binding: None,
             persisted: PersistedEnrollment {
@@ -5321,7 +5227,7 @@ mod tests {
         }
     }
 
-    fn fixture_connection_response() -> Value {
+    pub(super) fn fixture_connection_response() -> Value {
         json!({
             "runner": {
                 "id": "runner_fixture",
@@ -7682,6 +7588,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         });
         assert!(result.is_ok(), "{result:?}");
     }
@@ -7800,6 +7707,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         };
         assert!(controller.start(start.clone()).is_err());
         assert_eq!(controller.ownership_blocked_until, deadline);
@@ -7853,6 +7761,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         });
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("previous remote lease"));
@@ -7982,7 +7891,7 @@ mod tests {
         .expect("durable accepted acknowledgement");
     }
 
-    fn wired_controller() -> (
+    pub(super) fn wired_controller() -> (
         RemoteControlController,
         mpsc::UnboundedReceiver<WorkerCommand>,
         mpsc::UnboundedSender<RemoteEvent>,
@@ -8005,7 +7914,7 @@ mod tests {
         (controller, worker_rx, event_tx, journal_root)
     }
 
-    fn turn_complete_event() -> EngineEvent {
+    pub(super) fn turn_complete_event() -> EngineEvent {
         EngineEvent::TurnComplete {
             error_source: None,
             source_accounting: false,

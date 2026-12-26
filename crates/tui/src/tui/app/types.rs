@@ -264,6 +264,7 @@ pub struct QueuedMessage {
     pub display: String,
     pub skill_instruction: Option<String>,
     pub fleet_coordination: bool,
+    pub fleet_mission: Option<u64>,
     pub skill_provenance: Option<codewhale_skills::SkillProvenance>,
     pub extension_command: Option<(
         codewhale_engine::extension_host::command::ExtensionCommandRef,
@@ -402,12 +403,21 @@ impl QueuedMessage {
             display,
             skill_instruction,
             fleet_coordination: false,
+            fleet_mission: None,
             skill_provenance: None,
             extension_command: None,
             approved_plan: None,
             owner_input: true,
             history_echoed: false,
             submit_rewrite: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn fleet_turn(&self) -> codewhale_engine::core::engine::handle::FleetTurn {
+        codewhale_engine::core::engine::handle::FleetTurn {
+            enabled: self.fleet_coordination,
+            mission: self.fleet_mission.unwrap_or(0),
         }
     }
 
@@ -566,6 +576,7 @@ pub enum AppAction {
     /// Open the `/provider` picker modal — DeepSeek / NVIDIA NIM / OpenRouter
     /// / Novita with inline API-key prompt for un-configured providers (#52).
     OpenProviderPicker,
+    OpenProviderKeys,
     /// Open the `/provider` picker in setup/catalog mode, optionally focused on
     /// a built-in provider that needs credentials before first use.
     OpenProviderSetup {
@@ -582,17 +593,12 @@ pub enum AppAction {
     /// Run native ChatGPT PKCE sign-in with the TUI temporarily suspended.
     StartChatgptPkceLogin,
     StartChatgptRevoke,
-    /// Run OrcaRouter OAuth 2.0 + PKCE sign-in (loopback redirect) with the TUI
-    /// temporarily suspended. Produces a durable `sk-orca-...` key in the
-    /// ordinary `orcarouter` credential slot — the same slot the API-key path
-    /// writes — so nothing downstream knows which adapter was used.
     StartPluginLogin {
         provider: String,
     },
     StartPluginLogout {
         provider: String,
     },
-    StartOrcarouterPkceLogin,
     /// Clear the saved OrcaRouter credential.
     StartOrcarouterRevoke,
     /// Open the `/mode` picker modal for Act / Plan / Operate.
@@ -765,6 +771,7 @@ pub enum AppAction {
     OpenCommandReview {
         title: String,
         content: String,
+        details: Option<String>,
         command: String,
     },
     /// Router setup (`/router`, `/model router`, #6525): open the view, test a
@@ -775,7 +782,7 @@ pub enum AppAction {
     /// Live remaining-credit lookup for prepaid providers (`/balance`).
     FetchBalance,
     FetchModels,
-    /// Force a Models.dev live-catalog refresh into ProviderLake (#4187).
+    /// Check for a newer public model list now (#4187).
     RefreshModelsDevCatalog,
     CacheWarmup,
     /// Switch the active LLM backend (DeepSeek vs NVIDIA NIM) without

@@ -121,6 +121,7 @@ pub struct FleetWorkerStartRequest {
     pub env_allowlist: BTreeSet<String>,
     pub log_limit_bytes: usize,
     pub transport: FleetWorkerTransport,
+    pub discard_stderr: bool,
 }
 
 impl FleetWorkerStartRequest {
@@ -134,6 +135,7 @@ impl FleetWorkerStartRequest {
             env_allowlist: BTreeSet::new(),
             log_limit_bytes: DEFAULT_LOG_LIMIT_BYTES,
             transport: FleetWorkerTransport::Logs,
+            discard_stderr: false,
         }
     }
 }
@@ -247,6 +249,27 @@ impl LocalProcessFleetHostAdapter {
         }
     }
 
+    /// Let a worker whose stdin is closed exit, then stop only that process.
+    /// Programs it opened for the person, such as a browser, keep running.
+    pub fn finish_worker(&mut self, worker_id: &str, grace: Duration) -> FleetHostResult<()> {
+        let process = self
+            .processes
+            .get_mut(worker_id)
+            .ok_or_else(|| FleetHostError::terminal(format!("unknown worker {worker_id}")))?;
+        let failed = |err: std::io::Error| {
+            FleetHostError::retryable(format!("finishing worker {worker_id}: {err}"))
+        };
+        #[cfg(windows)]
+        process.windows_job.keep_processes().map_err(failed)?;
+        use wait_timeout::ChildExt as _;
+        if process.child.wait_timeout(grace).map_err(failed)?.is_none() {
+            process.child.kill().map_err(failed)?;
+            process.child.wait().map_err(failed)?;
+        }
+        self.processes.remove(worker_id);
+        Ok(())
+    }
+
     fn start_with_kind(
         &mut self,
         request: FleetWorkerStartRequest,
@@ -316,7 +339,11 @@ impl LocalProcessFleetHostAdapter {
             .args(&request.command.args)
             .stdin(stdin)
             .stdout(stdout)
-            .stderr(Stdio::from(stderr))
+            .stderr(if request.discard_stderr {
+                Stdio::null()
+            } else {
+                Stdio::from(stderr)
+            })
             .env_clear()
             .envs(env);
         if let Some(cwd) = &request.cwd {
@@ -849,6 +876,7 @@ impl SshFleetHostAdapter {
             env_allowlist,
             log_limit_bytes: request.log_limit_bytes,
             transport: request.transport,
+            discard_stderr: request.discard_stderr,
         })
     }
 
@@ -1707,19 +1735,30 @@ impl FleetWindowsJob {
         let job = Self { handle };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `limits` is live with matching size; both handles are live.
+        job.set_limits(&limits)?;
+        // SAFETY: both handles are live.
         unsafe {
-            SetInformationJobObject(
-                job.handle,
-                JobObjectExtendedLimitInformation,
-                &limits as *const _ as *const core::ffi::c_void,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-            .map_err(windows_io_error)?;
             AssignProcessToJobObject(job.handle, HANDLE(child.as_raw_handle()))
                 .map_err(windows_io_error)?;
         }
         Ok(job)
+    }
+
+    fn set_limits(&self, limits: &JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> std::io::Result<()> {
+        // SAFETY: `limits` is live with matching size; the handle is live.
+        unsafe {
+            SetInformationJobObject(
+                self.handle,
+                JobObjectExtendedLimitInformation,
+                limits as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .map_err(windows_io_error)
+        }
+    }
+
+    fn keep_processes(&self) -> std::io::Result<()> {
+        self.set_limits(&JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default())
     }
 
     fn terminate(&self) -> std::io::Result<()> {

@@ -83,6 +83,22 @@ pub struct AccountFence {
 }
 
 impl AccountFence {
+    pub(crate) async fn coordination_owner(&self) -> Option<String> {
+        let admitted = self.admitted.as_ref()?;
+        if admitted.state != AccountSessionState::Authenticated
+            || read_account_epoch(self.profile.clone()).await.as_ref() != Some(admitted)
+        {
+            return None;
+        }
+        let identity = serde_json::to_vec(&(
+            &self.profile,
+            &admitted.api_base,
+            admitted.account_id.as_deref().filter(|id| !id.is_empty())?,
+        ))
+        .ok()?;
+        Some(codewhale_runtime::hashing::sha256_hex(identity))
+    }
+
     pub async fn capture(profile: Option<&str>) -> Self {
         let profile = profile.map(str::to_owned);
         let admitted = read_account_epoch(profile.clone()).await;
@@ -108,15 +124,19 @@ async fn read_account_epoch(profile: Option<String>) -> Option<AccountEpoch> {
         .ok()
 }
 
+pub(crate) fn is_desktop_browser_tool(name: &str) -> bool {
+    name.starts_with(&crate::mcp::McpPool::mcp_model_tool_name(
+        DESKTOP_BROWSER_SERVER,
+        "",
+    ))
+}
+
 pub async fn admit_desktop_browser_call(
     name: &str,
     fence: Option<&AccountFence>,
 ) -> Result<(), crate::tools::spec::ToolError> {
     use crate::tools::spec::ToolError;
-    if !name.starts_with(&crate::mcp::McpPool::mcp_model_tool_name(
-        DESKTOP_BROWSER_SERVER,
-        "",
-    )) {
+    if !is_desktop_browser_tool(name) {
         return Ok(());
     }
     let Some((fence, Some(admitted))) = fence.map(|fence| (fence, fence.admitted.as_ref())) else {

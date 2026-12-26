@@ -18,10 +18,27 @@ pub fn desired_height(
     native_composer_height(rows, menus, available, density(value), panel)
 }
 
+pub(super) fn waterline_phase(app: &crate::tui::app::App) -> Option<std::time::Duration> {
+    (!app.launch.visible
+        && crate::tui::underwater::ambient_life_motion_enabled(app)
+        && crate::tui::underwater::ambient_motion_terminal_supported(app)
+        && app.viewport.ocean_caps.is_some_and(|caps| !caps.ascii)
+        && app
+            .viewport
+            .last_composer_area
+            .is_some_and(|area| area.width >= 4 && area.height >= 2))
+    .then(|| {
+        std::time::Duration::from_millis(
+            u64::try_from(app.ambient_clock_ms / 2).unwrap_or_default(),
+        )
+    })
+}
+
 pub(super) fn paint_waterline(
     area: ratatui::layout::Rect,
     buf: &mut ratatui::buffer::Buffer,
     theme: &codewhale_palette::UiTheme,
+    elapsed: std::time::Duration,
 ) {
     let area = area.intersection(buf.area);
     if area.width < 4 || area.height < 2 {
@@ -38,13 +55,7 @@ pub(super) fn paint_waterline(
     for x in area.left()..area.right() {
         let cell = &mut buf[(x, area.top())];
         if cell.fg == theme.border && matches!(cell.symbol(), "─" | "╭" | "╮") {
-            let light = ocean_volumetric_caustic(
-                std::time::Duration::ZERO,
-                x - area.left(),
-                0,
-                area.width,
-                1,
-            );
+            let light = ocean_volumetric_caustic(elapsed, x - area.left(), 0, area.width, 1);
             cell.set_fg(blend(crest, trough, light))
                 .set_bg(blend(surface, body, light));
         }
@@ -74,9 +85,21 @@ mod tests {
         buf[(8, 4)].set_symbol("S");
         buf[(9, 5)].set_symbol("─").set_fg(theme.border);
         let before = buf.clone();
-        paint_waterline(area, &mut buf, &theme);
+        paint_waterline(area, &mut buf, &theme, std::time::Duration::ZERO);
+        let mut drifting = before.clone();
+        paint_waterline(
+            area,
+            &mut drifting,
+            &theme,
+            std::time::Duration::from_millis(750),
+        );
+        assert_ne!(drifting, buf);
+        for x in area.left()..area.right() {
+            assert_eq!(drifting[(x, 4)].symbol(), before[(x, 4)].symbol());
+        }
         for pos in [(7, 4), (8, 4), (9, 5)] {
             assert_eq!(buf[pos], before[pos]);
+            assert_eq!(drifting[pos], before[pos]);
         }
         assert_ne!(buf[(3, 4)].fg, before[(3, 4)].fg);
         assert_ne!(buf[(3, 4)].fg, buf[(21, 4)].fg);

@@ -8,6 +8,7 @@
 
 mod continuation;
 mod nearest_match;
+mod scratch;
 
 pub(super) use continuation::READ_EXPECTED_HASH_DESCRIPTION;
 use continuation::{READ_FIELDS, ReadContinuation, expected_read_hash, verify_read_snapshot};
@@ -47,30 +48,6 @@ use unicode_normalization::UnicodeNormalization;
 /// `edit`, and `patch` verify.
 pub fn content_hash(bytes: &[u8]) -> String {
     format!("sha256:{}", codewhale_runtime::hashing::sha256_hex(bytes))
-}
-
-/// Hash a file's bytes without holding the whole file in memory.
-///
-/// The read path streams a bounded window out of large files on purpose, so it
-/// never has the full contents to hash. Digesting through a separate streaming
-/// pass keeps that memory bound while still producing a hash over the entire
-/// file — the only value an edit guard can verify against.
-fn hash_reader_streaming(reader: &mut impl std::io::Read) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0_u8; 64 * 1024];
-    loop {
-        let read = reader.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-    }
-    Ok(format!(
-        "sha256:{}",
-        codewhale_runtime::hashing::hex_bytes(hasher.finalize())
-    ))
 }
 
 /// The one-line header that reports a snapshot hash to the model.
@@ -720,8 +697,15 @@ type FileMutationMutex = AsyncMutex<()>;
 /// ordered in those hosts without exposing any locking ceremony in the tool
 /// schema or result.
 fn file_mutation_lock(path: &Path) -> Result<Arc<FileMutationMutex>, ToolError> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<FileMutationMutex>>>> = OnceLock::new();
-    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    mutation_lock(path, false)
+}
+
+fn mutation_lock(path: &Path, checkout: bool) -> Result<Arc<FileMutationMutex>, ToolError> {
+    type Locks = OnceLock<Mutex<HashMap<PathBuf, Weak<FileMutationMutex>>>>;
+    static FILES: Locks = OnceLock::new();
+    static CHECKOUTS: Locks = OnceLock::new();
+    let pool = if checkout { &CHECKOUTS } else { &FILES };
+    let locks = pool.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().map_err(|_| {
         ToolError::execution_failed(
             "file mutation queue is unavailable because its lock was poisoned",
@@ -740,7 +724,20 @@ async fn acquire_file_mutation(
     path: &Path,
     context: &ToolContext,
 ) -> Result<OwnedMutexGuard<()>, ToolError> {
-    let lock = file_mutation_lock(path)?;
+    wait_for_mutation(file_mutation_lock(path)?, context).await
+}
+
+pub(super) async fn acquire_checkout_mutation(
+    path: &Path,
+    context: &ToolContext,
+) -> Result<OwnedMutexGuard<()>, ToolError> {
+    wait_for_mutation(mutation_lock(path, true)?, context).await
+}
+
+async fn wait_for_mutation(
+    lock: Arc<FileMutationMutex>,
+    context: &ToolContext,
+) -> Result<OwnedMutexGuard<()>, ToolError> {
     if let Some(cancel) = context.cancel_token.as_ref() {
         tokio::select! {
             guard = lock.lock_owned() => Ok(guard),
@@ -759,8 +756,17 @@ pub(super) async fn run_blocking_write_atomic(
     path: &Path,
     contents: Vec<u8>,
 ) -> Result<(), ToolError> {
+    write_with_guards(path, contents, None).await
+}
+
+async fn write_with_guards(
+    path: &Path,
+    contents: Vec<u8>,
+    guards: Option<super::git_writer::Guards>,
+) -> Result<(), ToolError> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
+        let _guards = guards;
         codewhale_util::utils::write_atomic_workspace(&path, &contents).map_err(|e| {
             ToolError::execution_failed(format!("Failed to write {}: {e}", path.display()))
         })
@@ -849,6 +855,11 @@ async fn resolve_confined_target_async(
     raw: &str,
     allow_root_dot: bool,
 ) -> Result<(PathBuf, PathBuf), ToolError> {
+    if raw.starts_with("scratch:") {
+        return Err(ToolError::invalid_input(
+            "Use read, write or list_dir for session notes.",
+        ));
+    }
     let workspace_canonical =
         tokio::fs::canonicalize(&context.workspace)
             .await
@@ -957,11 +968,13 @@ async fn commit_confined_write(
     display_path: &Path,
     expected_id: Option<ConfinedFileId>,
     contents: Vec<u8>,
+    guards: Option<super::git_writer::Guards>,
 ) -> Result<(), ToolError> {
     let workspace = workspace_canonical.to_path_buf();
     let relative = relative.to_path_buf();
     let display = display_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
+        let _guards = guards;
         let create = expected_id.is_none();
         let ws = codewhale_util::files::WorkspaceFile::open_shared(&workspace, &relative, create)
             .map_err(|error| map_confined_io_error(error, &display, "write"))?;
@@ -2260,6 +2273,24 @@ pub(super) fn open_verified_search_file(
     Ok(file)
 }
 
+async fn check_observed_bytes<T: AsRef<[u8]> + Send + 'static>(
+    context: &ToolContext,
+    path: &Path,
+    requested: &str,
+    operation: &'static str,
+    contents: T,
+) -> Result<T, ToolError> {
+    let context = context.clone();
+    let path = path.to_owned();
+    let requested = requested.to_owned();
+    tokio::task::spawn_blocking(move || {
+        context.require_fresh_read_for(&path, &requested, operation, Some(contents.as_ref()))?;
+        Ok(contents)
+    })
+    .await
+    .map_err(|e| ToolError::execution_failed(format!("Snapshot check failed: {e}")))?
+}
+
 async fn load_verified_contract_read_bytes(
     plan: ReadOpenPlan,
     context: &ToolContext,
@@ -2344,24 +2375,31 @@ impl ReadFileTool {
             )));
         }
         let max_bytes = (requested_bytes as usize).min(operator_max_bytes);
-        let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
-        let planned_path = plan.file_path.clone();
-        check_file_operation_cancelled(context)?;
-        let (bytes, file_path, hash) = load_verified_contract_read_bytes(plan, context)
-            .await?
-            .ok_or_else(|| {
-                ToolError::execution_failed(format!(
-                    "Failed to read {}: file not found",
-                    planned_path.display()
-                ))
-            })?;
+        let scratch = path_str.starts_with("scratch:");
+        let (bytes, file_path, hash) = if scratch {
+            let bytes = scratch::read(context, path_str).await?;
+            let hash = content_hash(&bytes);
+            (bytes, PathBuf::from(path_str), hash)
+        } else {
+            let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
+            let planned_path = plan.file_path.clone();
+            check_file_operation_cancelled(context)?;
+            load_verified_contract_read_bytes(plan, context)
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to read {}: file not found",
+                        planned_path.display()
+                    ))
+                })?
+        };
         verify_read_snapshot(expected_hash, &hash, path_str)?;
         // #6283: every read response carries the file's byte size, line
         // count, and truncation flag so the caller can page deliberately
         // instead of discovering a huge file one window at a time.
         let size_bytes = bytes.len();
         check_file_operation_cancelled(context)?;
-        if let Some(mime_type) = primitive_image_mime(&bytes) {
+        if !scratch && let Some(mime_type) = primitive_image_mime(&bytes) {
             if context.route_capabilities.image_input
                 == codewhale_config::route::CapabilityState::Unsupported
             {
@@ -2378,7 +2416,7 @@ impl ReadFileTool {
             .map_err(|error| {
                 ToolError::execution_failed(format!("Failed to prepare image: {error}"))
             })?;
-            context.note_file_read(&file_path);
+            context.note_file_snapshot(&file_path, Some(&hash));
             return Ok(RichToolResult::with_content_blocks(
                 ToolResult::success(prepared.note).with_metadata(json!({
                     "evidence_routing": "inline",
@@ -2396,7 +2434,7 @@ impl ReadFileTool {
         // actually consume the payload. The guidance stays platform-neutral:
         // the `bash` tool is the one constant; the named archive commands
         // are examples covering both platform families, not requirements.
-        let is_pdf = has_pdf_extension(&file_path) || bytes.starts_with(b"%PDF");
+        let is_pdf = !scratch && (has_pdf_extension(&file_path) || bytes.starts_with(b"%PDF"));
         if !is_pdf && contract_read_payload_starts_with_utf16_bom(&bytes) {
             return Err(ToolError::execution_failed(format!(
                 "{} starts with a UTF-16 byte-order mark; read returns UTF-8 text only, so the bytes would come back as mojibake. The payload is likely encoded text rather than binary: convert or export it as UTF-8 — with a shell, `bash` with `iconv -f utf-16 -t utf-8`; otherwise re-save it as UTF-8 from the application that produced it — and read the converted copy.",
@@ -2436,7 +2474,9 @@ impl ReadFileTool {
                 )));
             }
             let output = format!("[lines 0-0 of 0 | {size_bytes} bytes | truncated=false]");
-            context.note_file_read(&file_path);
+            if !scratch {
+                context.note_file_snapshot(&file_path, Some(&hash));
+            }
             return Ok(RichToolResult::plain(
                 ToolResult::success(output).with_metadata(json!({
                     "evidence_routing": "inline",
@@ -2516,7 +2556,9 @@ impl ReadFileTool {
         output.push_str(&continuation.footer().unwrap_or_default());
 
         // This internal observation keeps hidden legacy edit replay working.
-        context.note_file_read(&file_path);
+        if !scratch {
+            context.note_file_snapshot(&file_path, Some(&hash));
+        }
         let mut metadata = json!({
                 "evidence_routing": "inline",
                 // The exact byte size this result was self-bounded to: the
@@ -2541,7 +2583,8 @@ impl ReadFileTool {
                 "line_count": line_count,
                 "content_hash": hash
         });
-        if window.shown_lines != 0
+        if !scratch
+            && window.shown_lines != 0
             && let Some(skill) = super::skill::implicit_skill_read(&file_path, context).await
         {
             metadata["skill_name"] = json!(skill);
@@ -2632,7 +2675,7 @@ impl ReadFileTool {
         let cancel = context.cancel_token.clone();
         let input_clone = input.clone();
         let mut worker = tokio::task::spawn_blocking(move || {
-            use std::io::{Read as _, Seek as _};
+            use std::io::Read as _;
 
             check_contract_cancelled(cancel.as_ref())?;
             let (mut file, fd_path) = open_verified_read_handle(&plan, true, false, false)?
@@ -2666,13 +2709,8 @@ impl ReadFileTool {
                 return Ok((fd_path, LegacyReadOutput::Small(contents)));
             }
             let (start_line, max_lines) = parse_read_range(&input_clone)?;
-            let (window, total_lines) =
+            let (window, total_lines, hash) =
                 read_window_streaming(&file, start_line, max_lines).map_err(read_err)?;
-            let hash = if file.seek(std::io::SeekFrom::Start(0)).is_ok() {
-                hash_reader_streaming(&mut file).ok()
-            } else {
-                None
-            };
             Ok((
                 fd_path,
                 LegacyReadOutput::Window {
@@ -2680,7 +2718,7 @@ impl ReadFileTool {
                     total_lines,
                     start_line,
                     max_lines,
-                    hash,
+                    hash: Some(hash),
                 },
             ))
         });
@@ -2704,17 +2742,16 @@ impl ReadFileTool {
                 read_image_bytes_via_ocr(bytes, &file_path, path_str, context).await
             }
             LegacyReadOutput::Small(contents) => {
-                context.note_file_read(&file_path);
+                let hash = content_hash(contents.as_bytes());
+                context.note_file_snapshot(&file_path, Some(&hash));
                 let total_lines = contents.lines().count();
                 if total_lines <= SMALL_FILE_LINES {
-                    let hash = content_hash(contents.as_bytes());
                     let body = format!("{}{contents}", content_hash_header(&hash));
                     return Ok(ToolResult::success(body).with_metadata(json!({
                         "evidence_routing": "inline",
                         "content_hash": hash
                     })));
                 }
-                let hash = content_hash(contents.as_bytes());
                 let window: Vec<String> = contents
                     .lines()
                     .take(DEFAULT_READ_LINES)
@@ -2736,7 +2773,7 @@ impl ReadFileTool {
                 max_lines,
                 hash,
             } => {
-                context.note_file_read(&file_path);
+                context.note_file_snapshot(&file_path, hash.as_deref());
                 if start_line > total_lines {
                     let hash_attr = hash
                         .as_deref()
@@ -2836,14 +2873,16 @@ const SMALL_FILE_BYTES: usize = 16 * 1024;
 
 /// Stream a line window out of `file`: skip `start_line - 1` lines, collect
 /// up to `max_lines`, then keep counting (and validating UTF-8) to EOF.
-/// Returns the collected window plus the total line count. Only the window
+/// Returns the window, line count and whole-file digest. Only the window
 /// is ever held in memory.
 fn read_window_streaming(
     file: &fs::File,
     start_line: usize,
     max_lines: usize,
-) -> std::io::Result<(Vec<String>, usize)> {
+) -> std::io::Result<(Vec<String>, usize, String)> {
+    use sha2::{Digest, Sha256};
     use std::io::BufRead;
+    let mut hasher = Sha256::new();
 
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
@@ -2857,6 +2896,7 @@ fn read_window_streaming(
         if n == 0 {
             break;
         }
+        hasher.update(&raw);
         // Mirror `str::lines`: strip the trailing '\n', and a '\r' only when
         // it directly precedes that '\n'.
         let mut end = raw.len();
@@ -2880,7 +2920,14 @@ fn read_window_streaming(
         total_lines += 1;
     }
 
-    Ok((window, total_lines))
+    Ok((
+        window,
+        total_lines,
+        format!(
+            "sha256:{}",
+            codewhale_runtime::hashing::hex_bytes(hasher.finalize())
+        ),
+    ))
 }
 
 /// Marker placed between the retained head and tail when a read window is
@@ -3151,6 +3198,17 @@ impl WriteFileTool {
         let expected_hash = optional_str(&input, "expected_hash")?;
         let dry_run = optional_bool(&input, "dry_run", false)?;
         check_contract_file_size(file_content.len())?;
+        if path_str.starts_with("scratch:") {
+            return scratch::write(
+                context,
+                path_str,
+                file_content,
+                expected_hash,
+                dry_run,
+                line_ending,
+            )
+            .await;
+        }
         let confined_target = if write_uses_confined_io(context) {
             Some(resolve_confined_target_async(context, path_str, false).await?)
         } else {
@@ -3181,6 +3239,11 @@ impl WriteFileTool {
             }
         };
         let recheck_plan = expected_hash.and_then(|_| non_strict_plan.clone());
+        let guards = if dry_run {
+            None
+        } else {
+            Some(super::git_writer::acquire(context, vec![file_path.clone()], "write").await?)
+        };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
@@ -3212,10 +3275,13 @@ impl WriteFileTool {
         let existed_before = prior.is_some();
         if let Some(expected) = expected_hash {
             verify_expected_snapshot(expected, prior.as_deref(), "write", path_str)?;
-        } else if existed_before {
-            context.require_fresh_read_before_write(&file_path, path_str)?;
         }
-        let prior_bytes = prior.unwrap_or_default();
+        let prior_bytes = match prior {
+            Some(bytes) if expected_hash.is_none() => {
+                check_observed_bytes(context, &file_path, path_str, "write", bytes).await?
+            }
+            bytes => bytes.unwrap_or_default(),
+        };
         let prior_contents = String::from_utf8_lossy(&prior_bytes);
 
         check_file_operation_cancelled(context)?;
@@ -3285,6 +3351,7 @@ impl WriteFileTool {
                 &file_path,
                 prior_id,
                 written.clone().into_bytes(),
+                guards.clone(),
             )
             .await?;
         } else {
@@ -3297,7 +3364,7 @@ impl WriteFileTool {
                 })?;
             }
             check_file_operation_cancelled(context)?;
-            run_blocking_write_atomic(&file_path, written.clone().into_bytes()).await?;
+            write_with_guards(&file_path, written.clone().into_bytes(), guards.clone()).await?;
         }
         context.note_file_read(&file_path);
         drop(mutation_guard);
@@ -3416,9 +3483,11 @@ impl ToolSpec for WriteFileTool {
                 (path, Some(plan))
             }
         };
+        let guards =
+            Some(super::git_writer::acquire(context, vec![file_path.clone()], "write").await?);
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
 
-        let (existed_before, prior_id, prior_contents) = match confined_target.as_ref() {
+        let (existed_before, prior_id, mut prior_contents) = match confined_target.as_ref() {
             Some((workspace_canonical, relative)) => {
                 match load_confined_prior_file(
                     workspace_canonical,
@@ -3477,7 +3546,9 @@ impl ToolSpec for WriteFileTool {
             }
             verify_expected_hash(Some(expected), prior_contents.as_bytes(), "write", path_str)?;
         } else if existed_before {
-            context.require_fresh_read_before_write(&file_path, path_str)?;
+            prior_contents =
+                check_observed_bytes(context, &file_path, path_str, "write", prior_contents)
+                    .await?;
         }
 
         let mut written = write_line_endings(file_content, &prior_contents, line_ending, false)?;
@@ -3504,6 +3575,7 @@ impl ToolSpec for WriteFileTool {
                 &file_path,
                 prior_id,
                 written.clone().into_bytes(),
+                guards.clone(),
             )
             .await?;
         } else {
@@ -3515,7 +3587,7 @@ impl ToolSpec for WriteFileTool {
                     ))
                 })?;
             }
-            run_blocking_write_atomic(&file_path, written.clone().into_bytes()).await?;
+            write_with_guards(&file_path, written.clone().into_bytes(), guards.clone()).await?;
         }
         context.note_file_read(&file_path);
         drop(mutation_guard);
@@ -4508,6 +4580,11 @@ impl EditFileTool {
         let read_plan = resolve_read_open_plan(context, path_str, "edit", false, false).await?;
         let recheck_plan = expected_hash.map(|_| read_plan.clone());
         let file_path = read_plan.file_path.clone();
+        let guards = if dry_run {
+            None
+        } else {
+            Some(super::git_writer::acquire(context, vec![file_path.clone()], "edit").await?)
+        };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
@@ -4573,7 +4650,7 @@ impl EditFileTool {
             check_file_operation_cancelled(context)?;
         }
         // The mutation worker owns completion after atomic replacement starts.
-        run_blocking_write_atomic(&file_path, bytes.clone()).await?;
+        write_with_guards(&file_path, bytes.clone(), guards.clone()).await?;
         context.note_file_read(&file_path);
         drop(mutation_guard);
 
@@ -4682,7 +4759,9 @@ impl ToolSpec for EditFileTool {
         let read_plan =
             resolve_read_open_plan(context, path_str, "edit_file", false, false).await?;
         let file_path = read_plan.file_path.clone();
-        context.require_fresh_file_read(&file_path, path_str)?;
+        let guards =
+            Some(super::git_writer::acquire(context, vec![file_path.clone()], "edit").await?);
+        let _mutation_guard = acquire_file_mutation(&file_path, context).await?;
 
         let (content_bytes, _fd_path) =
             open_and_read_verified_bytes(read_plan.clone(), None, false, "Failed to read")
@@ -4693,6 +4772,8 @@ impl ToolSpec for EditFileTool {
                         file_path.display()
                     ))
                 })?;
+        let content_bytes =
+            check_observed_bytes(context, &file_path, path_str, "edit", content_bytes).await?;
         let contents = String::from_utf8(content_bytes).map_err(|e| {
             ToolError::execution_failed(format!("Failed to read {}: {}", file_path.display(), e))
         })?;
@@ -4831,7 +4912,7 @@ impl ToolSpec for EditFileTool {
             None => false,
         };
 
-        run_blocking_write_atomic(&file_path, updated.clone().into_bytes()).await?;
+        write_with_guards(&file_path, updated.clone().into_bytes(), guards.clone()).await?;
 
         // #5209 — never emit a success receipt unless the on-disk write
         // actually applied. A fabricated "Replaced 1 occurrence" + diff is
@@ -5330,6 +5411,9 @@ impl ToolSpec for ListDirTool {
         LIST_PARAMS.reject_unknown(&input)?;
 
         let path_str = optional_str(&input, "path")?.unwrap_or(".");
+        if path_str.starts_with("scratch:") {
+            return scratch::list(context, path_str).await;
+        }
         let plan = resolve_dir_open_plan(context, path_str).await?;
         let cancel_token = context.cancel_token.clone();
         let worker_cancel_token = cancel_token.clone();
@@ -5687,3 +5771,36 @@ mod pdf_tests;
 #[cfg(test)]
 #[path = "file/tests/tools.rs"]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn partial_read_rejects_a_hashless_overwrite_after_same_metadata_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("notes.txt");
+    std::fs::create_dir(temp.path().join(".git")).unwrap();
+    let replace = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+    };
+    let ctx = ToolContext::new(temp.path());
+    let read = || ReadFileTool::execute_contract_read(json!({"path":"notes.txt","limit":1}), &ctx);
+    let write = || {
+        WriteFileTool::execute_contract_write(json!({"path":"notes.txt","content":"new\n"}), &ctx)
+    };
+    replace("same\r\nold\r\n");
+    read().await.unwrap();
+    replace("same\r\nnew\r\n");
+    let error = write().await.unwrap_err();
+    assert!(
+        error.to_string().contains("changed since the last read"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"same\r\nnew\r\n");
+    read().await.unwrap();
+    write().await.unwrap();
+}

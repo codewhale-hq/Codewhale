@@ -430,6 +430,8 @@ impl RuntimeThreadManager {
         requested_role: Option<Option<crate::session_roles::SessionRole>>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
+        let policy_limits = self.live_policy_limits().await;
+        let chooses_access = req.permission_posture.is_some() || req.auto_approve.is_some();
         let mut executor_choices = Vec::new();
         if let Some(ref target_model) = executor_model {
             executor_choices.push(("model", target_model.clone()));
@@ -613,11 +615,7 @@ impl RuntimeThreadManager {
             } else {
                 None
             };
-            let previous_policy = RuntimePolicyProjection::from_persisted(
-                &thread.mode,
-                thread.permission_posture.as_deref(),
-                thread.auto_approve,
-            );
+            let previous_policy = saved_policy(&thread);
             let policy_patch = policy_patch.map(|policy| self.capped_turn(&thread, true, policy).0);
             if changes.contains_key("whale_id")
                 && let Some(saved) = whale_child_posture.as_deref()
@@ -800,6 +798,11 @@ impl RuntimeThreadManager {
                     }
                 }
             }
+            if thread.automatic_turns_ask && chooses_access {
+                thread.automatic_turns_ask = false;
+                changes.insert("automatic_turns_ask".to_string(), json!(false));
+                active.remote_holds.remove(id);
+            }
             if let Some(policy) = policy_patch {
                 let mode = policy.mode_setting().to_string();
                 let permission_posture = Some(policy.permission_wire().to_string());
@@ -938,19 +941,24 @@ impl RuntimeThreadManager {
         // Idle engines apply it immediately; a running turn applies it at
         // the next mid-turn drain (before the next tool batch).
         if let Some(engine) = posture_engine {
-            let policy = RuntimePolicyProjection::from_persisted(
-                &thread.mode,
-                thread.permission_posture.as_deref(),
-                thread.auto_approve,
-            );
-            let _ = engine.try_send(Op::ChangeMode {
-                mode: policy.mode,
-                allow_shell: thread.allow_shell,
-                trust_mode: thread.trust_mode,
-                auto_approve: policy.auto_approve(),
-                approval_mode: policy.permission,
-                configured_sandbox_mode: configured_sandbox_mode.clone(),
-            });
+            let held = self.hold_live_policy(&thread, &policy_limits);
+            let op = Op::ChangeMode {
+                mode: held.policy.mode,
+                allow_shell: held.allow_shell,
+                trust_mode: held.trust_mode(thread.trust_mode),
+                auto_approve: held.policy.auto_approve(),
+                approval_mode: held.policy.permission,
+                configured_sandbox_mode: held.sandbox_mode(configured_sandbox_mode.clone()),
+            };
+            {
+                let active = self.active.lock().await;
+                let op = if !chooses_access && active.holds_to_ask(&thread.id) {
+                    engine.publish_without_raising(op)
+                } else {
+                    op
+                };
+                let _ = engine.try_send(op);
+            }
             self.auto_review_blocks
                 .lock()
                 .insert(thread.id.clone(), engine.list_auto_review_blocks());

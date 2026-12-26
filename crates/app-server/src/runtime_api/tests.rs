@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 mod authority;
 mod catalog_parity;
+mod chatgpt;
 mod command_catalog;
 #[cfg(unix)]
 mod control_socket_selection;
@@ -41,11 +42,13 @@ mod plugin_installation;
 mod plugin_ui;
 mod profile_constitution;
 mod reasoning_reload;
+mod remote_control;
 mod remote_pairing;
 #[cfg(any(unix, windows))]
 mod runtime_store_convergence;
 mod session_key_revisions;
 mod session_roles;
+mod targets;
 mod workspace_instructions;
 
 /// Scale a wait budget for shared CI runners.
@@ -648,6 +651,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         agent_preset: None,
         pull_request: None,
         session_role: None,
+        automatic_turns_ask: false,
         disallowed_tools: Vec::new(),
     };
     let turn = TurnRecord {
@@ -893,6 +897,7 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             agent_preset: None,
             pull_request: None,
             session_role: None,
+            automatic_turns_ask: false,
             disallowed_tools: Vec::new(),
         },
         turns: Vec::new(),
@@ -1646,6 +1651,8 @@ async fn build_test_server(
         provider_switches: Arc::new(tokio::sync::Mutex::new(())),
         provider_connect: Default::default(),
         mcp_auth: Default::default(),
+        remote_control: Default::default(),
+        remote_computer: Default::default(),
         compat_stream_test_hook: overrides.compat_stream_test_hook,
         automation_admission_test_hook: Default::default(),
     };
@@ -16100,188 +16107,6 @@ async fn provider_models_expose_exact_image_input_facts_and_thread_selection_sta
     Ok(())
 }
 
-#[test]
-fn provider_reasoning_metadata_keeps_exact_roster_levels_and_unknown_boundaries() {
-    let _lock = codewhale_engine::test_support::lock_test_env();
-    let root = tempfile::tempdir().unwrap();
-    let canonical_home = root
-        .path()
-        .canonicalize()
-        .expect("canonical private fixture home");
-    let _codex_home =
-        codewhale_engine::test_support::EnvVarGuard::set("CODEX_HOME", &canonical_home);
-    let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", &canonical_home);
-    let mut config = {
-        let __cw_config_init_14_0 = Some("openai-codex".to_string());
-        let mut __cw_config_init_14_value: Config = Config::default();
-        __cw_config_init_14_value.provider = __cw_config_init_14_0;
-        __cw_config_init_14_value
-    };
-    let access_token =
-        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
-    codewhale_runtime::codex_model_roster::install_test_chatgpt_roster_with_metadata(
-        &config,
-        [
-            (
-                "gpt-6-astra",
-                None,
-                vec![
-                    "low",
-                    "medium",
-                    "high",
-                    "xhigh",
-                    "max",
-                    "ultra",
-                    "unexpected-private-value",
-                ],
-            ),
-            ("gpt-5.5", None, vec!["high", "xhigh"]),
-            ("no-reasoning", Some(false), vec![]),
-            ("optional-reasoning", None, vec!["none", "minimal", "low"]),
-            ("no-effort-metadata", None, vec![]),
-            ("unrecognized-efforts", None, vec!["future-value"]),
-        ]
-        .into_iter()
-        .map(
-            |(id, reasoning, efforts)| codewhale_runtime::codex_model_roster::CodexModelMetadata {
-                id: id.into(),
-                display_name: None,
-                context_window: None,
-                image_input: None,
-                reasoning,
-                efforts: efforts.into_iter().map(str::to_string).collect(),
-            },
-        )
-        .collect(),
-    )
-    .unwrap();
-    // Locate the one snapshot actually created by the account-scoped helper;
-    // an external CODEX_HOME cache is not an account roster authority.
-    let catalog_path = codewhale_runtime::catalog_cache::cache_path().unwrap();
-    let snapshots: Vec<_> = fs::read_dir(catalog_path.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("chatgpt-plan-"))
-        })
-        .collect();
-    assert_eq!(snapshots.len(), 1);
-    let cache_path = &snapshots[0];
-    let astra = provider_model_entry_for_api(
-        &config,
-        &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "gpt-6-astra".to_string(),
-    );
-    assert_eq!(
-        astra.reasoning_effort,
-        codewhale_config::route::CapabilityState::Supported
-    );
-    assert_eq!(
-        astra.reasoning_effort_levels,
-        ["low", "medium", "high", "xhigh", "max", "ultra"]
-    );
-    assert_eq!(astra.reasoning_effort_source, Some("chatgpt_plan_api"));
-    // The relay preserves the same model facts without elevating them into
-    // a tool-execution or account-entitlement receipt.
-    let _token =
-        codewhale_engine::test_support::EnvVarGuard::set("OPENAI_CODEX_ACCESS_TOKEN", "test-token");
-    let _legacy = codewhale_engine::test_support::EnvVarGuard::remove("CODEX_ACCESS_TOKEN");
-    let relay = runtime_chat_relay_catalog(&config, &"c".repeat(32)).unwrap();
-    let relayed_astra = relay["providers"][0]["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == "gpt-6-astra")
-        .unwrap();
-    assert_eq!(relayed_astra["reasoningEffort"], "supported");
-    assert_eq!(
-        relayed_astra["reasoningEffortLevels"],
-        json!(astra.reasoning_effort_levels)
-    );
-    assert_eq!(relayed_astra["reasoningEffortSource"], "chatgpt_plan_api");
-    assert_eq!(relay["runtime"]["capabilities"]["tool_execution"], false);
-    assert!(!relay.to_string().contains("test-token"));
-    assert!(!relay.to_string().contains(&access_token));
-    let older = provider_model_entry_for_api(
-        &config,
-        &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "gpt-5.5".to_string(),
-    );
-    assert_eq!(older.reasoning_effort_levels, ["high", "xhigh"]);
-    let unsupported = provider_model_entry_for_api(
-        &config,
-        &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "no-reasoning".to_string(),
-    );
-    assert_eq!(
-        unsupported.reasoning_effort,
-        codewhale_config::route::CapabilityState::Unsupported
-    );
-    assert!(unsupported.reasoning_effort_levels.is_empty());
-    let optional = provider_model_entry_for_api(
-        &config,
-        &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "optional-reasoning".to_string(),
-    );
-    assert_eq!(optional.reasoning_effort_levels, ["low"]);
-    assert_eq!(
-        optional.reasoning_effort,
-        codewhale_config::route::CapabilityState::Supported
-    );
-    for id in ["no-effort-metadata", "unrecognized-efforts"] {
-        let unknown = provider_model_entry_for_api(
-            &config,
-            &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-            id.to_string(),
-        );
-        assert_eq!(
-            unknown.reasoning_effort,
-            codewhale_config::route::CapabilityState::Unknown
-        );
-        assert!(unknown.reasoning_effort_levels.is_empty());
-    }
-    let missing = provider_model_entry_for_api(
-        &config,
-        &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "unknown-model".to_string(),
-    );
-    assert_eq!(
-        missing.reasoning_effort,
-        codewhale_config::route::CapabilityState::Unknown
-    );
-    assert!(missing.reasoning_effort_levels.is_empty());
-    let mut custom = config.clone();
-    custom
-        .provider_config_for_mut(&custom.test_identity_for_kind(ProviderKind::OpenaiCodex))
-        .unwrap()
-        .base_url = Some("https://proxy.example.test/v1".to_string());
-    let proxy = provider_model_entry_for_api(
-        &custom,
-        &(custom).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "gpt-6-astra".to_string(),
-    );
-    assert_eq!(
-        proxy.reasoning_effort,
-        codewhale_config::route::CapabilityState::Unknown
-    );
-    assert!(proxy.reasoning_effort_levels.is_empty());
-    let mut stale: Value = serde_json::from_slice(&fs::read(cache_path).unwrap()).unwrap();
-    stale["fetched_at"] = json!(chrono::Utc::now() - chrono::Duration::hours(48));
-    fs::write(cache_path, serde_json::to_vec(&stale).unwrap()).unwrap();
-    let stale = provider_model_entry_for_api(
-        &config,
-        &(config).test_identity_for_kind(ProviderKind::OpenaiCodex),
-        "gpt-6-astra".to_string(),
-    );
-    assert_eq!(
-        stale.reasoning_effort,
-        codewhale_config::route::CapabilityState::Unknown
-    );
-    assert!(stale.reasoning_effort_levels.is_empty());
-}
-
 #[tokio::test]
 async fn provider_models_query_keeps_named_routes_separate_without_switching() -> Result<()> {
     let _lock = lock_test_env();
@@ -16838,6 +16663,7 @@ model = "local-model"
         // `billingRoutes` is `skip_serializing_if = Option::is_none` and holds
         // only closed built-in billing-surface ids plus a boolean selection
         // marker — never endpoint URLs, env-var names, or credentials.
+        // `modelListRefresh` is one of three fixed spellings.
         let allowed_fields: std::collections::BTreeSet<_> = [
             "billingRoutes",
             "browserConnect",
@@ -16849,6 +16675,7 @@ model = "local-model"
             "display_name",
             "has_model_catalog",
             "id",
+            "modelListRefresh",
             "model_provider_id",
         ]
         .into_iter()
@@ -16866,6 +16693,8 @@ model = "local-model"
                 actual_fields.is_subset(&allowed_fields),
                 "provider catalog must remain a non-secret projection: {actual_fields:?}"
             );
+            let refresh = object["modelListRefresh"].as_str();
+            assert!(matches!(refresh, Some("automatic" | "on_open" | "manual")));
             // The source is a closed vocabulary. If it ever stops being one,
             // it has become a place a value can hide.
             let source = object["credentialSource"]
@@ -21964,7 +21793,7 @@ async fn terminal_routes_serve_a_live_engine_session_over_http() -> Result<()> {
             &owner.id,
             "pane",
             &workspace,
-            runtime_threads.thread_job_sandbox_policy(owner).await,
+            runtime_threads.thread_job_sandbox_policy(owner).await?,
             &shell_manager,
         )
         .map_err(anyhow::Error::msg)?;
@@ -23092,12 +22921,7 @@ async fn api_config_reports_local_default_availability_without_blocking_config_r
             .send()
             .await?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(
-            response
-                .text()
-                .await?
-                .contains("no available default model")
-        );
+        assert!(response.text().await?.contains("Ollama isn't running"));
     }
     let fetched_at = now_unix();
     let fingerprint = base_url_fingerprint(endpoint);
@@ -26686,141 +26510,6 @@ async fn diagnostics_list_and_read_bounded_windows() -> Result<()> {
 }
 
 #[tokio::test]
-async fn targets_report_self_and_probe_remote_endpoints() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let workspace = tmp.path().join("workspace");
-    fs::create_dir_all(&workspace)?;
-
-    let (addr, _runtime_threads, handle) = spawn_test_server_with_root_token_mobile_workspace(
-        tmp.path().join("runtime"),
-        tmp.path().join("sessions"),
-        Some("targets-token".to_string()),
-        false,
-        workspace,
-    )
-    .await?
-    .context("targets test requires a loopback listener")?;
-    let client = codewhale_release::tls::reqwest_client();
-    let base = format!("http://{addr}");
-
-    let status = client
-        .get(format!("{base}/v1/targets"))
-        .send()
-        .await?
-        .status();
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-    let targets: Value = client
-        .get(format!("{base}/v1/targets"))
-        .bearer_auth("targets-token")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let local = &targets["targets"][0];
-    assert_eq!(local["kind"], "local");
-    assert_eq!(local["current"], true);
-    assert_eq!(local["service"], "codewhale-runtime-api");
-    assert_eq!(local["auth_required"], true);
-    assert_eq!(local["endpoint"], json!(base));
-    // Control-plane-owned surfaces answer honestly instead of 404ing.
-    assert_eq!(targets["ssh"]["supported"], false);
-    assert_eq!(targets["ssh"]["owner"], "codewhale-control-plane");
-    assert_eq!(targets["cloud"]["supported"], false);
-    assert_eq!(targets["remote"]["supported"], true);
-
-    let remote: Value = client
-        .get(format!("{base}/v1/remote"))
-        .bearer_auth("targets-token")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(remote["loopback_only"], true);
-    assert_eq!(remote["auth_required"], true);
-    assert_eq!(remote["port"], json!(addr.port()));
-
-    // Loopback, link-local/metadata, unspecified, multicast, malformed,
-    // non-http, and credentialed endpoints fail closed at 400.
-    for endpoint in [
-        base.as_str(),
-        "http://127.0.0.1:1",
-        "http://[::1]:7878",
-        "http://localhost:7878",
-        "http://169.254.169.254",
-        "http://[fe80::1]:7878",
-        "http://0.0.0.0:7878",
-        "http://[::]:7878",
-        "http://[64:ff9b::127.0.0.1]:7878",
-        "http://[::ffff:0:127.0.0.1]:7878",
-        "http://[2002:7f00:1::]:7878",
-        "http://224.0.0.1:7878",
-        "not-a-url",
-        "ftp://example.com",
-        "http://user:pass@192.168.1.5:7878",
-    ] {
-        let status = client
-            .post(format!("{base}/v1/remote/connect"))
-            .bearer_auth("targets-token")
-            .json(&json!({"endpoint": endpoint}))
-            .send()
-            .await?
-            .status();
-        assert_eq!(status, StatusCode::BAD_REQUEST, "endpoint {endpoint}");
-    }
-    // A token field is an unknown field — never accepted for forwarding
-    // (axum's JSON extractor answers deserialization failures with 422).
-    let status = client
-        .post(format!("{base}/v1/remote/connect"))
-        .bearer_auth("targets-token")
-        .json(&json!({"endpoint": base, "token": "x"}))
-        .send()
-        .await?
-        .status();
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Client-owned registry + control-plane-owned surfaces refuse writes.
-    for (method, path) in [
-        ("POST", "/v1/targets"),
-        ("POST", "/v1/targets/switch"),
-        ("POST", "/v1/ssh/connect"),
-        ("POST", "/v1/cloud/attach"),
-    ] {
-        let status = client
-            .request(method.parse()?, format!("{base}{path}"))
-            .bearer_auth("targets-token")
-            .json(&json!({}))
-            .send()
-            .await?
-            .status();
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
-    }
-    let ssh: Value = client
-        .get(format!("{base}/v1/ssh"))
-        .bearer_auth("targets-token")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(ssh["supported"], false);
-    let cloud: Value = client
-        .get(format!("{base}/v1/cloud"))
-        .bearer_auth("targets-token")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(cloud["supported"], false);
-
-    handle.abort();
-    Ok(())
-}
-
-#[tokio::test]
 async fn lsp_routes_report_unconfigured_and_unapproved_servers_honestly() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let workspace = tmp.path().join("workspace");
@@ -28598,6 +28287,10 @@ async fn provider_models_refresh_with_vllm_base_url_env_persists_across_restart(
         .await;
     let vllm_base_url = format!("{}/v1", upstream.uri());
     let _vllm = codewhale_engine::test_support::EnvVarGuard::set("VLLM_BASE_URL", &vllm_base_url);
+    let _probe = codewhale_engine::test_support::EnvVarGuard::set(
+        "CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE",
+        "1",
+    );
     codewhale_engine::provider_catalog_live::reset_cache_for_test();
 
     let config_path = home.join("config.toml");
@@ -28618,6 +28311,27 @@ async fn provider_models_refresh_with_vllm_base_url_env_persists_across_restart(
     let client = codewhale_release::tls::reqwest_client_builder()
         .timeout(Duration::from_secs(5))
         .build()?;
+    for _ in 0..2 {
+        let listing: Value = client
+            .get(format!("http://{addr}/v1/providers"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let vllm = listing["providers"]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|entry| entry["id"] == "vllm"))
+            .context("vllm provider entry")?;
+        assert_eq!(vllm["modelListRefresh"], "manual");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            upstream.received_requests().await.as_ref().map(Vec::len),
+            Some(0),
+            "listing providers must not contact a local server"
+        );
+    }
+
     let refresh_resp = client
         .post(format!("http://{addr}/v1/providers/vllm/models/refresh"))
         .json(&json!({}))
@@ -34941,6 +34655,18 @@ async fn thread_pull_request_put_validates_github_identity() -> Result<()> {
         .json()
         .await?;
     assert_eq!(reread["thread"]["pull_request"]["number"], 9);
+    let link = format!("http://{addr}/v1/threads/{}/pull-request", thread.id);
+    for (number, expected) in [
+        (10, StatusCode::CONFLICT),
+        (9, StatusCode::OK),
+        (9, StatusCode::OK),
+    ] {
+        let response=client.put(&link).json(&json!({"url":format!("https://github.com/Octo/Widgets/pull/{number}"),"detach":true})).send().await?;
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            assert!(response.json::<serde_json::Value>().await?["pull_request"].is_null());
+        }
+    }
     handle.abort();
     Ok(())
 }

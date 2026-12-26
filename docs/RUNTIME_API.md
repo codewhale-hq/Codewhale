@@ -474,6 +474,95 @@ records use revision nonces and signed-out tombstones so cancelled or stale
 login completion cannot restore an account after logout. Older authenticated
 records remain readable; older binaries fail closed on signed-out tombstones.
 
+#### Remote Control for one conversation
+
+This is a preview. It works only with a Codewhale service that accepts this
+Engine version. Until the service does, `state` is `unavailable` and `reason` is
+`build_not_ready`.
+
+`capabilities.thread_remote_control: true` advertises a per-conversation switch
+that lets the same signed-in account follow that conversation and send messages to
+it from its other devices. It is off until a host turns it on, and it is off again after the
+Engine restarts.
+
+| Route | Operation |
+| --- | --- |
+| `GET /v1/threads/{id}/remote-control` | Current state. |
+| `PUT /v1/threads/{id}/remote-control` | Turn it on or off with `{"enabled": true}` or `{"enabled": false}`. To change only remote approvals, send `{"remoteApprovals": false}` or `{"remoteApprovals": true}` separately. Enabling sharing on an archived conversation returns 409. |
+
+Both routes require the configured master token in the Authorization header.
+Device, browser and mobile sessions cannot use them. Responses use
+`Cache-Control: private, no-store`.
+
+`state` is `off`, `connecting`, `on`, `stopping`, `unavailable` or `signed_out`.
+Turning it on returns at once, so read the state until it settles. `reason` is
+present when there is more to say: `approval_needed` and `reconnecting` while
+connecting, and `folder_in_use`, `build_not_ready`, `account_changed`,
+`approval_expired`, `unlinked`, `organization_settings` or `connection_failed`
+when unavailable.
+`organization_settings` means an organization requirements file is present; Remote
+Control can't be turned on while it is. `unlinked` means the owner removed the
+link from another device; remote replies, background agents and commands it
+started are stopped, and it stays off until turned on again. `approval` carries the
+`url` and `code` to approve this computer in a browser, `link` opens the
+conversation on another device, and `message` is a redacted diagnostic.
+
+A folder can have one remote-controlled conversation at a time. Messages from
+another device run with the same permissions as messages sent on the host,
+including Full Access. External agents use their normal session settings.
+A linked device can allow a pending tool request once or deny it. The first
+valid answer counts. This includes requests that only the owner may answer,
+because the linked device is signed in to the owner's account. Its answers never
+save a rule or cover later requests, and a device on another account can't
+answer. Organization policy still applies.
+
+Both routes return `remoteApprovals`. It defaults to true and persists per
+conversation across restarts. Turning it off blocks remote approvals, including
+for pending requests. Remote denials and messages still work. This setting
+does not make tools ask for permission when the conversation already allows them.
+
+Turning off Remote Control
+refuses anything not yet started, stops sharing, and leaves a running reply to finish
+on the computer. Signing out or changing account turns it off.
+
+#### Remote Control for the whole computer
+
+This is a preview. It works only with a Codewhale service that accepts this
+Engine version. Until the service does, `state` is `unavailable` and `reason` is
+`build_not_ready`.
+
+`capabilities.computer_remote_control: true` advertises one switch that puts this
+computer on the signed-in account's list, so another device can start, follow and
+stop sessions in the folders the owner shared. It is off until a host turns it on.
+Unlike the per-conversation switch, it stays on after a restart.
+
+| Route | Operation |
+| --- | --- |
+| `GET /v1/remote-control/computer` | Current state. |
+| `PUT /v1/remote-control/computer` | Change any of `{"enabled", "name", "folders"}`. `folders` is the full list of absolute paths, at most 32. |
+| `POST /v1/remote-control/computer/resume` | Reconnect after a restart or wake. Does nothing while the switch is off. |
+| `POST /v1/remote-control/computer/sleep` | Tell other devices the computer is going to sleep. |
+
+The routes have the same token and caching rules as the per-conversation ones.
+The response adds `enabled`, `name`, `folders` (`id`, `name` and `path`) and
+`enrollment_id` to the same `state`, `reason`, `approval` and `message`. One more
+reason applies: `in_use` when another Engine on this computer holds the link.
+
+The service receives the computer name, each folder's `id` and `name`, and the
+build. The folder list omits full paths. Messages and approval descriptions can
+include paths. A remote session opens in the shared folder it
+names and uses the same default model and permissions as a new local session.
+The conversation’s remote approval setting applies here too. At most one Engine
+holds the link for a Codewhale home. When it stops answering, the computer shows
+offline once its 90-second lease ends, and messages sent after that are refused,
+not run later.
+
+Turning the switch off or removing a folder takes effect before the request
+returns; a reply already running finishes on the computer. Removing the computer
+from another device also stops the remote replies, background agents and commands
+it started. If the settings cannot be saved, sharing still stops in that Engine and
+the request reports the error.
+
 The `--stdio` control transport uses newline-delimited RPC. Request IDs are
 strings or signed 64-bit integers. Output omits `jsonrpc`; input also accepts
 unknown input fields, as the pinned Codex decoder does. Complete `initialize`
@@ -1492,8 +1581,9 @@ request is refused with a sentence and a stable `error.code`:
 `unknown_agent`, `not_installed`, `adapter_missing`, `below_min_version` or
 `no_acp` (`424`), and `needs_sign_in` (`409`) when the agent refuses to start a
 session because the person is not signed in to it. Turn starts and `resume`
-use the same codes. Codewhale never
-downloads an agent or adapter.
+use the same codes. After `needs_sign_in`, a client can offer the agent's own
+[sign-in methods](#get-v1agentsexternalidsign-in--an-agents-own-sign-in).
+Codewhale never downloads an agent or adapter.
 
 The thread record carries the executor; native threads have none:
 
@@ -1729,6 +1819,10 @@ lookup. When `thread_pull_request_refs` is `true`, `PUT
 pull request that agrees with `repository` and `number`. `state` is `open`
 (default), `draft`, `merged` or `closed`. Summary rows and the thread record
 carry it as `pull_request`. Forks do not inherit it.
+Send the same URL, state and head SHA with `"detach":true` to clear the link.
+An unrelated or updated link returns HTTP 409. Repeating a detach on an
+unlinked thread is harmless. This changes only the thread record and does
+not cancel GitHub auto-merge or a remote watcher.
 
 When `thread_child_outcome_close` is `true`, an outcome stays open until a
 person closes it. Finishing, approving, merging a pull request or reconnecting
@@ -2030,7 +2124,9 @@ an incomplete admission before a later lookup, but GET itself never does so.
   `client` is optional and names the surface that answered: `desktop`, `phone`,
   `web`, `tui` or `acp`. The answer's `approval.decided` event carries it as
   `responder`. It is a label the client declares, not an authenticated device
-  identity; an answer without it records no `responder`.
+  identity; an answer without it records no `responder`. An answer from a
+  conversation's linked device records `linked_device`, which a client can't
+  declare.
 - `GET /v1/approvals?limit=` (1-500, default 100) is the read-only history:
   decided and still-pending approvals across all sessions, newest ask first.
 
@@ -2772,8 +2868,14 @@ a picker, autocomplete, or activation gate without a second request per row.
 
 **Desktop side browser.** A desktop host registers its side-browser MCP server
 with `POST /v1/apps/mcp/desktop-browser` (`{url, bearer, signature}`, signed by
-the host key the Engine was launched with). Agent calls to that server are
-fenced by the Codewhale account that admitted the turn. When a person's turn
+the owner key for that listener: the launch environment's
+`CODEWHALE_BROWSER_OWNER_PUBLIC_KEY`, or the key an attached listener selected
+over the owner's daemon socket). Its tools that declare `readOnlyHint: true`
+and not `destructiveHint: true` run without an approval prompt. In Ask mode every other
+tool of that server, and any server registered another way under the same name,
+still asks; Auto-Review treats them like any other MCP server's tools (see
+[MODES.md](MODES.md)). Explicit ask and deny rules apply to all of them. Agent
+calls to that server are fenced by the Codewhale account that admitted the turn. When a person's turn
 starts, the Engine records who is signed in (the account and its login
 session, or signed out). A later `codewhale-browser` tool call from that turn,
 its sub-agents or its programs is refused with a permission error saying
@@ -3635,7 +3737,9 @@ auth; uploaded audio and TTS support DeepSeek `/v1/tools/asr` and
 `/v1/tools/tts` when configured. Interim and final transcription use the
 selected ASR backend. If local whisper or Groq fails, the error stays on that
 backend: the runtime never retries the recording or composer text with the
-active model provider. Select provider ASR explicitly to use that route.
+active model provider. Automatic selection uses that route only when it is local
+or a custom endpoint, after local whisper and Groq; otherwise select provider
+ASR explicitly.
 Failure is data: `no_recorder`, `no_speech`, `no_provider_auth`, `missing_dependency`,
 `invalid_input`, `transcription_failed`, `synthesis_failed`.
 `CODEWHALE_DISABLE_VOICE=1` is an operator kill-switch for host microphone
@@ -3668,6 +3772,7 @@ and verifies signed provider updates separately. Use `id` and
       "display_name": "Alibaba Cloud Model Studio",
       "default_model": "qwen3.8-max",
       "has_model_catalog": true,
+      "modelListRefresh": "automatic",
       "credentialState": "configured"
     }
   ]
@@ -3707,6 +3812,17 @@ session-only key mode). `credentialState` is not a provider canary: `configured`
 prove endpoint reachability, credential validity, model entitlement, or a
 successful request. The models route below is also only a selection catalog; a
 non-empty list does not prove that the route can currently serve a request.
+
+`modelListRefresh` tells a client when it may refresh this provider's model list:
+
+- `automatic`: at any time, including in the background;
+- `on_open`: a local server that is set up but not active. Refresh it only when
+  a person opens the model picker or asks for a refresh;
+- `manual`: a local server that is not set up. Refresh it only when a person
+  asks for that provider.
+
+Listing providers never contacts one. More values may be added; treat a missing
+or unknown value as `automatic`.
 
 `lastCheck` is the outcome of the last real call this process made on the
 provider, and is absent until a turn has used it:
@@ -3766,8 +3882,9 @@ wire value (currently minimal and auto). This projection does not change native
 compatibility behavior or advertise a tier the Runtime cannot send unchanged.
 No levels are inferred from a provider-wide default or a familiar model name
 on a custom endpoint. `reasoning_effort_source` identifies `catalog`,
-`codex_cli_cache`, or `codex_app_server`; missing, stale, and unrecognized model
-metadata stays unknown. Codex roster metadata describes the external CLI's
+`codex_cli_cache`, or `codex_app_server`; missing and unrecognized model
+metadata stays unknown, and an older roster stays in use until a newer one
+arrives. Codex roster metadata describes the external CLI's
 roster, not proof that a separately configured Runtime credential belongs to
 the same account or that an authentication boundary is approved.
 
@@ -3920,14 +4037,15 @@ accepted, but the route classifies as not needing one.
 { "provider": "openai", "valid": true, "checked": true }
 ```
 
-Asks the provider's own `/models` endpoint once whether it accepts the key. It
+Asks the provider whether it accepts the key, with the free check its address
+offers ([Providers](PROVIDERS.md) lists them). It
 never stores a key and never switches the provider. For built-in `stepfun`, the
 optional `billing_route` field (`"stepfun-payg"` or `"stepfun-plan"`) probes
 that billing surface's official endpoint without mutating configuration,
 applying the same `400`/`409` validation rules as `PUT /v1/providers/{id}/key`.
-`checked` is `false` when
-the provider has no `/models` endpoint to ask, so the key is accepted
-unverified. A key the provider rejects (HTTP 401 or 403) answers `422`; any
+`checked` is `false` when the provider has no free check that proves a key, for
+example because its model list answers without one. `valid` then means only that
+the key was not refused; the first message shows whether it works. A key the provider rejects (HTTP 401 or 403) answers `422`; any
 other failure to ask (a network error, a timeout, another status) answers
 `502`, which a client can treat as "could not verify" and still `PUT` the key.
 The route applies `PUT`'s credential-writability rules and key-shape limits and
@@ -3972,6 +4090,46 @@ installed agent with no available route, and `null` for a missing binary.
 Unavailable rows include `reason` and `reason_code`, for example
 `below_min_version`, `adapter_missing` or `not_installed`.
 
+### `GET /v1/agents/external/{id}/sign-in` — an agent's own sign-in
+
+```json
+// response
+{ "agent_id": "opencode", "agent_name": "OpenCode",
+  "login_command": "opencode auth login",
+  "methods": [
+    { "id": "browser", "name": "Sign in with your browser",
+      "description": "Opens a page", "type": "agent" }
+  ] }
+```
+
+Starts the agent, reads the ACP `authMethods` it offers and stops it. It never
+signs in. `methods` is empty when the agent offers none or runs over direct
+CLI; show `login_command` then, when present. Terminal methods are left out
+because this route has no terminal, and so are methods that would hand the
+client a credential.
+
+### `POST /v1/agents/external/{id}/sign-in` — run a chosen sign-in
+
+```json
+// request
+{ "method_id": "browser" }
+// response
+{ "agent_id": "opencode", "status": "signed_in" }
+```
+
+Call this only when the person chose the method. The Engine starts the agent,
+checks that it still offers `method_id`, sends ACP `authenticate` and waits
+while the agent runs its own flow on the computer hosting the Engine. The
+request stays open until it ends, for up to 10 minutes; closing it cancels the
+sign-in and stops the agent. The agent's answer and its stderr are discarded:
+no credential is returned, logged or stored.
+
+Refusals carry a stable `error.code`: `sign_in_method_not_offered`,
+`sign_in_running` (one at a time per agent) and `sign_in_cancelled` (`409`),
+`sign_in_timed_out` (`504`), and `sign_in_failed` (`424`) with the agent's
+error message, without its error data. The codes for an agent that cannot start are the same as for a session.
+An Engine without these routes answers `404`.
+
 ### `DELETE /v1/providers/{id}/key` — clear a Codewhale-owned credential
 
 ```json
@@ -3988,6 +4146,15 @@ its save fails, the secret store is only touched once that save has landed,
 and the cleared markers are mirrored into the live runtime config so
 `GET /v1/providers` reports `missing` on the next read rather than after a
 restart.
+
+For `openai-codex`, the durable clear also signs out of ChatGPT: it removes
+every ChatGPT sign-in saved under `CODEWHALE_HOME` and asks ChatGPT to revoke
+the current one. `credentialState` then reads `login_required`, not `missing`.
+If a sign-in was saved, the response adds `remoteRevoked`. When it is `false`,
+the sign-in is gone from this computer but ChatGPT did not confirm every
+revocation, so the session should be ended in ChatGPT Settings. If a saved sign-in cannot be removed, the
+route answers `500`; retrying is safe. A retry that finds no saved sign-in omits
+`remoteRevoked`, which does not confirm an earlier `false`.
 
 Under `CODEWHALE_RUNTIME_KEY_SCOPE=session`, DELETE removes only the memory
 overlay and does not touch the durable secret store or config document:

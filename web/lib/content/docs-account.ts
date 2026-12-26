@@ -66,7 +66,7 @@ const EN: DocsPageDict = {
       title: "Use an existing account in the terminal",
       blocks: [
         {
-          p: "On 0.10.5, sign in under Settings > Account in Codewhale Desktop on the same computer and profile. Signing in from the terminal is coming in 0.10.6, which is not out yet. There, run `codewhale login` or type `/login` in the terminal interface. Use `codewhale login --no-open` to open the link yourself. Check the code before approving, then return to the terminal.",
+          p: "On 0.10.5, sign in under Settings > Account in Codewhale Desktop on the same computer and profile. Terminal sign-in needs 0.10.6 or later. On those versions, run `codewhale login` or type `/login` in the terminal interface. Use `codewhale login --no-open` to open the link yourself. Check the code before approving, then return to the terminal.",
         },
         {
           p: "Run `codewhale account status` to check the session. If the service reports HTTP 503, the account service is unavailable. Try again later.",
@@ -171,7 +171,7 @@ const EN: DocsPageDict = {
           title: "Recover a terminal session",
           blocks: [
             {
-              p: "On 0.10.5, use Settings > Account in Codewhale Desktop with the same profile. In 0.10.6, which is not out yet, run `codewhale login` again.",
+              p: "On 0.10.5, use Settings > Account in Codewhale Desktop with the same profile. On 0.10.6 or later, run `codewhale login` again.",
             },
             {
               p: "`/logout`, `codewhale logout` and `codewhale account logout` end only the account session and keep local model connections and conversations. `codewhale logout --all` removes every saved provider credential as well, and asks you to confirm first.",
@@ -249,7 +249,7 @@ const ZH: DocsPageDict = {
       title: "在终端使用已有账号",
       blocks: [
         {
-          p: "使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账号」中登录。终端登录将在 0.10.6 中提供，该版本尚未发布。届时，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。",
+          p: "使用 0.10.5 时，请在同一台电脑上使用相同的配置档，在桌面应用的「设置」>「账号」中登录。终端登录需要 0.10.6 或更高版本。在这些版本中，运行 `codewhale login`，或在终端界面输入 `/login`。如需自行打开链接，请运行 `codewhale login --no-open`。核对验证码后批准登录，再返回终端。",
         },
         {
           p: "运行 `codewhale account status` 检查会话。如果服务返回 HTTP 503，说明账号服务暂不可用，请稍后重试。",
@@ -354,7 +354,7 @@ const ZH: DocsPageDict = {
           title: "恢复终端会话",
           blocks: [
             {
-              p: "使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账号」，使用同一配置档登录。在尚未发布的 0.10.6 中，请重新运行 `codewhale login`。",
+              p: "使用 0.10.5 时，请在 Codewhale 桌面应用的「设置」中打开「账号」，使用同一配置档登录。使用 0.10.6 或更高版本时，请重新运行 `codewhale login`。",
             },
             {
               p: "`/logout`、`codewhale logout` 和 `codewhale account logout` 只结束账号会话，保留本地模型连接和对话。`codewhale logout --all` 还会移除所有已保存的提供商凭据，并会先请你确认。",

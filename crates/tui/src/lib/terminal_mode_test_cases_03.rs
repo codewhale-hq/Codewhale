@@ -185,6 +185,13 @@ fn untrusted_workspace_dotenv_is_not_loaded_into_process_env() {
     let fleets = ws.path().join(".codewhale/fleets");
     std::fs::create_dir_all(&fleets).expect("fleet directory");
     std::fs::write(fleets.join("selected"), "Team\n").expect("selection");
+    let profiles = ws.path().join(".codewhale/agents");
+    std::fs::create_dir_all(&profiles).expect("profile directory");
+    std::fs::write(
+        profiles.join("reviewer.toml"),
+        "id = \"reviewer\"\ndescription = \"private text\"\n",
+    )
+    .expect("profile");
 
     load_at_startup(ws.path());
 
@@ -193,19 +200,44 @@ fn untrusted_workspace_dotenv_is_not_loaded_into_process_env() {
         "untrusted workspace .env must not populate provider credentials"
     );
     let notes = untrusted_folder_notes(ws.path(), true);
-    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes.len(), 3, "{notes:?}");
     assert!(notes[0].contains("DASHSCOPE_API_KEY"), "{notes:?}");
     assert!(notes[1].contains("Fleet 'Team'"), "{notes:?}");
+    assert!(
+        codewhale_localization::Locale::shipped()
+            .iter()
+            .any(|&locale| {
+                let agents = codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::TrustStartupAgents,
+                );
+                notes[2].starts_with(agents.as_ref())
+            }),
+        "{notes:?}"
+    );
     for note in &notes {
         assert!(note.contains("/trust on --save"), "{note}");
+        assert!(
+            codewhale_localization::Locale::shipped()
+                .iter()
+                .any(|&locale| {
+                    let steps = codewhale_localization::tr(
+                        locale,
+                        codewhale_localization::MessageId::TrustStartupSteps,
+                    );
+                    note.ends_with(steps.as_ref())
+                }),
+            "{note}"
+        );
         assert!(!note.contains("attacker-key"), "{note}");
+        assert!(!note.contains("private text"), "{note}");
     }
     assert!(untrusted_folder_notes(ws.path(), false).is_empty());
 
     std::fs::write(ws.path().join(".env"), "MY_APP_PORT=8080\n").expect("app dotenv");
     assert_eq!(
         untrusted_folder_notes(ws.path(), true).len(),
-        1,
+        2,
         "an ordinary app .env needs no note"
     );
 

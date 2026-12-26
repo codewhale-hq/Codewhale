@@ -163,6 +163,9 @@ struct StderrCapture {
     omitted: usize,
 }
 
+/// Returns a note about what the code run so far did, if there is one.
+pub type RoundCheck = Box<dyn FnMut() -> Option<String> + Send + Sync>;
+
 /// Long-lived Python REPL.
 pub struct PythonRuntime {
     tree: Option<codewhale_runtime::process_tree::ProcessTree>,
@@ -184,6 +187,7 @@ pub struct PythonRuntime {
     /// interpreter and every later round refuses instead of reading another
     /// round's output as its own.
     broken: Option<String>,
+    check: Option<RoundCheck>,
 }
 
 impl std::fmt::Debug for PythonRuntime {
@@ -203,6 +207,19 @@ pub const AGENT_PROJECT_ENV: &str = "CODEWHALE_AGENT_PROJECT";
 pub const INLINE_ROUND_TIMEOUT: Duration = ROUND_TIMEOUT;
 
 impl PythonRuntime {
+    /// Call `check` after each round and add what it returns to the round's
+    /// stderr or error. It is dropped together with the interpreter.
+    pub fn check_after_rounds(&mut self, check: RoundCheck) {
+        self.check = Some(check);
+    }
+
+    fn checked(&mut self) -> String {
+        self.check
+            .as_mut()
+            .and_then(|check| check())
+            .unwrap_or_default()
+    }
+
     pub async fn spawn<F>(
         context: Option<&str>,
         round_timeout: Option<Duration>,
@@ -271,6 +288,7 @@ impl PythonRuntime {
             started: Instant::now(),
             round_timeout,
             broken: None,
+            check: None,
         };
 
         let ready_sentinel = format!("__RLM_READY_{session_id}__");
@@ -656,7 +674,7 @@ impl PythonRuntime {
             // leave it running and let its late output land in a later round.
             self.kill_tree();
             self.broken = Some(error.clone());
-            return Err(error);
+            return Err(error + &self.checked());
         }
         self.broken = None;
         if stdout_omitted > 0 {
@@ -665,7 +683,8 @@ impl PythonRuntime {
             ));
         }
 
-        let stderr = self.drain_stderr().await;
+        let mut stderr = self.drain_stderr().await;
+        stderr.push_str(&self.checked());
         let display = truncate_stdout(stdout_buf.trim_end_matches('\n'), self.stdout_limit);
 
         Ok(ReplRound {

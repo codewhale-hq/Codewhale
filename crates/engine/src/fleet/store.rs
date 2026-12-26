@@ -1005,10 +1005,10 @@ pub fn delete_fleet(
 /// for this folder, visibly. A folder that is not trusted, or a session started
 /// with `--no-project-config`, uses only the personal selection.
 pub fn resolve_selected_fleet(workspace: &Path) -> Result<Option<SelectedFleet>, FleetStoreError> {
-    resolve_selected_fleet_with_workspace(workspace, workspace_selection_allowed(workspace))
+    resolve_selected_fleet_with_workspace(workspace, workspace_fleet_files_allowed(workspace))
 }
 
-fn workspace_selection_allowed(workspace: &Path) -> bool {
+pub(super) fn workspace_fleet_files_allowed(workspace: &Path) -> bool {
     super::roster::project_agent_profiles_enabled()
         && codewhale_runtime::config::is_workspace_trusted(workspace)
 }
@@ -1017,7 +1017,7 @@ fn workspace_selection_allowed(workspace: &Path) -> bool {
 #[must_use]
 pub fn ignored_workspace_selection(workspace: &Path) -> Option<String> {
     let dir = workspace_fleets_dir(workspace);
-    if workspace_selection_allowed(workspace)
+    if workspace_fleet_files_allowed(workspace)
         || personal_fleets_dir().is_ok_and(|personal| personal == dir)
     {
         return None;
@@ -1126,7 +1126,7 @@ pub fn set_selected(
     scope: FleetScope,
     workspace: &Path,
 ) -> Result<PathBuf, FleetStoreError> {
-    if scope == FleetScope::Workspace && !workspace_selection_allowed(workspace) {
+    if scope == FleetScope::Workspace && !workspace_fleet_files_allowed(workspace) {
         return Err(FleetStoreError::FolderNotTrusted);
     }
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
@@ -2091,6 +2091,7 @@ members = []"#;
     fn migration_preserves_pins_and_names_shadowing() {
         let _lock = crate::test_support::lock_test_env();
         let ws = tempfile::TempDir::new().unwrap();
+        crate::test_support::trust_workspace(ws.path());
 
         // A workspace legacy profile file with a pin.
         let agents_dir = ws.path().join(".codewhale/agents");

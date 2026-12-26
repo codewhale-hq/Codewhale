@@ -35,6 +35,7 @@ use codewhale_runtime::config::{ApprovalPolicyControl, Config};
 use codewhale_runtime::settings::Settings;
 use codewhale_tui_kit::menu_style;
 
+pub mod agent_sign_in;
 mod agent_view_stack;
 pub mod automations;
 mod experimental_rows;
@@ -45,10 +46,12 @@ pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
 pub mod mode_picker;
+mod provider_picker_access;
 pub(crate) mod rounded;
 pub use codewhale_tui_support::route_save_prompt;
 pub(crate) mod router_setup;
 pub mod search_consent;
+pub(crate) mod setup_window;
 pub mod skills_manager;
 pub mod status_picker;
 pub mod workflows_manager;
@@ -70,6 +73,7 @@ pub enum ModalKind {
     ModelPicker,
     ProviderPicker,
     AccountLogin,
+    AgentSignIn,
     ModePicker,
     FleetRoster,
     FleetMissions,
@@ -85,25 +89,22 @@ pub enum ModalKind {
     ContextMenu,
     ContextInspector,
     SkillsManager,
-    /// Unified, read-only extensions inventory. Mutations delegate to the
-    /// existing Hooks / Plugins / Skills / MCP command controllers.
+    /// Read-only extensions inventory; changes go to each command's controller.
     Extensions,
     /// Native git worktree manager (list / create / switch / compare).
     WorktreeManager,
-    /// Live workflow **run** dashboard (`/workflows`): active and retained
-    /// runs from the journal, with host-side cancel.
+    /// Live workflow run dashboard (`/workflows`), with host-side cancel.
     WorkflowsManager,
-    /// The scheduled-automation room (`/automation`): every automation the
-    /// person owns, with pause / resume / run / cancel / delete.
+    /// The scheduled-automation room (`/automation`).
     Automations,
-    /// "Resume this session?" over the launch card. Resuming replaces the
-    /// whole session context, so it asks first.
+    /// "Resume this session?" over the launch card; resuming replaces the context.
     LaunchResumeConfirm,
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
     AgentBoard,
     AgentView,
     PlanArtifact,
+    AccountSync,
 }
 
 impl ModalKind {
@@ -1009,6 +1010,8 @@ pub enum ContextMenuAction {
     OpenCommandPalette,
     OpenContextInspector,
     OpenHelp,
+    Dismiss,
+    CodewhaleModelPicker,
     /// Open a workspace file at a line in the user's editor. The path was
     /// resolved inside the workspace when the menu was built; the entry is
     /// only offered when it resolved.
@@ -1086,7 +1089,7 @@ pub enum ViewEvent {
         model: String,
     },
     AccountConnectionChoice {
-        account: Option<bool>,
+        choice: Option<crate::tui::account_login::ConnectionChoice>,
     },
     AccountOperationCompleted {
         signing_out: bool,
@@ -1112,6 +1115,9 @@ pub enum ViewEvent {
         /// Permission rules to append when the decision approves.
         persistent_rules: Vec<codewhale_config::ToolAskRule>,
         subject: Option<String>,
+    },
+    AgentSignInChosen {
+        id: String,
     },
     SearchConsentEnabled {
         request: search_consent::SearchConsentRequest,
@@ -1206,6 +1212,7 @@ pub enum ViewEvent {
     ExternalAgentSelected {
         agent_id: String,
         agent_name: String,
+        new_session: bool,
     },
     /// Emitted by the `/model` picker on Esc so the next open can restore
     /// the browsing context — view mode and highlighted row (#4109 / #4115).
@@ -1220,7 +1227,7 @@ pub enum ViewEvent {
     },
     /// Enter on a locked (unauthenticated) model: explain why selection is
     /// blocked and open the provider auth/setup path when possible.
-    /// Re-resolve readiness + rebuild catalog rows for the open model picker.
+    /// Download the model list again and rebuild the open model picker's rows.
     ModelPickerRefresh,
     ModelPickerTogglePin {
         provider: codewhale_config::ProviderKind,
@@ -1280,6 +1287,9 @@ pub enum ViewEvent {
         model: String,
         reasoning: Option<codewhale_engine::reasoning_preference::ReasoningEffort>,
     },
+    ModelPickerProviderRequested {
+        identity: codewhale_runtime::config::ProviderIdentity,
+    },
     ModelPickerNeedsAuth {
         identity: codewhale_runtime::config::ProviderIdentity,
         model: String,
@@ -1311,14 +1321,17 @@ pub enum ViewEvent {
     },
     /// Emitted by the `/provider` picker after the user types an API key
     /// inline for a provider that lacked one. The handler validates the key
-    /// live; on success it reopens the guided flow at the model-pick stage
-    /// without persisting yet (#3875).
+    /// live while the picker stays open; on success the picker moves on to the
+    /// model-pick stage without persisting yet (#3875).
     ProviderPickerApiKeySubmitted {
         identity: codewhale_runtime::config::ProviderIdentity,
         api_key: String,
         /// Endpoint chosen in the wizard's billing-route stage, applied to the
         /// verification config only — nothing is written until confirm (#4526).
         base_url: Option<String>,
+    },
+    ProviderPickerKeyPageRequested {
+        url: String,
     },
     /// Emitted by the `/provider` guided setup confirm stage after the user
     /// accepted provider + model. The handler persists the key (and model)
@@ -1345,13 +1358,12 @@ pub enum ViewEvent {
     ProviderPickerXaiOAuthRequested,
     /// Emitted by provider/setup UI when native ChatGPT PKCE sign-in is requested.
     ProviderPickerChatgptOAuthRequested,
-    /// Emitted by provider/setup UI when OrcaRouter OAuth 2.0 + PKCE sign-in is
-    /// requested. The picker only emits this after the user chose "Connect with
-    /// OrcaRouter" from the two-option OrcaRouter auth screen.
     ProviderPickerPluginOAuthRequested {
         provider: String,
     },
-    ProviderPickerOrcarouterOAuthRequested,
+    ProviderPickerBrowserSignInRequested {
+        attempt: u64,
+    },
     /// Emitted only after the picker showed owner, exact path, and the full
     /// read-only side-effect contract and the user explicitly confirmed it.
     ProviderPickerExternalConsentConfirmed {
@@ -1373,9 +1385,6 @@ pub enum ViewEvent {
     /// without treating a 2xx as model-ready (#5350).
     ProviderPickerTestConnection {
         identity: codewhale_runtime::config::ProviderIdentity,
-        /// Restore Catalog vs Configured after the probe. Must not force
-        /// the all-providers catalog if the user was on configured-only.
-        catalog_view: bool,
     },
     /// Emitted by the `/mode` picker when the user chooses a mode.
     ModeSelected {
@@ -1569,6 +1578,7 @@ pub enum ViewEvent {
     LaunchResumeConfirmed {
         session_id: String,
     },
+    AccountSyncAnswered(bool),
     /// A slash command an Extensions row activated in place: the panel stays
     /// open, the host runs the command through the normal command path, then
     /// hands the panel a fresh snapshot so every row re-reads live state.
@@ -1590,8 +1600,7 @@ pub enum ViewEvent {
 #[derive(Debug, Clone)]
 pub enum ViewAction {
     None,
-    /// The view's own state changed with no event to report (a background
-    /// load landed): the host must repaint, nothing else.
+    /// The view's own state changed with no event to report: repaint only.
     Redraw,
     Close,
     Emit(ViewEvent),
@@ -2162,16 +2171,6 @@ impl ViewStack {
             .downcast_mut::<extensions::ExtensionsView>()?
             .run_menu_verb(item_id, verb)?;
         Some(self.apply_action(action))
-    }
-
-    /// Whether a provider picker anywhere in the stack has been used — a key
-    /// pressed or a click landed in it.
-    pub fn provider_picker_interacted(&mut self) -> bool {
-        self.views.iter_mut().any(|view| {
-            view.as_any_mut()
-                .downcast_mut::<crate::tui::provider_picker::ProviderPickerView>()
-                .is_some_and(|picker| picker.interacted())
-        })
     }
 
     /// Hand a freshly-built read model to the open Extensions panel, when it
@@ -3187,7 +3186,7 @@ impl ConfigView {
                 editable: true,
                 scope: ConfigScope::Saved,
                 facts: ConfigRowFacts::saved_setting()
-                    .effective(app.behavioral_tips.enabled().to_string()),
+                    .effective(app.guidance.enabled().to_string()),
             },
             ConfigRow {
                 key: "pin_last_prompt".to_string(),
@@ -7691,7 +7690,6 @@ impl ModalView for SubAgentsView {
         let selected_id = self.ordered_agent_ids().get(self.selected).cloned();
         self.agents = agents.to_vec();
         let last = self.agents.len().saturating_sub(1);
-        self.scroll = self.scroll.min(last);
         self.selected = selected_id
             .and_then(|id| {
                 self.ordered_agent_ids()
@@ -10866,8 +10864,6 @@ base_url = "https://api.xiaomimimo.com/v1"
             }];
             let __cw_config_init_0_9 =
                 std::collections::BTreeMap::from([("probe".to_string(), 1u8)]);
-            let __cw_config_init_0_10 =
-                std::collections::BTreeMap::from([("probe".to_string(), 1u8)]);
             let mut __cw_config_init_0_value: Settings = Settings::default();
             __cw_config_init_0_value.background_color = __cw_config_init_0_0;
             __cw_config_init_0_value.default_provider = __cw_config_init_0_1;
@@ -10878,8 +10874,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             __cw_config_init_0_value.provider_models = __cw_config_init_0_6;
             __cw_config_init_0_value.enabled_models = __cw_config_init_0_7;
             __cw_config_init_0_value.pinned_models = __cw_config_init_0_8;
-            __cw_config_init_0_value.behavioral_tip_impressions = __cw_config_init_0_9;
-            __cw_config_init_0_value.footer_hint_uses = __cw_config_init_0_10;
+            __cw_config_init_0_value.footer_hint_uses = __cw_config_init_0_9;
             __cw_config_init_0_value
         };
         let table = toml::Value::try_from(&settings)
@@ -10901,7 +10896,6 @@ base_url = "https://api.xiaomimimo.com/v1"
             "feature_intro_shown",
             "yolo_deprecation_shown",
             "work_surface_bottom_migrated",
-            "behavioral_tip_impressions",
             "footer_hint_uses",
         ] {
             assert!(
@@ -11496,7 +11490,6 @@ context_window = 131072
         let fact_labels: Vec<String> = [
             MessageId::ConfigFactCurrent,
             MessageId::ConfigFactSaved,
-            MessageId::ConfigFactStartup,
             MessageId::ConfigFactSource,
             MessageId::ConfigFactScope,
             MessageId::ConfigFactApply,

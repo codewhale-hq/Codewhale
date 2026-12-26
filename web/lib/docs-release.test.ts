@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RELEASE_BASELINE, type CapabilityContext } from "./capabilities";
+import toolFacts from "../data/tool-schemas.generated.json";
 import { toolRowsFor } from "./content/tools";
 import { controlTermsFor } from "./content/vocabulary";
 import { getDocsAccount } from "./content/docs-account";
@@ -130,7 +131,8 @@ describe("docs describe the published release first", () => {
     const before = reads("0.10.5");
     const after = reads("0.10.6");
     expect(before.body).toEqual(["path · offset? · limit? · pages?"]);
-    expect(before.source).toEqual(["path · offset? · limit? · max_bytes? · pages?"]);
+    expect(before.source).toEqual([toolFacts.schemas.read.join(" · ")]);
+    expect(before.source[0]).toContain("max_bytes?");
     expect(after.body).toEqual(before.source);
     expect(after.source).toEqual([]);
   });

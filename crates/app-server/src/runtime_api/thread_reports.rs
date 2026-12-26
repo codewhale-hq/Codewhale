@@ -14,6 +14,8 @@ use super::{ApiError, RuntimeApiState, map_thread_err};
 pub(super) struct ThreadPullRequestBody {
     url: String,
     #[serde(default)]
+    detach: bool,
+    #[serde(default)]
     repository: Option<String>,
     #[serde(default)]
     number: Option<u64>,
@@ -38,9 +40,12 @@ pub(super) async fn put_thread_pull_request(
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let thread = state
         .runtime_threads
-        .set_thread_pull_request(&id, pull_request)
+        .change_thread_pull_request(&id, pull_request, body.detach)
         .await
-        .map_err(map_thread_err)?;
+        .map_err(map_thread_err)?
+        .ok_or_else(|| {
+            ApiError::conflict("The linked PR changed. Read the thread again before detaching.")
+        })?;
     Ok(Json(thread))
 }
 

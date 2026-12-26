@@ -262,6 +262,14 @@
           "type": "boolean",
           "default": false
         },
+        "thread_remote_control": {
+          "type": "boolean",
+          "default": false
+        },
+        "computer_remote_control": {
+          "type": "boolean",
+          "default": false
+        },
         "account_model_owner": {
           "type": "boolean",
           "default": false
@@ -544,6 +552,8 @@
       "required": [
         "client_token_intents",
         "account_session",
+        "thread_remote_control",
+        "computer_remote_control",
         "account_model_owner",
         "session_provider_keys",
         "threads",

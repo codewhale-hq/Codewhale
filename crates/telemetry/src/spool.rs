@@ -93,7 +93,7 @@ fn data_path(root: &Path, nonce: &str) -> PathBuf {
     dir(root).join(format!("{nonce}.jsonl"))
 }
 
-fn lock_file_path(root: &Path, nonce: &str) -> PathBuf {
+pub(crate) fn lock_file_path(root: &Path, nonce: &str) -> PathBuf {
     dir(root).join(format!("{nonce}.lock"))
 }
 
@@ -213,8 +213,8 @@ pub(crate) fn take_dead(root: &Path, own_nonce: &str, now: SystemTime) -> Vec<Re
             && now.duration_since(modified).is_ok_and(|age| age <= MAX_AGE);
         let claimed = with_dead_lock(&lock_path, || {
             let claimed = if eligible { claim(&data) } else { None };
-            if claimed.is_none() {
-                let _ = fs::remove_file(&data);
+            if claimed.is_none() && fs::remove_file(&data).is_ok() {
+                crate::local::note_spool_expired();
             }
             let _ = fs::remove_file(&lock_path);
             claimed

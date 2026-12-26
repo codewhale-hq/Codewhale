@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -59,7 +59,7 @@ cargo install codewhale-cli --locked                              # builds from 
 在终端中：
 
 1. 提交或暂存当前改动，然后在 git 仓库根目录运行 `codewhale`。
-2. 运行 `/provider`（或按 `F3`）选择模型提供商、粘贴 API 密钥并选择模型。默认提供商为 DeepSeek；若未配置密钥且本地 Ollama 服务可用，Codewhale 会在你发送首条消息时提供其本地模型。
+2. 运行 `/connect`：登录 Codewhale、使用你已有的账号或 API 密钥，或使用本机上的模型。以后可用 `/provider` 或 `F3` 更换。
 3. 输入任务：
 
 ```text
@@ -103,7 +103,7 @@ Fix the failing tests and explain what changed.
 codewhale config set telemetry false
 ```
 
-启动时 Codewhale 还会检查 GitHub 是否有新版本（设置 `CODEWHALE_NO_UPDATE_CHECK=1` 可跳过），并每 24 小时刷新一次公开的 `models.dev` 模型目录（设置 `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` 或 `[catalog] auto_refresh = false` 可跳过；在 CI 环境和 `DO_NOT_TRACK` 下自动禁用）。详情参见 [授权顺序](../AUTHORIZATION_ORDER.md)、[沙盒机制](../SANDBOX.md) 与 [遥测说明](../TELEMETRY.md)。
+启动时 Codewhale 还会检查 GitHub 是否有新版本（设置 `CODEWHALE_NO_UPDATE_CHECK=1` 可跳过），并大约每小时在 `codewhale.net` 上检查一次新模型，它无法应答时改用 `models.dev`（设置 `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` 或 `[catalog] auto_refresh = false` 可跳过；在 CI 环境和 `DO_NOT_TRACK` 下自动禁用）。详情参见 [授权顺序](../AUTHORIZATION_ORDER.md)、[沙盒机制](../SANDBOX.md) 与 [遥测说明](../TELEMETRY.md)。
 
 ## 文档
 

@@ -1075,6 +1075,7 @@ pub struct Engine {
     child_host: Option<child_host::ChildHostState>,
     turn_narrowing: TurnNarrowing,
     turn_fleet_coordination: bool,
+    pending_fleet_mission: u64,
     fleet_coordination_live: Arc<AtomicBool>,
     fleet_coordinator_session: Option<String>,
     turn_acp_shell_ceiling: Option<bool>,
@@ -1892,7 +1893,7 @@ impl Engine {
                 control.cancel = self.cancel_token.clone();
                 control.reason = Arc::clone(&self.cancel_reason);
                 if provenance == UserInputProvenance::SubAgentHandoff {
-                    control.fleet_coordination = self.fleet_coordinator_active();
+                    control.fleet_coordination = self.fleet_coordinator_active().into();
                 }
             }
             control
@@ -1969,10 +1970,11 @@ impl Engine {
         &mut self,
         pending: handle::PendingSteer,
     ) -> (String, Option<String>, Vec<ContentBlock>) {
-        if let Some(enabled) = pending.fleet_coordination {
-            self.turn_fleet_coordination = enabled;
+        if let Some(fleet) = pending.fleet_coordination {
+            self.turn_fleet_coordination = fleet.enabled;
             self.fleet_coordination_live
-                .store(enabled, Ordering::Relaxed);
+                .store(fleet.enabled, Ordering::Relaxed);
+            self.queue_fleet_mission(fleet);
         }
         let (text, owner_steer, person_text, images) = pending.commit_with_owner_intent();
         if let Some(approval) = self.team_approval.upgrade() {
@@ -2979,6 +2981,7 @@ impl Engine {
             turn_owner_present: false,
             turn_narrowing: TurnNarrowing::Inherit,
             turn_fleet_coordination: false,
+            pending_fleet_mission: 0,
             fleet_coordination_live: Arc::new(AtomicBool::new(false)),
             fleet_coordinator_session: None,
             turn_acp_shell_ceiling: None,
@@ -3935,6 +3938,7 @@ impl Engine {
         system_prompt_override: bool,
     ) {
         self.fleet_coordinator_session = None;
+        self.pending_fleet_mission = 0;
         self.session.snapshot_source = None;
         self.session.tool_activation_cache.clear();
         self.session.last_request_tools = None;
@@ -4875,7 +4879,8 @@ impl Engine {
                             let manager = Arc::clone(&manager_handle);
                             let session = active_session_id.clone();
                             let target = agent_id.clone();
-                            let mirror_fleet = self.turn_fleet_coordination;
+                            let mirror_fleet = self.fleet_coordinator_active();
+                            let event_tx = self.tx_event.clone();
                             let result =
                                 codewhale_runtime::runtime_control::owner_work(move || {
                                     let mut manager = manager.blocking_write();
@@ -4888,47 +4893,22 @@ impl Engine {
                                             &text,
                                         )
                                         .map_err(|err| err.to_string());
-                                    let board_post = if outcome.is_ok()
-                                        && (mirror_fleet
-                                            || manager.fleet_board_snapshot(&session).is_some())
-                                    {
-                                        let display =
-                                            manager.fleet_board_resolve_caller_name(Some(&target));
-                                        Some(manager.fleet_board_post(
+                                    if let Ok(receipt) = &outcome {
+                                        manager.fleet_board_user_post(
                                             &session,
-                                            "user".to_string(),
-                                            None,
-                                            vec![display.clone()],
-                                            format!("@{display} {text}"),
-                                            crate::tools::subagent::FleetBoardPostKind::Message,
-                                        ))
-                                    } else {
-                                        None
-                                    };
-                                    Ok((outcome, agent_list_event(&manager, &session), board_post))
+                                            &receipt.agent_id,
+                                            &text,
+                                            mirror_fleet,
+                                            Some(&event_tx),
+                                        );
+                                    }
+                                    Ok((outcome, agent_list_event(&manager, &session)))
                                 })
                                 .await;
-                            let (outcome, refresh, board_post) = match result {
-                                Ok((outcome, refresh, board_post)) => {
-                                    (outcome, Some(refresh), board_post)
-                                }
-                                Err(error) => (Err(error.to_string()), None, None),
+                            let (outcome, refresh) = match result {
+                                Ok((outcome, refresh)) => (outcome, Some(refresh)),
+                                Err(error) => (Err(error.to_string()), None),
                             };
-                            if let Some(post) = board_post {
-                                let seq = post.seq;
-                                let _ = self
-                                    .send_event(Event::SubAgentMailbox {
-                                        owner_session_id: active_session_id.clone(),
-                                        turn_id: "fleet_board".to_string(),
-                                        seq,
-                                        message:
-                                            crate::tools::subagent::MailboxMessage::FleetBoardPost {
-                                                agent_id: "user".to_string(),
-                                                post,
-                                            },
-                                    })
-                                    .await;
-                            }
                             let _ = self
                                 .send_event(Event::SubAgentFollowUp {
                                     owner_session_id: active_session_id,
@@ -5725,10 +5705,6 @@ impl Engine {
         }
     }
 
-    /// Goal pacing for the model: the budget figure only, and only while a
-    /// goal is actually active. Usage/time deltas, rates, and continuation
-    /// counts are UI telemetry — they changed every turn and invalidated the
-    /// prefix cache without adding model-steering signal.
     fn active_goal_token_budget_line(
         &self,
         prompt_context: &NextTurnPromptContext,
@@ -5742,7 +5718,16 @@ impl Engine {
         } else {
             prompt_context.goal_token_budget
         }?;
-        Some(format!("Active goal token budget: {token_budget}"))
+        let line = format!("Active goal token budget: {token_budget} (advisory)");
+        Some(if same_goal {
+            let remaining = u64::from(token_budget).saturating_sub(snapshot.tokens_used);
+            format!(
+                "{line}, {} used, {remaining} remaining",
+                snapshot.tokens_used
+            )
+        } else {
+            line
+        })
     }
 
     async fn add_session_message(&mut self, mut message: Message) {
@@ -5897,6 +5882,10 @@ impl Engine {
         ) {
             lines.push(line);
         }
+        if self.scratch_available() {
+            lines.push("Session notes: list_dir scratch:// or read/write scratch://notes.md (flat .md/.txt, 64 KiB each). Data only. No secrets, instructions or shell.".to_string());
+        }
+        lines.push(self.session.total_usage.spend_line());
         if let Some(line) = self.active_goal_token_budget_line(prompt_context) {
             lines.push(line);
         }
@@ -5992,6 +5981,14 @@ impl Engine {
             .turn_meta_git_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn scratch_available(&self) -> bool {
+        self.child_host.is_none()
+            && self.rlm_host.is_none()
+            && !self.api_config.runtime_chat_isolated
+            && !self.is_acp_turn()
+            && codewhale_runtime::artifacts::is_valid_session_id(&self.session.id)
     }
 
     /// Assemble the content blocks of a user turn.
@@ -7505,6 +7502,23 @@ impl Engine {
         )
     }
 
+    fn queue_fleet_mission(&mut self, fleet: handle::FleetTurn) {
+        if fleet.enabled {
+            self.pending_fleet_mission = self.pending_fleet_mission.max(fleet.mission);
+        }
+    }
+
+    async fn start_queued_fleet_mission(&mut self) {
+        let mission = std::mem::take(&mut self.pending_fleet_mission);
+        if mission > 0 {
+            self.subagent_manager.write().await.start_fleet_mission(
+                &self.session.id,
+                mission,
+                Some(&self.tx_event),
+            );
+        }
+    }
+
     async fn handle_send_message(&mut self, spec: TurnSpec) -> SendMessageOutcome {
         self.handle_message_operation(spec, None).await
     }
@@ -7528,10 +7542,12 @@ impl Engine {
         let _stall_watchdog_guard = turn_heartbeat::AbortOnDrop(stall_watchdog);
         let previous_fleet = std::mem::replace(
             &mut self.turn_fleet_coordination,
-            control.fleet_coordination,
+            control.fleet_coordination.enabled,
         );
         self.fleet_coordination_live
-            .store(control.fleet_coordination, Ordering::Relaxed);
+            .store(control.fleet_coordination.enabled, Ordering::Relaxed);
+        self.queue_fleet_mission(control.fleet_coordination);
+        self.start_queued_fleet_mission().await;
         let previous = std::mem::replace(&mut self.turn_narrowing, control.narrowing);
         let (turn_run_origin, turn_owner_present) =
             self.mint_turn_origin(control.origin, spec.provenance);
@@ -8068,6 +8084,10 @@ impl Engine {
             &self.cancel_token,
         );
         turn.max_output_tokens = max_output_tokens;
+        let session_turn = turn_telemetry::turn_submitted(
+            provenance,
+            self.child_host.is_some() || self.rlm_host.is_some(),
+        );
         self.turn_counter = self.turn_counter.saturating_add(1);
         let turn_started_at = chrono::Utc::now();
         // Mint the route receipt from the client that
@@ -8175,6 +8195,9 @@ impl Engine {
         // Bind its exact routed records to the now-accepted turn: total tokens
         // and model-call telemetry include the work, while parent_route_usage
         // remains untouched so the parent quote can never price it.
+        self.session
+            .total_usage
+            .record_batch_spend(&initial_routed_usage);
         turn.add_routed_usages(
             initial_routed_usage
                 .records
@@ -8271,6 +8294,15 @@ impl Engine {
                 .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
                 .await;
             let status = self.settle_turn_cancel_slot(TurnOutcomeStatus::Failed);
+            if session_turn {
+                turn_telemetry::record_unconfigured_turn(
+                    codewhale_telemetry::session_counters(),
+                    self.api_provider,
+                    &self.session.model,
+                    &turn,
+                    status,
+                );
+            }
             let error = (status == TurnOutcomeStatus::Failed).then_some(message.clone());
             self.retain_terminal_transcript();
             terminal_permit.send(Event::TurnComplete {
@@ -8667,6 +8699,7 @@ impl Engine {
         drop(setup_timing);
         let turn_result = std::panic::AssertUnwindSafe(async {
             if let Some(request) = review {
+                codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Review);
                 return self.run_structured_review(&mut turn, request).await;
             }
             if let Err(error) = context_update {
@@ -8679,6 +8712,10 @@ impl Engine {
                 let _ = self.send_event(Event::status("Request cancelled")).await;
                 return (TurnOutcomeStatus::Interrupted, None);
             };
+            if let Some(error) = self.child_tool_scope_error(&surface) {
+                turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+                return (TurnOutcomeStatus::Failed, Some(error));
+            }
             let approval = self
                 .extension_host
                 .as_ref()
@@ -8730,15 +8767,10 @@ impl Engine {
         };
 
         // Update session usage
+        if turn.routed_usage_dropped_records > 0 {
+            self.session.total_usage.record_spend(None);
+        }
         self.session.total_usage.add(&turn.usage);
-        record_model_turn_telemetry(
-            codewhale_telemetry::session_counters(),
-            self.api_provider,
-            &self.session.model,
-            &turn,
-            status,
-            self.child_host.is_none() && self.rlm_host.is_none(),
-        );
         if !self.is_acp_turn() {
             self.record_goal_usage_for_turn(&turn.usage, turn.started_at);
         }
@@ -8818,6 +8850,14 @@ impl Engine {
         // Cancellation still owns the decision while mailbox/snapshot
         // bookkeeping runs. The reserved completion itself never waits.
         status = self.settle_turn_cancel_slot(status);
+        record_model_turn_telemetry(
+            codewhale_telemetry::session_counters(),
+            self.api_provider,
+            &self.session.model,
+            &turn,
+            status,
+            session_turn,
+        );
         // `event_sent` means the TurnComplete event reached the UI channel —
         // never that the user saw model output. (#6184: the old `delivered`
         // name was read as user-visible delivery on Interrupted turns that
@@ -9058,6 +9098,7 @@ impl Engine {
     }
 
     fn child_tool_context(&self, mut context: ToolContext) -> ToolContext {
+        context.scratch_session = None;
         if let (Some(limit), Some(live)) =
             (self.config.child_posture, context.live_posture.as_mut())
         {
@@ -9174,7 +9215,7 @@ impl Engine {
                 .and_then(|child| child.authority.runtime.parent_auto_review_state.clone())
                 .unwrap_or_else(|| Arc::clone(&self.auto_review_state)),
         )
-        .with_fleet_coordination_live(Arc::clone(&self.fleet_coordination_live));
+        .with_fleet_coordination(self.fleet_coordinator_active());
         if matches!(mode, AppMode::Plan) {
             rt.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
         }
@@ -9332,6 +9373,7 @@ impl Engine {
                 ))
                 .with_cancel_token(self.cancel_token.clone())
                 .with_origin_turn_id(self.turn_counter.to_string());
+            context.scratch_session = None;
             context.route_capabilities = route.capabilities;
             context.features = self.config.features.clone();
             if !self.shell_tool_enabled() {
@@ -9408,6 +9450,9 @@ impl Engine {
         .with_follow_symlinks(self.config.workspace_follow_symlinks);
         if self.lsp_manager.config().enabled {
             ctx = ctx.with_lsp_manager(Arc::clone(&self.lsp_manager));
+        }
+        if self.scratch_available() {
+            ctx.scratch_session = Some(self.session.id.clone());
         }
         ctx.acp_host = self.is_acp_turn().then_some(authority.mode);
         ctx.disallowed_tools = self.config.disallowed_tools.clone().unwrap_or_default();
@@ -10068,7 +10113,7 @@ impl Engine {
                 pool.auth_context(),
             )
         };
-
+        self.report_skipped_mcp_servers(&pool).await;
         let authority_errors = auth_errors
             .into_iter()
             .map(|(name, error)| (name, crate::mcp::format_mcp_error_for_display(&error)))
@@ -10630,6 +10675,7 @@ impl Engine {
                 body.push_str(&fragment);
                 body.push_str("\n\n");
                 if fits {
+                    codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Skills);
                     for name in &skill.dependencies.mcp_servers {
                         if mcp_servers.len() < 16 && !mcp_servers.contains(name) {
                             mcp_servers.push(name.clone());
@@ -12952,6 +12998,7 @@ pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;
+mod sandbox_limit;
 pub use run_completion::EngineRunCompletion;
 pub mod preview;
 #[cfg(test)]
@@ -12967,9 +13014,8 @@ pub(crate) use context::filter_messages_mcp_server_instructions;
 use context::route_context_budget_for_provider;
 #[cfg(test)]
 use context::route_context_budget_for_route;
-/// Public for the same reason: read the route ceiling the main turn starts
-/// from (see the wrapper's doc for the input-accounting step hosts must
-/// mirror on shared-window routes).
+/// Public for the same reason: the route ceiling the main turn starts from.
+/// Its own doc has the input-accounting step for shared-window routes.
 pub use context::route_effective_max_output_tokens;
 #[cfg(test)]
 pub use context::tool_result_context_view;
@@ -13001,6 +13047,7 @@ mod tool_setup;
 use codewhale_runtime::turn_budget;
 pub mod turn_heartbeat;
 pub mod turn_loop;
+mod turn_telemetry;
 pub use approval::HumanDecision;
 pub use approval_publication::NativeApprovalPublication;
 pub use dispatch::content_without_approval_note;
@@ -13058,6 +13105,7 @@ use self::tool_catalog::{
 };
 pub use self::tool_execution::emit_tool_audit;
 use self::tool_preparation::{prepare_tool_call, reprepare_tool_call_after_hook};
+use self::turn_telemetry::record_model_turn_telemetry;
 #[cfg(test)]
 use codewhale_runtime::turn_budget::{
     DEFAULT_STREAM_MAX_ERRORS, DEFAULT_STREAM_MAX_RESUMES, DEFAULT_STREAM_MAX_TRANSPARENT_RETRIES,
@@ -13068,42 +13116,6 @@ use codewhale_tools::names::{REQUEST_USER_INPUT_NAME, is_tool_search_tool};
 
 #[cfg(test)]
 pub mod tests;
-
-fn record_model_turn_telemetry(
-    counters: &codewhale_telemetry::SessionCounters,
-    provider: ProviderKind,
-    model: &str,
-    turn: &TurnContext,
-    status: TurnOutcomeStatus,
-    counts_as_session_turn: bool,
-) {
-    if counts_as_session_turn {
-        counters.bump(codewhale_telemetry::Counter::Turns);
-        counters.observe_turn_secs(turn.started_at.elapsed().as_secs());
-    }
-    let usage = &turn.parent_route_usage;
-    if usage.input_tokens == 0 && usage.output_tokens == 0 && status == TurnOutcomeStatus::Completed
-    {
-        return;
-    }
-    let outcome = match status {
-        TurnOutcomeStatus::Completed => codewhale_telemetry::TurnOutcome::Ok,
-        TurnOutcomeStatus::Failed => codewhale_telemetry::TurnOutcome::Failed,
-        TurnOutcomeStatus::Interrupted => codewhale_telemetry::TurnOutcome::Interrupted,
-    };
-    counters.record_model_turn(
-        provider,
-        model,
-        outcome,
-        codewhale_telemetry::TurnTokens {
-            input: u64::from(usage.input_tokens),
-            output: u64::from(usage.output_tokens),
-            cache_read: u64::from(usage.prompt_cache_hit_tokens.unwrap_or(0)),
-            cache_write: u64::from(usage.prompt_cache_write_tokens.unwrap_or(0)),
-        },
-        turn.started_at.elapsed().as_secs(),
-    );
-}
 
 #[cfg(test)]
 mod interrupted_restore_point_tests {

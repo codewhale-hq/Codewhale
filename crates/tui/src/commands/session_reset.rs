@@ -8,6 +8,7 @@ pub(crate) fn reset_conversation_state(app: &mut App) -> bool {
     if !app.clear_todos() {
         return false;
     }
+    app.guidance_leaves_conversation();
     // Explicit reset discards the queue it was invoked on. Capture its owner
     // before `/clear` or `/new` installs the next session id.
     if let Some(lease) = app.offline_queue_lease.clone() {

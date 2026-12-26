@@ -5,6 +5,8 @@
 > ChatGPT 登录相关内容于 2026-10-02 按当前实现更新。
 > 2026-10-06 补齐已捕获身份、账号切换/限额及 OrcaRouter PKCE；媒体能力见 [MEDIA_MODELS.md](MEDIA_MODELS.md)。
 
+要使用 Mistral Vibe 套餐，请先安装 Vibe，然后运行 `codewhale --agent mistral-vibe`。也可以在 `/connect mistral` 中选择 Mistral Vibe，新会话由 Vibe 管理登录。若已配置密钥，请在提供商列表中选中 Mistral，按 `R` 重新打开设置。选择 Mistral API 密钥则使用 Codewhale 自带的智能体。详见 [Mistral Vibe 登录与用量说明](../MISTRAL_VIBE.md)。
+
 本注册表描述已接入当前 Codewhale 代码库的提供商行为：提供商 ID、配置键、认证路径、base URL、线协议方言与推理控制。关于 Codewhale 如何存储提供商与模型数据、解析模型 ID（`ids` 策略、前缀剥离、别名、`wire_slugs` 与自定义 base URL）、从解析后的路由推导上下文窗口、输出上限、能力与价格，以及验证签名 `registry.json` 更新，统一以唯一 owner 文档为准：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
 
 DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都是一等公民、可选的提供商路由。`ALL` 是目录/选择器所用的清单——每个厂商一个身份。双线协议方言种类（`*Anthropic`，例如 `deepseek-anthropic`）和 Model Studio 套餐变体保留在枚举中用于 serde 和 `provider_for_kind`，但刻意**不**作为目录行：套餐是主提供商配置（`crates/config/src/provider_kind.rs:221-226`）上的 `mode`/`base_url`，方言则是 `wire = openai|anthropic`。托管路由、通用 OpenAI 兼容端点、OpenAI Codex/ChatGPT 路由、原生 Anthropic 以及本地运行时，都在所选提供商/模型/base URL 上运行同一个终端 harness。
@@ -90,7 +92,7 @@ WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Ge
 使用 `/provider tencent` 选择腾讯 TokenHub 国际端点，模型 ID 为 `hy4`，密钥环境变量为 `TENCENT_API_KEY`。腾讯文档给出的上下文为 1M，最大输入为 960K，最大输出为 64K，并支持图像、工具和推理。可用模型以认证后的 `/v1/models` 为准；若列表未提供限制信息，仍使用兼容路由的保守默认值，可将 `providers.tencent.model_context_windows.hy4` 显式设为 `1000000`，不影响同一网关上的其他模型。直连价格未经核验，不会套用 OpenRouter 的价格。OpenRouter 上的正式版 ID 是 `tencent/hy4`，支持 1,048,576 上下文、65,536 最大输出及 `none`、`low`、`high` 推理级别。预览版和现有 HY3 选择保持不变。文档见 <https://www.tencentcloud.com/document/product/1300/80695>。
 Go 内置描述符保留 `https://opencode.ai/zen/go/v1` 以兼容现有配置。该内置连接通过 `https://opencode.ai/inference/go/v1/models` 获取经过身份验证的模型清单。
 
-OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其他提供商相同；它们不在上表之列。在 `/provider` 中，直接输入未绑定行操作的字母即可筛选列表；`Ctrl+T` 探测所选行的 `/models`，只记录可达性（2xx 并不代表模型可用）。
+OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其他提供商相同；它们不在上表之列。在 `/provider` 中，按 `/` 搜索列表，按 `?` 查看所有按键（未绑定按键的字母也会直接开始搜索）；`Ctrl+T` 探测所选行的 `/models`，只记录可达性（2xx 并不代表模型可用）；检查在后台运行，列表保持打开，按 `Esc` 可停止检查；`Alt+V` 显示该提供商的地址、密钥保存位置、默认模型和价格。
 
 需要保持同步的来源（完整架构与规则见 [MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)）：
 
@@ -137,7 +139,7 @@ ID `deepseek-cn`、配置叶子 `deepseek_cn`。固有 kind 与默认官方 API 
 `deepseek-flash` 是 DeepSeek 最新 Flash 模型的 ID。[2026-12-14](https://api-docs.deepseek.com/updates/) 起，DeepSeek 把它指向 DeepSeek-V4.1-Flash-1214，调用方式和价格不变。在 DeepSeek 官方接口和 Anthropic 兼容接口上，`DeepSeek-V4.1-Flash-1214` 是 `deepseek-flash` 的别名，会随官方更新。使用第三方网关时，请单独确认网关列出的模型 ID 和版本。要在 OpenRouter 上指定此版本，请运行 `codewhale --provider openrouter --model deepseek/deepseek-v4.1-flash-1214`。Codewhale 0.10.1 及以后的版本默认就用 `deepseek-flash`，所以无需升级即可使用新模型：
 
 1. 在 <https://platform.deepseek.com/api_keys> 创建 API 密钥。
-2. 运行 `codewhale`，打开 `/provider`（或按 `F3`），选择 DeepSeek 并粘贴密钥。也可以设置 `DEEPSEEK_API_KEY`。
+2. 运行 `codewhale`，输入 `/connect deepseek` 并粘贴密钥。也可以设置 `DEEPSEEK_API_KEY`。
 3. 直接开始任务。想显式指定模型时，运行 `codewhale --provider deepseek --model deepseek-flash`，或在会话中输入 `/model deepseek-flash`。
 
 `deepseek-v4-pro` 是 DeepSeek 更大的模型。已退役的 `deepseek-v4-flash` 和 `deepseek-v4-flash-vision-exp` 仍可调用，DeepSeek 用同一个 Flash 模型响应。在这条路由上，`web_search` 会优先使用 DeepSeek 自己的搜索。
@@ -150,7 +152,7 @@ codewhale models --update --provider openai
 codewhale models --provider openai --json
 ```
 
-`models --update`（也可写作 `--refresh`）会更新共享的 Models.dev 元数据，并调用各已配置提供商的 `/models` 端点。需要认证的端点使用该提供商自己的凭据，内置的公开模型列表可以匿名刷新。`--provider ID` 把刷新限定在该提供商，包括已命名的自定义端点。它不发起任何推理请求，也不会更改已保存的提供商或模型。命令行传入的 API 密钥只限于当前提供商；本次调用中其他路由会被报告为已跳过。
+`models --update`（也可写作 `--refresh`）会更新公开的模型列表（来自 `codewhale.net`，它无法应答时来自 Models.dev），并调用各已配置提供商的 `/models` 端点。需要认证的端点使用该提供商自己的凭据，内置的公开模型列表可以匿名刷新。`--provider ID` 把刷新限定在该提供商，包括具名的自定义端点。它不发起任何推理请求，也不会更改已保存的提供商或模型。命令行传入的 API 密钥只限于当前提供商；本次调用中其他路由会被报告为已跳过。
 
 不带 `--update` 的 `models` 会列出当前提供商已保存的目录，不发起提供商请求。ChatGPT 路由会先在本地验证所选注册，再读取该账号的缓存目录。刷新成功后，结果保存在 Codewhale 的目录文件夹下，供模型/提供商选择器使用；账号目录（Codewhale 账号、Baseten 和插件账号目录）除外，它们只保留在读取它们的进程内存中，因此 `exec`、`review` 和工作流工具会在第一次请求前读取一次账号模型列表，读取失败时使用内置限制继续运行。缓存文件按提供商身份和端点划分；刷新失败时会保留原有行。文本输出报告来源、最近一次成功获取的时间（Unix 秒）和新鲜度。`--update --json` 会额外给出每个来源的回执和汇总计数；部分失败时，会在写完这些回执后返回非零退出码。普通的 `models --json` 仍保持模型数组格式。随附的或已配置的回退项并不能证明账号可以使用列出的每个模型。
 
@@ -630,7 +632,7 @@ Kimi 仍然仅支持 API 密钥；对 Kimi 的外部授权被拒绝。
 | `deepinfra` | `[providers.deepinfra]` | `DEEPINFRA_API_KEY`, `DEEPINFRA_TOKEN` | `DEEPINFRA_BASE_URL`；默认 `https://api.deepinfra.com/v1/openai` | `deepseek-ai/DeepSeek-V4-Pro`（默认）, `deepseek-ai/DeepSeek-V4-Flash`；也可选择 `deepseek-ai/DeepSeek-V4-Pro-0813`, `deepseek-ai/DeepSeek-V4.1-Flash-1017`, `deepseek-ai/DeepSeek-V4.1-Flash`, `deepseek-ai/DeepSeek-V4-Flash-0731` | DeepInfra OpenAI 兼容路由。OpenAI SDK 的直接替代品。`deepseek-v4-pro` 选择 V4-Pro，`deepseek-flash` / `deepseek-v4-flash` 选择 V4-Flash。DeepInfra 列出的 V4-Pro-0813、两个 V4.1 Flash ID 和 V4-Flash-0731 上下文均为 1,048,576，且未公布单独的输出上限，因此不做假设；V4.1 Flash 的两个 ID 支持图像输入。 |
 | `together` | `[providers.together]` | `TOGETHER_API_KEY` | `TOGETHER_BASE_URL`；默认 `https://api.together.xyz/v1` | `deepseek-ai/DeepSeek-V4-Pro`, `deepseek-ai/DeepSeek-V4-Flash`, `thinkingmachines/inkling` | Together AI OpenAI 兼容路由。接受 `TOGETHER_MODEL`。模型别名 `deepseek-v4-pro` 和 `deepseek-v4-flash` 规范化为 Together 的 org 前缀 ID；`inkling` 和 `together-inkling` 规范化为 Together 发布的小写 Inkling 线协议 ID。Inkling 使用 Thinking Machines 的[官方模型仓库](https://huggingface.co/thinkingmachines/Inkling)中精确的 `none`/`minimal`/`low`/`medium`/`high`/`max` 推理词汇。Together 的[发布帖](https://www.together.ai/blog/together-ai-brings-thinking-machines-labs-new-model-inkling-on-day-0)目前称 Inkling 以 1M 上下文上线，而其[模型详情页](https://www.together.ai/models/inkling)称即将推出 256K 上下文且不公布价格。在 Together 活跃的 `/models` 端点和 Models.dev 目录解决该冲突之前，Inkling 不会种入 Codewhale 的离线选择器，也不会推断路由特定的上下文或成本。 |
 | `qianfan` | `[providers.qianfan]` | `QIANFAN_API_KEY`, `BAIDU_QIANFAN_API_KEY` | `QIANFAN_BASE_URL`, `BAIDU_QIANFAN_BASE_URL`；默认 `https://api.baiduqianfan.ai/v1` | `ernie-4.0-turbo-8k`；提供商范围的定制 Qianfan 服务/模型 ID 直通 | 百度千帆 OpenAI 兼容路由。请求使用 Bearer 认证和 Chat Completions 负载。接受 `QIANFAN_MODEL` 和 `BAIDU_QIANFAN_MODEL`；别名 `baidu-qianfan`, `baidu_qianfan` 和 `baidu` 解析到该提供商。千帆文档中工具/函数调用按模型范围限定，因此 Codewhale 保留所选线协议模型，把实时能力证明留给后续的路由/能力工作。 |
-| `openai-codex` | `[providers.openai_codex]` | 官方“使用 ChatGPT 登录”（`codewhale auth chatgpt` / `/provider setup openai-codex`） | 官方端点 `https://api.openai.com/v1` | 当前账号目录；手动配置的模型 ID 仍属于显式选择 | **实验性。** 使用公共 Responses 端点（`/v1/responses`），要求已验证的 `chatgpt.tokens.use.direct` 授权。开源应用动态注册会为所选账号/工作区签发客户端 ID，Codewhale 保护并续期自己的令牌。可选模型由账号目录提供；公开模型表和旧版 Codex 令牌不能证明套餐使用权限。不会自动切换计费路径。设置、额度和预览限制见[使用 ChatGPT 登录](#使用-chatgpt-登录)。 |
+| `openai-codex` | `[providers.openai_codex]` | 官方“使用 ChatGPT 登录”（`codewhale auth chatgpt` / `/connect openai-codex`） | 官方端点 `https://api.openai.com/v1` | 当前账号目录；手动配置的模型 ID 仍属于显式选择 | **实验性。** 使用公共 Responses 端点（`/v1/responses`），要求已验证的 `chatgpt.tokens.use.direct` 授权。开源应用动态注册会为所选账号/工作区签发客户端 ID，Codewhale 保护并续期自己的令牌。可选模型由账号目录提供；公开模型表和旧版 Codex 令牌不能证明套餐使用权限。不会自动切换计费路径。设置、额度和预览限制见[使用 ChatGPT 登录](#使用-chatgpt-登录)。 |
 | `anthropic` | `[providers.anthropic]` | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL`；默认 `https://api.anthropic.com` | `claude-opus-5-5`, `claude-sonnet-5-5`（默认）, `claude-fable-5-2`, `claude-fable-5-1`, `claude-sonnet-4-6`, `claude-haiku-5-5` | 原生 Anthropic Messages API 路由（`/v1/messages`、`x-api-key` + `anthropic-version: 2023-06-01`）——不是 OpenAI 兼容。通过 `cache_control` 断点提示缓存、自适应思考 + `output_config.effort`、按原样重放带签名的思考块、按 #2961 规范化的缓存遥测。接受 `ANTHROPIC_MODEL`。 |
 | `openmodel` | `[providers.openmodel]` | `OPENMODEL_API_KEY` | `OPENMODEL_BASE_URL`；默认 `https://api.openmodel.ai` | `deepseek-v4-flash`；提供商范围的定制模型 ID 直通 | OpenModel Anthropic 兼容 Messages 路由。使用 `/v1/messages`、Bearer 认证和 `anthropic-version: 2023-06-01`；OpenModel 按模型 id 选择 DeepSeek、DashScope、Xiaomi、Claude 和其他路由。接受 `OPENMODEL_MODEL`。 |
 | `sakana` | `[providers.sakana]` | `FUGU_API_KEY`, `SAKANA_API_KEY` | `SAKANA_BASE_URL`；默认 `https://api.sakana.ai/v1` | `fugu`（默认）, `fugu-ultra-20260615` | Sakana AI Fugu OpenAI 兼容路由。标准 Chat Completions 线协议；支持流式。`fugu-ultra-20260615` 是重型/推理变体。环境变量别名：`FUGU_API_KEY`（主）, `SAKANA_API_KEY`；提供商别名：`sakana-ai`, `sakana_ai`, `fugu`。 |
@@ -736,8 +738,10 @@ OrcaRouter（`https://api.orcarouter.ai/v1`）是专用的已命名路由（[Orc
 #### OrcaRouter：API key 或 OAuth 2.0 + PKCE
 
 已有 key 可使用 `codewhale auth set --provider orcarouter`、`/provider` 或
-`ORCAROUTER_API_KEY`。`codewhale auth orcarouter` / `/auth orcarouter` 通过
-PKCE S256、回环回调与恒定时间 state 校验获得持久 `sk-orca-…` key；两条路径写入
+`ORCAROUTER_API_KEY`。终端应用中的 `/connect orcarouter` / `/auth orcarouter`
+（见[用浏览器登录获取 API 密钥](#用浏览器登录获取-api-密钥)）与 shell 中的
+`codewhale auth orcarouter` 通过 PKCE S256、回环回调与恒定时间 state 校验获得持久
+API key。密钥通常以 `sk-orca-` 开头；粘贴其他前缀的密钥也会被接受。两条路径写入
 同一个 `orcarouter` 秘密槽位，`auth_mode = "api_key"`。
 
 浏览器授权为 `https://www.orcarouter.ai/auth`，参数含 `ref`（Codewhale 在
@@ -765,6 +769,33 @@ OrcaRouter，无需终端：本地 Engine 运行同一流程，应用在系统�
 授权链接，Engine 在回环回调上等待、交换授权码，并以与
 `codewhale auth orcarouter` 完全相同的方式保存 key。详见
 [RUNTIME_API.md](RUNTIME_API.md)。
+
+### 用浏览器登录获取 API 密钥
+
+在浏览器中登录后，有些提供商可以为 Codewhale 生成一个普通的 API 密钥。在终端应用中，
+`/connect <provider>` 会为这类提供商给出两个选项：**粘贴密钥**和**用浏览器登录**。目前支持
+`openrouter` 和 `orcarouter`。
+
+1. Codewhale 打开提供商的页面。在那里授权，然后回到 Codewhale。
+2. Codewhale 像检查粘贴的密钥一样检查它，然后让你选择模型。
+3. 完成后才会保存密钥。在此之前不会有任何更改。如果中途停止，提供商那边可能仍会列出一个给
+   Codewhale 的密钥，你可以在提供商网站上删除它。
+
+密钥保存在这台电脑上，位置与粘贴的密钥相同。
+
+- **没有浏览器，或通过 SSH 使用：** 粘贴框一开始就会打开。对于 OpenRouter，可在任意设备上打开
+  该地址，然后粘贴页面显示的验证码。对于 OrcaRouter，在浏览器中授权后，复制最后一个页面的完整地址并
+  粘贴，即使该页面没有加载出来。
+- **时间限制：** OpenRouter 等待 10 分钟，OrcaRouter 等待 15 分钟。超时后可以重试。
+- **环境变量中的密钥仍然优先。** 打开浏览器之前，界面会说明是哪个变量。新密钥会保存，但只要该变量
+  存在就不会使用。
+- **自定义地址：** 为提供商设置了自定义 `base_url` 时，只提供**粘贴密钥**，因为提供商网站生成的密钥
+  在你的地址上可能无效。
+- **提供商没有回应密钥检查：** 密钥会保留，Codewhale 会说明它尚未检查。提供商拒绝的密钥不会保存。
+
+对于 OpenRouter，浏览器会带着 PKCE（S256）challenge 打开 `https://openrouter.ai/auth`，
+再用验证码向 `POST https://openrouter.ai/api/v1/auth/keys` 换取密钥。参见
+[OpenRouter 官方指南](https://openrouter.ai/docs/guides/overview/auth/oauth)。
 
 ### 近期 OpenRouter 大模型
 

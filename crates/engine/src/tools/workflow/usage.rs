@@ -87,3 +87,8 @@ pub(super) fn sum_optional_usage(left: Option<u64>, right: Option<u64>) -> Optio
         (None, None) => None,
     }
 }
+
+pub(super) fn record_run() {
+    codewhale_telemetry::session_counters().bump(codewhale_telemetry::Counter::WorkflowRun);
+    codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Workflow);
+}

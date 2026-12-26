@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ Linux, macOS और Windows (x64 और arm64) के लिए पूर्व-
 टर्मिनल में:
 
 1. अपने काम को commit या stash करें, फिर किसी git रिपॉजिटरी के रूट से `codewhale` चलाएँ।
-2. प्रदाता चुनने, API कुंजी पेस्ट करने और मॉडल चुनने के लिए `/provider` चलाएँ (या `F3` दबाएँ)। DeepSeek डिफ़ॉल्ट है; यदि कोई कुंजी कॉन्फ़िगर नहीं है और लोकल Ollama सर्वर जवाब देता है, तो Codewhale आपके पहले संदेश पर उसके मॉडल सुझाता है।
+2. Codewhale में साइन इन करने, अपना मौजूदा अकाउंट या API कुंजी इस्तेमाल करने, या इसी कंप्यूटर पर मौजूद मॉडल इस्तेमाल करने के लिए `/connect` चलाएँ। बाद में `/provider` या `F3` से बदलें।
 3. इसे कोई कार्य दें:
 
 ```text
@@ -101,7 +101,7 @@ Ask, Accept Edits और Auto-Review में, जहाँ उपलब्ध 
 codewhale config set telemetry false
 ```
 
-स्टार्टअप पर Codewhale GitHub पर नए रिलीज़ की भी जाँच करता है (छोड़ने के लिए `CODEWHALE_NO_UPDATE_CHECK=1`) और हर 24 घंटे में सार्वजनिक `models.dev` मॉडल कैटलॉग को रीफ़्रेश करता है (छोड़ने के लिए `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` या `[catalog] auto_refresh = false`; CI और `DO_NOT_TRACK` में स्वतः बंद रहता है)। विवरण: [अधिकार क्रम](../AUTHORIZATION_ORDER.md), [सैंडबॉक्सिंग](../SANDBOX.md) और [टेलीमेट्री](../TELEMETRY.md)।
+स्टार्टअप पर Codewhale GitHub पर नए रिलीज़ की भी जाँच करता है (छोड़ने के लिए `CODEWHALE_NO_UPDATE_CHECK=1`) और लगभग हर घंटे `codewhale.net` पर नए मॉडल जाँचता है, या उसके जवाब न दे पाने पर `models.dev` पर (छोड़ने के लिए `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` या `[catalog] auto_refresh = false`; CI और `DO_NOT_TRACK` में स्वतः बंद रहता है)। विवरण: [अधिकार क्रम](../AUTHORIZATION_ORDER.md), [सैंडबॉक्सिंग](../SANDBOX.md) और [टेलीमेट्री](../TELEMETRY.md)।
 
 ## दस्तावेज़
 

@@ -74,12 +74,12 @@ pub(crate) enum StatusToastKind {
     RemoteMirror,
     Onboarding,
     ProviderRoute,
+    ProviderKey,
     DeferredInitialPrompt,
     /// An explicit command result stays visible over a completed turn.
     CommandReceipt,
     ActionRequired,
     RedactionGate(RedactionGateNotice),
-    BehavioralTip(crate::tui::behavioral_tips::BehavioralTip),
     PluginSuggestion,
     ContextPressure(codewhale_runtime::context_budget::PressureLevel),
     /// A condition that holds until its owner retires it by event id (a
@@ -89,10 +89,12 @@ pub(crate) enum StatusToastKind {
 }
 
 impl StatusToast {
-    fn is_setup_notice(&self) -> bool {
+    pub(crate) fn is_setup_notice(&self) -> bool {
         matches!(
             self.kind,
-            StatusToastKind::Onboarding | StatusToastKind::ProviderRoute
+            StatusToastKind::Onboarding
+                | StatusToastKind::ProviderRoute
+                | StatusToastKind::ProviderKey
         )
     }
 
@@ -240,7 +242,7 @@ impl App {
 
     pub(crate) fn route_receipt(&self) -> Option<&StatusToast> {
         self.setup_notice()
-            .filter(|notice| notice.kind == StatusToastKind::ProviderRoute)
+            .filter(|notice| notice.kind != StatusToastKind::Onboarding)
     }
 
     pub(crate) fn clear_setup_notice(&mut self) {
@@ -263,6 +265,14 @@ impl App {
     }
 
     pub(crate) fn finish_route_step(&mut self, text: String, level: StatusToastLevel) {
+        self.finish_setup_step(text, level, StatusToastKind::ProviderRoute);
+    }
+
+    pub(crate) fn finish_key_step(&mut self, text: String, level: StatusToastLevel) {
+        self.finish_setup_step(text, level, StatusToastKind::ProviderKey);
+    }
+
+    fn finish_setup_step(&mut self, text: String, level: StatusToastLevel, kind: StatusToastKind) {
         let (text, level) = match self.route_receipt() {
             Some(prior)
                 if matches!(
@@ -280,7 +290,7 @@ impl App {
             }
             _ => (text, level),
         };
-        self.show_route_receipt(text, level);
+        self.show_setup_notice(text, level, kind);
     }
 
     fn show_setup_notice(
@@ -673,6 +683,7 @@ impl App {
                         | StatusToastKind::PermissionRule
                         | StatusToastKind::CopyReceipt
                         | StatusToastKind::ProviderRoute
+                        | StatusToastKind::ProviderKey
                 )
                 || matches!(
                     toast.level,

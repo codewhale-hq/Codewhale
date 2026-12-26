@@ -534,11 +534,6 @@ pub struct Settings {
     /// `bottom` migration ran, so a user who picks `top` afterwards keeps it.
     #[serde(default)]
     pub work_surface_bottom_migrated: bool,
-    /// Persisted impression counts for action-triggered, ephemeral product
-    /// guidance. Keys are stable tip identifiers; values are bounded by the
-    /// behavioral-tip engine and omitted entirely before the first sighting.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub behavioral_tip_impressions: std::collections::BTreeMap<String, u8>,
     /// Plugin names explicitly dismissed from proactive suggestions. Manual
     /// plugin commands remain available. Names are stored in lowercase.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -734,7 +729,6 @@ impl Default for Settings {
             account_preferences_notice_shown: None,
             legacy_operate_default: false,
             work_surface_bottom_migrated: false,
-            behavioral_tip_impressions: std::collections::BTreeMap::new(),
             dismissed_plugin_suggestions: std::collections::BTreeSet::new(),
             footer_hint_uses: std::collections::BTreeMap::new(),
             agents: AgentSettings::default(),
@@ -1153,7 +1147,7 @@ impl Settings {
             s.synchronized_output =
                 normalize_synchronized_output(&s.synchronized_output).to_string();
             s.locale = normalize_configured_locale(&s.locale)
-                .unwrap_or("en")
+                .unwrap_or("auto")
                 .to_string();
             s.background_color = normalize_optional_background_color(s.background_color.as_deref());
             s.theme = normalize_settings_theme(&s.theme);
@@ -1787,6 +1781,7 @@ impl Settings {
                         && doc.contains_key("auto_compact_threshold")),
                 "the observed field is not in the writable settings document"
             );
+            doc.remove("behavioral_tip_impressions");
             if let Some(input) = value {
                 settings.set(key, input)?;
                 let values = toml::to_string(&settings)?.parse::<toml_edit::DocumentMut>()?;

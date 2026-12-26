@@ -797,7 +797,8 @@ pub(super) async fn create_thread_job(
     let policy = state
         .runtime_threads
         .thread_job_sandbox_policy(&policy_thread)
-        .await;
+        .await
+        .map_err(map_thread_err)?;
     let manager = thread_manager(&state, &thread_id, true).await?;
     let managers = state.runtime_threads.shell_managers_snapshot().await;
     let store_id = state.runtime_threads.job_operation_store_id().to_string();

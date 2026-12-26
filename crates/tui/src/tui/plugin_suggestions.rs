@@ -103,7 +103,7 @@ impl App {
     /// or a locally added marketplace candidate, toast the next review step
     /// once. Never installs, trusts, or enables anything.
     pub fn maybe_nudge_plugin_for_prompt(&mut self, input: &str) -> bool {
-        if !self.behavioral_tips.guidance_available() {
+        if !self.guidance.available() {
             return false;
         }
         let marketplace = load_marketplace_candidates(self.plugin_registry.state_path());
@@ -133,7 +133,7 @@ impl App {
                 &tr(self.ui_locale, MessageId::PluginSuggestionReason).replace("{trigger}", &term),
             );
         }
-        self.behavioral_tips.record_guidance_impression();
+        self.guidance.spend();
         let mut toast = StatusToast::new(message, StatusToastLevel::Info, Some(8_000));
         toast.kind = StatusToastKind::PluginSuggestion;
         self.push_status_toast_record(toast);
@@ -276,7 +276,7 @@ impl App {
     pub fn surface_plugin_review_request(&mut self, name: &str, command: &str) {
         if name.trim().is_empty()
             || command.trim().is_empty()
-            || !self.behavioral_tips.guidance_available()
+            || !self.guidance.available()
             || self
                 .plugin_cta
                 .dismissed
@@ -284,7 +284,7 @@ impl App {
         {
             return;
         }
-        self.behavioral_tips.record_guidance_impression();
+        self.guidance.spend();
         self.plugin_cta.phase = PluginCtaPhase::Matched {
             name: name.to_string(),
         };
@@ -405,20 +405,17 @@ mod tests {
     }
 
     #[test]
-    fn optional_plugin_and_behavioral_guidance_share_one_session_budget() {
-        use crate::tui::behavioral_tips::BehavioralTip;
+    fn a_spent_session_allowance_silences_plugin_offers() {
         let _lock = crate::test_support::lock_test_env();
-        for plugin_first in [true, false] {
-            let (mut app, _root, _home) = app_with_supabase_plugin();
-            if plugin_first {
-                assert!(app.maybe_nudge_plugin_for_prompt("add supabase auth"));
-                assert!(!app.maybe_show_behavioral_tip(BehavioralTip::McpValidation));
-            } else {
-                assert!(app.maybe_show_behavioral_tip(BehavioralTip::McpValidation));
-                assert!(!app.maybe_nudge_plugin_for_prompt("add supabase auth"));
-            }
-            assert_eq!(app.status_toasts.len(), 1);
-        }
+        let (mut app, _root, _home) = app_with_supabase_plugin();
+        assert!(app.maybe_nudge_plugin_for_prompt("add supabase auth"));
+        assert!(!app.guidance.available());
+        assert_eq!(app.status_toasts.len(), 1);
+
+        let (mut app, _root, _home) = app_with_supabase_plugin();
+        app.guidance.spend();
+        assert!(!app.maybe_nudge_plugin_for_prompt("add supabase auth"));
+        assert!(app.status_toasts.is_empty());
     }
 
     #[test]

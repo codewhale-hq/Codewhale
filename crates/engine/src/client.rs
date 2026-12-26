@@ -42,7 +42,7 @@ use codewhale_config::{auth_mode_disables_api_key, is_upstream_auth_header};
 use crate::llm_client::{
     LlmClient, LlmError, OutboundWireObservation, RetryConfig as LlmRetryConfig,
     ToolWireMeasurement, extract_retry_after, observe_outbound_wire, retry_delay_from_error_body,
-    sanitize_http_error_body, with_retry,
+    sanitize_http_error_body, tool_support::withheld_body, with_retry,
 };
 use codewhale_config::ProviderKind;
 use codewhale_runtime::config::{Config, ProviderIdentity, RetryPolicy, validate_route};
@@ -3132,169 +3132,6 @@ fn wire_config_prefers_responses(wire: Option<&str>) -> bool {
     codewhale_config::provider::wire_dialect_prefers_responses(wire)
 }
 
-fn model_listing_url(provider: ProviderKind, base_url: &str) -> String {
-    let base = if provider == ProviderKind::OpencodeGo {
-        codewhale_config::opencode_go_listing_base_url(base_url)
-    } else {
-        base_url
-    };
-    api_url(base, "models")
-}
-
-fn model_listing_is_public(base_url: &str) -> bool {
-    codewhale_config::descriptors::bundled_provider_descriptors()
-        .iter()
-        .any(|row| {
-            row.discovery
-                == codewhale_config::descriptors::DescriptorDiscovery::PublicModelsEndpoint
-                && row.base_url == base_url.trim_end_matches('/')
-        })
-}
-
-pub(crate) fn model_listing_unavailable(api_provider: ProviderKind, base_url: &str) -> bool {
-    if api_provider != ProviderKind::Custom {
-        return false;
-    }
-    let Ok(url) = reqwest::Url::parse(base_url) else {
-        return false;
-    };
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return false;
-    }
-    codewhale_config::descriptors::bundled_provider_descriptors()
-        .iter()
-        .filter(|row| row.discovery == codewhale_config::descriptors::DescriptorDiscovery::None)
-        .filter_map(|row| reqwest::Url::parse(&row.base_url).ok())
-        .any(|known| {
-            known.scheme() == url.scheme()
-                && known.host_str() == url.host_str()
-                && known.port_or_known_default() == url.port_or_known_default()
-                && known.path().trim_end_matches('/') == url.path().trim_end_matches('/')
-        })
-}
-
-fn api_provider_skips_models_probe(api_provider: ProviderKind) -> bool {
-    // Concentrate's `GET /v1/models` is explicitly unauthenticated
-    // (docs/PROVIDERS.md): a 2xx proves nothing about the key, so guided
-    // setup must not count it as verification — the key is observed on the
-    // first authenticated call instead.
-    matches!(
-        api_provider,
-        ProviderKind::DeepseekAnthropic | ProviderKind::Concentrate
-    )
-}
-
-#[must_use]
-pub fn provider_api_key_verification_is_observed(api_provider: ProviderKind) -> bool {
-    !api_provider_skips_models_probe(api_provider)
-}
-
-#[must_use]
-pub fn provider_api_key_verification_is_observed_for_route(
-    api_provider: ProviderKind,
-    base_url: &str,
-) -> bool {
-    provider_api_key_verification_is_observed(api_provider)
-        && !model_listing_is_public(base_url)
-        && !model_listing_unavailable(api_provider, base_url)
-}
-
-/// Verify a provider API key by hitting the `/models` endpoint
-/// (#3875). Builds a minimal HTTP client with the canonical auth
-/// headers for `provider`, issues a single GET, and returns
-/// `Ok(roster)` on a 2xx response or `Err(reason)` on any failure.
-///
-/// `roster` is the listing that 2xx already carried, projected by the same
-/// rules as a catalog refresh and scoped to `provider`'s own id: the caller
-/// rescopes it to the exact route identity and publishes it, so guided setup
-/// offers the models this key can call today rather than bundled or
-/// Models.dev rows the provider may have retired. It is `None` when the body
-/// is not one complete, valid roster (a paginated first page, malformed or
-/// empty JSON); a valid 2xx still verifies the key, and the existing rows stay.
-///
-/// This is intentionally a one-shot call — no retry, no rate-limit
-/// wait — so a bad key is surfaced immediately.
-pub async fn verify_provider_api_key(
-    provider: ProviderKind,
-    api_key: &str,
-    base_url: &str,
-) -> Result<Option<ProviderCatalogDelta>, String> {
-    if !provider_api_key_verification_is_observed_for_route(provider, base_url) {
-        // Providers without a /models endpoint can't be verified this
-        // way; accept the key optimistically (same as health_check).
-        return Ok(None);
-    }
-    let headers = build_default_headers(
-        api_key,
-        &Default::default(),
-        provider,
-        base_url,
-        provider_default_wire_format(provider),
-        false,
-        AuthHeaderSurface::Listing,
-    )
-    .map_err(|err| format!("failed to build auth headers: {err:#}"))?;
-    let client = crate::platform_client_builder()
-        .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!(
-            "Mozilla/5.0 (compatible; codewhale/",
-            env!("CARGO_PKG_VERSION"),
-            "; +https://github.com/codewhale-hq/Codewhale)"
-        ))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|err| format!("failed to build HTTP client: {err:#}"))?;
-    let url = model_listing_url(provider, base_url);
-    let response = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|err| format!("request failed: {}", err.without_url()))?;
-    let status = response.status();
-    if status.is_success() {
-        // A valid 2xx verifies the key even when the body is not a usable
-        // roster; failure-preserving catalog semantics then keep the
-        // existing rows.
-        let body = bounded_provider_catalog_text(response, PROVIDER_CATALOG_MAX_RESPONSE_BYTES)
-            .await
-            .unwrap_or_default();
-        let complete =
-            serde_json::from_str::<ModelsPage<'_>>(&body).is_ok_and(|page| !page.has_more);
-        let secrets = [api_key.trim().to_string()];
-        Ok(complete
-            .then(|| {
-                catalog_delta_from_models_body(
-                    provider,
-                    provider.as_str().to_string(),
-                    base_url,
-                    &body,
-                    &secrets,
-                )
-                .ok()
-            })
-            .flatten())
-    } else {
-        let body = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
-        let body = if api_key.trim().is_empty() {
-            body
-        } else {
-            redact_model_bound_text(&body, &[api_key.trim().to_string()])
-        };
-        let summary = if body.chars().count() > 200 {
-            format!("{}...", body.chars().take(200).collect::<String>())
-        } else {
-            body
-        };
-        Err(format!("HTTP {status}: {summary}"))
-    }
-}
-
 fn translation_system_prompt(target_language: &str) -> String {
     format!(
         "You are a professional translator. Your ONLY task is to translate text to {target_language}. \
@@ -3550,7 +3387,7 @@ impl CodewhaleClient {
                     .as_ref()
                     .is_some_and(|tools| !tools.is_empty())
             {
-                anyhow::bail!("The selected provider offering does not support tool calls");
+                return Err(crate::llm_client::tool_support::KnownToolsUnsupported.into());
             }
             if codewhale_config::models_dev::image_input_support(facts.modalities.as_ref())
                 == codewhale_config::route::CapabilityState::Unsupported
@@ -4793,150 +4630,6 @@ impl CodewhaleClient {
         }
     }
 
-    /// Best-effort background refresh of the active provider's own `/v1/models`
-    /// catalog, replacing that provider's exact lake partition (#3385).
-    ///
-    /// Unlike `models_dev_live::spawn_background_refresh_if_enabled` (which fetches
-    /// the cross-provider public model list), this calls the provider's own
-    /// `/v1/models` endpoint and merges the results into the existing live
-    /// snapshot via `provider_catalog_live`, preserving other providers while
-    /// allowing this provider's successful roster to retire removed ids.
-    ///
-    /// Activated for model-list authorities that are not satisfied by the
-    /// cross-provider Models.dev snapshot: OpenRouter, OrcaRouter, named live gateways,
-    /// and Baseten's account-scoped endpoint (no static snapshot can serve a
-    /// per-credential roster). Custom OpenAI-compatible hosts are included
-    /// too: a private relay is not in the Models.dev snapshot, so without a
-    /// probe its `/model` picker stays empty even though the chat route
-    /// already talks to the same endpoint (#6289 widened).
-    /// The refresh is non-fatal: on failure, persisted prior rows and static
-    /// seeds remain available with a typed failed receipt.
-    pub fn spawn_active_provider_catalog_refresh(config: &Config) {
-        // Unit tests probe a loopback fixture only under an explicit opt-in;
-        // never a developer's provider.
-        #[cfg(any(
-            test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
-        ))]
-        if !Self::startup_probe_allowed_for_route(&config.active_route_base_url()) {
-            return;
-        }
-        let Ok(identity) = config.active_provider_identity() else {
-            return;
-        };
-        let provider = identity.provider;
-        // Custom hosts include Baseten (its `/models` dialect is detected
-        // at fetch time) and every other custom host. A private route is
-        // the only place its roster exists, and a failed probe stays
-        // non-fatal.
-        if !crate::provider_catalog_live::provider_owns_live_catalog(
-            provider,
-            &config.active_route_base_url(),
-        ) {
-            return;
-        }
-
-        #[cfg(any(
-            test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
-        ))]
-        let env_ticket = crate::test_support::env_scope_ticket();
-        let config = config.clone();
-        tokio::spawn(async move {
-            #[cfg(any(
-                test,
-                feature = "test-support",
-                all(feature = "test-thread-scoped-state", debug_assertions)
-            ))]
-            let _membership = crate::test_support::join_env_scope(env_ticket);
-            let _ = crate::provider_lake::update_provider_catalog(&config, &identity).await;
-        });
-    }
-
-    /// Best-effort refresh of every configured route that owns its own
-    /// `/v1/models` roster, so opening `/model` finds each relay already probed
-    /// instead of a route still waiting for a provider switch.
-    ///
-    /// [`Self::spawn_active_provider_catalog_refresh`] keeps its own faster path
-    /// for the active route (it also publishes that route's persisted scope
-    /// before the probe). This is the wider sweep behind it, for the relays a
-    /// session is *not* currently on — the picker lists every configured route,
-    /// so every one of them has to be able to answer, not just the active one.
-    ///
-    /// Each route is probed through the same `update_provider_catalog` the
-    /// explicit `models --update` command uses, so the TTL, the typed receipt,
-    /// the credential-change guard and the superseded-refresh ticket are shared
-    /// rather than reimplemented. Failures stay non-fatal: a route that cannot
-    /// answer keeps its persisted and configured rows.
-    pub fn spawn_configured_provider_catalog_refresh(config: &Config) {
-        let active = config.active_provider_identity().ok();
-        for identity in crate::provider_lake::configured_providers(config) {
-            if active.as_ref() == Some(&identity) {
-                continue;
-            }
-            let base_url = config.base_url_for_route(&identity);
-            if !crate::provider_catalog_live::provider_owns_live_catalog(
-                identity.provider,
-                &base_url,
-            ) {
-                continue;
-            }
-            #[cfg(any(
-                test,
-                feature = "test-support",
-                all(feature = "test-thread-scoped-state", debug_assertions)
-            ))]
-            if !Self::startup_probe_allowed_for_route(&base_url) {
-                continue;
-            }
-            #[cfg(any(
-                test,
-                feature = "test-support",
-                all(feature = "test-thread-scoped-state", debug_assertions)
-            ))]
-            let env_ticket = crate::test_support::env_scope_ticket();
-            let route_config = config.clone();
-            tokio::spawn(async move {
-                #[cfg(any(
-                    test,
-                    feature = "test-support",
-                    all(feature = "test-thread-scoped-state", debug_assertions)
-                ))]
-                let _membership = crate::test_support::join_env_scope(env_ticket);
-                let _ =
-                    crate::provider_lake::update_provider_catalog(&route_config, &identity).await;
-            });
-        }
-    }
-
-    #[cfg(any(
-        test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
-    ))]
-    fn startup_probe_allowed_for_route(base_url: &str) -> bool {
-        std::env::var_os("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE").is_some()
-            && Self::loopback_route_base_url(base_url)
-    }
-
-    #[cfg(any(
-        test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
-    ))]
-    fn loopback_route_base_url(base_url: &str) -> bool {
-        reqwest::Url::parse(base_url).ok().is_some_and(|url| {
-            url.host_str().is_some_and(|host| {
-                host.eq_ignore_ascii_case("localhost")
-                    || host
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|address| address.is_loopback())
-            })
-        })
-    }
-
     pub async fn synthesize_speech(
         &self,
         request: SpeechSynthesisRequest,
@@ -5085,7 +4778,7 @@ impl CodewhaleClient {
         if !should_probe {
             return false;
         }
-        if !provider_api_key_verification_is_observed_for_route(self.api_provider, &self.base_url) {
+        if !model_listing_reports_health(self.api_provider, &self.base_url) {
             self.mark_request_success().await;
             logging::info("Skipping /models recovery probe for provider without a models endpoint");
             return false;
@@ -5146,10 +4839,10 @@ impl CodewhaleClient {
         // Rotated opaque bearer values are not part of this client's frozen
         // redaction list. Do not disclose a dynamic OAuth endpoint's body.
         if self.device_models.is_some() {
-            return "Codewhale account model request failed".into();
+            return withheld_body("Codewhale account model request failed", status, raw);
         }
         if self.plugin_provider.is_some() {
-            return "plugin provider request failed".into();
+            return withheld_body("plugin provider request failed", status, raw);
         }
         let claude_org_redacted;
         let raw = match &self.claude_org {
@@ -5259,6 +4952,7 @@ impl CodewhaleClient {
                     }
                 })
                 .await
+                .inspect_err(attempt_telemetry::record_header_timeout)
                 .map_err(|error| {
                     error
                         .downcast::<LlmError>()
@@ -5376,11 +5070,13 @@ impl CodewhaleClient {
         // Measure the attempt: from_reqwest cannot know the spent
         // budget (reqwest does not expose it).
         let started = std::time::Instant::now();
+        attempt_telemetry::started(operation, self.api_provider);
         let result = client
             .execute(request)
             .await
             .map_err(|error| LlmError::from_reqwest_measured(&error.without_url(), started));
         crate::llm_client::settle_outbound_transmission(pending, &result);
+        attempt_telemetry::record(operation, result.as_ref().map(|r| r.status().as_u16()));
         result.map(|response| (response, sent_token))
     }
 
@@ -5557,6 +5253,7 @@ impl CodewhaleClient {
                 Ok(result) => result,
                 Err(_elapsed) => {
                     let last = LlmError::Timeout(loop_envelope);
+                    attempt_telemetry::record(operation, Err(&last));
                     logging::warn(format!(
                         "non-streaming request envelope exceeded ({loop_envelope:?}); retry loop aborted"
                     ));
@@ -5736,41 +5433,11 @@ impl CodewhaleClient {
     }
 }
 
-/// Record that a request was routed to `provider` and came back with `status`.
-///
-/// Called at every provider response site, **before** the error is built: an
-/// `LlmError` carries the raw provider body verbatim, so the status class has
-/// to be taken from the response itself.
-///
-/// The provider is recorded as a `ProviderKind` by value. Every accessor that
-/// looks like the natural seam here — the persistence identity, the stream
-/// meta's `provider_id`, the planned route's effective label — returns the
-/// customer's own `[providers.<name>]` table key when the route is custom.
-/// `ProviderKind::Custom` yields the literal `"custom"` and nothing else, and
-/// no model id is sent for any provider.
-pub fn record_provider_response(provider: codewhale_config::ProviderKind, status: u16) {
-    let counters = codewhale_telemetry::session_counters();
-    counters.record_provider(provider);
-    if let Some(counter) = codewhale_telemetry::counters::http_status_counter(status) {
-        counters.bump_error(counter);
-    }
-}
-
 /// Translate the structured `LlmError` into both a categorical label
 /// (for structured logs / metrics) and a short human reason string
 /// (for the retry banner). Returning both from one match avoids the
 /// double-classification we had before.
 fn retry_reason_label_and_human(err: &LlmError) -> (&'static str, String) {
-    // The variant, never the payload. Every `LlmError` variant carries the raw
-    // provider HTTP body verbatim, and a 400 from a content filter routinely
-    // echoes the prompt.
-    if matches!(
-        err,
-        LlmError::NetworkError(_) | LlmError::HeaderTimeout { .. } | LlmError::Timeout(_)
-    ) {
-        codewhale_telemetry::session_counters()
-            .bump_error(codewhale_telemetry::ErrorCounter::NetworkError);
-    }
     match err {
         LlmError::RateLimited { retry_after, .. } | LlmError::QuotaWindow { retry_after, .. } => {
             let human = if let Some(after) = retry_after {
@@ -6007,7 +5674,7 @@ impl LlmClient for CodewhaleClient {
         if model_listing_unavailable(self.api_provider, &self.base_url) {
             anyhow::bail!("Provider health is unobserved: no documented model-list endpoint");
         }
-        if !provider_api_key_verification_is_observed_for_route(self.api_provider, &self.base_url) {
+        if !model_listing_reports_health(self.api_provider, &self.base_url) {
             self.mark_request_success().await;
             return Ok(true);
         }
@@ -7460,6 +7127,10 @@ fn catalog_delta_from_models_body(
                 {
                     row.cost = Some(Default::default());
                 }
+                if let Some(limit) = row.limit.as_mut() {
+                    let documented = codewhale_models::max_output_tokens_for_model(&item.id);
+                    limit.output = limit.output.max(documented.map(u64::from));
+                }
                 Some(row)
             })
             .collect();
@@ -8341,26 +8012,31 @@ fn openrouter_to_catalog_offering(
 ) -> Result<CatalogOffering, CatalogRefreshError> {
     use codewhale_config::models_dev::{ModelsDevCost, ModelsDevLimit, ModelsDevModalities};
 
-    let context_length = item
-        .top_provider
-        .as_ref()
-        .and_then(|tp| tp.context_length)
-        .or(item.context_length);
-
-    let max_output = item
+    let top_context = item.top_provider.as_ref().and_then(|tp| tp.context_length);
+    let top_output = item
         .top_provider
         .as_ref()
         .and_then(|tp| tp.max_completion_tokens);
-
-    let limit = if context_length.is_some() || max_output.is_some() {
-        Some(ModelsDevLimit {
-            context: context_length.map(u64::from),
-            input: context_length.map(u64::from),
-            output: max_output.map(u64::from),
-        })
-    } else {
-        None
+    let partial_top_provider = top_context
+        .zip(item.context_length)
+        .filter(|(top, model)| top < model);
+    let context_length = match partial_top_provider {
+        Some((top, model)) => Some(
+            codewhale_models::context_window_for_model(&item.id)
+                .filter(|documented| *documented <= model)
+                .map_or(top, |documented| documented.max(top)),
+        ),
+        None => top_context.or(item.context_length),
     };
+    let max_output = partial_top_provider
+        .and_then(|_| codewhale_models::max_output_tokens_for_model(&item.id))
+        .max(top_output);
+
+    let limit = (context_length.is_some() || max_output.is_some()).then(|| ModelsDevLimit {
+        context: context_length.map(u64::from),
+        input: context_length.map(u64::from),
+        output: max_output.map(u64::from),
+    });
 
     let cost = if let Some(p) = item.pricing.as_ref() {
         // OpenRouter quotes per-token USD strings; ModelsDevCost is per million.
@@ -8595,17 +8271,26 @@ impl CodewhaleClient {
 }
 
 mod anthropic;
+pub(crate) mod attempt_telemetry;
+mod catalog_refresh;
 mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
 mod device_models;
 pub mod gemini;
+mod key_verification;
 pub(crate) mod minimax_speech;
 mod model_list;
 pub(crate) mod opencode_catalog;
 pub use deepseek_tools::{
     DEEPSEEK_READ_URL_TOOL, DEEPSEEK_WEB_SEARCH_TOOL, DeepseekFilesPurpose, DeepseekUploadedFile,
+};
+pub(crate) use key_verification::model_listing_unavailable;
+use key_verification::{model_listing_is_public, model_listing_reports_health, model_listing_url};
+pub use key_verification::{
+    provider_api_key_check_sends_request, provider_api_key_verification_is_observed_for_route,
+    verify_provider_api_key,
 };
 #[cfg(test)]
 mod ds4_tests;
@@ -8811,11 +8496,10 @@ mod configured_model_client_tests {
             strict: Some(true),
             cache_control: None,
         }]);
-        assert!(
-            client
-                .prepare_outbound_request(tool_request.clone(), false)
-                .is_err()
-        );
+        let refused = client
+            .prepare_outbound_request(tool_request.clone(), false)
+            .unwrap_err();
+        assert!(refused.is::<crate::llm_client::tool_support::KnownToolsUnsupported>());
         let mut initial_request = tool_request.clone();
         initial_request.model = "initial-model".into();
         assert!(

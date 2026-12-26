@@ -369,7 +369,7 @@ pub enum TrustPathError {
 
 /// Workspace trust and the per-path allow-list for `/trust`.
 pub trait CommandTrustContext {
-    fn trust_mode(&self) -> bool;
+    fn status_lines(&self) -> Vec<String>;
     fn trusted_paths(&self) -> Vec<PathBuf>;
     /// Add a path (the host expands `~` and validates existence).
     fn add_trusted_path(&mut self, raw: &str) -> Result<PathBuf, TrustPathError>;

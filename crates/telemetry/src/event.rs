@@ -464,7 +464,7 @@ pub struct Counters {
     pub tool_calls: u32,
     /// Fleet dispatches started.
     pub fleet_dispatch: u32,
-    /// `workflow_run` invocations, keyed off the parsed action discriminant.
+    /// Workflow runs that reached execution.
     pub workflow_run: u32,
     /// Sub-agents spawned.
     pub subagent_spawn: u32,

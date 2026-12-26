@@ -887,6 +887,7 @@ fn standard_server_to_config(
         oauth_resource: extension.oauth_resource,
         reviewed_plugin: None,
         runtime_added: false,
+        desktop_browser_verified: false,
         allow_private_network: false,
     })
 }

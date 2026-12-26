@@ -368,7 +368,6 @@ fn spawn_creator_tui(
         .env("CODEWHALE_MODEL", TEST_MODEL)
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
         .env("NO_ANIMATIONS", "1")
         .env("RUST_LOG", "warn")
         .args([
@@ -524,6 +523,7 @@ fn creator_pty_ask_card_yes_installs_and_calls_its_tool() {
             tui.diagnostics()
         )
     });
+    std::thread::sleep(Duration::from_millis(900));
     tui.send(keys::key::ch('y'))
         .expect("approve plugin_manager card");
 
@@ -542,6 +542,7 @@ fn creator_pty_ask_card_yes_installs_and_calls_its_tool() {
             tui.diagnostics()
         )
     });
+    std::thread::sleep(Duration::from_millis(900));
     tui.send(keys::key::ch('y'))
         .expect("approve loop_echo card");
 

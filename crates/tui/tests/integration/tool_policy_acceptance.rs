@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -168,7 +169,7 @@ impl Fixture {
     fn command(&self, args: &[&str]) -> Command {
         let home = self.home();
         let mut command = Command::new(crate::binary::codewhale());
-        command.env_clear();
+        command.env_clear().env("CODEWHALE_TELEMETRY", "0");
         for key in ["PATH", "LANG", "TMPDIR"] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
@@ -202,7 +203,23 @@ impl Fixture {
         let mut full = vec!["exec", "--auto", "--output-format", "stream-json"];
         full.extend(args);
         full.push(ROOT);
-        let mut child = self.command(&full).stdin(Stdio::null()).spawn().unwrap();
+        let (status, stdout, stderr) = self.run(&full);
+        assert!(status.success(), "{stdout}\n{stderr}");
+    }
+
+    fn run(&self, args: &[&str]) -> (ExitStatus, String, String) {
+        let stdin = if args.contains(&"--parent-death-watch") {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+        let mut child = self
+            .command(args)
+            .stdin(stdin)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
         let drain = |mut pipe: Box<dyn Read + Send>| {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
@@ -220,8 +237,8 @@ impl Fixture {
                 child.wait().ok();
                 panic!("tool policy fixture timed out")
             });
-        let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
-        assert!(status.success(), "{stdout}\n{stderr}");
+        drop(stdin);
+        (status, stdout.join().unwrap(), stderr.join().unwrap())
     }
 
     async fn requests(&self, who: &str) -> Vec<Value> {
@@ -323,6 +340,91 @@ async fn managed_disabled_write_is_absent_from_a_sub_agent() {
             );
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_shell_switch_applies_to_an_automatic_run() {
+    for managed in [None, Some("allow_shell = false\n")] {
+        let fixture = Fixture::new("", managed, Vec::new()).await;
+        fixture.exec(&[]);
+        let offered = fixture.offered("root").await;
+        assert_eq!(
+            offered.iter().any(|name| name == "bash"),
+            managed.is_none(),
+            "{offered:?}"
+        );
+        assert!(offered.iter().any(|name| name == "write"), "{offered:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_follows_a_managed_approval_policy() {
+    let managed = Some("approval_policy = \"on-request\"\n");
+    let fixture = Fixture::new("", managed, Vec::new()).await;
+    for agent in [&[][..], &["--agent", "fixture-agent"]] {
+        let mut args = vec!["exec", "--auto"];
+        args.extend(agent);
+        args.push(ROOT);
+        let (status, stdout, stderr) = fixture.run(&args);
+        let output = format!("{stdout}\n{stderr}");
+        assert!(!status.success(), "{output}");
+        assert!(output.contains("--auto"), "{output}");
+        assert!(output.contains("on-request"), "{output}");
+        assert!(!output.contains("fixture-agent"), "{output}");
+    }
+    assert!(fixture.requests("root").await.is_empty());
+
+    let authority = json!({
+        "schema_version": 1,
+        "owner": "fixture",
+        "authority": "scoped_write",
+        "writable_roots": ["."]
+    })
+    .to_string();
+    for worker in [
+        &["--parent-death-watch"][..],
+        &["--tool-authority-json", authority.as_str()],
+    ] {
+        let fixture = Fixture::new("", managed, Vec::new()).await;
+        let mut args = vec!["exec", "--auto", "--output-format", "stream-json"];
+        args.extend(worker);
+        args.push(ROOT);
+        let (status, stdout, stderr) = fixture.run(&args);
+        assert!(status.success(), "{stdout}\n{stderr}");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("codewhale exec: ") && line.contains("--auto")),
+            "{stderr}"
+        );
+        assert!(
+            stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|event| event["type"] == "status"
+                    && event["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("--auto"))),
+            "{stdout}"
+        );
+        assert!(!fixture.requests("root").await.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_agent_is_refused_under_a_managed_read_only_sandbox() {
+    let fixture = Fixture::new(
+        "approval_policy = \"on-request\"\n",
+        Some("sandbox_mode = \"read-only\"\n"),
+        Vec::new(),
+    )
+    .await;
+    let (status, stdout, stderr) = fixture.run(&["exec", "--agent", "fixture-agent", ROOT]);
+    let output = format!("{stdout}\n{stderr}");
+    assert!(!status.success(), "{output}");
+    assert!(output.contains("--agent"), "{output}");
+    assert!(output.contains("read-only"), "{output}");
+    assert!(!output.contains("fixture-agent"), "{output}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

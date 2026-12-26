@@ -12,7 +12,7 @@ Global key chords are not yet user-configurable — tracked for a future release
 |----------------------|---------------------------------------------------------------|
 | `/help`, `F1` or `Ctrl-/` | Toggle the help overlay. `/help` is what the chrome advertises: it is the one route every terminal delivers, where `F1` is eaten by tmux and some emulators and `Ctrl-/` encoding varies |
 | `F2`                 | Toggle the typed Settings editor                              |
-| `F3`                 | Open the provider/model picker (same as `/provider`)          |
+| `F3`                 | Switch provider (same as `/provider`)                         |
 | `Ctrl-K`             | Open the command palette (slash-command finder)                |
 | `Ctrl-C`             | Cancel current turn / dismiss modal / clear a non-empty draft (recoverable — see `Ctrl-Z`) / arm-then-confirm quit |
 | `Ctrl-B`             | Release the current shell wait so the turn can continue; foreground commands move into `/jobs`, and background tasks keep running. Use `/jobs` or `Bash` with `action: "wait"` to inspect output |
@@ -368,7 +368,10 @@ then `Enter` to submit or `Esc` to return to the options without sending.
 | `0`–`9`              | Pick a provider (Provider step; SGLang, vLLM, and Ollama are keyless by default) |
 | `1`                  | Trust the workspace (Trust step)                   |
 | `2`                  | Continue without trusting (Trust step)             |
-| `3` / `Esc`          | Quit Codewhale (Trust step); letters do nothing there |
+| `3` / `Esc`          | Quit Codewhale (Trust step); letters and pasted text do nothing there |
+| `Up` / `Down`        | Highlight an answer (Trust step). `Enter` then chooses it, and does nothing while no answer is highlighted |
+| `F1` / `F2`          | Open help or settings (Trust step). Until you close it, keys go only to that view |
+| `F1`                 | On the API key page, show or hide the environment variable and docs lines. `Ctrl-/` still opens help there |
 
 ## Platform and terminal notes
 

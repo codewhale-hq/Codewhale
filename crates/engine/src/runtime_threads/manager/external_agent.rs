@@ -1,3 +1,5 @@
+mod sign_in;
+
 use std::sync::mpsc as std_mpsc;
 
 use super::*;
@@ -76,6 +78,7 @@ enum SessionCommand {
         text: String,
         permission: ApprovalMode,
         plan: bool,
+        require_mode: bool,
         signals: mpsc::Sender<AgentSignal>,
         cancel: CancellationToken,
     },
@@ -282,10 +285,27 @@ fn run_session(
                 text,
                 permission,
                 plan,
+                require_mode,
                 signals,
                 cancel,
             } => {
                 let mut mode = offer.control("mode").cloned();
+                let permission = if require_mode && permission == ApprovalMode::AcceptEdits {
+                    ApprovalMode::Suggest
+                } else {
+                    permission
+                };
+                if require_mode
+                    && posture_modes(permission, plan)
+                        .and_then(|tiers| posture_choice(mode.as_ref(), &tiers))
+                        .is_none()
+                {
+                    let _ = signals.blocking_send(AgentSignal::Finished(Err(
+                        "This agent offers no mode that meets the managed approval policy."
+                            .to_string(),
+                    )));
+                    continue;
+                }
                 match apply_posture(&mut client, &session_id, &mut mode, permission, plan) {
                     Ok(Some(posture)) => {
                         if let (Some(slot), Some(updated)) = (
@@ -338,6 +358,7 @@ fn run_session(
                     &mut offer,
                     &choices,
                     false,
+                    true,
                     &mut model_applied,
                 ) {
                     Ok(()) => Ok((!offer.controls.is_empty()).then(|| {
@@ -418,6 +439,8 @@ struct SessionStart {
     initial_thought_level: Option<String>,
 }
 
+const FINISH_GRACE: Duration = Duration::from_secs(3);
+
 struct AgentProcess {
     host: Option<LocalProcessFleetHostAdapter>,
     worker_id: String,
@@ -430,12 +453,23 @@ impl AgentProcess {
         workspace: &Path,
         launch: &ExternalAgentLaunch,
     ) -> Result<(Self, AcpClient)> {
+        Self::spawn_with(log_root, worker_id, workspace, launch, false)
+    }
+
+    fn spawn_with(
+        log_root: &Path,
+        worker_id: String,
+        workspace: &Path,
+        launch: &ExternalAgentLaunch,
+        discard_stderr: bool,
+    ) -> Result<(Self, AcpClient)> {
         let mut host = LocalProcessFleetHostAdapter::new(log_root);
         let mut request = FleetWorkerStartRequest::new(
             worker_id.clone(),
             FleetWorkerCommand::new(launch.program.display().to_string(), launch.args.clone()),
         );
         request.transport = FleetWorkerTransport::JsonRpc;
+        request.discard_stderr = discard_stderr;
         request.cwd = Some(workspace.to_path_buf());
         request.env_allowlist = launch.env.keys().cloned().collect();
         request.env = launch.env.clone();
@@ -454,6 +488,17 @@ impl AgentProcess {
 
     fn release(mut self) -> LocalProcessFleetHostAdapter {
         self.host.take().expect("an agent process is released once")
+    }
+
+    fn finish(mut self) {
+        if let Some(host) = self.host.as_mut() {
+            match host.finish_worker(&self.worker_id, FINISH_GRACE) {
+                Ok(()) => self.host = None,
+                Err(error) => {
+                    tracing::warn!(worker = %self.worker_id, %error, "finishing an external agent failed");
+                }
+            }
+        }
     }
 
     fn stop(&mut self) {
@@ -548,6 +593,7 @@ fn apply_choices(
         offer,
         choices,
         require_offered_model,
+        false,
         &mut model_applied,
     )?;
     if require_offered_model
@@ -570,6 +616,7 @@ fn apply_choices_tracked(
     offer: &mut SessionOffer,
     choices: &[(&'static str, String)],
     require_offered_model: bool,
+    resend_model: bool,
     model_applied: &mut bool,
 ) -> Result<()> {
     for (id, value) in choices {
@@ -591,14 +638,19 @@ fn apply_choices_tracked(
             return Err(refuse(refusal::CONTROL_UNAVAILABLE, why.reason.clone()));
         }
         if !control.offers(value) {
+            let offered = control
+                .choices
+                .iter()
+                .take(20)
+                .map(|choice| label(Some(&Value::String(choice.value.clone())), ""))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(refuse(
                 refusal::CHOICE_NOT_OFFERED,
-                format!(
-                    "The agent no longer offers `{shown}` for {id}; choose one of its current options."
-                ),
+                format!("The agent does not offer `{shown}` for {id}; choose one of: {offered}."),
             ));
         }
-        if control.current.as_deref() == Some(value.as_str()) {
+        if control.current.as_deref() == Some(value.as_str()) && !(resend_model && *id == "model") {
             continue;
         }
         let response = client
@@ -606,13 +658,17 @@ fn apply_choices_tracked(
             .map_err(|error| rejected_choice(id, &shown, error))?;
         if *id == "model" {
             *model_applied = true;
-            if require_offered_model
-                && matches!(control.write, Some(ControlWrite::SetConfigOption { .. }))
-            {
+            if matches!(control.write, Some(ControlWrite::SetConfigOption { .. })) {
                 let updated = SessionOffer::from_session_result(&response);
-                if !updated.control("model").is_some_and(|model| {
-                    model.current.as_ref() == Some(value) && model.offers(value)
-                }) {
+                let echoed = updated.control("model");
+                let kept_another = echoed
+                    .and_then(|model| model.current.as_ref())
+                    .is_some_and(|current| current != value);
+                let unconfirmed = require_offered_model
+                    && !echoed.is_some_and(|model| {
+                        model.current.as_ref() == Some(value) && model.offers(value)
+                    });
+                if kept_another || unconfirmed {
                     return Err(refuse(
                         refusal::CHOICE_REJECTED,
                         format!("The agent did not confirm model `{shown}`."),
@@ -636,6 +692,24 @@ fn rejected_choice(id: &str, shown: &str, error: AcpError) -> anyhow::Error {
     )
 }
 
+pub(in crate::runtime_threads) fn cli_plan_for_policy(
+    kind: DirectCliKind,
+    permission: ApprovalMode,
+    plan: bool,
+    require_mode: bool,
+) -> Option<bool> {
+    if !require_mode {
+        return Some(plan);
+    }
+    match kind {
+        DirectCliKind::Grok | DirectCliKind::Generic => None,
+        DirectCliKind::Codex => Some(true),
+        DirectCliKind::Antigravity | DirectCliKind::Claude => {
+            Some(plan || permission != ApprovalMode::AcceptEdits)
+        }
+    }
+}
+
 fn run_cli_session(
     kind: DirectCliKind,
     launch: ExternalAgentLaunch,
@@ -652,9 +726,16 @@ fn run_cli_session(
                 text,
                 permission,
                 plan,
+                require_mode,
                 signals,
                 cancel,
             } => {
+                let Some(plan) = cli_plan_for_policy(kind, permission, plan, require_mode) else {
+                    let _ = signals.blocking_send(AgentSignal::Finished(Err(
+                        "This agent cannot confirm the managed approval policy.".to_string(),
+                    )));
+                    continue;
+                };
                 let req = CliTurnRequest {
                     kind,
                     program: launch.program.clone(),
@@ -752,6 +833,7 @@ fn start_session_blocking(
             load_session: true,
             resume_session: true,
             capabilities: Default::default(),
+            sign_in_methods: Vec::new(),
         };
         let (commands, receiver) = std_mpsc::channel();
         let agent_id = launch.agent_id.clone();
@@ -882,6 +964,7 @@ fn probe_options_blocking(
             load_session: true,
             resume_session: true,
             capabilities: Default::default(),
+            sign_in_methods: Vec::new(),
         };
         return Ok(AgentOptions::new(
             &identity,
@@ -1153,12 +1236,73 @@ fn chunk_text(update: &Value) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+#[derive(Clone, Default)]
+struct AnnouncedCall {
+    title: Option<String>,
+    kind: Option<&'static str>,
+    input: Option<Value>,
+    locations: Option<Vec<String>>,
+}
+
+impl AnnouncedCall {
+    fn absorb(&mut self, update: &Value) {
+        let title = label(update.get("title"), "");
+        if !title.is_empty() {
+            self.title = Some(title);
+        }
+        if update.get("kind").is_some_and(|kind| !kind.is_null()) {
+            self.kind = Some(tool_kind(update));
+        }
+        if let Some(input) = bounded_json(update.get("rawInput")) {
+            self.input = Some(input);
+        }
+        if update.get("locations").is_some_and(Value::is_array) {
+            self.locations = Some(locations(update));
+        }
+    }
+}
+
+#[derive(Default)]
+struct AnnouncedCalls(VecDeque<(String, AnnouncedCall)>);
+
+impl AnnouncedCalls {
+    fn get(&self, call_id: &str) -> Option<&AnnouncedCall> {
+        self.0
+            .iter()
+            .find(|(id, _)| id == call_id)
+            .map(|(_, call)| call)
+    }
+
+    fn note(&mut self, call_id: &str, update: &Value) {
+        let at = self.0.iter().position(|(id, _)| id == call_id);
+        if matches!(
+            tool_status(update),
+            Some(TurnItemLifecycleStatus::Completed | TurnItemLifecycleStatus::Failed)
+        ) {
+            if let Some(at) = at {
+                self.0.remove(at);
+            }
+            return;
+        }
+        let at = at.unwrap_or_else(|| {
+            if self.0.len() >= MAX_TOOL_ITEMS_PER_TURN {
+                self.0.pop_front();
+            }
+            self.0
+                .push_back((call_id.to_string(), AnnouncedCall::default()));
+            self.0.len() - 1
+        });
+        self.0[at].1.absorb(update);
+    }
+}
+
 #[derive(Default)]
 pub(in crate::runtime_threads) struct ExternalProjection {
     message: Option<TurnItemRecord>,
     reasoning: Option<TurnItemRecord>,
     tools: HashMap<String, TurnItemRecord>,
     tool_items: usize,
+    calls: AnnouncedCalls,
     plan: Option<TurnItemRecord>,
     title: Option<String>,
     failure: Option<String>,
@@ -1599,11 +1743,12 @@ impl RuntimeThreadManager {
 
     pub(super) async fn start_external_turn(
         &self,
-        thread: ThreadRecord,
+        mut thread: ThreadRecord,
         mut req: StartTurnRequest,
         input_source: &RuntimeTurnInputSource,
         reserved_turn_id: Option<&str>,
         mut prompt: String,
+        held_to_ask: ask_ceiling::HeldTurn,
     ) -> Result<(TurnRecord, bool)> {
         anyhow::ensure!(
             matches!(input_source, RuntimeTurnInputSource::ExternalUser),
@@ -1651,22 +1796,7 @@ impl RuntimeThreadManager {
             .clone()
             .ok_or_else(|| anyhow!("thread {} has no external executor", thread.id))?;
         executor.validate()?;
-        let policy =
-            if req.mode.is_some() || req.permission_posture.is_some() || req.auto_approve.is_some()
-            {
-                runtime_policy_with_overrides(
-                    &thread,
-                    req.mode.as_deref(),
-                    req.permission_posture.as_deref(),
-                    req.auto_approve,
-                )?
-            } else {
-                RuntimePolicyProjection::from_persisted(
-                    &thread.mode,
-                    thread.permission_posture.as_deref(),
-                    thread.auto_approve,
-                )
-            };
+        let policy = requested_policy(&thread, &req)?;
         let operation = match req.operation_key.as_deref() {
             Some(operation_key) => {
                 validate_runtime_turn_operation_key(operation_key)?;
@@ -1703,6 +1833,9 @@ impl RuntimeThreadManager {
             }
             None => None,
         };
+        let (held, require_mode) = self.hold_external_policy(policy).await?;
+        held.check_unattended(thread.origin, policy)?;
+        let policy = held.policy;
         if take_user_command(&mut req, &mut prompt)?.is_some() {
             return Err(refuse(
                 refusal::UNSUPPORTED_CONTROL,
@@ -1834,6 +1967,8 @@ impl RuntimeThreadManager {
             cancel: cancel.clone(),
             persisted: persisted_rx,
         });
+        active.record_ask_ceiling(&thread.id, held_to_ask);
+        thread.automatic_turns_ask |= held_to_ask.ask;
         let manager = self.clone();
         let plan_mode = policy.mode == codewhale_config::AppMode::Plan;
         let permission = policy.permission;
@@ -1862,6 +1997,7 @@ impl RuntimeThreadManager {
                         "Thread executor changed while preparing the turn; retry"
                     );
                     current.latest_turn_id = Some(persisted_turn.id.clone());
+                    current.automatic_turns_ask |= persisted_thread.automatic_turns_ask;
                     current.updated_at = now;
                     store.save_thread(&current)
                 })();
@@ -1908,6 +2044,7 @@ impl RuntimeThreadManager {
                 text: prompt,
                 permission,
                 plan: plan_mode,
+                require_mode,
                 signals: signals.clone(),
                 cancel,
             });
@@ -1929,6 +2066,7 @@ impl RuntimeThreadManager {
             .await
             .context("external turn worker ended before acceptance")?
             .map_err(anyhow::Error::msg)?;
+        self.announce_held_policy(&turn, &held).await;
         Ok((turn, false))
     }
 
@@ -1984,7 +2122,12 @@ impl RuntimeThreadManager {
                         PermissionAnswer::Cancelled
                     } else {
                         self.bridge_external_permission(
-                            &thread, &turn_id, permission, plan_mode, &params,
+                            &thread,
+                            &turn_id,
+                            permission,
+                            plan_mode,
+                            &projection.calls,
+                            &params,
                         )
                         .await
                     };
@@ -2162,6 +2305,7 @@ impl RuntimeThreadManager {
                 let Some(call_id) = bounded_id(update.get("toolCallId")) else {
                     return Ok(());
                 };
+                projection.calls.note(&call_id, update);
                 self.close_streaming_item(
                     thread_id,
                     turn_id,
@@ -2224,6 +2368,7 @@ impl RuntimeThreadManager {
             }
             Some("tool_call_update") => {
                 if let Some(call_id) = bounded_id(update.get("toolCallId")) {
+                    projection.calls.note(&call_id, update);
                     self.update_external_tool(thread_id, turn_id, projection, &call_id, update)
                         .await?;
                 }
@@ -2401,6 +2546,7 @@ impl RuntimeThreadManager {
         turn_id: &str,
         permission: ApprovalMode,
         plan_mode: bool,
+        calls: &AnnouncedCalls,
         params: &Value,
     ) -> PermissionAnswer {
         let accepting = self
@@ -2421,16 +2567,25 @@ impl RuntimeThreadManager {
             .unwrap_or_default();
         let tool = params.get("toolCall").cloned().unwrap_or(Value::Null);
         let tool_call_id = bounded_id(tool.get("toolCallId"));
-        let title = label(tool.get("title"), "The agent wants to use a tool");
-        let kind = tool_kind(&tool);
-        let paths = locations(&tool);
+        let requested_paths = locations(&tool);
         let permission_paths = tool
             .get("locations")
             .and_then(Value::as_array)
-            .filter(|all| all.len() == paths.len())
-            .map(|_| paths.as_slice())
+            .filter(|all| all.len() == requested_paths.len())
+            .map(|_| requested_paths.as_slice())
             .unwrap_or_default();
-        let input = bounded_json(tool.get("rawInput"));
+        let mut shown = tool_call_id
+            .as_deref()
+            .and_then(|call_id| calls.get(call_id))
+            .cloned()
+            .unwrap_or_default();
+        shown.absorb(&tool);
+        let title = shown
+            .title
+            .unwrap_or_else(|| "The agent wants to use a tool".to_string());
+        let kind = shown.kind.unwrap_or("other");
+        let paths = shown.locations.unwrap_or_default();
+        let input = shown.input;
         let options = permission_options(params);
         let option_names: Vec<Value> = options
             .iter()
@@ -2441,7 +2596,7 @@ impl RuntimeThreadManager {
             thread,
             permission,
             plan_mode,
-            kind,
+            tool_kind(&tool),
             permission_paths,
             &options,
         )
@@ -3054,6 +3209,28 @@ mod tests {
             bounded_json(Some(&forged)),
             Some(serde_json::json!({ "query": "rust" }))
         );
+    }
+
+    #[test]
+    fn announced_calls_merge_updates_until_they_finish_and_stay_bounded() {
+        let mut calls = AnnouncedCalls::default();
+        calls.note("run", &json!({ "title": "bash", "kind": "execute" }));
+        calls.note(
+            "run",
+            &json!({ "title": null, "kind": null, "rawInput": { "command": "ls" } }),
+        );
+        let call = calls.get("run").expect("an open call");
+        assert_eq!(call.title.as_deref(), Some("bash"));
+        assert_eq!(call.kind, Some("execute"));
+        assert_eq!(call.input, Some(json!({ "command": "ls" })));
+        calls.note("run", &json!({ "status": "completed" }));
+        assert!(calls.get("run").is_none(), "a finished call is forgotten");
+        for index in 0..=MAX_TOOL_ITEMS_PER_TURN {
+            calls.note(&index.to_string(), &json!({ "title": "next" }));
+        }
+        assert_eq!(calls.0.len(), MAX_TOOL_ITEMS_PER_TURN);
+        assert!(calls.get("0").is_none(), "the oldest call makes room");
+        assert!(calls.get(&MAX_TOOL_ITEMS_PER_TURN.to_string()).is_some());
     }
 
     #[test]

@@ -440,9 +440,7 @@ fn format_status(app: &App, locale: Locale, account: &Result<bool, String>) -> S
             let _ = writeln!(out, "  - {warning}");
         }
     }
-    let handoff_path = app
-        .workspace
-        .join(codewhale_engine::prompts::HANDOFF_RELATIVE_PATH);
+    let handoff_present = codewhale_engine::prompts::open_handoff_file(&app.workspace).is_some();
     let _ = writeln!(
         out,
         "- {}: {} {}, {} {}",
@@ -454,7 +452,7 @@ fn format_status(app: &App, locale: Locale, account: &Result<bool, String>) -> S
             copy.disabled
         },
         copy.handoff_label,
-        if handoff_path.exists() {
+        if handoff_present {
             copy.present
         } else {
             copy.not_present
@@ -1175,6 +1173,42 @@ mod tests {
         assert!(body.contains("Legacy WHALE.md: ignored"));
         assert!(body.contains("WHALE.md is ignored"));
         assert!(!body.contains("legacy instructions"));
+    }
+
+    #[test]
+    fn constitution_manager_reports_a_regular_relay_file() {
+        for relative in [None, Some(".codewhale"), Some(".deepseek")] {
+            let tmp = tempdir().expect("tempdir");
+            if let Some(directory) = relative {
+                let parent = tmp.path().join(directory);
+                std::fs::create_dir(&parent).expect("create relay directory");
+                std::fs::write(parent.join("handoff.md"), "relay body").expect("write relay");
+            }
+            let mut app = test_app_with_workspace(tmp.path().to_path_buf());
+            app.ui_locale = Locale::En;
+
+            open_manager(&mut app, false, Ok(false));
+            let body = pop_pager_body(&mut app);
+            assert_eq!(body.contains("handoff present"), relative.is_some());
+            assert_eq!(body.contains("handoff not present"), relative.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn constitution_manager_does_not_report_a_linked_relay_file() {
+        let tmp = tempdir().expect("tempdir");
+        let outside = tempdir().expect("outside");
+        let target = outside.path().join("handoff.md");
+        std::fs::write(&target, "separate text").expect("write target");
+        let parent = tmp.path().join(".codewhale");
+        std::fs::create_dir(&parent).expect("create relay directory");
+        std::os::unix::fs::symlink(&target, parent.join("handoff.md")).expect("link relay");
+        let mut app = test_app_with_workspace(tmp.path().to_path_buf());
+        app.ui_locale = Locale::En;
+
+        open_manager(&mut app, false, Ok(false));
+        assert!(pop_pager_body(&mut app).contains("handoff not present"));
     }
 
     #[test]

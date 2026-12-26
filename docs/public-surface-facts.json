@@ -128,25 +128,160 @@
       "load_skill"
     ],
     "schemas": {
-      "read": [
-        "path",
-        "offset?",
+      "agent": [
+        "action",
+        "agent_id?",
+        "agent_ids?",
+        "all_parked?",
+        "allowed_tools?",
+        "body?",
+        "channel?",
+        "coordination_contracts?",
+        "count?",
+        "cwd?",
+        "deliverables?",
+        "detached?",
+        "detail?",
+        "exact_files?",
+        "expected_artifact?",
+        "fork?",
+        "fork_context?",
+        "goal?",
+        "include_status?",
         "limit?",
-        "max_bytes?",
-        "pages?"
-      ],
-      "write": [
-        "path",
-        "content"
-      ],
-      "edit": [
-        "path",
-        "edits"
+        "mentions?",
+        "mentions_only?",
+        "message?",
+        "model?",
+        "model_strength?",
+        "name?",
+        "offset?",
+        "profile?",
+        "prompt?",
+        "reason?",
+        "resume_from?",
+        "shards?",
+        "since?",
+        "thinking?",
+        "threads?",
+        "timeout_secs?",
+        "title?",
+        "type?",
+        "until?",
+        "verbose?",
+        "worker_tasks?",
+        "worktree?",
+        "write_authority?",
+        "write_roots?"
       ],
       "bash": [
         "command",
-        "timeout?"
+        "background?",
+        "cwd?",
+        "description?",
+        "justification?",
+        "read_only?",
+        "sandbox_permissions?",
+        "skill_script?",
+        "timeout?",
+        "timeout_s?"
+      ],
+      "create_goal": [
+        "objective",
+        "token_budget?"
+      ],
+      "edit": [
+        "edits",
+        "path",
+        "dry_run?",
+        "expected_hash?"
+      ],
+      "execute_tools": [
+        "code"
+      ],
+      "file_search": [
+        "query",
+        "exclude?",
+        "extensions?",
+        "limit?",
+        "path?",
+        "replace_default_excludes?"
+      ],
+      "get_goal": [],
+      "grep_files": [
+        "pattern",
+        "case_insensitive?",
+        "context_lines?",
+        "exclude?",
+        "include?",
+        "max_results?",
+        "mode?",
+        "path?",
+        "replace_default_excludes?"
+      ],
+      "list_dir": [
+        "path?"
+      ],
+      "load_skill": [
+        "include_external?",
+        "name?",
+        "query?"
+      ],
+      "present": [
+        "files",
+        "note?"
+      ],
+      "read": [
+        "path",
+        "column?",
+        "expected_hash?",
+        "limit?",
+        "max_bytes?",
+        "offset?",
+        "pages?"
+      ],
+      "task_shell_wait": [
+        "cancel?",
+        "command?",
+        "gate?",
+        "task_id?",
+        "task_ids?",
+        "timeout_ms?",
+        "until?",
+        "wait?"
+      ],
+      "todo_write": [
+        "todos"
+      ],
+      "tool_search": [
+        "query",
+        "match?",
+        "max_results?"
+      ],
+      "update_goal": [
+        "status",
+        "advisory?",
+        "blocker?",
+        "evidence?",
+        "progress?",
+        "verification?"
+      ],
+      "write": [
+        "content",
+        "path",
+        "dry_run?",
+        "expected_hash?",
+        "line_ending?"
       ]
+    },
+    "schemaDefaults": {
+      "task_shell_wait": {
+        "wait": false
+      },
+      "tool_search": {
+        "match": "bm25",
+        "max_results": 4
+      }
     },
     "deferred": {
       "Web": [
@@ -174,6 +309,7 @@
     },
     "sources": [
       "docs/TOOL_SURFACE.md",
+      "scripts/measure-runtime-contract.py",
       "docs/RUNTIME_SIMPLIFICATION_DESIGN.md",
       "crates/engine/src/core/engine/tool_catalog.rs",
       "crates/engine/src/tools/registry.rs",

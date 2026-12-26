@@ -1,6 +1,7 @@
 import type { CapabilityClaim, CapabilityContext } from "../capabilities";
 import { showsReleasedText, sourcePlacement } from "../docs-release";
-import { FEATURE_CATALOGUE, type Feature } from "../features";
+import toolFacts from "../../data/tool-schemas.generated.json";
+import { compareVersions, FEATURE_CATALOGUE, type Feature } from "../features";
 import type { LocalizedText } from "./vocabulary";
 
 export interface ToolRow {
@@ -12,23 +13,26 @@ export interface ToolRow {
 
 export const EAGER_SET_CLAIM = { feature: "present-handoff" } as const;
 
-const READ_BYTE_LIMIT = { feature: "read-byte-limit" } as const;
+const schemaRows = Object.entries(toolFacts.schemas).map(([name, fields]) => {
+  const inputs = fields.join(" · ");
+  return { name, detail: { en: inputs, zh: inputs } };
+});
 
 export const TOOLS_COPY = {
   metaTitle: { en: "Built-in tools · Codewhale Docs", zh: "内置工具 · Codewhale 文档" },
   metaDescription: { en: "Core tools, on-demand discovery, and tool names in saved transcripts.", zh: "核心工具、按需发现，以及已保存会话记录中的工具名称。" },
   title: { en: "Built-in tools", zh: "内置工具" },
-  lead: { en: "In the published release, every session starts with thirteen native tools for reading, editing, running commands, and delegating, plus tool_search. Codewhale loads specialized tools only when a task needs them, and your mode and approval setting still apply to all of them.", zh: "在已发布版本中，每个会话一开始就带着十三个原生工具，用于阅读、修改、运行命令和委派任务，外加 tool_search。专用工具只在任务需要时才加载，而你的模式和审批设置对所有工具都同样有效。" },
-  leadSource: { en: "Every session starts with twelve native tools for reading, editing, running commands, and delegating, plus one discovery tool: execute_tools in code mode, or tool_search where code mode is off or not offered.", zh: "每个会话一开始就带着十二个原生工具，用于阅读、修改、运行命令和委派任务，外加一个发现工具：代码模式下是 execute_tools，代码模式关闭或不提供时是 tool_search。" },
+  lead: { en: "Codewhale starts with tools for common tasks and loads specialized tools on demand. Mode and approval settings apply to both.", zh: "Codewhale 启动时提供常用工具，并按需加载专用工具。两者均受模式和审批设置约束。" },
+  inputGuide: { en: "A question mark marks an optional input. Some actions require additional fields.", zh: "问号表示可选参数。部分操作需要额外的参数。" },
+  leadSource: { en: "A default Work session starts with twelve native tools for reading, editing, running commands, and delegating, plus one discovery tool: execute_tools in code mode, or tool_search where code mode is off or not offered.", zh: "默认工作模式下，会话一开始就带着十二个原生工具，用于阅读、修改、运行命令和委派任务，外加一个发现工具：代码模式下是 execute_tools，代码模式关闭或不提供时是 tool_search。" },
   reference: { en: "Tool contract and design rationale", zh: "工具约定与设计说明" },
   rows: [
-    { name: "read", detail: { en: "path · offset? · limit? · pages?", zh: "path · offset? · limit? · pages?" }, until: READ_BYTE_LIMIT },
-    { name: "read", detail: { en: "path · offset? · limit? · max_bytes? · pages?", zh: "path · offset? · limit? · max_bytes? · pages?" }, capability: READ_BYTE_LIMIT },
+    { name: "read", detail: { en: "path · offset? · limit? · pages?", zh: "path · offset? · limit? · pages?" } },
     { name: "write", detail: { en: "path · content", zh: "path · content" } },
     { name: "edit", detail: { en: "path · edits", zh: "path · edits" } },
     { name: "list_dir", detail: { en: "List a workspace directory.", zh: "列出工作区目录。" } },
     { name: "file_search", detail: { en: "Find workspace files by name, path, or glob pattern.", zh: "按文件名、路径或 glob 通配模式查找工作区文件。" } },
-    { name: "bash", detail: { en: "command · timeout?", zh: "command · timeout?" } },
+    { name: "bash", detail: { en: "Run a command. Set background to true for a task ID, then use task_shell_wait to wait or cancel.", zh: "运行命令。将 background 设为 true 即可获得任务 ID，再用 task_shell_wait 等待或取消任务。" } },
     { name: "agent", detail: { en: "Delegate work to child agents.", zh: "把工作委派给子 Agent。" } },
     { name: "todo_write", detail: { en: "Replace the task list with content and status entries.", zh: "用包含内容与状态的条目替换任务列表。" } },
     { name: "create_goal · get_goal · update_goal", detail: { en: "Create, inspect and update the active goal.", zh: "创建、查看与更新当前目标。" } },
@@ -54,6 +58,7 @@ export const TOOLS_COPY = {
   metaDescription: LocalizedText;
   title: LocalizedText;
   lead: LocalizedText;
+  inputGuide: LocalizedText;
   reference: LocalizedText;
   leadSource: LocalizedText;
   rows: ToolRow[];
@@ -66,9 +71,12 @@ export const TOOLS_COPY = {
 
 export function toolRowsFor(context: CapabilityContext, features: readonly Feature[] = FEATURE_CATALOGUE.features): { body: ToolRow[]; source: ToolRow[]; released: boolean } {
   const placement = (row: ToolRow) => (row.capability ? sourcePlacement(row.capability, context, features) : "body");
+  const version = context.release && compareVersions(toolFacts.version, context.release.version);
+  const body = TOOLS_COPY.rows.filter((row) => (row.capability ? placement(row) === "body" : showsReleasedText(row.until, context, features)));
+  const source = TOOLS_COPY.rows.filter((row) => row.capability && placement(row) === "source");
   return {
-    body: TOOLS_COPY.rows.filter((row) => (row.capability ? placement(row) === "body" : showsReleasedText(row.until, context, features))),
-    source: TOOLS_COPY.rows.filter((row) => row.capability && placement(row) === "source"),
+    body: version !== null && version <= 0 ? body.map((row) => schemaRows.find(({ name }) => row.name === name) ?? row) : body,
+    source: version !== null && version > 0 ? [...schemaRows, ...source] : source,
     released: showsReleasedText(EAGER_SET_CLAIM, context, features),
   };
 }

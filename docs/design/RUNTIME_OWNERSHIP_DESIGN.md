@@ -382,8 +382,8 @@ Turn admission and standalone TUI/CLI ownership are not added in this PR.
 
 One process holds the workspace kernel lease across stores that use the same
 private lease-state root. Scopes in that process share counted acquisitions.
-This PR does not serialize distinct in-process engines or add leases to
-standalone TUI/CLI drivers. Existing watchers of an admitted owner share its
+The drive lease leaves distinct in-process engines independent. Native Git
+checkout mutations use an additional operation lock described in §12. Existing watchers of an admitted owner share its
 held scope and retain their token-intent restrictions.
 
 ### Why the lease unit is the workspace, not the store
@@ -434,8 +434,7 @@ owner's held scope and do not acquire another operating-system lease.
   holder (pid, client label, store root, age). The holder must close or release
   its scope before another process can drive; existing observers may attach
   watch-only to that owner. This PR does not add a forced takeover command.
-- **Where it lives**: one small module in the TUI crate beside the store
-   process-owner lock, taking only `&Path` (workspace) + holder facts.
+- The shared lock implementation lives in `crates/runtime/src/workspace_lease.rs`.
 
 ### Admission points
 
@@ -467,3 +466,31 @@ The lease is orthogonal to the topology phases: A/C decide *where history
    lives*, the lease decides *who may write*, B's lifecycle machinery remains
    optional. Combined semantics: anyone can watch; history converges by
    domain; one driver per workspace at a time.
+
+
+## 12. Coordinating native writes to a Git checkout
+
+Run `Git` with `{"action":"status"}` and no path to get the checkout inventory
+when Git supports it. The current checkout appears first alongside up to 12
+other registrations. Git provides branch names and administrative lock flags.
+The engine only checks the current checkout for changes. Unknown dirty state
+in a sibling is reported as null. Behind counts use local tracking refs and
+can be out of date. Check the branch and revisions before editing.
+
+Native write, edit and patch operations queue by checkout in one process.
+Processes sharing a private state directory also take an exclusive
+`.writer` lock before checking file contents. Patches acquire their checkout
+locks in sorted order. Each lock lasts through the write or rollback, including
+a background write finishing after cancellation. Contention or unavailable
+locking stops the operation. Re-read affected files before retrying.
+Only stage your own hunks.
+
+The last recorded session fingerprint, operation and acquisition time are
+diagnostic. The operating system releases the lock on close or process exit.
+A stale record never authorizes replacing a lock file or deleting a checkout.
+
+Shell commands, external editors, Git staging, non-Git folders and clients
+with separate state directories can still race. Use separate worktrees for
+independent writers. A shared Cargo build cache can reduce duplicate
+compilation, but parallel builds may wait for the same target directory.
+Keep build artifacts outside the checkout and coordinate builds separately.

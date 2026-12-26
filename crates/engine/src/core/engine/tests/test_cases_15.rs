@@ -454,8 +454,6 @@ fn turn_metadata_surfaces_goal_budget_only_while_goal_active() {
         ..Default::default()
     };
     let (mut engine, _handle) = Engine::new(config, &Config::default());
-    // Even with session usage recorded, the per-turn block must not surface
-    // it: totals/cache figures are UI telemetry, not model steering signal.
     engine.session.total_usage.add(&Usage {
         input_tokens: 1_200,
         output_tokens: 300,
@@ -483,7 +481,11 @@ fn turn_metadata_surfaces_goal_budget_only_while_goal_active() {
         text.contains("Active goal token budget: 2000"),
         "goal budget should be model-visible: {text}"
     );
-    // Usage/time deltas, rates, and continuation counts are telemetry.
+    assert!(text.contains("1000 used, 1000 remaining"), "{text}");
+    assert!(
+        text.contains("1500 reported tokens, estimated cost unknown"),
+        "{text}"
+    );
     for telemetry in [
         "Session token usage:",
         "cache hits",
@@ -778,8 +780,9 @@ async fn interrupted_turn_names_surviving_background_shell_jobs() {
 /// R6 injection-size regression: the per-turn `<turn_meta>` block, built
 /// (never sent) from the same snapshot path production uses. The context
 /// estimate and compaction posture brought the measured block to 396 bytes
-/// on macOS on 2026-11-01. The ceiling retains the 10% growth allowance.
-const TURN_META_BYTE_CEILING: usize = 436;
+/// on macOS on 2026-11-01. Budget another 128 bytes for spend and remaining
+/// tokens and 144 bytes for the scratch path and its constraints.
+const TURN_META_BYTE_CEILING: usize = 436 + 128 + 144;
 
 #[test]
 fn turn_meta_block_stays_within_measured_ceiling() {

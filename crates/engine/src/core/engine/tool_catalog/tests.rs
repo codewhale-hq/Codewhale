@@ -1369,3 +1369,141 @@ fn codemode_suggestions_suppress_unrelated_filler_matches_and_keep_real_typos() 
         vec!["grep_files".to_string()]
     );
 }
+
+#[test]
+fn discovery_uses_live_examples_without_changing_the_pinned_head() {
+    use crate::tools::{
+        ToolContext, ToolRegistry, automation::AutomationTool, github::GithubTool,
+        terminal_session::TerminalRunTool, web_tool::WebTool,
+    };
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = ToolContext::new(dir.path());
+    context
+        .features
+        .enable(codewhale_runtime::features::Feature::ShellTool);
+    let mut registry = ToolRegistry::new(context);
+    registry.register(Arc::new(WebTool::new("Web")));
+    registry.register(Arc::new(GithubTool::new("github")));
+    registry.register(Arc::new(AutomationTool::new("automation")));
+    registry.register(Arc::new(TerminalRunTool));
+    let mut catalog = registry.to_api_tools_with_cache(true);
+    apply_native_tool_deferral(&mut catalog, &HashSet::new());
+    catalog.push(super::tool_search_tool());
+    let initial = initial_active_tools(&catalog);
+    let head = super::active_tools_for_step(&catalog, &initial);
+    let before = serde_json::to_vec(&head).unwrap();
+    assert_eq!(head.len(), 1);
+    for (query, name) in [
+        ("search the web", "Web"),
+        ("github issue", "github"),
+        ("schedule automation", "automation"),
+        ("terminal", "terminal_run"),
+    ] {
+        let mut cache = ToolActivationCache::default();
+        let mut active = initial.clone();
+        let result = super::execute_tool_search_measured_for_mode(
+            Some(&registry),
+            &json!({"query": query}),
+            &catalog,
+            AppMode::Agent,
+            &mut active,
+            &mut cache,
+            &mut |names| ToolActivationCache::test_measure(&catalog, names),
+        )
+        .unwrap();
+        let content: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        let detail = content["details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == name)
+            .unwrap_or_else(|| panic!("{query}: {content}"));
+        let definition = catalog.iter().find(|tool| tool.name == name).unwrap();
+        assert!(super::deferred_first_call_matches_schema(
+            definition,
+            &detail["example"]
+        ));
+        assert!(detail["estimated_schema_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(detail["surface"], "Work catalog");
+        assert!(detail["purpose"].is_string());
+        assert!(detail["capabilities"].is_array());
+        let spec = registry.get(name).unwrap();
+        assert_eq!(
+            detail["example_approval"],
+            format!("{:?}", spec.approval_requirement_for(&detail["example"]))
+        );
+        if name == "automation" {
+            assert_eq!(detail["default_approval"], "Required");
+            assert_eq!(detail["example_approval"], "Auto");
+        }
+        let after = super::active_tools_for_step(&catalog, &active);
+        assert_eq!(before, serde_json::to_vec(&after[..head.len()]).unwrap());
+        assert!(after.iter().any(|entry| entry.name == name));
+    }
+}
+
+#[test]
+fn discovery_explains_missing_tools_and_respects_the_mode_and_child_surface() {
+    use crate::tools::{ToolContext, ToolRegistry};
+    let mut catalog = vec![tool("read"), tool("terminal_run")];
+    catalog[1].defer_loading = Some(true);
+    let mut active = initial_active_tools(&catalog);
+    let mut cache = ToolActivationCache::default();
+    for (query, reason) in [
+        ("terminal", "Plan"),
+        ("mcp_missing", "/mcp"),
+        ("scratch", "scratch path"),
+    ] {
+        let result = super::execute_tool_search_measured_for_mode(
+            None,
+            &json!({"query":query}),
+            &catalog,
+            AppMode::Plan,
+            &mut active,
+            &mut cache,
+            &mut |names| ToolActivationCache::test_measure(&catalog, names),
+        )
+        .unwrap();
+        let content: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(content["tool_references"], json!([]));
+        assert!(
+            content["note"].as_str().unwrap().contains(reason),
+            "{content}"
+        );
+        assert_eq!(cache.names().count(), 0);
+        assert!(!active.contains("terminal_run"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = ToolContext::new(dir.path());
+    context.tool_authority = Some(std::sync::Arc::new(
+        serde_json::from_value(json!({
+            "schema_version":1,"owner":"scout","authority":"read_only"
+        }))
+        .unwrap(),
+    ));
+    let registry = ToolRegistry::new(context);
+    let result = super::describe_tools_in_session(
+        &json!({"mode":"search","query":"read"}),
+        &catalog[..1],
+        Some(&registry),
+        Some(AppMode::Agent),
+    )
+    .unwrap();
+    let content: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(
+        content["tools"][0]["details"]["surface"],
+        "Read-only worker catalog"
+    );
+    assert!(!result.content.contains("terminal_run"));
+    let mut mcp = tool("mcp_public_read");
+    mcp.input_schema = json!({"type":"object","properties":{"path":{"type":"string","default":"private value"}},"required":["path"]});
+    let result = super::describe_tools_for_program(
+        &json!({"mode":"search","query":"mcp_public_read"}),
+        &[mcp],
+    )
+    .unwrap();
+    assert!(result.content.contains("untrusted"));
+    assert!(!result.content.contains("private value"));
+}

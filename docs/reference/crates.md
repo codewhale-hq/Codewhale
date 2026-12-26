@@ -23,6 +23,7 @@ fit together is in [Architecture](../ARCHITECTURE.md).
 | `codewhale-error-taxonomy` | `crates/error-taxonomy` | Shared error categories, severities, and envelopes for Codewhale |
 | `codewhale-execpolicy` | `crates/execpolicy` | Execution policy and approval model for Codewhale |
 | `codewhale-hooks` | `crates/hooks` | Webhook and notification delivery support for Codewhale |
+| `codewhale-integrations` | `crates/integrations` | Third-party harness integrations (DeepSeek Harness) split out of the terminal UI |
 | `codewhale-lane` | `crates/lane` | Lane registry and Runtime backends for Codewhale workflow instances |
 | `codewhale-localization` | `crates/localization` | Localization registry for Codewhale's user-facing strings. |
 | `codewhale-lsp` | `crates/lsp` | Codewhale language server client and diagnostics |
@@ -49,7 +50,6 @@ fit together is in [Architecture](../ARCHITECTURE.md).
 | `codewhale-tools` | `crates/tools` | Tool invocation lifecycle, schema validation, and scheduler parallelism for Codewhale |
 | `codewhale-tui` | `crates/tui` | Terminal UI for open-source and open-weight coding models |
 | `codewhale-tui-clipboard` | `crates/tui-clipboard` | Clipboard text, rich-paste and image handling split out of the Codewhale terminal UI |
-| `codewhale-integrations` | `crates/integrations` | Third-party harness integrations (DeepSeek Harness) split out of the terminal UI |
 | `codewhale-tui-kit` | `crates/tui-kit` | Terminal rendering kit for Codewhale: markdown, diff, text, scrolling, paste and link helpers. |
 | `codewhale-tui-persistence` | `crates/tui-persistence` | Dedicated persistence actor for session save and checkpoint I/O, split out of the Codewhale terminal UI |
 | `codewhale-tui-support` | `crates/tui-support` | Terminal-independent support utilities split out of the Codewhale terminal UI |

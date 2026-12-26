@@ -35,7 +35,7 @@ export default async function ToolsPage({ params }: { params: Promise<{ locale: 
     <section className="space-y-10">
       <section id="overview" className="scroll-mt-32">
         <h1 className="font-display text-3xl mb-1">{t(TOOLS_COPY.title)}</h1>
-        <p className="text-ink-soft mt-3 leading-relaxed">{t(lead)}</p>
+        <p className="text-ink-soft mt-3 leading-relaxed">{t(lead)} {t(TOOLS_COPY.inputGuide)}</p>
         <Link href={referenceUrl} className="body-link">
           {t(TOOLS_COPY.reference)}
         </Link>
@@ -45,7 +45,7 @@ export default async function ToolsPage({ params }: { params: Promise<{ locale: 
         <section id="in-source" className="scroll-mt-32" data-release-scope="source">
           <h2 className="font-display text-2xl mb-1">{getChrome(locale).stateInSource}</h2>
           <p className="text-ink-soft mt-3 leading-relaxed">{renderInline(getDocsShell(locale).sourceLead, locale)}</p>
-          <p className="text-ink-soft mt-3 leading-relaxed">{t(TOOLS_COPY.leadSource)}</p>
+          {released && <p className="text-ink-soft mt-3 leading-relaxed">{t(TOOLS_COPY.leadSource)}</p>}
           {grid(sourceRows)}
         </section>
       )}

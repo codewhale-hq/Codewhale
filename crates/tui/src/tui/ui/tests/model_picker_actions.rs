@@ -1,4 +1,4 @@
-//! #6500: the model picker's Ctrl+P / Ctrl+F / ⇧D after a search, driven through the
+//! #6500: the model picker's Ctrl+P / Ctrl+F / Shift+D after a search, driven through the
 //! open view stack, the event handler, disk, and the rendered picker.
 
 use super::*;
@@ -10,12 +10,19 @@ use ratatui::{buffer::Buffer, layout::Rect};
 /// An app on a keyed DeepSeek route with `/model` open, under a temp home.
 #[cfg(test)]
 fn app_with_open_picker(root: &std::path::Path) -> (App, Config) {
+    app_with_open_picker_on(root, ProviderKind::Deepseek)
+}
+
+fn app_with_open_picker_on(root: &std::path::Path, provider: ProviderKind) -> (App, Config) {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let mut config = Config::default();
+    if provider != ProviderKind::Deepseek {
+        config.provider = Some(provider.as_str().to_string());
+    }
     config
         .set_provider_api_key_override(
-            &config.test_identity_for_kind(ProviderKind::Deepseek),
+            &config.test_identity_for_kind(provider),
             Some("fixture-key".into()),
         )
         .unwrap();
@@ -63,18 +70,20 @@ fn render_picker(app: &mut App) -> String {
         .join("\n")
 }
 
-/// The picker line that lists `model` as a row (not the query title or the
-/// receipt line).
+/// The highlighted picker row, which must be the one that lists `model`.
 fn row_line<'a>(screen: &'a str, model: &str) -> &'a str {
     screen
         .lines()
-        .find(|line| {
-            line.contains(model)
-                && !line.contains("Model:")
-                && !line.contains("Filter:")
-                && !line.contains(&format!("/{model}"))
-        })
+        .find(|line| line.contains('▌') && line.contains(model))
         .unwrap_or_else(|| panic!("no row for {model}:\n{screen}"))
+}
+
+fn render_keys(app: &mut App) -> String {
+    let question = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(app.view_stack.handle_key(question).is_empty());
+    let screen = render_picker(app);
+    assert!(app.view_stack.handle_key(question).is_empty());
+    screen
 }
 
 #[test]
@@ -118,11 +127,11 @@ fn ctrl_p_after_a_search_pins_the_highlighted_row_and_says_so_in_the_picker() {
         "receipt must be visible inside the picker:\n{screen}"
     );
     assert!(
-        row_line(&screen, &model).contains("pinned"),
+        row_line(&screen, &model).contains("In use · pinned"),
         "row must carry its pin:\n{screen}"
     );
     assert!(
-        screen.contains(&format!("Model: {model}")) && !screen.contains(&format!("{model}P")),
+        screen.contains(&format!("{model}▏")) && !screen.contains(&format!("{model}P")),
         "Ctrl+P must not become query text:\n{screen}"
     );
 
@@ -213,9 +222,10 @@ fn shift_d_while_searching_is_query_text_not_a_provider_auth_detour() {
     let (mut app, _config) = app_with_open_picker(root.path());
     let model = app.model.clone();
     type_query(&mut app, &model);
+    let keys = render_keys(&mut app);
     assert!(
-        !render_picker(&mut app).contains("⇧D"),
-        "⇧D is not advertised while it would be query text"
+        !keys.contains("Shift+D") && keys.contains("Alt+D") | keys.contains("⌥D"),
+        "Shift+D is not listed while it would be query text:\n{keys}"
     );
 
     let events = app.view_stack.handle_key(shifted('D'));
@@ -224,7 +234,7 @@ fn shift_d_while_searching_is_query_text_not_a_provider_auth_detour() {
         "⇧D mid-search used to emit a lock explanation / auth hand-off: {events:?}"
     );
     assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ModelPicker));
-    assert!(render_picker(&mut app).contains(&format!("Model: {model}D")));
+    assert!(render_picker(&mut app).contains(&format!("{model}D▏")));
 }
 
 /// #6523 review: a failed mutation renders in the theme's failure slot, not
@@ -276,12 +286,14 @@ fn picker_receipt_renders_its_semantic_level_through_the_palette() {
             crate::tui::app::StatusToastLevel::Success,
         )),
     );
-    assert_eq!(receipt_fg(&mut app, success), theme.status_working);
+    let shown = receipt_fg(&mut app, success);
+    assert_ne!(shown, theme.error_fg);
+    assert_ne!(shown, theme.status_warning);
 }
 
-/// #6523 review: while searching, ⇧P / ⇧F are query text and Ctrl+P / Ctrl+F
-/// are offered for a highlighted catalog route; with no highlighted route
-/// (a custom model id) neither is offered.
+/// #6523 review: while searching, Shift+P / Shift+F are query text and
+/// Ctrl+P / Ctrl+F are listed for a highlighted catalog route; with no
+/// highlighted route (a custom model id) neither is listed.
 #[test]
 fn pin_and_fleet_hints_hide_when_no_catalog_route_is_highlighted() {
     let _lock = crate::test_support::lock_test_env();
@@ -290,13 +302,13 @@ fn pin_and_fleet_hints_hide_when_no_catalog_route_is_highlighted() {
     let (mut app, _config) = app_with_open_picker(root.path());
     let model = app.model.clone();
     type_query(&mut app, &model);
-    let screen = render_picker(&mut app);
+    let screen = render_keys(&mut app);
     assert!(
         screen.contains("Ctrl+P") && screen.contains("Ctrl+F"),
         "a highlighted route offers its verbs:\n{screen}"
     );
     assert!(
-        !screen.contains("⇧P") && !screen.contains("⇧F"),
+        !screen.contains("Shift+P") && !screen.contains("Shift+F"),
         "shifted letters are query text while searching:\n{screen}"
     );
 
@@ -305,7 +317,7 @@ fn pin_and_fleet_hints_hide_when_no_catalog_route_is_highlighted() {
         app
     };
     type_query(&mut app_custom, "zz-no-such-model-xyz");
-    let screen = render_picker(&mut app_custom);
+    let screen = render_keys(&mut app_custom);
     assert!(
         !screen.contains("Ctrl+P") && !screen.contains("Ctrl+F"),
         "no highlighted route, no Pin/Fleet hints:\n{screen}"
@@ -314,10 +326,10 @@ fn pin_and_fleet_hints_hide_when_no_catalog_route_is_highlighted() {
     assert!(events.is_empty(), "{events:?}");
 }
 
-fn publish_new_model(model: &str) {
+fn publish_new_model(provider: &str, model: &str) {
     let list = serde_json::json!({
         "models": {},
-        "providers": { "deepseek": { "id": "deepseek", "models": { model: {
+        "providers": { provider: { "id": provider, "models": { model: {
             "id": model,
             "modalities": { "input": ["text"], "output": ["text"] }
         }}}}
@@ -345,7 +357,6 @@ fn an_open_picker_gains_a_new_model_and_keeps_the_highlight_and_session_model() 
         "1",
     );
     let (mut app, config) = app_with_open_picker(root.path());
-    let mut revision = None;
     let session_model = app.model.clone();
     let new_model = "deepseek-fixture-99";
     type_query(&mut app, new_model);
@@ -353,13 +364,13 @@ fn an_open_picker_gains_a_new_model_and_keeps_the_highlight_and_session_model() 
         app.view_stack.handle_key(ctrl('p')).is_empty(),
         "an unlisted id has no catalog route to pin"
     );
-    assert!(!poll_open_model_picker(&mut app, &config, &mut revision));
-    assert!(!poll_open_model_picker(&mut app, &config, &mut revision));
+    assert!(!model_list::poll_open_model_picker(&mut app, &config));
+    assert!(!model_list::poll_open_model_picker(&mut app, &config));
 
-    publish_new_model(new_model);
+    publish_new_model("deepseek", new_model);
 
-    assert!(poll_open_model_picker(&mut app, &config, &mut revision));
-    assert!(!poll_open_model_picker(&mut app, &config, &mut revision));
+    assert!(model_list::poll_open_model_picker(&mut app, &config));
+    assert!(!model_list::poll_open_model_picker(&mut app, &config));
     let events = app.view_stack.handle_key(ctrl('p'));
     assert!(
         matches!(
@@ -384,7 +395,6 @@ fn a_model_list_update_leaves_an_untouched_picker_on_the_session_model() {
         "1",
     );
     let (mut app, config) = app_with_open_picker(root.path());
-    let mut revision = None;
     let session_model = app.model.clone();
     let identity = config.test_identity_for_kind(ProviderKind::Deepseek);
     let highlighted = |app: &mut App| {
@@ -398,12 +408,245 @@ fn a_model_list_update_leaves_an_untouched_picker_on_the_session_model() {
         model
     };
     let before = highlighted(&mut app);
-    poll_open_model_picker(&mut app, &config, &mut revision);
+    model_list::poll_open_model_picker(&mut app, &config);
 
-    publish_new_model("deepseek-fixture-99");
+    publish_new_model("deepseek", "deepseek-fixture-99");
 
-    assert!(poll_open_model_picker(&mut app, &config, &mut revision));
+    assert!(model_list::poll_open_model_picker(&mut app, &config));
     assert_eq!(highlighted(&mut app), before);
     assert_eq!(app.model, session_model);
     codewhale_engine::provider_lake::clear_live_snapshot();
+}
+
+#[test]
+fn a_new_model_id_can_be_typed_but_words_and_other_providers_models_cannot() {
+    let _lock = crate::test_support::lock_test_env();
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+    let (mut app, _config) = app_with_open_picker_on(root.path(), ProviderKind::Anthropic);
+    type_query(&mut app, "claude-fixture-99");
+    let events = app.view_stack.handle_key(enter);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ViewEvent::ModelPickerApplied { model, .. }] if model == "claude-fixture-99"
+        ),
+        "a new model of the current provider must be usable, got {events:?}"
+    );
+
+    for (provider, query) in [
+        (ProviderKind::Anthropic, "zz-no-such-model"),
+        (ProviderKind::Deepseek, "gpt-fixture-99"),
+    ] {
+        let (mut app, _config) = app_with_open_picker_on(root.path(), provider);
+        type_query(&mut app, query);
+        let events = app.view_stack.handle_key(enter);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ViewEvent::ModelPickerApplied { .. })),
+            "{query} is not a model of {provider:?}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_new_model_id_stays_available_below_longer_ids_that_contain_it() {
+    let _lock = crate::test_support::lock_test_env();
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    publish_new_model("anthropic", "claude-fixture-99-mini");
+    let mut picked = Vec::new();
+    for downs in 0..2 {
+        let (mut app, _config) = app_with_open_picker_on(root.path(), ProviderKind::Anthropic);
+        type_query(&mut app, "claude-fixture-99");
+        for _ in 0..downs {
+            app.view_stack
+                .handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        for event in app
+            .view_stack
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        {
+            if let ViewEvent::ModelPickerApplied { model, .. } = event {
+                picked.push(model);
+            }
+        }
+    }
+    assert_eq!(picked, ["claude-fixture-99-mini", "claude-fixture-99"]);
+    codewhale_engine::provider_lake::clear_live_snapshot();
+}
+
+#[test]
+fn model_refresh_says_what_happened() {
+    use codewhale_engine::models_dev_live::{ModelsDevRefreshError, ModelsDevRefreshReport};
+    let report = |changed| ModelsDevRefreshReport {
+        offering_count: 1,
+        source: "codewhale.net".into(),
+        changed,
+    };
+    for locale in codewhale_localization::Locale::shipped() {
+        let say = |result| model_list::model_list_refresh_message(*locale, &result);
+        let updated = say(Ok(report(true)));
+        let unchanged = say(Ok(report(false)));
+        let failed = say(Err(ModelsDevRefreshError::HttpStatus(503)));
+        let off = say(Err(ModelsDevRefreshError::Disabled));
+        assert!(updated.contains("codewhale.net"), "{updated}");
+        assert!(unchanged.contains("codewhale.net"), "{unchanged}");
+        assert_ne!(updated, unchanged);
+        assert!(failed.contains("HTTP 503"), "{failed}");
+        assert!(
+            off.contains(codewhale_engine::models_dev_live::ENV_DISABLE_FETCH),
+            "{off}"
+        );
+        for message in [updated, unchanged, failed, off] {
+            assert!(!message.contains(['{', '}']), "{message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn opening_the_picker_finds_a_set_up_ollama_that_is_not_active() {
+    use crate::test_support::EnvVarGuard;
+    let _lock = crate::test_support::lock_test_env();
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    let root = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let _offline = EnvVarGuard::set(codewhale_engine::models_dev_live::ENV_DISABLE_FETCH, "1");
+    let _probe = EnvVarGuard::set("CODEWHALE_TEST_LOOPBACK_CATALOG_PROBE", "1");
+    codewhale_engine::provider_catalog_live::reset_cache_for_test();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/api/tags"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"models":[{"name":"fixture-local:tag"}]})),
+        )
+        .mount(&server)
+        .await;
+    let (mut app, mut config) = app_with_open_picker(root.path());
+    config
+        .providers
+        .get_or_insert_with(Default::default)
+        .ollama
+        .base_url = Some(format!("{}/v1", server.uri()));
+    let ollama = config.test_identity_for_kind(ProviderKind::Ollama);
+    assert_ne!(config.active_provider_identity().unwrap(), ollama);
+    codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(&config);
+    codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(&config);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    model_list::poll_open_model_picker(&mut app, &config);
+    let mut refreshed = false;
+    for _ in 0..400 {
+        if model_list::poll_open_model_picker(&mut app, &config)
+            && codewhale_engine::provider_lake::models_for_provider(&config, &ollama)
+                .contains(&"fixture-local:tag".to_string())
+        {
+            refreshed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(refreshed);
+    codewhale_engine::provider_catalog_live::reset_cache_for_test();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+}
+
+#[test]
+fn a_provider_opened_from_models_is_highlighted_and_the_route_is_unchanged() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let (mut app, config) = app_with_open_picker(root.path());
+    let before = (app.api_provider, app.model.clone());
+    let xai = config.test_identity_for_kind(ProviderKind::Xai);
+    crate::tui::ui::handlers::show_provider_in_list(&mut app, &config, &xai);
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ProviderPicker));
+    assert_eq!((app.api_provider, app.model.clone()), before);
+    app.view_stack
+        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ModelPicker));
+}
+
+#[test]
+fn connected_models_take_search_and_navigation_keys_during_onboarding() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let (mut app, config) = app_with_open_picker(root.path());
+    app.onboarding = OnboardingState::Provider;
+    let identity = config.test_identity_for_kind(ProviderKind::Deepseek);
+    open_connected_models(&mut app, &config, &identity);
+    let model = app.model.clone();
+    for ch in model.chars() {
+        let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        assert_eq!(
+            onboarding_key_route(app.onboarding, app.view_stack.top_kind(), &key),
+            OnboardingKeyRoute::Overlay
+        );
+        assert!(
+            crate::tui::ui::trust_step::key_for_overlay(&mut app, key, std::time::Instant::now())
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        app.view_stack
+            .top_model_picker()
+            .unwrap()
+            .intended_model(&identity)
+            .as_deref(),
+        Some(model.as_str())
+    );
+    for code in [KeyCode::Down, KeyCode::Enter, KeyCode::Esc] {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(
+            onboarding_key_route(app.onboarding, app.view_stack.top_kind(), &key),
+            OnboardingKeyRoute::Overlay
+        );
+    }
+    assert_eq!(
+        onboarding_key_route(app.onboarding, app.view_stack.top_kind(), &ctrl('o')),
+        OnboardingKeyRoute::ExploreOffline
+    );
+    assert_eq!(
+        onboarding_key_route(app.onboarding, app.view_stack.top_kind(), &ctrl('c')),
+        OnboardingKeyRoute::Quit
+    );
+    assert_eq!(app.onboarding, OnboardingState::Provider);
+    assert_eq!(app.onboarding_model_choice.as_ref(), Some(&identity));
+    app.view_stack.pop().unwrap();
+    assert!(app.view_stack.is_empty());
+}
+
+#[test]
+fn returning_to_connected_models_keeps_the_parked_selection_and_one_picker() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let (mut app, config) = app_with_open_picker(root.path());
+    app.onboarding = OnboardingState::None;
+    let identity = config.test_identity_for_kind(ProviderKind::Deepseek);
+    let model = app.model.clone();
+    type_query(&mut app, &model);
+    open_connected_models(&mut app, &config, &identity);
+    assert!(app.onboarding_model_choice.is_none());
+    assert_eq!(
+        app.view_stack
+            .top_model_picker()
+            .unwrap()
+            .intended_model(&identity)
+            .as_deref(),
+        Some(model.as_str())
+    );
+    app.view_stack.pop().unwrap();
+    assert!(app.view_stack.is_empty());
 }

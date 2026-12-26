@@ -236,7 +236,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
             }
             .to_string(),
         ),
-        "contextual_tips" => Some(app.behavioral_tips.enabled().to_string()),
+        "contextual_tips" => Some(app.guidance.enabled().to_string()),
         "pin_last_prompt" | "pin_prompt" => {
             Some(if app.pin_last_prompt { "true" } else { "false" }.to_string())
         }
@@ -2141,7 +2141,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                     },
                     Some(&model),
                 ) {
-                    Ok((path, _)) => Some(path),
+                    Ok((path, _)) => {
+                        codewhale_engine::account_settings::remember_saved_model(Some(&path));
+                        Some(path)
+                    }
                     Err(error) => {
                         return ConfigReply::error(format!("Failed to save model: {error}"));
                     }
@@ -2331,6 +2334,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
                         }
                     } else {
                         app.set_agent_approval_posture(m);
+                        app.guidance.permission_set_for_session(m);
                         config_action_reply(
                             format!(
                                 "approval_mode = {} (session only, add --save to persist)",
@@ -3005,11 +3009,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
 
     let message = if persist {
         if let Err(e) = persist_single_setting(&key, value) {
-            // C01-08: the projection above already changed live state (and
-            // some arms validate only while projecting, so saving first could
-            // persist a value that never applied). Report exactly that partial
-            // effect, and keep the action so the engine matches the UI instead
-            // of silently diverging from it.
+            // C01-08: the projection above already changed live state (and some arms validate
+            // only while projecting, so saving first could persist a value that never applied).
+            // Report exactly that partial effect, and keep the action so the engine matches the
+            // UI instead of silently diverging from it.
             return ConfigReply {
                 message: Some(ConfigMessage::literal(format!(
                     "Error: {key} = {display_value} applies to this session only; saving failed: {e}"
@@ -3086,27 +3089,6 @@ pub(crate) async fn set_workspace_trust(app: &mut App, trusted: bool, save: bool
     .await??;
     app.trust_mode = trusted;
     Ok(())
-}
-
-/// What `/trust on|off [--save]` just did, for the transcript. The toast
-/// alone fades, and the footer does not show trust mode, so without this
-/// line the command appeared to do nothing.
-pub(crate) fn trust_change_note(trusted: bool, save: bool) -> String {
-    let session = if trusted {
-        "Trust mode is on for this session: file tools may now reach files outside this folder. `/trust off` turns it off."
-    } else {
-        "Trust mode is off for this session: it no longer lets file tools reach files outside this folder."
-    };
-    let saved = match (save, trusted) {
-        (false, _) => return session.to_string(),
-        (true, true) => {
-            "Saved for this folder: its .env keys, Fleet, project skills, commands, hooks, MCP servers and context are trusted in later sessions too."
-        }
-        (true, false) => {
-            "Saved for this folder: its .env keys, Fleet, project skills, commands, hooks, MCP servers and context are no longer trusted."
-        }
-    };
-    format!("{session}\n{saved}")
 }
 
 pub(crate) fn expand_tilde(raw: &str) -> String {
@@ -3358,13 +3340,12 @@ mod tests {
     #[test]
     fn contextual_tips_disable_only_guidance_and_keep_session_cap() {
         use crate::tui::app::{StatusToast, StatusToastKind, StatusToastLevel};
-        use crate::tui::behavioral_tips::BehavioralTip;
 
         let temp = tempfile::tempdir().unwrap();
         let _guard = EnvGuard::new(temp.path());
         let mut app = create_test_app();
         app.status_toasts.clear();
-        assert!(app.maybe_show_behavioral_tip(BehavioralTip::McpValidation));
+        app.guidance.spend();
         app.push_status_toast("warning receipt", StatusToastLevel::Warning, None);
         app.push_status_toast("error receipt", StatusToastLevel::Error, None);
         app.sticky_status = Some(StatusToast::context_pressure(
@@ -3374,7 +3355,7 @@ mod tests {
 
         let result = crate::commands::execute("/config contextual_tips off", &mut app);
         assert!(!result.is_error);
-        assert!(!app.behavioral_tips.enabled());
+        assert!(!app.guidance.enabled());
         assert_eq!(
             app.status_toasts
                 .iter()
@@ -3386,12 +3367,12 @@ mod tests {
             app.sticky_status.as_ref().unwrap().kind,
             StatusToastKind::ContextPressure(_)
         ));
-        assert!(!app.maybe_show_behavioral_tip(BehavioralTip::McpValidation));
+        assert!(!app.guidance.available());
 
         assert!(!crate::commands::execute("/config contextual_tips on", &mut app).is_error);
-        assert!(app.behavioral_tips.enabled());
+        assert!(app.guidance.enabled());
         assert!(
-            !app.maybe_show_behavioral_tip(BehavioralTip::McpValidation),
+            !app.guidance.available(),
             "reenabling must not reset the session cap"
         );
     }
@@ -3403,9 +3384,7 @@ mod tests {
         let mut app = create_test_app();
         Settings::transact(|settings| {
             settings.theme = "terminal".into();
-            settings
-                .behavioral_tip_impressions
-                .insert("planning_mode".into(), 2);
+            settings.footer_hint_uses.insert("planning_mode".into(), 2);
             Ok(())
         })
         .unwrap();
@@ -3415,21 +3394,18 @@ mod tests {
         let saved = Settings::load_persisted().unwrap();
         assert!(!saved.contextual_tips);
         assert_eq!(saved.theme, "terminal");
-        assert_eq!(
-            saved.behavioral_tip_impressions.get("planning_mode"),
-            Some(&2)
-        );
+        assert_eq!(saved.footer_hint_uses.get("planning_mode"), Some(&2));
         assert!(
-            !create_test_app().behavioral_tips.enabled(),
+            !create_test_app().guidance.enabled(),
             "restart must load the saved opt-out"
         );
 
         assert!(!crate::commands::execute("/config contextual_tips on --save", &mut app).is_error);
-        assert!(create_test_app().behavioral_tips.enabled());
+        assert!(create_test_app().guidance.enabled());
         assert_eq!(
             Settings::load_persisted()
                 .unwrap()
-                .behavioral_tip_impressions
+                .footer_hint_uses
                 .get("planning_mode"),
             Some(&2)
         );
@@ -3439,14 +3415,14 @@ mod tests {
             crate::commands::execute("/config contextual_tips invalid --save", &mut app).is_error
         );
         assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(app.behavioral_tips.enabled());
+        assert!(app.guidance.enabled());
 
         let malformed = "contextual_tips = [private_fixture_payload\n";
         fs::write(&path, malformed).unwrap();
         let failed = crate::commands::execute("/config contextual_tips off --save", &mut app);
         assert!(failed.is_error);
         assert!(
-            !app.behavioral_tips.enabled(),
+            !app.guidance.enabled(),
             "failed persistence still honors the session opt-out"
         );
         assert_eq!(fs::read_to_string(path).unwrap(), malformed);
@@ -6415,34 +6391,6 @@ context_window = 262144
         assert!(app.needs_redraw);
     }
 
-    /// `/trust on` and `/trust off` printed nothing (0.10.1 tutorial, lesson
-    /// 3). Each change now has a line that says what it did and how to undo
-    /// it, and only `--save` claims anything was saved.
-    #[test]
-    fn trust_change_note_says_what_changed() {
-        let on = trust_change_note(true, false);
-        assert!(on.starts_with("Trust mode is on for this session"), "{on}");
-        assert!(on.contains("/trust off"), "{on}");
-        let off = trust_change_note(false, false);
-        assert!(
-            off.starts_with("Trust mode is off for this session"),
-            "{off}"
-        );
-        for note in [&on, &off] {
-            assert!(!note.contains("Saved"), "{note}");
-        }
-        let saved_on = trust_change_note(true, true);
-        assert!(
-            saved_on.starts_with(&on) && saved_on.contains("are trusted in later sessions"),
-            "{saved_on}"
-        );
-        let saved_off = trust_change_note(false, true);
-        assert!(
-            saved_off.starts_with(&off) && saved_off.contains("are no longer trusted"),
-            "{saved_off}"
-        );
-    }
-
     #[tokio::test]
     async fn trust_only_persists_with_save() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6493,6 +6441,17 @@ context_window = 262144
                     .await
                     .unwrap();
                 assert_eq!(app.trust_mode, session_trusted);
+                let status = trust_command(&mut app, None).message.unwrap();
+                let expected = crate::commands::trust_note::trust_status_lines(
+                    if trusted {
+                        crate::commands::trust_note::FolderTrust::On
+                    } else {
+                        crate::commands::trust_note::FolderTrust::Off
+                    },
+                    session_trusted,
+                    app.ui_locale,
+                );
+                assert!(status.starts_with(&expected.join("\n")), "{status}");
                 assert_eq!(
                     fs::read(&config_path).ok(),
                     saved,
@@ -6534,10 +6493,28 @@ context_window = 262144
 
     #[test]
     fn test_trust_status_default_lists_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = EnvGuard::new(tmp.path());
         let mut app = create_test_app();
-        let result = trust_command(&mut app, None);
-        let msg = result.message.expect("status message");
-        assert!(msg.contains("Workspace trust mode"));
+        app.workspace = tmp.path().join("workspace");
+        fs::create_dir_all(&app.workspace).unwrap();
+        for (folder, folder_line) in [
+            (false, MessageId::TrustFolderOff),
+            (true, MessageId::TrustFolderOn),
+        ] {
+            codewhale_runtime::config::set_workspace_trust(&app.workspace, folder).unwrap();
+            for (session, files_line) in [
+                (false, MessageId::TrustFilesOff),
+                (true, MessageId::TrustFilesOn),
+            ] {
+                app.trust_mode = session;
+                let result = trust_command(&mut app, None);
+                let msg = result.message.expect("status message");
+                let mut lines = msg.lines();
+                assert_eq!(lines.next(), Some(app.tr(folder_line).as_ref()), "{msg}");
+                assert_eq!(lines.next(), Some(app.tr(files_line).as_ref()), "{msg}");
+            }
+        }
     }
 
     #[test]

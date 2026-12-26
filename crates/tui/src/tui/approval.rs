@@ -13,7 +13,7 @@
 //!
 //! - **Benign** (`RiskLevel::Benign`) — read-only ops, MCP discovery,
 //!   query-only network. A single `Enter` / `1` / `y` approves once;
-//!   `2` / `a` approves for the session.
+//!   `a` selects session approval for confirmation with `Enter`.
 //! - **Destructive** (`RiskLevel::Destructive`) — file writes, shell
 //!   commands that are not proven read-only, patches, MCP actions,
 //!   unclassified tools, and any "fetch arbitrary content" surface.
@@ -48,6 +48,7 @@ use codewhale_sandbox::SandboxPolicy;
 use crossterm::event::KeyEvent;
 
 mod elevation;
+mod goal;
 pub mod policy;
 mod view;
 
@@ -102,6 +103,24 @@ pub struct ApprovalOwner {
     pub role: Option<String>,
 }
 
+impl ApprovalOwner {
+    pub(crate) fn header(&self, locale: Locale) -> String {
+        if self.agent_id.is_empty() {
+            return self.label.clone();
+        }
+        let template = tr(locale, MessageId::ApprovalOwnerHeader);
+        let with_agent = template.replace("{agent}", &self.label);
+        match self.role.as_deref() {
+            Some(role) => with_agent.replace("{role}", role),
+            None => with_agent
+                .replace(" · {role}", "")
+                .replace("{role}", "")
+                .trim_end()
+                .to_string(),
+        }
+    }
+}
+
 /// Request for user approval of a tool execution
 #[derive(Debug, Clone)]
 pub struct ApprovalRequest {
@@ -143,6 +162,8 @@ pub struct ApprovalRequest {
     /// This file write asks only because the folder has no git repository;
     /// in one it would run without a card. The card says so in one line.
     pub asks_without_git: bool,
+    summary_is_agent_title: bool,
+    pub once_only: bool,
     stakes: ApprovalStakes,
 }
 
@@ -207,6 +228,7 @@ impl ApprovalRequest {
             codewhale_engine::tools::approval_cache::build_approval_grouping_key(tool_name, params)
                 .0;
         let stakes = classify_stakes(tool_name, category, risk, params);
+        let goal = goal::is_goal(tool_name);
         let codewhale_engine::core::authority::persistent_rules::PersistentRuleCandidates {
             ask: persistent_ask_rules,
             allow: persistent_allow_rules,
@@ -222,8 +244,8 @@ impl ApprovalRequest {
             tool_name: tool_name.to_string(),
             description: description.to_string(),
             summary: codewhale_engine::tools::approval_summary::approval_summary(
-                tool_name,
-                params,
+                display_tool_name(tool_name, params),
+                &display_params(tool_name, params),
                 Some(workspace),
             ),
             workspace: workspace.to_path_buf(),
@@ -241,12 +263,35 @@ impl ApprovalRequest {
                     Some(summary.to_string())
                 }
             }),
-            persistent_ask_rules,
-            persistent_allow_rules,
+            persistent_ask_rules: if goal {
+                Vec::new()
+            } else {
+                persistent_ask_rules
+            },
+            persistent_allow_rules: if goal {
+                Vec::new()
+            } else {
+                persistent_allow_rules
+            },
             owner: None,
             asks_without_git: false,
+            summary_is_agent_title: false,
+            once_only: goal,
             stakes,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn answered_once_on(mut self, place: String) -> Self {
+        self.persistent_ask_rules.clear();
+        self.persistent_allow_rules.clear();
+        self.owner = Some(ApprovalOwner {
+            agent_id: String::new(),
+            label: place,
+            role: None,
+        });
+        self.once_only = true;
+        self
     }
 
     /// Format parameters for display (truncated)
@@ -260,15 +305,26 @@ impl ApprovalRequest {
     /// command, path or query.
     #[must_use]
     pub fn summary_for_locale(&self, locale: Locale) -> String {
-        if locale == Locale::En {
+        if locale == Locale::En || self.summary_is_agent_title {
             return self.summary.clone();
         }
         codewhale_engine::tools::approval_summary::approval_summary_in(
             locale,
-            &self.tool_name,
-            &self.params,
+            display_tool_name(&self.tool_name, &self.params),
+            &display_params(&self.tool_name, &self.params),
             Some(&self.workspace),
         )
+    }
+
+    pub(crate) fn lead_with_agent_title(&mut self, title: &str) {
+        let shown_argument = param_text(
+            &self.params,
+            &["command", "cmd", "path", "url", "q", "query", "ref_id"],
+        );
+        if shown_argument.is_none() && !title.trim().is_empty() {
+            self.summary = title.trim().to_string();
+            self.summary_is_agent_title = true;
+        }
     }
 
     pub(crate) fn review_failure(&self) -> Option<(&str, &str)> {
@@ -296,6 +352,9 @@ impl ApprovalRequest {
                 tr(locale, MessageId::ApprovalReviewFallback).replace("{reason}", &reason);
             description.push_str(detail);
             return description;
+        }
+        if self.is_goal() {
+            return self.goal_description(locale);
         }
         match locale {
             Locale::En if self.category == ToolCategory::Shell => {
@@ -340,9 +399,12 @@ impl ApprovalRequest {
     }
 
     pub(crate) fn docked_parts(&self, locale: Locale) -> (String, String, bool) {
+        if self.is_goal() {
+            return (self.goal_heading(locale), String::new(), false);
+        }
         let parts = docked_prompt_parts(
-            &self.tool_name,
-            &self.params,
+            display_tool_name(&self.tool_name, &self.params),
+            &display_params(&self.tool_name, &self.params),
             &self.workspace,
             &self.summary,
         );
@@ -361,8 +423,8 @@ impl ApprovalRequest {
     #[must_use]
     pub(crate) fn receipt_subject(&self) -> String {
         receipt_subject(
-            &self.tool_name,
-            &self.params,
+            display_tool_name(&self.tool_name, &self.params),
+            &display_params(&self.tool_name, &self.params),
             &self.workspace,
             &self.summary,
         )
@@ -383,8 +445,15 @@ impl ApprovalRequest {
     /// Extract the most important params for the approval card.
     #[must_use]
     pub fn prominent_detail_items(&self, locale: Locale) -> Vec<ApprovalDetail> {
-        let semantic_tool_name = canonical_action_alias(&self.tool_name, &self.params);
-        build_prominent_details(semantic_tool_name, self.category, &self.params)
+        let tool_name = display_tool_name(&self.tool_name, &self.params);
+        let category = if tool_name == self.tool_name {
+            self.category
+        } else {
+            ToolCategory::Shell
+        };
+        let semantic_tool_name = canonical_action_alias(tool_name, &self.params);
+        let shown = display_params(&self.tool_name, &self.params);
+        build_prominent_details(semantic_tool_name, category, &shown)
             .into_iter()
             .map(|mut detail| {
                 if matches!(detail.label.as_str(), "File" | "Path" | "Dir") {
@@ -408,6 +477,54 @@ impl ApprovalRequest {
 }
 
 pub use codewhale_engine::mcp::connected_app_server;
+
+fn display_tool_name<'a>(tool_name: &'a str, params: &Value) -> &'a str {
+    if tool_name.ends_with(":execute") && param_text(params, &["command", "cmd"]).is_some() {
+        "exec_shell"
+    } else {
+        tool_name
+    }
+}
+
+pub(crate) fn command_with_args(params: &Value) -> Option<String> {
+    let command = ["command", "cmd"]
+        .iter()
+        .find_map(|key| params.get(*key).filter(|value| !value.is_null()))?;
+    let command = command
+        .as_str()
+        .map_or_else(|| command.to_string(), str::to_string);
+    let args = match params.get("args")? {
+        Value::Null => return None,
+        Value::Array(args) if args.is_empty() => return None,
+        Value::Array(args) => args,
+        Value::String(args) if args.trim().is_empty() => return None,
+        Value::String(args) => return Some(format!("{command} {args}")),
+        other => return Some(format!("{command} {other}")),
+    };
+    let args = args
+        .iter()
+        .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_string))
+        .collect::<Vec<_>>();
+    let args = shlex::Quoter::new()
+        .allow_nul(true)
+        .join(args.iter().map(String::as_str))
+        .ok()?;
+    Some(format!("{command} {args}"))
+}
+
+fn display_params<'a>(tool_name: &str, params: &'a Value) -> Cow<'a, Value> {
+    if tool_name.ends_with(":execute")
+        && let Some(command) = command_with_args(params).or_else(|| {
+            let unnamed = params.get("command").is_some_and(Value::is_null);
+            unnamed.then(|| param_text(params, &["cmd"])).flatten()
+        })
+    {
+        let mut shown = params.clone();
+        shown["command"] = Value::String(command);
+        return Cow::Owned(shown);
+    }
+    Cow::Borrowed(params)
+}
 
 fn mcp_target_hint(tool_name: &str) -> Option<String> {
     let remainder = tool_name.strip_prefix("mcp_")?;

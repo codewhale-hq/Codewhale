@@ -395,8 +395,10 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 # `CODEWHALE_TELEMETRY_ENDPOINT` overrides this file, and setting it to the
 # empty string means the same "contact nobody".
 #
-# Background public catalog refresh (https://models.dev/catalog.json, every 24h,
-# no credentials; suppressed automatically in CI and under DO_NOT_TRACK):
+# Background check for new models, about hourly
+# (https://codewhale.net/api/models/catalog.json, or
+# https://models.dev/catalog.json when that cannot answer; no credentials;
+# suppressed automatically in CI and under DO_NOT_TRACK):
 # [catalog]
 # auto_refresh = true   # set false (or CODEWHALE_DISABLE_MODELS_DEV_FETCH=1) to disable
 #

@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-26T05:50:32.239Z",
+  "generatedAt": "2026-12-23T07:30:24.275Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.6",
@@ -355,7 +355,7 @@ export const FACTS: RepoFacts = {
   ],
   "models": [
     {
-      "id": "meta/muse-ember-1.1:free",
+      "id": "meta/muse-ember-1.1",
       "provider": "OpenRouter",
       "contextWindow": 1048576,
       "maxOutput": 524288,

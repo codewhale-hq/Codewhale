@@ -109,6 +109,7 @@ struct HeartbeatState {
     /// Latest report, cleared by the next progress.
     stall: Option<StallReport>,
     human_waits: usize,
+    answered: bool,
 }
 
 /// Point-in-time view for the UI watchdog.
@@ -152,6 +153,7 @@ impl Default for TurnHeartbeat {
                 warned_seq: None,
                 stall: None,
                 human_waits: 0,
+                answered: false,
             }),
         }
     }
@@ -177,6 +179,7 @@ impl TurnHeartbeat {
             let started = state.turn_id.as_deref() != Some(turn_id);
             state.turn_id = Some(turn_id.to_string());
             state.provider_request = None;
+            state.answered &= !started;
             started
         });
         if started {
@@ -253,6 +256,16 @@ impl TurnHeartbeat {
             return;
         }
         self.with_state(|state| state.provider_request = Some(id));
+    }
+
+    pub fn note_output(&self) -> std::time::Instant {
+        self.with_state(|state| state.answered = true);
+        std::time::Instant::now()
+    }
+
+    #[must_use]
+    pub fn model_answered(&self, turn_id: &str) -> bool {
+        self.with_state(|state| state.answered && state.turn_id.as_deref() == Some(turn_id))
     }
 
     pub fn begin_human_wait(&self) {
@@ -479,6 +492,31 @@ mod tests {
             heartbeat.snapshot().engine_owns_live_wait(),
             "progress clears the stall"
         );
+    }
+
+    #[test]
+    fn an_answer_belongs_to_its_own_turn_and_leaves_the_stall_clock_alone() {
+        let heartbeat = TurnHeartbeat::new();
+        heartbeat.begin_turn("turn_1");
+        heartbeat.stream_progress(Duration::from_secs(60));
+        assert!(!heartbeat.model_answered("turn_1"));
+        let before = heartbeat.with_state(|state| (state.last_progress, state.progress_seq));
+        heartbeat.note_output();
+        assert!(heartbeat.model_answered("turn_1"));
+        assert!(!heartbeat.model_answered("turn_2"));
+        assert_eq!(
+            heartbeat.with_state(|state| (state.last_progress, state.progress_seq)),
+            before
+        );
+        assert!(heartbeat.detect_stall_at(later(61)).is_some());
+
+        heartbeat.begin_turn("turn_1");
+        assert!(heartbeat.model_answered("turn_1"));
+        heartbeat.begin_turn("turn_2");
+        assert!(!heartbeat.model_answered("turn_2"));
+        heartbeat.note_output();
+        heartbeat.idle();
+        assert!(!heartbeat.model_answered("turn_2"));
     }
 
     #[test]

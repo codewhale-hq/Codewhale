@@ -6,6 +6,7 @@ use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use codewhale_engine::extension_host::{RemoteDenial, RemoteSecret, RemoteState, manager};
+use codewhale_engine::runtime_threads::manager::StartTurnRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -340,4 +341,31 @@ pub(super) async fn redeem_pairing(
         client.expires_in_seconds,
     );
     super::mobile_redirect_response(session)
+}
+
+pub(super) fn sanitize_turn_request(req: &mut StartTurnRequest) -> Result<(), ApiError> {
+    if req.mode.is_some()
+        || req.permission_posture.is_some()
+        || req.allowed_tools.is_some()
+        || !req.dynamic_tools.is_empty()
+        || req.model.is_some()
+        || req.model_provider.is_some()
+        || req.model_provider_id.is_some()
+        || req.account_model_owner.is_some()
+        || req.profile_constitution.is_some()
+        || req.reasoning_effort.is_some()
+        || req.max_output_tokens.is_some()
+        || req.environment_id.is_some()
+        || req.allow_shell == Some(true)
+        || req.trust_mode == Some(true)
+        || req.auto_approve == Some(true)
+    {
+        return Err(ApiError::forbidden(
+            "paired remote devices cannot override turn posture, tools, model, or environment",
+        ));
+    }
+    req.allow_shell = None;
+    req.trust_mode = None;
+    req.auto_approve = None;
+    Ok(())
 }

@@ -164,6 +164,7 @@ fn make_server(command: Option<&str>, args: &[&str], url: Option<&str>) -> McpSe
         oauth_resource: None,
         reviewed_plugin: None,
         runtime_added: false,
+        desktop_browser_verified: false,
         allow_private_network: false,
     }
 }

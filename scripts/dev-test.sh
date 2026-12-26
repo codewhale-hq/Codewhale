@@ -52,6 +52,7 @@ engine            cargo test -p codewhale-engine --lib --locked
 error-taxonomy    cargo test -p codewhale-error-taxonomy --lib --locked
 execpolicy        cargo test -p codewhale-execpolicy --lib --locked
 hooks             cargo test -p codewhale-hooks --lib --locked
+integrations      cargo test -p codewhale-integrations --lib --locked
 lane              cargo test -p codewhale-lane --lib --locked
 mcp               cargo test -p codewhale-mcp --lib --locked
 models            cargo test -p codewhale-models --lib --locked
@@ -72,7 +73,6 @@ tui               cargo test -p codewhale-tui --lib --locked
 tui-kit           cargo test -p codewhale-tui-kit --lib --locked
 tui-persistence   cargo test -p codewhale-tui-persistence --lib --locked
 tui-clipboard     cargo test -p codewhale-tui-clipboard --lib --locked
-integrations  cargo test -p codewhale-integrations --lib --locked
 tui-support       cargo test -p codewhale-tui-support --lib --locked
 skill-install     cargo test -p codewhale-skill-install --lib --locked
 sandbox           cargo test -p codewhale-sandbox --lib --locked
@@ -236,6 +236,7 @@ case $area in
   error-taxonomy) pkg=codewhale-error-taxonomy ;;
   execpolicy) pkg=codewhale-execpolicy ;;
   hooks) pkg=codewhale-hooks ;;
+  integrations) pkg=codewhale-integrations ;;
   lane) pkg=codewhale-lane ;;
   mcp) pkg=codewhale-mcp ;;
   models) pkg=codewhale-models ;;
@@ -256,7 +257,6 @@ case $area in
   tui-kit) pkg=codewhale-tui-kit ;;
   tui-persistence) pkg=codewhale-tui-persistence ;;
   tui-clipboard) pkg=codewhale-tui-clipboard ;;
-  integrations) pkg=codewhale-integrations ;;
   tui-support) pkg=codewhale-tui-support ;;
   skill-install) pkg=codewhale-skill-install ;;
   sandbox) pkg=codewhale-sandbox ;;

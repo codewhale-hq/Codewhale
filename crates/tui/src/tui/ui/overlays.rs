@@ -67,15 +67,15 @@ pub(crate) fn open_theme_picker(app: &mut App) {
     app.needs_redraw = true;
 }
 
-/// Toggle the one canonical keyboard-oriented Help index.
+/// Toggle the one Help page.
 ///
 /// Launch, onboarding, and the live shell all route here so opening Help from
-/// a startup row cannot drift into a second catalog or ordering policy.
+/// a startup row cannot drift into a second page.
 pub(crate) fn toggle_help_view(app: &mut App) {
     if app.view_stack.top_kind() == Some(ModalKind::Help) {
         app.view_stack.pop();
     } else {
-        let help = HelpView::new_for_app(app, true).with_groups_expanded(app.help_expand_groups);
+        let help = HelpView::new_for_app(app).with_groups_expanded(app.help_expand_groups);
         app.view_stack.push(help);
     }
     app.needs_redraw = true;
@@ -219,8 +219,43 @@ pub(crate) async fn cycle_permission_posture(
     }
 }
 
-/// Fresh onboarding offers account and local setup. Missing-key recovery
-/// focuses the already-configured route in the full provider catalog.
+pub(crate) fn open_connection_question(app: &mut App) {
+    let question = crate::tui::account_login::ConnectionSetupView::new(app.ui_locale)
+        .with_offline(app.needs_first_connection());
+    app.view_stack.push(question);
+    app.needs_redraw = true;
+}
+
+pub(crate) async fn apply_connection_choice(
+    app: &mut App,
+    config: &Config,
+    engine_handle: &EngineHandle,
+    choice: Option<crate::tui::account_login::ConnectionChoice>,
+) {
+    use crate::tui::account_login::{ACCOUNT_SIGN_IN_ENABLED, ConnectionChoice};
+
+    if choice.is_some() {
+        begin_first_connection_setup(app);
+    }
+    match choice {
+        Some(ConnectionChoice::Account) if ACCOUNT_SIGN_IN_ENABLED => {
+            open_account_model_choice(app, config)
+        }
+        Some(ConnectionChoice::Account | ConnectionChoice::Existing) => {
+            open_provider_picker(app, config, engine_handle).await
+        }
+        Some(ConnectionChoice::Local) => {
+            open_scoped_provider_picker(app, config, engine_handle, true).await
+        }
+        Some(ConnectionChoice::Offline) => onboarding::choose_offline_explore(app),
+        None if app.onboarding == OnboardingState::Provider => back_from_provider_onboarding(app),
+        None => return_home_after_setup(app),
+    }
+    app.needs_redraw = true;
+}
+
+/// Setup asks how to connect. Missing-key recovery focuses the
+/// already-configured route in the full provider catalog.
 pub(crate) async fn open_model_connection_setup(
     app: &mut App,
     config: &Config,
@@ -228,15 +263,9 @@ pub(crate) async fn open_model_connection_setup(
     recover_configured_route: bool,
 ) {
     if recover_configured_route {
-        open_onboarding_provider_picker(app, config, engine_handle, true).await;
-    } else if !crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED {
-        open_provider_picker(app, config, engine_handle).await;
+        open_onboarding_provider_picker(app, config, engine_handle, true, false).await;
     } else if app.view_stack.is_empty() {
-        app.view_stack
-            .push(crate::tui::account_login::ConnectionSetupView::new(
-                app.ui_locale,
-            ));
-        app.needs_redraw = true;
+        open_connection_question(app);
     }
 }
 
@@ -245,6 +274,7 @@ pub(crate) async fn open_onboarding_provider_picker(
     config: &Config,
     engine_handle: &EngineHandle,
     recover_configured_route: bool,
+    local: bool,
 ) {
     if app.onboarding != OnboardingState::Provider
         || app.view_stack.top_kind() == Some(ModalKind::ProviderPicker)
@@ -254,14 +284,14 @@ pub(crate) async fn open_onboarding_provider_picker(
     let runtime_status = query_provider_runtime_status(engine_handle).await;
     app.view_stack.push(
         crate::tui::provider_picker::ProviderPickerView::new_for_onboarding(
-            app.api_provider,
+            &*app,
             recover_configured_route.then(|| app.onboarding_provider.as_str().into()),
             config,
             runtime_status,
         )
         .with_locale(app.ui_locale)
-        .with_local_runtime_detected(app.local_runtime_detected)
-        .with_provider_health(&app.provider_health),
+        .with_provider_health(&app.provider_health)
+        .with_local_scope(local),
     );
     app.needs_redraw = true;
 }
@@ -275,6 +305,7 @@ pub(crate) async fn open_launch_provider_picker(
     app: &mut App,
     config: &Config,
     engine_handle: &EngineHandle,
+    local: bool,
 ) {
     if app.view_stack.top_kind() == Some(ModalKind::ProviderPicker) {
         return;
@@ -282,13 +313,14 @@ pub(crate) async fn open_launch_provider_picker(
     let runtime_status = query_provider_runtime_status(engine_handle).await;
     app.view_stack.push(
         crate::tui::provider_picker::ProviderPickerView::new_with_runtime_status_and_memory(
-            app.api_provider,
+            &*app,
             config,
             runtime_status,
             app.provider_picker_memory.as_ref(),
         )
         .with_locale(app.ui_locale)
-        .with_provider_health(&app.provider_health),
+        .with_provider_health(&app.provider_health)
+        .with_local_scope(local),
     );
     app.needs_redraw = true;
 }
@@ -304,11 +336,46 @@ pub(crate) async fn open_provider_picker(
     config: &Config,
     engine_handle: &EngineHandle,
 ) {
+    open_scoped_provider_picker(app, config, engine_handle, false).await;
+}
+
+pub(crate) fn ask_for_first_connection(app: &mut App) -> bool {
+    let nothing_chosen = app.needs_first_connection();
+    if nothing_chosen {
+        begin_first_connection_setup(app);
+        open_connection_question(app);
+    }
+    nothing_chosen
+}
+
+pub(crate) async fn open_provider_entry(
+    app: &mut App,
+    config: &Config,
+    engine_handle: &EngineHandle,
+) {
+    if !ask_for_first_connection(app) {
+        open_provider_picker(app, config, engine_handle).await;
+    }
+}
+
+async fn open_scoped_provider_picker(
+    app: &mut App,
+    config: &Config,
+    engine_handle: &EngineHandle,
+    local: bool,
+) {
     if app.onboarding == OnboardingState::Provider {
         let recover_configured_route = app.onboarding_recovers_configured_route();
-        open_onboarding_provider_picker(app, config, engine_handle, recover_configured_route).await;
+        open_onboarding_provider_picker(
+            app,
+            config,
+            engine_handle,
+            recover_configured_route,
+            local,
+        )
+        .await;
     } else {
-        open_launch_provider_picker(app, config, engine_handle).await;
+        open_launch_provider_picker(app, config, engine_handle, local).await;
     }
 }
 
@@ -323,6 +390,51 @@ pub(crate) fn open_text_pager(app: &mut App, title: String, content: String) {
         &content,
         width.saturating_sub(2),
     ));
+}
+
+pub(crate) fn open_panel_pager(app: &mut App, command: &str, title: String, content: String) {
+    let pages = command
+        .strip_prefix("/plugin show ")
+        .and_then(|selector| crate::commands::contract::plugin_review_pages(app, selector.trim()));
+    let Some((overview, details)) = pages else {
+        open_text_pager(app, title, content);
+        return;
+    };
+    let width = app
+        .viewport
+        .last_transcript_area
+        .map_or(80, |area| area.width);
+    let view = PagerView::overview_pages(
+        title,
+        &overview,
+        &details,
+        width.saturating_sub(2),
+        app.ui_locale,
+    );
+    app.view_stack.push(view);
+}
+
+pub(crate) fn open_command_review(
+    app: &mut App,
+    title: String,
+    content: &str,
+    details: Option<&str>,
+    command: String,
+) {
+    let width = app
+        .viewport
+        .last_transcript_area
+        .map_or(80, |area| area.width);
+    let view = PagerView::command_review_pages(
+        title,
+        content,
+        details,
+        width.saturating_sub(2),
+        command,
+        app.ui_locale,
+    );
+    app.view_stack.push(view);
+    app.needs_redraw = true;
 }
 
 /// Open a unified diff in a pager, rendered like an edit in the transcript.

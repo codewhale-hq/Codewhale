@@ -429,7 +429,7 @@ fn inherited_interactive_terminal_fails_closed_before_spawn() {
     let workspace = tempdir().expect("workspace");
     let mut manager = ShellManager::new(workspace.path().to_path_buf());
     let err = manager
-        .execute_interactive_with_policy_env("codew", None, 10_000, None, HashMap::new())
+        .execute_interactive_with_policy_env("codew", None, None, 10_000, None, HashMap::new())
         .expect_err("Unix inherited-terminal takeover must not spawn");
     let message = err.to_string();
     assert!(message.contains("foreground TTY ownership"), "{message}");
@@ -444,7 +444,7 @@ fn inherited_interactive_terminal_offers_only_ohos_recovery_paths() {
     let workspace = tempdir().expect("workspace");
     let mut manager = ShellManager::new(workspace.path().to_path_buf());
     let err = manager
-        .execute_interactive_with_policy_env("codew", None, 10_000, None, HashMap::new())
+        .execute_interactive_with_policy_env("codew", None, None, 10_000, None, HashMap::new())
         .expect_err("OHOS inherited-terminal takeover must not spawn");
     let message = err.to_string();
     assert!(message.contains("foreground TTY ownership"), "{message}");

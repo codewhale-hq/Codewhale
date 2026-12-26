@@ -58,6 +58,7 @@ test('a pinned complete review reuses the installer and CLI without executing PR
   assert.ok(review.args.includes('--json'));
   assert.ok(review.args.includes('--no-project-config'));
   assert.equal(review.opts.env.CODEWHALE_API_KEY, 'account-secret');
+  assert.equal(review.opts.env.CODEWHALE_TELEMETRY, '0');
   assert.equal(review.opts.env.DEEPSEEK_API_KEY, undefined);
   assert.equal(review.opts.env.UNRELATED_TOKEN, undefined);
   assert.equal(review.opts.env.CODEWHALE_MAX_OUTPUT_TOKENS, '8192');

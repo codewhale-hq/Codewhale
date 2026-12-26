@@ -184,6 +184,9 @@ pub(crate) async fn apply_user_input_submitted(
     tool_id: String,
     response: UserInputResponse,
 ) {
+    if crate::tui::thread_session::answer(app, &tool_id, Some(&response)) {
+        return;
+    }
     let answer = crate::tui::user_input::delivered_answer_text(
         app.pending_user_input_prompt
             .as_ref()
@@ -207,6 +210,9 @@ pub(crate) async fn apply_user_input_cancelled(
     engine_handle: &EngineHandle,
     tool_id: String,
 ) {
+    if crate::tui::thread_session::answer(app, &tool_id, None) {
+        return;
+    }
     // A cancel is an answer too: when it cannot reach the engine
     // the question is still pending there, so reopen it the way a
     // failed submit does instead of recording a cancel (U02-04).

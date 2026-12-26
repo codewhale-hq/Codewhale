@@ -1013,7 +1013,7 @@ impl ToolSpec for CreateGoalTool {
     }
 
     fn description(&self) -> &'static str {
-        "Start the session's persistent goal for an objective needing more than one turn or verified completion, even if the user did not say \"goal\". Not for questions or one-shot edits. Work continues across turns until verified complete, blocked, or stopped. This call records the goal; prose records nothing. Keep the full objective. No confirmation needed (the user sees a receipt and can /goal pause or clear). Only one unfinished goal at a time."
+        "Propose a persistent goal for a verifiable multi-turn objective. The user must confirm the objective and optional budget before work continues across turns. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear."
     }
 
     fn input_schema(&self) -> Value {
@@ -1040,7 +1040,7 @@ impl ToolSpec for CreateGoalTool {
     }
 
     fn approval_requirement(&self) -> ApprovalRequirement {
-        ApprovalRequirement::Auto
+        ApprovalRequirement::Required
     }
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
@@ -1050,6 +1050,15 @@ impl ToolSpec for CreateGoalTool {
             return Err(ToolError::invalid_input("objective cannot be empty"));
         }
         let token_budget = parse_token_budget(&input)?;
+        if !context
+            .human_decision
+            .as_ref()
+            .is_some_and(|decision| decision.authorizes("create_goal", &input))
+        {
+            return Err(ToolError::permission_denied(
+                "Confirm this exact objective and token budget before starting a persistent goal.",
+            ));
+        }
         let snapshot = {
             let mut state = lock_goal_state(&self.goal_state)?;
             state
@@ -1896,10 +1905,32 @@ mod tests {
         );
     }
 
+    fn confirmed_goal(input: Value) -> ToolContext {
+        ToolContext::new(".").with_human_decision(crate::core::engine::HumanDecision::for_test(
+            "create_goal",
+            &input,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_proposal_cannot_start_or_expand_a_goal_without_exact_confirmation() {
+        let state = new_shared_goal_state();
+        let create = CreateGoalTool::new(state.clone());
+        let input = json!({"objective":"verify","token_budget":15});
+        for ctx in [
+            ToolContext::new("."),
+            confirmed_goal(json!({"objective":"verify","token_budget":10})),
+            confirmed_goal(json!({"objective":"build","token_budget":15})),
+        ] {
+            assert!(create.execute(input.clone(), &ctx).await.is_err());
+            assert!(!state.lock().unwrap().snapshot().is_active());
+        }
+    }
+
     #[tokio::test]
     async fn update_goal_yield_pauses_without_completing_or_blocking() {
         let state = new_shared_goal_state();
-        let ctx = ToolContext::new(".");
+        let ctx = confirmed_goal(json!({"objective":"ship the runtime slice"}));
         CreateGoalTool::new(state.clone())
             .execute(json!({"objective": "ship the runtime slice"}), &ctx)
             .await
@@ -1924,7 +1955,7 @@ mod tests {
         // behavior. It is immutable after create_goal; the knob is gone from
         // the schema and supplying it fails fast with the corrective path.
         let state = new_shared_goal_state();
-        let ctx = ToolContext::new(".");
+        let ctx = confirmed_goal(json!({"objective":"ship the runtime slice"}));
         let create = CreateGoalTool::new(state.clone());
         create
             .execute(json!({"objective": "ship the runtime slice"}), &ctx)
@@ -1978,7 +2009,7 @@ mod tests {
     #[tokio::test]
     async fn create_get_and_complete_goal() {
         let state = new_shared_goal_state();
-        let ctx = ToolContext::new(".");
+        let ctx = confirmed_goal(json!({"objective":"ship the runtime slice","token_budget":1200}));
 
         let create = CreateGoalTool::new(state.clone());
         let created = create

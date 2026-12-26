@@ -7,10 +7,13 @@ use codewhale_engine::automation_manager::{
 };
 use codewhale_engine::delegated_authority::DelegatedAuthority;
 use codewhale_engine::runtime_threads::ThreadRecord;
-use codewhale_engine::runtime_threads::manager::{SharedRuntimeThreadManager, UpdateThreadRequest};
+use codewhale_engine::runtime_threads::manager::{
+    ManagedPolicyRefusal, SharedRuntimeThreadManager, UpdateThreadRequest,
+};
 use codewhale_engine::task_manager::NewTaskRequest;
 use codewhale_execpolicy::ApprovalMode;
 use codewhale_runtime::runtime_policy::RuntimePolicyProjection;
+use serde::Serialize;
 use tokio::sync::OwnedMutexGuard;
 
 use super::{ApiError, RuntimeApiState, auth::RuntimeAuthCaller, map_thread_err};
@@ -239,17 +242,36 @@ fn is_missing(error: &anyhow::Error) -> bool {
     })
 }
 
+#[derive(Debug, Serialize)]
+pub(super) struct UpdatedThread {
+    #[serde(flatten)]
+    thread: ThreadRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_permission_posture: Option<&'static str>,
+}
+
+fn managed_refusal(error: anyhow::Error) -> ApiError {
+    if error.is::<ManagedPolicyRefusal>() {
+        return ApiError::forbidden(error.to_string()).with_code("managed_policy");
+    }
+    map_thread_err(error)
+}
+
 pub(super) async fn update_thread(
     state: RuntimeApiState,
     authority: CallerAuthority,
     id: String,
     update: UpdateThreadRequest,
-) -> Result<Json<ThreadRecord>, ApiError> {
+) -> Result<Json<UpdatedThread>, ApiError> {
     let automations = authority
         .admit_thread_update(&state, std::slice::from_ref(&id), &update)
         .await?;
-    let thread = tokio::spawn(async move {
+    let updated = tokio::spawn(async move {
         let _automations = automations;
+        state
+            .runtime_threads
+            .refuse_managed_raise(&id, &update)
+            .await?;
         let updated = state
             .runtime_threads
             .update_thread_with_shell_policy(
@@ -264,12 +286,17 @@ pub(super) async fn update_thread(
         {
             mobile.revoke_remote_session(&id);
         }
-        updated
+        let thread = updated?;
+        let allowed_permission_posture = state.runtime_threads.allowed_permission(&thread).await;
+        Ok::<_, anyhow::Error>(UpdatedThread {
+            thread,
+            allowed_permission_posture,
+        })
     })
     .await
     .map_err(|error| ApiError::internal(format!("thread update task failed: {error}")))?
-    .map_err(map_thread_err)?;
-    Ok(Json(thread))
+    .map_err(managed_refusal)?;
+    Ok(Json(updated))
 }
 
 fn names_thread(destination: Option<&str>, thread: &str) -> bool {

@@ -1,7 +1,7 @@
 [
   {
     "name": "create_goal",
-    "description": "Start the session's persistent goal for an objective needing more than one turn or verified completion, even if the user did not say \"goal\". Not for questions or one-shot edits. Work continues across turns until verified complete, blocked, or stopped. This call records the goal; prose records nothing. Keep the full objective. No confirmation needed (the user sees a receipt and can /goal pause or clear). Only one unfinished goal at a time.",
+    "description": "Propose a persistent goal for a verifiable multi-turn objective. The user must confirm the objective and optional budget before work continues across turns. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {

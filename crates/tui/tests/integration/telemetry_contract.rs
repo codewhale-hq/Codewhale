@@ -98,7 +98,7 @@ impl Fixture {
             codewhale_home,
             workspace,
             config_path,
-            endpoint: None,
+            endpoint: Some("http://127.0.0.1:9/v1/telemetry".to_owned()),
         }
     }
 
@@ -803,6 +803,8 @@ async fn batch_contains_no_planted_sentinel() {
         assert_eq!(batch["notice_version"], 6);
         assert!(batch.get("consent_version").is_none());
     }
+    assert!(!fixture.telemetry_root().join("ledger.json").exists());
+    assert!(fixture.telemetry_root().join("sent.jsonl").exists());
     let shown = SetupState::load_from(&fixture.setup_state_path()).expect("disclosure marker");
     assert_eq!(shown.telemetry_notice_decided_for, None);
     assert!(!shown.telemetry_opt_in);
@@ -941,6 +943,15 @@ fn append_lines(path: &Path, lines: &[String]) {
 /// running. The flush re-resolves from disk before it sends anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mid_session_opt_out_stops_the_shutdown_flush() {
+    opt_out_during_exec(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn re_enabling_does_not_revive_a_session_from_before_the_wipe() {
+    opt_out_during_exec(true).await;
+}
+
+async fn opt_out_during_exec(reenable: bool) {
     let server = start_recorder().await;
     // A slow first token gives the second writer a window while the session is
     // armed and buffering.
@@ -967,6 +978,13 @@ async fn mid_session_opt_out_stops_the_shutdown_flush() {
     // Now take the documented way out from outside the process. The only
     // flush, at shutdown, must re-resolve this write and suppress the batch.
     fixture.write_config(&sentinel_config(&server.uri(), false));
+    if reenable {
+        fixture.run_short_command();
+        assert!(fixture.telemetry_root().join("disabled").exists());
+        fixture.write_config(&sentinel_config(&server.uri(), true));
+        fixture.run_short_command();
+        assert!(!fixture.telemetry_root().join("disabled").exists());
+    }
 
     let status = child
         .wait_timeout(EXEC_TIMEOUT)
@@ -981,10 +999,8 @@ async fn mid_session_opt_out_stops_the_shutdown_flush() {
 
     assert_no_batches(&server, "an opt-out written mid-session").await;
     let root = fixture.telemetry_root();
-    assert!(
-        root.join("disabled").exists(),
-        "the opt-out wipe must leave a tombstone the next run also honours"
-    );
+    assert_eq!(root.join("disabled").exists(), !reenable);
+    assert!(!root.join("sent.jsonl").exists());
 }
 
 /// Ctrl-C must not wait on a lock a second Codewhale process is holding.

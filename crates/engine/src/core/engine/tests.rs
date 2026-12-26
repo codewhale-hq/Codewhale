@@ -38,6 +38,9 @@ mod extension_prompts;
 #[path = "tests/profile_constitution.rs"]
 mod profile_constitution;
 
+#[path = "tests/scratch.rs"]
+mod scratch;
+
 #[path = "tests/child_host.rs"]
 mod child_host;
 
@@ -90,10 +93,12 @@ mod admission_gates;
 mod purge_preview;
 mod redacted_thinking;
 mod runtime_state;
+mod sandbox_limit;
 mod session_role;
 mod sse_turn_recovery;
 mod third_party_search;
 mod tool_cancellation;
+mod tool_support_message;
 include!("tests/test_cases_20.rs");
 
 #[path = "tests/rlm_host.rs"]

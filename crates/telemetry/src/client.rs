@@ -7,11 +7,11 @@
 //! persistent and run-scoped opt-out was applied.
 //!
 //! `None` here is the dry-run sink, reachable by configuring an empty endpoint:
-//! batches are serialized with the same serializer a real endpoint would see and
+//! batches are serialized with a placeholder for any schema 7 request UUID and
 //! appended to `dryrun.jsonl`, and no HTTP client is ever constructed. That is
 //! how you read your own payloads — by reading the file.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,73 +50,56 @@ pub(crate) fn send_for_config(
     batch: &Batch,
     config_path: Option<&Path>,
 ) -> SendOutcome {
-    send_with_transport(root, endpoint, batch, |endpoint, version, body| {
-        let Ok(url) = crate::decision::endpoint_url(endpoint) else {
-            return SendOutcome::Dropped;
-        };
-        let Ok(store) = codewhale_config::ConfigStore::load(config_path.map(Path::to_path_buf))
-        else {
-            return SendOutcome::Dropped;
-        };
-        if !network_allows(&url, store.config.network.as_ref())
-            || !managed_network_allows(&url, &store.config).unwrap_or(false)
-        {
-            return SendOutcome::Dropped;
-        }
-        post(url, version, body)
-    })
+    let Ok(body) = serde_json::to_string(batch) else {
+        return SendOutcome::Dropped;
+    };
+    send_body_for_config(root, endpoint, &batch.app_version, body, config_path)
 }
 
-fn managed_path(value: &str) -> Option<PathBuf> {
-    if let Some(rest) = value.strip_prefix('~')
-        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+/// Deliver an already serialized request body by the same route, checks and
+/// client as [`send`].
+pub(crate) fn send_body_for_config(
+    root: &Path,
+    endpoint: Option<&str>,
+    app_version: &str,
+    body: String,
+    config_path: Option<&Path>,
+) -> SendOutcome {
+    deliver(
+        root,
+        endpoint,
+        app_version,
+        body,
+        |endpoint, version, body| {
+            post_for_config(endpoint, version, body, config_path).unwrap_or(SendOutcome::Dropped)
+        },
+    )
+}
+
+pub(crate) fn post_for_config(
+    endpoint: &str,
+    version: &str,
+    body: String,
+    config_path: Option<&Path>,
+) -> Option<SendOutcome> {
+    let url = crate::decision::endpoint_url(endpoint).ok()?;
+    let store = codewhale_config::ConfigStore::load(config_path.map(Path::to_path_buf)).ok()?;
+    if !network_allows(&url, store.config.network.as_ref())
+        || !managed_network_allows(&url, &store.config)?
     {
-        return Some(codewhale_paths::user_home()?.join(rest.trim_start_matches(['/', '\\'])));
+        return None;
     }
-    Some(PathBuf::from(value))
+    post(url, version, body)
 }
 
 fn managed_network_allows(
     url: &reqwest::Url,
     config: &codewhale_config::ConfigToml,
 ) -> Option<bool> {
-    let explicit = std::env::var_os("CODEWHALE_MANAGED_CONFIG_PATH")
-        .or_else(|| std::env::var_os("DEEPSEEK_MANAGED_CONFIG_PATH"));
-    let path = if let Some(path) = explicit {
-        managed_path(path.to_str()?)?
-    } else {
-        #[cfg(unix)]
-        let default = PathBuf::from("/etc/deepseek/managed_config.toml");
-        #[cfg(not(unix))]
-        let default = {
-            let home = codewhale_paths::user_home()?;
-            let primary = home.join(".codewhale/managed_config.toml");
-            if primary.try_exists().ok()? {
-                primary
-            } else {
-                home.join(".deepseek/managed_config.toml")
-            }
-        };
-        let configured = match config.extras.get("managed_config_path") {
-            Some(value) => value.as_str()?,
-            None => "",
-        };
-        match std::fs::symlink_metadata(&default) {
-            Ok(_) if configured.trim().is_empty() || managed_path(configured)? == default => {
-                default
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if configured.trim().is_empty() {
-                    return Some(true);
-                }
-                managed_path(configured)?
-            }
-            _ => return None,
-        }
-    };
-    let raw = codewhale_config::read_checked_config_file(&path).ok()?;
-    let managed = codewhale_config::parse_config_toml(&raw).ok()?;
-    Some(network_allows(url, managed.network.as_ref()))
+    Some(
+        crate::managed::config(config)?
+            .is_none_or(|managed| network_allows(url, managed.network.as_ref())),
+    )
 }
 
 pub(crate) fn network_allows(
@@ -136,6 +119,7 @@ pub(crate) fn network_allows(
             || policy.allow.iter().any(|rule| host_matches(rule, &host)))
 }
 
+#[cfg(test)]
 pub(crate) fn send_with_transport(
     root: &Path,
     endpoint: Option<&str>,
@@ -145,11 +129,25 @@ pub(crate) fn send_with_transport(
     let Ok(body) = serde_json::to_string(batch) else {
         return SendOutcome::Dropped;
     };
+    deliver(root, endpoint, &batch.app_version, body, transport)
+}
+
+fn deliver(
+    root: &Path,
+    endpoint: Option<&str>,
+    app_version: &str,
+    body: String,
+    transport: impl FnOnce(&str, &str, String) -> SendOutcome,
+) -> SendOutcome {
+    use crate::local::sent::{SentMode, remember, remember_under_lock};
     match endpoint {
         None => {
             let path = buffer::dryrun_path(root);
             match buffer::append_locked(root, &path, &body) {
-                Some(()) => SendOutcome::DryRun,
+                Some(()) => {
+                    remember(root, SentMode::DryRun, &body);
+                    SendOutcome::DryRun
+                }
                 None => SendOutcome::Dropped,
             }
         }
@@ -157,7 +155,11 @@ pub(crate) fn send_with_transport(
             if buffer::tombstone_present(root) {
                 return Ok(SendOutcome::Dropped);
             }
-            Ok(transport(endpoint, &batch.app_version, body))
+            let outcome = transport(endpoint, app_version, body.clone());
+            if outcome == SendOutcome::Accepted {
+                remember_under_lock(root, SentMode::Sent, &body);
+            }
+            Ok(outcome)
         })
         .ok()
         .flatten()
@@ -177,7 +179,7 @@ pub(crate) fn send_with_transport(
 /// No cookies, no redirects, no auth header, no custom headers. The response
 /// body is discarded and only the status class is read: this client must never
 /// be made to depend on a server response.
-fn post(endpoint: reqwest::Url, app_version: &str, body: String) -> SendOutcome {
+fn post(endpoint: reqwest::Url, app_version: &str, body: String) -> Option<SendOutcome> {
     let client = codewhale_release::platform_blocking_http_client_builder()
         .no_proxy()
         .dns_resolver(Arc::new(
@@ -190,16 +192,16 @@ fn post(endpoint: reqwest::Url, app_version: &str, body: String) -> SendOutcome 
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(format!("codewhale-telemetry/{app_version}"))
         .build();
-    let Ok(client) = client else {
-        return SendOutcome::Dropped;
-    };
-    match client
-        .post(endpoint)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-    {
-        Ok(response) if response.status().is_success() => SendOutcome::Accepted,
-        _ => SendOutcome::Dropped,
-    }
+    let client = client.ok()?;
+    Some(
+        match client
+            .post(endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+        {
+            Ok(response) if response.status().is_success() => SendOutcome::Accepted,
+            _ => SendOutcome::Dropped,
+        },
+    )
 }

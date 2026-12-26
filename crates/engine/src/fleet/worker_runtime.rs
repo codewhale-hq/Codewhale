@@ -11,6 +11,8 @@
 //! - Mailbox events stream into the Fleet ledger as `FleetWorkerEventPayload`
 //! - `FleetWorkerInspection` reads both ledger state and sub-agent worker records
 
+mod route_error;
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 
@@ -427,33 +429,21 @@ pub fn validate_fleet_task_routes(
             }
         }
 
-        let route = resolve_fleet_route_with_config(task, agent_profiles, session_model, config);
-        let provider = explicit_provider
-            .map(|provider| format!("provider=`{provider}`"))
-            .unwrap_or_else(|| {
-                "no explicit provider (resolves against the session/default provider)".to_string()
-            });
-        if route.is_none() {
-            if pinned_model {
-                bail!(
-                    "Fleet task `{}` pins model `{}` with {} (source={source}), but that route does not \
-                     resolve to a real model on any configured provider, so the worker cannot launch. \
-                     The runtime never infers a provider from a model's spelling — set an explicit \
-                     provider for this model in the profile, or switch the role to `inherit`.",
-                    task.id,
-                    model,
-                    provider
-                );
-            }
-            bail!(
-                "Fleet task `{}` cannot resolve its inherited model `{model}` with {provider} \
-                 (source={source}); attach the live route config for custom providers before \
-                 creating the run",
-                task.id,
-            );
-        }
-        if let (Some(config), Some(route)) = (config, route.as_ref()) {
-            require_worker_pool_for_resolved(config, route, &Default::default())
+        let Some(route) =
+            resolve_fleet_route_with_config(task, agent_profiles, session_model, config)
+        else {
+            return Err(route_error::unresolved(
+                task,
+                agent_profile,
+                config,
+                &model,
+                source,
+                pinned_model,
+                explicit_provider.as_deref(),
+            ));
+        };
+        if let Some(config) = config {
+            require_worker_pool_for_resolved(config, &route, &Default::default())
                 .with_context(|| format!("Fleet task {}", task.id))?;
         }
         validate_fleet_reasoning_effort(task, agent_profiles, session_model, config)?;

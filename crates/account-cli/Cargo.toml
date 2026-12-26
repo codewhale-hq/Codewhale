@@ -24,6 +24,7 @@ console = "0.16.3"
 reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 webbrowser = "1.0"
 zeroize = "1.8.2"

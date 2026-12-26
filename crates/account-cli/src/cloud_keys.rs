@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 
 mod prompt;
 
-const PATH: &str = "/api/account/model-credentials";
+pub(super) const PATH: &str = "/api/account/model-credentials";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +83,7 @@ fn choice(config: &ConfigStore, kind: ProviderKind) -> Option<Choice> {
     })
 }
 
-fn provider_label(provider: &str) -> &str {
+pub fn provider_label(provider: &str) -> &str {
     match provider {
         "stepfun-plan" => "Step Plan",
         "stepfun" => "Step API (pay as you go)",
@@ -94,12 +94,32 @@ fn provider_label(provider: &str) -> &str {
     }
 }
 
-fn same_slot(a: &str, b: &str) -> bool {
+pub(super) fn same_slot(a: &str, b: &str) -> bool {
     a == b
         || matches!(
             (a, b),
             ("stepfun", "stepfun-plan") | ("stepfun-plan", "stepfun")
         )
+}
+
+pub(super) fn usable_providers(listing: serde_json::Value, account: &str) -> Option<Vec<String>> {
+    let directory = serde_json::from_value::<Directory>(listing)
+        .ok()
+        .filter(|directory| directory.account_id == account)?;
+    if !directory.enabled {
+        return Some(Vec::new());
+    }
+    let usable = directory
+        .credentials
+        .into_iter()
+        .filter(|saved| {
+            saved.valid()
+                && saved.status == "active"
+                && directory.supported_providers.contains(&saved.provider)
+        })
+        .map(|saved| saved.provider)
+        .collect();
+    Some(usable)
 }
 
 fn verified<T: CloudTransport>(

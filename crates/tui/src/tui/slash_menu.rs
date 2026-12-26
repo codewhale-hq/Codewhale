@@ -34,9 +34,10 @@ pub fn visible_slash_menu_entries(app: &App, limit: usize) -> Vec<SlashMenuEntry
     // user is merely typing `/model`; command-name completion needs no model
     // rows. Only pay that cost once an argument prefix exists.
     let trimmed = app.input.trim_start();
-    let needs_model_candidates = trimmed
-        .strip_prefix("/model")
-        .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+    let needs_model_candidates = app.external_agent.is_none()
+        && trimmed
+            .strip_prefix("/model")
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace));
     let model_candidates = if needs_model_candidates {
         provider_scoped_model_completion_ids(app)
     } else {

@@ -1,13 +1,9 @@
-use std::time::Duration;
-
 use futures_util::StreamExt;
 
 use codewhale_config::catalog::{
     CatalogOffering, CatalogSource, ProviderCatalogDelta, base_url_fingerprint, now_unix,
 };
 use serde::Deserialize;
-
-pub const TAGS_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const SHOW_PROBE_LIMIT: usize = 8;
 
@@ -45,7 +41,7 @@ struct OllamaShowResponse {
     model_info: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-/// Parse `POST /api/show` JSON into the facts adoption ranks on.
+/// Parse `POST /api/show` JSON into the facts model choice ranks on.
 pub fn parse_ollama_show_response(payload: &str) -> anyhow::Result<OllamaTagProfile> {
     let parsed: OllamaShowResponse = serde_json::from_str(payload)
         .map_err(|err| anyhow::anyhow!("Failed to parse Ollama /api/show JSON: {err}"))?;
@@ -243,17 +239,8 @@ pub fn ollama_catalog_delta(
     }
 }
 
-pub fn probe_client() -> anyhow::Result<reqwest::Client> {
-    // The first-run probe can run before any provider client has installed
-    // the rustls crypto provider; the shared builder installs it (the bare
-    // `reqwest::Client::builder()` panics under `rustls-no-provider`).
-    Ok(crate::platform_client_builder()
-        .timeout(TAGS_PROBE_TIMEOUT)
-        .build()?)
-}
-
 #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
-pub const MODEL_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+pub const MODEL_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
 pub async fn load_model(origin: &str, tag: &str) -> bool {
@@ -269,32 +256,6 @@ pub async fn load_model(origin: &str, tag: &str) -> bool {
         .send()
         .await
         .is_ok_and(|response| response.status().is_success())
-}
-
-pub async fn fetch_text(url: &str) -> anyhow::Result<String> {
-    let response = probe_client()?.get(url).send().await?;
-    if !response.status().is_success() {
-        anyhow::bail!("HTTP {}", response.status());
-    }
-    super::bounded_provider_catalog_text(response, super::PROVIDER_CATALOG_MAX_RESPONSE_BYTES)
-        .await
-        .map_err(|reason| anyhow::anyhow!("Ollama catalog response rejected: {reason:?}"))
-}
-
-pub async fn fetch_tag_profile(origin: &str, tag: &str) -> anyhow::Result<OllamaTagProfile> {
-    let response = probe_client()?
-        .post(format!("{origin}/api/show"))
-        .json(&serde_json::json!({ "model": tag }))
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        anyhow::bail!("HTTP {}", response.status());
-    }
-    let body =
-        super::bounded_provider_catalog_text(response, super::PROVIDER_CATALOG_MAX_RESPONSE_BYTES)
-            .await
-            .map_err(|reason| anyhow::anyhow!("Ollama profile response rejected: {reason:?}"))?;
-    parse_ollama_show_response(&body)
 }
 
 /// An unprofiled tag cannot become an executable catalog default.
@@ -341,7 +302,7 @@ fn looks_like_coder_tag(tag: &str) -> bool {
     lower.contains("coder") || lower.contains("code")
 }
 
-/// Pick the tag adoption should switch to.
+/// Pick the tag to use when no model is named.
 ///
 /// A tag is a chat candidate when `/api/show` lists `completion`, or — when
 /// the daemon reported no capabilities — when its name is not an embedding or
@@ -373,4 +334,222 @@ pub fn choose_chat_tag(
         })
         .max_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)))
         .map(|(_, _, _, tag)| tag.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn parse_ollama_tags_response_reads_name_field() {
+        let body = r#"{"models":[{"name":"qwen2.5:0.5b","model":"qwen2.5:0.5b","size":0}]}"#;
+        let tags = parse_ollama_tags_response(body).expect("parse");
+        assert_eq!(tags, vec!["qwen2.5:0.5b".to_string()]);
+    }
+
+    #[test]
+    fn parse_ollama_tags_response_sorts_and_dedups() {
+        let body = r#"{"models":[
+            {"name":"zeta:tag"},
+            {"name":"alpha:tag"},
+            {"name":"alpha:tag"}
+        ]}"#;
+        let tags = parse_ollama_tags_response(body).expect("parse");
+        assert_eq!(tags, vec!["alpha:tag".to_string(), "zeta:tag".to_string()]);
+    }
+
+    #[test]
+    fn ollama_native_origin_strips_v1() {
+        assert_eq!(
+            ollama_native_origin("http://localhost:11434/v1"),
+            "http://localhost:11434"
+        );
+        assert_eq!(
+            ollama_native_origin("http://127.0.0.1:11434/v1/"),
+            "http://127.0.0.1:11434"
+        );
+    }
+
+    fn tags(names: &[&str]) -> Vec<String> {
+        let mut tags: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+        tags.sort();
+        tags
+    }
+
+    #[test]
+    fn chat_tag_never_picks_an_embedding_model() {
+        // With no /api/show facts the name decides.
+        let tags = tags(&["qwen2.5-coder:7b", "qwen3:4b", "nomic-embed-text:latest"]);
+        let chosen = choose_chat_tag(&tags, &HashMap::new());
+        assert_eq!(chosen.as_deref(), Some("qwen2.5-coder:7b"));
+    }
+
+    #[test]
+    fn embed_only_catalog_has_no_chat_tag() {
+        let tags = tags(&[
+            "nomic-embed-text:latest",
+            "bge-m3:latest",
+            "all-minilm:l6-v2",
+            "qllama/bge-reranker-v2-m3:latest",
+        ]);
+        assert_eq!(choose_chat_tag(&tags, &HashMap::new()), None);
+    }
+
+    #[test]
+    fn reported_capabilities_outrank_the_name_heuristic() {
+        let tags = tags(&["alpha:1b", "mystery:latest", "zeta:8b"]);
+        let mut profiles = HashMap::new();
+        // An embedding model with an innocent name is excluded by its facts.
+        profiles.insert(
+            "alpha:1b".to_string(),
+            OllamaTagProfile {
+                capabilities: Some(vec!["embedding".into()]),
+                context_length: Some(8_192),
+            },
+        );
+        // Tool support is preferred over a larger context without it.
+        profiles.insert(
+            "mystery:latest".to_string(),
+            OllamaTagProfile {
+                capabilities: Some(vec!["completion".into(), "tools".into()]),
+                context_length: Some(32_768),
+            },
+        );
+        profiles.insert(
+            "zeta:8b".to_string(),
+            OllamaTagProfile {
+                capabilities: Some(vec!["completion".into()]),
+                context_length: Some(131_072),
+            },
+        );
+        assert_eq!(
+            choose_chat_tag(&tags, &profiles).as_deref(),
+            Some("mystery:latest")
+        );
+    }
+
+    #[test]
+    fn larger_context_then_name_breaks_ties_among_equals() {
+        let tags = tags(&["b-model:7b", "a-model:7b", "c-model:7b"]);
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "c-model:7b".to_string(),
+            OllamaTagProfile {
+                capabilities: Some(vec!["completion".into()]),
+                context_length: Some(65_536),
+            },
+        );
+        assert_eq!(
+            choose_chat_tag(&tags, &profiles).as_deref(),
+            Some("c-model:7b")
+        );
+        assert_eq!(
+            choose_chat_tag(&tags, &HashMap::new()).as_deref(),
+            Some("a-model:7b"),
+            "without facts the first chat tag wins, as before"
+        );
+    }
+
+    #[test]
+    fn parse_ollama_show_response_reads_capabilities_and_context() {
+        let body = r#"{
+            "capabilities": ["completion", "tools"],
+            "model_info": {"general.architecture": "qwen2", "qwen2.context_length": 32768}
+        }"#;
+        let profile = parse_ollama_show_response(body).expect("parse");
+        assert_eq!(
+            profile.capabilities,
+            Some(vec!["completion".to_string(), "tools".to_string()])
+        );
+        assert_eq!(profile.context_length, Some(32_768));
+        let legacy = parse_ollama_show_response(r#"{"modelfile":""}"#).expect("parse");
+        assert_eq!(legacy, OllamaTagProfile::default());
+    }
+
+    #[test]
+    fn ollama_catalog_delta_preserves_show_context_and_tolerates_missing_caps() {
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "qwen3:32b".to_string(),
+            OllamaTagProfile {
+                capabilities: Some(vec!["completion".into(), "tools".into(), "thinking".into()]),
+                context_length: Some(131_072),
+            },
+        );
+        profiles.insert(
+            "legacy-llama:8b".to_string(),
+            OllamaTagProfile {
+                capabilities: None,
+                context_length: Some(32_768),
+            },
+        );
+        profiles.insert(
+            "nomic-embed-text:latest".to_string(),
+            OllamaTagProfile {
+                capabilities: None,
+                context_length: None,
+            },
+        );
+        let tags = vec![
+            "legacy-llama:8b".to_string(),
+            "nomic-embed-text:latest".to_string(),
+            "qwen3:32b".to_string(),
+        ];
+
+        let without_ps = ollama_catalog_delta(
+            "ollama",
+            "http://127.0.0.1:11434/v1",
+            &tags,
+            &profiles,
+            None,
+        );
+        assert_eq!(without_ps.offerings.len(), 2);
+        let qwen = without_ps
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == "qwen3:32b")
+            .expect("qwen3 offering");
+        assert_eq!(
+            qwen.limit.as_ref().and_then(|limit| limit.context),
+            Some(131_072)
+        );
+        assert_eq!(
+            qwen.limit.as_ref().and_then(|limit| limit.input),
+            Some(131_072)
+        );
+        assert!(!qwen.fact_sources.contains_key("limit.context.ps"));
+        let legacy = without_ps
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == "legacy-llama:8b")
+            .expect("legacy offering kept without capabilities");
+        assert_eq!(
+            legacy.limit.as_ref().and_then(|limit| limit.context),
+            Some(32_768)
+        );
+
+        let running = r#"{"models":[{"name":"qwen3:32b","context_length":16384}]}"#;
+        let with_ps = ollama_catalog_delta(
+            "ollama",
+            "http://127.0.0.1:11434/v1",
+            &tags,
+            &profiles,
+            Some(running),
+        );
+        let qwen_ps = with_ps
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == "qwen3:32b")
+            .expect("qwen3 ps offering");
+        assert_eq!(
+            qwen_ps.limit.as_ref().and_then(|limit| limit.context),
+            Some(16_384)
+        );
+        assert_eq!(
+            qwen_ps.limit.as_ref().and_then(|limit| limit.input),
+            Some(131_072)
+        );
+        assert!(qwen_ps.fact_sources.contains_key("limit.context.ps"));
+    }
 }

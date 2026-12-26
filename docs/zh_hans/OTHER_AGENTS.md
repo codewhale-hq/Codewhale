@@ -17,6 +17,7 @@
 1. 在运行 Codewhale 的电脑上安装智能体，而不是只装在用来连接的设备上。
    [智能体注册表](../../crates/engine/src/fleet/agents.rs) 列出了可识别的智能体、最低版本和安装链接。
 2. 在智能体自己的 CLI 中登录或配置模型，例如 OpenCode 的 `opencode auth login`。
+   部分智能体也可以[在 Codewhale 中登录](#在-codewhale-中登录)。
    Codewhale 不会向外部智能体传递保存在 Codewhale 中的提供商密钥。
 3. 确认服务器的 `PATH` 能找到智能体。使用 Claude Code、Codex 或 Muse Code 时，还需在 `PATH` 上安装对应的 ACP
    适配器，才能使用完整的 ACP 传输。没有安装 ACP 适配器时，`antigravity`（`agy`）、`claude`、
@@ -31,11 +32,26 @@ Google 个人账号请使用 Antigravity CLI。Gemini CLI 条目可以发现已�
 | Codex | `npm i -g @agentclientprotocol/codex-acp` |
 | Muse Code | `npm i -g @bex-co/muse-code-acp` |
 
+### 在 Codewhale 中登录
+
+如果 ACP 智能体因为你尚未登录而拒绝创建会话，并且通过 ACP 提供了自己的登录方式，终端界面会询问你想怎样登录。
+在你选择之前，不会启动任何登录。
+
+- **由智能体登录：** 智能体运行自己的登录流程，通常是在运行 Codewhale 的电脑上打开浏览器页面。
+  按 Esc 取消，10 分钟后超时。
+- **在终端登录：** Codewhale 会先显示完整命令，再把当前终端交给智能体自己的程序，直到它退出。
+  此时 Ctrl+C 由智能体处理。
+
+你的消息会回到输入框，登录后即可重新发送。登录信息由智能体自己保管：Codewhale 不读取、不保存、不复制，
+并会丢弃“由智能体登录”过程中智能体输出和返回的内容。需要把密钥交给 Codewhale 的登录方式不会显示。
+如果智能体没有提供登录方式，或使用 CLI 直连，请使用界面显示的登录命令。只把登录保存在内存中的智能体，
+下次会话仍会要求登录。`codewhale exec` 不会启动登录。
+
 ## 启动会话
 
 ### 通过终端
 
-在终端界面打开 `/model`。你可以选择 Codewhale 模型，也可以在 **智能体** 下选择已安装的外部智能体。输入 `agents`、`Antigravity` 或 `Devin` 可搜索。路由列会显示检测到的 ACP 或 CLI 传输方式。请在所选智能体自己的 CLI 中登录。智能体尚未就绪时，列表会显示原因（如缺少适配器或版本过旧）和登录命令。
+在终端界面打开 `/model`。你可以选择 Codewhale 模型，也可以在 **智能体** 下选择已安装的外部智能体。输入 `agents`、`Antigravity` 或 `Devin` 可搜索。路由列会显示检测到的 ACP 或 CLI 传输方式。请在所选智能体自己的 CLI 中登录；如果智能体支持，也可以[在 Codewhale 中登录](#在-codewhale-中登录)。智能体尚未就绪时，列表会显示原因（如缺少适配器或版本过旧）和登录命令。
 
 在脚本中调用或直接启动时，可以用 `--agent <id>` 指定智能体，还可以加
 `--agent-transport <acp|cli>` 来固定传输方式：
@@ -138,7 +154,9 @@ api -N "$base/v1/threads/$thread_id/events"
 | `adapter_missing` | 安装所需的 ACP 适配器，检查服务器的 `PATH`。 |
 | `below_min_version` | 把 CLI 更新到提示的最低版本或更新版本。 |
 | `no_acp` | 检查 CLI 或适配器的版本，以及能否以 ACP 模式启动。 |
-| `needs_sign_in` | 在智能体自己的 CLI 中登录，然后重试。 |
+| `needs_sign_in` | 如果终端界面提供登录方式，请选择一种；也可以在智能体自己的 CLI 中登录，然后重试。 |
+| `sign_in_timed_out` | 重新开始登录，并在 10 分钟内完成。 |
+| `sign_in_failed` | 查看智能体给出的原因，然后重试或使用它自己的 CLI。 |
 
 请求字段、权限策略和事件格式请参阅
 [Runtime API 契约](../RUNTIME_API.md#sessions-on-other-agents-external-agent-threads)。

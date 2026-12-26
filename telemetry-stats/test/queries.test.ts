@@ -52,7 +52,7 @@ describe("queries", () => {
   it("walks a long window in weekly chunks", async () => {
     const { runner, seen } = fakeRunner(() => []);
     await collectStats(runner, new Date("2026-08-14T00:00:00Z"), new Date("2026-11-12T00:00:00Z"));
-    expect(seen.length).toBe(13 * 10);
+    expect(seen.length).toBe(13 * 11);
     expect(seen.some((sql) => sql.includes("'2026-08-21T00:00:00Z'"))).toBe(true);
   });
 
@@ -65,14 +65,14 @@ describe("queries", () => {
     const rows = await collectStats(runner, FROM, TO);
     const pick = (metric: string, dim: string, key: string, day = "2026-11-10") => rows.find((r) => r.metric === metric && r.dim === dim && r.key === key && r.day === day)?.value;
     expect(pick("active_installs", "all", "all")).toBe(4);
-    expect(pick("sessions", "version", "0.10.3")).toBe(10);
-    expect(pick("active_installs", "os", "macos", "2026-11-11")).toBe(5);
+    expect(pick("sessions", "version", "0.10.3")).toBe(30);
+    expect(pick("active_installs", "os", "macos", "2026-11-11")).toBe(25);
     expect(pick("turns", "all", "all")).toBe(35);
     expect(pick("tool_calls", "all", "all")).toBe(91);
     expect(pick("tool_calls", "tool", "bash")).toBe(70);
     expect(pick("model_turns_ok", "provider", "deepseek")).toBe(10);
     expect(pick("model_turns_ok", "model", "deepseek/other")).toBe(8);
-    expect(pick("model_input_tokens", "model", "deepseek/deepseek-v4")).toBe(50);
+    expect(pick("model_input_tokens", "model", "deepseek/deepseek-v4-pro")).toBe(50);
     expect(pick("native_installs_initialized", "funnel", "all")).toBe(3);
     expect(pick("native_installs_with_successful_turn", "funnel", "all")).toBe(2);
     expect(pick("website_funnel", "funnel", "home_view")).toBe(4 * 2 + 1);
@@ -81,10 +81,10 @@ describe("queries", () => {
 
   it("sums rows whose keys collapse to other instead of overwriting them", async () => {
     const { runner } = fakeRunner((sql) =>
-      sql.includes("blob6 AS key") ? [{ day: "2026-11-10", key: "0.10.3 (weird)", installs: "4", sessions: "1" }, { day: "2026-11-10", key: "0.10.3 [dev]", installs: "6", sessions: "2" }] : [],
+      sql.includes("blob6 AS key") ? [{ day: "2026-11-10", key: "0.10.3 (weird)", installs: "24", sessions: "25" }, { day: "2026-11-10", key: "0.10.3 [dev]", installs: "26", sessions: "26" }] : [],
     );
     const rows = await collectStats(runner, FROM, TO);
-    expect(rows.filter((r) => r.dim === "version" && r.metric === "active_installs")).toEqual([{ day: "2026-11-10", metric: "active_installs", dim: "version", key: "other", value: 10 }]);
+    expect(rows.filter((r) => r.dim === "version" && r.metric === "active_installs")).toEqual([{ day: "2026-11-10", metric: "active_installs", dim: "version", key: "other", value: 50 }]);
   });
 
   it("rejects negative or non-numeric counts", async () => {
@@ -112,6 +112,7 @@ describe("queries", () => {
       sql.includes("blob1 = 'model_usage'") && !sql.includes("double1 > 0")
         ? [...ids].map((model) => ({
             day: "2026-11-10",
+            reporters: "20",
             provider: "openrouter",
             model,
             turns_ok: "1",
@@ -161,14 +162,14 @@ describe("no install id leaves the stats layer", () => {
   });
 
   it("maps an id-shaped dimension value to other", async () => {
-    const { runner } = fakeRunner((sql) => (sql.includes("'tool_usage'") ? [{ day: "2026-11-10", tool: INSTALL_A, calls: "1", errors: "0" }] : []));
+    const { runner } = fakeRunner((sql) => (sql.includes("'tool_usage'") ? [{ day: "2026-11-10", tool: INSTALL_A, reporters: "20", calls: "1", errors: "0" }] : []));
     const rows = await collectStats(runner, FROM, TO);
     expect(rows.filter((r) => r.dim === "tool").map((r) => r.key)).toEqual(["other", "other"]);
   });
 
   it("maps unhyphenated ids, emails, paths and host:port to other", async () => {
     for (const bad of ["3f2b1c4e5a6d4e7f8a9b0c1d2e3f4a5b", "alice@example.com", "/users/alice/x", "10.0.0.1:8080"]) {
-      const { runner } = fakeRunner((sql) => (sql.includes("blob6 AS key") ? [{ day: "2026-11-10", key: bad, installs: "1", sessions: "1" }] : []));
+      const { runner } = fakeRunner((sql) => (sql.includes("blob6 AS key") ? [{ day: "2026-11-10", key: bad, installs: "20", sessions: "20" }] : []));
       const rows = await collectStats(runner, FROM, TO);
       expect(rows.filter((r) => r.dim === "version").map((r) => r.key)).toEqual(["other", "other"]);
     }

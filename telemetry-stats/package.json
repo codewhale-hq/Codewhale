@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "dev": "wrangler dev",
     "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "local:fixture": "node scripts/local.mjs --fixture",
+    "local:live": "node scripts/local.mjs --live-readonly"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

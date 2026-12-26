@@ -5,7 +5,7 @@
 
 **当前源码默认开启使用统计，可随时退出。** 首次交互启动显示本地化、非阻塞告知，列明 **Codewhale**，并提供关闭入口。第 `6` 版告知说明这一默认开启政策以及 schema v4 的聚合内容；显示告知不等于代替用户记录同意。新安装缺少旧同意记录时仍默认开启；此前明确退出的选择继续有效，隐私状态不可读时保持关闭。环境和命令行关闭开关仍然优先。
 
-PostHog 转发是可选的，在采集服务的运维方明确配置项目令牌和获准的区域主机、并记录预发布验证证据（证明实际出口路径不会转发原始客户端 IP）之前不会生效。只有已验证的 schema-v3 / notice-v5 和旧版 schema-v2 / consent-v4 批次才会进入这个可选处理方；schema 4、5、6 和 v1 仍仅限第一方。源码就绪不代表已经部署、已激活处理服务、已有出口回执或已设置保留期限。
+PostHog 转发是可选的，在采集服务的运维方明确配置项目令牌和获准的区域主机、并记录预发布验证证据（证明实际出口路径不会转发原始客户端 IP）之前不会生效。只有已验证的 schema-v3 / notice-v5 和旧版 schema-v2 / consent-v4 批次才会进入这个可选处理方；schema 1、4、5、6 和 7 仍仅限第一方。源码就绪不代表已经部署、已激活处理服务、已有出口回执或已设置保留期限。
 
 可用 `codewhale config telemetry` 阅读告知。通过 `/settings` 或 `codewhale config set telemetry false` 关闭统计。在 Settings 中明确重新开启，或执行 `codewhale config set telemetry true`，会更新现有偏好和隐私记录，供新会话使用。兼容命令 `codewhale config telemetry --accept-notice 6` 仍可使用，但新安装无需执行该命令。采集内容从不包含工作内容、自定义/私有模型名称或凭据。
 
@@ -13,7 +13,7 @@ Codewhale 不会收集对话、代码、提示词、文件、文件/仓库/分�
 
 **现在有了一个真实的端点。** 已启用的会话会将其批次发送到第一方采集服务 `https://telemetry.codewhale.net/v1/telemetry`，这也是 `telemetry_endpoint` 的出厂默认值。该服务是什么、存储什么、结构上不可能存储什么，都在下面的"端点做什么"一节中说明。
 
-**要想不向任何地方发送任何内容，请关闭遥测**（见"关闭遥测"）。想保持启用但不联系任何人，请设置 `telemetry_endpoint = ""`：此时批次会被追加到你本机的 `$CODEWHALE_HOME/telemetry/dryrun.jsonl`，与服务器本会收到的内容逐字节一致，而且永远不会构造任何 HTTP 客户端。这个文件就是你对照现实审计本文档的方式。
+**要想不向任何地方发送任何内容，请关闭遥测**（见"关闭遥测"）。想保持启用但不联系任何人，请设置 `telemetry_endpoint = ""`：此时批次会被追加到你本机的 `$CODEWHALE_HOME/telemetry/dryrun.jsonl`，不会构造任何 HTTP 客户端。schema 7 在两个本地文件中均使用固定示例 UUID `00000000-0000-4000-8000-000000000000`，不保存请求实际使用的随机 UUID。这个文件就是你对照现实审计本文档的方式。
 
 本文档就是 schema。它不是 schema 的摘要：`crates/telemetry` 中的一个测试会解析本文件的字段名，并断言与序列化器实际使用的结构体集合相等，因此文档里有而代码里没有——或代码里有而文档里没有——都会导致构建失败。
 
@@ -29,7 +29,7 @@ CODEWHALE_TELEMETRY=0 codewhale          # 终止开关：停止采集，不擦�
 codewhale --telemetry false              # 同样的终止开关，仅对单条命令生效
 ```
 
-**配置文件中的 `telemetry = false` 就是选择退出。** 它是一个底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它，因为一个可能被包装脚本意外撤销的设置算不上设置。它会删除随机安装 ID，截断每个已缓冲事件和每条 dry-run 记录，并写入一个 tombstone。追加、身份/状态写入和投递共享同一次擦除的排序锁，因此一旦选择退出返回，就不会有任何退出前写入或 POST 仍在进行中。如果擦除的任何部分失败，tombstone 依然存在，缓冲区无法再排空——擦除失败即按失败即关闭（fail closed）处理。只要该设置仍然生效，每一次后续运行都会重新断言同一个 tombstone，因此它能一直存活；重新开启需要在 `/settings` 中明确修改偏好并更新现有两个隐私记录；之后的新启动才能清除 tombstone。此前缓冲的任何内容都永远不会被发送。
+**配置文件中的 `telemetry = false` 就是选择退出。** 它是一个底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它，因为一个可能被包装脚本意外撤销的设置算不上设置。它会删除随机安装 ID，截断每个已缓冲事件和每条 dry-run 记录，删除本地账本和已发送请求主体的记录，并写入一个 tombstone。追加、身份/状态写入和投递共享同一次擦除的排序锁，因此一旦选择退出返回，就不会有任何退出前写入或 POST 仍在进行中。如果擦除的任何部分失败，tombstone 依然存在，缓冲区无法再排空——擦除失败即按失败即关闭（fail closed）处理。只要该设置仍然生效，每一次后续运行都会重新断言同一个 tombstone，因此它能一直存活；重新开启需要在 `/settings` 中明确修改偏好并更新现有两个隐私记录；之后的新启动才能清除 tombstone。此前缓冲的任何内容都永远不会被发送。
 
 **环境变量和 flag 是终止开关，不是选择退出。** 本次运行期间遥测关闭，不写入任何内容，不发送任何内容——磁盘上也什么都不触碰、不删除。这是刻意的：一个为某条命令设置 `CODEWHALE_TELEMETRY=0` 的 harness 或 agent，绝不能悄悄丢弃机器所有者的安装 ID 和 dry-run 记录。如果你想要会擦除的那种，请使用配置文件。
 
@@ -37,7 +37,9 @@ codewhale --telemetry false              # 同样的终止开关，仅对单条�
 
 当遥测已被持久关闭，或本次运行的终止开关生效时，不会显示首次运行提示。该提示也绝不会改写你自己写入的 `telemetry = false`。
 
-仓库本地的 `.codewhale/config.toml` 不能设置 `telemetry` 或 `telemetry_endpoint`，工作区的 `.env` 同样不能设置这两者。别人的仓库无法打开你的遥测，也无法把它指向他们选定的主机。
+仓库本地的 `.codewhale/config.toml` 不能设置 `telemetry`、`telemetry_endpoint` 或 `telemetry_cohort`，工作区的 `.env` 同样不能设置它们或对应的环境变量。别人的仓库无法打开你的遥测，无法把它指向他们选定的主机，也无法改写你的用量归类。
+
+你自己的配置文件中还有一个键，决定用量的归类方式：`telemetry_cohort = "internal"`（或环境变量 `CODEWHALE_TELEMETRY_COHORT=internal`）把这台机器标记为内部人员使用。它的本地聚合统计归入 `internal` 运行类别，绝不计入客户用量。不识别其他取值。
 
 ## 数据存放位置与磁盘占用
 
@@ -52,9 +54,22 @@ codewhale --telemetry false              # 同样的终止开关，仅对单条�
 | `dryrun.jsonl` | 端点配置为空时批次的去向 |
 | `state.json` | 上次看到的应用版本和上次的 flush 尝试 |
 | `install_id.json` | 随机安装 ID 及其生成时间 |
+| `ledger.json` | 目前尚未启用本地聚合统计，因此不会创建。本地账本：账本创建的日期、每类活动首次和最近一次上报的 UTC 日期、每项功能最近一次使用的日期、已上报的首次使用里程碑、仍在等待发送的事实，以及上报健康计数。其中只有日期、封闭类别和计数，没有任何标识符 |
+| `sent.jsonl` | 本机最近 20 个已发送或已写入 `dryrun.jsonl` 的请求主体及其时间，仅供你查看 |
 | `disabled` | tombstone；存在即表示不会追加或发送任何内容 |
 
-文件名中的随机数仅用于本机，不会发送。每个进程的暂存文件和 `dryrun.jsonl` 各自最多保存 512 条记录（含首行）或 256 KiB，达到任一上限就丢弃最旧的事件。因此磁盘占用上限是每个运行中的进程 256 KiB，另加 `dryrun.jsonl` 的 256 KiB。每次启动 TUI、`exec` 或 `serve` 后，最多保留四个已结束进程的暂存文件，此外还有几百字节的元数据。
+文件名中的随机数仅用于本机，不会发送。每个进程的暂存文件和 `dryrun.jsonl` 各自最多保存 512 条记录（含首行）或 256 KiB，达到任一上限就丢弃最旧的事件。因此磁盘占用上限是每个运行中的进程 256 KiB，另加 `dryrun.jsonl` 的 256 KiB。每次启动 TUI、`exec` 或 `serve` 后，最多保留四个已结束进程的暂存文件，此外还有几百字节的元数据。`ledger.json` 最多保留 256 条等待发送的事实，`sent.jsonl` 最多保留 20 个请求主体，两者各自不超过 256 KiB。
+
+`config`、`auth` 等短 CLI 命令不会创建、读取或修改 `ledger.json`。启用本地聚合统计后，它由遥测开启时的第一次 TUI、`exec`、`serve` 或 MCP 服务器启动创建；终止开关生效时，这两个文件都不会被创建或触碰。
+
+要查看实际发送的内容，请运行：
+
+```sh
+codewhale config telemetry --show-pending   # 账本中等待下一次上报的事实
+codewhale config telemetry --show-sent      # 采集端已接受的最近请求主体，schema 7 的请求 UUID 已替换
+```
+
+这两个命令只读取。它们说明上报是否开启及其原因，不启动遥测会话，也不创建任何文件。运行中的会话保存在内存里的合计值会在该会话结束时加入，因此之后才会出现在 `--show-sent` 中。
 
 安装 ID 是一个随机的 v4 UUID。它绝不从你的主机名、MAC 地址、`machine-id`、主目录、用户名或可执行文件路径派生——派生的 id 就是设备指纹，重装后依然存在，并在你自己选择退出之后重新识别你。每当 `$CODEWHALE_HOME/telemetry/` 被清空时它都会重新生成（选择退出会自动清空），并且在任何情况下每 90 天轮换一次。
 
@@ -72,7 +87,11 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
 默认端点和自定义端点都不经过代理。客户端检查所有 DNS 解析结果，只连接到通过检查的地址。只要有一个地址属于私有、回环、链路本地或云元数据地址，就不会发送。用户配置和托管配置中的 `[network]` 策略都必须允许该主机，拒绝规则优先。遥测无法请求交互式批准，因此需要询问时也不会发送。
 
-任何失败——DNS、连接、TLS、超时、非 2xx——都会丢弃该批次。没有重试、没有退避、没有重新排队。永久离线的机器每次 flush 点最多尝试一次，永远不会积压队列。
+本地聚合统计目前尚未启用，因此现在不会发送本段所述的请求。启用后，TUI、`exec`、`serve` 或 MCP 服务器会话在每个 flush 点（正常结束、提前结束，以及启动时发现更早的会话留下了事实）还可能为本地聚合统计**多发送一次 `POST`**。它紧随会话自身的请求，在同一时限内使用同一个客户端、端点、请求头和检查，并在发送前再次从磁盘解析你的设置和 tombstone。它的 `install_id` 是专为这一次请求生成的随机值：从不保存，也绝不是 `install_id.json` 中的安装 id，这次请求不读取该文件。`telemetry_endpoint = ""` 时，它与其他批次一样追加到 `dryrun.jsonl`。短 CLI 命令从不发送它。
+
+任何失败——DNS、连接、TLS、超时、非 2xx——都会丢弃该批次，只有一个有界的例外。没有退避，会话内也没有重试；会话的事件和合计值只发送一次，绝不重新排队。例外是 `ledger.json` 中按日记录的事实（某天的活动、某项功能当天的首次使用、首次使用里程碑、对反馈提问的回答）：只有携带它们的请求被接受后，它们才会从账本中移除，因此之后的 flush 点会再次发送。七天后仍未送达的事实会被丢弃并计数。请求进行期间，其中的事实带有标记，因此两个会话不会发送同一条事实；已终止的会话留下的标记在 60 秒后失效。永久离线的机器每个 flush 点最多尝试一次，账本中等待的事实永远不超过 256 条。
+
+启用本地聚合统计后，陷入重启循环的服务器会保持安静。`serve` 或 MCP 服务器进程在启动后 60 秒内出错退出时，账本会记下这一次。一小时内出现三次这样的退出后，再出现的一次不会上报任何内容：它自己的暂存文件未经发送即被删除，不发出请求，只在本地计数（`restart_loop_suppressed`）。前三次失败照常上报，因此故障本身仍然可见；一小时内没有再出现短时失败，抑制即结束。
 
 ---
 
@@ -188,7 +207,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
 **`cold_start_bucket`** ——来自 `startup_trace::elapsed_ms()`，它直接读取 `PROCESS_START`，并且独立于启动摘要的缓冲区清空（`crates/runtime/src/startup_trace.rs:39-45`）。边界：`lt_250`、`250_1000`、`1000_3000`、`gte_3000`。非 TUI surface 上缺席。
 
-**`providers`** ——`ProviderKind::as_str()`（`crates/config/src/provider_kind.rs:295`，来自封闭枚举的 `&'static str`；`Custom` 产生字面量 `"custom"`）的排序、去重数组。**API 按值接收 `ProviderKind`，绝不接收 `&str`。** 不要调用 `ProviderKind::parse` 或 `parse_config_identity`（`:300`、`:330`）——那些用于配置表解析。**不要读取** `provider_identity_for_persistence()`（`crates/tui/src/tui/app.rs:5049`）、`provider_id_for_persistence()`（`:5058`）、`ExecStreamMeta.provider_id`（`crates/app-server/src/exec_agent.rs`）或 `PlannedTurnRoute.effective_provider_label`（`crates/engine/src/turn_route_plan.rs:189-193`）——当路由是 Custom 时，这四个都会返回客户自己的 `[providers.<name>]` 表键。这是该功能最可能的泄露点：它离天然接缝只差一个字段，而且 `/status` 已经会打印它（`crates/tui/src/commands/groups/config/status.rs:24-28`）。**任何提供商都绝不发送模型 id**——`crates/runtime/src/safe_label.rs:11-15` 记录了一个事实：模型 id 可以是路径、URL 或本身就是凭据的部署 id。
+**`providers`** ——在每个接口的每次推理请求处记录，因此请求全部失败的提供商也会列出。`ProviderKind::as_str()`（`crates/config/src/provider_kind.rs:295`，来自封闭枚举的 `&'static str`；`Custom` 产生字面量 `"custom"`）的排序、去重数组。**API 按值接收 `ProviderKind`，绝不接收 `&str`。** 不要调用 `ProviderKind::parse` 或 `parse_config_identity`（`:300`、`:330`）——那些用于配置表解析。**不要读取** `provider_identity_for_persistence()`（`crates/tui/src/tui/app.rs:5049`）、`provider_id_for_persistence()`（`:5058`）、`ExecStreamMeta.provider_id`（`crates/app-server/src/exec_agent.rs`）或 `PlannedTurnRoute.effective_provider_label`（`crates/engine/src/turn_route_plan.rs:189-193`）——当路由是 Custom 时，这四个都会返回客户自己的 `[providers.<name>]` 表键。这是该功能最可能的泄露点：它离天然接缝只差一个字段，而且 `/status` 已经会打印它（`crates/tui/src/commands/groups/config/status.rs:24-28`）。**任何提供商都绝不发送模型 id**——`crates/runtime/src/safe_label.rs:11-15` 记录了一个事实：模型 id 可以是路径、URL 或本身就是凭据的部署 id。
 
 **`counters`** ——封闭字段集。每次递增都发生在**调用点**，绝不在条件进入的处理器内部：
 
@@ -197,7 +216,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 | `turns` | `crates/tui/src/tui/ui/event_loop.rs` 中的 `run_event_loop`，紧接在它调用 `execute_turn_end_observer_hook` 之前。绝不在该 hook 内部：它的第一条语句是 `if !app.hooks.has_hooks_for_event(HookEvent::TurnEnd) { return Ok(()); }`（`crates/tui/src/tui/ui/observer_hooks.rs`），而自然的未来优化会把该检查提升到调用点，从而悄悄把所有没有 hooks 的用户的计数器归零。 |
 | `tool_calls` | `crates/engine/src/core/engine/tool_execution.rs` 中的 `execute_tool_with_lock`——与 surface 无关，exec 和 CLI 也会触发 |
 | `fleet_dispatch` | `crates/engine/src/fleet/manager.rs` 中的 `create_queued_run_with_descriptor`——单一漏斗，`create_run` 和 `create_queued_run` 都落入其中；在任一调用方计数都会使普通的 `fleet run` 被重复计数。 |
-| `workflow_run` | 在 `WorkflowTool::execute`（`crates/engine/src/tools/workflow/mod.rs`）中、仅当 `parse_workflow_action` 返回 `Ok(WorkflowAction)` 之后递增，绝不从 `input["action"]` 计数。`WorkflowTool::input_schema` 中的 JSON Schema `enum` 是发布*给模型*的——是声明，不是守卫；真正的解析还接受 `spawn\|wait\|list\|inspect\|stop\|abort`，其拒绝分支（`Invalid workflow action '…'`）会原样嵌入模型字符串，因此被拒绝的 action 永远不会被计数。 |
+| `workflow_run` | 在 `start_workflow` 开始执行时计数。查询状态、列出工作流及被拒绝的操作均不计入。 |
 | `subagent_spawn` | `crates/tui/src/tui/ui/apply.rs` 中的 `apply_agent_spawned_status_and_observer` |
 | `mcp_server_connected` | 在 `snapshot_from_config`（`crates/engine/src/mcp.rs`）中，服务器快照的 `.connected` 为 true 时递增；绝不统计 `name`、`command_or_url` 或 `error`——服务器名是用户自选的，往往是内部基础设施 |
 | `memory_search` | `tool_name == "memory_search"`（在 `crates/engine/src/tools/native_memory.rs` 中注册的工具），在同一个 `execute_tool_with_lock` 瓶颈点计数 |
@@ -210,11 +229,11 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 | 字段 | 来源锚点 |
 |---|---|
 | `auth_preflight_failed` | `CredentialReadiness`（`crates/workflow/src/fleet_preflight.rs:37-58`）/ `ProviderAuthClass`（`crates/engine/src/provider_readiness.rs:32`）的判别值。只取判别值——`Missing { detail }` 携带自由文本 |
-| `provider_http_4xx` | `status.as_u16() / 100 == 4`，在 `crates/engine/src/client/chat.rs:595` 和 `:673` 处、**在** `bail!` **之前**捕获。每字段一行，因为文档匹配测试会逐字段读取此表 |
-| `provider_http_5xx` | `status.as_u16() / 100 == 5`，同样的捕获点 |
+| `provider_http_4xx` | 推理请求收到的每个 4xx 响应计一次：在 `CodewhaleClient::dispatch_authorized`（`crates/engine/src/client/attempt_telemetry.rs`）的实际 HTTP 请求处，仅凭状态码、在构造任何错误之前计数。Chat Completions、Responses、Anthropic Messages 和 Gemini 的请求都经过该函数。重试以及刷新组织令牌后的重放都是单独的请求，分别计数。只读的模型列表请求不计入。 |
+| `provider_http_5xx` | 同一路径上，每次请求收到的 5xx 响应计一次。 |
 | `tool_denied_by_policy` | `crates/engine/src/core/engine/tool_execution.rs:512-531` 处 8 变体匹配的 `permission_denied` 分支 |
 | `tool_timeout` | 同一匹配的 `timeout` 分支 |
-| `network_error` | `retry_reason_label_and_human()` 的 `&'static str` 一半，`crates/engine/src/client.rs:2659` |
+| `network_error` | 每次没有收到 HTTP 响应的推理请求（连接、请求和超时错误）计一次，每次等待流式响应头超时计一次，整个非流式请求的总时限到期计一次。不计入：收到响应头后读取响应体出错，以及状态为 `200` 但响应体携带提供商错误的情况。 |
 
 为什么只要判别值：`ToolError::PathEscape` 的 `Display` *就是*一个绝对路径（`crates/tools/src/lib.rs:61`）；`fim.rs:48-50` 的 `Display` *就是*模型发出的字面源码片段；`secrets/src/lib.rs:50` 的 `Display` 携带密钥库的绝对路径；每个 `LlmError` 变体都原样携带提供商的原始 HTTP 主体（`crates/engine/src/llm_client/mod.rs:327`），而内容过滤器的 400 通常会回显提示词。
 
@@ -337,7 +356,7 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 
 **它是什么。** `https://telemetry.codewhale.net/v1/telemetry` ——一个名为 `codewhale-telemetry-ingest` 的 Cloudflare Worker，其完整源码就在本仓库的 [`telemetry-ingest/`](../../telemetry-ingest/) 中。它是唯一的 schema 与存储权威；浏览器应用可使用只转发主体的同源代理。没有遥测队列或第二套运行时采集器。它只写：Worker 中没有任何东西能回读已存储的内容，查询带外进行：所有者用令牌访问 Cloudflare 的 SQL API，或通过独立的私有 [`telemetry-stats/`](../../telemetry-stats/) Worker，它经账号绑定就地读取数据集，不使用令牌。主机名刻意自描述，因此任何检查自己网络流量的人光看名字就能知道它是什么。
 
-**它存储什么。** 本文档中的一切，仅此而已，存放在 Workers Analytics Engine——每个事件一行。`telemetry-ingest/src/schema.ts` 中的校验器是一个**封闭**字段集：批次任意位置的未知键都会以 `400` 拒绝整个批次。未来某个客户端 bug 开始附带路径、提示词或提供商表名时，会被服务器拒绝，而不是被悄悄存储。`telemetry-ingest/test/schema-doc.test.ts` 会从*本文件*中解析出字段名和枚举拼写，并断言与校验器的集合相等；`telemetry-ingest/test/ingest.test.ts` 会发布 Rust 客户端自己钉住的 golden 批次，并断言它被逐字节接受——因此本文档、客户端和端点不会在没有红色测试的情况下彼此漂移。
+**它存储什么。** schema 1–6 的事件在 Workers Analytics Engine 中每个占一行。schema 7 候选方案写入 D1 每日合计，另有选择器记录和采集健康统计。`telemetry-ingest/src/schema.ts` 中的校验器是一个**封闭**字段集：批次任意位置的未知键都会以 `400` 拒绝整个批次。未来某个客户端 bug 开始附带路径、提示词或提供商表名时，会被服务器拒绝，而不是被悄悄存储。`telemetry-ingest/test/schema-doc.test.ts` 会从*本文件*中解析出字段名和枚举拼写，并断言与校验器的集合相等；`telemetry-ingest/test/ingest.test.ts` 会发布 Rust 客户端自己钉住的 golden 批次，并断言它被逐字节接受——因此本文档、客户端和端点不会在没有红色测试的情况下彼此漂移。
 
 批次在**采集时剥离 IP**。不存储、不记录 IP，也不与 `install_id` 关联——这是结构性的，而不是任何人都能翻转的设置。Analytics Engine 的一行恰好是 `_sample_interval`、`blob1`–`blob20`、`dataset`、`double1`–`double20`、`index1` 和 `timestamp`。这些列中的每一列都由 Worker 自己的 `writeDataPoint` 调用写入；没有隐式列，因此**没有 IP、国家或地理列**——即使代码想放也没有任何槽位可以占据。而且代码不可能想：
 
@@ -345,12 +364,12 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 - 它从不触碰请求的 `cf` 属性，因此国家、colo、城市、地区、ASN、时区、坐标永远不在范围内。
 - 构建每一存储行的函数根本看不到请求；它的输入类型是校验过的批次主体。
 - 什么都不记日志。`invocation_logs` 在 `wrangler.jsonc` 中是关闭的——Cloudflare 将这类日志描述为"在调用上下文中携带 Cloudflare 可用的信息增强"，而这正是本服务不会保留的那类自动按请求记录——源码中也没有任何 `console.*` 调用。
-- 限流以校验过主体中的 `install_id` 为键，绝不基于网络地址。按 IP 键控的限流器意味着这个 Worker 要处理 IP。以 `install_id` 为键的限流器确实比按 IP 键控更弱，但这是正确的取舍。
+- 解析前按路径限流。只有 schema 1–6 还以 `install_id` 为键限流。两种方式均不使用网络地址。
 - `telemetry-ingest/test/no-ip.test.ts` 将已发布的源码作为文本读取，如果出现任何地址或地理名称、读取的头集合增长到两个以上、新增 `console.*` 调用，或构造带主体的 `Response`，构建就会失败。
 
-**保留期：三个月。** 这是 Analytics Engine 的固定窗口，不可配置，因此它是上限而非策略——没有任何设置能让它更长。与只写的采集 Worker 分开，所有者运行一个受 Cloudflare Access 保护的私有统计页面，直接从 Analytics Engine 读取并只展示聚合图表（绝不显示安装 ID），另有每日汇总任务把不含安装 ID 的每日总数保存在我们自己的 Cloudflare 存储中、超过三个月，而原始行仍在三个月后过期。
+**保留期：三个月。** 这是 Analytics Engine 的固定窗口，不可配置，因此它是上限而非策略——没有任何设置能让它更长。与只写的采集 Worker 分开，源码中包含一个受 Cloudflare Access 保护的私有统计页面，直接从 Analytics Engine 读取并只展示聚合图表（绝不显示安装 ID），另有每日汇总任务把不含安装 ID 的每日总数保存在我们自己的 Cloudflare 存储中、超过三个月，而原始行仍在三个月后过期。
 
-**可选 PostHog 数据处理方。** 第一方存储完成后，明确配置的采集服务可把已验证的 schema-v3 / notice-v5 批次及保留原有含义的 schema-v2 / consent-v4 批次发往 [PostHog 批量采集 API](https://posthog.com/docs/api/capture)。只允许 `https://us.i.posthog.com` 和 `https://eu.i.posthog.com`；schema 4、5、6 与 v1 批次永不进入此路径。PostHog 接收相同的有限字段，以批次时间作为事件时间，以 `codewhale:<install_id>` 作为匿名 `distinct_id`；事件名分别为 `codewhale_install_or_upgrade`、`codewhale_session_start`、`codewhale_session_end`、`codewhale_panic`、`codewhale_product_usage` 或 `codewhale_operations_summary`。固定设置 `$process_person_profile = false`、`$geoip_disable = true`、`$ip = null`。不转发请求元数据、身份识别、自动采集、会话回放、广告或工作内容，不添加 SDK。全新的服务端请求不携带用户 cookie 或身份验证头，不跟随重定向，限时 1.5 秒，不重试、不记录日志；处理方失败不改变已成功的第一方响应。
+**可选 PostHog 数据处理方。** 第一方存储完成后，明确配置的采集服务可把已验证的 schema-v3 / notice-v5 批次及保留原有含义的 schema-v2 / consent-v4 批次发往 [PostHog 批量采集 API](https://posthog.com/docs/api/capture)。只允许 `https://us.i.posthog.com` 和 `https://eu.i.posthog.com`；schema 1、4、5、6 和 7 批次永不进入此路径。PostHog 接收相同的有限字段，以批次时间作为事件时间，以 `codewhale:<install_id>` 作为匿名 `distinct_id`；事件名分别为 `codewhale_install_or_upgrade`、`codewhale_session_start`、`codewhale_session_end`、`codewhale_panic`、`codewhale_product_usage` 或 `codewhale_operations_summary`。固定设置 `$process_person_profile = false`、`$geoip_disable = true`、`$ip = null`。不转发请求元数据、身份识别、自动采集、会话回放、广告或工作内容，不添加 SDK。全新的服务端请求不携带用户 cookie 或身份验证头，不跟随重定向，限时 1.5 秒，不重试、不记录日志；处理方失败不改变已成功的第一方响应。
 
 PostHog 项目的保留期限和隐私设置是单独的部署配置，启用前必须复核。Analytics Engine 的三个月上限不能代表 PostHog 的保留期限。本地退出统计不会删除已经发送到处理方的数据；客户端没有远程删除 API。
 
@@ -360,11 +379,11 @@ PostHog 项目的保留期限和隐私设置是单独的部署配置，启用前
 
 `install_id` 每 90 天在客户端轮换（`install_id.json` 中的 `rotated_at`），因此没有任何单一标识符跨越很长的历史。这牺牲了纵向准确性，文档也如实说明：**任何由 `install_id` 推导出的计数都不是用户数。** 它是某个窗口内不同机器安装数的下界，并且会在一次轮换中少算一个回访用户。
 
-**关闭它会删除本地保留的内容，而不是已经发送的内容。** `codewhale config set telemetry false` 会擦除你机器上的安装 ID、缓冲区和 dry-run 记录，并停止后续一切。端点已经接受的行只由现在已消失的轮换随机 id 键控；其中第一方的行随三个月窗口一起过期。如果启用了 PostHog 处理，已投递给处理方的记录遵循该项目自行配置的保留期限。客户端没有远程删除 API，也不声称本地退出统计会擦除已投递的记录。
+**关闭它会删除本地保留的内容，而不是已经发送的内容。** `codewhale config set telemetry false` 会擦除你机器上的安装 ID、缓冲区和 dry-run 记录，并停止后续一切。旧版 Analytics Engine 行使用轮换的随机 id，三个月后过期。schema 7 每日合计不含安装 ID，不会自动过期。如果启用了 PostHog 处理，已投递给处理方的记录遵循该项目自行配置的保留期限。客户端没有远程删除 API，也不声称本地退出统计会擦除已投递的记录。
 
 ### 所有者回读的内容——观察到的活跃安装数
 
-从这些数据推导出的首要产品指标是**观察到的活跃安装数（observed active installs）**：在一个 UTC 日内产生 `session_start` 事件的不同轮换匿名安装 ID 的数量。这就是该指标的全部定义。它不是人数、不是账号数、也不是安装总数——id 按安装存在，每 90 天轮换，选择退出时被删除，因此任何由它推导出的数字都不可能是这些。私有统计页还会绘制按版本、界面（surface）和操作系统（OS）划分的活跃安装数和会话数，聚合的回合数与工具调用数，按工具统计的工具调用数与错误数，按提供商和目录模型统计的模型回合与令牌，以及原生与网站漏斗；见 [`telemetry-stats/README.md`](../../telemetry-stats/README.md)。
+从这些数据推导出的首要产品指标是**观察到的活跃安装数（observed active installs）**：在一个 UTC 日内产生 `session_start` 事件的不同轮换安装 ID 的数量。这就是该指标的全部定义。它不是人数、不是账号数、也不是安装总数——id 按安装存在，每 90 天轮换，选择退出时被删除，因此任何由它推导出的数字都不可能是这些。私有统计页还会绘制按版本、界面（surface）和操作系统（OS）划分的活跃安装数和会话数，聚合的回合数与工具调用数，按工具统计的工具调用数与错误数，按提供商和目录模型统计的模型回合与令牌，以及原生与网站漏斗；见 [`telemetry-stats/README.md`](../../telemetry-stats/README.md)。
 
 所有者的确切命令已签入仓库，因此例行查询是可审阅的代码，而不是从聊天里粘贴的 SQL：
 
@@ -382,6 +401,508 @@ CF_ACCOUNT_ID=... CF_API_TOKEN=... npm run report:active-installs
 给实现者的两处已命名的陷阱。`crates/state/src/lib.rs` 在线程表上持久化 `git_sha`、`git_branch`、`git_origin_url`、`cwd` 和 `path`（`:93, :399, :653`）：一个接受 `Thread` 或 `ThreadMeta` 并 `derive(Serialize)` 的 payload 构建器一行就违反契约。**绝不在现有状态类型上派生 `Serialize`**——从零开始、用显式字段构建每个遥测结构体。而 `crates/core/src/lib.rs:1389-1398` 是整棵树中 `telemetry` 一词与 `prompt`、`base_url`、`has_api_key` 同处一个 JSON 对象的唯一位置。它是某人会复制的那一个对象。不要复制。
 
 ---
+
+## 源码候选版本的本地聚合统计（schema 7）
+
+采集端源码支持校验独立的 schema `7` 批次并累加其总数，告知版本为 `9`。
+客户端包含生成这些请求的代码，但目前不会启动它，因此不保留 `ledger.json`，也不发送 schema 7 批次。
+本页关于账本和本地聚合统计的内容描述的是启用之后的行为。
+开发时应使用回环地址或 dry-run 模式。
+发布客户端、部署采集端和发布更新后的告知均须单独批准。现有的退出机制、终止开关和
+`DO_NOT_TRACK` 对 schema 7 的效力与其他 schema 完全相同。
+
+### 原则
+
+Schema 1 至 6 的批次带有每 90 天轮换的随机 `install_id`，逐行存入会采样的
+Analytics Engine。用这些行统计安装数并不可靠：采样会丢行，临时主目录会生成新的
+id，id 还会轮换。
+
+Schema 7 批次**不含任何安装标识符**。设备在其他遥测状态旁保存一个很小的本地账本
+文件。账本不含标识符，只记录每条轨道（track）的首个和最近活跃日、每项功能最近
+使用的日期、每个运行类别首次启动的时间和已上报的激活步骤、投递健康计数，以及
+尚未送达的事实。设备据此上报有界的事实（例如“这是我三天来第一个有交互的活跃日”）
+和累计值。采集端把每条事实加到预先声明的每日总数上，不保留逐条上报的行，只有
+下文的提供商选择器计数例外。总数在任何采样之前累加，因此是所收到上报的精确
+合计。
+
+总数刻意只保留边际值。任何存储行都不会同时包含版本和操作系统，间隔和存续天数也
+从不与二者之一存在同一行。累计值也是如此：按版本一份总数，按操作系统另有一份
+更短的总数。这限制了对单台设备所能了解的内容，但并不能使其完全不可能：如果同一天
+的两份总数各自只由一两条上报构成，就可以通过比对计数器的值，把某条上报的版本与
+操作系统对应起来。总数的读取方会隐藏所有由不足 20 条上报构成的细分单元格，表本身
+也仅限运维人员访问。
+
+Schema 7 的任何字段都绝不包含：提示词、补全、代码、文件名、路径、命令、仓库名或
+分支名、凭据、自定义或私有模型名、提供商表名、MCP 服务器名或工具名、原始错误
+文本、截图、按键、账号 id、网络地址。
+
+持久退出会把账本连同其他本地遥测状态一并删除。只要遥测处于关闭状态，无论原因
+为何，账本都不会创建，也不会更新。
+
+### 信封
+
+信封沿用原有的十二个键，不增加其他键。
+
+```jsonc
+{
+  "schema_version": 7,
+  "notice_version": 9,
+  "sent_at":     "2026-12-20T12:00:00Z",
+  "install_id":  "5b1f6c2e-9d43-4a7b-8c55-0e2f4a6b8d10",
+  "app_version": "0.10.5",
+  "git_sha":     null,
+  "surface":     "desktop",
+  "os":          "macos",
+  "arch":        "other",
+  "libc":        "none",
+  "tty":         false,
+  "events":      [ … ]
+}
+```
+
+- `install_id` 是专为本次 POST 生成的全新随机 UUIDv4。它从不保存在设备上，也绝不
+  是持久化的安装 id。采集端校验其格式后即丢弃：不存储、不记录日志，也不用作限流
+  的键。采集端无法验证客户端是否真的生成了新值。
+- 每个 schema 7 批次中，`git_sha` 为 `null`，`arch` 为 `other`，`libc` 为 `none`，
+  `tty` 为 `false`。
+- `os` 是现有列表中的真实操作系统类别。
+- `app_version` 与其他 schema 一样是 `X.Y.Z`，可带预发布后缀。Schema 7 另加
+  上限：主版本号不超过 99，次版本号不超过 999，修订号不超过 999，且不允许前导零。
+  超出范围的批次会被拒绝。
+- `surface` 是下表七个值之一。
+- `events` 包含 1 至 32 个事件。
+- 每个批次中 `outcome_usage`、`provider_picker_usage`、`shell_usage` 和
+  `client_health` 各最多一个，`model_outcome` 最多 16 个，`feedback_response`
+  最多 4 个。`activity_day`、`feature_day` 和 `activation` 可以重复出现，但同一条
+  事实不得出现两次：任意两个 `activity_day` 的范围、级别、运行类别和 `days_ago`
+  不得完全相同；任意两个 `activation` 的步骤和运行类别不得完全相同；任意两个
+  `feature_day` 的运行类别和 `days_ago` 不得完全相同；任意两个 `model_outcome` 的
+  提供商和模型不得完全相同。
+- `outcome_usage`、`model_outcome`、`shell_usage` 和 `client_health` 中的每个
+  计数器在每个批次中不超过 1000000。
+- `shell_usage` 要求 `surface` 为 `desktop` 或 `web-app`。`provider_picker_usage`
+  要求 `surface` 为 `tui`、`desktop` 或 `web-app`。
+- 每项事实只有一个发送方，因此不会重复计数。`shell_usage`、`feedback_response` 和
+  `provider_picker_usage` 只在交互式使用时发送。对于桌面应用和网页应用，由应用窗口
+  发送 `activation`、`shell_usage` 和 `feedback_response`，由它启动的引擎发送
+  `activity_day`、`feature_day`、`outcome_usage` 和 `model_outcome`。两者都可以发送
+  `client_health`。收集端无法核实发送方，这是对客户端的约定。
+- 任何未知的键、事件或取值都会使整个批次被拒绝。其他 schema 一律拒绝 schema 7
+  的事件，schema 7 也拒绝 schema 1 至 6 的事件。
+
+### 共用取值
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `surface` | `tui \| exec \| serve \| mcp-server \| desktop \| web-app \| vscode-extension` | 发送批次的界面。 |
+| `run_class` | `interactive \| automation \| service \| ci \| dev \| internal` | 产生该事实的运行类别，见“运行类别”。 |
+| `scope` | `home \| surface` | 活跃事实针对整个 Codewhale 主目录，还是针对发送批次的界面。 |
+| `level` | `launch \| engaged` | 已启动，或已提交至少一个顶层回合。 |
+| `stage` | `first_launch \| model_ready \| first_turn_submitted \| first_turn_ok` | 激活步骤。 |
+| `elapsed` | `lt_5m \| 5_60m \| 1_24h \| 1_7d \| gte_7d` | 距首次启动的时间，分桶。 |
+| `failed_before` | `0 \| 1_2 \| 3_plus` | 首次成功之前失败的顶层回合数，分桶。 |
+| `features` 键 | `agent \| fleet \| workflow \| mcp \| skills \| code_mode \| web_search \| memory \| automations \| plan \| review \| hooks \| plugins` | 功能类别。绝不是工具、服务器、技能或插件的名称。 |
+| `features` 值 | `first \| repeat \| returning` | 本次使用与同一账本上前一次使用的关系。 |
+| `prompt` | `did_that_fix_it \| was_this_helpful \| setup_blocker` | 显示的是哪个反馈问题。 |
+| `answer` | `yes \| no \| skip \| ignored \| never_ask` | 所做的选择。`ignored` 表示问题未经选择就消失了。 |
+| `reason` | `setup \| slow \| wrong_result \| permissions \| confusing \| other` | 回答 `no` 之后的固定原因。 |
+
+### 运行类别
+
+运行类别由设备判定，按顺序取第一条匹配的规则。
+
+1. `internal`：环境中设置了 `CODEWHALE_TELEMETRY_COHORT=internal`，或用户配置中
+   设置了 `telemetry_cohort = "internal"`。员工设备会特意这样设置。
+2. `ci`：CI 环境。`CI`、`GITHUB_ACTIONS`、`GITLAB_CI`、`BUILDKITE`、`CIRCLECI`、
+   `JENKINS_URL`、`TF_BUILD` 或 `TEAMCITY_VERSION` 之一已设置，且值不是空值、`0`
+   或 `false`。
+3. `dev`：二进制不是发布构建，没有发布提交标记。
+4. `interactive`：在真实终端中以交互、恢复或分叉方式启动的终端界面，或由桌面
+   应用、VS Code 扩展或 `codewhale web` 启动的引擎。
+5. `service`：第 4 条未涵盖的 `serve` 和 `mcp-server` 进程。
+6. `automation`：其余所有情况，包括 `exec`、脚本化运行和由智能体启动的运行。
+
+`config`、`auth`、`update` 等简短的 `cli` 命令从不触碰账本，也从不发送 schema 7。
+
+### `activity_day`
+
+```jsonc
+{
+  "event": "activity_day",
+  "scope": "home",
+  "level": "engaged",
+  "run_class": "interactive",
+  "days_ago": 0,
+  "gap_days": 3,
+  "age_days": 12
+}
+```
+
+每条账本轨道在每个 UTC 日上报一次。一条轨道对应一组范围、级别和运行类别。
+`home` 轨道涵盖共用同一 Codewhale 主目录的所有界面，`surface` 轨道只涵盖信封中
+写明的界面。
+
+- `level` 为 `launch`：当天在该运行类别下启动过 Codewhale。
+- `level` 为 `engaged`：当天在该运行类别下至少提交过一个顶层回合。子智能体回合
+  和内部辅助回合不计入。
+- `days_ago`：0 至 7 的整数，表示活跃日与发送日之间相隔的 UTC 天数。7 天内无法
+  送达的上报会被丢弃。
+- `gap_days`：若这是该轨道在此账本上的首个活跃日，则为 `null`；否则为 1 至 31 的
+  整数，表示距该轨道上一个活跃日的 UTC 天数。31 表示 31 天或更久，或未知。
+- `age_days`：0 至 31 的整数，表示距该轨道首个活跃日的 UTC 天数。31 表示 31 天
+  或更久，或未知。`gap_days` 永远不大于 `age_days`。当且仅当 `gap_days` 为 `null`
+  时，`age_days` 为 0。
+
+如果创建账本的设备上已经存在 Codewhale 遥测状态，该账本即为既有账本。账本创建
+之前的历史未知，因此在账本创建后 31 天内首次标记的每条轨道，首次上报携带
+`gap_days` 31，且每次上报都携带 `age_days` 31。此后才首次标记的轨道按正常规则
+上报。既有账本永远不发送 `activation` 事件。因此既有安装不会在账本创建当天被当作
+新安装，也不会被计入任何起始分组。
+
+日期取自设备时钟。账本被删除或主目录被重建后，会重新从新安装算起。总数统计的
+是账本，不是人。
+
+### `activation`
+
+```jsonc
+{
+  "event": "activation",
+  "stage": "first_turn_ok",
+  "run_class": "interactive",
+  "days_ago": 0,
+  "elapsed": "5_60m",
+  "failed_before": "1_2"
+}
+```
+
+每个步骤在每个账本的每个运行类别下最多上报一次，且仅由非既有的账本上报。
+`days_ago` 为 0 至 7 的整数。`elapsed` 是距该运行类别 `first_launch` 的时间，
+`first_launch` 本身上报 `lt_5m`。`failed_before` 是首次成功之前失败的顶层回合数，
+除 `first_turn_ok` 外的步骤一律为 `0`。无法观察到 `model_ready` 的客户端可以不
+上报该步骤。
+
+### `feature_day`
+
+```jsonc
+{
+  "event": "feature_day",
+  "run_class": "interactive",
+  "days_ago": 0,
+  "features": { "agent": "repeat", "code_mode": "first" }
+}
+```
+
+`features` 包含十三个功能类别中的一个或多个。某个类别当天在此账本的该运行类别下
+首次被使用时才会出现。取值为 `first`（此账本上从未用过）、`repeat`（上一次使用在
+28 天之内）或 `returning`（上一次使用在 28 天之前，或历史未知：这是既有账本在
+创建后 31 天内记录到的首次使用）。每个类别在每天的每个运行类别下只上报一次。`days_ago` 为 0 至 7 的整数。
+
+何为一次使用：`agent`，生成了子智能体。`fleet`，启动了一次 Fleet 派发。
+`workflow`，启动了一次工作流运行，查询状态、列表和等待不计入。`mcp`，调用了 MCP
+工具。`skills`，模型加载了技能或用户调用了技能。`code_mode`，调用了
+`execute_tools` 或 `code_execution`。`web_search`，调用了网络搜索或抓取工具。
+`memory`，执行了记忆搜索或写入。`automations`，创建或运行了自动化任务。`plan`，
+使用了计划或待办工具。`review`，运行了一次审查。`hooks`，执行了用户钩子。
+`plugins`，使用了插件提供的工具或命令。上报只说明某个类别被使用过，从不说明是
+哪个工具、服务器、技能、钩子或插件。
+
+### `outcome_usage`
+
+```jsonc
+{
+  "event": "outcome_usage",
+  "run_class": "interactive",
+  "counters": {
+    "sessions": 2,
+    "sessions_with_turn": 2,
+    "sessions_ended_on_failure": 1,
+    "turns_submitted": 12,
+    "turns_ok": 9,
+    "turns_failed": 2,
+    "turns_interrupted": 1,
+    "auto_retries": 3,
+    "turns_ok_after_retry": 2,
+    "recovered_provider": 1,
+    "repeat_failure_provider": 0,
+    "unresolved_provider": 0,
+    "recovered_network": 0,
+    "repeat_failure_network": 0,
+    "unresolved_network": 1,
+    "recovered_auth": 0,
+    "repeat_failure_auth": 0,
+    "unresolved_auth": 0,
+    "recovered_other": 0,
+    "repeat_failure_other": 0,
+    "unresolved_other": 0,
+    "ttft_lt_1s": 4,
+    "ttft_1_3s": 5,
+    "ttft_3_10s": 1,
+    "ttft_gte_10s": 0,
+    "first_response_lt_30s": 1,
+    "first_response_30_120s": 1,
+    "first_response_2_10m": 0,
+    "first_response_gte_10m": 0,
+    "first_response_none": 0,
+    "tool_calls": 41,
+    "tool_errors": 3,
+    "tool_errors_recovered": 2,
+    "tool_cancelled": 1,
+    "code_mode_offered": 1,
+    "code_mode_used": 1,
+    "code_mode_succeeded": 1
+  }
+}
+```
+
+上报进程所属会话的累计值。每个计数器都必填，且为 0 至 1000000 的整数。累计值只发送
+一次，不重试。
+
+- 回合指顶层回合。`turns_interrupted` 统计由用户或运行时明确发起的中断。
+- 失败的回合属于一个失败类别。`provider`：提供商返回了 4xx 或 5xx 状态。
+  `network`：没有 HTTP 响应（连接、TLS 或超时）。`auth`：凭据缺失或被拒绝。
+  `other`：其他情况。只统计类别，从不记录状态码、消息或提供商。
+- 恢复情况在同一会话内判定。回合失败后，如果下一个顶层回合在 10 分钟内开始并
+  成功，计入 `recovered_` 加类别；如果它失败，计入 `repeat_failure_` 加类别；如果
+  10 分钟内没有回合开始，或会话先行结束，计入 `unresolved_` 加类别。未解决不代表
+  用户放弃，只表示没有观察到重试。
+- `sessions_ended_on_failure`：最后一个顶层回合失败的会话数。
+- `ttft_` 计数器：每个产生输出的顶层回合计一次，按从请求开始到首次可见输出的
+  时间分桶。
+- `first_response_` 计数器：每个会话计一次，按从会话开始到首个成功回合完成的时间
+  分桶。`first_response_none` 统计没有成功回合的会话。
+- `tool_errors_recovered`：一次失败的工具调用之后，同一回合内对同一工具的调用
+  成功。
+- `code_mode_offered`、`code_mode_used` 和 `code_mode_succeeded` 每个会话加 0 或
+  1：工具在目录中，工具被调用，有一次调用成功。
+
+### `model_outcome`
+
+```jsonc
+{
+  "event": "model_outcome",
+  "provider": "anthropic",
+  "model": "claude-opus-5-5",
+  "counters": {
+    "turns_ok": 9,
+    "turns_failed": 1,
+    "turns_interrupted": 0,
+    "auto_retries": 2,
+    "ttft_lt_1s": 4,
+    "ttft_1_3s": 5,
+    "ttft_3_10s": 1,
+    "ttft_gte_10s": 0,
+    "wall_lt_5s": 2,
+    "wall_5_30s": 5,
+    "wall_30_120s": 2,
+    "wall_gte_120s": 1
+  }
+}
+```
+
+`provider` 和 `model` 完全遵循 `model_usage` 的规则：已知的提供商 id，以及
+Codewhale 内置公开模型目录中的模型 id 或 `other`。自定义、本地、微调或私有模型
+的名称绝不发送。十二个计数器全部必填，均为 0 至 1000000 的整数。`wall_` 计数器按
+每个回合的墙钟时间分桶。采集端校验 `provider` 和 `model` 的格式，凡不在生成的
+内置提供商 id 列表或内置目录模型 id 列表之内的值一律存为 `other`，因此即使客户端
+发送了列表之外的名称，也不会被存储。
+
+### `provider_picker_usage`
+
+```jsonc
+{
+  "event": "provider_picker_usage",
+  "counters": { "opens": 6, "selections": 4 }
+}
+```
+
+关闭选择器或选中某一项时结算本次交互。`opens` 对每次实际显示的列表计一次，包括
+打开后直接关闭的情况。重绘、后台加载和跳过列表的直接链接均不计入。`selections`
+只统计用户主动选择的操作，每次打开最多计一次。该计数无法说明用户选了哪个
+提供商、是否连接成功或是否发出了模型请求。每个事件的 `opens` 为 1 至 200，
+`selections` 为 0 至 `opens`。不包含提供商名称、列表项文本或搜索词。
+
+这是采集端唯一还会写成 Analytics Engine 行的 schema 7 事件，因为所有者报告已经
+从那里读取它。该行包含两个计数、事件名称、界面、schema 版本和告知版本，使用
+采集端新生成、以 `picker:` 开头的键。该键无法匹配安装 id。该行不包含提交的
+UUID、操作系统、应用版本和客户端时间戳。
+
+### `shell_usage`
+
+```jsonc
+{
+  "event": "shell_usage",
+  "counters": {
+    "window_ready": 2,
+    "first_run_view": 1,
+    "engine_blocked_view": 1,
+    "engine_blocked_recovered": 1,
+    "model_setup_started": 1,
+    "model_setup_done": 1,
+    "sign_in_ok": 1,
+    "sign_in_failed": 0,
+    "workspace_opened": 2,
+    "session_created": 3,
+    "message_sent": 12,
+    "steer_sent": 1,
+    "reply_ok": 9,
+    "reply_failed": 2,
+    "reply_interrupted": 1,
+    "reply_wait_lt_10s": 5,
+    "reply_wait_10_30s": 4,
+    "reply_wait_30_120s": 2,
+    "reply_wait_gte_120s": 1,
+    "retry_clicked": 2,
+    "retry_recovered": 1,
+    "settings_opened": 2,
+    "privacy_settings_opened": 1,
+    "model_picker_opened": 3,
+    "model_selected": 2,
+    "fleet_opened": 1,
+    "fleet_mission_created": 0,
+    "plugins_opened": 1,
+    "skills_opened": 1,
+    "connectors_opened": 0,
+    "automations_opened": 0,
+    "feedback_opened": 1,
+    "feedback_submitted": 1
+  }
+}
+```
+
+桌面应用和 Web 应用窗口中的操作流程计数。它们统计用户在应用窗口中做了什么，
+不是引擎回合，也绝不加到 `outcome_usage` 上，因此同一活动不会被统计两次。每个
+计数器都必填，且为 0 至 1000000 的整数。计数器只说明某个视图显示了多少次、某个操作
+发生了多少次，从不说明涉及哪个工作区、会话、模型、插件、技能或连接器，也不包含
+用户在应用中输入的任何文字。
+
+### `feedback_response`
+
+```jsonc
+{
+  "event": "feedback_response",
+  "prompt": "did_that_fix_it",
+  "answer": "no",
+  "reason": "wrong_result"
+}
+```
+
+每显示一个反馈问题上报一个事件。除非 `answer` 为 `no`，否则 `reason` 为 `null`。
+回答 `no` 之后，`reason` 为 `null` 或六个固定原因之一。没有自由文本字段，也不
+附带对话中的任何内容。该事件不带
+`days_ago`，按收到当天计数。
+
+### `client_health`
+
+```jsonc
+{
+  "event": "client_health",
+  "counters": {
+    "flush_ok": 3,
+    "flush_failed": 1,
+    "events_dropped": 0,
+    "spools_recovered": 0,
+    "spools_expired": 0,
+    "reports_expired": 0,
+    "restart_loop_suppressed": 0
+  }
+}
+```
+
+自上次成功送达健康上报以来的计数，用来衡量有多少上报丢失。`flush_failed`：已到
+网络步骤但未收到 2xx 响应的 flush。`events_dropped`：因环形缓冲区上限或边界检查
+而丢失的事件。`reports_expired`：7 天未送达而被丢弃的账本事实。
+`restart_loop_suppressed`：因进程反复重启而未上报的服务启动次数。
+
+### 采集端为 schema 7 存储什么
+
+第一方 Cloudflare D1 数据库中的一张累加式每日总数表，与私有统计 Worker 共用：
+
+```sql
+CREATE TABLE IF NOT EXISTS exact_daily (
+  day TEXT NOT NULL, metric TEXT NOT NULL,
+  k1 TEXT NOT NULL, k2 TEXT NOT NULL, k3 TEXT NOT NULL, k4 TEXT NOT NULL,
+  value INTEGER NOT NULL,
+  PRIMARY KEY (day, metric, k1, k2, k3, k4)
+) WITHOUT ROWID;
+```
+
+采集端对它执行的唯一语句是往总数上累加：一条插入语句，行已存在时设置
+`value = value + excluded.value`。采集端从不读取这张表。`day` 是收到批次的 UTC
+日，对 `activity_day`、`activation` 和 `feature_day` 再减去 `days_ago`。下表中的
+“版本”是批次的 `app_version` 缩减为 `X.Y.Z` 的结果，预发布后缀一律变为
+`X.Y.Z-pre`。未使用的键列存空字符串。值为零的计数器不写入。
+
+键在写入时封闭。`provider` 只有是已知的内置提供商 id 时才会存储，`model` 只有是
+内置公开目录中的模型 id 时才会存储；两份列表均由本仓库中已提交的目录文件生成。
+其他任何值都存为 `other`，绝不按提交的字符串存储。`version` 只有其主版本号和
+次版本号属于采集端配置的已发布版本线时才会存储，其他版本一律存为 `other`。这些
+情况下批次仍会被接受。
+
+在存放累计值的总数
+中，`reports` 行统计为该键组贡献数据的事件个数，读取方可据此知道某个累计值由多少
+条上报构成，并隐藏上报过少的键组。
+
+| 指标 | k1 | k2 | k3 | k4 | 累加值 |
+|---|---|---|---|---|---|
+| `activity_gap` | `home` 或界面 | 运行类别 | 级别 | `new` 或 `1` 至 `31` | 每个 `activity_day` 加 1 |
+| `activity_age` | `home` 或界面 | 运行类别 | 级别 | `0` 至 `31` | 每个 `activity_day` 加 1 |
+| `activity_first_return` | `home` 或界面 | 运行类别 | 级别 | `1` 至 `30` | `gap_days` 等于 `age_days` 且 `age_days` 不超过 30 时加 1 |
+| `activity_version` | 版本 | 运行类别 | 级别 | 空 | 每个 home 范围的 `activity_day` 加 1 |
+| `activity_os` | os | 运行类别 | 级别 | 空 | 每个 home 范围的 `activity_day` 加 1 |
+| `activation` | 界面 | 运行类别 | 步骤 | elapsed | 每个 `activation` 加 1 |
+| `activation_failed_before` | 界面 | 运行类别 | `first_turn_ok` | failed_before | 每个 `first_turn_ok` 加 1 |
+| `feature` | 界面 | 运行类别 | 功能类别 | 取值 | 每个功能键加 1 |
+| `outcome` | 界面 | 运行类别 | 版本 | 计数器名或 `reports` | 计数器的值，`reports` 加 1 |
+| `outcome_os` | os | 运行类别 | 空 | 九个计数器名之一或 `reports` | 计数器的值，`reports` 加 1 |
+| `model` | 提供商 | 模型 | 版本 | 计数器名或 `reports` | 计数器的值，`reports` 加 1 |
+| `picker` | 界面 | 空 | 空 | `opens`、`selections` 或 `batches` | 两个计数，`batches` 加 1 |
+| `shell` | 界面 | 空 | 版本 | 计数器名或 `reports` | 计数器的值，`reports` 加 1 |
+| `shell_os` | 界面 | os | 空 | 九个计数器名之一或 `reports` | 计数器的值，`reports` 加 1 |
+| `feedback` | 界面 | prompt | answer | reason 或 `none` | 每个回应加 1 |
+| `health` | 界面 | 空 | 版本 | 计数器名或 `reports` | 计数器的值，`reports` 加 1 |
+| `ingest` | `7` | 空 | 空 | `batches` 或 `events` | 加 1，以及事件个数 |
+
+按操作系统的总数只保留一小部分计数器，以免重复按版本总数的整套计数器。
+`outcome_os` 保留 `sessions`、`sessions_with_turn`、`sessions_ended_on_failure`、
+`turns_submitted`、`turns_ok`、`turns_failed`、`turns_interrupted`、`tool_calls`
+和 `tool_errors`。`shell_os` 保留 `window_ready`、`first_run_view`、
+`engine_blocked_view`、`engine_blocked_recovered`、`model_setup_started`、
+`model_setup_done`、`message_sent`、`reply_ok` 和 `reply_failed`。
+
+Schema 7 批次中的其他内容一概不存储。提交的 UUID、`sent_at` 和完整的版本字符串
+不写入任何位置，也没有任何一行描述单次上报。上文所述的选择器行是 schema 7 批次
+产生的唯一一行 Analytics Engine 数据。
+
+采集端等总数写入完成后才回应。这次写入是一个事务：批次中的所有总数要么全部
+累加，要么一个都不累加。写入成功时，采集端先写入选择器行，再回应 `204`；总数一旦
+存入，即使选择器行或健康计数无法写入，回应仍是 `204`。总数数据库或按路由的限流器
+未绑定到采集端，或写入失败时，采集端回应 `503` 且不写入任何内容，选择器行
+也不写；失败会被计数，但不会记录关于该批次的任何日志。收到 `503` 后，设备保留
+按日事实（`activity_day`、`activation`、`feature_day` 和 `feedback_response`），
+并在最多 7 天内重新发送。该批次中的累计值（`outcome_usage`、`model_outcome`、
+`provider_picker_usage` 和 `shell_usage`）只发送一次，就此丢失。按路由的限流适用于
+schema 7，也是它唯一的限流。以 `install_id` 为键的限流不用于 schema 7，因此一次性
+的 UUID 不会离开承载它的那次请求。
+
+采集端源码还会在第二个 Analytics Engine 数据集中统计自身的处理结果，使被拒绝的
+批次可见。对每个进行到主体大小检查的请求，它写入一行，包含三个值；因方法、路径
+或内容类型错误而更早被拒绝的请求不计入。这三个值是：结果（`accepted`、
+`rejected`、`rate_limited` 或 `tally_failed`）；主体可解析且写明已知版本时的
+schema 版本（否则为 `unknown`）；以及拒绝时的一个固定类别（`not_json`、
+`schema_version`、`envelope`、`event` 或 `too_large`）。该行绝不包含原因、出错的
+字段或主体中的其他任何内容。与本节其余内容一样，它尚未部署。
+
+健康数据行会随 Analytics Engine 固定的三个月窗口过期。每日总数没有自动过期
+机制：D1 中的行在被删除之前一直保留，而采集端无法删除。总数的保留期尚未确定，
+确定保留期是部署前仍需完成的事项之一。
+
+### 这些总数能说明什么，不能说明什么
+
+上报由设备生成，采集端既无法验证，也无法去重。写入已成功、但回应在返回途中丢失
+的上报可能再次发送并被统计两次。账本丢失后会从新安装重新算起。设备时钟不准会把事实记到错误的
+日期，时钟回拨时则什么都不上报。已退出的安装和早于 schema 7 的客户端完全不在
+总数之内。总数统计的是账本，而账本不等于人：一个人有两台设备就有两个账本，多人
+共用一个主目录则只有一个。
 
 ## 源码候选版本的网站漏斗聚合统计
 

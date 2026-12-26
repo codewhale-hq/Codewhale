@@ -218,6 +218,7 @@ async fn saved_profile_discovery_and_actual_start_share_current_instructions_rou
     let root = tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
     let _project = ProjectProfilesGuard::enabled();
+    crate::test_support::trust_workspace(root.path());
     let profile_dir = root.path().join(".codewhale/agents");
     std::fs::create_dir_all(&profile_dir).unwrap();
     let profile = profile_dir.join("bug-hunter.toml");
@@ -314,18 +315,21 @@ async fn saved_profile_discovery_and_actual_start_share_current_instructions_rou
             guard.cancel_agent(id).unwrap();
         }
     }
-    crate::fleet::roster::set_project_agent_profiles_enabled(false);
-    let error = tool
-        .execute(
-            json!({"profile":"bug-hunter", "prompt":"Inspect."}),
-            &context,
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("Unknown Fleet role/profile"),
-        "{error}"
-    );
+    for (project_profiles, trusted) in [(false, true), (true, false)] {
+        crate::fleet::roster::set_project_agent_profiles_enabled(project_profiles);
+        codewhale_runtime::config::set_workspace_trust(root.path(), trusted).unwrap();
+        let error = tool
+            .execute(
+                json!({"profile":"bug-hunter", "prompt":"Inspect."}),
+                &context,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Unknown Fleet role/profile"),
+            "project_profiles={project_profiles} trusted={trusted}: {error}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -334,6 +338,7 @@ async fn saved_provider_pin_reaches_actual_request_and_conflicts_fail_before_adm
     let root = tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
     let _project = ProjectProfilesGuard::enabled();
+    crate::test_support::trust_workspace(root.path());
     let profile_dir = root.path().join(".codewhale/agents");
     std::fs::create_dir_all(&profile_dir).unwrap();
     std::fs::write(profile_dir.join("router-review.toml"), "id = \"router-review\"\nbase_role = \"reviewer\"\nprovider = \"openrouter\"\nmodel = \"qwen/qwen3.7-plus\"\nreasoning_effort = \"low\"\n").unwrap();

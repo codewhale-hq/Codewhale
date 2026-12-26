@@ -26,7 +26,7 @@ use crate::tui::motion::MotionPolicy;
 use crate::tui::selection::{SelectionAutoscroll, TranscriptSelection};
 use crate::tui::shell_key_routing::Focus;
 use crate::tui::transcript::TranscriptViewCache;
-use crate::tui::views::{ModalKind, ViewStack};
+use crate::tui::views::ViewStack;
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL;
 use codewhale_config::hooks::HookEvent;
@@ -59,7 +59,10 @@ use codewhale_tui_kit::scrolling::{MouseScrollState, TranscriptLineMeta, Transcr
 use codewhale_tui_kit::streaming::StreamingState;
 
 mod composer;
+mod fleet_board;
 mod init;
+mod launch_recent;
+mod route_label;
 mod status;
 mod types;
 
@@ -70,6 +73,7 @@ pub(crate) use composer::{InputHistoryDraft, char_count};
 pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
+pub use fleet_board::LiveFleetBoardState;
 pub(crate) use status::StatusToastKind;
 pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
 
@@ -654,10 +658,9 @@ pub struct LaunchRecentSession {
 }
 
 /// Identity of one interactive row on the startup card. The card's rows are
-/// a single ordered list — the prominent new-session entry first, then
-/// recent work, then the see-all overflow — so keyboard, mouse, and paint
-/// share one indexing through
-/// [`crate::tui::underwater::launch_card_rows`].
+/// a single ordered list, recorded as painted in `LaunchState::row_hitboxes`,
+/// so keyboard, mouse, and paint share one indexing through
+/// [`crate::tui::underwater::launch_rows_for_app`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchRowId {
     ConnectModel,
@@ -672,7 +675,9 @@ pub enum LaunchRowId {
     ShowRecent,
     /// Open the MCP manager from the status summary, including healthy servers.
     McpManager,
-    Skills,
+    /// What Codewhale can do: opens Help.
+    Capabilities,
+    Example(crate::tui::discovery::Example),
 }
 
 /// How many recent sessions the startup card lists inline before the
@@ -706,6 +711,10 @@ pub struct LaunchState {
     /// must not say "no recent sessions yet" while `/resume` lists them;
     /// when they exist it shows the see-all row instead of the lie.
     pub has_scoped_sessions: bool,
+    /// Sessions with messages across every workspace.
+    pub saved_sessions: usize,
+    /// Whether Accept Edits writes in this folder without asking.
+    pub edits_in_place: bool,
     pub recent_expanded: bool,
     /// Whether launch keys type into the pre-session composer. The composer
     /// is the launch screen's one focus owner, so this is `true` from first
@@ -714,7 +723,7 @@ pub struct LaunchState {
     pub composer_focus: bool,
     /// Clickable rects for the card's rows from the most recent launch
     /// render, in the same order as
-    /// [`crate::tui::underwater::launch_card_rows`].
+    /// [`crate::tui::underwater::launch_rows_for_app`].
     pub row_hitboxes: Vec<(LaunchRowId, Rect)>,
     /// Card row under the pointer, if any (index into `row_hitboxes`).
     /// Painted with the shared selected-row treatment so every clickable
@@ -743,60 +752,10 @@ pub struct LaunchState {
 /// motion dissolves instantly (same drawing at its endpoint).
 pub(crate) const LAUNCH_CARD_DISSOLVE_MS: u128 = 240;
 
-/// Load the startup card's recent-work list: the workspace's own sessions,
-/// most recent first (`list_sessions` already sorts that way), skipping
-/// archived sessions and — unlike the resume picker, which lists them —
-/// empty auto-created shells. Returns the inline-capped list, the total
-/// behind it for the see-all overflow, and whether any scoped sessions
-/// exist at all so the card never claims "no recent sessions" while
-/// `/resume` has some.
-fn load_launch_recent(workspace: &std::path::Path) -> (Vec<LaunchRecentSession>, usize, bool) {
-    let manager = codewhale_engine::session_manager::SessionManager::default_location().ok();
-    let sessions = manager
-        .as_ref()
-        .map(codewhale_engine::visible_sessions_lenient)
-        .unwrap_or_default();
-    let any_scoped = sessions.iter().any(|session| {
-        !session.archived
-            && codewhale_engine::session_manager::workspace_scope_matches(
-                &session.workspace,
-                workspace,
-            )
-    });
-    let mut scoped: Vec<LaunchRecentSession> = sessions
-        .into_iter()
-        .filter(|session| {
-            !session.archived
-                && !codewhale_engine::session_manager::is_empty_auto_created_session(session)
-                && codewhale_engine::session_manager::workspace_scope_matches(
-                    &session.workspace,
-                    workspace,
-                )
-        })
-        .map(|session| LaunchRecentSession {
-            interrupted: false,
-            id: session.id,
-            title: session.title,
-            updated_at: session.updated_at,
-            message_count: session.message_count,
-        })
-        .collect();
-    let total = scoped.len();
-    scoped.truncate(LAUNCH_RECENT_INLINE_LIMIT);
-    if let Some(manager) = manager.as_ref() {
-        for session in &mut scoped {
-            session.interrupted = manager.session_has_checkpoint(&session.id)
-                && manager.session_from_prior_instance(&session.id)
-                && !manager.is_session_live_anywhere(&session.id);
-        }
-    }
-    (scoped, total, any_scoped)
-}
-
 impl LaunchState {
     #[must_use]
     pub fn new(visible: bool, workspace: &std::path::Path) -> Self {
-        let (recent, total_workspace_sessions, has_scoped_sessions) = load_launch_recent(workspace);
+        let recent = launch_recent::load(workspace);
         // The migration notice answers a question you have exactly once:
         // "I have Claude Code, what comes over?". It used to key on
         // `~/.claude/projects` alone, so anyone who keeps Claude Code
@@ -827,9 +786,11 @@ impl LaunchState {
             return_to_session: false,
             status: None,
             workspace: workspace.to_path_buf(),
-            recent,
-            total_workspace_sessions,
-            has_scoped_sessions,
+            recent: recent.sessions,
+            total_workspace_sessions: recent.total,
+            has_scoped_sessions: recent.any_scoped,
+            saved_sessions: recent.saved,
+            edits_in_place: recent.edits_in_place,
             recent_expanded: false,
             composer_focus: true,
             row_hitboxes: Vec::new(),
@@ -864,10 +825,12 @@ impl LaunchState {
     /// construction). Called when the card is restored after a picker
     /// closes so a session created or renamed behind the picker shows up.
     pub fn refresh_recent(&mut self) {
-        let (recent, total, any_scoped) = load_launch_recent(&self.workspace.clone());
-        self.recent = recent;
-        self.total_workspace_sessions = total;
-        self.has_scoped_sessions = any_scoped;
+        let recent = launch_recent::load(&self.workspace);
+        self.recent = recent.sessions;
+        self.total_workspace_sessions = recent.total;
+        self.has_scoped_sessions = recent.any_scoped;
+        self.saved_sessions = recent.saved;
+        self.edits_in_place = recent.edits_in_place;
     }
 
     pub fn expand_recent(&mut self) {
@@ -1322,53 +1285,6 @@ impl SidebarHoverState {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct LiveFleetBoardState {
-    pub plan: Option<codewhale_engine::tools::subagent::FleetPlan>,
-    pub posts: std::collections::VecDeque<codewhale_engine::tools::subagent::FleetBoardPost>,
-    pub members: std::collections::BTreeMap<
-        String,
-        codewhale_engine::tools::subagent::FleetBoardMemberCursor,
-    >,
-}
-
-impl LiveFleetBoardState {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.plan.is_none() && self.posts.is_empty() && self.members.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.plan = None;
-        self.posts.clear();
-        self.members.clear();
-    }
-
-    pub fn apply_post(&mut self, post: codewhale_engine::tools::subagent::FleetBoardPost) {
-        if self.posts.iter().any(|existing| existing.seq == post.seq) {
-            return;
-        }
-        if self.posts.len() >= codewhale_engine::tools::subagent::board::MAX_BOARD_POSTS {
-            self.posts.pop_front();
-        }
-        self.posts.push_back(post);
-    }
-
-    pub fn apply_plan(&mut self, plan: codewhale_engine::tools::subagent::FleetPlan) {
-        self.plan = Some(plan);
-    }
-
-    pub fn apply_member(
-        &mut self,
-        member: codewhale_engine::tools::subagent::FleetBoardMemberCursor,
-    ) {
-        let key = codewhale_engine::tools::subagent::board::normalize_member_key(&member.name);
-        if !key.is_empty() {
-            self.members.insert(key, member);
-        }
-    }
-}
-
 /// Per-row metadata for sidebar detail popovers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarRowAction {
@@ -1590,12 +1506,6 @@ pub struct ToolEvidence {
     pub summary: String,
 }
 
-pub(crate) struct LocalOllamaProbe {
-    pub task:
-        tokio::task::JoinHandle<Option<codewhale_engine::local_ollama::LiveLocalOllamaCatalog>>,
-    pub requested: bool,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct PendingProviderSwitch {
     pub previous_provider: ProviderKind,
@@ -1610,6 +1520,8 @@ pub(crate) struct PendingProviderSwitch {
     pub previous_onboarding: OnboardingState,
     pub previous_onboarding_needs_api_key: bool,
     pub previous_api_key_env_only: bool,
+    pub previous_provider_choice: Option<codewhale_runtime::config::ProviderIdentity>,
+    pub previous_route_was_in_use: bool,
 }
 
 /// Opaque completion returned by a spawned dispatch task. It carries the
@@ -1646,7 +1558,10 @@ fn persist_route_as_startup_default(
     model: &str,
 ) -> String {
     let route = format!("{}/{model}", identity.key);
-    match try_persist_route_as_startup_default(identity, model) {
+    let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
+        identity, model,
+    ));
+    match saved {
         Ok(()) => tr(locale, MessageId::RouteSaveRememberedDefault).replace("{route}", &route),
         Err(err) => tr(locale, MessageId::RouteSaveFailed).replace("{error}", &err.to_string()),
     }
@@ -1767,6 +1682,7 @@ pub struct App {
     /// submit after an Esc-cancel (which clears `is_loading`) still queues
     /// instead of spawning a second dispatch that could reorder ops.
     pub dispatch_in_flight: bool,
+    pub(crate) sending_mission: Option<u64>,
     /// Cancels the in-flight dispatch task (#6800). Tripped by a local turn
     /// cancel or stall recovery so the dispatch fails back to the composer
     /// instead of holding `dispatch_in_flight` for its whole bound.
@@ -1866,14 +1782,15 @@ pub struct App {
     /// Updated by `/provider` switches so the UI/commands can read the
     /// active backend without re-deriving it from the live config.
     pub api_provider: ProviderKind,
-    /// The resolved startup config named a provider or model. Capture this
-    /// before runtime synchronization writes even the built-in route to Config;
-    /// missing credentials must not make that choice eligible for discovery.
+    /// The resolved startup config named a provider or model.
     pub(crate) startup_route_configured: bool,
+    pub(crate) route_was_in_use: bool,
+    pub(crate) setup_opened_from_home: bool,
     /// Exact configured provider key for persistence and route restoration.
     /// Built-ins use their canonical slug; named custom providers retain the
     /// user-owned key instead of collapsing to `custom`.
     pub(crate) provider_identity: Option<codewhale_runtime::config::ProviderIdentity>,
+    pub(crate) provider_choice: Option<codewhale_runtime::config::ProviderIdentity>,
     /// Primary provider plus configured fallback providers for this session.
     pub provider_chain: Option<ProviderChain>,
     /// Per-provider auth/local readiness snapshot for the fallback chain (#2574).
@@ -1941,6 +1858,7 @@ pub struct App {
     /// Effective explicit/managed filesystem scope captured at startup. The
     /// named permission posture supplies the default when this is `None`.
     pub configured_sandbox_mode: Option<String>,
+    pub(crate) policy_source: Box<Config>,
     /// Configured `sandbox_network_access`. `None`/`Some(false)` keep the
     /// workspace-write sandbox network-restricted.
     pub configured_sandbox_network: Option<bool>,
@@ -2139,6 +2057,8 @@ pub struct App {
         >,
     >,
     pub external_agent: Option<crate::tui::external_agent::ExternalAgentSession>,
+    pub(crate) model_list: crate::tui::ui::model_list::ModelListWatch,
+    pub(crate) cloud_thread: Option<Box<crate::tui::thread_session::CloudThread>>,
     /// Browsing context from the last dismissed `/provider` picker.
     pub provider_picker_memory: Option<ProviderPickerMemory>,
     /// Last known mouse position for tooltip placement.
@@ -2273,6 +2193,7 @@ pub struct App {
     pub onboarding_needs_api_key: bool,
     pub onboarding_provider: ProviderKind,
     pub onboarding_workspace_trust_gate: bool,
+    pub(crate) trust_question: crate::tui::onboarding::trust_directory::TrustQuestion,
     /// True when onboarding opened only because a returning user's configured
     /// provider is missing its key. Esc then exits to the offline composer
     /// instead of walking back through first-run steps.
@@ -2291,8 +2212,6 @@ pub struct App {
     pub onboarding_had_language_step: bool,
     pub onboarding_had_provider_step: bool,
     pub onboarding_had_trust_step: bool,
-    pub local_runtime_detected: bool,
-    pub(crate) local_ollama_probe: Option<LocalOllamaProbe>,
     /// True when the active credential was discovered only through an
     /// environment variable. Missing-key recovery and route rollback use this
     /// provenance to decide whether a durable provider slot still exists;
@@ -2719,8 +2638,10 @@ pub struct App {
     /// async UI loop never parks behind the automation store's disk.
     pub automation_scan:
         Option<tokio::task::JoinHandle<crate::tui::automation_panel::AutomationScan>>,
-    /// Session-local quieting and command detectors for event-driven tips.
-    pub behavioral_tips: crate::tui::behavioral_tips::BehavioralTipState,
+    /// The one per-session allowance for unasked guidance.
+    pub guidance: crate::tui::guidance::Guidance,
+    pub model_wait: crate::tui::model_wait::ModelWait,
+    pub(crate) account_sync: crate::tui::account_sync::AccountSync,
     /// Footer-hint use counts, hydrated from `Settings` at startup and
     /// bumped by `App::note_footer_hint_used`. The posture bar reads this
     /// every frame, so the counts live here rather than behind a
@@ -3063,39 +2984,6 @@ impl App {
         self.mcp_boot_predicted_at = None;
         self.mcp_connecting.clear();
         self.needs_redraw = true;
-    }
-
-    pub(crate) fn start_local_ollama_probe(&mut self, config: &Config, requested: bool) -> bool {
-        if !self.should_adopt_live_local_ollama() {
-            return false;
-        }
-        if let Some(probe) = self.local_ollama_probe.as_mut()
-            && !probe.task.is_finished()
-        {
-            probe.requested |= requested;
-            return true;
-        }
-        self.local_ollama_probe =
-            codewhale_engine::local_ollama::spawn_local_ollama_adoption_probe(config, true)
-                .map(|task| LocalOllamaProbe { task, requested });
-        self.local_ollama_probe.is_some()
-    }
-
-    pub(crate) fn should_adopt_live_local_ollama(&mut self) -> bool {
-        let picker_interacted = self.view_stack.provider_picker_interacted();
-        if self.api_provider == ProviderKind::Ollama {
-            return self.provider_identity_for_persistence() == "ollama"
-                && codewhale_runtime::config::is_unresolved_local_ollama_model(&self.model)
-                && !self.is_loading
-                && !picker_interacted
-                && self.view_stack.top_kind() != Some(ModalKind::ModelPicker);
-        }
-        codewhale_engine::local_ollama::should_adopt_live_local_ollama(
-            self.startup_route_configured,
-            self.api_provider,
-            picker_interacted,
-            self.onboarding_needs_api_key || self.onboarding_missing_key_recovery,
-        )
     }
 
     /// A retained roster remains readable only in its owning conversation.
@@ -3520,12 +3408,30 @@ impl App {
         self.cached_skills = cached_skills;
     }
 
+    pub(crate) fn route_was_chosen(&self) -> bool {
+        let identity = self.provider_identity_for_persistence();
+        self.startup_route_configured
+            || self.api_key_env_only
+            || self.route_was_in_use
+            || self
+                .route_usage
+                .read()
+                .is_ok_and(|usage| usage.has_answered(identity))
+    }
+
     /// Whether the onboarding provider picker should focus the saved route.
-    /// A fresh home can already name a route in config. Only an unconfigured
-    /// new user has the built-in default rather than a route to recover.
     pub(crate) fn onboarding_recovers_configured_route(&self) -> bool {
-        self.onboarding_missing_key_recovery
-            && (self.startup_route_configured || !self.onboarding_had_provider_step)
+        self.onboarding_missing_key_recovery && self.route_was_chosen()
+    }
+
+    pub(crate) fn nothing_chosen(&self) -> bool {
+        self.api_provider == ProviderKind::Deepseek
+            && self.onboarding_needs_api_key
+            && !self.route_was_chosen()
+    }
+
+    pub(crate) fn needs_first_connection(&self) -> bool {
+        self.nothing_chosen() && !self.offline_mode
     }
 
     pub fn finish_onboarding_without_feature_intro(&mut self) {
@@ -3544,6 +3450,9 @@ impl App {
             return;
         }
         self.onboarding = OnboardingState::None;
+        if self.launch.visible && self.launch.dissolve_started_ms.is_some() {
+            self.launch.restore_card();
+        }
         self.needs_redraw = true;
     }
 
@@ -4289,6 +4198,7 @@ impl App {
     fn finish_approval_posture_change(&mut self, next: ApprovalMode) {
         let was_auto = self.mode_prefs.agent_approval_mode == ApprovalMode::Auto;
         self.set_agent_approval_posture(next);
+        self.guidance.permission_chosen();
         self.needs_redraw = true;
         // In Plan the new posture is real but dormant, and the footer chip
         // alone would imply it is live. Say when it starts applying instead of
@@ -4399,6 +4309,7 @@ impl App {
                         let was_auto = self.approval_mode == ApprovalMode::Auto;
                         self.mode = AppMode::Agent;
                         self.set_agent_approval_posture(approval);
+                        self.guidance.permission_set_for_session(approval);
                         if !was_auto
                             && self.approval_mode == ApprovalMode::Auto
                             && self.has_suspended_broad_allows()
@@ -4436,6 +4347,7 @@ impl App {
         Self::persist_permission_posture(next)
             .map_err(|err| format!("could not save TUI posture ({err})"))?;
         self.set_agent_approval_posture(next);
+        self.guidance.permission_chosen();
         if emit_broad_allow_note
             && !was_auto
             && next == ApprovalMode::Auto
@@ -4453,10 +4365,9 @@ impl App {
         self.mode_prefs.agent_approval_mode
     }
 
-    /// Update the durable Act approval choice. Entering Full Access enables
-    /// trust mode; leaving it removes that implicit elevation while preserving
-    /// an independently enabled trust baseline in other posture transitions.
-    /// Plan remains read-only.
+    /// Update the durable Act approval choice. Entering Full Access enables trust mode; leaving it
+    /// removes that implicit elevation while preserving an independently enabled trust baseline in
+    /// other posture transitions. Plan remains read-only.
     pub fn set_agent_approval_posture(&mut self, next: ApprovalMode) {
         let permission_before = self.permission_receipt_label();
         let trust_mode = if next == ApprovalMode::Bypass {
@@ -4471,14 +4382,12 @@ impl App {
     }
 
     pub fn sync_auto_review_paused_posture(&mut self, next: ApprovalMode) {
-        let trust_mode = if next == ApprovalMode::Bypass {
-            true
-        } else if self.mode_prefs.agent_approval_mode == ApprovalMode::Bypass {
-            false
-        } else {
-            self.mode_prefs.agent_trust_mode
-        };
         self.revoke_approvable_auto_review_receipts();
+        self.needs_redraw = true;
+        if self.mode_prefs.agent_approval_mode != ApprovalMode::Auto {
+            return;
+        }
+        let trust_mode = next == ApprovalMode::Bypass || self.mode_prefs.agent_trust_mode;
         self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
         if !self.approval_policy_locked()
             && let Err(err) = Self::persist_permission_posture(next)
@@ -4492,7 +4401,6 @@ impl App {
             });
             self.push_status_toast(warning, StatusToastLevel::Warning, Some(10_000));
         }
-        self.needs_redraw = true;
     }
 
     pub fn revoke_approvable_auto_review_receipts(&mut self) {
@@ -4668,7 +4576,11 @@ impl App {
         if self.dispatch_in_flight {
             blockers.push("an earlier message is still resolving its route".to_string());
         }
-        if self.suppress_stream_events_until_turn_complete {
+        let agent_turn_settling = !self.is_loading
+            && self.external_agent.as_ref().is_some_and(|session| {
+                session.active_turn_id.is_some() || session.turn_start_rx.is_some()
+            });
+        if self.suppress_stream_events_until_turn_complete || agent_turn_settling {
             blockers.push("a cancelled turn is still settling".to_string());
         }
         if self.runtime_turn_status.as_deref() == Some("in_progress") {
@@ -4830,7 +4742,7 @@ impl App {
 
     /// Number of oldest cells to fold when the soft cap fires. Folding in
     /// batches amortizes the cost instead of triggering on every push.
-    const HISTORY_FOLD_BATCH: usize = 1_000;
+    pub(crate) const HISTORY_FOLD_BATCH: usize = 1_000;
 
     pub fn add_message(&mut self, msg: HistoryCell) {
         // An in-flight tool is bound to a *virtual* index, `history.len() +
@@ -5957,6 +5869,7 @@ impl App {
             self.session_write_receipt = None;
             self.session_write_owner = None;
             self.pending_launch = None;
+            self.cloud_thread = None;
             self.subagent_cache.clear();
             self.subagent_terminal_seen_at.clear();
             self.subagent_cache_received_at = None;
@@ -6528,16 +6441,15 @@ impl App {
     }
 
     /// Whether a virtual transcript cell can open a meaningful `v` detail
-    /// view. Thinking cells render their own raw text inline so there is no
-    /// separate "raw" target. Error cells always get a full-message target so
-    /// recovery instructions cannot be stranded below a short terminal view.
+    /// view. Thinking cells already show their raw text. Failures always can,
+    /// so a short terminal cannot cut off what to do next.
     #[must_use]
     pub fn cell_has_detail_target(&self, index: usize) -> bool {
         self.tool_detail_record_for_cell(index).is_some()
-            || matches!(
-                self.cell_at_virtual_index(index),
-                Some(HistoryCell::Error { .. } | HistoryCell::Tool(_) | HistoryCell::SubAgent(_))
-            )
+            || self.cell_at_virtual_index(index).is_some_and(|cell| {
+                cell.reports_failure()
+                    || matches!(cell, HistoryCell::Tool(_) | HistoryCell::SubAgent(_))
+            })
     }
 
     /// Space owner: selection, newest visible cell, then latest virtual cell.
@@ -6568,8 +6480,6 @@ impl App {
         })
     }
 
-    /// Pick the detail target for the current viewport. The footer hint and
-    /// Alt+V both resolve through this so they agree on the target.
     #[must_use]
     pub(crate) fn transcript_owner_at_line(
         &self,
@@ -6599,6 +6509,7 @@ impl App {
             .map(|owner| owner.cell_index)
     }
 
+    /// The detail target for the viewport, shared by the footer hint and Alt+V.
     pub fn detail_cell_index_for_viewport(
         &self,
         top: usize,
@@ -6621,20 +6532,22 @@ impl App {
             .filter(|&idx| self.cell_has_detail_target(idx));
         let start = top.min(line_meta.len().saturating_sub(1));
         let end = start.saturating_add(visible).min(line_meta.len());
-        let mut visible_cells = line_meta[start..end].iter().filter_map(original);
-        // A visible error is the most urgent detail target. Prefer the newest
-        // visible error over an earlier tool card so Alt+V opens the failure
-        // the user is looking at, even when both occupy the viewport.
+        let visible_cells = line_meta[start..end].iter().filter_map(original);
+        // The newest visible engine error wins, then a tool card. A failure
+        // notice already shows all its text, so it is only used last.
+        let cell = |idx| self.cell_at_virtual_index(idx);
         selected
             .or_else(|| {
-                visible_cells.clone().rev().find(|&idx| {
-                    matches!(
-                        self.cell_at_virtual_index(idx),
-                        Some(HistoryCell::Error { .. })
-                    )
-                })
+                visible_cells
+                    .clone()
+                    .rev()
+                    .find(|&idx| matches!(cell(idx), Some(HistoryCell::Error { .. })))
             })
-            .or_else(|| visible_cells.find(|&idx| self.cell_has_detail_target(idx)))
+            .or_else(|| {
+                visible_cells
+                    .filter(|&idx| self.cell_has_detail_target(idx))
+                    .min_by_key(|&idx| matches!(cell(idx), Some(HistoryCell::Notice(_))))
+            })
             .or_else(|| {
                 (0..self.virtual_cell_count())
                     .rev()
@@ -7241,10 +7154,13 @@ impl App {
         // The armed state must be spoken, not silent: surface the localized
         // press-again hint as a typed toast with the same lifetime as the
         // confirmation window, so the user learns a second Ctrl+C exits.
-        self.push_status_toast(
-            self.tr(MessageId::FooterPressCtrlCAgain),
-            StatusToastLevel::Info,
-            Some(Self::QUIT_CONFIRMATION_WINDOW.as_millis() as u64),
+        self.push_status_toast_record(
+            StatusToast::new(
+                self.tr(MessageId::FooterPressCtrlCAgain),
+                StatusToastLevel::Info,
+                Some(Self::QUIT_CONFIRMATION_WINDOW.as_millis() as u64),
+            )
+            .for_command_receipt(),
         );
     }
 
@@ -8275,8 +8191,8 @@ impl App {
     }
 
     pub fn model_display_label(&self) -> String {
-        if let Some(session) = self.external_agent.as_ref() {
-            return session.agent_name.clone();
+        if let Some((_, label)) = self.remote_label() {
+            return label;
         }
         if self.auto_model {
             if let Some(effective) = self.last_effective_model.as_deref()
@@ -8305,27 +8221,6 @@ impl App {
             return (provider, model.clone());
         }
         (self.api_provider, self.model_display_label())
-    }
-
-    /// Exact non-secret route label for user-visible status surfaces.
-    #[must_use]
-    pub fn effective_route_identity_display(&self) -> (String, String) {
-        if let Some(session) = self.external_agent.as_ref() {
-            return ("ACP".to_string(), session.agent_name.clone());
-        }
-        let (provider, model) = self.effective_route_display();
-        let identity = if provider == ProviderKind::Custom {
-            if self.pending_turn_route.is_none() && self.auto_model {
-                self.last_effective_provider_identity
-                    .as_deref()
-                    .unwrap_or_else(|| self.provider_identity_for_persistence())
-            } else {
-                self.provider_identity_for_persistence()
-            }
-        } else {
-            provider.provider().display_name()
-        };
-        (identity.to_string(), model)
     }
 
     fn effective_reasoning_effort_for_active_route(
@@ -8484,7 +8379,7 @@ impl App {
     /// full via [`Self::reasoning_effort_display_label`].
     #[must_use]
     pub(crate) fn provable_reasoning_effort_label(&self) -> Option<String> {
-        if self.external_agent.is_some() {
+        if self.remote_label().is_some() {
             return None;
         }
         (self.effective_reasoning_effort_for_active_route(self.reasoning_effort)

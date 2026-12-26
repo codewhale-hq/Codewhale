@@ -337,6 +337,7 @@ async fn a_role_from_a_permissive_profile_leaves_thread_permissions_unchanged() 
         created_at: with_role.created_at,
         updated_at: with_role.updated_at,
         session_role: with_role.session_role.clone(),
+        automatic_turns_ask: false,
         ..plain
     };
     assert_eq!(

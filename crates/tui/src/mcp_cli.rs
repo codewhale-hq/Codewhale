@@ -1,8 +1,125 @@
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
+use codewhale_engine::mcp::McpServerSnapshot;
+use codewhale_mcp::config::McpConfig;
+use codewhale_net::network_policy::NetworkPolicyDecider;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+pub(crate) fn skipped_mcp_servers(
+    config_path: &Path,
+    workspace: &Path,
+    plugins: &codewhale_plugins::PluginRegistry,
+    configured: &McpConfig,
+) -> Vec<McpServerSnapshot> {
+    codewhale_engine::mcp::manager_snapshot_from_config_with_workspace_and_plugins(
+        config_path,
+        workspace,
+        false,
+        plugins,
+    )
+    .map(|snapshot| {
+        snapshot
+            .servers
+            .into_iter()
+            .filter(|row| !configured.servers.contains_key(&row.name))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) async fn list_mcp_servers(
+    config_path: &Path,
+    workspace: &Path,
+    plugins: &codewhale_plugins::PluginRegistry,
+    network_policy: Option<&NetworkPolicyDecider>,
+    json: bool,
+) -> Result<()> {
+    let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
+        config_path,
+        workspace,
+        plugins,
+    )?;
+    let skipped = skipped_mcp_servers(config_path, workspace, plugins, &cfg);
+    if cfg.servers.is_empty() && skipped.is_empty() {
+        if json {
+            println!("[]");
+        } else {
+            println!(
+                "No MCP servers configured in {} or {}",
+                config_path.display(),
+                codewhale_engine::mcp::workspace_mcp_config_path(workspace).display()
+            );
+        }
+        return Ok(());
+    }
+    let duplicate_computer_use = codewhale_engine::mcp::duplicate_computer_use_servers(&cfg);
+    let mut json_rows = Vec::new();
+    if !json {
+        println!("MCP servers ({}):", cfg.servers.len());
+    }
+    for (name, server) in cfg.servers {
+        let enabled = server.enabled && !server.disabled;
+        let status = if enabled { "enabled" } else { "disabled" };
+        let auth_status =
+            codewhale_engine::mcp::oauth::auth_status_for_server(&name, &server, network_policy)
+                .await;
+        let auth_label = if auth_status == codewhale_engine::mcp::oauth::McpAuthStatus::Unsupported
+        {
+            None
+        } else {
+            Some(
+                auth_status
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .replace(' ', "-"),
+            )
+        };
+        let cmd_str = crate::mcp_server_listing(
+            server.command.as_deref(),
+            &server.args,
+            server.url.as_deref(),
+        );
+        if json {
+            json_rows.push(serde_json::json!({
+                "name": name,
+                "enabled": enabled,
+                "required": server.required,
+                "auth": auth_label,
+                "target": cmd_str,
+            }));
+        } else {
+            let auth = auth_label
+                .as_deref()
+                .map_or_else(String::new, |label| format!(" auth={label}"));
+            let required = if server.required { " required" } else { "" };
+            println!("  - {name} [{status}{required}{auth}] {cmd_str}");
+        }
+    }
+    if json {
+        let entries = codewhale_engine::mcp::skipped_mcp_entries(config_path, workspace, plugins)?;
+        json_rows.extend(entries.into_iter().map(|entry| {
+            serde_json::json!({
+                "name": entry.name,
+                "enabled": false,
+                "required": entry.required,
+                "auth": null,
+                "target": null,
+                "skipped": entry.warning,
+            })
+        }));
+        println!("{}", serde_json::to_string_pretty(&json_rows)?);
+    } else {
+        for reason in skipped.into_iter().filter_map(|row| row.error) {
+            println!("  warning: {reason}");
+        }
+        for (name, _) in &duplicate_computer_use {
+            println!("{}", crate::duplicate_computer_use_warning(name));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) async fn parse_mcp_call_arguments<R: Read>(
     arguments: Option<&str>,

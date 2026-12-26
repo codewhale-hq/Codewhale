@@ -121,7 +121,7 @@ TUI 内支持的操作：
 /mcp init
 /mcp init --force
 /mcp import
-/mcp recommendations
+/mcp recommendations [id]
 /mcp add recommended <id>
 /mcp add stdio <name> <command> [args...]
 /mcp add http <name> <url>
@@ -137,6 +137,8 @@ TUI 内支持的操作：
 ### 推荐插件与配套集成
 
 `/mcp recommendations` 是 Codewhale 原生的精选建议界面。条目被描述为产品插件，带有其组件类型和来源，但 `/mcp add recommended <id>` 仍然只写入指定的 MCP 服务器组件。查看推荐绝不会获取、安装、信任或启用任何内容。添加一条推荐会写入配置；服务器只有在显式执行 `/mcp restart` 之后才会首次启动。
+
+`/mcp recommendations playwright` 和 `/mcp recommendations chrome-devtools` 会显示该连接器做什么、启动的完整程序命令以及能访问什么，添加前会先询问你。Plugins 界面打开的是同一个页面。
 
 v0.9.10 的产品建议使用这些经过审查的固定版本定义。Plugins 视图是产品/安装界面；MCP、Skills 和沙箱适配器是透明的组件类型，它们各自的标签页仍然是可操作和可诊断的界面：
 
@@ -642,7 +644,7 @@ Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不会声明
 
 ## 安全说明
 
-MCP 工具要经过审批（Full Access 中跳过，Computer Use 的授权、注册与脚本卡片除外）、`permissions.toml` 中不带 `path` 的精确名称规则，以及服务器上的 `enabled_tools` / `disabled_tools`。只读的 MCP 辅助工具（资源/提示的列出与读取）在策略允许时，可以在 Ask 和 Auto-Review 中无提示地运行，而会产生副作用的 MCP 工具则需要审批。Auto-Review 只在工具声明 `readOnlyHint: true` 且未声明 `destructiveHint: true` 时才不经审核者批准该 MCP 工具；显式的 `deny` 和 `ask` 规则仍然优先。没有任何注解的工具**绝不**走这条放宽。在 Full Access 中，显式的 `deny` 规则和 `disabled_tools` 仍然会拦住 MCP 工具，而仓库规则不适用于 MCP 工具。
+MCP 工具要经过审批（Full Access 中跳过，Computer Use 的授权、注册与脚本卡片除外）、`permissions.toml` 中不带 `path` 的精确名称规则，以及服务器上的 `enabled_tools` / `disabled_tools`。只读的 MCP 辅助工具（资源/提示的列出与读取）在策略允许时，可以在 Ask 和 Auto-Review 中无提示地运行，而会产生副作用的 MCP 工具则需要审批。桌面应用自带的侧边浏览器，只有在 Engine 针对该监听器验证了这个服务器的签名注册之后才算受信任；仅仅使用它名称的服务器，或任何其他服务器，都不算。它的工具中，声明了 `readOnlyHint: true` 且未声明 `destructiveHint: true` 的，运行时不弹提示。Auto-Review 只在工具声明 `readOnlyHint: true` 且未声明 `destructiveHint: true` 时才不经审核者批准该 MCP 工具；显式的 `deny` 和 `ask` 规则仍然优先。没有任何注解的工具**绝不**走这条放宽。在 Full Access 中，显式的 `deny` 规则和 `disabled_tools` 仍然会拦住 MCP 工具，而仓库规则不适用于 MCP 工具。
 
 MCP 服务器名限 1–128 个 ASCII 字母、数字、`.`、`_` 和 `-`，必须以字母、数字或 `_` 开头；除非服务器由经过审查的插件提供，否则不得使用保留的 `plugin-` 前缀。服务器提供的工具，其名称必须通过同样的规则，不安全的条目会被跳过。MCP 工具结果中的保留字段 `_meta` 和 `resultType` 会在模型看到之前被递归剥离。
 

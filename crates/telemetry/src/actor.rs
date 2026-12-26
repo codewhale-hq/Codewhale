@@ -114,6 +114,7 @@ impl Handle {
         let mut pending = self.pending.load(Ordering::Acquire);
         loop {
             if pending >= buffer::MAX_EVENTS {
+                crate::local::note_events_dropped(1);
                 return;
             }
             match self.pending.compare_exchange_weak(
@@ -262,6 +263,9 @@ fn persist_local(context: &Context) -> FlushOutcome {
 /// documented mid-session opt-out is an external file write this process would
 /// otherwise never observe. If the answer is now `OptedOut`, `decide` has
 /// already wiped and left the tombstone, and the drained events go nowhere.
+///
+/// The session's events go first. The local aggregates follow in one more
+/// request, which re-checks consent and the tombstone itself.
 fn flush(context: &Context) -> FlushOutcome {
     if !destination_still_enabled(context) {
         return FlushOutcome::Suppressed;
@@ -269,7 +273,12 @@ fn flush(context: &Context) -> FlushOutcome {
     if buffer::tombstone_present(&context.root) {
         return FlushOutcome::Suppressed;
     }
+    let outcome = flush_events(context);
+    crate::local::flush_at_exit(context);
+    outcome
+}
 
+fn flush_events(context: &Context) -> FlushOutcome {
     let lines = spool::take_own(&context.root, &context.spool);
     if lines.is_empty() {
         return FlushOutcome::Empty;
@@ -339,7 +348,7 @@ pub(crate) fn spawn_recovery(context: Context) {
         });
 }
 
-fn destination_still_enabled(context: &Context) -> bool {
+pub(crate) fn destination_still_enabled(context: &Context) -> bool {
     matches!(
         decision::re_decide(context.config_path.as_deref(), context.surface),
         TelemetryDecision::Enabled(consent)
@@ -361,8 +370,9 @@ pub(crate) fn send_dead(context: &Context) -> Vec<FlushOutcome> {
     let Ok(install) = envelope::read_or_create_install_id(&context.root) else {
         return Vec::new();
     };
-    spool::take_dead(&context.root, &context.nonce, std::time::SystemTime::now())
-        .into_iter()
+    let dead = spool::take_dead(&context.root, &context.nonce, std::time::SystemTime::now());
+    crate::local::note_spools_recovered(dead.len());
+    dead.into_iter()
         .filter_map(|recovered| {
             let events = parse_events(&recovered.lines);
             (!events.is_empty()).then(|| {
@@ -397,6 +407,7 @@ pub(crate) fn parse_events(lines: &[String]) -> Vec<Event> {
         if let Ok(event) = serde_json::from_str::<Event>(line) {
             if !event.is_bounded() {
                 tracing::debug!("telemetry dropped an out-of-bounds buffered event");
+                crate::local::note_events_dropped(1);
                 continue;
             }
             bytes += line.len();

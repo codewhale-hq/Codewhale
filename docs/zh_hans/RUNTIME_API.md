@@ -407,6 +407,17 @@ printf '%s\n' \
 可以依赖它不会悄悄变化。`goal_execution` 为 false 时，始终拒绝执行的兼容目标设置
 不会出现在方法清单中；读取和清除现有目标仍会声明。
 
+#### 单个对话的远程控制
+
+此功能处于预览阶段。服务端尚未接受当前版本时，状态为 `unavailable`，原因为 `build_not_ready`。组织要求文件存在时，不能开启远程控制。每个文件夹一次只能远程控制一个对话。
+
+主机上的客户端可以用 `GET /v1/threads/{id}/remote-control` 查看状态，用 `PUT` 请求同一路径更改设置。两种请求都需要在 `Authorization` 请求头中提供主令牌，不能使用设备、浏览器或移动端会话。
+
+- 发送 `{"enabled": true}` 开启共享，发送 `{"enabled": false}` 停止共享。
+- 单独发送 `{"remoteApprovals": false}` 可关闭远程审批，发送 `{"remoteApprovals": true}` 可重新开启。该设置默认为 `true`，按对话保存，重启后仍然有效。
+
+已关联设备发来的消息沿用主机上该对话的权限，包括 Full Access（完全访问）。需要审批时，可以在已关联设备上允许一次或拒绝，以第一个有效答复为准。关闭远程审批后，已关联设备仍可发送消息和拒绝请求，但不能批准请求，包括正在等待审批的请求。此设置不会让已获授权的操作变成需要审批的操作。仅限所有者答复的请求也可以这样处理，因为已关联设备登录的是所有者的账号。它的答复不会保存规则，也不适用于后续请求；登录其他账号的设备不能答复。组织策略仍然有效。
+
 ### 兼容执行限制
 
 HTTP 兼容路由、stdio 和 socket 均声明 `interactive_execution: false`、`goal_execution: false`、
@@ -1524,6 +1535,7 @@ Runtime 的正常启动可能在之后的某次查询之前恢复一次不完整
   `client` 可选，标明作答的界面：`desktop`、`phone`、`web`、`tui` 或 `acp`。
   该回答的 `approval.decided` 事件以 `responder` 字段携带它。这是客户端自行声明的标签，
   不是经过认证的设备身份；不带该字段的回答不记录 `responder`。
+  来自对话已关联设备的回答记录为 `linked_device`，客户端不能自行声明该值。
 
 `approval_id` 由 Runtime 铸造，而不是由模型或提供商铸造。它是一个
 不透明的 `approval_<32 hex>` 能力，每个提示词唯一，绑定到发起它的线程，
@@ -1973,8 +1985,12 @@ direction 为空、等待 lead 计划、缺少凭据或有
 进程的成功切换无需重启 Runtime API 就能可见。
 
 **桌面侧边浏览器。** 桌面宿主通过 `POST /v1/apps/mcp/desktop-browser`
-（`{url, bearer, signature}`，由启动 Engine 时提供的宿主密钥签名）注册它的侧边浏览器
-MCP 服务器。智能体对该服务器的调用受准入该回合的 Codewhale 账号约束。用户发起的回合
+（`{url, bearer, signature}`，由该监听器的所有者密钥签名：启动环境中的
+`CODEWHALE_BROWSER_OWNER_PUBLIC_KEY`，或已挂接的监听器通过所有者守护进程套接字选定的密钥）注册它的侧边浏览器
+MCP 服务器。其中声明了 `readOnlyHint: true` 且未声明 `destructiveHint: true` 的工具无需审批提示即可运行。在
+Ask 模式下，该服务器的其他工具，以及以其他方式用同一名称注册的任何服务器，仍会询问；Auto-Review
+像对待其他 MCP 服务器的工具一样对待它们（参见 [MODES.md](MODES.md)）。显式的 ask 和 deny
+规则对它们全部生效。智能体对该服务器的调用受准入该回合的 Codewhale 账号约束。用户发起的回合
 开始时，Engine 会记录当时登录的身份（账号及其登录会话，或未登录）。此后该回合、
 其子智能体或其程序发出的 `codewhale-browser` 工具调用，一旦当前登录账号不同
 （登出、登录、更换账号或新的登录会话之后），都会以权限错误拒绝，并说明没有发送任何内容。
@@ -2578,6 +2594,7 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
       "display_name": "Alibaba Cloud Model Studio",
       "default_model": "qwen3.8-max",
       "has_model_catalog": true,
+      "modelListRefresh": "automatic",
       "credentialState": "configured"
     }
   ]
@@ -2610,6 +2627,14 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
 元数据。`credentialState` 不是提供商金丝雀：`configured` 并不
 证明端点可达、凭据有效、模型有权使用或请求会成功。下面那条模型路由也只是
 一个选择目录；非空列表并不证明该路由当前能服务请求。
+
+`modelListRefresh` 告诉客户端何时可以刷新该提供商的模型列表：
+
+- `automatic`：随时可以，包括在后台；
+- `on_open`：已设置但当前未使用的本地服务器。只有在用户打开模型选择器或主动刷新时才刷新；
+- `manual`：尚未设置的本地服务器。只有在用户针对该提供商主动刷新时才刷新。
+
+列出提供商不会连接任何提供商。以后可能增加新的值；缺失或未知的值请按 `automatic` 处理。
 
 `lastCheck` 是本进程在该提供商上最近一次真实调用的结果，在有回合使用它之前不出现：
 回合完成后为 `{ "ok": true }`；提供商侧失败（网络、认证、授权、限流或
@@ -2666,8 +2691,8 @@ Apps/Chat 协议把 off 当作省略，而这不证明支持一个
 兼容行为，也不声明一个运行时无法原样发送的等级。
 在自定义端点上，不会从整个提供商的默认值或一个熟悉的模型名
 推断出任何等级。`reasoning_effort_source` 标识 `catalog`、
-`codex_cli_cache` 或 `codex_app_server`；缺失、过期与无法识别的模型
-元数据保持未知。Codex roster 元数据描述的是外部 CLI 的
+`codex_cli_cache` 或 `codex_app_server`；缺失与无法识别的模型
+元数据保持未知，较旧的 roster 在新 roster 到来之前继续使用。Codex roster 元数据描述的是外部 CLI 的
 roster，并不证明另一个单独配置的 Runtime 凭据属于
 同一个账号，也不证明某个认证边界已被批准。
 
@@ -2752,8 +2777,10 @@ Runtime 的提供商或模型默认值。
 { "provider": "openai", "valid": true, "checked": true }
 ```
 
-只向提供商自己的 `/models` 端点询问一次是否接受该 key，不保存 key，也不切换提供商。提供商没有
-`/models` 端点可询问时 `checked` 为 `false`，key 会在未经验证的情况下被接受。提供商拒绝的 key
+使用该地址提供的免费检查方式询问提供商是否接受该 key（各提供商的方式见
+[Providers](../PROVIDERS.md)），不保存 key，也不切换提供商。提供商没有能证明 key 有效的免费检查方式时
+（例如模型列表无需 key 也会返回），`checked` 为 `false`；此时 `valid` 只表示 key 没有被拒绝，
+发送第一条消息后才能知道它是否可用。提供商拒绝的 key
 （HTTP 401 或 403）返回 `422`；其他无法询问的情况（网络错误、超时、其他状态码）返回 `502`，客户端
 可视为“无法验证”，仍可 `PUT` 该 key。该路由遵循与 `PUT` 相同的凭据可写规则和 key 形状限制，并拒绝
 OpenAI Codex。没有此路由的 Engine 返回 `404`。
@@ -2785,6 +2812,17 @@ Client Protocol 时通过 stdin 发送一次 `initialize`。`acp` 为 `native` �
 凭据，也不会保存任何内容。`runnable` 为 `true` 表示版本符合要求，且原生握手成功或所需适配器已经安装；
 它不代表智能体已经登录。该路由只做报告，不创建会话。
 
+### `GET` / `POST /v1/agents/external/{id}/sign-in` —— 智能体自己的登录
+
+`GET` 启动智能体，读取它通过 ACP 提供的登录方式，然后停止它；不会开始登录。没有可用方式时
+`methods` 为空，可改为显示 `login_command`。需要终端或需要把凭据交给客户端的方式不会列出。
+
+`POST` 发送 `{ "method_id": "browser" }`，由智能体在 Engine 所在的电脑上完成自己的登录流程。
+只有在用户选择了该方式后才应调用。请求会保持打开，最长 10 分钟；关闭请求即取消登录并停止智能体。
+智能体的返回内容和 stderr 会被丢弃，不会返回、记录或保存任何凭据。成功时返回
+`{ "agent_id": "opencode", "status": "signed_in" }`。错误码：`sign_in_method_not_offered`、
+`sign_in_running`、`sign_in_cancelled`（`409`），`sign_in_timed_out`（`504`），`sign_in_failed`（`424`）。
+
 ### `DELETE /v1/providers/{id}/key` —— 清除 Codewhale 拥有的凭据
 
 ```json
@@ -2797,6 +2835,14 @@ Client Protocol 时通过 stdin 发送一次 `initialize`。`acp` 为 `native` �
 才会去动密钥存储；被清除的标记会镜像进活动运行时配置，
 使 `GET /v1/providers` 在下一次读取时就报告 `missing`，而不是等到
 重启之后。
+
+对于 `openai-codex`，持久清除还会退出 ChatGPT 登录：它会删除 `CODEWHALE_HOME`
+下保存的所有 ChatGPT 登录信息，并请求 ChatGPT 撤销当前登录。此后
+`credentialState` 为 `login_required`，而不是 `missing`。如果原先保存了登录信息，
+响应会增加 `remoteRevoked`。其值为 `false` 时，本机已不再保存登录信息，但 ChatGPT 未确认全部撤销，
+应在 ChatGPT 设置中结束该会话。如果无法删除已保存的登录信息，该路由返回 `500`，
+可以安全重试。重试时如果已没有保存的登录信息，响应会省略 `remoteRevoked`，这并不代表
+之前的 `false` 已得到确认。
 
 在 `CODEWHALE_RUNTIME_KEY_SCOPE=session` 下，DELETE 只移除内存覆盖层，不碰持久密钥存储与配置文档：
 

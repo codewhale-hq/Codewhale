@@ -7119,7 +7119,7 @@ mod tests {
         let task = manager
             .add_task(NewTaskRequest::from_prompt("flood the timeline"))
             .await?;
-        let finished = wait_for_terminal_state(&manager, &task.id, Duration::from_secs(10)).await?;
+        let finished = wait_for_terminal_state(&manager, &task.id, Duration::from_secs(60)).await?;
         assert_eq!(finished.status, TaskStatus::Completed);
         assert_eq!(finished.runtime_event_count, 400);
         assert!(

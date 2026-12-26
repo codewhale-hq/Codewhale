@@ -39,7 +39,7 @@ whichever gets the answer in one call. When `tool_search` is available, use it
 to find deferred tools for specialist tasks. Skills: call `load_skill` with
 `name="list"` or `query="..."` to find one, then load it by name before starting
 that work. Independent parts go to `agent` children together; never poll for
-results. Use `create_goal` for a verifiable end state over multiple turns.
+results. Propose `create_goal` only for multi-turn work. Wait for user confirmation before starting a persistent goal.
 
 ### Put guarantees in mechanism
 Authorization, ordering, stopping, schema validity, resource limits, and required

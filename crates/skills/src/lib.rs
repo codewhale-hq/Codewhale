@@ -1238,7 +1238,7 @@ pub fn untrusted_project_skills_warning(
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!(
-        "Project skills in {dirs} were not loaded: this workspace is not trusted. Run /trust on --save to persist workspace trust and enable project skills, commands, hooks, MCP servers, and project context."
+        "Project skills were not loaded: this workspace is not trusted. Running /trust on --save turns on its .env keys, Fleet, project skills, commands and context, and lets file tools reach files outside this folder for this session. Project hooks and MCP servers still need /hooks approve and /mcp approve. Skipped: {dirs}"
     ))
 }
 

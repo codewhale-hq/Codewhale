@@ -955,8 +955,17 @@ async fn cacheable_prefix_is_byte_stable_across_unchanged_turns() {
     let prefix_before = serialize(&engine.session.messages.iter().cloned().collect::<Vec<_>>());
     let system_before = engine.session.system_prompt.clone();
 
-    // Turn 2: nothing about mode or context changed.
+    engine.session.total_usage.add(&codewhale_models::Usage {
+        input_tokens: 120,
+        output_tokens: 30,
+        ..Default::default()
+    });
     let second = engine.user_text_message_with_turn_metadata("second request".to_string());
+    let ContentBlock::Text { text, .. } = second.content.last().unwrap() else {
+        panic!("expected metadata");
+    };
+    assert!(text.contains("150 reported tokens, estimated cost unknown"));
+    assert!(text.contains("Input budget:"));
     engine.session.add_message(second);
 
     let after = serialize(&engine.session.messages.iter().cloned().collect::<Vec<_>>());
@@ -1612,8 +1621,7 @@ async fn step_budget_exhaustion_is_a_runtime_terminal_error() {
         max_steps: 2,
         ..deterministic_engine_config(workspace.path())
     };
-    let (engine, handle) =
-        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let (engine, handle) = Engine::new_with_model_client(engine_config, &Config::default(), client);
     let task = tokio::spawn(engine.run());
 
     handle

@@ -206,7 +206,8 @@ prompt-only tools such as Computer Use consent and script cards, and
 repository-rule holds that need a person. The exception is a hard block
 (`hidden_unicode` or a configured `auto_review.block` rule). On a runtime
 thread only the owner's surface (`desktop`, `tui` or `web`) may answer such a
-card.
+card, or a linked device signed in to the owner's account. A linked device can
+deny it, or allow it once while remote approvals are on.
 
 **When you are not present.** No approval card is ever opened. A forced
 prompt is refused, naming the rule, without registering a pending approval,

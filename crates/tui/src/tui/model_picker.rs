@@ -11,14 +11,8 @@
 use std::cell::{Ref, RefCell};
 use std::collections::BTreeMap;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Paragraph, Widget},
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 use codewhale_config::catalog::{CatalogSource, CatalogStatus};
 use codewhale_config::model_reference::ModelReferenceCard;
@@ -29,11 +23,8 @@ use crate::tui::provider_picker::{
     model_connection_name, provider_search_aliases, suggested_provider_rank,
 };
 use crate::tui::views::fleet_detail::{FleetRouteSelection, FleetRouteTarget};
-use crate::tui::views::{
-    ActionHint, ListDetailLayout, ModalKind, ModalView, SurfaceFrame, ViewAction, ViewEvent,
-    active_modal_accent_color, active_modal_border_color, render_modal_footer, render_modal_rule,
-    render_panel_scroll_rail, render_surface_frame,
-};
+use crate::tui::views::setup_window::{Table, sentence_case};
+use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent};
 use codewhale_config::ProviderKind;
 use codewhale_config::catalog::reviewed::constants::DEEPSEEK_ALIAS_REPLACEMENT;
 use codewhale_engine::codex_model_cache::{self};
@@ -42,17 +33,28 @@ use codewhale_engine::model_profile::{
     resolved_capability_profile_with_overrides,
 };
 use codewhale_engine::models_dev_live::{self, ModelsDevFreshness};
-use codewhale_engine::provider_lake::{catalog_offering_for_model_identity, configured_providers};
+use codewhale_engine::provider_lake::catalog_offering_for_model_identity;
 use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_localization::{Locale, MessageId, tr};
-use codewhale_palette as palette;
 use codewhale_runtime::codex_model_roster::{
     CodexModelCacheFreshness, CodexModelMetadata, CodexModelRoster,
 };
 use codewhale_runtime::config::Config;
 use codewhale_runtime::settings::PinnedModel;
-use codewhale_tui_kit::menu_style;
 use codewhale_util::utils::format_context_window;
+
+mod context;
+mod current_route;
+mod keys;
+mod re_resolve;
+mod rows;
+mod view;
+
+pub(crate) use keys::stale_list_words;
+
+use context::CONTEXT_CHOICES;
+use rows::{PaneRow, RowNeed, table_of};
+use view::PickerHits;
 
 /// Thinking-effort rows shown for DeepSeek-style providers, in the order
 /// DeepSeek behaviorally distinguishes them.
@@ -168,18 +170,6 @@ impl ModelListView {
         }
     }
 
-    /// Short chrome / action label for this view.
-    fn title_label(self) -> &'static str {
-        match self {
-            Self::Configured => "configured",
-            Self::Catalog => "catalog",
-            Self::New => "new",
-            Self::Coding => "coding",
-            Self::Cheap => "cheap",
-            Self::LongContext => "long ctx",
-        }
-    }
-
     /// Views that browse beyond the conservative configured-provider set.
     fn is_discoverability(self) -> bool {
         !matches!(self, Self::Configured)
@@ -197,26 +187,6 @@ enum Pane {
     Context,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ContextChoice {
-    Auto,
-    Tokens(u32),
-    Custom,
-}
-
-const CONTEXT_CHOICES: &[ContextChoice] = &[
-    ContextChoice::Auto,
-    ContextChoice::Tokens(128_000),
-    ContextChoice::Tokens(200_000),
-    ContextChoice::Tokens(256_000),
-    ContextChoice::Tokens(500_000),
-    ContextChoice::Tokens(1_000_000),
-    ContextChoice::Tokens(2_000_000),
-    ContextChoice::Custom,
-];
-
-const CONTEXT_WARNING_LINE: &str = "Saved per model (model_context_windows). Too high can cause API errors or truncated replies; too low compacts early.";
-
 /// What applying a row means: the session's own route (`/model`), or a pin
 /// on one Fleet editor row, where Enter hands the absolute route back to the
 /// editor instead of switching the session.
@@ -233,13 +203,6 @@ pub(crate) enum ModelPickerPurpose {
         initial_reasoning: Option<ReasoningEffort>,
         allow_inherit: bool,
     },
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PaneRenderState {
-    pane: Pane,
-    selected: usize,
-    focused: bool,
 }
 
 pub struct ModelPickerView {
@@ -261,6 +224,8 @@ pub struct ModelPickerView {
     selected_effort_request: ReasoningEffort,
     active_accepts_custom_model_ids: bool,
     query: String,
+    search_origin: Option<usize>,
+    slash_search: bool,
     provider_filter: Option<String>,
     /// Working selection (separate from the initial values so we can offer a
     /// clean Esc-to-cancel without mutating App state).
@@ -274,6 +239,7 @@ pub struct ModelPickerView {
     /// True when the active model is one we don't list — we still show it
     /// so the picker doesn't quietly forget the user's chosen IDs.
     show_custom_model_row: bool,
+    nothing_chosen: bool,
     model_rows: Vec<ModelPickerRow>,
     /// Static route facts used to validate custom/current rows at apply time.
     route_config: Config,
@@ -299,30 +265,21 @@ pub struct ModelPickerView {
     pinned_models: Vec<PinnedModel>,
     personal_pins: Vec<PinnedModel>,
     startup_route: Option<(String, String)>,
-    model_action_hits: RefCell<Vec<(Rect, ModelRowAction)>>,
-    hovered_action: Option<ModelRowAction>,
+    hits: RefCell<PickerHits>,
+    keys_selected: Option<usize>,
+    hovered_key: Option<usize>,
+    resting_lines: std::cell::Cell<u16>,
     // Navigation only changes selection. Catalog projections are rebuilt when
     // the query, view, sort, pins or readiness/catalog snapshot changes.
     projection: RefCell<Option<ModelPickerProjection>>,
     sort: Option<ModelSort>,
-    column_hitboxes: RefCell<Vec<(Rect, ModelSortColumn)>>,
-    pane_hitboxes: RefCell<Vec<(Rect, Pane)>>,
-    catalog_action_hitbox: RefCell<Option<Rect>>,
-    catalog_action_hovered: bool,
     purpose: ModelPickerPurpose,
     assignment_context: Option<(String, String)>,
     /// Receipt of the last ⇧P / ⇧F / refresh with its typed toast level. The
     /// picker covers the status line, so this line is the only place those
     /// actions can confirm or refuse (#6500). Cleared by the next key.
     notice: Option<(String, StatusToastLevel)>,
-    /// Theme the notice resolves its semantic ink through.
-    theme: codewhale_palette::UiTheme,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ModelRowAction {
-    Pin,
-    Startup,
+    checking_list: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +302,7 @@ struct ModelPickerProjection {
     sort: Option<ModelSort>,
     indices: Vec<usize>,
     rows: Vec<PaneRow>,
+    table: std::rc::Rc<Table>,
     custom: Option<(String, codewhale_runtime::config::ProviderIdentity)>,
 }
 
@@ -406,6 +364,7 @@ struct ModelPickerRow {
     /// row can show the reason without re-parsing the prose `hint`. `None`
     /// whenever the route is attemptable.
     blocked_reason: Option<String>,
+    need: Option<RowNeed>,
     /// Where this row sits in the default view (#6533); `None` keeps it
     /// behind search and the catalog views.
     default_rank: Option<(DefaultSection, usize)>,
@@ -607,10 +566,8 @@ impl ModelPickerView {
         {
             self.initial_identity = None;
         }
-        self.configured_providers = configured_providers(config)
-            .into_iter()
-            .filter(|identity| Some(identity) != self.initial_identity.as_ref())
-            .collect();
+        self.configured_providers =
+            current_route::other_chosen_providers(config, self.initial_identity.as_ref());
         self.active_accepts_custom_model_ids = self
             .initial_identity
             .as_ref()
@@ -635,6 +592,7 @@ impl ModelPickerView {
                 row.hint = format!("{}/{}", app.provider_identity_for_persistence(), app.model);
                 row.selectable = true;
                 row.blocked_reason = None;
+                row.need = None;
             }
         }
         // Same sections as the session picker, anchored on the row being
@@ -665,10 +623,8 @@ impl ModelPickerView {
             app.model.clone()
         };
         let model_rows = picker_model_rows_for_app(app, config);
-        let configured_providers: Vec<_> = configured_providers(config)
-            .into_iter()
-            .filter(|identity| app.admitted_provider_identity().ok() != Some(identity))
-            .collect();
+        let configured_providers =
+            current_route::other_chosen_providers(config, app.admitted_provider_identity().ok());
         let mut default_visible_rows: Vec<_> = model_rows
             .iter()
             .filter(|row| model_row_visible_in_view(row, ModelListView::Configured))
@@ -707,8 +663,9 @@ impl ModelPickerView {
                         )
                 })
             };
-        let show_custom_model_row =
-            initial_external_agent_id.is_none() && selected_model_idx.is_none();
+        let show_custom_model_row = initial_external_agent_id.is_none()
+            && selected_model_idx.is_none()
+            && !app.nothing_chosen();
         if show_custom_model_row {
             selected_model_idx = Some(default_visible_rows.len());
         }
@@ -756,6 +713,8 @@ impl ModelPickerView {
             selected_effort_request,
             active_accepts_custom_model_ids: app.accepts_custom_model_ids(),
             query: String::new(),
+            search_origin: None,
+            slash_search: false,
             provider_filter: None,
             selected_model_idx,
             selected_effort_idx,
@@ -765,6 +724,7 @@ impl ModelPickerView {
             custom_context_error: None,
             focus: Pane::Model,
             show_custom_model_row,
+            nothing_chosen: app.nothing_chosen(),
             model_rows,
             route_config: config.clone(),
             provider_health: app.provider_health.clone(),
@@ -785,18 +745,16 @@ impl ModelPickerView {
                     }
                 }
             }),
-            model_action_hits: RefCell::default(),
-            hovered_action: None,
+            hits: RefCell::default(),
+            keys_selected: None,
+            hovered_key: None,
+            resting_lines: std::cell::Cell::default(),
             projection: RefCell::new(None),
             sort: None,
-            column_hitboxes: RefCell::new(Vec::new()),
-            pane_hitboxes: RefCell::new(Vec::new()),
-            catalog_action_hitbox: RefCell::new(None),
-            catalog_action_hovered: false,
             purpose: ModelPickerPurpose::Session,
             assignment_context: None,
             notice: None,
-            theme: app.ui_theme,
+            checking_list: app.model_list.is_checking(),
         };
         view.restore_memory(app.model_picker_memory.as_ref());
         view.select_context_for_current_model();
@@ -806,9 +764,10 @@ impl ModelPickerView {
     /// Restore the browsing context from the last dismissed picker (#4109):
     /// the named catalog view and, when the remembered row still exists in
     /// that view, the highlighted row. The active model remains the selection
-    /// when nothing was remembered or the row is gone.
+    /// when nothing was remembered or the row is gone. An agent session
+    /// restores nothing, so its own row stays highlighted.
     fn restore_memory(&mut self, memory: Option<&crate::tui::app::ModelPickerMemory>) {
-        let Some(memory) = memory else {
+        let Some(memory) = memory.filter(|_| self.initial_external_agent_id.is_none()) else {
             return;
         };
         if let Some(view_name) = memory.view.as_deref() {
@@ -859,6 +818,7 @@ impl ModelPickerView {
             return;
         }
         let query = self.query.trim();
+        let mut agents_first = false;
         let mut indices: Vec<usize> =
             self.model_rows
                 .iter()
@@ -887,7 +847,8 @@ impl ModelPickerView {
         } else {
             let query_lower = query.to_ascii_lowercase();
             let query_tokens: Vec<&str> = query_lower.split_whitespace().collect();
-            let agents_first = indices.iter().any(|index| {
+            let canonical = normalize_picker_search_text(&query_lower);
+            agents_first = indices.iter().any(|index| {
                 self.model_rows[*index]
                     .external_agent
                     .as_ref()
@@ -904,20 +865,24 @@ impl ModelPickerView {
                             .iter()
                             .any(|token| provider_matches_query_token(row, token)));
                 let id = row.id.to_ascii_lowercase();
-                let id_rank = if id == query_lower {
-                    0
-                } else if id.starts_with(&query_lower) {
-                    1
-                } else {
-                    2
-                };
+                let normalized = normalize_picker_search_text(&id);
+                let exact = id == query_lower || (!canonical.is_empty() && normalized == canonical);
+                let name_match = !canonical.is_empty()
+                    && (normalized.contains(&canonical)
+                        || row.metadata.display_name.as_deref().is_some_and(|name| {
+                            normalize_picker_search_text(name).contains(&canonical)
+                        }));
                 (
                     row.external_agent.is_some() != agents_first,
-                    !provider_matches,
-                    id_rank,
+                    !exact,
                     !row.selectable,
+                    !name_match,
+                    !row.credentialed,
+                    !provider_matches,
                     row.not_listed.is_some(),
-                    row.provider.is_some() && row.provider != Some(self.initial_provider),
+                    row_provider_identity(row) != Some(self.initial_provider_identity.as_str()),
+                    !id.starts_with(&query_lower),
+                    std::cmp::Reverse(model_version_key(&id)),
                     row.external_agent.as_ref().map(external_agent_order),
                     id,
                 )
@@ -942,11 +907,6 @@ impl ModelPickerView {
                 .to_ascii_lowercase();
             *route_base_counts.entry((route_key, base)).or_insert(0) += 1;
         }
-        let grouped =
-            self.sort.is_none() && query.is_empty() && self.view == ModelListView::Catalog;
-        let provider_groups = self
-            .sort
-            .is_some_and(|sort| sort.column == ModelSortColumn::Provider);
         let configured_sections =
             if self.sort.is_none() && query.is_empty() && self.view == ModelListView::Configured {
                 let mut distinct: Vec<DefaultSection> = Vec::new();
@@ -963,16 +923,10 @@ impl ModelPickerView {
             };
         let mut rows: Vec<_> = visible
             .iter()
-            .map(|row| (row, pin_for_row(&self.pinned_models, row)))
-            .map(|(row, pin)| {
+            .map(|row| {
+                let pin = pin_for_row(&self.pinned_models, row);
                 let route = if let Some(agent) = &row.external_agent {
-                    match agent.transport.as_deref() {
-                        Some("acp") => {
-                            tr(self.locale, MessageId::ModelPickerExternalAgentRoute).into_owned()
-                        }
-                        Some("cli") => "CLI".to_string(),
-                        _ => tr(self.locale, MessageId::ApprovalCategoryAgent).into_owned(),
-                    }
+                    rows::agent_state_words(self.locale, agent)
                 } else {
                     row.provider
                         .map(|provider| {
@@ -982,55 +936,6 @@ impl ModelPickerView {
                                 .unwrap_or_else(|| row_provider_label(row).to_string())
                         })
                         .unwrap_or_default()
-                };
-                let (group, group_scoped_by_route) = if provider_groups {
-                    (Some(route.clone()), true)
-                } else if configured_sections {
-                    let label = row.default_rank.map(|(section, _)| match section {
-                        DefaultSection::Current => MessageId::ModelPickerSectionCurrent,
-                        DefaultSection::Pinned => MessageId::ModelPickerSectionPinned,
-                        DefaultSection::Recent => MessageId::ModelPickerSectionRecent,
-                        DefaultSection::ProviderDefault => MessageId::ModelPickerSectionProviders,
-                        DefaultSection::Roster => MessageId::ModelPickerSectionMore,
-                        DefaultSection::ExternalAgent => {
-                            MessageId::ModelPickerSectionExternalAgents
-                        }
-                    });
-                    let label = label.map(|id| tr(self.locale, id).into_owned());
-                    (label, false)
-                } else if self.sort.is_none() && !query.is_empty() && row.external_agent.is_some() {
-                    (
-                        Some(
-                            tr(self.locale, MessageId::ModelPickerSectionExternalAgents)
-                                .into_owned(),
-                        ),
-                        false,
-                    )
-                } else {
-                    (
-                        (grouped && pin.is_none())
-                            .then(|| {
-                                if row.external_agent.is_some() {
-                                    Some(
-                                        tr(
-                                            self.locale,
-                                            MessageId::ModelPickerSectionExternalAgents,
-                                        )
-                                        .into_owned(),
-                                    )
-                                } else {
-                                    row.provider.and_then(|provider| {
-                                        catalog_family_for_identity(
-                                            provider,
-                                            row.provider_identity.as_deref(),
-                                            &row.id,
-                                        )
-                                    })
-                                }
-                            })
-                            .flatten(),
-                        row.external_agent.is_none(),
-                    )
                 };
                 let humanized_release = if row.external_agent.is_none() && row.provider.is_some() {
                     parse_trailing_release_date(&row.id).filter(|(base, _)| {
@@ -1046,11 +951,33 @@ impl ModelPickerView {
                 } else {
                     None
                 };
+                let inherited = self.purpose != ModelPickerPurpose::Session
+                    && row.id == "auto"
+                    && row.provider.is_none();
+                let active = if let Some(agent) = row.external_agent.as_ref() {
+                    self.initial_external_agent_id.as_deref() == Some(agent.agent_id.as_str())
+                } else {
+                    self.row_is_current(row)
+                };
+                let group = self.row_group(
+                    row,
+                    pin.is_some(),
+                    &route,
+                    configured_sections,
+                    agents_first,
+                );
+                let heads_in_use = configured_sections
+                    && matches!(row.default_rank, Some((DefaultSection::Current, _)));
+                let pin_label = pin.map(|pin| {
+                    pin.label.clone().unwrap_or_else(|| {
+                        tr(self.locale, MessageId::ModelPickerPinnedChip).into_owned()
+                    })
+                });
+                let (note, keep_note) = self.row_note(row, active, pin_label, heads_in_use);
                 PaneRow {
-                    primary: if self.purpose != ModelPickerPurpose::Session
-                        && row.id == "auto"
-                        && row.provider.is_none()
-                    {
+                    primary: if let Some(agent) = &row.external_agent {
+                        agent.agent_name.clone()
+                    } else if inherited {
                         tr(self.locale, MessageId::FleetRouteInherited).into_owned()
                     } else {
                         let display_id = humanized_release
@@ -1064,46 +991,34 @@ impl ModelPickerView {
                             .unwrap_or_else(|| display_id.to_string())
                     },
                     route,
-                    meta: if let Some(agent) = row.external_agent.as_ref() {
-                        external_agent_meta_chips(row, agent)
-                    } else if row.provider.is_none() {
-                        vec![row.hint.clone()]
+                    agent: row.external_agent.is_some(),
+                    context: if row.provider.is_none() {
+                        String::new()
                     } else {
-                        let mut chips = model_row_meta_chips(row);
-                        if let Some((_, updated)) = humanized_release {
-                            chips.push(updated);
-                        }
-                        if let Some(not_listed) = &row.not_listed {
-                            chips.insert(
-                                0,
-                                tr(self.locale, MessageId::ModelPickerNotListed)
-                                    .replace("{provider}", &not_listed.provider)
-                                    .replace("{date}", &not_listed.checked),
-                            );
-                        }
-                        if let Some(pin) = pin {
-                            chips.insert(
-                                0,
-                                pin.label.clone().unwrap_or_else(|| {
-                                    tr(self.locale, MessageId::ModelPickerPinnedChip).into_owned()
-                                }),
-                            );
-                        }
-                        chips
+                        rows::context_cell(self.locale, row)
                     },
+                    price: match &row.external_agent {
+                        Some(agent) => agent
+                            .version
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|version| !version.is_empty())
+                            .map(|version| format!("v{version}"))
+                            .unwrap_or_default(),
+                        None => rows::price_cell(self.locale, row),
+                    },
+                    wide: if row.external_agent.is_some() || row.provider.is_some() {
+                        String::new()
+                    } else if inherited {
+                        row.hint.clone()
+                    } else {
+                        tr(self.locale, MessageId::ModelPickerAutoRow).into_owned()
+                    },
+                    note,
+                    keep_note,
+                    updated: humanized_release.map(|(_, updated)| updated),
                     group,
-                    group_scoped_by_route,
-                    active: if let Some(agent) = row.external_agent.as_ref() {
-                        self.initial_external_agent_id.as_deref() == Some(agent.agent_id.as_str())
-                    } else {
-                        self.initial_external_agent_id.is_none()
-                            && row.id == self.initial_model
-                            && model_row_matches_route(
-                                row,
-                                self.initial_provider,
-                                &self.initial_provider_identity,
-                            )
-                    },
+                    active,
                     locked: !row.selectable,
                     dim: row.not_listed.is_some(),
                 }
@@ -1117,6 +1032,10 @@ impl ModelPickerView {
                     .is_none_or(|key| key == identity.key.as_str())
             });
         if let Some((model, provider)) = custom.as_ref() {
+            let active = query.is_empty();
+            let need = self
+                .blocked_custom(model.clone(), provider.clone())
+                .and_then(|row| row.need);
             rows.push(PaneRow {
                 primary: model.clone(),
                 route: provider
@@ -1124,17 +1043,20 @@ impl ModelPickerView {
                     .map(|row| row.label)
                     .unwrap_or(provider.key.as_str())
                     .to_string(),
-                meta: vec![
-                    if query.is_empty() {
-                        "current (custom)"
-                    } else {
-                        "custom route"
-                    }
-                    .to_string(),
-                ],
+                note: if let Some(need) = need {
+                    sentence_case(&tr(self.locale, need.row_words()))
+                } else if active {
+                    sentence_case(&tr(self.locale, MessageId::ModelPickerRowInUse))
+                } else {
+                    String::new()
+                },
+                keep_note: true,
+                locked: need.is_some(),
+                active,
                 ..PaneRow::default()
             });
         }
+        let table = std::rc::Rc::new(table_of(&rows));
         *self.projection.borrow_mut() = Some(ModelPickerProjection {
             query: self.query.clone(),
             provider_filter: self.provider_filter.clone(),
@@ -1142,6 +1064,7 @@ impl ModelPickerView {
             sort: self.sort,
             indices,
             rows,
+            table,
             custom,
         });
     }
@@ -1209,52 +1132,12 @@ impl ModelPickerView {
     /// user toward provider authentication/setup when possible.
     fn explain_unselectable_selection(&mut self) -> ViewAction {
         let rows = self.visible_model_rows();
-        let Some(row) = rows.get(self.selected_model_idx) else {
+        let custom = self.blocked_custom_row();
+        let Some(row) = rows.get(self.selected_model_idx).or(custom.as_ref()) else {
             return ViewAction::None;
         };
         if let Some(agent) = row.external_agent.as_ref() {
-            let not_ready = tr(self.locale, MessageId::ModelPickerExternalAgentNotReady);
-            let mut detail = agent
-                .reason
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(not_ready.as_ref())
-                .to_string();
-            if agent.needs_update
-                && let Some(upgrade) = agent
-                    .upgrade
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                && !detail.contains(upgrade)
-            {
-                detail.push_str(&format!(" · {upgrade}"));
-            } else if agent.state == "not_installed"
-                && !agent.website.trim().is_empty()
-                && !detail.contains(agent.website.trim())
-            {
-                detail.push_str(&format!(" · {}", agent.website.trim()));
-            } else if agent.state == "installed"
-                && !agent.needs_update
-                && agent.reason_code.as_deref() != Some("adapter_missing")
-                && let Some(login) = agent
-                    .login
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                && !detail.contains(login)
-            {
-                let sign_in = tr(self.locale, MessageId::ModelPickerExternalAgentSignInHint)
-                    .replace("{command}", login);
-                detail.push_str(&format!(" · {sign_in}"));
-            }
-            let message = tr(
-                self.locale,
-                MessageId::ModelPickerExternalAgentBlockedNotice,
-            )
-            .replace("{agent}", &agent.agent_name)
-            .replace("{reason}", &detail);
+            let message = self.agent_block_reason(agent);
             drop(rows);
             self.notice = Some((message.clone(), StatusToastLevel::Warning));
             return ViewAction::Emit(ViewEvent::StatusToast {
@@ -1262,43 +1145,31 @@ impl ModelPickerView {
                 level: StatusToastLevel::Warning,
             });
         }
-        let reason = if row.hint.trim().is_empty() {
-            "This model is not available with the current provider credentials.".to_string()
-        } else {
-            row.hint.clone()
-        };
-        let route = row.provider_identity.as_deref().unwrap_or(
-            row.provider
-                .map(ProviderKind::as_str)
-                .unwrap_or("unknown route"),
-        );
-        let message = format!(
-            "! {route}/{} is locked — {reason}. Open /provider and select {route} to authenticate, then refresh.",
-            row.id
-        );
-        // The ordinary setup wizard switches the session after auth. A
-        // Fleet edit must keep that session route intact.
-        if self.purpose != ModelPickerPurpose::Session {
-            return ViewAction::Emit(ViewEvent::StatusToast {
-                message,
-                level: crate::tui::app::StatusToastLevel::Error,
-            });
-        }
-        // Prefer opening provider setup so the user can remediate in one step.
-        if let Some(identity) = row
-            .admitted_identity
-            .as_ref()
-            .filter(|identity| self.route_config.verify_provider_identity(identity).is_ok())
+        let reason = self.block_reason(row);
+        if self.opens_setup(row)
+            && let Some(identity) = row.admitted_identity.as_ref()
         {
+            if row.need == Some(RowNeed::OtherSignIn) {
+                return ViewAction::Emit(ViewEvent::ModelPickerProviderRequested {
+                    identity: identity.clone(),
+                });
+            }
             return ViewAction::Emit(ViewEvent::ModelPickerNeedsAuth {
                 identity: identity.clone(),
                 model: row.id.clone(),
-                reason: message,
+                reason,
             });
         }
+        let named = row_provider_identity(row)
+            .map_or_else(|| row.id.clone(), |route| format!("{route}/{}", row.id));
+        let message = if matches!(row.need, Some(RowNeed::StalePin | RowNeed::OtherSignIn)) {
+            format!("{named}: {reason}")
+        } else {
+            format!("{named}: {reason} {}", self.setup_command_words(row))
+        };
         ViewAction::Emit(ViewEvent::StatusToast {
             message,
-            level: crate::tui::app::StatusToastLevel::Error,
+            level: StatusToastLevel::Error,
         })
     }
 
@@ -1422,7 +1293,7 @@ impl ModelPickerView {
             }
             return None;
         }
-        if !self.active_accepts_custom_model_ids {
+        if !self.active_accepts_custom_model_ids && !self.accepts_unlisted_model_id(query) {
             return None;
         }
         if visible_rows.iter().any(|row| {
@@ -1480,9 +1351,23 @@ impl ModelPickerView {
         }
     }
 
+    fn searching(&self) -> bool {
+        self.slash_search || self.search_origin.is_some() || !self.query.is_empty()
+    }
+
     fn update_query(&mut self, next: String) {
+        self.selected_model_idx = if next.is_empty() {
+            let origin = if self.slash_search {
+                self.search_origin
+            } else {
+                self.search_origin.take()
+            };
+            origin.unwrap_or(0)
+        } else {
+            self.search_origin.get_or_insert(self.selected_model_idx);
+            0
+        };
         self.query = next;
-        self.selected_model_idx = 0;
         self.clamp_model_selection();
         self.select_effort_for_current_model();
     }
@@ -1507,104 +1392,6 @@ impl ModelPickerView {
                 default_picker_effort_idx(provider, &base_url, &model, model_is_auto)
             });
         self.select_context_for_current_model();
-    }
-
-    fn select_context_for_current_model(&mut self) {
-        let model = self.resolved_model();
-        let per_model = self.resolved_admitted_identity().and_then(|identity| {
-            self.route_config
-                .model_context_windows_for(&identity)
-                .and_then(|windows| windows.get(model.trim()).copied())
-        });
-        self.initial_context_override = per_model;
-        self.custom_context_error = None;
-        match per_model {
-            None => {
-                self.selected_context_idx = 0;
-                self.custom_context_input.clear();
-            }
-            Some(tokens) => {
-                if let Some(pos) = CONTEXT_CHOICES
-                    .iter()
-                    .position(|choice| *choice == ContextChoice::Tokens(tokens))
-                {
-                    self.selected_context_idx = pos;
-                    self.custom_context_input.clear();
-                } else {
-                    self.selected_context_idx = CONTEXT_CHOICES.len() - 1;
-                    self.custom_context_input = tokens.to_string();
-                }
-            }
-        }
-    }
-
-    fn can_edit_context(&self) -> bool {
-        if self.purpose != ModelPickerPurpose::Session {
-            return false;
-        }
-        if self
-            .visible_model_rows()
-            .get(self.selected_model_idx)
-            .is_some_and(|row| row.external_agent.is_some())
-        {
-            return false;
-        }
-        let model = self.resolved_model();
-        !model.trim().is_empty() && !model.trim().eq_ignore_ascii_case("auto")
-    }
-
-    fn editing_custom_context(&self) -> bool {
-        self.focus == Pane::Context
-            && CONTEXT_CHOICES.get(self.selected_context_idx) == Some(&ContextChoice::Custom)
-    }
-
-    fn selected_context_override(&self) -> Result<Option<u32>, String> {
-        match CONTEXT_CHOICES
-            .get(self.selected_context_idx)
-            .copied()
-            .unwrap_or(ContextChoice::Auto)
-        {
-            ContextChoice::Auto => Ok(None),
-            ContextChoice::Tokens(tokens) => Ok(Some(tokens)),
-            ContextChoice::Custom
-                if self.initial_context_override.is_some_and(|tokens| {
-                    self.custom_context_input.trim() == tokens.to_string()
-                }) =>
-            {
-                Ok(self.initial_context_override)
-            }
-            ContextChoice::Custom => {
-                codewhale_command_contract::outcome::parse_context_window_limit(
-                    &self.custom_context_input,
-                )
-                .map(Some)
-            }
-        }
-    }
-
-    fn resolved_context_override_change(&mut self) -> Result<Option<Option<u32>>, ()> {
-        if !self.can_edit_context() {
-            return Ok(None);
-        }
-        let choice = CONTEXT_CHOICES
-            .get(self.selected_context_idx)
-            .copied()
-            .unwrap_or(ContextChoice::Auto);
-        if choice == ContextChoice::Custom && self.custom_context_input.trim().is_empty() {
-            self.custom_context_error =
-                Some("Enter a token count (e.g. 1000000, 1m, 272k) or choose auto.".to_string());
-            return Err(());
-        }
-        match self.selected_context_override() {
-            Ok(next) => {
-                self.custom_context_error = None;
-                Ok((next != self.initial_context_override).then_some(next))
-            }
-            Err(err) => {
-                self.custom_context_error = Some(err);
-                Err(())
-            }
-        }
     }
 
     /// Both panes rotate rather than stop at the ends. Thinking is four to six
@@ -1670,17 +1457,12 @@ impl ModelPickerView {
 
     /// Apply one [`list_nav`](codewhale_tui_kit::list_nav) motion (#6290), returning
     /// whether it was consumed. Steps wrap; pages travel [`MODEL_PAGE`] rows
-    /// and clamp. The region axis toggles between the model and effort panes.
+    /// and clamp. The region axis toggles between the model list and the
+    /// thinking levels.
     fn apply_motion(&mut self, motion: codewhale_tui_kit::list_nav::Motion) -> bool {
         use codewhale_tui_kit::list_nav::Motion;
         if matches!(motion, Motion::RegionPrev | Motion::RegionNext) {
-            if self.can_edit_effort() || self.can_edit_context() {
-                if motion == Motion::RegionPrev {
-                    self.toggle_focus_reverse();
-                } else {
-                    self.toggle_focus();
-                }
-            }
+            self.toggle_focus();
             return true;
         }
         let (current, len) = match self.focus {
@@ -1714,20 +1496,23 @@ impl ModelPickerView {
 
     fn toggle_focus(&mut self) {
         self.focus = match self.focus {
-            Pane::Model if self.can_edit_effort() => Pane::Effort,
-            Pane::Model if self.can_edit_context() => Pane::Context,
-            Pane::Effort if self.can_edit_context() => Pane::Context,
-            Pane::Effort | Pane::Context | Pane::Model => Pane::Model,
+            Pane::Model if self.has_thinking_levels() => Pane::Effort,
+            Pane::Context => Pane::Context,
+            Pane::Effort | Pane::Model => Pane::Model,
         };
     }
 
-    fn toggle_focus_reverse(&mut self) {
-        self.focus = match self.focus {
-            Pane::Model if self.can_edit_context() => Pane::Context,
-            Pane::Model if self.can_edit_effort() => Pane::Effort,
-            Pane::Context if self.can_edit_effort() => Pane::Effort,
-            Pane::Effort | Pane::Context | Pane::Model => Pane::Model,
+    fn settle_focus(&mut self) {
+        let lost = match self.focus {
+            Pane::Model => false,
+            Pane::Effort => !self.has_thinking_levels(),
+            Pane::Context => !self.can_edit_context(),
         };
+        if lost && self.focus == Pane::Context {
+            self.leave_context();
+        } else if lost {
+            self.focus = Pane::Model;
+        }
     }
 
     fn broaden_search(&self) -> bool {
@@ -1736,15 +1521,23 @@ impl ModelPickerView {
             && self.model_row_count() == 0
     }
 
+    fn next_view(&self) -> ModelListView {
+        if self.provider_filter.is_some() {
+            return ModelListView::Catalog;
+        }
+        if self.effective_view() == self.view {
+            self.view.next()
+        } else {
+            self.view
+        }
+    }
+
     fn toggle_view(&mut self) {
         if self.broaden_search() {
             self.set_provider_filter(None);
             return;
         }
-        self.view = self.view.next();
-        self.selected_model_idx = 0;
-        self.clamp_model_selection();
-        self.select_effort_for_current_model();
+        self.show_view(self.next_view());
     }
 
     fn build_event_with_startup_default(
@@ -1788,6 +1581,7 @@ impl ModelPickerView {
                     return ViewEvent::ExternalAgentSelected {
                         agent_id: agent.agent_id.clone(),
                         agent_name: agent.agent_name.clone(),
+                        new_session: false,
                     };
                 }
                 return self.build_event_with_startup_default(
@@ -1844,7 +1638,7 @@ impl ModelPickerView {
     /// Footer label for Enter: apply to the session, or assign to a Fleet row.
     fn apply_action_id(&self) -> MessageId {
         match self.purpose {
-            ModelPickerPurpose::Session => MessageId::PickerActionApply,
+            ModelPickerPurpose::Session => MessageId::PickerActionUse,
             ModelPickerPurpose::FleetRoute { .. }
             | ModelPickerPurpose::FleetProfileRoute { .. } => MessageId::PickerActionAssignRoute,
         }
@@ -1968,6 +1762,8 @@ impl ModelPickerView {
         preferred: Option<&str>,
     ) {
         self.view = ModelListView::Catalog;
+        self.search_origin = None;
+        self.slash_search = false;
         self.query.clear();
         self.set_provider_filter(Some(identity.key.to_string()));
         let preferred = preferred.or_else(|| {
@@ -2013,781 +1809,14 @@ impl ModelPickerView {
         if self.provider_filter == next {
             return;
         }
+        self.search_origin = None;
+        self.slash_search &= !self.query.is_empty();
         self.provider_filter = next;
+        self.focus = Pane::Model;
         self.selected_model_idx = 0;
         self.clamp_model_selection();
         self.select_effort_for_current_model();
     }
-
-    fn render_sort_columns(&self, area: Rect, buf: &mut Buffer, columns: ModelRowColumns) {
-        let label = |name: &str, column| match self.sort.filter(|sort| sort.column == column) {
-            Some(sort) => format!("{name} {}", if sort.descending { "↓" } else { "↑" }),
-            None => name.to_string(),
-        };
-        let row = PaneRow {
-            primary: label("Model", ModelSortColumn::Model),
-            route: label("Provider", ModelSortColumn::Provider),
-            meta: vec![label("Context", ModelSortColumn::Context)],
-            ..PaneRow::default()
-        };
-        let style = Style::default().fg(palette::TEXT_MUTED).bold();
-        Paragraph::new(Line::from(picker_row_spans(
-            &row,
-            " ",
-            " ",
-            usize::from(area.width),
-            columns,
-            style,
-            style,
-            style,
-        )))
-        .render(area, buf);
-        let fitted = columns.resolve(usize::from(area.width));
-        let mut x = usize::from(area.x) + ROW_PREFIX_WIDTH;
-        let right = usize::from(area.right());
-        for (width, column) in [
-            (fitted.primary, ModelSortColumn::Model),
-            (fitted.route, ModelSortColumn::Provider),
-            (fitted.meta, ModelSortColumn::Context),
-        ] {
-            if width > 0 {
-                if x < right {
-                    self.column_hitboxes.borrow_mut().push((
-                        Rect::new(x as u16, area.y, width.min(right - x) as u16, 1),
-                        column,
-                    ));
-                }
-                x += width + COLUMN_GAP;
-            }
-        }
-    }
-
-    fn render_pane(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        title: &str,
-        rows: &[PaneRow],
-        state: PaneRenderState,
-    ) {
-        self.pane_hitboxes.borrow_mut().push((area, state.pane));
-        if area.height == 1 && !state.focused {
-            let summary = rows.get(state.selected).map_or_else(
-                || title.to_string(),
-                |row| format!("{title}: {}", row.primary),
-            );
-            Paragraph::new(codewhale_tui_kit::ui_text::semantic_truncate(
-                &summary,
-                usize::from(area.width),
-            ))
-            .style(Style::default().fg(palette::TEXT_MUTED))
-            .render(area, buf);
-            if !rows.is_empty() {
-                self.row_hitboxes
-                    .borrow_mut()
-                    .push((area, state.pane, state.selected));
-            }
-            return;
-        }
-        let header_height = if state.pane == Pane::Model && area.height >= 5 {
-            2
-        } else {
-            1
-        };
-        let mut controls = Vec::new();
-        let mut status = Vec::new();
-        let mut right = 2u16;
-        let mut control_row = 0u16;
-        if state.pane == Pane::Model
-            && area.height >= header_height + 3
-            && state.selected < rows.len()
-        {
-            let highlighted = self.visible_model_rows();
-            let model = highlighted.get(state.selected);
-            if rows[state.selected].active {
-                status.push(tr(self.locale, MessageId::ModelPickerSectionCurrent));
-            }
-            let pinned = model.is_some_and(|row| pin_for_row(&self.personal_pins, row).is_some());
-            if pinned {
-                status.push(tr(self.locale, MessageId::ModelPickerPinnedChip));
-            }
-            let startup = self
-                .startup_route
-                .as_ref()
-                .is_some_and(|(provider, model)| {
-                    self.resolved_admitted_identity()
-                        .is_some_and(|identity| identity.key.as_str() == provider)
-                        && self.resolved_model() == *model
-                });
-            if startup && self.purpose == ModelPickerPurpose::Session {
-                status.push(tr(self.locale, MessageId::ConfigFactStartup));
-            }
-            let mut button = |action, key, label| {
-                let text = format!(" {key} {} ", tr(self.locale, label));
-                let width = u16::try_from(unicode_width::UnicodeWidthStr::width(text.as_str()))
-                    .unwrap_or(u16::MAX);
-                if right > 2 && right.saturating_add(width) > area.width.saturating_sub(1) {
-                    control_row += 1;
-                    right = 2;
-                }
-                let width = width.min(area.width.saturating_sub(right + 1));
-                if width > 0 {
-                    controls.push((action, right, control_row, width, text));
-                    right = right.saturating_add(width + 1);
-                }
-            };
-            if self.highlighted_route().is_some() {
-                button(
-                    ModelRowAction::Pin,
-                    if self.query.is_empty() {
-                        "⇧P"
-                    } else {
-                        "Ctrl+P"
-                    },
-                    if pinned {
-                        MessageId::PickerActionUnpin
-                    } else {
-                        MessageId::PickerActionPin
-                    },
-                );
-            }
-            if self.purpose == ModelPickerPurpose::Session
-                && model.is_none_or(|row| row.external_agent.is_none())
-                && self.selected_model_is_selectable()
-            {
-                button(
-                    ModelRowAction::Startup,
-                    if self.query.is_empty() {
-                        "⇧D"
-                    } else {
-                        "Alt+D"
-                    },
-                    MessageId::PickerActionSetStartup,
-                );
-            }
-        }
-        let controls_height = controls.last().map_or(0, |(_, _, row, _, _)| row + 1);
-        let status_height =
-            u16::from(!status.is_empty() && area.height >= header_height + controls_height + 2);
-        let visible_height = usize::from(
-            area.height
-                .saturating_sub(header_height + controls_height + status_height),
-        );
-        let (start, end) = pane_row_window(state.selected, rows, visible_height);
-        let title_badge = if rows.len() > visible_height && visible_height > 0 {
-            if start + 1 == end {
-                format!("{}/{}", end, rows.len())
-            } else {
-                format!("{}-{}/{}", start + 1, end, rows.len())
-            }
-        } else {
-            String::new()
-        };
-        let accent = active_modal_accent_color();
-        let title_area = Rect { height: 1, ..area };
-        let mut title_spans = vec![
-            Span::styled(
-                if state.focused {
-                    format!(" {} ", codewhale_tui_kit::glyphs::SELECTION)
-                } else {
-                    "   ".to_string()
-                },
-                Style::default().fg(accent),
-            ),
-            Span::styled(
-                title.to_string(),
-                Style::default()
-                    .fg(if state.focused {
-                        accent
-                    } else {
-                        palette::TEXT_MUTED
-                    })
-                    .bold(),
-            ),
-        ];
-        if !title_badge.is_empty() {
-            title_spans.push(Span::styled(
-                format!("  {title_badge}"),
-                Style::default().fg(palette::TEXT_DIM),
-            ));
-        }
-        Paragraph::new(Line::from(title_spans)).render(title_area, buf);
-        let raw_inner = Rect {
-            y: area.y.saturating_add(header_height),
-            height: area.height.saturating_sub(header_height),
-            ..area
-        };
-        let inner = render_panel_scroll_rail(
-            raw_inner,
-            buf,
-            rows.len(),
-            start,
-            visible_height,
-            state.focused,
-        );
-
-        let mut columns = ModelRowColumns::for_rows(rows);
-        if header_height == 2 {
-            columns.primary = columns.primary.max(7);
-            columns.route = columns.route.max(10);
-            columns.meta = columns.meta.max(9);
-            self.render_sort_columns(Rect::new(inner.x, area.y + 1, inner.width, 1), buf, columns);
-        }
-
-        let mut lines = Vec::with_capacity(end.saturating_sub(start));
-        let pane_height = usize::from(inner.height);
-        for (idx, row) in rows.iter().enumerate().skip(start).take(end - start) {
-            if lines.len() >= pane_height {
-                break;
-            }
-            let is_selected = idx == state.selected;
-            let locked = row.locked;
-            let focused = is_selected && state.focused;
-            let pointer = codewhale_tui_kit::glyphs::selection_marker(focused);
-            let status_glyph = if locked {
-                codewhale_tui_kit::glyphs::ATTENTION
-            } else if row.active {
-                codewhale_tui_kit::glyphs::CURRENT
-            } else {
-                " "
-            };
-            let hovered = self.hovered_row == Some((state.pane, idx)) && !focused;
-            let label_style = if focused {
-                menu_style::selected_row_style().bold().underlined()
-            } else if hovered {
-                menu_style::hovered_row_style().fg(if locked {
-                    palette::TEXT_MUTED
-                } else {
-                    palette::TEXT_PRIMARY
-                })
-            } else if is_selected {
-                Style::default()
-                    .fg(palette::TEXT_PRIMARY)
-                    .bg(palette::SURFACE_ELEVATED)
-            } else if locked || row.dim {
-                Style::default()
-                    .fg(palette::TEXT_MUTED)
-                    .add_modifier(Modifier::DIM)
-            } else {
-                Style::default().fg(palette::TEXT_PRIMARY)
-            };
-            let route_style = if focused {
-                menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
-            } else if locked || row.dim {
-                label_style.fg(palette::TEXT_MUTED)
-            } else if hovered {
-                menu_style::hovered_row_style().fg(accent)
-            } else if is_selected {
-                Style::default().fg(accent).bg(palette::SURFACE_ELEVATED)
-            } else {
-                Style::default().fg(palette::TEXT_SOFT)
-            };
-            let hint_style = if focused {
-                menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
-            } else if locked || row.dim {
-                label_style.fg(palette::TEXT_MUTED)
-            } else if hovered {
-                menu_style::hovered_row_style().fg(palette::TEXT_MUTED)
-            } else if is_selected {
-                Style::default()
-                    .fg(palette::TEXT_MUTED)
-                    .bg(palette::SURFACE_ELEVATED)
-            } else {
-                Style::default().fg(palette::TEXT_MUTED)
-            };
-            if group_header_before(rows, idx) && visible_height > 1 {
-                lines.push(Line::from(Span::styled(
-                    format!("  {}", row.group.as_deref().unwrap_or_default()),
-                    Style::default().fg(palette::TEXT_MUTED).bold(),
-                )));
-                if lines.len() >= pane_height {
-                    break;
-                }
-            }
-            let row_y = inner.y.saturating_add(lines.len() as u16);
-            self.row_hitboxes.borrow_mut().push((
-                Rect::new(inner.x, row_y, inner.width, 1),
-                state.pane,
-                idx,
-            ));
-            if focused || hovered || is_selected {
-                buf.set_style(Rect::new(inner.x, row_y, inner.width, 1), label_style);
-            }
-            let spans = picker_row_spans(
-                row,
-                pointer,
-                status_glyph,
-                usize::from(inner.width),
-                columns,
-                label_style,
-                route_style,
-                hint_style,
-            );
-            lines.push(
-                Line::from(spans).style(if focused || hovered || is_selected {
-                    label_style
-                } else {
-                    Style::default()
-                }),
-            );
-            if is_selected {
-                if status_height > 0 {
-                    lines.push(Line::styled(
-                        format!(
-                            "  {}",
-                            status
-                                .iter()
-                                .map(|label| label.as_ref())
-                                .collect::<Vec<_>>()
-                                .join(" · ")
-                        ),
-                        Style::default().fg(palette::TEXT_SOFT),
-                    ));
-                }
-                let first = lines.len();
-                for _ in 0..controls_height {
-                    lines.push(Line::default());
-                }
-                for (action, x, row, width, text) in &controls {
-                    let line = &mut lines[first + usize::from(*row)];
-                    let gap = usize::from(*x).saturating_sub(line.width());
-                    line.spans.push(Span::raw(" ".repeat(gap)));
-                    let style = if self.hovered_action == Some(*action) {
-                        menu_style::hovered_row_style().fg(accent).underlined()
-                    } else {
-                        Style::default().fg(accent).bg(palette::SURFACE_ELEVATED)
-                    };
-                    line.spans.push(Span::styled(text.clone(), style.bold()));
-                    self.model_action_hits.borrow_mut().push((
-                        Rect::new(inner.x + x, inner.y + first as u16 + row, *width, 1),
-                        *action,
-                    ));
-                }
-            }
-        }
-        if rows.is_empty() {
-            let message = if self.query.is_empty() {
-                tr(self.locale, MessageId::RouteNoModels).into_owned()
-            } else {
-                tr(self.locale, MessageId::ExtensionsNoMatches).replace("{query}", &self.query)
-            };
-            lines.push(Line::from(Span::styled(
-                format!("  {message}"),
-                Style::default().fg(palette::TEXT_PRIMARY).bold(),
-            )));
-            if !self.query.is_empty() && pane_height >= 3 {
-                lines.push(Line::from(Span::styled(
-                    if state.pane == Pane::Model && self.broaden_search() {
-                        format!(
-                            "  Esc · {}",
-                            tr(self.locale, MessageId::RouteActionSearchAnyModel)
-                        )
-                    } else {
-                        format!("  {}", tr(self.locale, MessageId::ModelPickerFilterHint))
-                    },
-                    Style::default().fg(palette::TEXT_MUTED),
-                )));
-            }
-        }
-        if lines.len() > usize::from(inner.height) {
-            lines.truncate(usize::from(inner.height));
-        }
-        Paragraph::new(lines).render(inner, buf);
-    }
-}
-
-fn group_header_before(rows: &[PaneRow], index: usize) -> bool {
-    let row = &rows[index];
-    row.group.as_deref().is_some_and(|group| {
-        !group.trim().is_empty()
-            && rows.get(index.wrapping_sub(1)).is_none_or(|previous| {
-                previous.group.as_deref() != Some(group)
-                    || (row.group_scoped_by_route && previous.route != row.route)
-            })
-    })
-}
-
-fn pane_row_window(selected: usize, rows: &[PaneRow], height: usize) -> (usize, usize) {
-    if rows.is_empty() || height == 0 {
-        return (0, 0);
-    }
-    let selected = selected.min(rows.len() - 1);
-    let cost = |index| 1 + usize::from(height > 1 && group_header_before(rows, index));
-    // Keep the selection near the middle, counting actual painted lines.
-    let mut start = selected;
-    let mut above = 0;
-    while start > 0 && above + cost(start - 1) <= height.saturating_sub(cost(selected)) / 2 {
-        start -= 1;
-        above += cost(start);
-    }
-    let mut end = start;
-    let mut used = 0;
-    while end < rows.len() && used + cost(end) <= height {
-        used += cost(end);
-        end += 1;
-    }
-    // Fill the space above when we reach the end of the list.
-    while start > 0 && used + cost(start - 1) <= height {
-        start -= 1;
-        used += cost(start);
-    }
-    (start, end)
-}
-
-/// Widest Thinking row plus its marker: `max  (extra-high reasoning)`.
-const EFFORT_PANE_WIDTH: u16 = 30;
-
-/// Give the model list the width the Thinking pane cannot use.
-///
-/// The generic list/detail split caps the list at 52 columns and hands the
-/// remainder to the detail pane. Thinking rows are a fixed, short vocabulary,
-/// so on a wide terminal most of the row went to a pane with nothing to put
-/// there while the model rows — which carry the id, route and metadata that
-/// tell near-identical routes apart — were squeezed into half a screen.
-fn widen_model_pane(layout: ListDetailLayout) -> ListDetailLayout {
-    if layout.stacked {
-        return layout;
-    }
-    let gap = layout
-        .detail
-        .x
-        .saturating_sub(layout.list.x.saturating_add(layout.list.width));
-    let total = layout.list.width + gap + layout.detail.width;
-    let detail_width = layout.detail.width.min(EFFORT_PANE_WIDTH);
-    let list_width = total.saturating_sub(gap + detail_width);
-    ListDetailLayout {
-        list: Rect {
-            width: list_width,
-            ..layout.list
-        },
-        detail: Rect {
-            x: layout.list.x + list_width + gap,
-            width: detail_width,
-            ..layout.detail
-        },
-        stacked: false,
-    }
-}
-
-/// One rendered row in either picker pane, split into the columns the row is
-/// laid out from.
-///
-/// Model rows fill all three: the wire id (`primary`), the route identity that
-/// separates same-named models on different endpoints (`route`), and the facts
-/// that actually vary between neighbouring rows (`meta`). Thinking-effort rows
-/// leave `route` empty and keep their descriptive `meta`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct PaneRow {
-    primary: String,
-    route: String,
-    meta: Vec<String>,
-    group: Option<String>,
-    group_scoped_by_route: bool,
-    active: bool,
-    locked: bool,
-    dim: bool,
-}
-
-impl PaneRow {
-    fn effort(primary: String, meta: String) -> Self {
-        Self {
-            primary,
-            route: String::new(),
-            meta: if meta.is_empty() {
-                Vec::new()
-            } else {
-                vec![meta]
-            },
-            group: None,
-            group_scoped_by_route: true,
-            active: false,
-            locked: false,
-            dim: false,
-        }
-    }
-
-    fn meta_width(&self) -> usize {
-        self.meta
-            .iter()
-            .map(|chip| unicode_width::UnicodeWidthStr::width(chip.as_str()))
-            .sum::<usize>()
-            + self.meta.len().saturating_sub(1) * 3
-    }
-}
-
-/// Per-page column offsets for a picker pane.
-///
-/// Rows used to render as `label  (one long parenthesised hint)`, which meant
-/// the hint was dropped whole whenever it did not fit — and at every real
-/// terminal width it never fit, so a dozen DeepSeek routes all rendered as
-/// nothing but their near-identical ids. Fixed columns fix that: each field
-/// gets a measured share of the row and is truncated on its own, so the
-/// distinguishing token is always on screen at a predictable offset.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct ModelRowColumns {
-    primary: usize,
-    route: usize,
-    meta: usize,
-}
-
-const ROW_PREFIX_WIDTH: usize = 5;
-/// Blank cells between two columns.
-const COLUMN_GAP: usize = 2;
-/// Below this a route column tells the user nothing, so the space goes to the
-/// id instead.
-const MIN_ROUTE_WIDTH: usize = 6;
-/// Below this the metadata column cannot hold even a context-window token.
-const MIN_META_WIDTH: usize = 4;
-
-impl ModelRowColumns {
-    /// Measure the natural width each column wants, over the supplied rows.
-    fn for_rows(rows: &[PaneRow]) -> Self {
-        let widest = |pick: fn(&PaneRow) -> usize| rows.iter().map(pick).max().unwrap_or(0);
-        Self {
-            primary: widest(|row| unicode_width::UnicodeWidthStr::width(row.primary.as_str())),
-            route: widest(|row| unicode_width::UnicodeWidthStr::width(row.route.as_str())),
-            meta: widest(PaneRow::meta_width),
-        }
-    }
-
-    /// Fit the measured widths into the width actually available.
-    ///
-    /// When everything fits, every column keeps its natural width. When it does
-    /// not, the scarce space is divided rather than handed to whichever column
-    /// comes first: the id used to take everything and the metadata was dropped
-    /// whole, which is precisely how a dozen near-identical routes ended up
-    /// rendering as nothing but their shared prefix.
-    fn resolve(self, width: usize) -> Self {
-        let available = width.saturating_sub(ROW_PREFIX_WIDTH);
-        if available == 0 {
-            return Self::default();
-        }
-        let gaps = COLUMN_GAP * (usize::from(self.route > 0) + usize::from(self.meta > 0));
-        let content = available.saturating_sub(gaps);
-        if content == 0 {
-            return Self {
-                primary: available,
-                route: 0,
-                meta: 0,
-            };
-        }
-        if self.primary + self.route + self.meta <= content {
-            return self;
-        }
-        // With no route column there is nothing to protect from a long id, so
-        // the id keeps its natural width and the trailing metadata yields — a
-        // clipped model id is worse than a hidden hint.
-        if self.route == 0 {
-            let primary = self.primary.min(content);
-            let meta = self.meta.min(content.saturating_sub(primary));
-            return Self {
-                primary,
-                route: 0,
-                meta: if meta < MIN_META_WIDTH { 0 } else { meta },
-            };
-        }
-
-        // Floors first, so no column that has something to say disappears
-        // entirely; then each takes the smaller of its natural width and its
-        // share. Metadata is the densest per column and gets the tightest cap.
-        let mut meta = if self.meta == 0 {
-            0
-        } else {
-            self.meta
-                .min((content / 4).max(MIN_META_WIDTH.min(content)))
-        };
-        let after_meta = content.saturating_sub(meta);
-        let mut route = if self.route == 0 {
-            0
-        } else {
-            self.route
-                .min((after_meta / 3).max(MIN_ROUTE_WIDTH.min(after_meta)))
-        };
-        let mut primary = after_meta.saturating_sub(route);
-
-        // The id's share is whatever the other two did not take, which can
-        // exceed the longest id on the page. Hand that surplus back rather than
-        // padding blank space next to a metadata column that is shedding facts.
-        if primary > self.primary {
-            let mut slack = primary - self.primary;
-            primary = self.primary;
-            for (column, natural) in [(&mut meta, self.meta), (&mut route, self.route)] {
-                let gain = slack.min(natural.saturating_sub(*column));
-                *column += gain;
-                slack -= gain;
-            }
-            primary += slack;
-        }
-
-        Self {
-            primary,
-            route,
-            meta,
-        }
-    }
-}
-
-/// Truncate an identifier from the middle, keeping both ends.
-///
-/// Model ids and route names share their heads and differ in their tails:
-/// `deepseek-ai/DeepSeek-V4-Pro` and `deepseek-ai/DeepSeek-V4-Flash` are
-/// identical for twenty characters and only separate at the very end. Clipping
-/// the tail therefore deletes the one token that tells them apart — both rows
-/// render as `deepseek-ai/DeepSee...`. Keeping a slice of each end costs one
-/// column for the ellipsis and preserves the variant.
-fn fit_identifier(text: &str, width: usize) -> String {
-    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_string();
-    }
-    // Too narrow to seat a head, an ellipsis and a meaningful tail; fall back
-    // to the plain head-first form rather than emit punctuation soup.
-    if width < 8 {
-        return fit_text(text, width);
-    }
-
-    let budget = width - 1;
-    // The tail is the discriminating end, so it gets the larger share.
-    let tail_budget = (budget * 3) / 5;
-    let head_budget = budget - tail_budget;
-
-    let mut head = String::new();
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + ch_width > head_budget {
-            break;
-        }
-        used += ch_width;
-        head.push(ch);
-    }
-
-    let mut tail: Vec<char> = Vec::new();
-    let mut used = 0usize;
-    for ch in text.chars().rev() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + ch_width > tail_budget {
-            break;
-        }
-        used += ch_width;
-        tail.push(ch);
-    }
-    tail.reverse();
-
-    let mut out = head;
-    out.push('…');
-    out.extend(tail);
-    out
-}
-
-fn picker_row_spans<'a>(
-    row: &'a PaneRow,
-    pointer: &'static str,
-    status_glyph: &'static str,
-    width: usize,
-    columns: ModelRowColumns,
-    label_style: Style,
-    route_style: Style,
-    hint_style: Style,
-) -> Vec<Span<'a>> {
-    use unicode_width::UnicodeWidthStr;
-
-    let columns = columns.resolve(width);
-    let accent = active_modal_accent_color();
-    let pointer_style = if pointer == codewhale_tui_kit::glyphs::SELECTION {
-        label_style.fg(accent)
-    } else {
-        label_style
-    };
-    let status_style = if row.locked {
-        label_style.fg(palette::STATUS_WARNING)
-    } else if row.active {
-        label_style.fg(palette::STATUS_SUCCESS)
-    } else {
-        label_style
-    };
-    let mut spans = vec![
-        Span::styled(" ", label_style),
-        Span::styled(pointer, pointer_style),
-        Span::styled(" ", label_style),
-        Span::styled(status_glyph, status_style),
-        Span::styled(" ", label_style),
-    ];
-    let mut used = ROW_PREFIX_WIDTH;
-
-    let primary = fit_identifier(&row.primary, columns.primary.max(1));
-    used += UnicodeWidthStr::width(primary.as_str());
-    spans.push(Span::styled(primary, label_style));
-
-    let pad_to = |spans: &mut Vec<Span<'a>>, used: &mut usize, target: usize| {
-        if *used < target {
-            spans.push(Span::styled(" ".repeat(target - *used), label_style));
-            *used = target;
-        }
-    };
-
-    if columns.route > 0 && !row.route.is_empty() {
-        pad_to(&mut spans, &mut used, ROW_PREFIX_WIDTH + columns.primary);
-        spans.push(Span::styled(" ".repeat(COLUMN_GAP), label_style));
-        used += COLUMN_GAP;
-        let route = fit_identifier(&row.route, columns.route);
-        used += UnicodeWidthStr::width(route.as_str());
-        spans.push(Span::styled(route, route_style));
-    }
-
-    if !row.meta.is_empty() {
-        let column_edge = if columns.route > 0 && !row.route.is_empty() {
-            ROW_PREFIX_WIDTH + columns.primary + COLUMN_GAP + columns.route
-        } else {
-            ROW_PREFIX_WIDTH + columns.primary
-        };
-        let remaining = width
-            .saturating_sub(column_edge)
-            .saturating_sub(COLUMN_GAP)
-            .min(columns.meta.max(MIN_META_WIDTH));
-        let chips = if pointer.trim().is_empty() && !row.locked && !row.dim && !row.active {
-            &row.meta[..row.meta.len().min(2)]
-        } else {
-            row.meta.as_slice()
-        };
-        let meta = fit_meta_chips(chips, remaining);
-        if !meta.is_empty() {
-            pad_to(&mut spans, &mut used, column_edge);
-            spans.push(Span::styled(" ".repeat(COLUMN_GAP), label_style));
-            spans.push(Span::styled(meta, hint_style));
-        }
-    }
-
-    spans
-}
-
-fn fit_text(text: &str, width: usize) -> String {
-    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_string();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    if width <= 3 {
-        return ".".repeat(width);
-    }
-
-    let mut out = String::new();
-    let target = width - 3;
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + ch_width > target {
-            break;
-        }
-        used += ch_width;
-        out.push(ch);
-    }
-    out.push_str("...");
-    out
 }
 
 pub(crate) fn provider_scoped_model_completion_ids(app: &App) -> Vec<String> {
@@ -2938,6 +1967,7 @@ fn picker_model_rows_for_app(app: &App, config: &Config) -> Vec<ModelPickerRow> 
             metadata,
             selectable: false,
             blocked_reason: Some("stale pin".to_string()),
+            need: Some(RowNeed::StalePin),
             default_rank: None,
             credentialed: false,
             not_listed: None,
@@ -2952,6 +1982,7 @@ fn picker_model_rows_for_app(app: &App, config: &Config) -> Vec<ModelPickerRow> 
         )
     });
     assign_default_sections(&mut rows, app, config, current, &pins);
+    current_route::hide_unchosen_route(&mut rows, app);
     push_external_agent_rows(&mut rows, app, &codex_roster);
     rows
 }
@@ -2972,7 +2003,9 @@ fn push_external_agent_rows(
             }
         }
     }
-    for (idx, agent) in app.external_agents.iter().enumerate() {
+    let unlisted = crate::tui::external_agent::unlisted_session_agent(app);
+    let listed = app.external_agents.iter().chain(unlisted.as_ref());
+    for (idx, agent) in listed.enumerate() {
         let is_active = active_agent_id == Some(agent.id.as_str());
         let is_installed = agent.state == "installed" || agent.runnable || agent.custom;
         let (cached_model_count, thinking_levels) =
@@ -3087,6 +2120,7 @@ fn push_external_agent_rows(
             },
             selectable: agent.runnable,
             blocked_reason,
+            need: None,
             default_rank,
             credentialed: agent.runnable,
             not_listed: None,
@@ -3131,44 +2165,6 @@ fn external_agent_cached_capabilities(
         return (Some(codex_roster.models.len()), thinking_levels);
     }
     (None, Vec::new())
-}
-
-fn external_agent_meta_chips(row: &ModelPickerRow, agent: &ExternalAgentRowInfo) -> Vec<String> {
-    let mut chips = Vec::new();
-    if let Some(version) = agent
-        .version
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        chips.push(format!("v{version}"));
-    }
-    if let Some(count) = agent.cached_model_count.filter(|&count| count > 0) {
-        chips.push(format!(
-            "{count} cached model{}",
-            if count == 1 { "" } else { "s" }
-        ));
-    }
-    if !agent.thinking_levels.is_empty() {
-        chips.push(format!("thinking: {}", agent.thinking_levels.join("/")));
-    }
-    for part in row
-        .hint
-        .split(" · ")
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-    {
-        if !chips
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(part))
-        {
-            chips.push(part.to_string());
-        }
-    }
-    if chips.is_empty() {
-        chips.push(row.hint.clone());
-    }
-    chips
 }
 
 /// Place rows into the default view's sections (#6533): the current route,
@@ -3470,14 +2466,15 @@ fn push_provider_model_rows(
         let id = route.model;
         let readiness = route.readiness;
         let selectable = readiness.can_attempt();
+        let absent = checked.is_some()
+            && route.evidence == codewhale_engine::model_inventory::InventoryEvidence::Absent;
+        let need = match RowNeed::of(&readiness, Some(provider)) {
+            None | Some(RowNeed::Settings) if absent => Some(RowNeed::NotListed),
+            need => need,
+        };
         let readiness_label = readiness.label();
         let roster_entry = if provider == ProviderKind::OpenaiCodex {
             codex_roster.metadata_for(&id)
-        } else {
-            None
-        };
-        let codex_metadata = if codex_roster.freshness == CodexModelCacheFreshness::Fresh {
-            roster_entry
         } else {
             None
         };
@@ -3487,7 +2484,7 @@ fn push_provider_model_rows(
             Some(provider),
             Some(identity.as_str()),
             &id,
-            codex_metadata,
+            roster_entry,
         );
         let provider_catalog_receipt = live_catalog_fingerprint.as_ref().map(|fingerprint| {
             let endpoint_matches = match metadata.source.as_ref() {
@@ -3553,6 +2550,7 @@ fn push_provider_model_rows(
             row.route_selection = Some(route.selection);
             row.credentialed = credentialed;
             row.not_listed = not_listed;
+            row.need = need;
         }
     }
 }
@@ -3578,13 +2576,18 @@ fn push_auto_model_row(rows: &mut Vec<ModelPickerRow>, app: &App, config: &Confi
         "auto".to_string(),
         None,
         None,
-        format!("{} · {hint}", readiness.label()),
+        if selectable {
+            hint.to_string()
+        } else {
+            format!("{} · {hint}", readiness.label())
+        },
         metadata,
         selectable,
         blocked_reason,
     );
     if let Some(row) = rows.last_mut() {
         row.admitted_identity = captured.cloned();
+        row.need = RowNeed::of(&readiness, captured.map(|identity| identity.provider));
     }
 }
 
@@ -3593,7 +2596,11 @@ fn auto_picker_hint(app: &App, config: &Config) -> String {
         match codewhale_engine::model_inventory::ModelInventory::auto_router_only(config) {
             Ok(inventory) => inventory,
             Err(reason) => {
-                return format!("{} · {reason}", app.tr(MessageId::ModelPickerAutoLocalHint));
+                return format!(
+                    "{} {}",
+                    app.tr(MessageId::ModelPickerAutoLocalHint),
+                    sentence_case(&reason.to_string())
+                );
             }
         };
     // #4411: the classifier only sees other providers under the persisted
@@ -3609,7 +2616,10 @@ fn auto_picker_hint(app: &App, config: &Config) -> String {
         .into_owned()
         .replace(
             "{provider}",
-            inventory.router_provider.provider().display_name(),
+            inventory.router_decision_route.map_or_else(
+                || inventory.router_provider.provider().display_name(),
+                |route| route.display_name(),
+            ),
         )
         .replace("{model}", &inventory.router_model);
     if let (Some(provider), Some(model)) = (
@@ -3624,10 +2634,10 @@ fn auto_picker_hint(app: &App, config: &Config) -> String {
             provider.provider().display_name()
         };
         let last = app
-            .tr(MessageId::ModelPickerAutoLastRoute)
+            .tr(MessageId::ModelPickerAutoLastUsed)
             .replace("{provider}", provider_label)
             .replace("{model}", model);
-        hint.push_str(" · ");
+        hint.push(' ');
         hint.push_str(&last);
     }
     hint
@@ -3815,6 +2825,7 @@ fn push_model_row(
         route_selection: None,
         hint,
         metadata,
+        need: (!selectable).then_some(RowNeed::Settings),
         selectable,
         blocked_reason,
         default_rank: None,
@@ -3822,22 +2833,6 @@ fn push_model_row(
         not_listed: None,
         external_agent: None,
     });
-}
-
-/// Compact Models.dev freshness chip for the picker chrome (#4139).
-///
-/// Fresh/live rows stay unmarked; stale and failed caches get an explicit
-/// suffix so users know the live layer is still visible but not current.
-fn catalog_freshness_title_suffix() -> &'static str {
-    catalog_freshness_title_suffix_for(models_dev_live::status().freshness)
-}
-
-fn catalog_freshness_title_suffix_for(freshness: ModelsDevFreshness) -> &'static str {
-    match freshness {
-        ModelsDevFreshness::Stale => " · cached catalog",
-        ModelsDevFreshness::Failed => " · refresh failed; catalog available",
-        ModelsDevFreshness::Bundled | ModelsDevFreshness::Live => "",
-    }
 }
 
 /// Cross-field search (#4141): match a query against the provider name
@@ -3960,7 +2955,8 @@ fn model_row_matches_single_term(
     let matches = |candidate: &str| {
         let candidate = candidate.to_ascii_lowercase();
         candidate.contains(term)
-            || normalize_picker_search_text(&candidate).contains(&normalized_query)
+            || (!normalized_query.is_empty()
+                && normalize_picker_search_text(&candidate).contains(&normalized_query))
             || (!compact_query.is_empty() && compact(&candidate).contains(&compact_query))
     };
     if let Some(agent) = row.external_agent.as_ref() {
@@ -4147,154 +3143,6 @@ fn catalog_family_for_identity(
         .and_then(|offering| offering.family)
 }
 
-fn model_row_meta_chips(row: &ModelPickerRow) -> Vec<String> {
-    if row.metadata.source == Some(CatalogSource::ConfigOverride) {
-        // The qualifier comes first so compact rows cannot shed it while
-        // keeping an unverified declaration visible as a provider fact.
-        return vec![
-            "user declared (unverified)".to_string(),
-            row.metadata
-                .context_window
-                .map(|value| format_context_window(u64::from(value)))
-                .unwrap_or_else(|| "context unknown".into()),
-            row.metadata
-                .max_output
-                .map(|value| format!("{} out", format_context_window(u64::from(value))))
-                .unwrap_or_else(|| "output unknown".into()),
-            match &row.metadata.pricing {
-                PickerPricing::Known(price) => match row.metadata.price_basis.as_ref() {
-                    Some(basis) => format!("estimate {price} ({})", basis.short),
-                    None => format!("estimate {price}"),
-                },
-                _ => "price unknown".into(),
-            },
-            if row.metadata.reasoning_unknown {
-                "reasoning unknown"
-            } else if row.metadata.reasoning {
-                "reasoning"
-            } else {
-                "no reasoning"
-            }
-            .into(),
-            match row.metadata.tool_calls {
-                Some(true) => "tools declared",
-                Some(false) => "no tools",
-                None => "tools unknown",
-            }
-            .into(),
-            match row.metadata.vision {
-                SupportState::Supported => "vision declared",
-                SupportState::Unsupported => "text only",
-                SupportState::Unknown => "vision unknown",
-            }
-            .into(),
-        ];
-    }
-    let mut chips = Vec::new();
-    if let Some(context_window) = row.metadata.context_window {
-        let label = format_context_window(u64::from(context_window));
-        if row.metadata.context_window_override {
-            chips.push(format!("{label} · set"));
-        } else if row.metadata.context_window_unverified {
-            chips.push(format!("{label} · fallback"));
-        } else {
-            chips.push(label);
-        }
-    }
-    // The reasoning stance is the most decision-relevant fact for a coding
-    // harness, so it sits before the limits/modality chips — the chip budget
-    // sheds from the tail, and a squeezed row must never lose the stance.
-    chips.push(
-        if row.metadata.reasoning_unknown {
-            "reasoning unknown"
-        } else if row.metadata.reasoning {
-            "reasoning"
-        } else {
-            "no reasoning"
-        }
-        .to_string(),
-    );
-    if let PickerPricing::Status(status) = row.metadata.pricing {
-        chips.push(format!("price {status}"));
-    } else if let PickerPricing::Known(price) = &row.metadata.pricing {
-        if price != "priced" {
-            let chip = match row.metadata.price_basis.as_ref() {
-                Some(basis) if basis.short != "live" => format!("{price} ({})", basis.short),
-                _ => price.clone(),
-            };
-            chips.push(chip);
-        } else if let Some(basis) = row.metadata.price_basis.as_ref()
-            && basis.short != "live"
-        {
-            chips.push(format!("price {}", basis.short));
-        }
-    } else if matches!(
-        row.provider,
-        Some(ProviderKind::Ollama | ProviderKind::Sglang | ProviderKind::Vllm)
-    ) {
-        chips.push("local".to_string());
-    }
-    // #5239/#5441: an unverified window still drives budgets, but the chip
-    // must not lend it a verified reading. Honesty rides as its own chip
-    // *after* the stance so a squeezed row sheds the marker before it ever
-    // sheds the stance; the full "(unverified)" prose lives in the hint
-    // line, which always renders it.
-    if row.metadata.context_window_unverified && row.metadata.context_window.is_none() {
-        chips.push("unverified ctx".to_string());
-    }
-    if let Some(max_output) = row.metadata.max_output {
-        // #5440: an assumed floor is shown as such, never as a documented
-        // ceiling.
-        let suffix = if row.metadata.max_output_unverified {
-            " (assumed floor)"
-        } else {
-            ""
-        };
-        chips.push(format!(
-            "{} out{suffix}",
-            format_context_window(u64::from(max_output))
-        ));
-    }
-    // Modality and tool facts are shown only when the catalog genuinely knows
-    // them — an unknown is never rendered as a claim.
-    match row.metadata.vision {
-        SupportState::Supported => chips.push("vision".to_string()),
-        SupportState::Unsupported => chips.push("text only".to_string()),
-        SupportState::Unknown => {}
-    }
-    if let Some(tool_calls) = row.metadata.tool_calls {
-        chips.push(if tool_calls {
-            "tools".to_string()
-        } else {
-            "no tools".to_string()
-        });
-    }
-    if let Some(reason) = row.blocked_reason.as_deref() {
-        chips.push(reason.to_string());
-    }
-    chips
-}
-
-/// Join metadata chips, dropping the lowest-priority ones until the result
-/// fits. Truncating mid-chip would render a half-word fact, so whole chips are
-/// shed instead.
-fn fit_meta_chips(chips: &[String], width: usize) -> String {
-    for take in (1..=chips.len()).rev() {
-        let joined = chips[..take].join(" · ");
-        if unicode_width::UnicodeWidthStr::width(joined.as_str()) <= width {
-            return joined;
-        }
-    }
-    // A single chip that still does not fit is prose (an `auto` explanation or
-    // an effort description) rather than a fact token, so it is truncated
-    // instead of dropped — but only when the column can hold something worth
-    // reading.
-    match chips.first() {
-        Some(first) if width >= MIN_META_WIDTH => fit_text(first, width),
-        _ => String::new(),
-    }
-}
-
 /// Whether a model row shows in the active catalog view (#3830 / #4115).
 fn model_row_visible_in_view(row: &ModelPickerRow, view: ModelListView) -> bool {
     match view {
@@ -4439,7 +3287,8 @@ fn external_agent_order(agent: &ExternalAgentRowInfo) -> (u8, usize) {
 fn catalog_connection_order(row: &ModelPickerRow) -> (u8, u8, usize) {
     if let Some(agent) = row.external_agent.as_ref() {
         let (readiness, rank) = external_agent_order(agent);
-        return (1, readiness, rank);
+        let place = if rows::agent_is_missing(agent) { 3 } else { 1 };
+        return (place, readiness, rank);
     }
     if row.provider.is_none() {
         return (0, 0, 0);
@@ -5201,55 +4050,6 @@ fn provider_catalog_source_label(receipt: Option<&(CatalogStatus, bool)>) -> Str
 }
 
 impl ModelPickerView {
-    /// Rebuild model rows from a fresh app/config snapshot (readiness + catalog).
-    pub fn re_resolve_from_app(&mut self, app: &App, config: &Config) {
-        self.theme = app.ui_theme;
-        let selected = self
-            .visible_model_rows()
-            .get(self.selected_model_idx)
-            .map(|row| {
-                (
-                    row_provider_identity(row).map(str::to_string),
-                    row.id.clone(),
-                )
-            });
-        self.provider_health = app.provider_health.clone();
-        self.route_config = config.clone();
-        self.initial_external_agent_id = app
-            .external_agent
-            .as_ref()
-            .map(|session| session.agent_id.clone());
-        self.pinned_models = picker_pins_for_app(app);
-        self.personal_pins.clone_from(&app.pinned_models);
-        self.model_action_hits.borrow_mut().clear();
-        self.model_rows = picker_model_rows_for_app(app, config);
-        self.apply_fleet_route_rows(app, config);
-        *self.projection.get_mut() = None;
-        self.last_mouse_selected = None;
-        self.configured_providers = configured_providers(config)
-            .into_iter()
-            .filter(|identity| Some(identity) != self.initial_identity.as_ref())
-            .collect();
-        // Re-anchor to the same exact provider/model after pin sorting changes;
-        // preserving only the numeric index can select a different model.
-        let reanchored = selected.and_then(|(provider, model)| {
-            self.visible_model_rows().iter().position(|row| {
-                row.id == model && row_provider_identity(row).map(str::to_owned) == provider
-            })
-        });
-        if let Some(position) = reanchored {
-            self.selected_model_idx = position;
-            return;
-        }
-        // Keep selection stable when the row still exists.
-        let visible_len = self.visible_model_rows().len();
-        if self.selected_model_idx >= visible_len + usize::from(self.show_custom_model_row) {
-            self.selected_model_idx = visible_len.saturating_sub(1);
-        }
-    }
-}
-
-impl ModelPickerView {
     /// Exact route of the highlighted catalog row: the target of ⇧P, ⇧F and
     /// Alt+↑↓. `None` on provider-less rows (`auto`) and the custom row.
     fn highlighted_route(&self) -> Option<(ProviderKind, Option<String>, String)> {
@@ -5288,6 +4088,13 @@ impl ModelPickerView {
         ViewAction::EmitAndClose(self.build_apply_event(true))
     }
 
+    fn apply_selection(&mut self) -> ViewAction {
+        if self.resolved_context_override_change().is_err() {
+            return ViewAction::None;
+        }
+        ViewAction::EmitAndClose(self.build_apply_event(false))
+    }
+
     fn emit_pin_move(&self, delta: isize) -> ViewAction {
         let Some((provider, provider_id, model)) = self.highlighted_route() else {
             return ViewAction::None;
@@ -5304,6 +4111,10 @@ impl ModelPickerView {
     pub fn set_notice(&mut self, text: String, level: StatusToastLevel) {
         self.notice = Some((text, level));
     }
+
+    pub(crate) fn show_list_check(&mut self, checking: bool) -> bool {
+        std::mem::replace(&mut self.checking_list, checking) != checking
+    }
 }
 
 impl ModalView for ModelPickerView {
@@ -5316,11 +4127,30 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
-        self.hovered_action = None;
-        self.model_action_hits.borrow_mut().clear();
+        self.hits.get_mut().forget_actions();
         self.last_mouse_selected = None;
         self.hovered_row = None;
+        self.hovered_key = None;
         self.notice = None;
+        if let Some(selected) = self.keys_selected {
+            return self.keys_view_key(selected, key);
+        }
+        if self.focus == Pane::Context {
+            return self.context_key(key);
+        }
+        if self.focus == Pane::Effort && key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Left => {
+                    self.move_up();
+                    return ViewAction::None;
+                }
+                KeyCode::Right => {
+                    self.move_down();
+                    return ViewAction::None;
+                }
+                _ => {}
+            }
+        }
         // Movement keys come from the shared vocabulary (#6290); the match
         // below owns only the picker's own verbs. The live filter means the
         // typing-safe set — no letter aliases to eat the query.
@@ -5330,6 +4160,14 @@ impl ModalView for ModelPickerView {
             return ViewAction::None;
         }
         match key.code {
+            KeyCode::Char('?' | '？')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.open_keys();
+                ViewAction::None
+            }
             KeyCode::Char('s' | 'S') if key.modifiers == KeyModifiers::CONTROL => {
                 self.cycle_sort();
                 ViewAction::None
@@ -5340,7 +4178,8 @@ impl ModalView for ModelPickerView {
                 self.set_provider_filter(None);
                 ViewAction::None
             }
-            KeyCode::Esc if !self.query.is_empty() => {
+            KeyCode::Esc if self.searching() => {
+                self.slash_search = false;
                 self.update_query(String::new());
                 ViewAction::None
             }
@@ -5370,15 +4209,10 @@ impl ModalView for ModelPickerView {
                 // readiness reason and offer provider setup.
                 self.explain_unselectable_selection()
             }
-            KeyCode::Enter => {
-                if self.resolved_context_override_change().is_err() {
-                    return ViewAction::None;
-                }
-                ViewAction::EmitAndClose(self.build_apply_event(false))
-            }
+            KeyCode::Enter => self.apply_selection(),
             KeyCode::Char(ch)
                 if ch.eq_ignore_ascii_case(&'d')
-                    && ((key.modifiers == KeyModifiers::SHIFT && self.query.is_empty())
+                    && ((key.modifiers == KeyModifiers::SHIFT && !self.searching())
                         || (key.modifiers == KeyModifiers::ALT
                             && self.purpose == ModelPickerPurpose::Session
                             && self
@@ -5396,7 +4230,7 @@ impl ModalView for ModelPickerView {
             // chord as lowercase + SHIFT, hence `eq_ignore_ascii_case`.
             KeyCode::Char(ch)
                 if ch.eq_ignore_ascii_case(&'p')
-                    && ((key.modifiers == KeyModifiers::SHIFT && self.query.is_empty())
+                    && ((key.modifiers == KeyModifiers::SHIFT && !self.searching())
                         || key.modifiers == KeyModifiers::CONTROL) =>
             {
                 self.toggle_highlighted_pin()
@@ -5404,7 +4238,7 @@ impl ModalView for ModelPickerView {
             KeyCode::Char(ch)
                 if ch.eq_ignore_ascii_case(&'f')
                     && self.purpose == ModelPickerPurpose::Session
-                    && ((key.modifiers == KeyModifiers::SHIFT && self.query.is_empty())
+                    && ((key.modifiers == KeyModifiers::SHIFT && !self.searching())
                         || key.modifiers == KeyModifiers::CONTROL) =>
             {
                 let Some((provider, provider_id, model)) = self.highlighted_route() else {
@@ -5416,56 +4250,49 @@ impl ModalView for ModelPickerView {
                     model,
                 })
             }
-            KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) && self.query.is_empty() => {
+            KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) && !self.searching() => {
                 self.emit_pin_move(-1)
             }
-            KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) && self.query.is_empty() => {
+            KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) && !self.searching() => {
                 self.emit_pin_move(1)
             }
             // Cycle catalog views (#4115) without shadowing a typed provider
             // name such as `anthropic` or `azure`.
-            KeyCode::Char('A') if key.modifiers == KeyModifiers::SHIFT && self.query.is_empty() => {
+            KeyCode::Char('A') if key.modifiers == KeyModifiers::SHIFT && !self.searching() => {
                 self.toggle_view();
                 ViewAction::None
             }
             KeyCode::Char(ch)
                 if key.modifiers == KeyModifiers::SHIFT
-                    && self.query.is_empty()
+                    && !self.searching()
                     && ch.eq_ignore_ascii_case(&'t') =>
             {
                 self.cycle_provider_filter();
                 ViewAction::None
             }
             KeyCode::Char(ch)
-                if self.focus == Pane::Model
-                    && !key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL) =>
+                if ch.eq_ignore_ascii_case(&'w')
+                    && ((key.modifiers == KeyModifiers::SHIFT && !self.searching())
+                        || key.modifiers == KeyModifiers::ALT) =>
             {
+                self.open_context();
+                ViewAction::None
+            }
+            KeyCode::Char('/') if !self.searching() && key.modifiers.is_empty() => {
+                self.focus = Pane::Model;
+                self.search_origin = Some(self.selected_model_idx);
+                self.slash_search = true;
+                ViewAction::None
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.focus = Pane::Model;
                 let mut query = self.query.clone();
                 query.push(ch);
                 self.update_query(query);
                 ViewAction::None
             }
-            KeyCode::Char(ch)
-                if self.editing_custom_context()
-                    && !key
-                        .modifiers
-                        .contains(crossterm::event::KeyModifiers::CONTROL)
-                    && (ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == ',') =>
-            {
-                self.custom_context_input.push(ch);
-                self.custom_context_error = None;
-                ViewAction::None
-            }
-            KeyCode::Backspace
-                if self.editing_custom_context() && !self.custom_context_input.is_empty() =>
-            {
-                self.custom_context_input.pop();
-                self.custom_context_error = None;
-                ViewAction::None
-            }
-            KeyCode::Backspace if self.focus == Pane::Model && !self.query.is_empty() => {
+            KeyCode::Backspace if !self.query.is_empty() => {
+                self.focus = Pane::Model;
                 let mut query = self.query.clone();
                 query.pop();
                 self.update_query(query);
@@ -5483,8 +4310,8 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
-        self.model_action_hits.get_mut().clear();
-        self.hovered_action = None;
+        self.hits.get_mut().forget_actions();
+        self.keys_selected = None;
         if self.editing_custom_context() {
             let text = text.trim();
             if !text.is_empty() {
@@ -5494,7 +4321,8 @@ impl ModalView for ModelPickerView {
             }
             return true;
         }
-        if self.focus == Pane::Model {
+        if self.focus != Pane::Context {
+            self.focus = Pane::Model;
             let sanitized = text
                 .trim_end_matches(['\r', '\n'])
                 .replace("\r\n", "\n")
@@ -5510,691 +4338,15 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
-        let action = self
-            .model_action_hits
-            .borrow()
-            .iter()
-            .find_map(|(rect, action)| {
-                rect.contains((mouse.column, mouse.row).into())
-                    .then_some(*action)
-            });
-        if mouse.kind == MouseEventKind::Moved {
-            self.hovered_action = action;
-        }
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            self.model_action_hits.get_mut().clear();
-            self.hovered_action = None;
-            if let Some(action) = action {
-                self.last_mouse_selected = None;
-                return match action {
-                    ModelRowAction::Pin => self.toggle_highlighted_pin(),
-                    ModelRowAction::Startup => self.set_highlighted_startup(),
-                };
-            }
-        }
-        let over_catalog = self
-            .catalog_action_hitbox
-            .borrow()
-            .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()));
-        if mouse.kind == MouseEventKind::Moved {
-            self.catalog_action_hovered = over_catalog;
-        }
-        if over_catalog && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            self.toggle_view();
-            self.catalog_action_hovered = false;
-            self.last_mouse_selected = None;
-            return ViewAction::None;
-        }
-        match mouse.kind {
-            MouseEventKind::Moved => {
-                self.hovered_row =
-                    self.row_hitboxes
-                        .borrow()
-                        .iter()
-                        .find_map(|(rect, pane, idx)| {
-                            rect.contains((mouse.column, mouse.row).into())
-                                .then_some((*pane, *idx))
-                        });
-                ViewAction::None
-            }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                self.hovered_action = None;
-                self.model_action_hits.borrow_mut().clear();
-                self.last_mouse_selected = None;
-                self.hovered_row = None;
-                let pane = self.pane_hitboxes.borrow().iter().find_map(|(rect, pane)| {
-                    rect.contains(ratatui::layout::Position::new(mouse.column, mouse.row))
-                        .then_some(*pane)
-                });
-                let Some(pane) = pane else {
-                    return ViewAction::None;
-                };
-                self.focus = pane;
-                if mouse.kind == MouseEventKind::ScrollUp {
-                    self.move_up();
-                } else {
-                    self.move_down();
-                }
-                ViewAction::None
-            }
-            MouseEventKind::Down(MouseButton::Left) => {
-                let column = self
-                    .column_hitboxes
-                    .borrow()
-                    .iter()
-                    .find_map(|(rect, column)| {
-                        rect.contains(ratatui::layout::Position::new(mouse.column, mouse.row))
-                            .then_some(*column)
-                    });
-                if let Some(column) = column {
-                    // Sorting acts on the Model pane, so the header click
-                    // moves focus there too — otherwise the next keystroke or
-                    // wheel event edits the pane that previously had focus.
-                    self.focus = Pane::Model;
-                    self.sort_column(column);
-                    return ViewAction::None;
-                }
-                let clicked = self
-                    .row_hitboxes
-                    .borrow()
-                    .iter()
-                    .find_map(|(rect, pane, idx)| {
-                        rect.contains(ratatui::layout::Position::new(mouse.column, mouse.row))
-                            .then_some((*pane, *idx))
-                    });
-                let Some((pane, idx)) = clicked else {
-                    return ViewAction::None;
-                };
-                let apply = self.last_mouse_selected == Some((pane, idx))
-                    && self.focus == pane
-                    && match pane {
-                        Pane::Model => self.selected_model_idx == idx,
-                        Pane::Effort => self.selected_effort_idx == idx,
-                        Pane::Context => self.selected_context_idx == idx,
-                    };
-                self.focus = pane;
-                match pane {
-                    Pane::Model => {
-                        self.selected_model_idx = idx.min(self.model_row_count().saturating_sub(1));
-                        self.select_effort_for_current_model();
-                    }
-                    Pane::Effort => {
-                        self.selected_effort_idx =
-                            idx.min(self.current_efforts().len().saturating_sub(1));
-                        self.selected_effort_request = self.resolved_effort();
-                    }
-                    Pane::Context => {
-                        self.selected_context_idx =
-                            idx.min(CONTEXT_CHOICES.len().saturating_sub(1));
-                        self.custom_context_error = None;
-                    }
-                }
-                self.last_mouse_selected = Some((pane, idx));
-                if apply && self.selected_model_is_selectable() {
-                    if self.resolved_context_override_change().is_err() {
-                        return ViewAction::None;
-                    }
-                    ViewAction::EmitAndClose(self.build_apply_event(false))
-                } else if apply {
-                    self.explain_unselectable_selection()
-                } else {
-                    ViewAction::None
-                }
-            }
-            _ => ViewAction::None,
-        }
+        self.picker_mouse(mouse)
+    }
+
+    fn occupied_region(&self, area: Rect) -> Rect {
+        self.window_region(area)
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        self.render_route(area, buf);
-    }
-}
-
-impl ModelPickerView {
-    fn render_route(&self, area: Rect, buf: &mut Buffer) {
-        self.model_action_hits.borrow_mut().clear();
-        self.row_hitboxes.borrow_mut().clear();
-        self.column_hitboxes.borrow_mut().clear();
-        self.pane_hitboxes.borrow_mut().clear();
-        *self.catalog_action_hitbox.borrow_mut() = None;
-        let view = self.effective_view();
-        let view_action: std::borrow::Cow<'static, str> = match view {
-            _ if self.broaden_search() => tr(self.locale, MessageId::RouteActionSearchAnyModel),
-            ModelListView::Configured => format!(
-                "{} ({})",
-                tr(self.locale, MessageId::RouteBrowseCatalog),
-                self.model_rows
-                    .iter()
-                    .filter(|row| row.provider.is_some())
-                    .count()
-            )
-            .into(),
-            other => other.next().title_label().into(),
-        };
-        let title = self
-            .assignment_context
-            .as_ref()
-            .map(|(role, _)| {
-                format!(
-                    "{} · {role}",
-                    tr(self.locale, MessageId::SettingSubjectModel)
-                )
-            })
-            .unwrap_or_else(|| {
-                tr(self.locale, MessageId::RouteSurfaceTitle).replace("{view}", view.title_label())
-            });
-        let title = match self.provider_filter.as_deref() {
-            Some(key) => format!("{title} · {}", provider_filter_label(key)),
-            None => title,
-        };
-        let accent = active_modal_accent_color();
-        let action_style = if self.catalog_action_hovered {
-            menu_style::hovered_row_style().fg(accent)
-        } else {
-            Style::default().fg(accent).underlined()
-        };
-        let mut frame = SurfaceFrame::new(title);
-        let title_fits_beside_pill = self.assignment_context.is_none()
-            || unicode_width::UnicodeWidthStr::width(frame.title.as_ref())
-                + unicode_width::UnicodeWidthStr::width(view_action.as_ref())
-                + 12
-                <= usize::from(area.width);
-        if area.width >= 28 && area.height > 0 && title_fits_beside_pill {
-            frame = frame.right_pill(view_action.clone(), action_style);
-        }
-        let (inner, pill_hitbox) = render_surface_frame(area, buf, frame);
-        *self.catalog_action_hitbox.borrow_mut() = pill_hitbox;
-        let searching = !self.query.is_empty();
-        let show_advanced_hints = inner.width >= 88 && inner.height >= 24;
-        let mut footer_hints = vec![ActionHint::new(
-            "↑↓",
-            tr(self.locale, MessageId::PickerActionMove),
-        )];
-        if self.can_edit_effort() {
-            footer_hints.push(ActionHint::new(
-                "Tab",
-                tr(self.locale, MessageId::PickerActionSwitch),
-            ));
-        }
-        if inner.height >= 12 {
-            footer_hints.push(ActionHint::new(
-                tr(self.locale, MessageId::RouteActionType),
-                if let Some(key) = self.provider_filter.as_deref() {
-                    format!(
-                        "{} · {}",
-                        tr(self.locale, MessageId::SessionsActionSearch),
-                        provider_filter_label(key)
-                    )
-                } else {
-                    tr(self.locale, MessageId::RouteActionSearchAnyModel).into_owned()
-                },
-            ));
-        }
-        if self.model_row_count() > 0 {
-            let action: std::borrow::Cow<'static, str> = if !self.selected_model_is_selectable() {
-                tr(self.locale, MessageId::PickerActionUnavailable)
-            } else if self.purpose == ModelPickerPurpose::Session {
-                format!(
-                    "{} · {}",
-                    tr(self.locale, self.apply_action_id()),
-                    tr(self.locale, MessageId::ConfigSourceSession)
-                )
-                .into()
-            } else {
-                tr(self.locale, self.apply_action_id())
-            };
-            footer_hints.push(ActionHint::new("Enter", action));
-        }
-        if !searching && inner.height >= 12 {
-            footer_hints.push(ActionHint::new("⇧A", view_action));
-        }
-        footer_hints.push(ActionHint::new(
-            "Esc",
-            tr(
-                self.locale,
-                if self.broaden_search() {
-                    MessageId::RouteActionSearchAnyModel
-                } else if searching {
-                    MessageId::PickerActionClearSearch
-                } else if self.provider_filter.is_some() {
-                    MessageId::PickerActionBrowseAll
-                } else {
-                    MessageId::PickerActionCancel
-                },
-            ),
-        ));
-        let content = render_modal_footer(inner, buf, &footer_hints);
-
-        self.ensure_projection();
-        let total_models = self
-            .model_rows
-            .iter()
-            .filter(|row| row.provider.is_some())
-            .count();
-        let visible_count = self
-            .projection
-            .borrow()
-            .as_ref()
-            .map_or(0, |p| p.rows.len());
-
-        let show_rule = content.height >= 10;
-        let show_filter_bar = content.height >= 6;
-        let show_routes = self.purpose == ModelPickerPurpose::Session && content.height >= 10;
-        let stacked_routes = show_routes && content.width < 72;
-        let top_rows = 1
-            + u16::from(show_filter_bar)
-            + u16::from(show_rule)
-            + u16::from(show_routes)
-            + u16::from(stacked_routes);
-        let shell = ratatui::layout::Layout::default()
-            .direction(ratatui::layout::Direction::Vertical)
-            .constraints([
-                ratatui::layout::Constraint::Length(top_rows),
-                ratatui::layout::Constraint::Min(1),
-            ])
-            .split(content);
-        let top = shell[0];
-        let provider_label = self
-            .resolved_admitted_identity()
-            .as_ref()
-            .or(self.initial_identity.as_ref())
-            .map_or("unavailable", |identity| {
-                identity
-                    .compatibility()
-                    .map_or(identity.key.as_str(), |row| row.label)
-            })
-            .to_string();
-        let blocked_suffix = self
-            .visible_model_rows()
-            .get(self.selected_model_idx)
-            .and_then(|row| row.blocked_reason.as_deref())
-            .map(|reason| format!(" · ! {reason}"))
-            .unwrap_or_default();
-        let preview = self.purpose == ModelPickerPurpose::Session
-            && self.assignment_context.is_none()
-            && self.notice.is_none()
-            && blocked_suffix.is_empty()
-            && self.selected_model_is_selectable()
-            && self.highlighted_route().is_some();
-        let status_row = Rect { height: 1, ..top };
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                self.assignment_context
-                    .as_ref()
-                    .map(|(_, scope)| format!("{scope} · "))
-                    .unwrap_or_else(|| {
-                        if preview {
-                            format!(
-                                "Enter {} → ",
-                                tr(self.locale, MessageId::ConfigSourceSession)
-                            )
-                        } else {
-                            format!("{} ", tr(self.locale, MessageId::RouteProviderLabel))
-                        }
-                    }),
-                Style::default().fg(palette::TEXT_MUTED),
-            ),
-            Span::styled(
-                if preview {
-                    fit_identifier(
-                        &format!("{provider_label} / {}", self.resolved_model()),
-                        usize::from(top.width.saturating_sub(18)),
-                    )
-                } else {
-                    provider_label
-                },
-                Style::default().fg(palette::TEXT_PRIMARY).bold(),
-            ),
-            Span::styled(blocked_suffix, Style::default().fg(palette::STATUS_WARNING)),
-            Span::styled(
-                self.notice
-                    .as_ref()
-                    .map(|(text, _)| format!(" · {text}"))
-                    .unwrap_or_default(),
-                self.notice
-                    .as_ref()
-                    .map(|(_, level)| palette::chrome_style(&self.theme, level.ink()))
-                    .unwrap_or_default(),
-            ),
-            Span::styled(
-                if self.assignment_context.is_some() {
-                    ""
-                } else {
-                    catalog_freshness_title_suffix()
-                },
-                Style::default().fg(palette::TEXT_MUTED),
-            ),
-        ]))
-        .render(status_row, buf);
-
-        if show_filter_bar && top.height >= 2 {
-            let filter_row = Rect {
-                y: top.y.saturating_add(1),
-                height: 1,
-                ..top
-            };
-            let ascii = crate::tui::color_compat::ascii_safe_enabled();
-            let caret = if ascii { "_" } else { "▏" };
-            let count_text = format!("{visible_count}/{total_models}");
-            let mut filter_spans = if searching {
-                vec![
-                    Span::styled(
-                        tr(self.locale, MessageId::HelpFilterPrefix),
-                        Style::default().fg(accent).bold(),
-                    ),
-                    Span::styled(
-                        self.query.clone(),
-                        Style::default().fg(palette::TEXT_PRIMARY).bold(),
-                    ),
-                    Span::styled(caret, Style::default().fg(accent)),
-                ]
-            } else {
-                vec![
-                    Span::styled("/ ", Style::default().fg(palette::TEXT_DIM)),
-                    Span::styled(
-                        tr(self.locale, MessageId::ModelPickerFilterPlaceholder),
-                        Style::default().fg(palette::TEXT_DIM),
-                    ),
-                ]
-            };
-            filter_spans.push(Span::styled(
-                format!("  ({count_text})"),
-                Style::default().fg(palette::TEXT_MUTED),
-            ));
-            Paragraph::new(Line::from(filter_spans)).render(filter_row, buf);
-        }
-        if show_routes {
-            let current = self.initial_external_agent_id.clone().unwrap_or_else(|| {
-                format!("{}/{}", self.initial_provider_identity, self.initial_model)
-            });
-            let startup = self
-                .startup_route
-                .as_ref()
-                .map(|(provider, model)| format!("{provider}/{model}"))
-                .unwrap_or_else(|| tr(self.locale, MessageId::ConfigUnavailable).into_owned());
-            let width = if stacked_routes {
-                top.width
-            } else {
-                top.width / 2
-            };
-            for (index, (label, value)) in [
-                (MessageId::ModelPickerSectionCurrent, current),
-                (MessageId::ConfigFactStartup, startup),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let x = if stacked_routes {
-                    top.x
-                } else {
-                    top.x + index as u16 * width
-                };
-                let y = top.y + 2 + if stacked_routes { index as u16 } else { 0 };
-                let label = format!("{}  ", tr(self.locale, label));
-                let available = usize::from(width)
-                    .saturating_sub(unicode_width::UnicodeWidthStr::width(label.as_str()) + 1);
-                Paragraph::new(Line::from(vec![
-                    Span::styled(label, Style::default().fg(palette::TEXT_SOFT)),
-                    Span::styled(
-                        codewhale_tui_kit::ui_text::semantic_truncate(&value, available),
-                        Style::default().fg(palette::TEXT_PRIMARY),
-                    ),
-                ]))
-                .render(Rect::new(x, y, width, 1), buf);
-            }
-        }
-        if show_rule && top.height >= top_rows {
-            render_modal_rule(
-                Rect {
-                    y: top.y.saturating_add(top_rows.saturating_sub(1)),
-                    height: 1,
-                    ..top
-                },
-                buf,
-            );
-        }
-
-        let mut layout = widen_model_pane(ListDetailLayout::split(shell[1], 24));
-        if !self.can_edit_effort() {
-            layout.list = shell[1];
-        } else if layout.stacked && shell[1].height < 12 {
-            let model_height = if self.focus == Pane::Model {
-                shell[1].height.saturating_sub(1)
-            } else {
-                u16::from(shell[1].height > 0)
-            };
-            layout.list = Rect::new(shell[1].x, shell[1].y, shell[1].width, model_height);
-            layout.detail = Rect::new(
-                shell[1].x,
-                shell[1].y + model_height,
-                shell[1].width,
-                shell[1].height.saturating_sub(model_height),
-            );
-        }
-
-        let projection = self.projection.borrow();
-        let model_rows = &projection.as_ref().unwrap().rows;
-        let model_title = if self.query.trim().is_empty() {
-            format!("Model · {}", self.effective_view().title_label())
-        } else {
-            format!("Model: {}", self.query.trim())
-        };
-        self.render_pane(
-            layout.list,
-            buf,
-            &model_title,
-            model_rows,
-            PaneRenderState {
-                pane: Pane::Model,
-                selected: self.selected_model_idx,
-                focused: self.focus == Pane::Model,
-            },
-        );
-
-        if !self.can_edit_effort() {
-            return;
-        }
-        if !layout.stacked && layout.detail.x > layout.list.right() {
-            let div_x = layout.list.right();
-            let div_sym = if crate::tui::color_compat::ascii_safe_enabled() {
-                "|"
-            } else {
-                "│"
-            };
-            let div_style = Style::default().fg(active_modal_border_color());
-            for y in shell[1].top()..shell[1].bottom() {
-                buf[(div_x, y)].set_symbol(div_sym).set_style(div_style);
-            }
-        }
-        let effort_provider = self.resolved_provider().unwrap_or(self.initial_provider);
-        let current_efforts = self.current_efforts();
-        let selected_effort_idx = self
-            .selected_effort_idx
-            .min(current_efforts.len().saturating_sub(1));
-        let effort_rows: Vec<PaneRow> = current_efforts
-            .iter()
-            .map(|effort| {
-                let label = effort
-                    .display_label_for_provider(effort_provider)
-                    .to_string();
-                let hint = match effort {
-                    ReasoningEffort::Auto => "choose per turn".to_string(),
-                    ReasoningEffort::Off => "no extra reasoning".to_string(),
-                    ReasoningEffort::Minimal => "minimal reasoning".to_string(),
-                    ReasoningEffort::Low => "lighter reasoning".to_string(),
-                    ReasoningEffort::Medium => "balanced reasoning".to_string(),
-                    ReasoningEffort::High => "deeper reasoning".to_string(),
-                    ReasoningEffort::XHigh => "extra-high reasoning".to_string(),
-                    ReasoningEffort::Ultra => "ultra reasoning".to_string(),
-                    ReasoningEffort::Max => "maximum reasoning".to_string(),
-                };
-                PaneRow::effort(label, hint)
-            })
-            .collect();
-        let detail_pane = if show_advanced_hints && layout.detail.height >= 4 {
-            let sep = if crate::tui::color_compat::ascii_safe_enabled() {
-                " - "
-            } else {
-                " · "
-            };
-            let mut parts = Vec::new();
-            if !searching {
-                parts.push(match self.provider_filter.as_deref() {
-                    Some(filter) => format!(
-                        "⇧T {}: {}",
-                        tr(self.locale, MessageId::RouteProviderLabel),
-                        provider_filter_label(filter)
-                    ),
-                    None => format!("⇧T {}", tr(self.locale, MessageId::RouteProviderLabel)),
-                });
-            }
-            parts.push(format!(
-                "Ctrl+S {}",
-                tr(self.locale, MessageId::SessionsActionSort)
-            ));
-            if self.highlighted_route().is_some() && self.purpose == ModelPickerPurpose::Session {
-                let fleet_key = if searching { "Ctrl+F" } else { "⇧F" };
-                parts.push(format!(
-                    "{fleet_key} {}",
-                    tr(self.locale, MessageId::PickerActionFleet)
-                ));
-            }
-            let hint_paragraph = Paragraph::new(Line::from(Span::styled(
-                parts.join(sep),
-                Style::default().fg(palette::TEXT_DIM),
-            )))
-            .wrap(ratatui::widgets::Wrap { trim: true });
-            let max_hint_height = layout.detail.height.saturating_sub(3).min(4);
-            let hint_height = u16::try_from(hint_paragraph.line_count(layout.detail.width.max(1)))
-                .unwrap_or(max_hint_height)
-                .clamp(1, max_hint_height.max(1));
-            if layout.detail.height >= hint_height.saturating_add(2) {
-                let body_height = layout.detail.height.saturating_sub(hint_height);
-                let hint_area = Rect::new(
-                    layout.detail.x,
-                    layout.detail.y.saturating_add(body_height),
-                    layout.detail.width,
-                    hint_height,
-                );
-                hint_paragraph.render(hint_area, buf);
-                Rect {
-                    height: body_height,
-                    ..layout.detail
-                }
-            } else {
-                layout.detail
-            }
-        } else {
-            layout.detail
-        };
-        if self.can_edit_context() && detail_pane.height >= 10 {
-            let effort_height = (effort_rows.len() as u16)
-                .saturating_add(2)
-                .min(detail_pane.height.saturating_sub(6))
-                .max(3);
-            let thinking_area = Rect {
-                height: effort_height,
-                ..detail_pane
-            };
-            let context_area = Rect {
-                y: detail_pane.y.saturating_add(effort_height),
-                height: detail_pane.height.saturating_sub(effort_height),
-                ..detail_pane
-            };
-            self.render_pane(
-                thinking_area,
-                buf,
-                "Thinking",
-                &effort_rows,
-                PaneRenderState {
-                    pane: Pane::Effort,
-                    selected: selected_effort_idx,
-                    focused: self.focus == Pane::Effort,
-                },
-            );
-            self.render_context_pane(context_area, buf);
-        } else if self.can_edit_context() && self.focus == Pane::Context {
-            self.render_context_pane(detail_pane, buf);
-        } else {
-            self.render_pane(
-                detail_pane,
-                buf,
-                "Thinking",
-                &effort_rows,
-                PaneRenderState {
-                    pane: Pane::Effort,
-                    selected: selected_effort_idx,
-                    focused: self.focus == Pane::Effort,
-                },
-            );
-        }
-    }
-
-    fn render_context_pane(&self, area: Rect, buf: &mut Buffer) {
-        if area.height < 3 || area.width < 12 {
-            return;
-        }
-        let focused = self.focus == Pane::Context;
-        let selected_idx = self
-            .selected_context_idx
-            .min(CONTEXT_CHOICES.len().saturating_sub(1));
-        let warning_text = self
-            .custom_context_error
-            .as_deref()
-            .unwrap_or(CONTEXT_WARNING_LINE);
-        let warning_style = if self.custom_context_error.is_some() {
-            Style::default().fg(palette::STATUS_ERROR)
-        } else {
-            Style::default().fg(palette::TEXT_DIM)
-        };
-        let warning_para = Paragraph::new(Line::from(Span::styled(warning_text, warning_style)))
-            .wrap(ratatui::widgets::Wrap { trim: true });
-        let max_warn_height = area.height.saturating_sub(3).min(3);
-        let warn_height = u16::try_from(warning_para.line_count(area.width.max(1)))
-            .unwrap_or(max_warn_height)
-            .clamp(1, max_warn_height.max(1));
-        let pane_height = area.height.saturating_sub(warn_height);
-        let pane_area = Rect {
-            height: pane_height,
-            ..area
-        };
-        let warn_area = Rect {
-            y: area.y.saturating_add(pane_height),
-            height: warn_height,
-            ..area
-        };
-        let rows: Vec<PaneRow> = CONTEXT_CHOICES
-            .iter()
-            .map(|choice| match choice {
-                ContextChoice::Auto => {
-                    PaneRow::effort("auto".to_string(), "catalog/provider limit".to_string())
-                }
-                ContextChoice::Tokens(tokens) => PaneRow::effort(
-                    format_context_window(u64::from(*tokens)),
-                    format!("{tokens} tokens"),
-                ),
-                ContextChoice::Custom => {
-                    let label = if self.custom_context_input.is_empty() {
-                        "custom".to_string()
-                    } else {
-                        format!("custom [{}]", self.custom_context_input)
-                    };
-                    PaneRow::effort(label, "type e.g. 272k, 1m".to_string())
-                }
-            })
-            .collect();
-        self.render_pane(
-            pane_area,
-            buf,
-            "Context",
-            &rows,
-            PaneRenderState {
-                pane: Pane::Context,
-                selected: selected_idx,
-                focused,
-            },
-        );
-        warning_para.render(warn_area, buf);
+        self.paint(area, buf);
     }
 }
 
@@ -6472,8 +4624,10 @@ fn default_picker_effort_idx(
 
 #[cfg(test)]
 mod tests {
+    use super::rows::model_facts;
     use super::*;
     use codewhale_config::catalog::CatalogRefreshError;
+    use crossterm::event::{MouseButton, MouseEventKind};
 
     /// The K3.1 membership route must offer the K3 ladder — without the arm
     /// the generic default list hides the documented Low/Medium rungs the
@@ -6563,10 +4717,10 @@ mod tests {
         let mut row = model_row(ProviderKind::Deepseek, true);
         row.id = id.into();
         row.metadata = metadata.clone();
-        let chips = model_row_meta_chips(&row);
-        assert_eq!(chips[0], "user declared (unverified)");
-        assert!(chips.iter().any(|chip| chip.starts_with("estimate ")));
-        assert!(fit_meta_chips(&chips, 30).starts_with("user declared"));
+        let facts = model_facts(Locale::En, &row, None);
+        assert_eq!(facts[0], tr(Locale::En, MessageId::ModelPickerUserDeclared));
+        assert!(facts.iter().any(|fact| fact.starts_with("Estimated price")));
+        assert!(rows::context_cell(Locale::En, &row).starts_with('~'));
         assert!(
             render_picker_model_hint(id, Some(ProviderKind::Deepseek), &metadata, None, None)
                 .contains("user declared")
@@ -6639,7 +4793,11 @@ mod tests {
         assert_eq!(unknown.vision, SupportState::Unknown);
         assert_eq!(unknown.pricing, PickerPricing::Unknown);
         row.metadata = unknown;
-        assert!(model_row_meta_chips(&row).contains(&"reasoning unknown".to_string()));
+        assert!(row.metadata.reasoning_unknown);
+        assert_eq!(
+            model_facts(Locale::En, &row, None),
+            [tr(Locale::En, MessageId::ModelPickerUserDeclared)]
+        );
     }
 
     fn model_row(provider: ProviderKind, in_default_view: bool) -> ModelPickerRow {
@@ -6654,6 +4812,7 @@ mod tests {
             metadata: EffectivePickerMetadata::default(),
             selectable: true,
             blocked_reason: None,
+            need: None,
             default_rank: in_default_view.then_some((DefaultSection::Current, 0)),
             credentialed: false,
             not_listed: None,
@@ -6738,7 +4897,8 @@ mod tests {
             .find(|(_, pane, idx)| *pane == Pane::Model && *idx == 0)
             .unwrap()
             .0;
-        assert_eq!(buf[(hit.right() - 1, hit.y)].bg, palette::SELECTION_BG);
+        assert_eq!(buf[(hit.x, hit.y)].symbol(), "▌");
+        assert_ne!(buf[(hit.right() - 1, hit.y)].bg, buf[(hit.x - 1, hit.y)].bg);
         assert!(!picker.model_rows[0].selectable);
     }
 
@@ -6767,7 +4927,8 @@ mod tests {
         assert_eq!(picker.hovered_row, Some((Pane::Model, 1)));
         assert_eq!(picker.selected_model_idx, 0);
         picker.render(area, &mut buf);
-        assert_eq!(buf[(hit.right() - 1, hit.y)].bg, palette::SURFACE_ELEVATED);
+        assert_eq!(buf[(hit.x, hit.y)].symbol(), " ");
+        assert_ne!(buf[(hit.right() - 1, hit.y)].bg, buf[(hit.x - 1, hit.y)].bg);
         picker.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(picker.hovered_row, None);
     }
@@ -6788,6 +4949,8 @@ mod tests {
             selected_effort_request: ReasoningEffort::Auto,
             active_accepts_custom_model_ids: false,
             query: String::new(),
+            search_origin: None,
+            slash_search: false,
             provider_filter: None,
             selected_model_idx: 0,
             selected_effort_idx: 0,
@@ -6797,6 +4960,7 @@ mod tests {
             custom_context_error: None,
             focus: Pane::Model,
             show_custom_model_row: false,
+            nothing_chosen: false,
             model_rows: vec![model_row(ProviderKind::Openai, true)],
             route_config: Config::default(),
             provider_health: Default::default(),
@@ -6809,23 +4973,54 @@ mod tests {
             pinned_models: Vec::new(),
             personal_pins: Vec::new(),
             startup_route: None,
-            model_action_hits: RefCell::default(),
-            hovered_action: None,
+            hits: RefCell::default(),
+            keys_selected: None,
+            hovered_key: None,
+            resting_lines: std::cell::Cell::new(0),
             projection: RefCell::new(None),
             sort: None,
-            column_hitboxes: RefCell::new(Vec::new()),
-            pane_hitboxes: RefCell::new(Vec::new()),
-            catalog_action_hitbox: RefCell::new(None),
-            catalog_action_hovered: false,
             purpose: ModelPickerPurpose::Session,
             assignment_context: None,
             notice: None,
-            theme: codewhale_palette::UI_THEME,
+            checking_list: false,
         }
     }
 
+    fn click(rect: Rect) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn offered(picker: &ModelPickerView, code: KeyCode) -> Option<Rect> {
+        picker
+            .hits
+            .borrow()
+            .actions
+            .iter()
+            .find_map(|(rect, key)| (key.code == code).then_some(*rect))
+    }
+
+    fn listed_key(picker: &ModelPickerView, code: KeyCode) -> Rect {
+        let index = picker
+            .key_rows()
+            .iter()
+            .position(|row| row.key.code == code)
+            .unwrap();
+        picker
+            .hits
+            .borrow()
+            .keys
+            .iter()
+            .find_map(|(rect, shown)| (*shown == index).then_some(*rect))
+            .unwrap()
+    }
+
     #[test]
-    fn selected_model_actions_have_localized_mouse_targets_across_terminal_sizes() {
+    fn pin_and_startup_stay_one_question_mark_and_one_click_away_at_every_size() {
         for (width, height, locale) in [
             (40, 12, Locale::En),
             (40, 12, Locale::ZhHans),
@@ -6834,67 +5029,36 @@ mod tests {
         ] {
             let mut picker = test_picker();
             picker.locale = locale;
-            picker.startup_route = Some(("openai".into(), "model".into()));
             picker.personal_pins.push(PinnedModel {
                 provider: "openai".into(),
                 model: "model".into(),
                 label: None,
             });
-            let screen = render_text(&picker, width, height);
-            let compact_text = screen.replace(' ', "");
-            for label in [
-                MessageId::ModelPickerSectionCurrent,
-                MessageId::PickerActionUnpin,
-                MessageId::PickerActionSetStartup,
+            for (code, words) in [
+                (KeyCode::Char('P'), MessageId::ModelPickerKeysUnpin),
+                (KeyCode::Char('D'), MessageId::ModelPickerKeysStartup),
             ] {
-                assert!(
-                    compact_text.contains(&tr(locale, label).replace(' ', "")),
-                    "{screen}"
-                );
+                render_text(&picker, width, height);
+                let more = offered(&picker, KeyCode::Char('?')).unwrap();
+                assert!(matches!(picker.handle_mouse(click(more)), ViewAction::None));
+                let screen = render_text(&picker, width, height).replace(' ', "");
+                let start: String = tr(locale, words).replace(' ', "").chars().take(8).collect();
+                assert!(screen.contains(&start), "{screen}");
+                let row = listed_key(&picker, code);
+                match picker.handle_mouse(click(row)) {
+                    ViewAction::Emit(ViewEvent::ModelPickerTogglePin { model, .. }) => {
+                        assert_eq!((code, model.as_str()), (KeyCode::Char('P'), "model"));
+                    }
+                    ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+                        model,
+                        save_as_startup_default: true,
+                        ..
+                    }) => assert_eq!((code, model.as_str()), (KeyCode::Char('D'), "model")),
+                    other => panic!("{code:?} at {width}x{height}: {other:?}"),
+                }
+                assert!(picker.keys_selected.is_none());
             }
-            if height >= 36 {
-                assert!(screen.contains("openai/model"));
-            }
-            let hit = |action| {
-                picker
-                    .model_action_hits
-                    .borrow()
-                    .iter()
-                    .find(|(_, id)| *id == action)
-                    .unwrap()
-                    .0
-            };
-            let pin = hit(ModelRowAction::Pin);
-            let startup = hit(ModelRowAction::Startup);
-            let selected = picker
-                .row_hitboxes
-                .borrow()
-                .iter()
-                .find(|(_, pane, i)| *pane == Pane::Model && *i == 0)
-                .unwrap()
-                .0;
-            assert!(pin.y > selected.y && pin.y <= selected.y + 2);
-            assert!(startup.y >= pin.y && startup.y <= pin.y + 1);
-            let click = |rect: Rect| MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: rect.x + 1,
-                row: rect.y,
-                modifiers: KeyModifiers::NONE,
-            };
-            assert!(
-                matches!(picker.handle_mouse(click(pin)), ViewAction::Emit(ViewEvent::ModelPickerTogglePin {model, ..}) if model=="model")
-            );
-            assert!(matches!(
-                picker.handle_mouse(click(startup)),
-                ViewAction::None
-            ));
-            render_text(&picker, width, height);
-            assert!(
-                matches!(picker.handle_mouse(click(startup)), ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {model,save_as_startup_default:true,..}) if model=="model")
-            );
             picker.update_query("model".into());
-            let screen = render_text(&picker, width, height);
-            assert!(screen.contains("Alt+D"));
             assert!(matches!(
                 picker.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
                 ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
@@ -6912,21 +5076,7 @@ mod tests {
         other.id = "other".into();
         picker.model_rows.push(other);
         render_text(&picker, 120, 36);
-        let click = |rect: Rect| MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: rect.x + 1,
-            row: rect.y,
-            modifiers: KeyModifiers::NONE,
-        };
-        let button = |picker: &ModelPickerView| {
-            picker
-                .model_action_hits
-                .borrow()
-                .iter()
-                .find(|(_, action)| *action == ModelRowAction::Startup)
-                .unwrap()
-                .0
-        };
+        let button = |picker: &ModelPickerView| offered(picker, KeyCode::Enter).unwrap();
         let initial = button(&picker);
         let other_row = picker
             .row_hitboxes
@@ -6994,11 +5144,77 @@ mod tests {
             model: "model".into(),
             label: Some("Fleet".into()),
         });
+        let startup = tr(Locale::En, MessageId::ModelPickerStartupWords);
         let screen = render_text(&picker, 100, 36);
-        assert!(screen.contains("openai/model"), "{screen}");
-        assert!(screen.contains("openai/saved-model"), "{screen}");
-        assert!(screen.contains("⇧P pin"), "{screen}");
-        assert!(!screen.contains("Unpin"), "{screen}");
+        assert!(screen.contains("Fleet"), "{screen}");
+        assert!(!screen.contains(startup.as_ref()), "{screen}");
+        let words: Vec<_> = picker.key_rows().into_iter().map(|row| row.words).collect();
+        assert!(words.contains(&tr(Locale::En, MessageId::ModelPickerKeysPin).into_owned()));
+
+        picker.startup_route = Some(("openai".into(), "model".into()));
+        *picker.projection.get_mut() = None;
+        let screen = render_text(&picker, 100, 36);
+        assert!(screen.contains(startup.as_ref()), "{screen}");
+    }
+
+    #[test]
+    fn usable_models_rank_above_setup_and_slash_keeps_capitals_as_search_text() {
+        let mut picker = test_picker();
+        let mut locked = model_row(ProviderKind::Anthropic, false);
+        locked.id = "flash-preview".into();
+        locked.selectable = false;
+        let mut ready = model_row(ProviderKind::Openai, true);
+        ready.id = "example-flash".into();
+        ready.credentialed = true;
+        picker.model_rows = vec![locked, ready];
+        picker.view = ModelListView::Catalog;
+        picker.selected_model_idx = 1;
+        picker.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        picker.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT));
+        assert_eq!(picker.query, "F");
+        picker.update_query("Flash".into());
+        assert_eq!(picker.visible_model_rows()[0].id, "example-flash");
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(picker.selected_model_idx, 1);
+        picker.set_provider_filter(Some("openai".into()));
+        picker.show_view(ModelListView::Catalog);
+        assert_eq!(picker.model_row_count(), 2);
+        assert!(picker.provider_filter.is_none());
+        assert!(!model_row_matches_query(
+            &picker.model_rows[0],
+            "鲸",
+            ProviderKind::Openai
+        ));
+    }
+
+    #[test]
+    fn clearing_a_slash_query_with_backspace_stays_in_search() {
+        let mut picker = test_picker();
+        let mut other = model_row(ProviderKind::Openai, true);
+        other.id = "deepseek-chat".into();
+        picker.model_rows.push(other);
+        picker.selected_model_idx = 1;
+        let press = |picker: &mut ModelPickerView, code, modifiers| {
+            picker.handle_key(KeyEvent::new(code, modifiers))
+        };
+        for capital in ['D', 'P', 'F', 'A', 'T', 'W'] {
+            press(&mut picker, KeyCode::Char('/'), KeyModifiers::NONE);
+            press(&mut picker, KeyCode::Char('g'), KeyModifiers::NONE);
+            press(&mut picker, KeyCode::Backspace, KeyModifiers::NONE);
+            assert!(picker.query.is_empty() && picker.searching());
+            assert_eq!(picker.selected_model_idx, 1);
+            assert!(matches!(
+                press(&mut picker, KeyCode::Char(capital), KeyModifiers::SHIFT),
+                ViewAction::None
+            ));
+            assert_eq!(picker.query, capital.to_string());
+            press(&mut picker, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(!picker.searching());
+            assert_eq!(picker.selected_model_idx, 1);
+        }
+        press(&mut picker, KeyCode::Char('g'), KeyModifiers::NONE);
+        press(&mut picker, KeyCode::Backspace, KeyModifiers::NONE);
+        assert!(!picker.searching());
     }
 
     #[test]
@@ -7011,7 +5227,10 @@ mod tests {
         assert_eq!(picker.model_row_count(), 0);
         assert!(picker.broaden_search());
         let screen = render_text(&picker, 100, 30);
-        assert!(screen.contains("No matches"));
+        assert!(
+            screen.contains("Press Esc to search every provider"),
+            "{screen}"
+        );
         picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(picker.provider_filter.is_none());
         assert_eq!(picker.query, "ember");
@@ -7022,28 +5241,27 @@ mod tests {
     }
 
     #[test]
-    fn catalog_header_click_matches_keyboard_at_compact_and_wide_sizes() {
+    fn clicking_all_models_matches_the_keyboard_at_compact_and_wide_sizes() {
         for (width, height) in [(40, 12), (80, 24), (140, 40)] {
             let mut mouse_picker = test_picker();
             let mut key_picker = test_picker();
             let area = Rect::new(0, 0, width, height);
             mouse_picker.render(area, &mut Buffer::empty(area));
             let hit = mouse_picker
-                .catalog_action_hitbox
+                .hits
                 .borrow()
-                .expect("catalog action");
+                .tabs
+                .iter()
+                .find_map(|(rect, view)| (*view == ModelListView::Catalog).then_some(*rect))
+                .expect("all models choice");
             assert!(area.contains((hit.x, hit.y).into()));
             assert!(hit.right() <= area.right());
             assert!(matches!(
-                mouse_picker.handle_mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column: hit.x,
-                    row: hit.y,
-                    modifiers: KeyModifiers::NONE,
-                }),
+                mouse_picker.handle_mouse(click(hit)),
                 ViewAction::None
             ));
             key_picker.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+            assert_eq!(mouse_picker.view, ModelListView::Catalog);
             assert_eq!(mouse_picker.view, key_picker.view);
             assert_eq!(
                 mouse_picker.selected_model_idx,
@@ -7051,7 +5269,7 @@ mod tests {
             );
             let empty = Rect::new(0, 0, 0, 0);
             mouse_picker.render(empty, &mut Buffer::empty(empty));
-            assert!(mouse_picker.catalog_action_hitbox.borrow().is_none());
+            assert!(mouse_picker.hits.borrow().tabs.is_empty());
         }
     }
 
@@ -7123,7 +5341,7 @@ mod tests {
             .collect::<String>()
             .split_whitespace()
             .collect();
-        assert!(title.contains("模型·reviewer"));
+        assert!(title.contains("为reviewer选择模型"), "{title}");
         picker.update_query("model".into());
         assert!(matches!(
             picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
@@ -7160,7 +5378,7 @@ mod tests {
             ViewAction::Emit(ViewEvent::StatusToast {
                 message,
                 level: crate::tui::app::StatusToastLevel::Error,
-            }) if message.contains("/provider")
+            }) if message.contains("/connect")
         ));
     }
 
@@ -7268,8 +5486,9 @@ mod tests {
             render_text(&picker, 150, 42);
             assert!(
                 picker
-                    .pane_hitboxes
+                    .hits
                     .borrow()
+                    .panes
                     .iter()
                     .all(|(_, pane)| *pane == Pane::Model)
             );
@@ -7558,40 +5777,154 @@ mod tests {
     }
 
     #[test]
-    fn wide_picker_footer_advertises_shifted_view_and_pin_actions() {
-        let picker = test_picker();
+    fn the_hint_line_stays_short_and_question_mark_lists_every_other_key() {
+        let mut picker = test_picker();
         let text = render_text(&picker, 100, 30);
+        let hints = text
+            .lines()
+            .rfind(|line| line.contains("Esc"))
+            .expect("hint line");
+        for shown in ["Enter use", "Tab thinking", "? more keys", "Esc back"] {
+            assert!(hints.contains(shown), "missing {shown}: {hints}");
+        }
+        assert_eq!(picker.hits.borrow().actions.len(), 4, "{hints}");
+        assert!(text.contains("Shift+D set startup default"), "{text}");
+        for chord in ["Shift+A", "Shift+F", "Shift+P", "Ctrl+S"] {
+            assert!(!text.contains(chord), "{chord} belongs under ?: {text}");
+        }
 
-        assert!(text.contains("⇧A"), "missing shifted view hint: {text}");
-        assert!(text.contains("⇧P"), "missing shifted pin hint: {text}");
-        assert!(text.contains("⇧F"), "missing shifted fleet hint: {text}");
+        picker.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        assert!(picker.query.is_empty(), "? must not start a search");
+        let text = render_text(&picker, 100, 30);
+        for chord in [
+            "Shift+P", "Shift+D", "Shift+F", "Shift+W", "Shift+T", "Ctrl+S", "Shift+A", "Ctrl+R",
+        ] {
+            assert!(text.contains(chord), "missing {chord}: {text}");
+        }
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(render_text(&picker, 100, 30).contains("Enter use"));
+    }
 
-        let lines: Vec<&str> = text.lines().collect();
-        let esc_idx = lines
-            .iter()
-            .rposition(|line| line.contains("Esc"))
-            .expect("footer line");
-        let start_idx = lines[..=esc_idx]
-            .iter()
-            .rposition(|line| line.contains("↑↓"))
-            .unwrap_or(esc_idx);
-        let footer_block = lines[start_idx..=esc_idx].join("\n");
-        assert!(
-            footer_block.contains("↑↓"),
-            "footer missing move: {footer_block}"
-        );
-        assert!(
-            footer_block.contains("Enter"),
-            "footer missing apply: {footer_block}"
-        );
-        assert!(
-            footer_block.contains("⇧A"),
-            "footer missing views: {footer_block}"
-        );
-        assert!(
-            !footer_block.contains("Ctrl+S") && !footer_block.contains("⇧D"),
-            "footer must stay calm at 6 core actions: {footer_block}"
-        );
+    #[test]
+    fn every_key_listed_under_question_mark_does_what_the_key_does_in_the_list() {
+        let act = |action: ViewAction, picker: &ModelPickerView| {
+            format!(
+                "{action:?} {:?} {:?} {:?} {:?}",
+                picker.view, picker.sort, picker.focus, picker.provider_filter
+            )
+        };
+        let fresh = |query: &str| {
+            let mut picker = test_picker();
+            picker.route_config = Config::default();
+            picker.configured_providers = vec![
+                picker
+                    .route_config
+                    .test_identity_for_kind(ProviderKind::Openai),
+            ];
+            picker.update_query(query.into());
+            picker
+        };
+        for query in ["", "model"] {
+            let count = fresh(query).key_rows().len();
+            assert!(count >= 4, "{count}");
+            for index in 0..count {
+                let mut direct = fresh(query);
+                let key = direct.key_rows()[index].key;
+                let done = direct.handle_key(key);
+                let direct = act(done, &direct);
+                let mut listed = fresh(query);
+                listed.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+                for _ in 0..index {
+                    listed.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+                }
+                let done = listed.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                assert_eq!(act(done, &listed), direct, "{key:?} with {query:?}");
+                assert_eq!(listed.query, query);
+            }
+        }
+    }
+
+    #[test]
+    fn arrows_change_the_thinking_level_and_typing_returns_to_the_list() {
+        let mut picker = test_picker();
+        picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(picker.focus, Pane::Effort);
+        let before = picker.selected_effort_idx;
+        picker.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(picker.selected_effort_idx, before + 1);
+        picker.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(picker.selected_effort_idx, before);
+        picker.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert_eq!((picker.focus, picker.query.as_str()), (Pane::Model, "m"));
+        picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(picker.focus, Pane::Model);
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_used_says_why_and_what_to_press() {
+        for (need, why) in [
+            (
+                RowNeed::Key,
+                "OpenAI API needs a key. Press Enter to set it up.",
+            ),
+            (
+                RowNeed::SignIn,
+                "OpenAI API needs you to sign in. Press Enter to set it up.",
+            ),
+            (
+                RowNeed::StalePin,
+                "This pinned model is no longer available. Press Shift+P to unpin it.",
+            ),
+        ] {
+            let mut picker = test_picker();
+            picker.model_rows[0].selectable = false;
+            picker.model_rows[0].need = Some(need);
+            picker.model_rows[0].admitted_identity = Some(
+                picker
+                    .route_config
+                    .test_identity_for_kind(ProviderKind::Openai),
+            );
+            let screen = render_text(&picker, 100, 30);
+            assert!(screen.contains(why), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_search_never_shows_more_matches_than_there_are_models() {
+        let mut picker = test_picker();
+        for id in ["other", "model-2"] {
+            let mut row = model_row(ProviderKind::Openai, true);
+            row.id = id.into();
+            picker.model_rows.push(row);
+        }
+        picker.update_query("model".into());
+        assert_eq!(picker.model_row_count(), 2);
+        assert!(render_text(&picker, 80, 24).contains("2 found"));
+        picker.update_query("nothing-like-it".into());
+        let screen = render_text(&picker, 80, 24);
+        assert!(screen.contains("0 found"), "{screen}");
+    }
+
+    #[test]
+    fn the_everyday_list_shows_at_least_ten_models_in_a_small_terminal() {
+        let mut picker = test_picker();
+        for index in 0..40 {
+            let mut row = model_row(ProviderKind::Openai, true);
+            row.id = format!("model-{index:02}");
+            row.default_rank = Some((DefaultSection::Roster, index));
+            picker.model_rows.push(row);
+        }
+        for (width, height, least) in [(60, 20, 6), (80, 24, 10), (120, 36, 18)] {
+            render_text(&picker, width, height);
+            let shown = picker
+                .row_hitboxes
+                .borrow()
+                .iter()
+                .filter(|(_, pane, _)| *pane == Pane::Model)
+                .count();
+            assert!(shown >= least, "{shown} models at {width}x{height}");
+        }
     }
 
     #[test]
@@ -7639,7 +5972,11 @@ mod tests {
         let projection_storage = || {
             let projection = picker.projection.borrow();
             let projection = projection.as_ref().unwrap();
-            (projection.indices.as_ptr(), projection.rows.as_ptr())
+            (
+                projection.indices.as_ptr(),
+                projection.rows.as_ptr(),
+                std::rc::Rc::as_ptr(&projection.table),
+            )
         };
         let initial_storage = projection_storage();
         let started = std::time::Instant::now();
@@ -7649,7 +5986,11 @@ mod tests {
             let projection = picker.projection.borrow();
             let projection = projection.as_ref().unwrap();
             assert_eq!(
-                (projection.indices.as_ptr(), projection.rows.as_ptr()),
+                (
+                    projection.indices.as_ptr(),
+                    projection.rows.as_ptr(),
+                    std::rc::Rc::as_ptr(&projection.table),
+                ),
                 initial_storage,
                 "navigation must not rebuild the full catalog or formatted rows"
             );
@@ -7665,8 +6006,9 @@ mod tests {
             for selected in 0..count {
                 picker.selected_model_idx = selected;
                 render_text(&picker, width, height);
-                let panes = picker.pane_hitboxes.borrow();
-                let area = panes
+                let hits = picker.hits.borrow();
+                let area = hits
+                    .panes
                     .iter()
                     .find(|(_, pane)| *pane == Pane::Model)
                     .unwrap()
@@ -7686,6 +6028,9 @@ mod tests {
         }
 
         picker.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        while !picker.has_thinking_levels() {
+            picker.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
         render_text(&picker, 150, 42);
         let (effort_rect, _, _) = *picker
             .row_hitboxes
@@ -7703,8 +6048,9 @@ mod tests {
         let before = picker.selected_model_idx;
         let requested_effort = picker.selected_effort_request;
         let model_area = picker
-            .pane_hitboxes
+            .hits
             .borrow()
+            .panes
             .iter()
             .find(|(_, pane)| *pane == Pane::Model)
             .unwrap()
@@ -7722,6 +6068,11 @@ mod tests {
         // Actual header hitboxes sort in both directions without changing the
         // selected provider/model; missing context is never treated as zero.
         let selected = (picker.resolved_provider(), picker.resolved_model());
+        assert!(picker.hits.borrow().headers.is_empty());
+        picker.set_sort(Some(ModelSort {
+            column: ModelSortColumn::Context,
+            descending: false,
+        }));
         for column in [
             ModelSortColumn::Model,
             ModelSortColumn::Provider,
@@ -7730,8 +6081,9 @@ mod tests {
             for descending in [false, true] {
                 render_text(&picker, 150, 42);
                 let rect = picker
-                    .column_hitboxes
+                    .hits
                     .borrow()
+                    .headers
                     .iter()
                     .find(|(_, target)| *target == column)
                     .unwrap()
@@ -7833,36 +6185,10 @@ mod tests {
                 row.provider == Some(ProviderKind::Deepseek) && row.id == "deepseek-v4-pro"
             })
             .unwrap();
-        assert!(
-            picker.projection.borrow().as_ref().unwrap().rows[index]
-                .meta
-                .contains(&format_context_window(777_000))
+        assert_eq!(
+            picker.projection.borrow().as_ref().unwrap().rows[index].context,
+            format_context_window(777_000)
         );
-    }
-
-    #[test]
-    fn family_heading_viewport_reserves_the_selected_row_before_hitboxes() {
-        let rows: Vec<_> = (0..32)
-            .map(|index| PaneRow {
-                primary: format!("model-{index}"),
-                route: format!("provider-{index}"),
-                group: Some(format!("family-{index}")),
-                ..PaneRow::default()
-            })
-            .collect();
-        for height in 1..12 {
-            for selected in 0..rows.len() {
-                let (start, end) = pane_row_window(selected, &rows, height);
-                assert!(
-                    start <= selected && selected < end,
-                    "{start}..{end} omits {selected} at height {height}"
-                );
-                let lines: usize = (start..end)
-                    .map(|index| 1 + usize::from(height > 1 && group_header_before(&rows, index)))
-                    .sum();
-                assert!(lines <= height);
-            }
-        }
     }
 
     #[test]
@@ -7926,6 +6252,7 @@ mod tests {
             metadata: EffectivePickerMetadata::default(),
             selectable: true,
             blocked_reason: None,
+            need: None,
             default_rank: None,
             credentialed: false,
             not_listed: None,
@@ -8361,7 +6688,7 @@ model = "deepseek/deepseek-v4-flash"
                 message,
                 level: crate::tui::app::StatusToastLevel::Error,
             }) if message.contains("other_code/model")
-                && message.contains("Open /provider and select other_code")
+                && message.contains("Run /connect other_code")
         ));
 
         // Built-in providers retain their existing guided-auth handoff.
@@ -8696,8 +7023,9 @@ api_key = "fixture-xai-key"
                     roster(ProviderKind::Openrouter, &["openai/gpt-5"], now),
                     CatalogStatus::Fresh
                 );
-                let picker = ModelPickerView::new(&app, &config);
+                let mut picker = ModelPickerView::new(&app, &config);
                 let rows = picker.visible_model_rows();
+                let ox_index = rows.iter().position(|row| row.id == "stealth/ox-alpha");
                 let ox = rows
                     .iter()
                     .find(|row| row.id == "stealth/ox-alpha")
@@ -8718,6 +7046,9 @@ api_key = "fixture-xai-key"
                     "fresh authoritative absence blocks selection"
                 );
                 drop(rows);
+                let text = render_text(&picker, 160, 40);
+                assert!(text.contains("No longer listed"), "{text}");
+                picker.selected_model_idx = ox_index.unwrap();
                 let text = render_text(&picker, 160, 40);
                 assert!(
                     text.contains(&format!("(checked {checked})")),
@@ -8877,6 +7208,7 @@ model = "gpt-5-codex"
             ViewAction::EmitAndClose(ViewEvent::ExternalAgentSelected {
                 ref agent_id,
                 ref agent_name,
+                new_session: false,
             }) if agent_id == "opencode" && agent_name == "OpenCode"
         ));
 
@@ -8962,8 +7294,351 @@ model = "gpt-5-codex"
         );
     }
 
+    fn plain(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn unlisted_picker(kind: ProviderKind) -> ModelPickerView {
+        let mut picker = test_picker();
+        picker.initial_provider = kind;
+        picker.initial_provider_identity = kind.as_str().to_string();
+        picker.initial_identity = Some(Config::default().test_identity_for_kind(kind));
+        picker.initial_model = "vendor/model-9".to_string();
+        picker.model_rows.clear();
+        picker
+    }
+
     #[test]
-    fn context_section_cycles_via_tab_renders_warning_and_applies_override() {
+    fn an_unlisted_model_without_a_key_says_so_and_enter_opens_setup() {
+        let mut typed = unlisted_picker(ProviderKind::Openrouter);
+        typed.update_query("vendor/other-8".to_string());
+        let mut current = unlisted_picker(ProviderKind::Openrouter);
+        current.show_custom_model_row = true;
+        for (mut picker, id) in [(typed, "vendor/other-8"), (current, "vendor/model-9")] {
+            assert_eq!(picker.custom_model_row().unwrap().0, id);
+            assert!(!picker.selected_model_is_selectable());
+            let screen = render_text(&picker, 80, 24);
+            assert!(screen.contains("OpenRouter needs a key."), "{screen}");
+            assert!(screen.contains("Enter set up"), "{screen}");
+            assert!(!screen.contains("you can still use it"), "{screen}");
+            assert!(matches!(
+                picker.handle_key(plain(KeyCode::Enter)),
+                ViewAction::Emit(ViewEvent::ModelPickerNeedsAuth { identity, model, .. })
+                    if identity.provider == ProviderKind::Openrouter && model == id
+            ));
+        }
+    }
+
+    #[test]
+    fn a_cut_or_repeated_provider_is_named_in_full_under_the_list() {
+        const LEGACY: &str = "DeepSeek (Anthropic API)";
+        let rows = |first: &str, second: &str| {
+            let mut picker = test_picker();
+            let mut plain = model_row(ProviderKind::Deepseek, true);
+            plain.id = first.to_string();
+            let mut legacy = model_row(ProviderKind::DeepseekAnthropic, true);
+            legacy.id = second.to_string();
+            legacy.metadata.context_window = Some(1_000_000);
+            picker.model_rows = vec![plain, legacy];
+            picker
+        };
+        let long = "a-model-with-quite-a-long-identifier-from-2026";
+        let mut cut = rows("other", long);
+        cut.selected_model_idx = 1;
+        let screen = render_text(&cut, 60, 20);
+        assert!(screen.contains("API)  1M"), "{screen}");
+        assert_eq!(screen.matches(LEGACY).count(), 1, "{screen}");
+        assert!(screen.contains(&format!("{LEGACY}. ")), "{screen}");
+
+        let mut twice = rows("same", "same");
+        assert!(render_text(&twice, 80, 24).contains("  DeepSeek. "));
+        twice.selected_model_idx = 1;
+        let screen = render_text(&twice, 80, 24);
+        assert!(screen.contains(&format!("{LEGACY}. ")), "{screen}");
+
+        let mut plain = rows("one", "two");
+        plain.selected_model_idx = 1;
+        let screen = render_text(&plain, 80, 24);
+        assert!(!screen.contains(&format!("{LEGACY}. ")), "{screen}");
+    }
+
+    fn sentence_text(screen: &str) -> String {
+        screen
+            .split(['│', '\n'])
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn the_auto_row_says_who_receives_messages_in_full_at_80x24() {
+        use codewhale_runtime::config::{AutoConfig, AutoRouterConfig};
+
+        let _lock = crate::test_support::lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", temp.path());
+        for (cross_provider, scope) in [
+            (false, "It picks only from the provider in use."),
+            (true, "It can pick any provider you can use."),
+        ] {
+            let mut config =
+                Config::default().with_legacy_root(Some("existing-deepseek-key".to_string()), None);
+            config.auto = Some(AutoConfig {
+                cost_saving: None,
+                cross_provider: Some(cross_provider),
+                router: Some(AutoRouterConfig {
+                    provider: Some("zai".to_string()),
+                    model: Some("glm-5-turbo".to_string()),
+                    ..Default::default()
+                }),
+            });
+            config.providers.get_or_insert_default().zai.api_key = Some("fixture-key".to_string());
+            let app = App::new(
+                crate::tui::test_support::test_tui_options(temp.path()),
+                &config,
+            );
+            let mut picker = ModelPickerView::new(&app, &config);
+            let index = picker
+                .visible_model_rows()
+                .iter()
+                .position(|row| row.id == "auto")
+                .expect("auto row");
+            picker.selected_model_idx = index;
+            let provider = ProviderKind::Zai.provider().display_name();
+            let receiver = format!("recent messages to glm-5-turbo on {provider}.");
+            for (width, height) in [(80, 24), (60, 20)] {
+                let screen = render_text(&picker, width, height);
+                let shown = sentence_text(&screen);
+                assert!(shown.contains(&receiver), "{screen}");
+                assert!(shown.contains(scope), "{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_borrowed_sign_in_is_chosen_in_the_provider_list_and_never_from_models() {
+        use codewhale_engine::provider_readiness::ResolvedProviderReadiness::ExternalConsentPendingSelection as Pending;
+
+        assert_eq!(
+            RowNeed::of(&Pending, Some(ProviderKind::OpenaiCodex)),
+            Some(RowNeed::SignIn)
+        );
+        let need = RowNeed::of(&Pending, Some(ProviderKind::Xai));
+        assert_eq!(need, Some(RowNeed::OtherSignIn));
+        let mut picker = test_picker();
+        let mut row = model_row(ProviderKind::Xai, true);
+        row.selectable = false;
+        row.need = need;
+        picker.model_rows = vec![row];
+        let screen = render_text(&picker, 80, 24);
+        assert!(screen.contains("Another app's sign-in"), "{screen}");
+        assert!(screen.contains("Enter open /provider"), "{screen}");
+        assert!(
+            sentence_text(&screen)
+                .contains("uses a sign-in from another app. Choose it in /provider first."),
+            "{screen}"
+        );
+        assert!(!screen.contains("needs you to sign in"), "{screen}");
+        assert!(matches!(
+            picker.handle_key(plain(KeyCode::Enter)),
+            ViewAction::Emit(ViewEvent::ModelPickerProviderRequested { identity })
+                if identity.provider == ProviderKind::Xai
+        ));
+    }
+
+    #[test]
+    fn a_provider_hidden_by_a_kept_note_is_named_under_the_list() {
+        let mut picker = test_picker();
+        let mut row = model_row(ProviderKind::DeepseekAnthropic, true);
+        row.id = "a-model-with-quite-a-long-identifier-from-2026".to_string();
+        picker.startup_route = Some(("deepseek-anthropic".to_string(), row.id.clone()));
+        picker.model_rows = vec![model_row(ProviderKind::Openai, true), row];
+        assert_eq!(picker.resolved_model(), picker.model_rows[1].id);
+        assert!(picker.is_startup_row(&picker.model_rows[1]));
+        let screen = render_text(&picker, 60, 20);
+        assert_eq!(
+            screen.matches("DeepSeek (Anthropic API)").count(),
+            1,
+            "{screen}"
+        );
+        assert!(
+            sentence_text(&screen).contains("DeepSeek (Anthropic API). "),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn a_refresh_that_locks_the_model_drops_its_unsaved_context_size() {
+        let mut picker = test_picker();
+        picker.open_context();
+        picker.choose_context(CONTEXT_CHOICES.len() - 1);
+        picker.custom_context_input = "272k".to_string();
+        picker.model_rows[0].selectable = false;
+        picker.settle_focus();
+        assert_eq!(picker.focus, Pane::Model);
+        assert_eq!(picker.selected_context_idx, 0);
+        assert!(picker.custom_context_input.is_empty());
+    }
+
+    #[test]
+    fn shift_a_leaves_the_tab_that_is_lit() {
+        let mut picker = test_picker();
+        picker.set_sort(Some(ModelSort {
+            column: ModelSortColumn::Provider,
+            descending: false,
+        }));
+        assert_eq!(picker.effective_view(), ModelListView::Catalog);
+        assert!(
+            picker
+                .key_rows()
+                .iter()
+                .any(|row| row.words.contains("Your models"))
+        );
+        picker.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        assert_eq!(picker.effective_view(), ModelListView::Configured);
+    }
+
+    #[test]
+    fn pin_and_fleet_labels_are_named_under_the_list_at_80_columns() {
+        for (label, shown) in [
+            (None, "Pinned."),
+            (
+                Some("fleet · explore, review, implement"),
+                "Fleet · explore, review, implement.",
+            ),
+        ] {
+            let mut picker = test_picker();
+            picker.model_rows[0].id = "a-model-with-quite-a-long-identifier-2026".to_string();
+            picker.pinned_models = vec![PinnedModel {
+                provider: "openai".to_string(),
+                model: picker.model_rows[0].id.clone(),
+                label: label.map(str::to_string),
+            }];
+            let screen = render_text(&picker, 80, 24);
+            assert!(screen.contains(shown), "{screen}");
+        }
+    }
+
+    #[test]
+    fn the_context_choice_stays_shut_without_a_usable_model() {
+        let shift_w = KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT);
+        let mut empty = test_picker();
+        empty.update_query("nothing matches this".to_string());
+        assert_eq!(empty.model_row_count(), 0);
+        empty.open_context();
+        assert_eq!(empty.focus, Pane::Model);
+
+        let mut locked = test_picker();
+        locked.model_rows[0].selectable = false;
+        assert!(!locked.can_edit_context());
+        locked.handle_key(shift_w);
+        assert_eq!(locked.focus, Pane::Model);
+        assert!(locked.query.is_empty());
+
+        let mut auto = test_picker();
+        auto.model_rows[0].id = "auto".to_string();
+        auto.handle_key(shift_w);
+        assert_eq!((auto.focus, auto.query.as_str()), (Pane::Model, ""));
+
+        let alt_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT);
+        let mut searching = test_picker();
+        searching.model_rows[0].selectable = false;
+        searching.update_query("model".to_string());
+        searching.handle_key(alt_w);
+        assert_eq!(
+            (searching.focus, searching.query.as_str()),
+            (Pane::Model, "model")
+        );
+
+        let mut usable = test_picker();
+        usable.handle_key(shift_w);
+        assert_eq!(usable.focus, Pane::Context);
+    }
+
+    #[test]
+    fn a_refresh_that_drops_the_highlighted_model_closes_its_context_choice() {
+        let _lock = crate::test_support::lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", temp.path());
+        let config: Config = toml::from_str(
+            "provider = \"stepfun\"\n[providers.stepfun]\napi_key = \"test\"\nmodel = \"step-5\"\n[providers.openrouter]\napi_key = \"test\"\n",
+        )
+        .unwrap();
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(temp.path()),
+            &config,
+        );
+        app.model = "step-5".to_string();
+        app.pinned_models = vec![PinnedModel {
+            provider: "openrouter".to_string(),
+            model: "z-ai/glm-5.3-flash".to_string(),
+            label: None,
+        }];
+        let mut picker = ModelPickerView::new(&app, &config);
+        let index = picker
+            .visible_model_rows()
+            .iter()
+            .position(|row| row.id == "z-ai/glm-5.3-flash")
+            .expect("pinned row");
+        picker.selected_model_idx = index;
+        picker.open_context();
+        assert_eq!(picker.focus, Pane::Context);
+        picker.choose_context(1);
+        picker.re_resolve_from_app(&app, &config);
+        assert_eq!(
+            (picker.focus, picker.selected_context_idx),
+            (Pane::Context, 1)
+        );
+
+        app.pinned_models.clear();
+        picker.re_resolve_from_app(&app, &config);
+        assert_eq!(picker.resolved_model(), "step-5");
+        assert_eq!(picker.focus, Pane::Model);
+        let mut expected = ModelPickerView::new(&app, &config);
+        expected.select_effort_for_current_model();
+        assert_eq!(picker.selected_effort_idx, expected.selected_effort_idx);
+        assert!(matches!(
+            picker.handle_key(plain(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+                context_window_override: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn choosing_a_tab_clears_a_provider_sort() {
+        let mut picker = test_picker();
+        picker.set_sort(Some(ModelSort {
+            column: ModelSortColumn::Provider,
+            descending: false,
+        }));
+        assert_eq!(picker.effective_view(), ModelListView::Catalog);
+        picker.show_view(ModelListView::Configured);
+        assert_eq!(picker.effective_view(), ModelListView::Configured);
+        assert!(picker.sort.is_none());
+
+        let by_context = Some(ModelSort {
+            column: ModelSortColumn::Context,
+            descending: true,
+        });
+        picker.set_sort(by_context);
+        picker.show_view(ModelListView::Catalog);
+        assert!(picker.sort.is_some());
+    }
+
+    #[test]
+    fn a_full_width_question_mark_opens_and_closes_the_key_list() {
+        let mut picker = test_picker();
+        picker.handle_key(plain(KeyCode::Char('？')));
+        assert!(picker.keys_selected.is_some());
+        picker.handle_key(plain(KeyCode::Char('？')));
+        assert!(picker.keys_selected.is_none());
+        assert!(picker.query.is_empty());
+    }
+
+    #[test]
+    fn context_window_opens_from_its_key_warns_and_applies_the_chosen_size() {
         let mut config = Config::default();
         config.provider = Some("stepfun".to_string());
         config
@@ -8983,11 +7658,25 @@ model = "gpt-5-codex"
         picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(picker.focus, Pane::Effort);
         picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(picker.focus, Pane::Model);
+        picker.handle_key(KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT));
         assert_eq!(picker.focus, Pane::Context);
+        assert!(picker.query.is_empty());
 
         let rendered = render_text(&picker, 150, 42);
-        assert!(rendered.contains("Context"));
-        assert!(rendered.contains("model_context_windows"));
+        assert!(rendered.contains("Context window"), "{rendered}");
+        assert!(
+            rendered.contains("Saved for this model only."),
+            "{rendered}"
+        );
+        picker.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(
+            (picker.focus, picker.selected_context_idx),
+            (Pane::Model, 0),
+            "Esc leaves the window unchanged"
+        );
+        picker.handle_key(KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT));
 
         picker.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(picker.selected_context_idx, 1);
@@ -9206,9 +7895,9 @@ model = "gpt-5-codex"
         assert_eq!(proj.rows[solo_pos].primary, "solo-model");
         assert!(
             proj.rows[solo_pos]
-                .meta
-                .iter()
-                .any(|chip| chip == "Updated May 14, 2025")
+                .updated
+                .as_deref()
+                .is_some_and(|updated| updated == "Updated May 14, 2025")
         );
 
         let twin_pos = proj
@@ -9217,12 +7906,7 @@ model = "gpt-5-codex"
             .position(|&idx| picker.model_rows[idx].id == "twin-model-2025-10-17")
             .unwrap();
         assert_eq!(proj.rows[twin_pos].primary, "twin-model-2025-10-17");
-        assert!(
-            !proj.rows[twin_pos]
-                .meta
-                .iter()
-                .any(|chip| chip.starts_with("Updated "))
-        );
+        assert_eq!(proj.rows[twin_pos].updated, None);
         drop(projection);
 
         picker.update_query("20250514".to_string());
@@ -9311,12 +7995,14 @@ model = "gpt-5-codex"
         let agent = rows[0].external_agent.as_ref().unwrap();
         assert_eq!(agent.cached_model_count, Some(2));
         assert_eq!(agent.thinking_levels, vec!["low", "medium", "high", "max"]);
-        let chips = external_agent_meta_chips(&rows[0], agent);
-        assert!(chips.iter().any(|chip| chip == "2 cached models"));
+        let mut picker = test_picker();
+        picker.model_rows = rows.clone();
+        let about = picker.highlighted_words(true).unwrap();
+        assert!(about.contains("Codex runs on its own account."), "{about}");
+        assert!(about.contains("2 models."), "{about}");
         assert!(
-            chips
-                .iter()
-                .any(|chip| chip == "thinking: low/medium/high/max")
+            about.contains("Thinking: low, medium, high, max."),
+            "{about}"
         );
         assert!(rows[0].hint.contains("2 cached models"));
         assert!(rows[0].hint.contains("thinking: low/medium/high/max"));

@@ -228,7 +228,8 @@ impl App {
         let selected = startup_config.apply_saved_selection(&settings);
         let config = &startup_config;
         let startup_route_configured =
-            codewhale_engine::local_ollama::startup_route_configured(config);
+            codewhale_engine::route_choice::startup_route_configured(config);
+        let provider_choice = crate::tui::provider_choice::chosen_at_launch(config);
         // Provider and model come from the same resolved config, even on the
         // first run. An options default must not replace a configured model.
         let model = if selected || startup_route_configured {
@@ -607,7 +608,8 @@ impl App {
             .editable_root();
         // YOLO is a permission change. A locked policy must not be sidestepped
         // by --yolo, default_mode=yolo, /zidong, or Alt+Y.
-        let yolo_compat = yolo_requested && !approval_policy_locked;
+        let yolo_compat =
+            yolo_requested && !approval_policy_locked && config.full_access_override_is_allowed();
         let needs_workspace_trust =
             !yolo_compat && codewhale_runtime::config::needs_trust(&workspace);
         // The language screen is required only when the locale cannot be
@@ -633,17 +635,13 @@ impl App {
             needs_workspace_trust,
         );
         let auto_review_disabled = config.auto_review_disabled();
-        let saved_permission_posture = if approval_policy_locked {
-            None
-        } else {
-            settings
-                .permission_posture
-                .as_deref()
-                .and_then(ApprovalMode::from_config_value)
-                .filter(|mode| !(auto_review_disabled && *mode == ApprovalMode::Auto))
-        };
+        let saved_permission_posture = settings
+            .permission_posture
+            .as_deref()
+            .and_then(ApprovalMode::from_config_value)
+            .filter(|mode| !(auto_review_disabled && *mode == ApprovalMode::Auto));
         let configured_approval_mode = explicit_approval_mode
-            .or(saved_permission_posture)
+            .or(saved_permission_posture.filter(|_| !approval_policy_locked))
             .unwrap_or(if approval_policy_locked {
                 ApprovalMode::Suggest
             } else {
@@ -667,6 +665,7 @@ impl App {
         } else {
             allow_shell
         };
+        let allow_shell = allow_shell && !config.shell_is_managed_off();
         let shell_manager = new_shared_shell_manager(workspace.clone());
 
         for error in crate::commands::user_registry::install_plugin_registry(
@@ -875,6 +874,7 @@ impl App {
             dispatch_completion_tx: None,
             theme_reload: Default::default(),
             dispatch_in_flight: false,
+            sending_mission: None,
             preparing_steers: Default::default(),
             steer_cancel: Default::default(),
             preview_cancel: Default::default(),
@@ -914,6 +914,7 @@ impl App {
             active_turn: None,
             api_provider: provider,
             provider_identity: provider_identity.clone(),
+            provider_choice,
             provider_chain,
             provider_readiness,
             provider_health:
@@ -938,6 +939,7 @@ impl App {
             goal_enforce_token_budget: config.goal_enforce_token_budget(),
             goal_continuation_waiting: false,
             configured_sandbox_mode: config.sandbox_mode.clone(),
+            policy_source: config.policy_only(),
             configured_sandbox_network: config.sandbox_network_access,
             sandbox_backend: codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(
                 config.prefers_bwrap(),
@@ -1021,6 +1023,8 @@ impl App {
             external_agents: Vec::new(),
             external_agents_rx: None,
             external_agent: None,
+            model_list: Default::default(),
+            cloud_thread: None,
             provider_picker_memory: None,
             last_mouse_pos: None,
             context_panel: settings.context_panel,
@@ -1069,8 +1073,11 @@ impl App {
             redaction_gate_scroll: std::cell::Cell::new(0),
             onboarding_needs_api_key: needs_api_key,
             startup_route_configured,
+            route_was_in_use: !needs_api_key,
+            setup_opened_from_home: false,
             onboarding_provider: provider,
             onboarding_workspace_trust_gate,
+            trust_question: Default::default(),
             onboarding_missing_key_recovery,
             onboarding_key_rejected: None,
             onboarding_explore_offline: false,
@@ -1081,8 +1088,6 @@ impl App {
                 && onboarding == OnboardingState::Language,
             onboarding_had_provider_step: !was_onboarded && needs_api_key,
             onboarding_had_trust_step: !was_onboarded && needs_workspace_trust,
-            local_runtime_detected: false,
-            local_ollama_probe: None,
             api_key_env_only,
             hooks,
             lifecycle_outbox,
@@ -1256,9 +1261,12 @@ impl App {
             task_panel_unavailable: false,
             automation_panel: crate::tui::automation_panel::AutomationPanelState::default(),
             automation_scan: None,
-            behavioral_tips: crate::tui::behavioral_tips::BehavioralTipState::new(
-                settings.contextual_tips,
-            ),
+            guidance: crate::tui::guidance::Guidance::new(settings.contextual_tips)
+                .with_unchosen_permission(
+                    saved_permission_posture.is_none() && !legacy_yolo_full_access,
+                ),
+            model_wait: Default::default(),
+            account_sync: Default::default(),
             footer_hint_uses: settings.footer_hint_uses.clone(),
             workflow_runs: Vec::new(),
             session_started_at: chrono::Utc::now(),

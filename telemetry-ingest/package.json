@@ -13,7 +13,8 @@
     "check": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
     "deploy": "wrangler deploy",
     "report:funnel": "node scripts/report-funnel.mjs",
-    "report:contributions": "node scripts/report-contribution-cohorts.mjs"
+    "report:contributions": "node scripts/report-contribution-cohorts.mjs",
+    "generate:catalog": "node scripts/generate-catalog.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

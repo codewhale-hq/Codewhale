@@ -191,7 +191,6 @@ pub enum ConfigAction {
     StartXaiDeviceLogin,
     StartChatgptPkceLogin,
     StartChatgptRevoke,
-    StartOrcarouterPkceLogin,
     StartOrcarouterRevoke,
     // Views and pickers.
     OpenConfigView,
@@ -205,6 +204,10 @@ pub enum ConfigAction {
     OpenThemePicker,
     OpenStatusPicker,
     OpenProviderPicker,
+    OpenProviderKeys,
+    OpenProviderSetup {
+        provider: crate::types::CommandProviderId,
+    },
     StartPluginLogin {
         provider: String,
     },

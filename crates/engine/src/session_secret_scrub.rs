@@ -27,6 +27,8 @@ use serde_json::Value;
 /// The documented command that rewrites affected sessions.
 pub const SCRUB_COMMAND: &str = "codewhale sessions scrub-secrets";
 
+pub const AGENT_STORE_DIR: &str = "external-agents";
+
 /// What a scan found (and, when applied, rewrote).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScrubReport {
@@ -56,6 +58,7 @@ pub fn session_files(
     let mut dirs = Vec::new();
     let mut runtime_roots = Vec::new();
     if let Some(root) = canonical_store_root(standalone_runtime, unreadable) {
+        push_unlinked_dir(root.join(AGENT_STORE_DIR), &mut runtime_roots, unreadable);
         runtime_roots.push(root);
     }
     if let Some(root) = sessions_root {
@@ -66,11 +69,7 @@ pub fn session_files(
         // deletion does not follow a linked archive directory, so neither does
         // the scrub: it is reported as not covered instead.
         let archive = root.join(crate::session_manager::WORK_GRAPH_IMPORT_ARCHIVE_DIR);
-        match std::fs::symlink_metadata(&archive) {
-            Ok(metadata) if metadata.is_dir() => dirs.push(archive),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => unreadable.push(archive),
-        }
+        push_unlinked_dir(archive, &mut dirs, unreadable);
         for session in directory_entries(&root, unreadable) {
             if !entry_has_type(&session, true, unreadable) {
                 continue;
@@ -126,6 +125,14 @@ pub fn session_files(
     unreadable.sort();
     unreadable.dedup();
     files.into_iter().map(|(_, path)| path).collect()
+}
+
+fn push_unlinked_dir(dir: PathBuf, found: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>) {
+    match std::fs::symlink_metadata(&dir) {
+        Ok(metadata) if metadata.is_dir() => found.push(dir),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => unreadable.push(dir),
+    }
 }
 
 fn canonical_store_root(dir: &Path, unreadable: &mut Vec<PathBuf>) -> Option<PathBuf> {
@@ -368,8 +375,8 @@ fn scrub_file(path: &Path, apply: bool, secrets: &[String]) -> io::Result<FileSc
     Ok(FileScan::Dirty(redacted))
 }
 
-/// Mask credentials in every `tool_result` and `tool_call` argument below
-/// `value`. Returns how many fields changed.
+/// Mask credentials in every `tool_result`, tool-call argument and Runtime
+/// tool receipt below `value`. Returns how many fields changed.
 fn scrub_value(value: &mut Value, secrets: &[String]) -> usize {
     match value {
         Value::Object(map) => {
@@ -399,7 +406,10 @@ fn scrub_value(value: &mut Value, secrets: &[String]) -> usize {
                     changed += 1;
                 }
             }
-            if map.get("kind").and_then(Value::as_str) == Some("tool_call") {
+            if matches!(
+                map.get("kind").and_then(Value::as_str),
+                Some("tool_call" | "command_execution" | "file_change")
+            ) {
                 for key in ["summary", "detail", "metadata"] {
                     if let Some(value) = map.get_mut(key) {
                         let redacted = crate::client::redact_json_model_bound_text(value, secrets);
@@ -781,6 +791,48 @@ mod tests {
             let raw = std::fs::read_to_string(path).unwrap();
             assert!(!raw.contains(secret));
             assert!(raw.contains(codewhale_config::persistence::REDACTED));
+        }
+    }
+
+    #[test]
+    fn an_agent_store_beside_the_host_store_is_scanned_and_scrubbed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sessions = dir.path().join("sessions");
+        let standalone = dir.path().join("standalone");
+        let agents = standalone.join(AGENT_STORE_DIR);
+        std::fs::create_dir_all(agents.join("items")).unwrap();
+        std::fs::create_dir_all(agents.join("events")).unwrap();
+        for (index, kind) in ["command_execution", "file_change", "tool_call"]
+            .into_iter()
+            .enumerate()
+        {
+            let item = json!({"id":format!("item{index}"), "turn_id":"turn1", "kind":kind, "status":"completed", "summary":"Run cat", "detail":TOKEN});
+            let event = json!({"seq": index, "event":"item.completed", "payload":{"item":item}});
+            std::fs::write(
+                agents.join(format!("items/item{index}.json")),
+                item.to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                agents.join(format!("events/thread{index}.jsonl")),
+                format!("{event}\n"),
+            )
+            .unwrap();
+        }
+
+        let mut unreadable = Vec::new();
+        let files = session_files(&sessions, &standalone, &mut unreadable);
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        assert_eq!(files.len(), 6);
+        let manager = crate::session_manager::SessionManager::new(sessions).unwrap();
+        let report = scrub_files(&files, Some(&manager), &[]).unwrap();
+        assert_eq!(report.flagged_files.len(), 6, "{report:?}");
+        for file in &files {
+            assert!(
+                !std::fs::read_to_string(file).unwrap().contains(TOKEN),
+                "{}",
+                file.display()
+            );
         }
     }
 

@@ -11,7 +11,6 @@ use codewhale_engine::mcp::McpServerConfigExt;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -27,8 +26,6 @@ use super::{
     CommandPaletteAction, ModalKind, ModalView, ViewAction, ViewEvent, render_modal_footer,
     truncate_view_text,
 };
-use crate::commands::contract::{localized_approver_label, localized_turned_on_by_label};
-use crate::commands::groups::plugins::render::{ReviewTextContext, escape_review_text};
 use crate::tui::app::App;
 use crate::tui::views::rounded::{
     render_hairline, render_rounded_surface_themed, resolved_surface_bg,
@@ -36,6 +33,13 @@ use crate::tui::views::rounded::{
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
+
+mod marketplace;
+mod plugins;
+
+use marketplace::{marketplace_model, reviewed_product_catalog};
+use plugins::plugins_model;
+pub(crate) use plugins::{plugin_row_state, plugin_unavailable_reason};
 
 fn localize(locale: Locale, id: MessageId, replacements: &[(&str, &str)]) -> String {
     let mut value = tr(locale, id).into_owned();
@@ -48,21 +52,21 @@ fn localize(locale: Locale, id: MessageId, replacements: &[(&str, &str)]) -> Str
 /// All extension surfaces in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionsTab {
-    Hooks,
     Plugins,
     Marketplace,
     Skills,
     Mcp,
+    Hooks,
     Command,
 }
 
 impl ExtensionsTab {
     pub const ALL: [Self; 6] = [
-        Self::Hooks,
         Self::Plugins,
         Self::Marketplace,
         Self::Skills,
         Self::Mcp,
+        Self::Hooks,
         Self::Command,
     ];
 
@@ -81,11 +85,11 @@ impl ExtensionsTab {
 
     const fn index(self) -> usize {
         match self {
-            Self::Hooks => 0,
-            Self::Plugins => 1,
-            Self::Marketplace => 2,
-            Self::Skills => 3,
-            Self::Mcp => 4,
+            Self::Plugins => 0,
+            Self::Marketplace => 1,
+            Self::Skills => 2,
+            Self::Mcp => 3,
+            Self::Hooks => 4,
             Self::Command => 5,
         }
     }
@@ -97,35 +101,6 @@ impl ExtensionsTab {
     const fn previous(self) -> Self {
         Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
-}
-
-/// A real capability contributed by one plugin product.
-///
-/// Recommendations use the same component vocabulary as installed plugin
-/// bundles: a component is an MCP server or a Skill, the two things this
-/// panel can actually install and switch on. Kinds that named a runtime
-/// nobody could install from here — a browser driver, a sandbox helper —
-/// were removed rather than left advertising an unreachable action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginProductComponentKind {
-    Mcp,
-    Skills,
-}
-
-impl PluginProductComponentKind {
-    fn label(self, locale: Locale) -> String {
-        match self {
-            Self::Mcp => tr(locale, MessageId::ConfigSectionMcp),
-            Self::Skills => tr(locale, MessageId::HelpSkills),
-        }
-        .into_owned()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginProductComponent {
-    pub kind: PluginProductComponentKind,
-    pub name: String,
 }
 
 /// Marketplace-facing recommendation model.
@@ -140,38 +115,29 @@ pub struct PluginProduct {
     pub description: String,
     pub publisher: String,
     pub source_reference: String,
-    pub components: Vec<PluginProductComponent>,
-    pub maturity: String,
+    pub connector: bool,
 }
 
 impl PluginProduct {
     fn into_row(self, locale: Locale) -> ExtensionItem {
-        let mut components = String::new();
-        for (index, component) in self.components.iter().enumerate() {
-            if index > 0 {
-                components.push_str(", ");
-            }
-            let _ = write!(
-                components,
-                "{} ({})",
-                component.name,
-                component.kind.label(locale)
-            );
-        }
         ExtensionItem {
             id: self.id,
             label: self.name,
             tone: ExtensionTone::Idle,
             description: self.description,
-            state: self.maturity,
-            detail: localize(
-                locale,
-                MessageId::ExtensionsProductDetail,
-                &[
-                    ("publisher", &self.publisher),
-                    ("components", &components),
-                    ("source", &self.source_reference),
-                ],
+            state: if self.connector {
+                tr(locale, MessageId::ExtensionsKindConnector).into_owned()
+            } else {
+                String::new()
+            },
+            detail: format!(
+                "{} · {}",
+                localize(
+                    locale,
+                    MessageId::ExtensionsByAuthor,
+                    &[("author", &self.publisher)],
+                ),
+                self.source_reference
             ),
             action: None,
             toggle: None,
@@ -261,6 +227,10 @@ pub enum ExtensionAction {
         command: String,
         disposition: RowActionDisposition,
     },
+    SwitchTab {
+        label: String,
+        tab: ExtensionsTab,
+    },
     Status {
         label: String,
     },
@@ -269,14 +239,16 @@ pub enum ExtensionAction {
 impl ExtensionAction {
     fn label(&self) -> &str {
         match self {
-            Self::Command { label, .. } | Self::Status { label } => label,
+            Self::Command { label, .. }
+            | Self::SwitchTab { label, .. }
+            | Self::Status { label } => label,
         }
     }
 
     fn command(&self) -> Option<&str> {
         match self {
             Self::Command { command, .. } => Some(command),
-            Self::Status { .. } => None,
+            Self::SwitchTab { .. } | Self::Status { .. } => None,
         }
     }
 }
@@ -323,6 +295,7 @@ impl ExtensionsSnapshot {
         snapshot
             .with_recommendations(reviewed_product_catalog(app.ui_locale), app.ui_locale)
             .with_recommended_actions(app)
+            .with_installed_recommendations(app)
     }
 
     #[must_use]
@@ -385,6 +358,7 @@ impl ExtensionsSnapshot {
                     item.tone = catalog_item.tone;
                     item.action = catalog_item.action.clone();
                 } else {
+                    item.state = tr(app.ui_locale, MessageId::PickerActionUnavailable).into_owned();
                     item.action = Some(ExtensionAction::Status {
                         label: tr(app.ui_locale, MessageId::PickerActionUnavailable).into_owned(),
                     });
@@ -403,16 +377,16 @@ impl ExtensionsSnapshot {
                 {
                     None => {
                         item.state =
-                            tr(app.ui_locale, MessageId::ExtensionsStateAvailable).into_owned();
+                            connector_state(app.ui_locale, MessageId::ExtensionsStateNotInstalled);
                         item.action = Some(ExtensionAction::Command {
                             label: tr(app.ui_locale, MessageId::ExtensionsActionAdd).into_owned(),
-                            command: format!("/mcp add recommended {recommendation_id}"),
+                            command: format!("/mcp recommendations {recommendation_id}"),
                             disposition: RowActionDisposition::InPlace,
                         });
                     }
                     Some(server) if !server.is_enabled() => {
                         item.state =
-                            tr(app.ui_locale, MessageId::HotbarSetupStatusDisabled).into_owned();
+                            connector_state(app.ui_locale, MessageId::HotbarSetupStatusDisabled);
                         item.action = Some(ExtensionAction::Command {
                             label: tr(app.ui_locale, MessageId::ExtensionsActionEnable)
                                 .into_owned(),
@@ -422,7 +396,7 @@ impl ExtensionsSnapshot {
                     }
                     Some(_) => {
                         item.state =
-                            tr(app.ui_locale, MessageId::PickerActionConfigured).into_owned();
+                            connector_state(app.ui_locale, MessageId::PickerActionConfigured);
                         item.action = Some(ExtensionAction::Status {
                             label: tr(app.ui_locale, MessageId::PickerActionConfigured)
                                 .into_owned(),
@@ -443,66 +417,12 @@ impl ExtensionsSnapshot {
     }
 }
 
-/// Pinned review metadata only. These rows do not contain install commands,
-/// do not fetch anything, and do not grant trust. The source-specific plugin
-/// manifests produced by the packaging lane remain the installation authority.
-///
-/// Every row here must resolve to a real action in
-/// [`ExtensionsSnapshot::with_recommended_actions`]. Rows that could only
-/// ever render `unavailable` — Browser Use, the sandbox runtime — were
-/// removed: a recommendation a person cannot act on is an advertisement, and
-/// it made the tab read as a list of things Codewhale would not do.
-fn reviewed_product_catalog(locale: Locale) -> Vec<PluginProduct> {
-    vec![
-        // First-party computer use. This is the only computer-use product
-        // row: third-party desktop-control MCPs are not recommended here.
-        PluginProduct {
-            id: "codewhale-computer-use".into(),
-            name: "Computer Use".into(),
-            description: tr(
-                locale,
-                MessageId::ExtensionsProductCodewhaleComputerUseDescription,
-            )
-            .into_owned(),
-            publisher: "Codewhale".into(),
-            source_reference: "https://github.com/codewhale-hq/codewhale-cu-plugin".into(),
-            components: vec![
-                PluginProductComponent {
-                    kind: PluginProductComponentKind::Mcp,
-                    name: "Computer Use MCP".into(),
-                },
-                PluginProductComponent {
-                    kind: PluginProductComponentKind::Skills,
-                    name: "Computer Use Skill".into(),
-                },
-            ],
-            maturity: tr(locale, MessageId::ExtensionsStateFirstParty).into_owned(),
-        },
-        PluginProduct {
-            id: "playwright-browser".into(),
-            name: "Playwright Browser".into(),
-            description: tr(locale, MessageId::ExtensionsProductPlaywrightDescription).into_owned(),
-            publisher: "Microsoft".into(),
-            source_reference: "microsoft/playwright-mcp".into(),
-            components: vec![PluginProductComponent {
-                kind: PluginProductComponentKind::Mcp,
-                name: "Playwright MCP".into(),
-            }],
-            maturity: tr(locale, MessageId::ExtensionsStateReviewedCandidate).into_owned(),
-        },
-        PluginProduct {
-            id: "chrome-devtools".into(),
-            name: "Chrome DevTools".into(),
-            description: tr(locale, MessageId::ExtensionsProductChromeDescription).into_owned(),
-            publisher: "Chrome DevTools".into(),
-            source_reference: "ChromeDevTools/chrome-devtools-mcp".into(),
-            components: vec![PluginProductComponent {
-                kind: PluginProductComponentKind::Mcp,
-                name: "Chrome DevTools MCP".into(),
-            }],
-            maturity: tr(locale, MessageId::ExtensionsStateReviewedCandidate).into_owned(),
-        },
-    ]
+fn connector_state(locale: Locale, state: MessageId) -> String {
+    format!(
+        "{} · {}",
+        tr(locale, MessageId::ExtensionsKindConnector),
+        tr(locale, state)
+    )
 }
 
 fn hooks_model(app: &App, locale: Locale) -> ExtensionsTabModel {
@@ -629,53 +549,6 @@ fn hooks_model(app: &App, locale: Locale) -> ExtensionsTabModel {
     }
 }
 
-fn inventory_summary(
-    inventory: &codewhale_plugins::manifest::PluginInventory,
-    locale: Locale,
-) -> String {
-    let mut parts = Vec::new();
-    if inventory.skills > 0 {
-        parts.push(localize(
-            locale,
-            MessageId::ExtensionsInventorySkills,
-            &[("count", &inventory.skills.to_string())],
-        ));
-    }
-    if inventory.mcp_servers > 0 {
-        parts.push(localize(
-            locale,
-            MessageId::ExtensionsInventoryMcp,
-            &[("count", &inventory.mcp_servers.to_string())],
-        ));
-    }
-    if inventory.hooks > 0 {
-        parts.push(localize(
-            locale,
-            MessageId::ExtensionsInventoryHooks,
-            &[("count", &inventory.hooks.to_string())],
-        ));
-    }
-    if inventory.commands > 0 {
-        parts.push(localize(
-            locale,
-            MessageId::ExtensionsInventoryCommands,
-            &[("count", &inventory.commands.to_string())],
-        ));
-    }
-    if inventory.agents > 0 {
-        parts.push(localize(
-            locale,
-            MessageId::ExtensionsInventoryAgents,
-            &[("count", &inventory.agents.to_string())],
-        ));
-    }
-    if parts.is_empty() {
-        tr(locale, MessageId::ExtensionsInventoryNone).into_owned()
-    } else {
-        parts.join(", ")
-    }
-}
-
 fn localized_bool(locale: Locale, value: bool) -> String {
     tr(
         locale,
@@ -686,173 +559,6 @@ fn localized_bool(locale: Locale, value: bool) -> String {
         },
     )
     .into_owned()
-}
-
-/// Say what the row *is*, in the words a person already uses for a switch.
-///
-/// "enabled, untrusted" named an internal pair of booleans and gave no hint
-/// that anything could be done about it; a founder read the panel and said
-/// "i don't know what untrusted means and i can't even do anything about
-/// it". The switch now reads on/off and the review requirement reads
-/// "needs review", which is both what it is and the verb `e`/Enter runs.
-fn localized_plugin_state(locale: Locale, state: &str) -> String {
-    let id = match state {
-        "active" => MessageId::ExtensionsStateOn,
-        "disabled" | "inactive" => MessageId::ExtensionsStateOff,
-        "enabled-untrusted" => MessageId::ExtensionsStateNeedsReview,
-        "unstaged" => MessageId::ExtensionsStateUnstaged,
-        "inapplicable" => MessageId::ExtensionsStateInapplicable,
-        "unsupported" => MessageId::ExtensionsStateUnsupported,
-        _ => return state.to_string(),
-    };
-    tr(locale, id).into_owned()
-}
-
-/// The row's state line, which must answer both "is the switch on?" and
-/// "is anything standing between this and running?" at once.
-///
-/// A bundle that is switched off *and* never reviewed reads `off · needs
-/// review`, so turning it on is visibly a two-part step rather than a dead
-/// `disabled` with no explanation — the exact row (`computer-use`) the
-/// founder could not enable.
-fn plugin_row_state(locale: Locale, plugin: &codewhale_plugins::types::LoadedPlugin) -> String {
-    use codewhale_plugins::host_services::{PluginApprover, workspace_folder_name};
-    let state = localized_plugin_state(locale, plugin.state_label());
-    if !plugin.trusted() && plugin.approved_by.is_none() {
-        if plugin.enabled {
-            return state;
-        }
-        return format!(
-            "{state} · {}",
-            tr(locale, MessageId::ExtensionsStateNeedsReview)
-        );
-    }
-    match plugin.approved_by.as_ref() {
-        Some(PluginApprover::Agent(agent)) => {
-            if plugin.outside_reach {
-                let folder = escape_review_text(
-                    workspace_folder_name(&agent.workspace),
-                    ReviewTextContext::Plain,
-                );
-                let id = if plugin.enabled {
-                    MessageId::CmdPluginAuditRowOnOnlyIn
-                } else {
-                    MessageId::CmdPluginAuditRowOffOnlyIn
-                };
-                return localize(locale, id, &[("folder", &folder)]);
-            }
-            if !plugin.enabled {
-                return tr(locale, MessageId::CmdPluginAuditRowAgentOff).into_owned();
-            }
-            let id = if matches!(plugin.enabled_by, Some(PluginApprover::Person { .. })) {
-                MessageId::CmdPluginAuditRowPersonEnabledAgentApproved
-            } else {
-                MessageId::CmdPluginAuditRowTurnedOnByAgent
-            };
-            tr(locale, id).into_owned()
-        }
-        Some(PluginApprover::CommandLine) => {
-            let id = if plugin.enabled {
-                MessageId::CmdPluginAuditRowCommandLineOn
-            } else {
-                MessageId::CmdPluginAuditRowCommandLineOff
-            };
-            tr(locale, id).into_owned()
-        }
-        None => {
-            let id = if plugin.enabled {
-                MessageId::CmdPluginAuditRowUnknownOn
-            } else {
-                MessageId::CmdPluginAuditRowUnknownOff
-            };
-            tr(locale, id).into_owned()
-        }
-        Some(PluginApprover::Person { .. }) => state,
-    }
-}
-
-fn plugin_attribution_parts(
-    locale: Locale,
-    plugin: &codewhale_plugins::types::LoadedPlugin,
-) -> Vec<String> {
-    use codewhale_plugins::host_services::{
-        PluginApprover, PluginCohort, cohort_of, short_review_date, workspace_folder_name,
-    };
-    let mut parts = Vec::new();
-    if plugin.trusted() || plugin.approved_by.is_some() {
-        let approver = localized_approver_label(locale, plugin.approved_by.as_ref());
-        if let Some(ts) = plugin.reviewed_at.as_deref() {
-            let date = escape_review_text(short_review_date(ts), ReviewTextContext::Plain);
-            let approved_date = localize(
-                locale,
-                MessageId::CmdPluginAuditApprovedDate,
-                &[("date", &date)],
-            );
-            parts.push(format!("{approver} ({approved_date})"));
-        } else {
-            parts.push(approver);
-        }
-    }
-    if plugin.enabled {
-        parts.push(localized_turned_on_by_label(
-            locale,
-            plugin.enabled_by.as_ref(),
-        ));
-    }
-    if let Some(workspace) = plugin
-        .approved_by
-        .as_ref()
-        .and_then(PluginApprover::agent_workspace)
-    {
-        let folder = escape_review_text(workspace_folder_name(workspace), ReviewTextContext::Plain);
-        let id = if plugin.outside_reach {
-            MessageId::CmdPluginAuditReachOnlyIn
-        } else {
-            MessageId::CmdPluginAuditReachHere
-        };
-        parts.push(localize(locale, id, &[("folder", &folder)]));
-    }
-    if plugin.trusted()
-        && matches!(
-            cohort_of(plugin.approved_by.as_ref()),
-            PluginCohort::Agent { .. }
-        )
-    {
-        parts.push(tr(locale, MessageId::CmdPluginAuditAgentProcessNote).into_owned());
-    }
-    parts
-}
-
-fn localized_trust(locale: Locale, trust: &str) -> String {
-    let id = match trust {
-        "trusted" => MessageId::ExtensionsTrustTrusted,
-        "not-reviewed" => MessageId::ExtensionsTrustNotReviewed,
-        "content-changed" => MessageId::ExtensionsTrustContentChanged,
-        "capabilities-changed" => MessageId::ExtensionsTrustCapabilitiesChanged,
-        _ => return trust.to_string(),
-    };
-    tr(locale, id).into_owned()
-}
-
-fn localized_compatibility(locale: Locale, compatibility: &str) -> String {
-    let id = match compatibility {
-        "full" => MessageId::ExtensionsCompatibilityFull,
-        "partial" => MessageId::ExtensionsCompatibilityPartial,
-        "unsupported" => MessageId::ExtensionsStateUnsupported,
-        _ => return compatibility.to_string(),
-    };
-    tr(locale, id).into_owned()
-}
-
-fn localized_tier(locale: Locale, tier: &str) -> String {
-    let id = match tier {
-        "community" => MessageId::ExtensionsTierCommunity,
-        "official" => MessageId::ExtensionsTierOfficial,
-        "curated" => MessageId::ExtensionsTierCurated,
-        "partner" => MessageId::ExtensionsTierPartner,
-        _ => return tier.to_string(),
-    };
-    tr(locale, id).into_owned()
 }
 
 fn localized_skill_root(locale: Locale, kind: codewhale_skills::roots::SkillRootKind) -> String {
@@ -885,411 +591,6 @@ fn localized_skill_root(locale: Locale, kind: codewhale_skills::roots::SkillRoot
         SkillRootKind::RegistryCache => {
             tr(locale, MessageId::ExtensionsSkillRootRegistryCache).into_owned()
         }
-    }
-}
-
-/// The one action a plugin row offers, wherever that row is drawn.
-///
-/// The Plugins tab and the marketplace's first-party row both need "what does
-/// this plugin want from me right now?", and a second copy of the ladder is
-/// how the marketplace ends up offering `Enable` for something already active.
-fn plugin_row_action(
-    locale: Locale,
-    plugin: &codewhale_plugins::types::LoadedPlugin,
-) -> ExtensionAction {
-    let has_error_diagnostics = plugin.diagnostics.iter().any(|diagnostic| {
-        diagnostic.level == codewhale_plugins::types::PluginDiagnosticLevel::Error
-    });
-    if has_error_diagnostics {
-        ExtensionAction::Command {
-            label: tr(locale, MessageId::ExtensionsActionDiagnose).into_owned(),
-            command: format!("/plugin validate {}", plugin.name()),
-            disposition: RowActionDisposition::InPlacePager,
-        }
-    } else if plugin.active() {
-        ExtensionAction::Command {
-            label: tr(locale, MessageId::LaunchHintOpen).into_owned(),
-            command: format!("/plugin show {}", plugin.name()),
-            disposition: RowActionDisposition::InPlacePager,
-        }
-    } else if plugin.trusted() && !plugin.enabled {
-        ExtensionAction::Command {
-            label: tr(locale, MessageId::ExtensionsActionEnable).into_owned(),
-            command: format!("/plugin enable {}", plugin.name()),
-            disposition: RowActionDisposition::InPlace,
-        }
-    } else {
-        // The command opens the exact-content review with its confirmation
-        // control stacked on this panel. Confirming the digest runs the
-        // trust mutation and the host re-reads the inventory, so the row the
-        // person just reviewed reports its new state instead of the stale
-        // "not reviewed" it left with.
-        ExtensionAction::Command {
-            label: tr(locale, MessageId::ExtensionsActionReview).into_owned(),
-            command: format!("/plugin trust {}", plugin.name()),
-            disposition: RowActionDisposition::InPlace,
-        }
-    }
-}
-
-/// The reversible on/off control for a plugin row — offered on **every**
-/// plugin, reviewed or not.
-///
-/// Withholding the switch from an unreviewed bundle left `computer-use`
-/// reading `disabled` with no way to enable it: the panel said what was
-/// wrong and then refused the only gesture that could fix it. Nothing about
-/// the trust boundary required that. `/plugin enable` already routes an
-/// unreviewed bundle into the exact-capability review
-/// (`mutate_bundle` in `commands::groups::plugins`) and only flips the
-/// switch once the digest is confirmed, so handing `e` to every row widens
-/// the affordance without widening what runs unreviewed.
-fn plugin_row_toggle(
-    locale: Locale,
-    plugin: &codewhale_plugins::types::LoadedPlugin,
-) -> Option<ExtensionAction> {
-    Some(if plugin.enabled {
-        ExtensionAction::Command {
-            label: tr(locale, MessageId::ExtensionsActionDisable).into_owned(),
-            command: format!("/plugin disable {}", plugin.name()),
-            disposition: RowActionDisposition::InPlace,
-        }
-    } else {
-        ExtensionAction::Command {
-            label: tr(locale, MessageId::ExtensionsActionEnable).into_owned(),
-            command: format!("/plugin enable {}", plugin.name()),
-            disposition: RowActionDisposition::InPlace,
-        }
-    })
-}
-
-/// How a plugin row reads, using the same ladder as [`plugin_row_action`].
-fn plugin_row_tone(plugin: &codewhale_plugins::types::LoadedPlugin) -> ExtensionTone {
-    use codewhale_plugins::host_services::PluginApprover;
-
-    let has_error_diagnostics = plugin.diagnostics.iter().any(|diagnostic| {
-        diagnostic.level == codewhale_plugins::types::PluginDiagnosticLevel::Error
-    });
-    if has_error_diagnostics {
-        ExtensionTone::Failure
-    } else if plugin.active() {
-        if matches!(
-            plugin.approved_by,
-            Some(PluginApprover::Agent(_) | PluginApprover::CommandLine)
-        ) {
-            ExtensionTone::Attention
-        } else {
-            ExtensionTone::Ready
-        }
-    } else if plugin.trusted() {
-        ExtensionTone::Idle
-    } else {
-        ExtensionTone::Attention
-    }
-}
-
-fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
-    let mut by_scope = [Vec::new(), Vec::new(), Vec::new()];
-    for plugin in app.plugin_registry.list() {
-        let scope = match plugin.scope {
-            codewhale_plugins::types::PluginScope::Builtin => 0,
-            codewhale_plugins::types::PluginScope::User => 1,
-            codewhale_plugins::types::PluginScope::Workspace => 2,
-        };
-        let diagnostic_count = plugin.diagnostics.len();
-        let action = plugin_row_action(locale, plugin);
-        let toggle = plugin_row_toggle(locale, plugin);
-        by_scope[scope].push(ExtensionItem {
-            id: plugin.id.as_str().to_string(),
-            tone: plugin_row_tone(plugin),
-            label: escape_review_text(plugin.name(), ReviewTextContext::Plain),
-            description: plugin
-                .manifest
-                .plugin
-                .description
-                .as_deref()
-                .map(|description| escape_review_text(description, ReviewTextContext::Plain))
-                .unwrap_or_else(|| inventory_summary(&plugin.inventory, locale)),
-            state: plugin_row_state(locale, plugin),
-            // An unreviewed bundle's detail line is the one place with room
-            // to say what the review *is*. `trust: not reviewed` restated
-            // the state word and taught nobody anything; the sentence says
-            // what Codewhale withholds and which key ends the wait.
-            detail: if plugin.trusted() {
-                let trust_key = if matches!(
-                    plugin.approved_by,
-                    Some(
-                        codewhale_plugins::host_services::PluginApprover::Agent(_)
-                            | codewhale_plugins::host_services::PluginApprover::CommandLine
-                    )
-                ) {
-                    "not-reviewed"
-                } else {
-                    plugin.trust_status.as_str()
-                };
-                let base_detail = localize(
-                    locale,
-                    MessageId::ExtensionsPluginDetail,
-                    &[
-                        ("inventory", &inventory_summary(&plugin.inventory, locale)),
-                        ("trust", &localized_trust(locale, trust_key)),
-                        (
-                            "compatibility",
-                            &localized_compatibility(locale, plugin.compatibility().as_str()),
-                        ),
-                        ("diagnostics", &diagnostic_count.to_string()),
-                    ],
-                );
-                let extra = plugin_attribution_parts(locale, plugin);
-                if extra.is_empty() {
-                    base_detail
-                } else {
-                    format!("{base_detail} · {}", extra.join(" · "))
-                }
-            } else {
-                format!(
-                    "{} · Enter runs /plugin trust {} to confirm content hash · {}",
-                    tr(locale, MessageId::ExtensionsReviewExplainer),
-                    plugin.name(),
-                    inventory_summary(&plugin.inventory, locale)
-                )
-            },
-            action: Some(action),
-            toggle,
-            remove: None,
-        });
-    }
-    let labels = [
-        (
-            "builtin",
-            tr(locale, MessageId::ExtensionsGroupBuiltIn).into_owned(),
-        ),
-        (
-            "user",
-            tr(locale, MessageId::ExtensionsGroupUser).into_owned(),
-        ),
-        (
-            "workspace",
-            tr(locale, MessageId::ExtensionsGroupWorkspace).into_owned(),
-        ),
-    ];
-    let mut groups = labels
-        .into_iter()
-        .zip(by_scope)
-        .filter(|(_, items)| !items.is_empty())
-        .map(|((id, label), items)| ExtensionGroup {
-            id: id.into(),
-            label,
-            items,
-        })
-        .collect::<Vec<_>>();
-    let problems = app
-        .plugin_registry
-        .diagnostics()
-        .iter()
-        .enumerate()
-        .map(|(index, diagnostic)| ExtensionItem {
-            id: format!("plugin-diagnostic-{index}"),
-            tone: ExtensionTone::Failure,
-            label: diagnostic.code.to_string(),
-            description: diagnostic.message.clone(),
-            state: if diagnostic.level == codewhale_plugins::types::PluginDiagnosticLevel::Error {
-                tr(locale, MessageId::ExtensionsStateInvalid)
-            } else {
-                tr(locale, MessageId::ExtensionsStateWarning)
-            }
-            .into_owned(),
-            detail: diagnostic
-                .path
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| diagnostic.message.clone()),
-            action: Some(ExtensionAction::Command {
-                label: tr(locale, MessageId::ExtensionsActionDiagnose).into_owned(),
-                command: "/plugin validate".into(),
-                disposition: RowActionDisposition::InPlacePager,
-            }),
-            toggle: None,
-            remove: None,
-        })
-        .collect::<Vec<_>>();
-    if !problems.is_empty() {
-        groups.push(ExtensionGroup {
-            id: "problems".into(),
-            label: tr(locale, MessageId::ExtensionsGroupProblems).into_owned(),
-            items: problems,
-        });
-    }
-    ExtensionsTabModel {
-        groups,
-        problem: app.plugin_registry.state_error().map(ToString::to_string),
-    }
-}
-
-fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
-    use codewhale_plugins::marketplace::document::{
-        CatalogInstallResolution, resolve_candidate_install,
-    };
-    let Some(store) = codewhale_plugins::marketplace::store::MarketplaceStore::open(
-        app.plugin_registry.state_path(),
-    ) else {
-        return ExtensionsTabModel {
-            groups: Vec::new(),
-            problem: Some(tr(locale, MessageId::ExtensionsMarketplaceUnavailable).into_owned()),
-        };
-    };
-    let state = match store.load() {
-        Ok(state) => state,
-        Err(error) => {
-            return ExtensionsTabModel {
-                groups: Vec::new(),
-                problem: Some(error),
-            };
-        }
-    };
-    let groups = state
-        .catalogs()
-        .values()
-        .map(|stored| {
-            let catalog = &stored.catalog;
-            ExtensionGroup {
-                id: catalog.id.as_str().to_string(),
-                label: catalog
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| catalog.name.clone()),
-                items: catalog
-                    .candidates
-                    .iter()
-                    .map(|candidate| {
-                        let resolution =
-                            resolve_candidate_install(stored, candidate, &app.plugin_registry);
-                        if let CatalogInstallResolution::AlreadyPresent { plugin, .. } = &resolution
-                        {
-                            // A catalog name match is only occupancy. Show and
-                            // review the actual local bundle, not catalog claims.
-                            return ExtensionItem {
-                                id: candidate.id.as_str().to_string(),
-                                tone: plugin_row_tone(plugin),
-                                label: escape_review_text(plugin.name(), ReviewTextContext::Plain),
-                                description: plugin
-                                    .manifest
-                                    .plugin
-                                    .description
-                                    .as_deref()
-                                    .map(|description| {
-                                        escape_review_text(description, ReviewTextContext::Plain)
-                                    })
-                                    .unwrap_or_default(),
-                                state: if plugin.scope
-                                    == codewhale_plugins::types::PluginScope::Builtin
-                                {
-                                    tr(locale, MessageId::ExtensionsStateFirstParty).into_owned()
-                                } else {
-                                    plugin_row_state(locale, plugin)
-                                },
-                                detail: {
-                                    let path = escape_review_text(
-                                        &plugin.canonical_root.display().to_string(),
-                                        ReviewTextContext::Plain,
-                                    );
-                                    let extra = plugin_attribution_parts(locale, plugin);
-                                    let base = if !plugin.trusted() {
-                                        format!(
-                                            "Staged (disabled until trusted) · Enter runs /plugin trust {} to confirm content hash · {path}",
-                                            plugin.name()
-                                        )
-                                    } else {
-                                        path
-                                    };
-                                    if extra.is_empty() {
-                                        base
-                                    } else {
-                                        format!("{base} · {}", extra.join(" · "))
-                                    }
-                                },
-                                action: Some(plugin_row_action(locale, plugin)),
-                                toggle: None,
-                                remove: None,
-                            };
-                        }
-                        let installable =
-                            matches!(resolution, CatalogInstallResolution::Supported { .. });
-                        ExtensionItem {
-                            id: candidate.id.as_str().to_string(),
-                            tone: ExtensionTone::Attention,
-                            label: candidate
-                                .display_name
-                                .clone()
-                                .unwrap_or_else(|| candidate.name.clone()),
-                            description: candidate.description.clone().unwrap_or_default(),
-                            state: if candidate.has_errors() {
-                                tr(locale, MessageId::ExtensionsStateInvalid)
-                            } else if installable {
-                                tr(locale, MessageId::ExtensionsStateAvailable)
-                            } else {
-                                tr(locale, MessageId::AutomationActionInspect)
-                            }
-                            .into_owned(),
-                            detail: {
-                                let unknown = tr(locale, MessageId::CmdCostUnknownValue);
-                                let base = localize(
-                                    locale,
-                                    MessageId::ExtensionsMarketplaceDetail,
-                                    &[
-                                        (
-                                            "publisher",
-                                            candidate
-                                                .provenance
-                                                .publisher
-                                                .as_deref()
-                                                .unwrap_or(unknown.as_ref()),
-                                        ),
-                                        (
-                                            "tier",
-                                            &localized_tier(
-                                                locale,
-                                                candidate.provenance.tier.as_str(),
-                                            ),
-                                        ),
-                                        ("installable", &localized_bool(locale, installable)),
-                                    ],
-                                );
-                                if installable {
-                                    format!(
-                                        "{base} · Enter stages disabled; confirm content hash with /plugin trust {}",
-                                        candidate.name
-                                    )
-                                } else {
-                                    base
-                                }
-                            },
-                            action: if installable {
-                                Some(ExtensionAction::Command {
-                                    label: tr(locale, MessageId::ExtensionsActionAdd).into_owned(),
-                                    command: format!(
-                                        "/plugin marketplace install {} {}",
-                                        catalog.id.as_str(),
-                                        candidate.name
-                                    ),
-                                    disposition: RowActionDisposition::InPlace,
-                                })
-                            } else {
-                                Some(ExtensionAction::Status {
-                                    label: tr(locale, MessageId::PickerActionUnavailable)
-                                        .into_owned(),
-                                })
-                            },
-                            toggle: None,
-                            remove: None,
-                        }
-                    })
-                    .collect(),
-            }
-        })
-        .collect();
-    ExtensionsTabModel {
-        groups,
-        problem: None,
     }
 }
 
@@ -1404,7 +705,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
         |config| config.servers.keys().cloned().collect::<BTreeSet<_>>(),
     );
     let total = names.len();
-    let items: Vec<_> = names
+    let mut items: Vec<_> = names
         .into_iter()
         .map(|name| {
             let observed = snapshot
@@ -1654,6 +955,19 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
             }
         })
         .collect();
+    if let Some(configured) = configured.as_ref() {
+        let skipped = crate::mcp_cli::skipped_mcp_servers(
+            &app.mcp_config_path,
+            &app.workspace,
+            app.plugin_registry.as_ref(),
+            configured,
+        );
+        items.extend(
+            skipped
+                .into_iter()
+                .map(|server| skipped_mcp_item(server, locale)),
+        );
+    }
     let groups = if items.is_empty() && configured.is_some() {
         vec![ExtensionGroup {
             id: "mcp-start".into(),
@@ -1693,6 +1007,28 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
     }
 }
 
+fn skipped_mcp_item(
+    server: codewhale_engine::mcp::McpServerSnapshot,
+    locale: Locale,
+) -> ExtensionItem {
+    let reason = server.error.unwrap_or_default();
+    ExtensionItem {
+        id: reason.clone(),
+        label: server.name,
+        tone: if server.enabled {
+            ExtensionTone::Failure
+        } else {
+            ExtensionTone::Idle
+        },
+        description: String::new(),
+        state: tr(locale, MessageId::ExtensionsStateRejected).into_owned(),
+        detail: reason,
+        action: None,
+        toggle: None,
+        remove: None,
+    }
+}
+
 /// Group id of the `/mcp` rows whose one action is a login.
 const MCP_LOGIN_GROUP_ID: &str = "login";
 
@@ -1722,7 +1058,7 @@ fn mcp_groups(locale: Locale, items: Vec<ExtensionItem>) -> Vec<ExtensionGroup> 
     // that were actually failing.
     let (attention, healthy): (Vec<_>, Vec<_>) = rest.into_iter().partition(|item| {
         matches!(item.tone, ExtensionTone::Attention | ExtensionTone::Failure)
-            && item.action.as_ref().is_some_and(|a| a.command().is_some())
+            && item.action.as_ref().is_none_or(|a| a.command().is_some())
     });
     [
         (
@@ -2083,6 +1419,9 @@ impl ExtensionsView {
         let details = tr(self.locale, MessageId::CtxMenuOpenDetails).into_owned();
         let mut entries = Vec::new();
         match &item.action {
+            Some(ExtensionAction::SwitchTab { label, .. }) => {
+                entries.push(entry(sentence_case(label), ExtensionMenuVerb::Activate).primary());
+            }
             Some(ExtensionAction::Command { label, .. }) => {
                 entries.push(entry(sentence_case(label), ExtensionMenuVerb::Activate).primary());
                 entries.push(entry(details, ExtensionMenuVerb::Details));
@@ -2133,7 +1472,7 @@ impl ExtensionsView {
                 let item = self.selected_item()?;
                 ViewAction::Emit(ViewEvent::OpenTextPager {
                     title: item.label.clone(),
-                    content: format!("{}\n\n{}\n\n{}", item.state, item.description, item.detail),
+                    content: item_details(item),
                 })
             }
             // Confirmed in the menu; the command's own result is the receipt.
@@ -2187,9 +1526,15 @@ impl ExtensionsView {
                         })
                     }
                 },
+                Some(ExtensionAction::SwitchTab { tab, .. }) => {
+                    let tab = *tab;
+                    self.query.clear();
+                    self.set_tab(tab);
+                    ViewAction::None
+                }
                 _ => ViewAction::Emit(ViewEvent::OpenTextPager {
                     title: item.label.clone(),
-                    content: format!("{}\n\n{}\n\n{}", item.state, item.description, item.detail),
+                    content: item_details(item),
                 }),
             },
             Some(VisibleEntry::Problem(problem)) => ViewAction::Emit(ViewEvent::OpenTextPager {
@@ -2256,14 +1601,12 @@ impl ExtensionsView {
                 MessageId::ExtensionsGroupStatus,
                 &[("count", &group.items.len().to_string())],
             ),
-            Some(VisibleEntry::Item(_, item)) => {
-                let action = item
-                    .action
-                    .as_ref()
-                    .map(|action| format!(" · {}", action.label()))
-                    .unwrap_or_default();
-                format!("{} · {}{action} · {}", item.label, item.state, item.detail)
-            }
+            Some(VisibleEntry::Item(_, item)) => [&item.label, &item.state, &item.detail]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" · "),
             Some(VisibleEntry::Problem(problem)) => problem.to_string(),
             Some(VisibleEntry::Empty) | None => self.empty_message(),
         }
@@ -2280,6 +1623,15 @@ impl ExtensionsView {
             )
         }
     }
+}
+
+fn item_details(item: &ExtensionItem) -> String {
+    [&item.state, &item.description, &item.detail]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn item_matches(item: &ExtensionItem, query: &str) -> bool {
@@ -2536,29 +1888,34 @@ impl ModalView for ExtensionsView {
         let spacious = body.height >= 16;
         let status_lines: Vec<Line<'static>> = if spacious && self.pending_remove.is_none() {
             match self.selected_item() {
-                Some(item) => vec![
-                    Line::from(vec![
-                        Span::styled(
-                            item.label.clone(),
-                            Style::default()
-                                .fg(palette::TEXT_PRIMARY)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(" · ", Style::default().fg(border_color)),
-                        Span::styled(
+                Some(item) => {
+                    let mut heading = vec![Span::styled(
+                        item.label.clone(),
+                        Style::default()
+                            .fg(palette::TEXT_PRIMARY)
+                            .add_modifier(Modifier::BOLD),
+                    )];
+                    if !item.state.is_empty() {
+                        heading.push(Span::styled(" · ", Style::default().fg(border_color)));
+                        heading.push(Span::styled(
                             item.state.clone(),
                             Style::default().fg(item.tone.ink().color(&self.theme)),
-                        ),
-                    ]),
-                    Line::from(Span::styled(
-                        item.description.clone(),
-                        Style::default().fg(palette::TEXT_SOFT),
-                    )),
-                    Line::from(Span::styled(
-                        item.detail.clone(),
-                        Style::default().fg(palette::TEXT_MUTED),
-                    )),
-                ],
+                        ));
+                    }
+                    let mut lines = vec![Line::from(heading)];
+                    for (text, ink) in [
+                        (&item.description, palette::TEXT_SOFT),
+                        (&item.detail, palette::TEXT_MUTED),
+                    ] {
+                        if !text.is_empty() {
+                            lines.push(Line::from(Span::styled(
+                                text.clone(),
+                                Style::default().fg(ink),
+                            )));
+                        }
+                    }
+                    lines
+                }
                 None => vec![Line::from(Span::styled(
                     self.selected_status(),
                     Style::default().fg(palette::TEXT_MUTED),
@@ -2757,19 +2114,10 @@ impl ModalView for ExtensionsView {
                         }
                     };
                     parts.push((format!("{dot} "), Some(item.tone.ink())));
-                    if let Some(action) = item.action.as_ref() {
-                        parts.push((
-                            format!("{} · ", action.label()),
-                            Some(match action {
-                                ExtensionAction::Command { .. } => {
-                                    codewhale_palette::ChromeInk::Identity
-                                }
-                                ExtensionAction::Status { .. } => item.tone.ink(),
-                            }),
-                        ));
-                    }
                     parts.push((item.label.clone(), None));
-                    parts.push((format!(" · {}", item.state), Some(item.tone.ink())));
+                    if !item.state.is_empty() {
+                        parts.push((format!(" · {}", item.state), Some(item.tone.ink())));
+                    }
                 }
                 VisibleEntry::Problem(problem) => parts.push((
                     format!("! {problem}"),
@@ -2825,7 +2173,7 @@ impl ModalView for ExtensionsView {
             Some(VisibleEntry::Item(_, item)) => Some(
                 item.action
                     .as_ref()
-                    .filter(|action| action.command().is_some())
+                    .filter(|action| !matches!(action, ExtensionAction::Status { .. }))
                     .map_or_else(
                         || tr(self.locale, MessageId::AutomationActionInspect).into_owned(),
                         |action| action.label().to_string(),
@@ -2916,1483 +2264,4 @@ fn sentence_case(label: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use codewhale_engine::mcp::McpRecoveryKind;
-
-    #[test]
-    fn passive_rows_open_details_without_recovery_or_mutation() {
-        let mut view = view_on_item(ExtensionAction::Status {
-            label: "connected".into(),
-        });
-        let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) =
-            view.activate_selected()
-        else {
-            panic!("a passive inventory row must have useful details");
-        };
-        assert_eq!(title, "row");
-        assert!(content.contains("state"));
-        assert!(view.pending_remove.is_none());
-    }
-
-    fn observed_row(
-        name: &str,
-        enabled: bool,
-        connected: bool,
-        error: Option<&str>,
-        auth_required: bool,
-    ) -> codewhale_engine::mcp::McpServerSnapshot {
-        codewhale_engine::mcp::McpServerSnapshot {
-            name: name.into(),
-            enabled,
-            required: false,
-            transport: "stdio".into(),
-            command_or_url: format!("{name}-mcp"),
-            connect_timeout: 5,
-            execute_timeout: 5,
-            read_timeout: 5,
-            connected,
-            error: error.map(str::to_string),
-            auth_required,
-            capability_metadata: if connected {
-                codewhale_engine::mcp::McpServerCapabilityMetadata::LegacyFallback
-            } else {
-                codewhale_engine::mcp::McpServerCapabilityMetadata::NotObserved
-            },
-            tools: Vec::new(),
-            resources: Vec::new(),
-            prompts: Vec::new(),
-        }
-    }
-
-    /// The founder's Extensions > MCP screen listed eight servers under
-    /// "Needs attention", six of them "reconnect · configured". Each row now
-    /// reads the state the engine's pool actually has, offers the action
-    /// that state needs, and only broken or waiting rows need attention.
-    #[test]
-    fn mcp_rows_show_real_state_with_the_action_that_state_needs() {
-        let _env = crate::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-            .registry_for_workspace(root.path());
-        let mut app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(root.path()),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        app.mcp_config_path = root.path().join("mcp.json");
-        std::fs::write(
-            &app.mcp_config_path,
-            r#"{"servers":{
-                "github":{"command":"github-mcp"},
-                "playwright":{"command":"npx"},
-                "stripe":{"url":"https://mcp.stripe.com"},
-                "aws":{"command":"uvx"},
-                "linear":{"url":"https://mcp.linear.app/mcp","disabled":true,"enabled":false},
-                "chrome-devtools":{"command":"npx"}
-            }}"#,
-        )
-        .unwrap();
-        app.mcp_snapshot = Some(codewhale_engine::mcp::McpManagerSnapshot {
-            config_path: app.mcp_config_path.clone(),
-            config_exists: true,
-            reload_required: false,
-            servers: vec![
-                observed_row("github", true, true, None, false),
-                // Lazy boot never started it.
-                observed_row("playwright", true, false, None, false),
-                observed_row("stripe", true, false, Some("HTTP 401 Unauthorized"), true),
-                observed_row(
-                    "aws",
-                    true,
-                    false,
-                    Some("MCP server 'aws' rejected initialize (command `uvx`): -32602"),
-                    false,
-                ),
-                // Disabled in the file since this snapshot was taken.
-                observed_row("linear", true, false, None, false),
-                observed_row("chrome-devtools", true, false, None, false),
-            ],
-        });
-        app.mcp_retries.push(crate::tui::app::PendingMcpRetry {
-            server: "chrome-devtools".into(),
-            queued: true,
-            result: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        });
-
-        let model = mcp_model(&app, Locale::En);
-        let row = |name: &str| {
-            model
-                .groups
-                .iter()
-                .flat_map(|group| {
-                    group
-                        .items
-                        .iter()
-                        .map(move |item| (group.id.as_str(), item))
-                })
-                .find(|(_, item)| item.id == name)
-                .unwrap_or_else(|| panic!("row {name}"))
-        };
-        let command = |item: &ExtensionItem| {
-            item.action
-                .as_ref()
-                .and_then(ExtensionAction::command)
-                .map(str::to_string)
-        };
-
-        let (group, github) = row("github");
-        assert_eq!((group, github.state.as_str()), ("servers", "connected"));
-        assert_eq!(command(github), None);
-
-        // Lazy boot has not needed it: the row says so and says what happens
-        // next, not "not started" over a row of zero counts.
-        let (group, playwright) = row("playwright");
-        assert_eq!(
-            (group, playwright.state.as_str()),
-            ("servers", "not connected")
-        );
-        assert_eq!(playwright.description, "stdio");
-        assert!(
-            playwright
-                .detail
-                .ends_with("Not connected in this session yet. Connects when a tool is needed, or connect it now."),
-            "{}",
-            playwright.detail
-        );
-        assert!(
-            !playwright.detail.contains("tools: 0"),
-            "{}",
-            playwright.detail
-        );
-        assert_eq!(playwright.tone, ExtensionTone::Idle);
-        assert_eq!(
-            command(playwright).as_deref(),
-            Some("/mcp retry playwright")
-        );
-        assert_eq!(
-            playwright.action.as_ref().map(ExtensionAction::label),
-            Some("connect")
-        );
-
-        let (group, stripe) = row("stripe");
-        assert_eq!(group, MCP_LOGIN_GROUP_ID);
-        assert_eq!(command(stripe).as_deref(), Some("/mcp login stripe"));
-
-        let (group, aws) = row("aws");
-        assert_eq!((group, aws.state.as_str()), ("attention", "error"));
-        assert_eq!(aws.tone, ExtensionTone::Failure);
-        assert!(aws.detail.contains("rejected initialize"), "{}", aws.detail);
-
-        let (group, linear) = row("linear");
-        assert_eq!((group, linear.state.as_str()), ("servers", "disabled"));
-        assert_eq!(command(linear).as_deref(), Some("/mcp enable linear"));
-
-        let (_, chrome) = row("chrome-devtools");
-        assert_eq!(chrome.state, "queued");
-        assert_eq!(
-            command(chrome),
-            None,
-            "a pending retry is not offered twice"
-        );
-    }
-
-    #[test]
-    fn empty_mcp_opens_suggestions_without_installing_and_skills_manage_does_not_loop() {
-        let _env = crate::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-            .registry_for_workspace(root.path());
-        let app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(root.path()),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        let model = mcp_model(&app, Locale::En);
-        assert_eq!(model.groups.len(), 1);
-        assert_eq!(model.groups[0].label, "No MCP servers configured");
-        let item = &model.groups[0].items[0];
-        assert!(item.toggle.is_none() && item.remove.is_none());
-        assert!(
-            matches!(item.action.as_ref(), Some(ExtensionAction::Command {
-            command, disposition: RowActionDisposition::InPlacePager, ..
-        }) if command == "/mcp recommendations")
-        );
-        let skills = skills_model(&app, Locale::En);
-        for item in skills.groups.iter().flat_map(|group| &group.items) {
-            assert_eq!(
-                item.action.as_ref().and_then(ExtensionAction::command),
-                Some("/skills manage")
-            );
-        }
-        let mut snapshot = ExtensionsSnapshot::default();
-        snapshot.tabs[ExtensionsTab::Mcp.index()] = model;
-        let mut view =
-            ExtensionsView::from_snapshot_with_locale(snapshot, ExtensionsTab::Mcp, Locale::En);
-        assert_eq!(view.selected[ExtensionsTab::Mcp.index()], 1);
-        assert!(
-            matches!(view.activate_selected(), ViewAction::Emit(ViewEvent::ExecutePanelCommand {
-            command, pager_title: Some(_)
-        }) if command == "/mcp recommendations")
-        );
-    }
-
-    /// Tab widths are display cells: a two-cell CJK label measured in chars
-    /// clipped its own text and let the next tab paint over it, and the hit
-    /// rect covered the wrong cells.
-    #[test]
-    fn wide_tab_labels_get_their_full_cell_width_and_matching_hit_rects() {
-        let view = ExtensionsView::from_snapshot_with_locale(
-            ExtensionsSnapshot::default(),
-            ExtensionsTab::Hooks,
-            Locale::ZhHans,
-        );
-        let area = Rect::new(0, 0, 100, 24);
-        let mut buf = Buffer::empty(area);
-        view.render(area, &mut buf);
-        let tabs = view.hits.borrow().tabs.clone();
-        assert_eq!(tabs.len(), ExtensionsTab::ALL.len());
-        let mut next_x = tabs[0].0.x;
-        for (rect, tab) in tabs {
-            let label = tab.label(Locale::ZhHans);
-            assert_eq!(
-                usize::from(rect.width),
-                UnicodeWidthStr::width(label.as_str()) + 2,
-                "{tab:?} hit rect must match its painted width"
-            );
-            assert_eq!(
-                rect.x, next_x,
-                "{tab:?} must start where the previous tab ended"
-            );
-            next_x = rect.right();
-            // Read the row as a terminal shows it: a wide glyph covers the
-            // cell after it.
-            let mut painted = String::new();
-            let mut x = rect.x;
-            while x < rect.right() {
-                let symbol = buf[(x, rect.y)].symbol();
-                painted.push_str(symbol);
-                x += u16::try_from(UnicodeWidthStr::width(symbol).max(1)).unwrap_or(1);
-            }
-            assert!(
-                painted.contains(label.as_str()),
-                "{tab:?} label {label:?} clipped: {painted:?}"
-            );
-        }
-    }
-
-    fn painted_text(buf: &Buffer, area: Rect) -> String {
-        let mut text = String::new();
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                text.push_str(buf[(x, y)].symbol());
-            }
-            text.push('\n');
-        }
-        text
-    }
-
-    #[test]
-    fn extensions_screen_is_titled_plugins_with_filter_labels() {
-        for (width, height) in [(80, 24), (120, 32)] {
-            let view = ExtensionsView::from_snapshot_with_locale(
-                ExtensionsSnapshot::default(),
-                ExtensionsTab::Plugins,
-                Locale::En,
-            );
-            let area = Rect::new(0, 0, width, height);
-            let mut buf = Buffer::empty(area);
-            view.render(area, &mut buf);
-            let text = painted_text(&buf, area);
-            assert!(text.contains("Plugins"), "{width}x{height}: {text}");
-            for label in [
-                "Hooks",
-                "Installed",
-                "Marketplace",
-                "Skills",
-                "Connectors",
-                "Command",
-            ] {
-                assert!(
-                    text.contains(label),
-                    "{width}x{height} is missing the {label} filter: {text}"
-                );
-            }
-            assert!(!text.contains("Extensions"), "{width}x{height}: {text}");
-        }
-    }
-
-    #[test]
-    fn every_pack_keeps_every_painted_filter_whole_and_the_active_one_in_view() {
-        for locale in Locale::shipped_complete() {
-            let compact = format!(
-                " {} ",
-                tr(*locale, MessageId::ExtensionsTabMarketplaceCompact)
-            );
-            for width in [40u16, 60, 80] {
-                for active in ExtensionsTab::ALL {
-                    let view = ExtensionsView::from_snapshot_with_locale(
-                        ExtensionsSnapshot::default(),
-                        active,
-                        *locale,
-                    );
-                    let area = Rect::new(0, 0, width, 24);
-                    let mut buf = Buffer::empty(area);
-                    view.render(area, &mut buf);
-                    let tabs = view.hits.borrow().tabs.clone();
-                    assert!(
-                        tabs.iter().any(|(_, tab)| *tab == active),
-                        "{} at {width}: the active {active:?} filter is not painted",
-                        locale.tag()
-                    );
-                    if width == 80 {
-                        assert_eq!(tabs.len(), ExtensionsTab::ALL.len(), "{}", locale.tag());
-                    }
-                    for (rect, tab) in tabs {
-                        let full = format!(" {} ", tab.label(*locale));
-                        let mut painted = String::new();
-                        let mut x = rect.x;
-                        while x < rect.right() {
-                            let symbol = buf[(x, rect.y)].symbol();
-                            painted.push_str(symbol);
-                            x += u16::try_from(UnicodeWidthStr::width(symbol).max(1)).unwrap_or(1);
-                        }
-                        assert!(
-                            painted == full
-                                || (tab == ExtensionsTab::Marketplace && painted == compact),
-                            "{} at {width}: {tab:?} is clipped: {painted:?}",
-                            locale.tag()
-                        );
-                        assert!(rect.right() < area.right(), "{} at {width}", locale.tag());
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn workbench_extension_hover_preserves_selection_and_small_resize_clears_targets() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "enable".into(),
-            command: "/plugin enable demo".into(),
-            disposition: RowActionDisposition::InPlace,
-        });
-        let area = Rect::new(0, 0, 80, 24);
-        let mut buf = Buffer::empty(area);
-        view.render(area, &mut buf);
-        let (hit, row) = view.hits.borrow().rows[0];
-        let selected = view.selected;
-        view.handle_mouse(MouseEvent {
-            kind: MouseEventKind::Moved,
-            column: hit.x,
-            row: hit.y,
-            modifiers: KeyModifiers::NONE,
-        });
-        assert_eq!(view.hovered_row, Some(row));
-        assert_eq!(view.selected, selected);
-        view.render(area, &mut buf);
-        assert_eq!(buf[(hit.right() - 1, hit.y)].bg, palette::SURFACE_ELEVATED);
-        let tiny = Rect::new(0, 0, 20, 4);
-        view.render(tiny, &mut Buffer::empty(tiny));
-        assert!(view.hits.borrow().rows.is_empty());
-        assert!(view.hits.borrow().tabs.is_empty());
-    }
-
-    #[test]
-    fn a_plugin_contributed_server_is_not_mutable_from_this_panel() {
-        // The row's name is synthesized and never appears in the config file
-        // `/mcp remove` resolves against, so the gesture could only ever 404.
-        let owned = BTreeSet::from(["github".to_string(), "playwright".to_string()]);
-        assert!(mcp_row_is_mutable(Some(&owned), "github"));
-        assert!(!mcp_row_is_mutable(
-            Some(&owned),
-            "plugin-25-codewhale-account-plugins-codewhale-plugins"
-        ));
-    }
-
-    #[test]
-    fn an_unreadable_config_keeps_the_gestures_rather_than_withdrawing_them() {
-        assert!(mcp_row_is_mutable(None, "anything"));
-    }
-
-    /// The founder's report, as a test: `computer-use` is installed disabled and
-    /// never reviewed, and the panel said `disabled` while offering no way
-    /// to enable it — "computer use is disabled but i can't enable it. tf?".
-    /// The row must now say what stands in the way and carry the switch.
-    #[test]
-    fn an_installed_bundle_says_what_it_needs_and_carries_a_switch() {
-        let _env = crate::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let plugin_dir = root.path().join("plugins/computer-use");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(
-            root.path().join("plugins"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
-        )
-        .unwrap();
-        let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-            .registry_for_workspace(root.path());
-        let app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(root.path()),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        let plugin = app.plugin_registry.get("computer-use").unwrap();
-        assert!(!plugin.enabled && !plugin.trusted(), "fixture precondition");
-
-        let model = plugins_model(&app, Locale::En);
-        let row = model
-            .groups
-            .iter()
-            .flat_map(|group| group.items.iter())
-            .find(|row| row.label == "computer-use")
-            .expect("installed row");
-
-        // Both halves of the truth, in words a person uses for a switch.
-        assert_eq!(row.state, "off · needs review", "state: {}", row.state);
-        // The switch is offered even though the bundle is unreviewed:
-        // `/plugin enable` routes through the capability review itself.
-        assert!(
-            matches!(
-                &row.toggle,
-                Some(ExtensionAction::Command { command, .. })
-                    if command == "/plugin enable computer-use"
-            ),
-            "toggle: {:?}",
-            row.toggle
-        );
-        // And the verb on Enter is a verb, not the noun "inspect".
-        assert!(
-            matches!(
-                &row.action,
-                Some(ExtensionAction::Command { label, command, .. })
-                    if label == "review" && command == "/plugin trust computer-use"
-            ),
-            "action: {:?}",
-            row.action
-        );
-        assert!(
-            row.detail
-                .contains("only after you review exactly what it can do"),
-            "detail must explain the review, got: {}",
-            row.detail
-        );
-    }
-
-    /// Space is the switch, on the row the founder could not turn on.
-    #[test]
-    fn space_runs_the_selected_rows_switch() {
-        let _env = crate::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let plugin_dir = root.path().join("plugins/computer-use");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(
-            root.path().join("plugins"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
-        )
-        .unwrap();
-        let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-            .registry_for_workspace(root.path());
-        let app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(root.path()),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        let mut view = ExtensionsView::new(&app, ExtensionsTab::Plugins);
-        assert_eq!(
-            view.selected_item().map(|item| item.label.as_str()),
-            Some("agent-teams"),
-            "the Plugins tab lists the bundled Agent Teams plugin first"
-        );
-        for _ in 0..4 {
-            if view.selected_item().map(|item| item.label.as_str()) == Some("computer-use") {
-                break;
-            }
-            let _ = view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        }
-        assert_eq!(
-            view.selected_item().map(|item| item.label.as_str()),
-            Some("computer-use"),
-            "navigating down selects the installed row"
-        );
-        let action = view.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert!(
-            matches!(
-                action,
-                ViewAction::Emit(ViewEvent::ExecutePanelCommand { ref command, .. })
-                    if command == "/plugin enable computer-use"
-            ),
-            "Space must run the row's switch, got {action:?}"
-        );
-    }
-
-    #[test]
-    fn marketplace_installed_bundle_uses_local_metadata_and_review_action() {
-        let _env = crate::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let plugin_dir = root.path().join("plugins/computer-use");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(
-            root.path().join("plugins"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
-        )
-        .unwrap();
-        let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-            .registry_for_workspace(root.path());
-        let app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(root.path()),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        let model = marketplace_model(&app, Locale::En);
-        let group = model
-            .groups
-            .iter()
-            .find(|group| group.id == "codewhale")
-            .unwrap();
-        let row = group
-            .items
-            .iter()
-            .find(|row| row.label == "computer-use")
-            .unwrap();
-        let installed = app.plugin_registry.get("computer-use").unwrap();
-        assert_eq!(
-            row.description,
-            installed
-                .manifest
-                .plugin
-                .description
-                .clone()
-                .unwrap_or_default()
-        );
-        assert_eq!(row.state, plugin_row_state(Locale::En, installed));
-        // The exact-content review stacks on the panel so the confirmed
-        // digest lands on a row that then re-reads its trust state.
-        assert!(
-            matches!(&row.action, Some(ExtensionAction::Command { command, disposition: RowActionDisposition::InPlace, .. }) if command == "/plugin trust computer-use")
-        );
-        assert!(!installed.trusted());
-        assert!(!installed.enabled);
-        assert!(
-            group.items.iter().any(|row| matches!(
-                &row.action,
-                Some(ExtensionAction::Command { command, .. })
-                    if command == "/plugin marketplace install codewhale whalewiki"
-            )),
-            "an absent catalog bundle should still offer installation"
-        );
-        assert!(
-            row.detail.contains("Staged (disabled until trusted)")
-                && row.detail.contains("/plugin trust computer-use")
-                && row.detail.contains("content hash"),
-            "staged untrusted marketplace row must surface /plugin trust hash confirmation: {}",
-            row.detail
-        );
-        let installable_row = group
-            .items
-            .iter()
-            .find(|item| {
-                matches!(
-                    &item.action,
-                    Some(ExtensionAction::Command { command, .. })
-                        if command == "/plugin marketplace install codewhale whalewiki"
-                )
-            })
-            .expect("installable marketplace row");
-        assert!(
-            installable_row.detail.contains("Enter stages disabled")
-                && installable_row.detail.contains("/plugin trust whalewiki"),
-            "available marketplace row must explain staged install and /plugin trust hash step: {}",
-            installable_row.detail
-        );
-        let plugins_tab = plugins_model(&app, Locale::En);
-        let untrusted_plugin_row = plugins_tab
-            .groups
-            .iter()
-            .flat_map(|g| &g.items)
-            .find(|item| item.label == "computer-use")
-            .expect("untrusted plugin row");
-        assert!(
-            untrusted_plugin_row
-                .detail
-                .contains("/plugin trust computer-use")
-                && untrusted_plugin_row.detail.contains("content hash"),
-            "untrusted plugin row must surface /plugin trust hash confirmation: {}",
-            untrusted_plugin_row.detail
-        );
-    }
-
-    #[test]
-    fn mcp_item_action_for_stale_oauth_is_login() {
-        let recovery = codewhale_engine::mcp::mcp_recovery_kind(
-            true,
-            true,
-            false,
-            Some("401 Unauthorized"),
-            true,
-        )
-        .expect("stale oauth needs recovery");
-        assert_eq!(recovery, McpRecoveryKind::Reauth);
-        assert_eq!(recovery.slash_command("github"), "/mcp login github");
-        assert_eq!(tr(Locale::En, recovery.label_key()).as_ref(), "re-auth");
-    }
-
-    #[test]
-    fn a_healthy_server_offers_no_recovery_action() {
-        // Founder live-test: "even the ones that are connected say diagnose
-        // lol". Enabled, inspected, connected and erroring on nothing is not
-        // a state anything repairs.
-        assert_eq!(
-            codewhale_engine::mcp::mcp_recovery_kind(true, true, true, None, false),
-            None
-        );
-    }
-
-    #[test]
-    fn mcp_item_action_for_disconnected_server_is_reconnect() {
-        let recovery = codewhale_engine::mcp::mcp_recovery_kind(true, true, false, None, false)
-            .expect("a disconnected server needs recovery");
-        assert_eq!(recovery, McpRecoveryKind::Reconnect);
-        // The row names one server, so the command it runs must name it too:
-        // reloading all of them leaves the row the user aimed at still pending
-        // when the list returns, which reads as the key doing nothing.
-        assert_eq!(
-            recovery.slash_command("playwright"),
-            "/mcp retry playwright"
-        );
-        assert_eq!(tr(Locale::En, recovery.label_key()).as_ref(), "reconnect");
-    }
-
-    /// Four distinct tones, four distinct inks, and none of them read out of
-    /// a localized string — a screen that only colours correctly in English
-    /// is not coloured.
-    #[test]
-    fn every_tone_paints_a_distinct_ink() {
-        use codewhale_palette::ChromeInk;
-        let theme = codewhale_palette::ThemeId::Whale.ui_theme();
-        let inks: Vec<ChromeInk> = [
-            ExtensionTone::Ready,
-            ExtensionTone::Attention,
-            ExtensionTone::Failure,
-            ExtensionTone::Idle,
-        ]
-        .into_iter()
-        .map(ExtensionTone::ink)
-        .collect();
-        let colors: std::collections::BTreeSet<String> = inks
-            .iter()
-            .map(|ink| format!("{:?}", ink.color(&theme)))
-            .collect();
-        assert_eq!(
-            colors.len(),
-            4,
-            "each tone must be visually separable: {inks:?}"
-        );
-        assert_eq!(ExtensionTone::default(), ExtensionTone::Idle);
-    }
-
-    #[test]
-    fn extensions_search_consumes_paste_while_focused() {
-        let mut stack = crate::tui::views::ViewStack::new();
-        stack.push(ExtensionsView::from_snapshot_with_locale(
-            ExtensionsSnapshot::default(),
-            ExtensionsTab::Skills,
-            Locale::En,
-        ));
-        assert!(!stack.handle_paste("outside search"));
-
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        stack.handle_key(key(KeyCode::Char('/')));
-        stack.handle_key(key(KeyCode::Char('n')));
-        assert!(stack.handle_paste("eedle\r\n"));
-
-        let mut modal = stack.pop().unwrap();
-        let view = modal.as_any_mut().downcast_mut::<ExtensionsView>().unwrap();
-        assert_eq!(view.query, "needle");
-    }
-
-    /// The grokbuild grammar: Tab / Shift+Tab move across the tab bar, even
-    /// mid-search, and the query rides along to the new tab.
-    #[test]
-    fn tab_switches_tabs_and_keeps_the_search_query() {
-        use crate::tui::views::ModalView;
-        let mut view = ExtensionsView::from_snapshot_with_locale(
-            ExtensionsSnapshot::default(),
-            ExtensionsTab::Plugins,
-            Locale::En,
-        );
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        view.handle_key(key(KeyCode::Char('/')));
-        view.handle_key(key(KeyCode::Char('g')));
-        assert_eq!(view.focus, ExtensionsFocus::Search);
-
-        view.handle_key(key(KeyCode::Tab));
-        assert_eq!(view.active_tab, ExtensionsTab::Marketplace);
-        assert_eq!(view.query, "g", "the query carries over to the new tab");
-
-        view.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
-        assert_eq!(view.active_tab, ExtensionsTab::Plugins);
-        view.handle_key(key(KeyCode::BackTab));
-        assert_eq!(view.active_tab, ExtensionsTab::Hooks);
-
-        // Wraps: the last tab's next is the first.
-        view.set_tab(ExtensionsTab::Mcp);
-        view.handle_key(key(KeyCode::Tab));
-        assert_eq!(view.active_tab, ExtensionsTab::Command);
-        view.handle_key(key(KeyCode::Tab));
-        assert_eq!(view.active_tab, ExtensionsTab::Hooks);
-    }
-
-    fn mcp_row(name: &str, state: &str, detail: &str, action: ExtensionAction) -> ExtensionItem {
-        ExtensionItem {
-            id: name.into(),
-            label: name.into(),
-            description: String::new(),
-            state: state.into(),
-            tone: ExtensionTone::Attention,
-            detail: detail.into(),
-            action: Some(action),
-            toggle: None,
-            remove: None,
-        }
-    }
-
-    fn login_row(name: &str) -> ExtensionItem {
-        mcp_row(
-            name,
-            &crate::tui::session_boot::mcp_auth_required_state_label(Locale::En),
-            "401 Unauthorized: the session is no longer accepted",
-            ExtensionAction::Command {
-                label: "re-auth".into(),
-                command: McpRecoveryKind::Reauth.slash_command(name),
-                disposition: RowActionDisposition::LeavePanel,
-            },
-        )
-    }
-
-    /// The founder's receipt (#5926): seven OAuth servers whose login
-    /// expired and one that really failed. The expired logins lead in their
-    /// own group with the login command on the row; the real failure keeps
-    /// its reason; the connected server sorts last.
-    #[test]
-    fn mcp_rows_list_expired_logins_first_then_failures_with_their_reason() {
-        let rows = vec![
-            mcp_row(
-                "alpha",
-                "connected",
-                "3 tools",
-                ExtensionAction::Status {
-                    label: "connected".into(),
-                },
-            ),
-            mcp_row(
-                "supabase",
-                "error",
-                "OAuth token refresh failed: Failed to parse server response",
-                ExtensionAction::Command {
-                    label: "diagnose".into(),
-                    command: McpRecoveryKind::Diagnose.slash_command("supabase"),
-                    disposition: RowActionDisposition::InPlace,
-                },
-            ),
-            login_row("slack"),
-            login_row("stripe"),
-        ];
-        let groups = mcp_groups(Locale::En, rows);
-        let shape: Vec<(&str, Vec<&str>)> = groups
-            .iter()
-            .map(|group| {
-                (
-                    group.id.as_str(),
-                    group.items.iter().map(|item| item.label.as_str()).collect(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            shape,
-            vec![
-                ("login", vec!["slack", "stripe"]),
-                ("attention", vec!["supabase"]),
-                ("servers", vec!["alpha"]),
-            ]
-        );
-        assert_eq!(groups[0].label, "Needs login");
-        assert_eq!(groups[1].label, "Needs attention");
-        let slack = &groups[0].items[0];
-        assert_eq!(
-            slack.action.as_ref().and_then(ExtensionAction::command),
-            Some("/mcp login slack")
-        );
-        assert!(!slack.state.contains("failed"), "{}", slack.state);
-        assert_eq!(
-            groups[1].items[0].detail,
-            "OAuth token refresh failed: Failed to parse server response"
-        );
-    }
-
-    /// Opening `/mcp` lands on the first server that needs a login, so Enter
-    /// is the login key, not a fold of the group heading. A tab without a
-    /// login group but no items keeps the empty-state selection.
-    #[test]
-    fn mcp_tab_opens_on_the_first_login_row() {
-        let mut snapshot = ExtensionsSnapshot::default();
-        snapshot.tabs[ExtensionsTab::Mcp.index()] = ExtensionsTabModel {
-            groups: mcp_groups(Locale::En, vec![login_row("slack"), login_row("stripe")]),
-            problem: None,
-        };
-        let view = ExtensionsView::from_snapshot_with_locale(
-            snapshot.clone(),
-            ExtensionsTab::Mcp,
-            Locale::En,
-        );
-        assert_eq!(view.selected[ExtensionsTab::Mcp.index()], 1);
-        let entries = view.visible_entries();
-        match entries[1] {
-            VisibleEntry::Item(group, item) => {
-                assert_eq!(group.id, MCP_LOGIN_GROUP_ID);
-                assert_eq!(item.label, "slack");
-                assert_eq!(
-                    item.action.as_ref().and_then(ExtensionAction::command),
-                    Some("/mcp login slack")
-                );
-            }
-            other => panic!("expected the first login row, got {other:?}"),
-        }
-
-        let plain = ExtensionsView::from_snapshot_with_locale(
-            ExtensionsSnapshot::default(),
-            ExtensionsTab::Mcp,
-            Locale::En,
-        );
-        assert_eq!(plain.selected[ExtensionsTab::Mcp.index()], 0);
-    }
-
-    fn item_with_action(action: ExtensionAction) -> ExtensionItem {
-        ExtensionItem {
-            id: "row".into(),
-            label: "row".into(),
-            description: String::new(),
-            state: "state".into(),
-            tone: ExtensionTone::Idle,
-            detail: "detail".into(),
-            action: Some(action),
-            toggle: None,
-            remove: None,
-        }
-    }
-
-    fn view_on_item(action: ExtensionAction) -> ExtensionsView {
-        let mut snapshot = ExtensionsSnapshot::default();
-        snapshot.tabs[ExtensionsTab::Plugins.index()] = ExtensionsTabModel {
-            groups: vec![ExtensionGroup {
-                id: "g".into(),
-                label: "g".into(),
-                items: vec![item_with_action(action)],
-            }],
-            problem: None,
-        };
-        let mut view =
-            ExtensionsView::from_snapshot_with_locale(snapshot, ExtensionsTab::Plugins, Locale::En);
-        // Land on the item, not its group heading.
-        view.selected[ExtensionsTab::Plugins.index()] = 1;
-        view
-    }
-
-    #[test]
-    fn the_footer_sheds_row_hints_before_esc_close_at_every_width() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "diagnose".into(),
-            command: "/mcp diagnose demo".into(),
-            disposition: RowActionDisposition::InPlace,
-        });
-        {
-            let item = &mut view.snapshot.tabs[ExtensionsTab::Plugins.index()].groups[0].items[0];
-            item.toggle = Some(ExtensionAction::Command {
-                label: "disable".into(),
-                command: "/mcp disable demo".into(),
-                disposition: RowActionDisposition::InPlace,
-            });
-            item.remove = Some(ExtensionAction::Command {
-                label: "remove".into(),
-                command: "/mcp remove demo".into(),
-                disposition: RowActionDisposition::InPlace,
-            });
-        }
-        let footer = |width: u16| {
-            let screen = view.render_text_for_test(width, 24);
-            screen.lines().nth(22).unwrap_or_default().to_string()
-        };
-        for width in 60..=120u16 {
-            let footer = footer(width);
-            assert!(footer.contains("Enter diagnose"), "{width}: {footer}");
-            assert!(footer.contains("Esc close"), "{width}: {footer}");
-        }
-        assert_eq!(
-            footer(80).trim_matches(['│', ' ']),
-            "Tab filters · Enter diagnose · Space disable · / search · Esc close"
-        );
-        assert!(footer(120).contains("↑↓ move") && footer(120).contains("d remove"));
-    }
-
-    /// T10: right-click used to arm the row's removal and a second one ran
-    /// it, with no menu ever shown. It now opens the row's menu; removal is
-    /// its last entry, behind the menu's own confirm, and only the confirmed
-    /// entry emits the remove command.
-    #[test]
-    fn right_click_opens_a_row_menu_instead_of_removing() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "enable".into(),
-            command: "/mcp enable demo".into(),
-            disposition: RowActionDisposition::InPlace,
-        });
-        {
-            let item = &mut view.snapshot.tabs[ExtensionsTab::Plugins.index()].groups[0].items[0];
-            item.toggle = Some(ExtensionAction::Command {
-                label: "disable".into(),
-                command: "/mcp disable demo".into(),
-                disposition: RowActionDisposition::InPlace,
-            });
-            item.remove = Some(ExtensionAction::Command {
-                label: "remove".into(),
-                command: "/mcp remove demo".into(),
-                disposition: RowActionDisposition::InPlace,
-            });
-        }
-        let area = Rect::new(0, 0, 100, 30);
-        view.render(area, &mut Buffer::empty(area));
-        let hit = view
-            .hits
-            .borrow()
-            .rows
-            .iter()
-            .find(|(_, row)| *row == 1)
-            .map(|(rect, _)| *rect)
-            .expect("the item row is painted");
-        let right_click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Right),
-            column: hit.x + 1,
-            row: hit.y,
-            modifiers: KeyModifiers::NONE,
-        };
-
-        for _ in 0..2 {
-            let ViewAction::Emit(ViewEvent::OpenContextMenu { title, entries, .. }) =
-                view.handle_mouse(right_click)
-            else {
-                panic!("right-click must open the row menu");
-            };
-            assert_eq!(title, "row");
-            let labels: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
-            assert_eq!(labels, ["Enable", "Open details", "Disable", "Remove…"]);
-            assert!(entries[0].primary);
-            let remove = entries.last().unwrap();
-            assert!(remove.confirm_label.is_some(), "removal is confirmed");
-            assert!(view.pending_remove.is_none(), "right-click arms nothing");
-        }
-
-        match view.run_menu_verb("row", crate::tui::views::ExtensionMenuVerb::Remove) {
-            Some(ViewAction::Emit(ViewEvent::ExecutePanelCommand { command, .. })) => {
-                assert_eq!(command, "/mcp remove demo");
-            }
-            other => panic!("the confirmed entry removes the row, got {other:?}"),
-        }
-        assert!(
-            view.run_menu_verb("gone", crate::tui::views::ExtensionMenuVerb::Remove)
-                .is_none(),
-            "a row that left the list is reported, not guessed at"
-        );
-    }
-
-    /// The defect: every row closed the panel and dropped its command into
-    /// the transcript. A mutation runs in place — the event carries the
-    /// command, and `Emit` (not `EmitAndClose`) is what keeps the panel.
-    #[test]
-    fn in_place_row_action_emits_without_closing() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "enable".into(),
-            command: "/plugin enable demo".into(),
-            disposition: RowActionDisposition::InPlace,
-        });
-        match view.activate_selected() {
-            ViewAction::Emit(ViewEvent::ExecutePanelCommand {
-                command,
-                pager_title,
-            }) => {
-                assert_eq!(command, "/plugin enable demo");
-                assert_eq!(pager_title, None);
-            }
-            other => panic!("expected an in-place command, got {other:?}"),
-        }
-    }
-
-    /// An inspect row keeps the panel open and asks for its text output in a
-    /// pager stacked on the panel — the detail belongs to the row, not to a
-    /// transcript dump behind the modal.
-    #[test]
-    fn inspect_row_action_pages_its_output_in_place() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "open".into(),
-            command: "/plugin show demo".into(),
-            disposition: RowActionDisposition::InPlacePager,
-        });
-        match view.activate_selected() {
-            ViewAction::Emit(ViewEvent::ExecutePanelCommand {
-                command,
-                pager_title,
-            }) => {
-                assert_eq!(command, "/plugin show demo");
-                assert_eq!(pager_title.as_deref(), Some("row"));
-            }
-            other => panic!("expected a paged inspect, got {other:?}"),
-        }
-    }
-
-    /// A flow that owns another surface — a login, an editor, the composer's
-    /// trust token — still yields the panel.
-    #[test]
-    fn leave_panel_row_action_still_closes() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "re-auth".into(),
-            command: "/mcp login github".into(),
-            disposition: RowActionDisposition::LeavePanel,
-        });
-        match view.activate_selected() {
-            ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
-                action: CommandPaletteAction::ExecuteCommand { command },
-            }) => assert_eq!(command, "/mcp login github"),
-            other => panic!("expected the panel to yield, got {other:?}"),
-        }
-    }
-
-    /// A refresh swaps the read model without disturbing the session: tab,
-    /// query, selection, and folds all survive, and the new MCP generation
-    /// the poll compares against rides along.
-    #[test]
-    fn refresh_preserves_view_state_and_tracks_generation() {
-        let mut view = view_on_item(ExtensionAction::Command {
-            label: "enable".into(),
-            command: "/plugin enable demo".into(),
-            disposition: RowActionDisposition::InPlace,
-        });
-        view.query = "de".into();
-        let mut fresh = ExtensionsSnapshot {
-            mcp_generation: 7,
-            mcp_initializing: true,
-            ..ExtensionsSnapshot::default()
-        };
-        fresh.tabs[ExtensionsTab::Plugins.index()] = ExtensionsTabModel {
-            groups: vec![ExtensionGroup {
-                id: "g".into(),
-                label: "g".into(),
-                items: vec![item_with_action(ExtensionAction::Status {
-                    label: "enabled".into(),
-                })],
-            }],
-            problem: None,
-        };
-        view.refresh_snapshot(fresh);
-        assert_eq!(view.active_tab, ExtensionsTab::Plugins);
-        assert_eq!(view.query, "de");
-        assert_eq!(view.snapshot.mcp_generation, 7);
-        assert!(view.snapshot.mcp_initializing);
-        // The refreshed row's action is the new model's, not the stale one.
-        let entries = view.visible_entries();
-        match entries[view.selected[ExtensionsTab::Plugins.index()]] {
-            VisibleEntry::Item(_, item) => {
-                assert!(matches!(item.action, Some(ExtensionAction::Status { .. })));
-            }
-            other => panic!("expected the refreshed item, got {other:?}"),
-        }
-    }
-
-    /// U09-05: a refresh that reorders the list keeps the selection on the
-    /// same entity, so a later toggle acts on the row the user chose — never
-    /// on whatever slid into the old index.
-    #[test]
-    fn refresh_keeps_selection_on_the_same_entity_when_rows_reorder() {
-        fn row(id: &str) -> ExtensionItem {
-            ExtensionItem {
-                id: id.into(),
-                label: id.into(),
-                toggle: Some(ExtensionAction::Command {
-                    label: "disable".into(),
-                    command: format!("/plugin disable {id}"),
-                    disposition: RowActionDisposition::InPlace,
-                }),
-                ..item_with_action(ExtensionAction::Status {
-                    label: "enabled".into(),
-                })
-            }
-        }
-        fn snapshot(order: &[&str]) -> ExtensionsSnapshot {
-            let mut snapshot = ExtensionsSnapshot::default();
-            snapshot.tabs[ExtensionsTab::Plugins.index()] = ExtensionsTabModel {
-                groups: vec![ExtensionGroup {
-                    id: "g".into(),
-                    label: "g".into(),
-                    items: order.iter().map(|id| row(id)).collect(),
-                }],
-                problem: None,
-            };
-            snapshot
-        }
-        let mut view = ExtensionsView::from_snapshot_with_locale(
-            snapshot(&["alpha", "beta"]),
-            ExtensionsTab::Plugins,
-            Locale::En,
-        );
-        // Group heading, alpha, beta: select beta.
-        view.selected[ExtensionsTab::Plugins.index()] = 2;
-        assert_eq!(
-            view.selected_item().map(|item| item.id.as_str()),
-            Some("beta")
-        );
-
-        view.refresh_snapshot(snapshot(&["beta", "alpha"]));
-        assert_eq!(
-            view.selected_item().map(|item| item.id.as_str()),
-            Some("beta")
-        );
-        match view.toggle_selected() {
-            ViewAction::Emit(ViewEvent::ExecutePanelCommand { command, .. }) => {
-                assert_eq!(command, "/plugin disable beta");
-            }
-            other => panic!("expected the toggle command, got {other:?}"),
-        }
-
-        // A selected entity that is gone falls back to the clamped row.
-        view.refresh_snapshot(snapshot(&["alpha"]));
-        assert_eq!(
-            view.selected_item().map(|item| item.id.as_str()),
-            Some("alpha")
-        );
-    }
-
-    #[test]
-    fn command_filter_lists_hand_written_commands_and_omits_plugin_commands() {
-        let _env = crate::test_support::lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let codewhale_home = home.join(".codewhale");
-        let workspace = root.path().join("workspace");
-        std::fs::create_dir_all(codewhale_home.join("commands")).unwrap();
-        std::fs::create_dir_all(workspace.join(".codewhale/commands")).unwrap();
-        let _home = crate::test_support::EnvVarGuard::set("HOME", &home);
-        let _userprofile = crate::test_support::EnvVarGuard::set("USERPROFILE", &home);
-        let _cw_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &codewhale_home);
-        crate::test_support::trust_workspace(&workspace);
-
-        std::fs::write(
-            codewhale_home.join("commands/personal.md"),
-            "---\ndescription: Personal checklist\nusage: /personal <target>\naliases: pcheck\n---\nCheck $ARGUMENTS\n",
-        )
-        .unwrap();
-        std::fs::write(
-            workspace.join(".codewhale/commands/deploy.md"),
-            "---\ndescription: Project deploy helper\n---\nDeploy now\n",
-        )
-        .unwrap();
-        std::fs::write(
-            workspace.join(".codewhale/commands/secret.md"),
-            "---\nhidden: true\n---\nHidden\n",
-        )
-        .unwrap();
-
-        let plugin_dir = workspace.join(".codewhale/plugins/bundle");
-        std::fs::create_dir_all(plugin_dir.join("commands")).unwrap();
-        std::fs::write(
-            plugin_dir.join("plugin.toml"),
-            "schema_version = 1\n[plugin]\nname = \"bundle\"\nversion = \"1.0.0\"\n[commands]\npath = \"commands\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            plugin_dir.join("commands/ship.md"),
-            "---\ndescription: Plugin command\n---\nShip it\n",
-        )
-        .unwrap();
-
-        let mut registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-            .registry_for_workspace(&workspace);
-        let registry_mut = std::sync::Arc::make_mut(&mut registry);
-        registry_mut.trust("bundle").unwrap();
-        registry_mut.enable("bundle").unwrap();
-        crate::commands::user_registry::install_plugin_registry(&workspace, &registry);
-
-        let app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(&workspace),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        let mut view = ExtensionsView::new(&app, ExtensionsTab::Command);
-        let model = view.snapshot.tab(ExtensionsTab::Command);
-        assert_eq!(model.groups.len(), 2);
-        assert_eq!(model.groups[0].id, "user");
-        assert_eq!(model.groups[0].items.len(), 1);
-        assert_eq!(model.groups[0].items[0].label, "/personal");
-        assert_eq!(model.groups[0].items[0].description, "Personal checklist");
-        assert!(
-            model.groups[0].items[0]
-                .detail
-                .contains("/personal <target>")
-        );
-        assert!(model.groups[0].items[0].detail.contains("/pcheck"));
-
-        assert_eq!(model.groups[1].id, "workspace");
-        assert_eq!(model.groups[1].items.len(), 1);
-        assert_eq!(model.groups[1].items[0].label, "/deploy");
-
-        let all_labels: Vec<&str> = model
-            .groups
-            .iter()
-            .flat_map(|group| group.items.iter().map(|item| item.label.as_str()))
-            .collect();
-        assert!(!all_labels.contains(&"/ship"));
-        assert!(!all_labels.contains(&"/secret"));
-
-        let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) =
-            view.activate_selected()
-        else {
-            panic!("activating a command row must open its details pager without running a turn");
-        };
-        assert_eq!(title, "/personal");
-        assert!(content.contains("Personal checklist"));
-    }
-
-    #[test]
-    fn plugins_screen_row_says_turned_on_by_the_agent() {
-        use codewhale_plugins::host_services::{
-            AgentApproval, AgentPosture, PersonVia, PluginApprover, ReviewApproval,
-        };
-
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let workspace = root.path().join("project");
-        let other_workspace = root.path().join("otherproject");
-        for dir in [&home, &workspace, &other_workspace] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let _home = crate::test_support::SealedHome::at(&home);
-        let ctx = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv();
-        for (dir_root, name) in [
-            (workspace.join(".codewhale/plugins"), "ag"),
-            (workspace.join(".codewhale/plugins"), "cmd"),
-            (workspace.join(".codewhale/plugins"), "pers"),
-            (ctx.user_plugins_dir().to_path_buf(), "other"),
-        ] {
-            let skill = dir_root.join(name).join("skills/hello");
-            std::fs::create_dir_all(&skill).unwrap();
-            std::fs::write(
-                dir_root.join(name).join("plugin.toml"),
-                format!(
-                    "schema_version = 1\n[plugin]\nname = {name:?}\nversion = \"1.0.0\"\n[skills]\npath = \"skills\"\n"
-                ),
-            )
-            .unwrap();
-            std::fs::write(
-                skill.join("SKILL.md"),
-                "---\nname: hello\ndescription: hi\n---\nbody\n",
-            )
-            .unwrap();
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(
-                ctx.user_plugins_dir(),
-                std::fs::Permissions::from_mode(0o700),
-            )
-            .unwrap();
-        }
-        {
-            let mut other_reg = ctx.registry_for_workspace(&other_workspace);
-            let other_ws_str = other_reg.workspace().to_string_lossy().into_owned();
-            let agent_elsewhere = PluginApprover::Agent(AgentApproval {
-                posture: AgentPosture::AutoReview,
-                workspace: other_ws_str,
-                thread_id: Some("th-other-screen-1".to_string()),
-                turn_id: Some("turn-other-screen-1".to_string()),
-                tool_call_id: Some("call-other-screen-1".to_string()),
-            });
-            let other_hs = other_reg
-                .host_service_review_for("other", &agent_elsewhere)
-                .map(|review| review.token);
-            std::sync::Arc::make_mut(&mut other_reg)
-                .trust_and_enable_by(
-                    "other",
-                    ReviewApproval {
-                        approved_by: agent_elsewhere.clone(),
-                        host_services: other_hs,
-                    },
-                    agent_elsewhere,
-                )
-                .unwrap();
-        }
-        let mut registry = ctx.registry_for_workspace(&workspace);
-        let ws_str = registry.workspace().to_string_lossy().into_owned();
-        {
-            let agent_here = PluginApprover::Agent(AgentApproval {
-                posture: AgentPosture::FullAccess,
-                workspace: ws_str,
-                thread_id: Some("th-screen-1".to_string()),
-                turn_id: Some("turn-screen-1".to_string()),
-                tool_call_id: Some("call-screen-1".to_string()),
-            });
-            let ag_hs = registry
-                .host_service_review_for("ag", &agent_here)
-                .map(|review| review.token);
-            let agent_then_person = PluginApprover::Agent(AgentApproval {
-                posture: AgentPosture::CommandLine,
-                workspace: registry.workspace().to_string_lossy().into_owned(),
-                thread_id: None,
-                turn_id: None,
-                tool_call_id: None,
-            });
-            let pers_hs = registry
-                .host_service_review_for("pers", &agent_then_person)
-                .map(|review| review.token);
-            let reg = std::sync::Arc::make_mut(&mut registry);
-            reg.trust_and_enable_by(
-                "ag",
-                ReviewApproval {
-                    approved_by: agent_here.clone(),
-                    host_services: ag_hs,
-                },
-                agent_here,
-            )
-            .unwrap();
-            reg.trust_and_enable_by(
-                "cmd",
-                ReviewApproval {
-                    approved_by: PluginApprover::CommandLine,
-                    host_services: None,
-                },
-                PluginApprover::CommandLine,
-            )
-            .unwrap();
-            reg.trust_reviewed(
-                "pers",
-                ReviewApproval {
-                    approved_by: agent_then_person,
-                    host_services: pers_hs,
-                },
-            )
-            .unwrap();
-            reg.enable_by("pers", PluginApprover::person(PersonVia::App))
-                .unwrap();
-        }
-        let app = App::new_with_plugin_registry(
-            crate::tui::test_support::test_tui_options(&workspace),
-            &codewhale_runtime::config::Config::default(),
-            registry,
-        );
-        let model = plugins_model(&app, Locale::En);
-        let find_item = |name: &str| {
-            model
-                .groups
-                .iter()
-                .flat_map(|group| &group.items)
-                .find(|item| item.label == name)
-                .unwrap_or_else(|| panic!("missing item {name}"))
-        };
-        let ag = find_item("ag");
-        assert_eq!(
-            ag.state,
-            "on · turned on by the agent · not reviewed by you"
-        );
-        assert_eq!(ag.tone, ExtensionTone::Attention);
-        assert!(ag.detail.contains("not reviewed"), "{}", ag.detail);
-        assert!(
-            ag.detail.contains("approved by the agent in Full Access"),
-            "{}",
-            ag.detail
-        );
-        assert!(
-            ag.detail.contains("turned on by the agent in Full Access"),
-            "{}",
-            ag.detail
-        );
-        assert!(
-            ag.detail
-                .contains(codewhale_plugins::host_services::AGENT_PROCESS_NOTE),
-            "{}",
-            ag.detail
-        );
-        let other = find_item("other");
-        assert_eq!(other.state, "on only in otherproject");
-        assert_eq!(other.tone, ExtensionTone::Idle);
-        let cmd = find_item("cmd");
-        assert_eq!(cmd.state, "on · command line (no review)");
-        assert_eq!(cmd.tone, ExtensionTone::Attention);
-        let pers = find_item("pers");
-        assert_eq!(pers.state, "on · not reviewed by you · turned on by you");
-        assert_eq!(pers.tone, ExtensionTone::Attention);
-
-        let view = ExtensionsView::new(&app, ExtensionsTab::Plugins);
-        for width in [80, 120] {
-            let screen = view.render_text_for_test(width, 24);
-            assert!(
-                screen.contains("on · turned on by the agent"),
-                "{width} cols:\n{screen}"
-            );
-            assert!(
-                screen.contains("on only in otherproject"),
-                "{width} cols:\n{screen}"
-            );
-            assert!(
-                screen.contains("on · command line (no review)"),
-                "{width} cols:\n{screen}"
-            );
-            assert!(
-                screen.contains("on · not reviewed by you"),
-                "{width} cols:\n{screen}"
-            );
-            if width >= 120 {
-                assert!(
-                    screen.contains("on · not reviewed by you · turned on by you"),
-                    "{width} cols:\n{screen}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn extensions_search_accepts_sanitized_paste_only_when_focused() {
-        use crate::tui::views::ModalView;
-        let mut view = ExtensionsView::from_snapshot_with_locale(
-            ExtensionsSnapshot::default(),
-            ExtensionsTab::Plugins,
-            Locale::En,
-        );
-        assert!(!view.handle_paste("git\r\n"));
-        assert!(view.query.is_empty());
-
-        view.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-        assert!(view.handle_paste("git\thub\r\n"));
-        assert_eq!(view.query, "git hub");
-        assert!(view.handle_paste("\n"));
-        assert_eq!(view.query, "git hub");
-    }
-}
+mod tests;

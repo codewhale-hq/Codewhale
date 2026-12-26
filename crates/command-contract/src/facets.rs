@@ -806,6 +806,18 @@ pub struct PluginDetail {
     pub diagnostics: Vec<PluginDiagnostic>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginAbout {
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub state: String,
+    pub unavailable_reason: Option<String>,
+    pub hooks: usize,
+    pub provider_hosts: Vec<String>,
+    pub refused_services: Vec<String>,
+}
+
 /// Portable outcome of a plugin mutation (FEAT-020 D2/D11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginMutationOutcome {
@@ -1008,6 +1020,10 @@ pub trait CommandPluginContext {
     fn summaries(&self) -> Result<Vec<PluginSummary>, String>;
     /// Read-only: full portable detail for show/review/validate.
     fn detail(&self, selector: &str) -> Result<PluginDetail, String>;
+    fn about(&self, selector: &str) -> Option<PluginAbout> {
+        let _ = selector;
+        None
+    }
     /// Read-only: registry-level diagnostics.
     fn registry_diagnostics(&self) -> Vec<PluginDiagnostic>;
     /// Read-only: whether validation reports no errors.
@@ -1033,6 +1049,10 @@ pub trait CommandPluginContext {
     /// Mutation: enable a bundle. Success means enabled; re-read `detail` for
     /// the post-mutation compatibility note.
     fn enable(&mut self, selector: &str) -> Result<(), String>;
+    fn enable_needs_review(&self, selector: &str) -> bool {
+        let _ = selector;
+        false
+    }
     #[doc = "Restore a missing stage from bytes matching the current trust receipt."]
     fn restage(&mut self, selector: &str) -> Result<(), String> {
         let _ = selector;

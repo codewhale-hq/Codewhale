@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -59,7 +59,7 @@ cargo install codewhale-cli --locked                              # builds from 
 터미널에서는:
 
 1. 작업 내용을 커밋하거나 스태시한 뒤 git 저장소 루트에서 `codewhale`을 실행합니다.
-2. `/provider`(또는 `F3`)를 실행해 제공자를 선택하고 API 키를 붙여넣은 뒤 모델을 고릅니다. 기본값은 DeepSeek이며, 키가 없고 로컬 Ollama 서버가 응답하면 첫 메시지에서 로컬 모델을 제안합니다.
+2. `/connect`를 실행해 Codewhale에 로그인하거나, 이미 가진 계정 또는 API 키를 쓰거나, 이 컴퓨터의 모델을 사용합니다. 나중에 `/provider` 또는 `F3`로 바꿀 수 있습니다.
 3. 작업을 입력합니다:
 
 ```text
@@ -103,7 +103,7 @@ Ask, Accept Edits, Auto-Review에서는 지원하는 OS 샌드박스 안에서 �
 codewhale config set telemetry false
 ```
 
-시작 시 GitHub 새 릴리스 확인(`CODEWHALE_NO_UPDATE_CHECK=1`로 건너뛰기)과 24시간마다 공개 `models.dev` 모델 카탈로그 새로고침도 수행합니다(`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` 또는 `[catalog] auto_refresh = false`로 건너뛰기; CI 환경 및 `DO_NOT_TRACK`에서는 자동 비활성화). 자세한 내용은 [권한 부여 순서](../AUTHORIZATION_ORDER.md), [샌드박싱](../SANDBOX.md), [텔레메트리](../TELEMETRY.md)를 참고하세요.
+시작 시 GitHub 새 릴리스 확인(`CODEWHALE_NO_UPDATE_CHECK=1`로 건너뛰기)과 약 1시간마다 `codewhale.net`(응답할 수 없으면 `models.dev`)에서 새 모델 확인도 수행합니다(`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` 또는 `[catalog] auto_refresh = false`로 건너뛰기; CI 환경 및 `DO_NOT_TRACK`에서는 자동 비활성화). 자세한 내용은 [권한 부여 순서](../AUTHORIZATION_ORDER.md), [샌드박싱](../SANDBOX.md), [텔레메트리](../TELEMETRY.md)를 참고하세요.
 
 ## 문서
 

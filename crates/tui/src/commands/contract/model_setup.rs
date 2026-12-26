@@ -71,6 +71,19 @@ fn select_model(
     app: &mut App,
     selection: ModelSelection<'_>,
 ) -> Result<ModelSelectionReceipt, String> {
+    if app.external_agent.is_some() {
+        let name = match selection {
+            ModelSelection::Named(name) => name,
+            ModelSelection::Auto => "auto",
+        };
+        let message = crate::tui::external_agent::request_agent_models(app, Some(name))?;
+        let compaction =
+            crate::commands::config_host::from_compaction_config(app.compaction_config());
+        return Ok(ModelSelectionReceipt {
+            message,
+            compaction,
+        });
+    }
     let auto = matches!(selection, ModelSelection::Auto);
     let (model_id, route_resolution) = match selection {
         ModelSelection::Auto => ("auto".to_string(), None),
@@ -101,8 +114,7 @@ fn select_model(
                     codewhale_config::route::resolve_model(app.api_provider, name, None)
                 else {
                     return Err(format!(
-                        "Invalid model '{name}'. Expected auto or a model for the active provider ({}).",
-                        app.api_provider.as_str()
+                        "Invalid model '{name}'. Expected auto or a model this provider offers."
                     ));
                 };
                 resolved.wire_id
@@ -196,6 +208,7 @@ fn select_model(
     // Route changes are temporary by default: nothing is written here.
     // The route-save prompt offers the explicit persistence choices.
     app.note_session_route_change(&provider_identity, &model_id);
+    app.record_provider_choice();
     let mut message = tr(app.ui_locale, MessageId::ModelChanged)
         .replace("{old}", &old_model)
         .replace("{new}", &model_id);

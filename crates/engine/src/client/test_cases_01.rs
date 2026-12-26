@@ -938,6 +938,280 @@ fn stream_open_error_test_client(url: &str, isolated: bool) -> CodewhaleClient {
     client
 }
 
+fn attempt_observations() -> (Vec<&'static str>, Vec<codewhale_telemetry::ErrorCounter>) {
+    use attempt_telemetry::observed::Observed;
+    let mut providers = Vec::new();
+    let mut errors = Vec::new();
+    for entry in attempt_telemetry::observed::take() {
+        match entry {
+            Observed::Provider(name) => providers.push(name),
+            Observed::Error(counter) => errors.push(counter),
+        }
+    }
+    (providers, errors)
+}
+
+async fn any_path_status_server(
+    status: http::StatusCode,
+) -> (String, wire::error_body_test_support::TestServer) {
+    use axum::response::IntoResponse;
+    wire::error_body_test_support::serve(
+        axum::Router::new().fallback(move || std::future::ready(status.into_response())),
+    )
+    .await
+}
+
+fn attempt_telemetry_wire_client(provider: &str, base_url: &str) -> CodewhaleClient {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let entry = ProviderConfig {
+        api_key: Some("attempt-telemetry-key".to_string()),
+        base_url: Some(base_url.to_string()),
+        ..ProviderConfig::default()
+    };
+    let mut config = Config::default();
+    config.provider = Some(provider.to_string());
+    config.providers = Some(match provider {
+        "anthropic" => ProvidersConfig {
+            anthropic: entry,
+            ..ProvidersConfig::default()
+        },
+        _ => ProvidersConfig {
+            google: entry,
+            ..ProvidersConfig::default()
+        },
+    });
+    let mut client = CodewhaleClient::new(&config).expect("attempt telemetry wire client");
+    client.retry.enabled = false;
+    client.retry.max_retries = 0;
+    client
+}
+
+#[tokio::test]
+async fn attempt_telemetry_counts_each_terminal_rejection_exactly_once() {
+    use axum::response::IntoResponse;
+    use codewhale_telemetry::ErrorCounter;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    for isolated in [false, true] {
+        for status in [
+            http::StatusCode::BAD_REQUEST,
+            http::StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let (url, requests, _server) =
+                stream_open_error_server(move |_| status.into_response()).await;
+            let client = stream_open_error_test_client(&url, isolated);
+            let endpoint = format!("{url}/v1/chat/completions");
+            attempt_observations();
+            let expected = if status.is_client_error() {
+                client
+                    .send_with_retry(|| client.http_client.post(&endpoint))
+                    .await
+                    .expect_err("bad request");
+                ErrorCounter::ProviderHttp4xx
+            } else {
+                client
+                    .send_stream_open_with_retry(|_| client.http_client.post(&endpoint))
+                    .await
+                    .expect_err("unavailable");
+                ErrorCounter::ProviderHttp5xx
+            };
+            assert_eq!(
+                attempt_observations(),
+                (vec!["deepseek"], vec![expected]),
+                "isolated={isolated}, status={status}"
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn attempt_telemetry_counts_a_retried_rejection_once_per_attempt() {
+    use axum::response::IntoResponse;
+    use codewhale_telemetry::ErrorCounter;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    for isolated in [false, true] {
+        let (url, requests, _server) = stream_open_error_server(|attempt| {
+            if attempt == 0 {
+                (
+                    http::StatusCode::TOO_MANY_REQUESTS,
+                    [(http::header::RETRY_AFTER, "1")],
+                    "slow down",
+                )
+                    .into_response()
+            } else {
+                http::StatusCode::OK.into_response()
+            }
+        })
+        .await;
+        let client = stream_open_error_test_client(&url, isolated);
+        let endpoint = format!("{url}/v1/chat/completions");
+        attempt_observations();
+        let response = client
+            .send_with_retry(|| client.http_client.post(&endpoint))
+            .await
+            .expect("the second attempt succeeds");
+        assert!(response.status().is_success());
+        assert_eq!(requests.load(Ordering::SeqCst), 2, "isolated={isolated}");
+        assert_eq!(
+            attempt_observations(),
+            (
+                vec!["deepseek", "deepseek"],
+                vec![ErrorCounter::ProviderHttp4xx]
+            ),
+            "isolated={isolated}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn attempt_telemetry_counts_transport_failures_and_still_names_the_provider() {
+    use codewhale_telemetry::ErrorCounter;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a port");
+    let url = format!("http://{}", listener.local_addr().expect("local address"));
+    drop(listener);
+    for isolated in [false, true] {
+        let client = stream_open_error_test_client(&url, isolated);
+        let endpoint = format!("{url}/v1/chat/completions");
+        attempt_observations();
+        client
+            .send_with_retry(|| client.http_client.post(&endpoint))
+            .await
+            .expect_err("nothing listens on the reserved port");
+        let (providers, errors) = attempt_observations();
+        assert!(!providers.is_empty(), "isolated={isolated}");
+        assert!(providers.iter().all(|name| *name == "deepseek"));
+        assert_eq!(
+            errors,
+            vec![ErrorCounter::NetworkError; providers.len()],
+            "one network count per physical attempt, isolated={isolated}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn attempt_telemetry_counts_an_expired_header_wait_once_per_attempt() {
+    use codewhale_telemetry::ErrorCounter;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let app = axum::Router::new().fallback(|| async {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        http::StatusCode::OK
+    });
+    let (url, _server) = wire::error_body_test_support::serve(app).await;
+    let mut client = stream_open_error_test_client(&url, false);
+    client.retry.enabled = false;
+    client.retry.max_retries = 0;
+    client.stream_open_timeout = Duration::from_millis(150);
+    let endpoint = format!("{url}/v1/chat/completions");
+    attempt_observations();
+    let error = tokio::time::timeout(
+        STREAM_OPEN_ERROR_TEST_WATCHDOG,
+        client.send_stream_open_with_retry(|_| client.http_client.post(&endpoint)),
+    )
+    .await
+    .expect("the header wait is bounded")
+    .expect_err("no response headers arrive");
+    assert!(
+        matches!(
+            error.downcast_ref::<LlmError>(),
+            Some(LlmError::HeaderTimeout { .. })
+        ),
+        "{error:#}"
+    );
+    let (providers, errors) = attempt_observations();
+    assert!(!providers.is_empty());
+    assert_eq!(errors, vec![ErrorCounter::NetworkError; providers.len()]);
+}
+
+#[tokio::test]
+async fn attempt_telemetry_excludes_read_only_requests_and_body_failures() {
+    use axum::{
+        body::{Body, Bytes},
+        response::IntoResponse,
+    };
+    use futures_util::StreamExt as _;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let (url, _server) = any_path_status_server(http::StatusCode::INTERNAL_SERVER_ERROR).await;
+    let client = stream_open_error_test_client(&url, false);
+    let endpoint = format!("{url}/v1/models");
+    attempt_observations();
+    client
+        .send_with_retry_total_error_body(
+            Duration::from_secs(5),
+            || client.http_client.get(&endpoint),
+            &ErrorBodyDisclosure::Full,
+            crate::llm_client::RetryOperation::ReadOnly,
+        )
+        .await
+        .expect_err("the inventory request is rejected");
+    assert_eq!(attempt_observations(), (Vec::new(), Vec::new()));
+
+    let app = axum::Router::new().fallback(|| async {
+        let first = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(
+            b"data: partial\n\n",
+        ))]);
+        let chunks = first.chain(futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Err(std::io::Error::other("connection cut"))
+        }));
+        (
+            [(http::header::CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(chunks),
+        )
+            .into_response()
+    });
+    let (url, _server) = wire::error_body_test_support::serve(app).await;
+    let client = stream_open_error_test_client(&url, false);
+    let endpoint = format!("{url}/v1/chat/completions");
+    attempt_observations();
+    let response = client
+        .send_stream_open_with_retry(|_| client.http_client.post(&endpoint))
+        .await
+        .expect("headers arrive before the body fails");
+    response
+        .bytes()
+        .await
+        .expect_err("the body ends with a transport error");
+    assert_eq!(attempt_observations(), (vec!["deepseek"], Vec::new()));
+}
+
+#[tokio::test]
+async fn attempt_telemetry_covers_the_messages_and_generate_content_wires() {
+    use codewhale_telemetry::ErrorCounter;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let (url, _server) = any_path_status_server(http::StatusCode::BAD_REQUEST).await;
+    let body = json!({});
+
+    let anthropic = attempt_telemetry_wire_client("anthropic", &url);
+    let endpoint = format!("{url}/v1/messages");
+    attempt_observations();
+    anthropic
+        .open_anthropic_stream_response(&endpoint, &body)
+        .await
+        .expect_err("Messages stream open is rejected");
+    assert_eq!(
+        attempt_observations(),
+        (vec!["anthropic"], vec![ErrorCounter::ProviderHttp4xx])
+    );
+
+    let google = attempt_telemetry_wire_client("google", &url);
+    let endpoint = format!("{url}/v1beta/models/fixture:streamGenerateContent?alt=sse");
+    google
+        .open_gemini_stream_response(&endpoint, &body)
+        .await
+        .expect_err("Generate Content stream open is rejected");
+    assert_eq!(
+        attempt_observations(),
+        (vec!["google"], vec![ErrorCounter::ProviderHttp4xx])
+    );
+}
+
 #[tokio::test]
 async fn stream_open_error_body_deadline_keeps_503_classification() {
     use axum::{body::Body, response::IntoResponse};

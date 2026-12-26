@@ -11,6 +11,9 @@ pub(crate) fn history_cell_to_text(cell: &HistoryCell, width: u16) -> String {
         }
         return message.clone();
     }
+    if let HistoryCell::Notice(notice) = cell {
+        return notice.source_text();
+    }
     cell.transcript_lines(width)
         .into_iter()
         .map(|line| line_to_plain(&line))
@@ -20,7 +23,7 @@ pub(crate) fn history_cell_to_text(cell: &HistoryCell, width: u16) -> String {
 
 /// Serialize one complete history cell for Copy Message.
 ///
-/// User, assistant and system cells have canonical source text. Returning it directly
+/// User, assistant, system and notice cells have canonical source text. Returning it directly
 /// preserves authored Markdown and hard line breaks while keeping role glyphs,
 /// continuation rails, and visual wrapping out of the clipboard. Transcript
 /// drag selections reuse this same projection per intersected cell
@@ -36,6 +39,7 @@ pub(crate) fn history_cell_to_clipboard_text(cell: &HistoryCell, width: u16) -> 
         | HistoryCell::Answer { content }
         | HistoryCell::Assistant { content, .. }
         | HistoryCell::System { content } => content.clone(),
+        HistoryCell::Notice(notice) => notice.source_text(),
         HistoryCell::Tool(tool) => {
             let mut output = String::new();
             for (index, line) in tool.source_lines(width).into_iter().enumerate() {

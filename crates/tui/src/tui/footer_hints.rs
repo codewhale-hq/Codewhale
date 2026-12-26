@@ -2,9 +2,8 @@
 //!
 //! The posture bar teaches each chord only until the user has pressed it
 //! [`USES_TO_RETIRE`] times; after that the chip goes bare (or the hint
-//! goes away) and the row stays quiet. Counts persist in [`Settings`]
-//! beside `behavioral_tip_impressions`, so a learned binding stays learned
-//! across sessions.
+//! goes away) and the row stays quiet. Counts persist in [`Settings`],
+//! so a learned binding stays learned across sessions.
 //!
 //! [`Settings`]: codewhale_runtime::settings::Settings
 
@@ -43,7 +42,7 @@ impl App {
         if cfg!(test) {
             // Tests never touch the settings file here, so only the
             // in-memory count moves. Outside tests the read and the bump are
-            // one transaction, exactly like the behavioral-tip impressions.
+            // one transaction.
             let count = self.footer_hint_uses.entry(key.to_string()).or_default();
             *count = count.saturating_add(1);
             return;

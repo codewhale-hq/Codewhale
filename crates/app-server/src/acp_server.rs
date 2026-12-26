@@ -32,8 +32,10 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 #[cfg(test)]
 use tokio::io::{AsyncWriteExt, BufReader};
 mod connection;
+mod model_options;
 mod runtime;
 use connection::serve_connection;
+use model_options::session_view_from;
 const MAX_ACP_SESSIONS: usize = 64;
 const TOOL_CALL_CONTENT_PREVIEW_CHARS: usize = 4_000;
 
@@ -536,28 +538,24 @@ async fn current_acp_locale() -> codewhale_localization::Locale {
     codewhale_localization::resolve_locale(&settings.locale)
 }
 
-async fn session_view_from(
+async fn session_view_and_routes(
     ctx: &SessionViewContext,
     session_id: &str,
     locale: codewhale_localization::Locale,
-) -> std::result::Result<acp::NewSessionResponse, AcpError> {
+) -> std::result::Result<model_options::View, AcpError> {
     use codewhale_localization::{MessageId, tr};
     let thread = ctx
         .runtime
         .get_thread(&ctx.thread_id)
         .await
         .map_err(|error| AcpError::internal(error.to_string()))?;
-    let identity = ctx
-        .config
-        .resolve_persisted_provider_identity(
-            thread.model_provider.as_deref(),
-            thread.model_provider_id.as_deref(),
-        )
-        .map_err(AcpError::invalid_params)?;
-    let mut models = codewhale_engine::provider_lake::models_for_provider(&ctx.config, &identity);
-    if !models.contains(&thread.model) {
-        models.push(thread.model.clone());
-    }
+    let models = model_options::load(
+        ctx,
+        thread.model_provider,
+        thread.model_provider_id,
+        thread.model.clone(),
+    )
+    .await?;
     let mut modes = vec![
         acp::SessionMode::new("plan", tr(locale, MessageId::AppModePlan).to_string())
             .description(tr(locale, MessageId::AppModePlanHint).to_string()),
@@ -613,10 +611,6 @@ async fn session_view_from(
                 .description(mode.description.clone())
         })
         .collect();
-    let model_choices: Vec<acp::SessionConfigSelectOption> = models
-        .iter()
-        .map(|model| acp::SessionConfigSelectOption::new(model.clone(), model.clone()))
-        .collect();
     let options = vec![
         acp::SessionConfigOption::select(
             "mode",
@@ -629,7 +623,7 @@ async fn session_view_from(
             "model",
             tr(locale, MessageId::SettingSubjectModel).to_string(),
             thread.model.clone(),
-            model_choices,
+            models.options,
         )
         .category(acp::SessionConfigOptionCategory::Model),
         // Exactly one option: the posture the server was started
@@ -656,9 +650,13 @@ async fn session_view_from(
             "enableFullAccess": tr(locale, MessageId::AcpFullAccessHint).to_string(),
         }))),
     ];
-    Ok(acp::NewSessionResponse::new(session_id.to_string())
+    let response = acp::NewSessionResponse::new(session_id.to_string())
         .modes(acp::SessionModeState::new(current_mode, modes))
-        .config_options(options))
+        .config_options(options);
+    Ok(model_options::View {
+        response,
+        routes: models.routes,
+    })
 }
 
 fn parse_set_session_config_params(
@@ -690,10 +688,8 @@ async fn set_session_config_with(
     value: &str,
 ) -> std::result::Result<Value, AcpError> {
     let locale = current_acp_locale().await;
-    let options = Box::pin(session_view_from(&ctx.view, session_id, locale))
-        .await?
-        .config_options
-        .unwrap_or_default();
+    let mut view = Box::pin(session_view_and_routes(&ctx.view, session_id, locale)).await?;
+    let options = view.response.config_options.unwrap_or_default();
     let offered = options.iter().any(|option| {
         &*option.id.0 == config_id
             && match &option.kind {
@@ -712,9 +708,12 @@ async fn set_session_config_with(
         ));
     }
     let request = match config_id {
-        "model" => UpdateThreadRequest {
-            model: Some(value.to_string()),
-            ..Default::default()
+        "model" => match view.routes.remove(value) {
+            Some(route) => route.request(),
+            None => UpdateThreadRequest {
+                model: Some(value.to_string()),
+                ..Default::default()
+            },
         },
         "mode" => UpdateThreadRequest {
             mode: Some(value.to_string()),
@@ -1196,7 +1195,7 @@ fn acp_mode(config: &Config) -> AppMode {
 /// else the Suggest default. Plan mode still pins read-only downstream
 /// regardless of posture.
 fn acp_approval_mode(config: &Config) -> ApprovalMode {
-    if config.yolo.unwrap_or(false) && !config.approval_policy_is_requirements_managed() {
+    if config.yolo.unwrap_or(false) && config.full_access_override_is_allowed() {
         ApprovalMode::Bypass
     } else {
         match config

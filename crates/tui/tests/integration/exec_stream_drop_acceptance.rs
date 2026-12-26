@@ -475,7 +475,7 @@ fn run_exec(workspace: &Path, home: &Path, base_url: &str) -> std::process::Outp
 }
 
 fn preserve_host_env(command: &mut Command) {
-    command.env_clear();
+    command.env_clear().env("CODEWHALE_TELEMETRY", "0");
     for key in [
         "PATH",
         "PATHEXT",

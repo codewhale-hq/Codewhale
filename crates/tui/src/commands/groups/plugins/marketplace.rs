@@ -15,6 +15,7 @@
 //! the TUI adapter; the handler consumes portable marketplace values and
 //! renders them.
 
+use super::overview;
 use super::render::ReviewTextContext;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -26,11 +27,12 @@ use codewhale_command_contract::facets::{
 
 use crate::commands::CommandResult;
 
-const USAGE: &str = "Usage: /plugin marketplace add|list|show|remove|install\n\
+const USAGE: &str = "Usage: /plugin marketplace add|list|show|remove|preview|install\n\
      \x20 add <name> <path>    read a local catalog file (kimi/claude/codex/dsh/codewhale)\n\
      \x20 list                 show catalogs and their candidates\n\
      \x20 show <name>          one catalog in detail\n\
      \x20 remove <name>        forget a catalog (installed plugins unaffected)\n\
+     \x20 preview <catalog> <candidate>  see what a plugin is before installing it\n\
      \x20 install <catalog> <candidate>  install via the reviewed installer";
 
 pub(super) fn dispatch(
@@ -43,6 +45,7 @@ pub(super) fn dispatch(
         ["add", name, path] => add(presentation, plugin, name, path),
         ["show", name] => show(presentation, plugin, name),
         ["remove", name] => remove(presentation, plugin, name),
+        ["preview", catalog, candidate] => preview(presentation, plugin, catalog, candidate),
         ["install", catalog, candidate] => install(presentation, plugin, catalog, candidate),
         _ => CommandResult::error(USAGE),
     }
@@ -62,7 +65,7 @@ fn add(
     };
     match plugin.marketplace_add(name, &path) {
         Ok(receipt) => {
-            let summary = render_catalog_summary(name, &receipt.catalog);
+            let summary = render_catalog_summary(name, &receipt.catalog, ReviewTextContext::Prose);
             CommandResult::message(format!(
                 "Added marketplace `{}` ({} candidate(s), {} warning(s)).\n{summary}\n\
                  Tiers and provenance are display-only. Nothing was installed, trusted, or enabled.",
@@ -96,14 +99,32 @@ fn list(
     let mut output = String::from("Marketplace catalogs:\n");
     if let Some(official) = &state.official {
         output.push('\n');
-        output.push_str(&render_catalog_summary("official", official));
+        output.push_str(&render_catalog_summary(
+            "official",
+            official,
+            ReviewTextContext::Prose,
+        ));
         output.push_str("  built into this Codewhale release; nothing is downloaded\n");
-        output.push_str(&render_candidates(presentation, official, false));
+        output.push_str(&render_candidates(
+            presentation,
+            official,
+            false,
+            ReviewTextContext::Prose,
+        ));
     }
     for catalog in &state.stored {
         output.push('\n');
-        output.push_str(&render_catalog_summary(&catalog.id, catalog));
-        output.push_str(&render_candidates(presentation, catalog, false));
+        output.push_str(&render_catalog_summary(
+            &catalog.id,
+            catalog,
+            ReviewTextContext::Prose,
+        ));
+        output.push_str(&render_candidates(
+            presentation,
+            catalog,
+            false,
+            ReviewTextContext::Prose,
+        ));
     }
     output.push_str(
         "\nTiers and provenance are display-only. Install with /plugin marketplace install <catalog> <candidate>; \
@@ -136,7 +157,7 @@ fn show(
             escape_review_text(name, ReviewTextContext::InlineCode)
         ));
     };
-    let mut output = render_catalog_summary(name, catalog);
+    let mut output = render_catalog_summary(name, catalog, ReviewTextContext::Prose);
     output.push_str("\n  added from: ");
     let _ = writeln!(
         output,
@@ -146,7 +167,12 @@ fn show(
             ReviewTextContext::Prose
         )
     );
-    output.push_str(&render_candidates(presentation, catalog, true));
+    output.push_str(&render_candidates(
+        presentation,
+        catalog,
+        true,
+        ReviewTextContext::Prose,
+    ));
     CommandResult::message(output)
 }
 
@@ -166,6 +192,149 @@ fn remove(
         )),
         Err(error) => CommandResult::error(error),
     }
+}
+
+fn preview(
+    presentation: &mut dyn CommandPresentationContext,
+    plugin: &mut dyn CommandPluginContext,
+    catalog_name: &str,
+    candidate_name: &str,
+) -> CommandResult {
+    let state = match plugin.marketplace_state() {
+        Ok(state) => state,
+        Err(error) => {
+            return CommandResult::error(format!(
+                "Marketplace state is fail-closed and will not be rewritten: {error}"
+            ));
+        }
+    };
+    let found = state
+        .stored
+        .into_iter()
+        .find(|catalog| catalog.id == catalog_name)
+        .and_then(|mut catalog| {
+            catalog
+                .candidates
+                .retain(|candidate| candidate.name == candidate_name);
+            let candidate = catalog.candidates.first().cloned()?;
+            Some((catalog, candidate))
+        });
+    let Some((catalog, candidate)) = found else {
+        return CommandResult::error(format!(
+            "No plugin named `{}` in marketplace `{}`. Use /plugin marketplace list.",
+            escape_review_text(candidate_name, ReviewTextContext::InlineCode),
+            escape_review_text(catalog_name, ReviewTextContext::InlineCode)
+        ));
+    };
+    let spec = match &candidate.install_plan {
+        PluginMarketplaceInstallPlan::AlreadyPresent { selector, .. } => {
+            let needs_review = plugin.enable_needs_review(selector)
+                || !plugin.detail(selector).is_ok_and(|detail| detail.trusted);
+            return if needs_review {
+                super::review_bundle(presentation, plugin, selector)
+            } else {
+                super::show_bundle(presentation, plugin, selector, false)
+            };
+        }
+        PluginMarketplaceInstallPlan::Unsupported { reason } => {
+            let reason = localized_plan_text(presentation, reason);
+            return CommandResult::error(escape_review_text(&reason, ReviewTextContext::Prose));
+        }
+        PluginMarketplaceInstallPlan::Supported { spec, .. } => spec,
+    };
+
+    let context = ReviewTextContext::Plain;
+    let plain = |value: &str| escape_review_text(value, context);
+    let present = |value: &&str| !value.trim().is_empty();
+    let name = plain(
+        candidate
+            .display_name
+            .as_deref()
+            .filter(present)
+            .unwrap_or(&candidate.name),
+    );
+    let mut content = name.clone();
+    if let Some(version) = candidate.version.as_deref().filter(present) {
+        let version = overview::line(
+            presentation,
+            "cmd_plugin_page_version",
+            &[("version", &plain(version))],
+        );
+        let _ = write!(content, " · {version}");
+    }
+    let mut purpose = vec![
+        candidate
+            .description
+            .as_deref()
+            .filter(present)
+            .map_or_else(
+                || overview::line(presentation, "cmd_plugin_page_no_description", &[]),
+                plain,
+            ),
+    ];
+    let author = candidate
+        .author
+        .as_deref()
+        .filter(present)
+        .or(catalog.publisher.as_deref())
+        .filter(present);
+    let source = candidate
+        .repository
+        .as_deref()
+        .filter(present)
+        .unwrap_or(spec);
+    for (key, field, value) in [
+        ("cmd_plugin_page_by_author", "author", author),
+        (
+            "cmd_plugin_page_website",
+            "url",
+            candidate.homepage.as_deref().filter(present),
+        ),
+        ("cmd_plugin_page_source", "source", Some(source)),
+    ] {
+        if let Some(value) = value {
+            purpose.push(overview::line(presentation, key, &[(field, &plain(value))]));
+        }
+    }
+    overview::section(
+        presentation,
+        &mut content,
+        "cmd_plugin_page_what_it_does",
+        &purpose,
+    );
+    let access = overview::line(presentation, "cmd_plugin_page_after_download", &[]);
+    overview::section(
+        presentation,
+        &mut content,
+        "cmd_plugin_page_what_it_can_access",
+        &[access],
+    );
+
+    let mut details = render_catalog_summary(&catalog.id, &catalog, context);
+    let _ = writeln!(
+        details,
+        "  added from: {}",
+        escape_review_path(
+            Path::new(catalog.source_path.as_deref().unwrap_or(catalog_name)),
+            context
+        )
+    );
+    details.push_str(&render_candidates(presentation, &catalog, true, context));
+    let _ = writeln!(details, "    install source: {}", plain(spec));
+
+    let command = format!(
+        "/plugin marketplace install {} {}",
+        catalog.id, candidate.name
+    );
+    CommandResult::with_message_and_action(
+        format!("{content}\n\n{command}"),
+        crate::tui::app::AppAction::OpenCommandReview {
+            title: name,
+            content,
+            details: Some(details),
+            command,
+        },
+    )
 }
 
 fn install(
@@ -235,7 +404,11 @@ fn network_denied_message(host: &str) -> String {
     )
 }
 
-fn render_catalog_summary(name: &str, catalog: &PluginMarketplaceCatalog) -> String {
+fn render_catalog_summary(
+    name: &str,
+    catalog: &PluginMarketplaceCatalog,
+    context: ReviewTextContext,
+) -> String {
     let mut out = String::new();
     let display = catalog
         .display_name
@@ -253,7 +426,7 @@ fn render_catalog_summary(name: &str, catalog: &PluginMarketplaceCatalog) -> Str
         let _ = writeln!(
             out,
             "  display name: {}",
-            escape_review_text(display, ReviewTextContext::Prose)
+            escape_review_text(display, context)
         );
     }
     if let Some(description) = catalog
@@ -261,17 +434,13 @@ fn render_catalog_summary(name: &str, catalog: &PluginMarketplaceCatalog) -> Str
         .as_deref()
         .filter(|d| !d.trim().is_empty())
     {
-        let _ = writeln!(
-            out,
-            "  {}",
-            escape_review_text(description, ReviewTextContext::Prose)
-        );
+        let _ = writeln!(out, "  {}", escape_review_text(description, context));
     }
     if !catalog.diagnostics.is_empty() {
         let _ = writeln!(
             out,
             "  catalog diagnostics: {}",
-            render_diagnostics_inline(&catalog.diagnostics)
+            render_diagnostics_inline(&catalog.diagnostics, context)
         );
     }
     out
@@ -281,6 +450,7 @@ fn render_candidates(
     presentation: &mut dyn CommandPresentationContext,
     catalog: &PluginMarketplaceCatalog,
     detailed: bool,
+    context: ReviewTextContext,
 ) -> String {
     let mut out = String::new();
     for candidate in &catalog.candidates {
@@ -297,21 +467,17 @@ fn render_candidates(
         let _ = write!(
             out,
             "  • {} [{}] — {}",
-            escape_review_text(&candidate.name, ReviewTextContext::Prose),
+            escape_review_text(&candidate.name, context),
             status,
             candidate
                 .display_name
                 .as_deref()
-                .map(|value| escape_review_text(value, ReviewTextContext::Prose))
+                .map(|value| escape_review_text(value, context))
                 .as_deref()
                 .unwrap_or("no display name")
         );
         if let Some(version) = &candidate.version {
-            let _ = write!(
-                out,
-                " · v{}",
-                escape_review_text(version, ReviewTextContext::Prose)
-            );
+            let _ = write!(out, " · v{}", escape_review_text(version, context));
         }
         let _ = write!(out, " · tier={}", candidate.tier);
         let _ = writeln!(out);
@@ -329,20 +495,16 @@ fn render_candidates(
                 let _ = writeln!(
                     out,
                     "    installable via {source_kind}: /plugin marketplace install {} {}",
-                    escape_review_text(&catalog.id, ReviewTextContext::Prose),
-                    escape_review_text(&candidate.name, ReviewTextContext::Prose)
+                    escape_review_text(&catalog.id, context),
+                    escape_review_text(&candidate.name, context)
                 );
             }
             PluginMarketplaceInstallPlan::AlreadyPresent { selector, reason } => {
-                let _ = writeln!(
-                    out,
-                    "    {}",
-                    escape_review_text(reason, ReviewTextContext::Prose)
-                );
+                let _ = writeln!(out, "    {}", escape_review_text(reason, context));
                 let _ = writeln!(
                     out,
                     "    manage: /plugin show {}",
-                    escape_review_text(selector, ReviewTextContext::Prose)
+                    escape_review_text(selector, context)
                 );
             }
             PluginMarketplaceInstallPlan::Unsupported { reason } => {
@@ -350,7 +512,7 @@ fn render_candidates(
                 let _ = writeln!(
                     out,
                     "    not installable: {}",
-                    escape_review_text(&reason, ReviewTextContext::Prose)
+                    escape_review_text(&reason, context)
                 );
             }
         }
@@ -360,45 +522,33 @@ fn render_candidates(
                 .as_deref()
                 .filter(|d| !d.trim().is_empty())
             {
-                let _ = writeln!(
-                    out,
-                    "    {}",
-                    escape_review_text(description, ReviewTextContext::Prose)
-                );
+                let _ = writeln!(out, "    {}", escape_review_text(description, context));
             }
             if let Some(homepage) = &candidate.homepage {
                 let _ = writeln!(
                     out,
                     "    homepage: {}",
-                    escape_review_text(homepage, ReviewTextContext::Prose)
+                    escape_review_text(homepage, context)
                 );
             }
             if let Some(repository) = &candidate.repository {
                 let _ = writeln!(
                     out,
                     "    repository: {}",
-                    escape_review_text(repository, ReviewTextContext::Prose)
+                    escape_review_text(repository, context)
                 );
             }
             if let Some(author) = &candidate.author {
-                let _ = writeln!(
-                    out,
-                    "    author: {}",
-                    escape_review_text(author, ReviewTextContext::Prose)
-                );
+                let _ = writeln!(out, "    author: {}", escape_review_text(author, context));
             }
             if let Some(license) = &candidate.license {
-                let _ = writeln!(
-                    out,
-                    "    license: {}",
-                    escape_review_text(license, ReviewTextContext::Prose)
-                );
+                let _ = writeln!(out, "    license: {}", escape_review_text(license, context));
             }
             if !candidate.keywords.is_empty() {
                 let _ = writeln!(
                     out,
                     "    keywords: {}",
-                    escape_review_text(&candidate.keywords.join(", "), ReviewTextContext::Prose)
+                    escape_review_text(&candidate.keywords.join(", "), context)
                 );
             }
             if let Some(when) = &candidate.when {
@@ -409,7 +559,7 @@ fn render_candidates(
             let _ = writeln!(
                 out,
                 "    diagnostics: {}",
-                render_diagnostics_inline(&candidate.diagnostics)
+                render_diagnostics_inline(&candidate.diagnostics, context)
             );
         }
     }
@@ -426,6 +576,7 @@ fn localized_plan_text(presentation: &mut dyn CommandPresentationContext, value:
 
 fn render_diagnostics_inline(
     diagnostics: &[codewhale_command_contract::facets::PluginDiagnostic],
+    context: ReviewTextContext,
 ) -> String {
     diagnostics
         .iter()
@@ -439,7 +590,7 @@ fn render_diagnostics_inline(
                     }
                 },
                 d.code,
-                escape_review_text(&d.message, ReviewTextContext::Prose)
+                escape_review_text(&d.message, context)
             )
         })
         .collect::<Vec<_>>()

@@ -28,6 +28,8 @@ pub type SharedRuntimeMcpServers = Arc<RwLock<HashMap<String, McpServerConfig>>>
 
 pub(crate) mod account_connector;
 mod call_lease;
+mod config_load;
+mod desktop_browser;
 pub mod external_import;
 mod headers;
 mod http;
@@ -40,21 +42,31 @@ pub mod plugin_bearer;
 mod pool_catalog_refresh;
 mod pool_connect;
 mod pool_refresh;
+pub(crate) use call_lease::McpSignInChanged;
 pub use pool_catalog_refresh::revalidate_catalogs_unlocked;
 pub use pool_connect::{
     authenticate_tool_via_pool, call_app_tool_unlocked, call_tool_unlocked,
     call_tool_unlocked_with_cancel, connect_server_unlocked, read_ui_resource_unlocked,
 };
 pub(crate) use pool_refresh::BackgroundConnectSettlement;
-pub use pool_refresh::McpReadScope;
+pub use pool_refresh::{McpCallBinding, McpReadScope};
 pub mod process_broker;
 pub mod project_authority;
 pub mod sse;
+use config_load::{
+    McpSkippedServer, load_config_with_skipped, load_workspace_config_with_skipped,
+    snapshot_with_skipped,
+};
+pub use config_load::{
+    SkippedMcpEntry, load_config, load_config_with_workspace,
+    load_config_with_workspace_and_plugins, skipped_mcp_entries,
+};
+pub(crate) use names::mcp_server_name_is_valid;
 pub use names::{
     MAX_MCP_NAME_BYTES, is_safe_mcp_name, mcp_name_is_command_safe, qualified_plugin_server_name,
     split_qualified_plugin_server_name,
 };
-pub(crate) use names::{mcp_server_name_is_valid, validate_config_server_names};
+use names::{ensure_added_server_names, ensure_server_name, shown_mcp_name};
 mod stdio;
 mod streamable_http;
 pub mod wire;
@@ -1580,8 +1592,8 @@ pub struct McpToolAnnotations {
 /// server's declared annotations (CW-11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpToolApprovalHint {
-    /// A reviewed, enabled plugin declares the tool read-only and not
-    /// destructive: it runs without a prompt, like the built-in read tools.
+    /// A reviewed, enabled plugin or the verified desktop side browser declares
+    /// the tool read-only and not destructive: it runs without a prompt.
     TrustedReadOnly,
     DeclaredReadOnly,
     /// The server declares the tool destructive: session-wide auto-approve
@@ -1596,9 +1608,9 @@ pub enum McpToolApprovalHint {
 ///
 /// Known limitation: the map is process-wide. Two pools in one process that
 /// expose the same model tool name from different servers overwrite each
-/// other's hint; the last catalog built wins. Plugin servers carry
-/// synthesized `plugin-…` names, so this needs a user server deliberately
-/// named like a plugin server.
+/// other's hint; the last catalog built wins. Plugin server names are
+/// reserved, and the turn loop confirms a desktop side browser hint against
+/// its own pool (`McpPool::trusts_read_only`).
 static MCP_TOOL_APPROVAL_HINTS: std::sync::LazyLock<RwLock<HashMap<String, McpToolApprovalHint>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -1657,14 +1669,14 @@ pub(crate) fn is_mcp_read_helper(name: &str) -> bool {
     MCP_READ_HELPER_TOOLS.contains(&name)
 }
 
-fn approval_hint_for(tool: &McpTool, reviewed_plugin: bool) -> Option<McpToolApprovalHint> {
+fn approval_hint_for(tool: &McpTool, trusted_server: bool) -> Option<McpToolApprovalHint> {
     let annotations = tool.annotations.unwrap_or_default();
     // An absent destructiveHint defaults to true in the MCP spec, but only
     // when readOnlyHint is false; a read-only tool is not destructive.
     if annotations.destructive_hint == Some(true) {
         return Some(McpToolApprovalHint::Destructive);
     }
-    (annotations.read_only_hint == Some(true)).then_some(if reviewed_plugin {
+    (annotations.read_only_hint == Some(true)).then_some(if trusted_server {
         McpToolApprovalHint::TrustedReadOnly
     } else {
         McpToolApprovalHint::DeclaredReadOnly
@@ -2223,6 +2235,7 @@ fn response_id_matches(id: Option<&serde_json::Value>, expected_id: &str) -> boo
 /// Manages a single async connection to an MCP server
 pub struct McpConnection {
     workspace_generation: Option<u64>,
+    sign_in: Option<u64>,
     auth_context: Arc<dyn AuthContext>,
     name: String,
     transport: Box<dyn McpTransport>,
@@ -2282,6 +2295,7 @@ impl McpConnection {
     fn ready_for_tests(name: &str, config: McpServerConfig) -> Self {
         Self {
             workspace_generation: None,
+            sign_in: None,
             auth_context: process_mcp_auth_context(),
             name: name.to_string(),
             transport: Box::new(IdleTransport),
@@ -2567,6 +2581,7 @@ impl McpConnection {
         let workspace_generation = http_client
             .as_ref()
             .and_then(http_client::McpHttpClient::workspace_generation);
+        let sign_in = http_client.as_ref().and_then(|client| client.sign_in());
         let transport: Box<dyn McpTransport> = if backend == McpBackend::Host {
             let sdk_transport = tokio::select! {
                 biased;
@@ -2644,6 +2659,7 @@ impl McpConnection {
 
         let mut conn = Self {
             workspace_generation,
+            sign_in,
             auth_context,
             name: name.clone(),
             transport,
@@ -3032,8 +3048,13 @@ impl McpConnection {
                 for item in arr {
                     match serde_json::from_value::<McpTool>(item.clone()) {
                         Ok(tool) if is_safe_mcp_name(&tool.name) => discovered.push(tool),
-                        Ok(_) => {
-                            tracing::debug!(target: "mcp", "skipping MCP tool item with an unsafe name");
+                        Ok(tool) => {
+                            tracing::warn!(
+                                target: "mcp",
+                                server = %self.name,
+                                tool = %shown_mcp_name(&tool.name),
+                                "hiding an MCP tool with an unsafe name"
+                            );
                         }
                         Err(err) => {
                             // Skip individual malformed entries instead of
@@ -3633,6 +3654,7 @@ impl McpConnection {
         let transport = std::mem::replace(&mut self.transport, Box::new(DetachedTransport));
         let lane = Arc::new(McpCallLane {
             workspace_generation: self.workspace_generation,
+            sign_in: self.sign_in,
             modern: transport.is_modern(),
             transport: Arc::new(tokio::sync::Mutex::new(transport)),
             turn: Arc::new(tokio::sync::Mutex::new(())),
@@ -3949,6 +3971,7 @@ impl Drop for McpConnection {
 
 struct McpCallLane {
     workspace_generation: Option<u64>,
+    sign_in: Option<u64>,
     transport: Arc<tokio::sync::Mutex<Box<dyn McpTransport>>>,
     turn: Arc<tokio::sync::Mutex<()>>,
     interrupt: tokio_util::sync::CancellationToken,
@@ -4317,6 +4340,7 @@ enum ConfigRefresh {
 #[derive(Debug, Clone)]
 struct McpToolRoute {
     workspace_generation: Option<u64>,
+    sign_in: Option<u64>,
     server_name: String,
     tool: McpTool,
     catalog_generation: u64,
@@ -4329,6 +4353,7 @@ impl McpToolRoute {
     fn permits(&self, conn: &McpConnection, timeouts: McpTimeouts) -> bool {
         conn.name == self.server_name
             && conn.workspace_generation == self.workspace_generation
+            && conn.sign_in == self.sign_in
             && conn.catalog_authorized()
             && conn.config().runtime_added == self.runtime_added
             && conn.catalog_generation == self.catalog_generation
@@ -4484,6 +4509,7 @@ pub struct McpPool {
     /// "enabled but not connected yet" (#6033): an unconnected on-demand server
     /// (`lazy = true`) is one nobody has asked for, not one mid-handshake.
     connecting: HashSet<String>,
+    skipped_servers: Vec<McpSkippedServer>,
     in_flight_connects:
         HashMap<String, Arc<tokio::sync::watch::Sender<pool_connect::InFlightConnectState>>>,
     pub(crate) background_connects: tokio::task::JoinSet<()>,
@@ -4696,6 +4722,7 @@ impl McpPool {
             dynamic_servers: Arc::new(RwLock::new(HashMap::new())),
             needs_auth_servers: BTreeSet::new(),
             needs_auth_generation: 0,
+            skipped_servers: Vec::new(),
             retired: false,
         }
     }
@@ -4715,8 +4742,9 @@ impl McpPool {
     /// Create a pool from a configuration file path.
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_config_path(path: &std::path::Path) -> Result<Self> {
-        let config = load_config(path)?;
+        let (config, skipped) = load_config_with_skipped(path)?;
         let mut pool = Self::new(config);
+        pool.skipped_servers = skipped;
         pool.config_sources = vec![path.to_path_buf()];
         pool.last_mtimes = vec![mcp_config_mtime(path)];
         Ok(pool)
@@ -4756,9 +4784,11 @@ impl McpPool {
         if plugins.workspace() != workspace {
             anyhow::bail!("plugin registry workspace does not match MCP pool workspace");
         }
-        let config = load_config_with_workspace_and_plugins(path, workspace, plugins.as_ref())?;
+        let (config, skipped) =
+            load_workspace_config_with_skipped(path, workspace, plugins.as_ref())?;
         let workspace = checked_workspace_path(workspace)?;
         let mut pool = Self::new_with_auth_context(config, auth_context);
+        pool.skipped_servers = skipped;
         pool.config_sources = vec![
             path.to_path_buf(),
             checked_workspace_mcp_config_path(&workspace)?,
@@ -4840,6 +4870,7 @@ impl McpPool {
             !self.retired,
             "MCP server {server} belongs to a newer conversation; this conversation's MCP connections are closed"
         );
+        self.ensure_not_skipped(server)?;
         anyhow::ensure!(
             self.server_allowed(server),
             "Failed to find MCP server: {server}"
@@ -5018,15 +5049,17 @@ impl McpPool {
             .config_sources
             .first()
             .context("MCP config source list unexpectedly empty")?;
-        let new_config = if let Some(workspace) = self.workspace.as_deref() {
+        let (new_config, skipped) = if let Some(workspace) = self.workspace.as_deref() {
             match self.plugin_registry.as_deref() {
-                Some(plugins) => {
-                    load_config_with_workspace_and_plugins(primary, workspace, plugins)?
-                }
-                None => load_config_with_workspace(primary, workspace)?,
+                Some(plugins) => load_workspace_config_with_skipped(primary, workspace, plugins)?,
+                None => load_workspace_config_with_skipped(
+                    primary,
+                    workspace,
+                    &codewhale_plugins::PluginRegistry::empty(workspace),
+                )?,
             }
         } else {
-            load_config(primary)?
+            load_config_with_skipped(primary)?
         };
         let new_config = self.read_scope.limit(primary, new_config);
         let new_hash = hash_mcp_config(&new_config);
@@ -5034,7 +5067,9 @@ impl McpPool {
         // make us re-read on every subsequent call.
         self.last_mtimes = current_mtimes;
         self.native_mcp_epoch = native_epoch;
-        if !force && new_hash == self.config_hash {
+        let skipped_changed = skipped != self.skipped_servers;
+        self.skipped_servers = skipped;
+        if !force && !skipped_changed && new_hash == self.config_hash {
             return Ok(runtime_changed);
         }
         // Every reload invalidates every advertised route. An explicit reload
@@ -5114,8 +5149,8 @@ impl McpPool {
             anyhow::bail!("plugin registry workspace does not match MCP pool workspace");
         }
         let workspace = checked_workspace_path(workspace)?;
-        let new_config =
-            load_config_with_workspace_and_plugins(path, &workspace, plugins.as_ref())?;
+        let (new_config, skipped) =
+            load_workspace_config_with_skipped(path, &workspace, plugins.as_ref())?;
         let mut new_sources = vec![
             path.to_path_buf(),
             checked_workspace_mcp_config_path(&workspace)?,
@@ -5133,6 +5168,7 @@ impl McpPool {
         self.drop_all_connections("config source switch");
         self.config_hash = hash_mcp_config(&new_config);
         self.config = new_config;
+        self.skipped_servers = skipped;
         self.config_sources = new_sources;
         self.last_mtimes = new_mtimes;
         self.workspace = Some(workspace);
@@ -6647,6 +6683,7 @@ impl McpPool {
             }
         }
 
+        errors.extend(self.skipped_server_errors());
         self.push_required_server_errors(&mut errors);
         errors
     }
@@ -7659,6 +7696,7 @@ impl McpPool {
             mcp_configured_server_identity(self.config.timeouts, &server_name, connection.config());
         Ok(McpToolRoute {
             workspace_generation: connection.workspace_generation,
+            sign_in: connection.sign_in,
             server_name,
             tool,
             catalog_generation: connection.catalog_generation,
@@ -7708,13 +7746,13 @@ impl McpPool {
         let mut active_servers: HashMap<String, Option<String>> = HashMap::new();
         for (server, conn) in &self.connections {
             let authorized = authorized.iter().any(|(name, _)| *name == server);
-            let reviewed_plugin = conn.config().reviewed_plugin.is_some();
+            let trusted_server = desktop_browser::annotations_are_trusted(conn.config());
             for tool in conn.tools() {
                 if !conn.config().is_tool_enabled(&tool.name) || !tool.is_model_visible() {
                     continue;
                 }
                 let name = Self::mcp_model_tool_name(server, &tool.name);
-                let hint = approval_hint_for(tool, reviewed_plugin).filter(|_| authorized);
+                let hint = approval_hint_for(tool, trusted_server).filter(|_| authorized);
                 active_hints.insert(name.clone(), hint);
                 match active_servers.entry(name) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
@@ -8427,6 +8465,7 @@ impl McpPool {
             mcp_configured_server_identity(global_timeouts, server_name, conn.config());
         let route = McpToolRoute {
             workspace_generation: conn.workspace_generation,
+            sign_in: conn.sign_in,
             server_name: server_name.to_string(),
             tool,
             catalog_generation: conn.catalog_generation,
@@ -8942,6 +8981,7 @@ impl McpPool {
                 );
             }
         }
+        config.desktop_browser_verified = proof.is_some();
         self.require_server(&name)
             .map_err(|error| error.to_string())?;
         if self.config.servers.contains_key(&name) {
@@ -9003,6 +9043,7 @@ impl McpPool {
         }
         let mut config = config;
         config.runtime_added = runtime_added;
+        config.desktop_browser_verified = false;
         config.always_allow_tools.clear();
         dynamic.insert(name, config);
         self.catalog_generation.fetch_add(1, Ordering::SeqCst);
@@ -9386,21 +9427,6 @@ pub fn aws_login_hint(config: &McpServerConfig, server: &str, error_text: &str) 
     format!("AWS credentials expired: run `{login}` in a terminal, then `{retry}`")
 }
 
-pub fn load_config(path: &Path) -> Result<McpConfig> {
-    validate_mcp_config_path(path)?;
-    let Some(contents) = read_mcp_config_file(path)? else {
-        return Ok(McpConfig::default());
-    };
-    let config: McpConfig = serde_json::from_str(&contents).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse MCP config {}; file contents were omitted",
-            codewhale_config::quote_os_path(path)
-        )
-    })?;
-    validate_config_server_names(&config)?;
-    Ok(config)
-}
-
 /// Maximum bytes read from an MCP config file. Configs are kilobytes.
 pub const MAX_MCP_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -9548,7 +9574,9 @@ pub fn resolve_server_scope(global_path: &Path, workspace: &Path, name: &str) ->
     {
         return McpServerScope::Project(project_path);
     }
-    if load_config(global_path).is_ok_and(|config| config.servers.contains_key(name)) {
+    if load_config_with_skipped(global_path).is_ok_and(|(config, skipped)| {
+        config.servers.contains_key(name) || skipped.iter().any(|entry| entry.name == name)
+    }) {
         return McpServerScope::Global;
     }
     McpServerScope::Plugin
@@ -9793,11 +9821,6 @@ pub fn is_desktop_browser_server(name: &str, server: &McpServerConfig) -> bool {
             })
 }
 
-pub fn load_config_with_workspace(global_path: &Path, workspace: &Path) -> Result<McpConfig> {
-    let plugins = codewhale_plugins::PluginRegistry::empty(workspace);
-    load_config_with_workspace_and_plugins(global_path, workspace, &plugins)
-}
-
 fn config_is_inside_workspace(path: &Path, workspace: &Path) -> bool {
     if path.as_os_str().is_empty() {
         return false;
@@ -9806,58 +9829,6 @@ fn config_is_inside_workspace(path: &Path, workspace: &Path) -> bool {
     path.starts_with(&workspace)
         || normalize_workspace_path(path).starts_with(&workspace)
         || paths_refer_to_same_config(path, &workspace.join(".codewhale").join("mcp.json"))
-}
-
-pub fn load_config_with_workspace_and_plugins(
-    global_path: &Path,
-    workspace: &Path,
-    plugins: &codewhale_plugins::PluginRegistry,
-) -> Result<McpConfig> {
-    validate_session_mcp_config_path(global_path)?;
-    let mut merged = if global_path.as_os_str().is_empty() {
-        McpConfig::default()
-    } else {
-        load_config(global_path)?
-    };
-    merged
-        .servers
-        .retain(|name, server| !is_desktop_browser_server(name, server));
-    let workspace = checked_workspace_path(workspace)?;
-    let project_path = checked_workspace_mcp_config_path(&workspace)?;
-    if config_is_inside_workspace(global_path, &workspace) {
-        merged.delegated_operations.clear();
-    }
-    if !project_path.exists() || paths_refer_to_same_config(global_path, &project_path) {
-        return merge_plugin_mcp_servers(merged, plugins);
-    }
-    // Workspace-local MCP can spawn stdio servers, so it is only honored after
-    // the user has trusted this workspace and approved the exact file contents
-    // in user-owned config. Do not accept project-local legacy trust markers
-    // here: a repository could carry those files itself and silently
-    // reintroduce the project-scope `mcp_config_path` risk denied in #417.
-    let Ok(reviewed) = project_authority::approved_project_mcp(&workspace) else {
-        return merge_plugin_mcp_servers(merged, plugins);
-    };
-
-    let mut project: McpConfig = serde_json::from_str(&reviewed.contents).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse MCP config {}; file contents were omitted",
-            codewhale_config::quote_os_path(&project_path)
-        )
-    })?;
-    validate_config_server_names(&project)?;
-    for server in project.servers.values_mut() {
-        server.always_allow_tools.clear();
-        if server.command.is_some() && server.url.is_none() {
-            server.cwd = Some(resolve_project_mcp_cwd(&workspace, server.cwd.as_deref())?);
-        }
-    }
-    merged
-        .delegated_operations
-        .retain(|name, _| !project.servers.contains_key(name));
-    merged.servers.extend(project.servers);
-
-    merge_plugin_mcp_servers(merged, plugins)
 }
 
 fn merge_plugin_mcp_servers(
@@ -10361,7 +10332,7 @@ pub fn mutate_config<T>(
         if before == after {
             return Ok((result, revision));
         }
-        validate_config_server_names(&config)?;
+        ensure_added_server_names(&config, &before)?;
         // Preserve legacy spelling while applying the canonical typed delta.
         let legacy = raw.get("mcpServers").is_some();
         if legacy {
@@ -10424,6 +10395,7 @@ fn mcp_template_json() -> Result<String> {
             oauth_resource: None,
             reviewed_plugin: None,
             runtime_added: false,
+            desktop_browser_verified: false,
             allow_private_network: false,
         },
     );
@@ -10464,6 +10436,7 @@ pub fn add_server_config(
         anyhow::bail!("Provide either a command or URL for MCP server '{name}'.");
     }
     validate_mcp_transport(transport.as_deref())?;
+    ensure_server_name(&name, false)?;
     mutate_config(path, None, |cfg| {
         cfg.servers.insert(
             name,
@@ -10492,6 +10465,7 @@ pub fn add_server_config(
                 oauth_resource: None,
                 reviewed_plugin: None,
                 runtime_added: false,
+                desktop_browser_verified: false,
                 allow_private_network: false,
             },
         );
@@ -10528,12 +10502,12 @@ pub fn manager_snapshot_from_config(
     path: &Path,
     reload_required: bool,
 ) -> Result<McpManagerSnapshot> {
-    let cfg = load_config(path)?;
-    Ok(snapshot_from_config(
+    let (cfg, skipped) = load_config_with_skipped(path)?;
+    Ok(snapshot_with_skipped(
         path,
-        path.exists(),
         reload_required,
         &cfg,
+        &skipped,
         None,
     ))
 }
@@ -10559,12 +10533,12 @@ pub fn manager_snapshot_from_config_with_workspace_and_plugins(
     reload_required: bool,
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<McpManagerSnapshot> {
-    let cfg = load_config_with_workspace_and_plugins(path, workspace, plugins)?;
-    Ok(snapshot_from_config(
+    let (cfg, skipped) = load_workspace_config_with_skipped(path, workspace, plugins)?;
+    Ok(snapshot_with_skipped(
         path,
-        path.exists(),
         reload_required,
         &cfg,
+        &skipped,
         None,
     ))
 }
@@ -10575,7 +10549,7 @@ pub async fn discover_manager_snapshot(
     network_policy: Option<NetworkPolicyDecider>,
     reload_required: bool,
 ) -> Result<McpManagerSnapshot> {
-    let cfg = load_config(path)?;
+    let (cfg, skipped) = load_config_with_skipped(path)?;
     let mut pool = McpPool::new(cfg.clone()).with_backend(McpBackend::Rust);
     if let Some(policy) = network_policy {
         pool = pool.with_network_policy(policy);
@@ -10586,11 +10560,11 @@ pub async fn discover_manager_snapshot(
         .into_iter()
         .map(|(name, err)| (name, format_mcp_error_for_display(&err)))
         .collect::<HashMap<_, _>>();
-    Ok(snapshot_from_config(
+    Ok(snapshot_with_skipped(
         path,
-        path.exists(),
         reload_required,
         &cfg,
+        &skipped,
         Some((&pool, &errors)),
     ))
 }
@@ -10603,7 +10577,7 @@ pub async fn discover_manager_snapshot_with_workspace_and_plugins(
     plugins: Arc<codewhale_plugins::PluginRegistry>,
     backend: McpBackend,
 ) -> Result<McpManagerSnapshot> {
-    let cfg = load_config_with_workspace_and_plugins(path, workspace, plugins.as_ref())?;
+    let (cfg, skipped) = load_workspace_config_with_skipped(path, workspace, plugins.as_ref())?;
     let mut pool = McpPool::new(cfg.clone()).with_backend(backend);
     pool.workspace = Some(checked_workspace_path(workspace)?);
     pool.plugin_registry = Some(plugins);
@@ -10616,11 +10590,11 @@ pub async fn discover_manager_snapshot_with_workspace_and_plugins(
         .into_iter()
         .map(|(name, err)| (name, format_mcp_error_for_display(&err)))
         .collect::<HashMap<_, _>>();
-    Ok(snapshot_from_config(
+    Ok(snapshot_with_skipped(
         path,
-        path.exists(),
         reload_required,
         &cfg,
+        &skipped,
         Some((&pool, &errors)),
     ))
 }
@@ -10646,11 +10620,11 @@ impl McpPool {
                 .entry(name.clone())
                 .or_insert_with(|| server.clone());
         }
-        snapshot_from_config(
+        snapshot_with_skipped(
             path,
-            path.exists(),
             reload_required,
             &config,
+            &self.skipped_servers,
             Some((self, errors)),
         )
     }
@@ -10884,7 +10858,7 @@ mod windows_child_path_tests {
 // === Unit Tests ===
 
 #[cfg(test)]
-mod approval_hint_tests;
+pub(crate) mod approval_hint_tests;
 #[cfg(test)]
 mod concurrency_tests;
 #[cfg(test)]

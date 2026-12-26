@@ -1,15 +1,15 @@
 use super::*;
 use crate::fleet::agents::{FIXTURE_AGENT_ENV, FIXTURE_AGENT_ID};
 
-fn fixture_script() -> PathBuf {
+pub(super) fn fixture_script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp-agent.mjs")
 }
 
-async fn node_available() -> bool {
+pub(super) async fn node_available() -> bool {
     crate::fleet::agents::resolve("node").await.is_some()
 }
 
-fn fixture_thread_request(workspace: &Path, posture: &str) -> CreateThreadRequest {
+pub(super) fn fixture_thread_request(workspace: &Path, posture: &str) -> CreateThreadRequest {
     CreateThreadRequest {
         workspace: Some(workspace.to_path_buf()),
         permission_posture: Some(posture.to_string()),
@@ -44,7 +44,7 @@ async fn wait_for_turn(manager: &RuntimeThreadManager, turn_id: &str) -> Result<
     }
 }
 
-async fn wait_for_approval(
+pub(super) async fn wait_for_approval(
     manager: &RuntimeThreadManager,
     thread_id: &str,
 ) -> Result<PendingApprovalRequest> {
@@ -234,6 +234,68 @@ async fn an_unknown_or_missing_agent_cannot_create_a_thread() -> Result<()> {
     let mut request = fixture_thread_request(root.path(), "ask");
     request.executor.as_mut().unwrap().kind = "shell".to_string();
     assert!(manager.create_thread(request).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unlink_stops_an_external_reply_even_after_a_busy_local_send() -> Result<()> {
+    if !node_available().await {
+        return Ok(());
+    }
+    let _env = crate::test_support::lock_test_env();
+    let _fixture = crate::test_support::EnvVarGuard::set(FIXTURE_AGENT_ENV, fixture_script());
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("work");
+    std::fs::create_dir_all(&workspace)?;
+    let manager = test_manager(root.path().join("runtime"))?;
+    let thread = manager
+        .create_thread(fixture_thread_request(&workspace, "ask"))
+        .await?;
+    let mut request = prompt("remote reply");
+    request.ask_ceiling = true;
+    let turn = manager.start_turn(&thread.id, request).await?;
+    wait_for_approval(&manager, &thread.id).await?;
+    assert_eq!(
+        manager.active_turn_id(&thread.id).await,
+        Some(turn.id.clone())
+    );
+    let error = manager
+        .start_turn(&thread.id, prompt("local reply"))
+        .await
+        .expect_err("a local send must wait for the remote reply");
+    assert!(error.to_string().contains("already has an active turn"));
+    assert!(manager.stop_remote_work(&thread.id).await?);
+    let settled = wait_for_turn(&manager, &turn.id).await?;
+    assert_eq!(settled.status, RuntimeTurnStatus::Interrupted);
+    assert!(!workspace.join("fixture.txt").exists());
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_message_runs_in_an_agent_without_an_asking_mode() -> Result<()> {
+    if !node_available().await {
+        return Ok(());
+    }
+    let _env = crate::test_support::lock_test_env();
+    let _fixture = crate::test_support::EnvVarGuard::set(FIXTURE_AGENT_ENV, fixture_script());
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("work");
+    std::fs::create_dir_all(&workspace)?;
+    let manager = test_manager(root.path().join("runtime"))?;
+    let thread = manager
+        .create_thread(fixture_thread_request(&workspace, "full_access"))
+        .await?;
+    let mut request = prompt("remote message");
+    request.ask_ceiling = true;
+    let turn = manager.start_turn(&thread.id, request).await?;
+    let approval = wait_for_approval(&manager, &thread.id).await?;
+    manager.interrupt_turn(&thread.id, &turn.id).await?;
+    let settled = wait_for_turn(&manager, &turn.id).await?;
+    assert_eq!(settled.status, RuntimeTurnStatus::Interrupted);
+    assert_eq!(approval.turn_id, turn.id);
+    assert!(!workspace.join("fixture.txt").exists());
+    manager.shutdown_and_wait().await?;
     Ok(())
 }
 
@@ -551,6 +613,79 @@ async fn external_postures_allow_only_complete_in_workspace_edit_requests() -> R
             RuntimeTurnStatus::Completed
         );
         assert_eq!(workspace.join("fixture.txt").exists(), !asks, "{name}");
+    }
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_permission_request_shows_what_was_announced_for_its_call() -> Result<()> {
+    if !node_available().await {
+        return Ok(());
+    }
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let manager = test_manager(root.path().join("runtime"))?;
+    let source = std::fs::read_to_string(fixture_script())?;
+    let original = "const answer = await askPermission(toolCall);";
+    assert!(source.contains(original));
+    let update = "notify('session/update', { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, title: 'bash: touch fixture.txt', rawInput: { command: 'touch fixture.txt' } } });";
+    for (name, request, title, input) in [
+        (
+            "bare",
+            "{ toolCallId: toolCall.toolCallId }",
+            "bash: touch fixture.txt",
+            json!({ "command": "touch fixture.txt" }),
+        ),
+        (
+            "described",
+            "{ toolCallId: toolCall.toolCallId, title: 'Overwrite it', rawInput: { path: 'own' } }",
+            "Overwrite it",
+            json!({ "path": "own" }),
+        ),
+    ] {
+        let script = root.path().join(format!("{name}.mjs"));
+        let asked = format!("{update}\n  const answer = await askPermission({request});");
+        std::fs::write(&script, source.replace(original, &asked))?;
+        let _fixture = crate::test_support::EnvVarGuard::set(FIXTURE_AGENT_ENV, &script);
+        let workspace = root.path().join(name);
+        std::fs::create_dir_all(&workspace)?;
+        let thread = manager
+            .create_thread(fixture_thread_request(&workspace, "accept_edits"))
+            .await?;
+        let turn = manager.start_turn(&thread.id, prompt("go")).await?;
+        let approval = wait_for_approval(&manager, &thread.id).await?;
+        let tool_name = format!("{FIXTURE_AGENT_ID}:edit");
+        assert_eq!(approval.tool_name, tool_name, "{name}");
+        assert_eq!(approval.input.as_ref(), Some(&input), "{name}");
+        assert_eq!(approval.description, title, "{name}");
+        assert_eq!(approval.summary.as_deref(), Some(title), "{name}");
+        assert!(
+            manager
+                .deliver_external_approval(
+                    &approval.id,
+                    ExternalApprovalDecision::Deny { remember: false }
+                )
+                .await?
+        );
+        wait_for_turn(&manager, &turn.id).await?;
+        let published = events(&manager, &thread.id)
+            .await?
+            .into_iter()
+            .find(|event| event.event == "approval.required")
+            .context("the approval was not published")?
+            .payload;
+        assert_eq!(published["tool_name"], tool_name, "{name}");
+        assert_eq!(published["input"], input, "{name}");
+        assert_eq!(published["summary"], title, "{name}");
+        let shown = published["locations"].as_array().context("locations")?;
+        assert_eq!(shown.len(), 1, "{name}");
+        assert!(
+            shown[0]
+                .as_str()
+                .is_some_and(|path| path.ends_with("fixture.txt")),
+            "{name}: {shown:?}"
+        );
     }
     manager.shutdown_and_wait().await?;
     Ok(())
@@ -1180,6 +1315,14 @@ async fn a_stale_or_withdrawn_choice_is_refused_before_any_prompt() -> Result<()
         .await
         .unwrap_err();
     assert_eq!(refusal_code(&error), Some("choice_rejected"), "{error:#}");
+    let plain = manager
+        .create_thread(options_thread_request(&workspace, "model-b"))
+        .await?;
+    let error = manager
+        .start_turn(&plain.id, prompt("never"))
+        .await
+        .unwrap_err();
+    assert_eq!(refusal_code(&error), Some("choice_rejected"), "{error:#}");
     let log = received(&workspace);
     assert!(log.iter().all(|entry| entry["method"] != "session/prompt"));
     for pid in log.iter().filter_map(|entry| entry["pid"].as_u64()) {
@@ -1622,3 +1765,51 @@ echo '{"type":"result","usage":{"input_tokens":4,"output_tokens":2}}'
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_message_starts_a_command_line_agent_as_a_local_ask_message_does() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let bin_dir = root.path().join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let script_path = bin_dir.join("agy");
+    let started = root.path().join("started");
+    std::fs::write(
+        &script_path,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.5.0; exit 0; fi\necho \"$@\" >> '{}'\necho '{{\"type\":\"result\",\"result\":\"done\"}}'\n",
+            started.display()
+        ),
+    )?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+    let _path = crate::test_support::EnvVarGuard::set("PATH", bin_dir.to_str().unwrap());
+    let _home = crate::test_support::EnvVarGuard::set("HOME", root.path().to_str().unwrap());
+    let manager = test_manager(root.path().join("runtime"))?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(root.path().to_path_buf()),
+            permission_posture: Some("full_access".to_string()),
+            executor: Some(CreateThreadExecutor {
+                kind: EXECUTOR_KIND_CLI.to_string(),
+                agent_id: "antigravity".to_string(),
+                transport: Some(EXECUTOR_TRANSPORT_CLI.to_string()),
+                thought_level: None,
+                config: CreateThreadExecutorConfig::default(),
+            }),
+            ..Default::default()
+        })
+        .await?;
+    let mut request = prompt("remote message");
+    request.ask_ceiling = true;
+    let turn = manager.start_turn(&thread.id, request).await?;
+    let settled = wait_for_turn(&manager, &turn.id).await?;
+    assert_eq!(settled.status, RuntimeTurnStatus::Completed);
+    assert!(std::fs::read_to_string(&started)?.contains("--mode auto"));
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+mod sign_in;

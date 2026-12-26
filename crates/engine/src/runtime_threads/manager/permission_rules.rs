@@ -91,6 +91,32 @@ impl RuntimeThreadManager {
             })
     }
 
+    pub(super) fn refuse_approval_answer(
+        &self,
+        entry: &PendingApprovalEntry,
+        decision: ExternalApprovalDecision,
+        responder: Option<ApprovalResponder>,
+    ) -> Result<()> {
+        let permitted = if responder == Some(ApprovalResponder::LinkedDevice) {
+            decision.once()
+        } else {
+            !entry.owner_only
+                || (self.owner_surface_attached
+                    && responder.is_some_and(ApprovalResponder::is_owner_surface))
+        };
+        if !permitted {
+            return Err(ApprovalOwnerRequired.into());
+        }
+        if matches!(entry.standing_rules, Some(StandingRuleState::Claimed)) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "approval is being answered with a standing rule",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     fn require_owner_responder(&self, responder: Option<ApprovalResponder>) -> Result<()> {
         if self.owner_surface_attached && responder.is_some_and(ApprovalResponder::is_owner_surface)
         {
