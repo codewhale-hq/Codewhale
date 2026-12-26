@@ -15,8 +15,8 @@ use codewhale_app_server_protocol::runtime::{FleetProfileDocument, FleetProfileD
 use codewhale_engine::fleet::NativeFleetExecutor;
 use codewhale_engine::fleet::executor::FleetExecutor;
 use codewhale_engine::fleet::ledger::{
-    FleetEventReplayError, FleetLedgerState, FleetTaskLedgerStatus, fleet_ledger_path,
-    subscribe_fleet_ledger_appends,
+    FleetEventReplayError, FleetEventReplayTail, FleetLedger, FleetLedgerState,
+    FleetTaskLedgerStatus, fleet_ledger_path, subscribe_fleet_ledger_appends,
 };
 use codewhale_engine::fleet::manager::{
     FleetManager, FleetStatusSnapshot, FleetWorkerInspection, FleetWorkerRuntimeProjection,
@@ -891,11 +891,18 @@ pub(super) async fn stream_fleet_events(
     // first wait is missed for longer than the fallback poll (#6211 R7b).
     let appends = subscribe_fleet_ledger_appends(&fleet_ledger_path(&state.workspace));
     let wake = Box::pin(appends.clone().notified_owned());
-    let initial = load_fleet_event_replay(state.clone(), run_id.clone(), after.clone(), limit)
-        .await
-        .map_err(map_fleet_replay_error)?;
-    let event_stream =
-        replay_live_fleet_events(state, run_id, after, limit, initial, appends, wake);
+    let (initial, tail) = load_fleet_event_replay_incremental(
+        state.clone(),
+        FleetEventReplayTail::default(),
+        run_id.clone(),
+        after.clone(),
+        limit,
+    )
+    .await
+    .map_err(map_fleet_replay_error)?;
+    let event_stream = replay_live_fleet_events_with_tail(
+        state, run_id, after, limit, initial, tail, appends, wake,
+    );
     Ok(Sse::new(event_stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -908,17 +915,42 @@ pub(super) async fn stream_fleet_events(
 /// writers, and ledger compaction, which replaces rather than appends.
 pub(super) const FLEET_SSE_FALLBACK_POLL: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
 pub(super) fn replay_live_fleet_events(
+    state: RuntimeApiState,
+    run_id: FleetRunId,
+    after: Option<String>,
+    limit: usize,
+    initial: FleetEventReplay,
+    appends: std::sync::Arc<tokio::sync::Notify>,
+    wake: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
+) -> impl futures_util::Stream<Item = Result<SseEvent, Infallible>> {
+    replay_live_fleet_events_with_tail(
+        state,
+        run_id,
+        after,
+        limit,
+        initial,
+        FleetEventReplayTail::default(),
+        appends,
+        wake,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn replay_live_fleet_events_with_tail(
     state: RuntimeApiState,
     run_id: FleetRunId,
     mut after: Option<String>,
     limit: usize,
     initial: FleetEventReplay,
+    tail: FleetEventReplayTail,
     appends: std::sync::Arc<tokio::sync::Notify>,
     mut wake: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
 ) -> impl futures_util::Stream<Item = Result<SseEvent, Infallible>> {
     stream! {
         let mut page = initial;
+        let mut tail = Some(tail);
         loop {
             if page.history_truncated {
                 yield Ok(sse_json(
@@ -942,15 +974,20 @@ pub(super) fn replay_live_fleet_events(
             // Register interest before each read so an append racing it
             // still wakes the next wait (#6211 R7b).
             wake = Box::pin(appends.clone().notified_owned());
-            match load_fleet_event_replay(
+            let current_tail = tail.take().unwrap_or_default();
+            match load_fleet_event_replay_incremental(
                 state.clone(),
+                current_tail,
                 run_id.clone(),
                 after.clone(),
                 limit,
             )
             .await
             {
-                Ok(next) => page = next,
+                Ok((next, next_tail)) => {
+                    page = next;
+                    tail = Some(next_tail);
+                }
                 Err(FleetEventReplayError::CursorUnavailable { .. }) => {
                     yield Ok(sse_json(
                         "fleet.replay.cursor_unavailable",
@@ -990,6 +1027,29 @@ pub(super) async fn load_fleet_event_replay(
                 message: error.message,
             })?;
         manager.replay_events(&run_id, after.as_deref(), limit)
+    })
+    .await
+    .map_err(|error| FleetEventReplayError::Storage {
+        message: format!("Fleet replay worker failed: {error}"),
+    })?
+}
+
+pub(super) async fn load_fleet_event_replay_incremental(
+    state: RuntimeApiState,
+    mut tail: FleetEventReplayTail,
+    run_id: FleetRunId,
+    after: Option<String>,
+    limit: usize,
+) -> std::result::Result<(FleetEventReplay, FleetEventReplayTail), FleetEventReplayError> {
+    tokio::task::spawn_blocking(move || {
+        let ledger = FleetLedger::open(&state.workspace).map_err(|error| {
+            FleetEventReplayError::Storage {
+                message: format!("Failed to open Fleet ledger: {error}"),
+            }
+        })?;
+        let replay =
+            ledger.replay_events_incremental(&mut tail, &run_id, after.as_deref(), limit)?;
+        Ok((replay, tail))
     })
     .await
     .map_err(|error| FleetEventReplayError::Storage {
