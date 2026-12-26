@@ -36,7 +36,7 @@ const EN: DocsPageDict = {
           p: "With an existing account, open `app.codewhale.net/login` and choose how to continue: Continue with GitHub, Continue with Google, or Continue with email. For email, Codewhale sends a code or a link to your address, depending on how sign-in is set up; follow it to finish. The page needs JavaScript.",
         },
         {
-          note: "The hosted browser app is closed. Its sign-in page is available to approve a request from the desktop app.",
+          note: "For Remote Control, open the session link on your other device and sign in to the same account. Check the code on your computer before approving a new connection.",
         },
       ],
     },
@@ -219,7 +219,7 @@ const ZH: DocsPageDict = {
           p: "已有账号时，打开 `app.codewhale.net/login`，选择登录方式：使用 GitHub 继续、使用 Google 继续，或使用邮箱继续。选择邮箱时，Codewhale 会根据登录的设置向你的地址发送验证码或链接，按提示完成即可。该页面需要 JavaScript。",
         },
         {
-          note: "托管的浏览器应用尚未开放。你仍可在网页登录页批准从桌面应用发起的登录请求。",
+          note: "使用远程控制时，请在另一台设备上打开会话链接，登录同一个账号。批准新连接前，请核对电脑上显示的验证码。",
         },
       ],
     },

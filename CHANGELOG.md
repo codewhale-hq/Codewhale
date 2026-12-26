@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.10.6] - 2026-12-25
+## [0.10.6] - 2026-12-26
 
 Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to follow several agents at once. First-run setup, `/provider` and `/model` are redesigned, and you can use an installed Mistral Vibe agent from the terminal. Agent View (`F6` or `/view`) lists every conversation, sub-agent and Fleet worker beside the one you are reading. Each Fleet mission has its own live board, while decisions and pinned findings stay with the project. An agent can propose a persistent goal, and you see the goal and its token budget before it starts. Reopened sessions keep their tool cards and answers. This release also tightens approvals, sandboxing and Git handling.
+
+### Upgrade notes
+
+**Remote Control and your privacy.** When you share a conversation, Codewhale relays messages and approval requests between your computer and devices signed in to your account. A request can include a description of the task. The other device shows the tool category. Check the details on your computer before approving.
+
+The conversation keeps its current permissions, including Full Access. If a tool asks for approval, a linked device can choose **Allow once** or **Deny**. For conversations shared from Desktop, turn off **Allow remote approvals** to approve requests only on this computer. Linked devices can still send messages and deny requests. To disconnect other devices, turn off **Remote Control** in Desktop or run `/rc stop` in the terminal.
 
 ### Added
 
@@ -511,7 +517,7 @@ Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to f
 - On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
 - Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
 - The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). By default the catalog still shortens each skill description to 120 characters (#7432).
-- Remote Control (`/rc`) works from another device only once the Codewhale service accepts 0.10.6. Until then, `/rc` says that the service does not accept this build.
+- Remote Control (`/rc`) requires a build the Codewhale service accepts. If the service refuses a development or older build, install the published release and try again.
 - When you return from any external agent, such as Mistral Vibe, Codex or Claude Agent, your next message includes your earlier Codewhale conversation, even if you changed providers. Use `/new` before sending to start without that history.
 
 ### Contributors

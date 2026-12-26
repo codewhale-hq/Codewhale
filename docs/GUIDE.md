@@ -924,9 +924,10 @@ Close any open session before running `--apply`. Export first with
 `codewhale sessions export <id>` if you also want a standalone `.tar.xz`
 backup.
 
-> Note: Remote Control works from another device only once the Codewhale service
-> accepts 0.10.6. Until then, `/rc` says that the service does not accept this
-> build.
+### How do I use Remote Control from another device?
+
+Use a published build that the Codewhale service accepts. Sign in to the same
+account on both devices.
 
 To continue the exact running session from the web app, type `/rc` or launch
 with `codewhale rc`. Approve the one-time code in the system browser. While
@@ -935,11 +936,17 @@ approvals. One turn runs at a time, and the first answer to an approval counts.
 A prompt from the browser has the same access as one typed in the terminal,
 including Full Access.
 
-The same rule applies when you share a conversation from a linked computer.
+Codewhale relays messages and approval requests between your computer and
+devices signed in to your account. A request can include a description of the
+task. The other device shows the tool category. Check the details on your
+computer before approving.
+
+The same permissions apply when you share a conversation from a linked computer.
 Messages use the conversation’s current permissions. If a tool asks for approval,
 you can allow it once or deny it from the linked device, including requests that
-only the owner may answer. Remote approvals
-start on for each shared conversation. To disable them, a client on the host can set
+only the owner may answer. Remote approvals start on for each shared
+conversation. In Desktop, turn off **Allow remote approvals** under
+**Remote Control** to approve only on the host. A client on the host can set
 [`remoteApprovals` to `false`](RUNTIME_API.md#remote-control-for-one-conversation).
 The linked device can still send messages and deny requests. Changing this
 setting does not make Full Access ask before running tools. Sharing respects
@@ -947,7 +954,7 @@ organization policy.
 
 Once connected, the banner and a transcript note
 show the live session link; `/rc open` opens it in your browser and `/rc link`
-prints it. The hosted browser app at app.codewhale.net is not open yet. `/rc status`
+prints it. Open the link on the other device at `app.codewhale.net`. `/rc status`
 shows the connection, `/rc stop` ends it, and interrupt remains available. After
 a dropped connection the terminal still works, but `/rc` may have to wait for the
 previous lease to end before it can connect again. Every folder you enroll from one
@@ -958,9 +965,8 @@ If remote control fails, the reason remains in the current terminal transcript
 and TUI log after the error toast expires. The footer then shows `/rc status`;
 run it to inspect the failure and whether retrying must wait for a prior lease.
 
-> Note: the hosted browser app at app.codewhale.net is not open yet. The
-> desktop app is released, and `codewhale.net/app` lists its downloads. The
-> local browser client, `codewhale web`, is released and needs no account.
+For a local browser session on this computer, run `codewhale web`. It needs
+no account.
 
 ### What should I do when the model gets confused?
 
