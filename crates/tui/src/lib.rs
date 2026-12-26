@@ -6918,10 +6918,9 @@ mod doctor_verdict_tests {
         ))
         .context("live check");
         assert!(super::doctor_probe_timed_out(&timed_out));
-        let refused = anyhow::Error::new(codewhale_engine::llm_client::LlmError::ServerError {
-            status: 502,
-            message: "resources busy".to_string(),
-        });
+        let refused = anyhow::Error::new(
+            codewhale_engine::llm_client::LlmError::from_http_response(502, "resources busy"),
+        );
         assert!(!super::doctor_probe_timed_out(&refused));
         assert!(!super::doctor_probe_timed_out(&anyhow::anyhow!(
             "connect timeout"

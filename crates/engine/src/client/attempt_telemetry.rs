@@ -134,10 +134,7 @@ mod tests {
             );
             assert_eq!(classify(ReadOnly, Err(&error)), None);
         }
-        let error = LlmError::ServerError {
-            status: 503,
-            message: "fixture".into(),
-        };
+        let error = LlmError::from_http_response(503, "fixture");
         assert_eq!(classify(Inference, Err(&error)), None);
     }
 

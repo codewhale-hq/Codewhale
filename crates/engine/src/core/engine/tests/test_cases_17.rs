@@ -64,6 +64,8 @@ enum StreamOpenFailure {
     HttpRejectionMentioningConnection,
     /// A typed 5xx refusal, the shape `stream.server_error_retries` reads.
     TypedServerError503,
+    ServerErrorAskingToWait(u64),
+    ServerErrorRefusingRetry,
 }
 
 impl StreamOpenFailure {
@@ -106,12 +108,20 @@ impl StreamOpenFailure {
                  upstream connection reset"
             ),
             Self::TypedServerError503 => {
-                anyhow::Error::new(crate::llm_client::LlmError::ServerError {
-                    status: 503,
-                    message: "upstream connect error or disconnect/reset before headers"
-                        .to_string(),
-                })
+                anyhow::Error::new(crate::llm_client::LlmError::from_http_response(503, "upstream connect error or disconnect/reset before headers"))
             }
+            Self::ServerErrorAskingToWait(seconds) => {
+                anyhow::Error::new(crate::llm_client::LlmError::from_http_response_with_retry_hints(
+                    503,
+                    "overloaded",
+                    Some(std::time::Duration::from_secs(seconds)),
+                    None,
+                ))
+            }
+            Self::ServerErrorRefusingRetry => anyhow::Error::new(
+                crate::llm_client::LlmError::from_http_response(503, "overloaded")
+                    .into_non_retryable(),
+            ),
         }
     }
 }
@@ -701,6 +711,43 @@ async fn stream_open_server_error_stops_after_the_configured_budget() {
         error.contains("503"),
         "the surfaced error must keep the upstream status: {error}"
     );
+}
+
+#[tokio::test]
+async fn stream_open_server_error_waits_as_long_as_the_provider_asks() {
+    let started = std::time::Instant::now();
+    let (model, status, error, _terminal, events) = run_turn_with_stream_open_failures(
+        1,
+        None,
+        None,
+        Some(1),
+        StreamOpenFailure::ServerErrorAskingToWait(3),
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message } if message.contains("waiting 3.0s")
+        )),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn stream_open_server_error_is_not_resent_when_the_provider_rules_it_out() {
+    for failure in [
+        StreamOpenFailure::ServerErrorAskingToWait(86_400),
+        StreamOpenFailure::ServerErrorRefusingRetry,
+    ] {
+        let (model, status, _error, terminal, _events) =
+            run_turn_with_stream_open_failures(usize::MAX, None, None, Some(3), failure).await;
+        assert_eq!(status, TurnOutcomeStatus::Failed);
+        assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(terminal.stream_resumes, 0);
+    }
 }
 
 #[tokio::test]

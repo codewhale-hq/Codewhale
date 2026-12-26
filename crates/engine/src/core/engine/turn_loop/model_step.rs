@@ -502,42 +502,64 @@ impl Engine {
                             Some(LlmError::ServerError { status, .. }) => Some(*status),
                             _ => None,
                         });
+                let upstream_refusal =
+                    e.chain()
+                        .find_map(|cause| match cause.downcast_ref::<LlmError>() {
+                            Some(LlmError::ServerError {
+                                status,
+                                retry_after,
+                                retry_refused,
+                                ..
+                            }) if (500..=599).contains(status) => {
+                                Some((*status, *retry_after, *retry_refused))
+                            }
+                            _ => None,
+                        });
                 let mut envelope =
                     crate::llm_error_envelope::envelope_for_llm_error(e, message.clone());
-                // A 5xx is the provider refusing the request, not a transport that
-                // may or may not have delivered it, so re-sending risks no second
-                // charge for work that was never done. It is still opt-in: a model
-                // listed but not serving answers 503 to every attempt, and the
-                // repeated-failure notice above already names that case.
-                if self.rlm_host.is_none()
+                if let Some((status, retry_after, retry_refused)) = upstream_refusal
+                    && self.rlm_host.is_none()
                     && self.child_host.is_none()
                     && !self.cancel_token.is_cancelled()
-                    && let Some(status) =
-                        upstream_status.filter(|status| (500..=599).contains(status))
-                    && let Some(attempt) = progress.stream_server_error_retry_budget.authorize()
                 {
-                    let limit = progress.stream_server_error_retry_budget.limit();
-                    turn.stop_diagnostics.stream_resumes =
-                        turn.stop_diagnostics.stream_resumes.saturating_add(1);
-                    let _ = self
-                        .send_retry_status(format!(
-                            "Retry attempt: stream-server-error {attempt}/{limit}; upstream answered {status}; sending the request again"
-                        ))
-                        .await;
-                    codewhale_runtime::logging::warn(format!(
-                        "Stream request rejected by upstream {status} (attempt {attempt}/{limit}); retrying request: {message}"
-                    ));
-                    return PhaseResult::Retry;
-                }
-                if upstream_status.is_some_and(|status| (500..=599).contains(&status))
-                    && progress.stream_server_error_retry_budget.spent() > 0
-                {
-                    let _ = self
-                        .send_retry_status(format!(
-                            "Retry exhaustion: stream-server-error stopped after {} retries",
-                            progress.stream_server_error_retry_budget.spent()
-                        ))
-                        .await;
+                    let policy = self.api_config.retry_policy();
+                    let budget =
+                        std::time::Duration::from_secs(policy.rate_limit.recovery_budget_secs);
+                    let wait_too_long = retry_after.is_some_and(|wait| wait > budget);
+                    if !retry_refused
+                        && !wait_too_long
+                        && let Some(attempt) = progress.stream_server_error_retry_budget.authorize()
+                    {
+                        let limit = progress.stream_server_error_retry_budget.limit();
+                        let delay = crate::llm_client::RetryConfig::from(policy)
+                            .delay_for_attempt(attempt.saturating_sub(1))
+                            .min(budget)
+                            .max(retry_after.unwrap_or_default());
+                        turn.stop_diagnostics.stream_resumes =
+                            turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry attempt: stream-server-error {attempt}/{limit}; upstream answered {status}; waiting {:.1}s before sending the request again",
+                                delay.as_secs_f64()
+                            ))
+                            .await;
+                        codewhale_runtime::logging::warn(format!(
+                            "Stream request rejected by upstream {status} (attempt {attempt}/{limit}); retrying request: {message}"
+                        ));
+                        return tokio::select! {
+                            biased;
+                            () = self.cancel_token.cancelled() => PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)),
+                            () = crate::llm_client::rate_limit::wait(delay) => PhaseResult::Retry,
+                        };
+                    }
+                    let spent = progress.stream_server_error_retry_budget.spent();
+                    if spent > 0 {
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry exhaustion: stream-server-error stopped after {spent} retries"
+                            ))
+                            .await;
+                    }
                 }
                 if self.rlm_host.is_none()
                     && open_transport_failure

@@ -2421,10 +2421,10 @@ mod tests {
 
     #[test]
     fn request_failure_message_keeps_the_provider_failure_beneath_the_context() {
-        let error = anyhow::Error::new(crate::llm_client::LlmError::ServerError {
-            status: 503,
-            message: "upstream unavailable".into(),
-        })
+        let error = anyhow::Error::new(crate::llm_client::LlmError::from_http_response(
+            503,
+            "upstream unavailable",
+        ))
         .context("Responses API request failed");
         let message = request_failure_message(1, 1, &error);
         assert_eq!(

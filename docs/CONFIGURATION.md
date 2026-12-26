@@ -3240,9 +3240,12 @@ deferred follow-up.
   `Retry attempt: stream-unknown-outcome` line; and a request the provider
   refused with a 5xx before any output is sent again
   `stream.server_error_retries` times (opt-in, default `0`, maximum `3`)
-  with a `Retry attempt: stream-server-error` line. A refusal re-sends
-  safely because the provider generated nothing to bill, whereas re-sending an
-  unknown outcome can bill twice. Partial output is never
+  with a `Retry attempt: stream-server-error` line. Each resend waits for the
+  `[retry]` backoff or the provider's `Retry-After`, whichever is longer. It
+  stops if the provider sends `x-should-retry: false` or asks for a wait longer
+  than the rate-limit recovery budget. Both opt-in retries can be billed twice:
+  a provider may have started or charged for work before it reported the error.
+  Partial output is never
   replayed, and `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
   errors remain terminal. The provider may have processed and billed an earlier
   unknown-outcome request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
@@ -3328,7 +3331,7 @@ commands (`codewhale`, `exec`, `doctor`) only accept runtime `--set` keys
 | --- | --- | --- | --- |
 | `open_timeout_secs` | 180 | Positive values clamp to 5–600; 0 or omission falls through to the environment/default | `stream_open_timeout_secs` |
 | `open_retries` | 1 | Times one request is sent again after it received no response headers within `open_timeout_secs`; 0 disables, maximum 3 | none |
-| `server_error_retries` | 0 | Opt-in times one request is sent again after the provider answered a 5xx before any output; a refusal generated nothing, so re-sending it cannot bill twice. 0 disables, maximum 3 | none |
+| `server_error_retries` | 0 | Opt-in times one request is sent again after the provider answered a 5xx before any output; waits for backoff or `Retry-After` between attempts, and the provider may bill both requests. 0 disables, maximum 3 | none |
 | `unknown_outcome_retries` | 0 | Opt-in times one request is sent again after a pre-output transport failure or stream closed before `[DONE]`/`finish_reason` with unknown outcome; never replays after partial output or on quota/billing/auth errors; 0 disables, maximum 3 | none |
 | `chunk_timeout_secs` | 900 | 0 selects default; positive values clamp to 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | Proven transient pre-dispatch recovery only; 0 disables, maximum 10 | `stream_max_resumes` |

@@ -491,10 +491,7 @@ fn only_typed_auth_and_credit_refusals_move_a_saved_pin() {
             retry_after: None,
         },
         LlmError::NetworkError("connection reset".into()),
-        LlmError::ServerError {
-            status: 503,
-            message: "unavailable".into(),
-        },
+        LlmError::from_http_response(503, "unavailable"),
         LlmError::ModelError("no such model".into()),
     ] {
         assert_eq!(pin_refusal_reason(&anyhow::Error::new(transient)), None);

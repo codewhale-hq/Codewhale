@@ -11808,10 +11808,7 @@ fn transient_provider_classifier_respects_durable_typed_errors() {
 #[test]
 fn transient_provider_classifier_uses_typed_retryability_without_keywords() {
     for error in [
-        LlmError::ServerError {
-            status: 500,
-            message: "upstream failed".to_string(),
-        },
+        LlmError::from_http_response(500, "upstream failed"),
         LlmError::NetworkError("socket closed".to_string()),
         LlmError::Timeout(Duration::from_secs(1)),
     ] {

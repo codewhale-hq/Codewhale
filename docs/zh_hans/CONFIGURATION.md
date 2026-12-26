@@ -1557,7 +1557,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   HTTP 429 使用独立的 `[retry.rate_limit]` 策略：`max_attempts = 20`（含首次尝试）、`recovery_budget_secs = 600`、`initial_delay_secs = 5`、`max_delay_secs = 60`。上述旧退避参数和 `jitter` / `respect_retry_after` 开关不覆盖限流策略；429 始终遵守服务器最小等待时间并使用 equal jitter。`max_retries = 0` 不关闭 429 恢复；只关闭 429 自动重试请设 `retry.rate_limit.max_attempts = 1`，关闭本 HTTP 重试循环请设 `retry.enabled = false`；流打开操作内部仍可能执行已有的安全发出前 HTTP/1.1 回退。实际提供商暂停和自动等待仍最多一小时。参数校验范围及边界见 [HTTP rate-limit retries](../rate-limit-retries.md)。
 
-  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生任何输出后中断的流会保留未知用量并停止，不会自动重新发起推理。在任何输出流式返回之前，有三个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`；提供商在任何输出前以 5xx 拒绝请求时，回合会按 `stream.server_error_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送该请求，并显示一行 `Retry attempt: stream-server-error`——提供商拒绝了请求，没有产生可计费的内容，因此重发是安全的，而结果不明的请求重发则可能重复计费。任何部分输出都不会重放，`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
+  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生任何输出后中断的流会保留未知用量并停止，不会自动重新发起推理。在任何输出流式返回之前，有三个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`；提供商在任何输出前以 5xx 拒绝请求时，回合会按 `stream.server_error_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送该请求，并显示一行 `Retry attempt: stream-server-error`。每次重发前会等待 `[retry]` 退避时间或提供商的 `Retry-After`，以较长者为准；如果提供商返回 `x-should-retry: false`，或要求的等待时间超过限流恢复预算，则停止重发。这两种需显式开启的重试都可能重复计费：提供商在报告错误之前可能已经开始处理或计费。任何部分输出都不会重放，`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
 
 - `[notifications]`：通知的投递、注意力、类别和声音共用同一套策略。`quiet = true`、`method = "off"`、`condition = "never"` 以及被禁用的类别，会同时抑制横幅和 Codewhale 所选的声音。
 - `notifications.method`：`auto`（默认）、`osc9`、`kitty`、`ghostty`、`bel`、`off`。
@@ -1623,7 +1623,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 | --- | --- | --- | --- |
 | `open_timeout_secs` | 180 | 正数限制到 5–600；0 或省略时回退到环境变量/默认值 | `stream_open_timeout_secs` |
 | `open_retries` | 1 | 请求在 `open_timeout_secs` 内没有收到响应头时重新发送的次数；0 禁用，最大 3 | 无 |
-| `server_error_retries` | 0 | 提供商在任何输出前以 5xx 拒绝请求时重新发送的次数（需显式开启）；被拒绝的请求没有产生内容，重发不会重复计费；0 禁用，最大 3 | 无 |
+| `server_error_retries` | 0 | 提供商在任何输出前以 5xx 拒绝请求时重新发送的次数（需显式开启）；每次重发前等待退避时间或 `Retry-After`，提供商可能对两次请求都计费；0 禁用，最大 3 | 无 |
 | `unknown_outcome_retries` | 0 | 产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 前流关闭且结果不明时重新发送请求的次数（需显式开启）；任何部分输出后以及配额/计费/认证错误下均不重放；0 禁用，最大 3 | 无 |
 | `chunk_timeout_secs` | 900 | 0 使用默认值；正数限制到 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | 仅恢复有证据的发出前瞬时连接故障；0 禁用，最大 10 | `stream_max_resumes` |

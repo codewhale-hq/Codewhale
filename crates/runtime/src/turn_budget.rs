@@ -73,8 +73,8 @@ pub const DEFAULT_STREAM_OPEN_RETRIES: u32 = 1;
 pub const MAX_STREAM_OPEN_RETRIES: u32 = 3;
 pub const DEFAULT_STREAM_UNKNOWN_OUTCOME_RETRIES: u32 = 0;
 pub const MAX_STREAM_UNKNOWN_OUTCOME_RETRIES: u32 = 3;
-/// Opt-in re-issues after the provider answered with a 5xx, which refused the
-/// request rather than delivering it: nothing was generated, so nothing is billed.
+/// Opt-in re-issues after the provider answered with a 5xx before any output.
+/// The provider may still have done or billed work for the failed request.
 pub const DEFAULT_STREAM_SERVER_ERROR_RETRIES: u32 = 0;
 pub const MAX_STREAM_SERVER_ERROR_RETRIES: u32 = 3;
 /// Historical default retained for configuration compatibility; inactive in Core.

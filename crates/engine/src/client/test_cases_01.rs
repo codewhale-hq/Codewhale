@@ -1244,7 +1244,7 @@ async fn stream_open_error_body_deadline_keeps_503_classification() {
             .expect("stream open must classify a 503 within the watchdog");
             let error = result.err().expect("HTTP 503 must reject the stream open");
             assert!(
-                matches!(error.downcast_ref::<LlmError>(), Some(LlmError::ServerError { status: 503, message }) if message == expected),
+                matches!(error.downcast_ref::<LlmError>(), Some(LlmError::ServerError { status: 503, message, .. }) if message == expected),
                 "isolated={isolated}, request={index}: {error:#}"
             );
             assert_eq!(requests.load(Ordering::SeqCst), index + 1);
@@ -1433,7 +1433,7 @@ async fn isolated_retry_error_body_keeps_the_caller_pinned_total() {
     assert!(
         matches!(
             error.downcast_ref::<LlmError>(),
-            Some(LlmError::ServerError { status: 503, message })
+            Some(LlmError::ServerError { status: 503, message, .. })
                 if message == "complete provider diagnostic"
         ),
         "{error:#}"
