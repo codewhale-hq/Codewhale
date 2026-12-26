@@ -29,6 +29,7 @@ export default defineConfig({
 		],
 		env: {
 			GITHUB_REPO: bindings.text("codewhale-hq/Codewhale"),
+			PROVIDER_REGISTRY_SOURCE: bindings.text("website"),
 			DEEPSEEK_MODEL: bindings.text("deepseek-flash"),
 			DEEPSEEK_BASE_URL: bindings.text("https://gateway.ai.cloudflare.com/v1/cf50f793171d7cb3b2ce23368b69cdcb/codewhale-web/deepseek"),
 			SUPABASE_URL: bindings.text("https://mungbvkvpkxbkjzspehg.supabase.co"),

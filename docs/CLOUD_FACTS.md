@@ -291,15 +291,31 @@ HEAD responses, including errors, have no body. A strong ETag binds the complete
 verified envelope, including signatures, so trust-material changes cannot reuse
 an old representation validator. Conditional requests do not bypass validation.
 
-For the `registry` channel alone, the optional Worker setting
+For the `registry` channel alone, the production Worker setting
 `PROVIDER_REGISTRY_SOURCE=website` selects a signed envelope stored at
-`provider-list:registry` in `CURATED_KV`. The setting is unset by default.
+`provider-list:registry` in `CURATED_KV`. Other channels retain their existing transport.
 The same pinned keys, signature, role, channel, size and expiry checks apply.
 The website returns an error for a missing or invalid envelope and never
 falls back to a former provider list. A verified response carries
 `X-Facts-Source: website`. The ordinary model refresh cannot write this key.
 This setting does not enable downloads on any client. Changing the setting,
 admitting a new provider, signing and publishing each require authorization.
+
+To build the public provider names from a reviewed Engine commit, run the
+following from `web/` with a revision above the last published one.
+
+```sh
+revision=$(date -u +%s)
+generated=$(node -p "new Date($revision * 1000).toISOString().replace('.000Z', 'Z')")
+npm run provider-list -- --ref "$ENGINE_COMMIT" --revision "$revision" \
+  --generated-at "$generated" --out "$OUTPUT_DIR/registry.json"
+```
+
+This exports public identities and unambiguous aliases. It cannot authorize
+a new connection, replace defaults or override the four-hour model feed.
+Verify the signed envelope against the pinned founder key before storing
+it in the website KV namespace. The SQL publication command targets a
+different transport. Withdraw an update with a newer signed replacement.
 
 The default transport's required deployment configuration, if separately authorized, is `SUPABASE_URL`
 and `SUPABASE_PUBLISHABLE_KEY`. A service-role credential never belongs in the
