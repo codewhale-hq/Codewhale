@@ -13,6 +13,7 @@ const BUDGET: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Run {
     state: &'static str,
+    hidden_from_listing: bool,
     listed: usize,
     commands: Vec<(u64, Value)>,
     acknowledged: Vec<(u64, String, String)>,
@@ -165,6 +166,7 @@ impl Respond for Plane {
                 let runs = world
                     .runs
                     .iter()
+                    .filter(|(_, run)| !run.hidden_from_listing)
                     .map(|(id, run)| {
                         let seq = run.commands.iter().map(|command| command.0).max();
                         json!({ "id": id, "commandSeq": seq.unwrap_or(0), "state": run.state })
@@ -1056,16 +1058,16 @@ async fn a_session_the_owner_closed_never_comes_back() {
         .await
         .unwrap();
     rig.runtime.controls.disable(&thread_id).await;
-    let run = rig
-        .plane
-        .with(|world| world.runs.remove("run_one").unwrap());
-    let beats = rig.plane.with(|world| world.runs_listed);
+    let beats = rig.plane.with(|world| {
+        world.runs.get_mut("run_one").unwrap().hidden_from_listing = true;
+        world.runs_listed
+    });
     until("the run to be left out of a listing", || {
         rig.plane.with(|world| world.runs_listed) > beats + 1
     })
     .await;
     rig.plane
-        .with(|world| world.runs.insert("run_one".to_string(), run));
+        .with(|world| world.runs.get_mut("run_one").unwrap().hidden_from_listing = false);
     rig.plane.prompt("run_one", 9, &folder);
     let (answer, reason) = rig.acknowledged("run_one", 9).await;
     assert_eq!((answer.as_str(), reason.as_str()), ("failed", CLOSED));

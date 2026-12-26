@@ -171,7 +171,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - When Codewhale launches DeepSeek Harness, it asks DSH to disable product analytics and feedback uploads for that session. Your standalone DSH settings stay the same.
 - The DSH integration recognizes `DSH_HOME=~` and `~\folder`. It warns you before launching a newer, unverified DSH version that may ignore your native DeepSeek endpoint.
 - Contributors using Git 2.56 can run the fetch test without a false failure when Git packs objects during setup.
-- Windows contributors can build the Engine tests for session handoffs and cancelled background commands again.
+- Windows contributors can run the Fleet guide and tutorial checks in English and Simplified Chinese. The Remote Control test for closed sessions now handles late events, and the Engine tests for handoffs and cancelled background commands build again.
 - On Apple silicon, the compiled extension host now uses a Bun patch that prevents macOS from rejecting some builds at startup.
 - On macOS, Git can fetch from an ordinary repository when Apple Git reports its built-in Keychain helper with an unknown scope. Repository-supplied helper overrides still face the same checks.
 - Returning from an external agent restores your Codewhale conversation on screen. If there is earlier context to send, the terminal tells you before your next message.
