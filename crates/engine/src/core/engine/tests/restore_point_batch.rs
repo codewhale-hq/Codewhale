@@ -130,6 +130,26 @@ async fn seed_post_tool_marker(engine: &mut Engine, tree: &SnapshotId) {
         .await;
 }
 
+fn idle_shell_command() -> &'static str {
+    use codewhale_sandbox::shell_dispatcher::{ShellKind, global_dispatcher};
+    match global_dispatcher().kind() {
+        kind if kind.is_powershell() => "Start-Sleep -Seconds 60",
+        ShellKind::Cmd => "ping 127.0.0.1 -n 61 > NUL",
+        _ => "sleep 60",
+    }
+}
+
+fn shell_write_command() -> &'static str {
+    use codewhale_sandbox::shell_dispatcher::{ShellKind, global_dispatcher};
+    match global_dispatcher().kind() {
+        kind if kind.is_powershell() => {
+            "Set-Content -LiteralPath from-shell.txt -Value shell -Encoding ascii -NoNewline"
+        }
+        ShellKind::Cmd => "echo shell > from-shell.txt",
+        _ => "printf shell > from-shell.txt",
+    }
+}
+
 fn start_background_shell(engine: &Engine, session_id: &str, command: &str) -> String {
     let mut manager = engine.shell_manager.lock().unwrap();
     manager
@@ -246,7 +266,7 @@ async fn running_background_shell_forces_full_scan_for_the_batch() {
     let (engine, handle, config) =
         build_engine(&workspace, "session-batch", two_write_turns(), 2, |_| {});
     let shell_manager = Arc::clone(&engine.shell_manager);
-    let job_id = start_background_shell(&engine, "session-batch", "sleep 60");
+    let job_id = start_background_shell(&engine, "session-batch", idle_shell_command());
     let before = codewhale_snapshot::work_tree_scans();
     let receipts = drive_turn(engine, handle, &config).await;
     let scans = codewhale_snapshot::work_tree_scans() - before;
@@ -311,11 +331,7 @@ async fn shell_finishing_between_snapshots_forces_full_scan_with_its_writes() {
         "a clean batch may reuse the known tree"
     );
 
-    let job_id = start_background_shell(
-        &engine,
-        "session-shell-gap",
-        "sh -c 'printf shell > from-shell.txt'",
-    );
+    let job_id = start_background_shell(&engine, "session-shell-gap", shell_write_command());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let jobs = engine.shell_manager.lock().unwrap().list_jobs();
@@ -354,7 +370,9 @@ async fn shell_finishing_between_snapshots_forces_full_scan_with_its_writes() {
     assert_eq!(newest.label, "tool:second");
     repo.restore(&newest.id).unwrap();
     assert_eq!(
-        fs::read_to_string(workspace.join("from-shell.txt")).unwrap(),
+        fs::read_to_string(workspace.join("from-shell.txt"))
+            .unwrap()
+            .trim(),
         "shell",
         "the second call's restore point contains the shell's write"
     );
@@ -448,7 +466,7 @@ async fn skip_gate_refuses_hooks_extension_host_workers_and_approval_wait() {
         "with no live worker the refreshed marker is reusable"
     );
 
-    let job_id = start_background_shell(&engine, "some-other-session", "sleep 60");
+    let job_id = start_background_shell(&engine, "some-other-session", idle_shell_command());
     assert!(
         engine.reusable_pre_tool_tree(false).await.is_none(),
         "a background shell owned by another session forbids the skip path"

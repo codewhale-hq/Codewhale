@@ -36,6 +36,8 @@ mod member_operations;
 mod native_runtime;
 #[cfg(unix)]
 mod owner_bootstrap;
+mod patch_undo_batch;
+use patch_undo_batch::span_receipt;
 mod plugin_audit;
 mod plugin_index;
 mod plugin_installation;
@@ -9095,21 +9097,6 @@ fn patch_undo_helper_survives_a_prune_that_rewrites_commit_ids() -> Result<()> {
     assert!(restored.files_restored);
     assert_eq!(fs::read_to_string(&a)?, "before");
     Ok(())
-}
-
-/// One recorded receipt with the span data a recording engine reports.
-fn span_receipt(
-    kind: codewhale_snapshot::WorkspaceSnapshotKind,
-    taken: &codewhale_snapshot::TakenSnapshot,
-    call: Option<&str>,
-    write_paths: Option<&[&str]>,
-    changed: Option<Vec<String>>,
-) -> codewhale_snapshot::WorkspaceSnapshotRef {
-    let mut receipt = snapshot_receipt(kind, taken, "thr_a");
-    receipt.tool_call_id = call.map(str::to_string);
-    receipt.write_paths = write_paths.map(|paths| paths.iter().map(|p| p.to_string()).collect());
-    receipt.changed_paths = changed;
-    receipt
 }
 
 /// Attribution from the recorded spans: a path the turn's own declared

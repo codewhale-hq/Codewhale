@@ -26,6 +26,13 @@ impl SnapshotRepo {
         tree: &SnapshotId,
         max_count: usize,
     ) -> io::Result<RecordedSnapshot> {
+        let pressure = self.prune_size_pressure(
+            MAX_SNAPSHOT_SIZE_MB * BYTES_PER_MB,
+            PRUNE_TARGET_MB * BYTES_PER_MB,
+        );
+        if let Ok(removed) = pressure {
+            self.notify_snapshot_history_pruned_once(removed);
+        }
         let parent = self.current_head();
         let head_tree = parent
             .as_deref()
@@ -37,18 +44,30 @@ impl SnapshotRepo {
                 "snapshot store HEAD tree ({head_tree:?}) does not match the known tree"
             )));
         }
-        let pressure = self.prune_size_pressure(
-            MAX_SNAPSHOT_SIZE_MB * BYTES_PER_MB,
-            PRUNE_TARGET_MB * BYTES_PER_MB,
-        );
-        if let Ok(removed) = pressure {
-            self.notify_snapshot_history_pruned_once(removed);
+        let status = run_git(
+            &self.git_dir,
+            &self.work_tree,
+            &[
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=dirty",
+                "--no-renames",
+                "--",
+                ":/",
+            ],
+        )?;
+        if !status.status.success() || !status.stdout.is_empty() || !status.stderr.is_empty() {
+            return Err(io_other(
+                "could not confirm an unchanged snapshot workspace",
+            ));
         }
-        let parent = if !matches!(pressure, Ok(0)) {
-            self.current_head()
-        } else {
-            parent
-        };
         let mut args = vec!["commit-tree".to_string(), tree.as_str().to_string()];
         if let Some(parent) = parent.as_deref() {
             args.push("-p".to_string());

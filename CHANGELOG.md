@@ -82,6 +82,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Changed
 
+- Consecutive tool calls can reuse an unchanged restore point without staging every file again. If you save a file between calls, Codewhale takes a fresh snapshot so Undo can distinguish your edit from the tool’s changes. Thanks [@Walternater](https://github.com/Walternater) ([#7903](https://github.com/codewhale-hq/Codewhale/issues/7903), [#7987](https://github.com/codewhale-hq/Codewhale/pull/7987)).
 - When you sign in with ChatGPT, Codewhale checks the selected model’s image support against the models available to that account.
 - DeepSeek asks before it shares a page address for Markdown extraction, keeps refused replies out of the interface, and supports bounded whole-file dictation and progressive read-aloud playback.
 - DeepSeek’s default `deepseek-flash` now serves V4.1 Flash 1214. The direct DeepSeek providers also accept the release name as a shortcut for that rolling model. OpenRouter lists the exact release as `deepseek/deepseek-v4.1-flash-1214`. Codewhale leaves the estimate blank when the gateway rate varies by time of day. Existing selections stay unchanged.
