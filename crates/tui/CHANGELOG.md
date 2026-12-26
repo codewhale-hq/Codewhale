@@ -160,6 +160,7 @@ Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to f
 
 ### Fixed
 
+- On macOS, Git can fetch from an ordinary repository when Apple Git reports its built-in Keychain helper with an unknown scope. Repository-supplied helper overrides still face the same checks.
 - Returning from an external agent restores your Codewhale conversation on screen. If there is earlier context to send, the terminal tells you before your next message.
 - A linked computer can start a session for accounts with longer IDs. Retrying the same start reuses the session.
 - Fleet keeps separate team boards when you send tasks in quick succession, switch conversations with a task queued or retry a failed send. An extra mission waits in the queue for its own turn.

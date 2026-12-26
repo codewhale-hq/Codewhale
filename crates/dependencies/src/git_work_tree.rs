@@ -77,8 +77,17 @@ fn parse_settings(listing: &[u8]) -> anyhow::Result<Vec<Setting>> {
                 return Err(error).context("Git review config key is not valid UTF-8");
             }
         };
+        let apple_keychain_default = cfg!(target_os = "macos")
+            && scope == b"unknown"
+            && matches!(
+                origin,
+                b"file:/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig"
+                    | b"file:/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig"
+            )
+            && key == "credential.helper"
+            && value.as_deref() == Some(b"osxkeychain");
         settings.push(Setting {
-            repository: !matches!(scope, b"global" | b"system"),
+            repository: !matches!(scope, b"global" | b"system") && !apple_keychain_default,
             key,
             file: origin.strip_prefix(b"file:").map(path_from).transpose()?,
             value,
@@ -452,6 +461,40 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     const SECRET: &str = "outside-secret-line";
+
+    #[test]
+    fn apple_keychain_default_requires_the_builtin_origin_scope_and_value() {
+        let repository = |scope: &str, origin: &str, key: &str, value: &str| {
+            let listing = format!("{scope}\0file:{origin}\0{key}\n{value}\0");
+            super::parse_settings(listing.as_bytes()).unwrap()[0].repository
+        };
+        let xcode = "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig";
+        let tools = "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig";
+        let helper = "credential.helper";
+        for path in [xcode, tools] {
+            assert_eq!(
+                repository("unknown", path, helper, "osxkeychain"),
+                !cfg!(target_os = "macos")
+            );
+            for scope in ["local", "worktree", "command"] {
+                assert!(repository(scope, path, helper, "osxkeychain"));
+            }
+            assert!(repository("unknown", path, helper, "other"));
+            assert!(repository(
+                "unknown",
+                path,
+                "credential.https://example.test.helper",
+                "osxkeychain"
+            ));
+        }
+        for path in [
+            ".git/config",
+            "usr/share/git-core/gitconfig",
+            &format!("/other{xcode}"),
+        ] {
+            assert!(repository("unknown", path, helper, "osxkeychain"));
+        }
+    }
 
     struct Outside {
         root: tempfile::TempDir,
