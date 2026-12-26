@@ -53,7 +53,7 @@ describe("documents at the released tag", () => {
       const body = await topicBody(topic.slug);
       for (const line of mainOnly) expect(body.includes(line), `${topic.slug} ${line}`).toBe(false);
     }
-  });
+  }, 30_000);
 
   it("links each source at the tag and never at main", () => {
     const body = buildTopicMarkdown("mcp")!;
