@@ -53,7 +53,7 @@ fn store_size_bytes_at(git_dir: &Path, now: SystemTime) -> io::Result<u64> {
                 continue;
             }
             let path = entry.path();
-            let modified = entry.metadata()?.modified()?;
+            let modified = fan_out_modified(&entry)?;
             let size = match known.entries.get(&path) {
                 Some((at, size)) if *at == modified => *size,
                 _ => dir_size_bytes(&path)?,
@@ -83,6 +83,29 @@ pub(crate) fn forget_store_size(git_dir: &Path) {
     if let Ok(mut sizes) = known_sizes().lock() {
         sizes.remove(git_dir);
     }
+}
+
+#[cfg(windows)]
+fn fan_out_modified(entry: &std::fs::DirEntry) -> io::Result<SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+    let metadata = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(entry.path())?
+        .metadata()?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other(
+            "snapshot object directory changed during scan",
+        ));
+    }
+    metadata.modified()
+}
+
+#[cfg(not(windows))]
+fn fan_out_modified(entry: &std::fs::DirEntry) -> io::Result<SystemTime> {
+    entry.metadata()?.modified()
 }
 
 fn is_fan_out_dir(entry: &std::fs::DirEntry) -> io::Result<bool> {
