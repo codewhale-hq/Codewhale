@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "36eec54438294f479f12d262c59ccaa0377ab9c0c72fe7b0a44cb0070907a172"
+    "sha256": "af7af7c6030e8f70a2e06fa2a0e6c0596fc18999cd23a3532fc85005f940940c"
   },
   "features": [
     {
@@ -540,7 +540,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Coordinate workers, review results and preview builds. Imported Claude agents with an empty tool list use the read-only explore role.",
+      "summary": "Coordinate workers and review results. Imported Claude agents with empty tool lists use the read-only explore role.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -907,7 +907,7 @@
     {
       "id": "hooks",
       "name": "Hook plugins",
-      "summary": "Session and tool hooks provide shell receipts. The outbox resumes after the last complete record and retries transient webhook failures.",
+      "summary": "Hooks record shell activity. The outbox resumes at complete records and retries transient webhook failures.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -935,7 +935,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "The local API serves indexed thread summaries, approvals, Fleet receipts, scoped MCP tools and reviewed plugin access status.",
+      "summary": "The local API serves thread summaries, approvals, Fleet receipts, scoped MCP tools and plugin access status.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -948,7 +948,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Watch events retain their source and support exact replay and read-only recovery. Starting a watch turn requires the master bearer.",
+      "summary": "Replay watch events with their sources or recover read-only. Starting a watch turn requires the master bearer.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
