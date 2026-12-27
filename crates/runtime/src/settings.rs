@@ -371,6 +371,7 @@ pub struct Settings {
     /// This affects inline presentation only; exact evidence remains available
     /// through the tool-details route in every mode.
     pub inline_diffs: String,
+    pub inline_diff_external_paths: bool,
     /// UI locale: auto, en, ja, zh-Hans, zh-Hant, pt-BR, es-419, vi, ko,
     /// ca, de, fr, id, hi, ru, uk.
     /// Every shipped pack holds full `en.json` parity; nothing falls back.
@@ -689,6 +690,7 @@ impl Default for Settings {
             pin_last_prompt: true,
             show_tool_details: false,
             inline_diffs: "full".to_string(),
+            inline_diff_external_paths: false,
             locale: "auto".to_string(),
             theme: DEFAULT_TUI_THEME.to_string(),
             background_color: None,
@@ -1691,6 +1693,9 @@ impl Settings {
             "pin_last_prompt" | "pin_prompt" => "pin_last_prompt",
             "show_tool_details" | "tool_details" => "show_tool_details",
             "inline_diffs" | "inline_diff" | "diffs" => "inline_diffs",
+            "inline_diff_external_paths" | "inline_diff_external" | "external_paths" => {
+                "inline_diff_external_paths"
+            }
             "locale" | "language" => "locale",
             "theme" | "ui_theme" => "theme",
             "background_color" | "background" | "bg" => "background_color",
@@ -1971,6 +1976,9 @@ impl Settings {
                     );
                 }
                 self.inline_diffs = normalized;
+            }
+            "inline_diff_external_paths" | "inline_diff_external" | "external_paths" => {
+                self.inline_diff_external_paths = parse_bool(value)?;
             }
             "locale" | "language" => {
                 let Some(locale) = normalize_configured_locale(value) else {
@@ -2339,6 +2347,11 @@ impl Settings {
             label: "inline_diffs:".to_string(),
             value: self.inline_diffs.to_string(),
             label_width: 19,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "inline_diff_external_paths:".to_string(),
+            value: self.inline_diff_external_paths.to_string(),
+            label_width: 27,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {
             label: "locale:".to_string(),

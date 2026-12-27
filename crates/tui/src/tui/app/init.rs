@@ -393,6 +393,7 @@ impl App {
         let pin_last_prompt = settings.pin_last_prompt;
         let show_tool_details = settings.show_tool_details;
         let inline_diff_mode = InlineDiffMode::parse(&settings.inline_diffs);
+        let inline_diff_external_paths = settings.inline_diff_external_paths;
         let ui_locale = resolve_locale(&settings.locale);
         // The dead `tui.toml` store was folded into settings.toml on load.
         // Say so once, in the user's language, rather than letting a theme
@@ -1001,6 +1002,7 @@ impl App {
             verbose_transcript: false,
             show_tool_details,
             inline_diff_mode,
+            inline_diff_external_paths,
             ui_locale,
             constitution_reviewed_digest: None,
             cost_currency,

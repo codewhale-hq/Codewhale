@@ -94,7 +94,7 @@ pub use tool_run::{ToolRun, detect_tool_runs_from_slices, tool_run_summary};
 pub(crate) use turn_fold::superseded_todo_write_indices;
 pub use turn_fold::{
     TurnFold, TurnFoldProjection, detect_turn_folds, turn_fold_changes, turn_fold_changes_in,
-    turn_fold_diff, turn_fold_headline,
+    turn_fold_diff, turn_fold_diff_with_external_paths, turn_fold_headline,
 };
 
 #[cfg(test)]
@@ -263,6 +263,7 @@ pub struct TranscriptRenderOptions {
     pub verbose: bool,
     pub show_tool_details: bool,
     pub inline_diff_mode: codewhale_runtime::settings::InlineDiffMode,
+    pub inline_diff_external_paths: bool,
     pub calm_mode: bool,
     pub low_motion: bool,
     pub motion_mode: MotionMode,
@@ -307,6 +308,7 @@ impl Default for TranscriptRenderOptions {
             verbose: false,
             show_tool_details: true,
             inline_diff_mode: codewhale_runtime::settings::InlineDiffMode::Full,
+            inline_diff_external_paths: false,
             calm_mode: false,
             low_motion: false,
             motion_mode: MotionMode::Full,
@@ -566,6 +568,7 @@ impl HistoryCell {
                 options.low_motion,
                 RenderMode::Live,
                 options.inline_diff_mode,
+                options.inline_diff_external_paths,
                 options.locale,
             ),
             HistoryCell::Tool(cell)
@@ -1317,6 +1320,7 @@ impl ToolCell {
                 low_motion,
                 mode,
                 codewhale_runtime::settings::InlineDiffMode::Full,
+                false,
                 locale,
             ),
             ToolCell::Review(cell) => cell.render(width, low_motion, mode, locale),
@@ -2074,20 +2078,28 @@ impl PatchSummaryCell {
         low_motion: bool,
         mode: RenderMode,
         inline_diff_mode: codewhale_runtime::settings::InlineDiffMode,
+        inline_diff_external_paths: bool,
         locale: Locale,
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
-        let header_summary = self
-            .receipt
-            .as_ref()
-            .map(|receipt| {
-                if inline_diff_mode == codewhale_runtime::settings::InlineDiffMode::Off {
-                    receipt.outcome_label(locale)
-                } else {
-                    receipt.semantic_summary(locale)
-                }
-            })
-            .unwrap_or_else(|| self.path.clone());
+        let header_summary = if self.status == ToolStatus::Success {
+            self.receipt
+                .as_ref()
+                .map(|receipt| {
+                    if inline_diff_mode == codewhale_runtime::settings::InlineDiffMode::Off {
+                        receipt
+                            .outcome_label_with_external_paths(locale, inline_diff_external_paths)
+                    } else {
+                        receipt.semantic_summary_with_external_paths(
+                            locale,
+                            inline_diff_external_paths,
+                        )
+                    }
+                })
+                .unwrap_or_else(|| self.path.clone())
+        } else {
+            self.path.clone()
+        };
         lines.push(render_tool_header_with_summary(
             "File",
             Some(&header_summary),
@@ -2103,7 +2115,12 @@ impl PatchSummaryCell {
             if mode == RenderMode::Source {
                 lines.push(Line::from(receipt.inspect_text(locale)));
             } else {
-                lines.extend(receipt.render_inline(width, inline_diff_mode, locale));
+                lines.extend(receipt.render_inline(
+                    width,
+                    inline_diff_mode,
+                    locale,
+                    inline_diff_external_paths,
+                ));
             }
         } else {
             lines.extend(render_compact_kv(

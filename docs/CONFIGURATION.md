@@ -2436,6 +2436,15 @@ Common settings keys:
   the exact applied change in the selected File receipt's Alt/Option+V detail.
   Failure and cancellation never render a successful diff. Save the choice
   with `/config inline_diffs <mode> --save`.
+- `inline_diff_external_paths` (on/off, default off): when on, successful File
+  mutations outside the workspace show their real path in inline diff headers,
+  rename headers, and the changed-file summary instead of `<external file>`.
+  Stored receipts, shared views, the Work surface, permissions, approval
+  checks, path-traversal guards, and `[redaction] model_bound` are unchanged,
+  and the Alt/Option+V exact detail keeps the same behavior. With this on,
+  absolute home paths and names of sibling projects can appear in the
+  transcript and in anything that copies it. Save the choice with
+  `/config inline_diff_external_paths true --save`.
 - `locale` (`auto`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `pt-BR`, `es-419`, `vi`,
   `ko`; default `auto`): UI chrome locale. `auto` checks `LC_ALL`,
   `LC_MESSAGES`, then `LANG`; unsupported locale selections resolve to English.

@@ -2020,6 +2020,7 @@ pub struct App {
     /// Inline presentation mode for successful structured File mutations.
     /// Exact evidence remains attached to each mutation receipt in all modes.
     pub inline_diff_mode: InlineDiffMode,
+    pub inline_diff_external_paths: bool,
     pub ui_locale: Locale,
     pub constitution_reviewed_digest: Option<String>,
     pub cost_currency: CostCurrency,
@@ -7325,6 +7326,7 @@ impl App {
             verbose: self.verbose_transcript,
             show_tool_details: self.show_tool_details,
             inline_diff_mode: self.inline_diff_mode,
+            inline_diff_external_paths: self.inline_diff_external_paths,
             calm_mode: self.calm_mode,
             low_motion: self.effective_low_motion_for_status(),
             motion_mode: self.motion_policy().mode(),

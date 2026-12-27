@@ -424,9 +424,11 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
         let Some(title) = crate::tui::history::turn_fold_changes(&turn, app.ui_locale) else {
             return false;
         };
-        let diff = crate::tui::history::turn_fold_diff(&turn, |index| {
-            app.cell_at_virtual_index(index).cloned()
-        });
+        let diff = crate::tui::history::turn_fold_diff_with_external_paths(
+            &turn,
+            |index| app.cell_at_virtual_index(index).cloned(),
+            app.inline_diff_external_paths,
+        );
         super::overlays::open_diff_pager(app, title, &diff);
         return true;
     }

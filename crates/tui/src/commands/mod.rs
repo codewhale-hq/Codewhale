@@ -3682,6 +3682,8 @@ mod tests {
 }
 
 #[cfg(test)]
+mod config_external_paths_tests;
+#[cfg(test)]
 mod config_policy_host_tests;
 #[cfg(test)]
 mod config_policy_permissions_tests;
