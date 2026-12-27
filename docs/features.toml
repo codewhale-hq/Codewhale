@@ -431,7 +431,7 @@ owner = "crates/engine/src/core/engine/turn_loop/continuation.rs"
 [[feature]]
 id = "terminal-discovery"
 name = "What Codewhale can do"
-summary = "The launch screen and /help show commands including /provider, /view, /role and /rc. Selecting one fills the prompt without sending it."
+summary = "Choose /provider, /view, /role or /rc in Help to fill the prompt without sending it."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"

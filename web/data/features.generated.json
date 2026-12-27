@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "7118dfc3fdca049083ce511e3465e238aa5ce0d1c621b80b562d4b02513abe6f"
+    "sha256": "04ae55f394835aa7f0c44e12ef82a302984970113145b00563c1ff7e6356b655"
   },
   "features": [
     {
@@ -527,7 +527,7 @@
     {
       "id": "terminal-discovery",
       "name": "What Codewhale can do",
-      "summary": "The launch screen and /help show commands including /provider, /view, /role and /rc. Selecting one fills the prompt without sending it.",
+      "summary": "Choose /provider, /view, /role or /rc in Help to fill the prompt without sending it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
