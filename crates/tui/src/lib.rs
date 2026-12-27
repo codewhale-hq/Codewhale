@@ -22587,7 +22587,6 @@ fn fleet_build_cli_requires_a_run_and_keeps_snapshot_options() {
 #[cfg(test)]
 mod mcp_add_arg_tests;
 
-
 #[cfg(test)]
 mod plugins_cli_tests {
     use super::*;
@@ -22795,4 +22794,3 @@ mod doctor_secret_scan_tests {
         assert!(orphaned_text.contains("codewhale sessions archive prune --orphans-only --apply"));
     }
 }
-
