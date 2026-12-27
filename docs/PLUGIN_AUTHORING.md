@@ -66,6 +66,7 @@ Codewhale session**, one at a time:
 /plugin install ./docs/examples/plugins/hello-codewhale
 /plugin validate hello-codewhale
 /plugin show hello-codewhale
+/plugin show hello-codewhale details
 ```
 
 For your own bundle, replace the install path with its directory. Installation

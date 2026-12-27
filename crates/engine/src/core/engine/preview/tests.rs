@@ -2545,3 +2545,40 @@ async fn pending_runtime_injections_make_the_body_unavailable_without_consuming_
         manifest.to_json()
     );
 }
+
+#[test]
+fn a_model_without_tools_reads_the_same_in_a_preview_and_a_turn() {
+    use crate::llm_client::tool_support::KnownToolsUnsupported;
+    use codewhale_localization::{Locale, MessageId, tr};
+
+    let error = anyhow::Error::new(KnownToolsUnsupported).context("request preparation failed");
+    for locale in Locale::shipped() {
+        let shown: Availability<()> = preparation_failure(locale.tag(), "gemma3:latest", &error);
+        let Availability::Unavailable(unavailable) = shown else {
+            panic!("a refused request is never exact");
+        };
+        assert_eq!(
+            unavailable.reason,
+            UnavailableReason::RequestPreparationFailed
+        );
+        assert_eq!(
+            unavailable.detail,
+            Some(tr(*locale, MessageId::ModelCannotUseTools).replace("{model}", "gemma3:latest"))
+        );
+    }
+
+    let hostile: Availability<()> =
+        preparation_failure("en", "/home/someone/secret-deployment", &error);
+    let json = serde_json::to_string(&hostile).expect("serialize");
+    assert!(!json.contains("someone"), "{json}");
+    assert!(json.contains("/model"), "{json}");
+}
+
+#[test]
+fn other_preparation_failures_stay_allowlisted() {
+    let error = anyhow::Error::msg("no key for 'my-gateway' at /home/someone/.config");
+    let shown: Availability<()> = preparation_failure("en", "gemma3:latest", &error);
+    let json = serde_json::to_string(&shown).expect("serialize");
+    assert!(!json.contains("my-gateway"), "{json}");
+    assert!(!json.contains("/home/someone"), "{json}");
+}

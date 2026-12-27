@@ -5,7 +5,7 @@ import { runFactsDrift } from "@/lib/facts-drift";
 import { runLinkCheck, runSemanticDrift } from "@/lib/content-watch";
 import { runRepoStatsRefresh } from "@/lib/repo-snapshot";
 import { safeEqual } from "@/lib/community-agent";
-import { CRON_SECRET_UNAVAILABLE, secretStrongEnough } from "@/lib/maintainer-token";
+import { CRON_SECRET_UNAVAILABLE, MAX_SECRET_CHARS, secretStrongEnough } from "@/lib/maintainer-token";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +57,7 @@ export async function GET(req: Request) {
   }
 
   const auth = req.headers.get("x-cron-secret") ?? "";
-  if (!(await safeEqual(auth, env.CRON_SECRET))) {
+  if (auth.length > MAX_SECRET_CHARS || !(await safeEqual(auth, env.CRON_SECRET))) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 

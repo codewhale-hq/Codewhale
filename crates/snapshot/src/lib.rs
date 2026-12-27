@@ -216,3 +216,5 @@ pub fn wait_for_pending_post_turn_snapshots(timeout: std::time::Duration) -> boo
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *count == 0
 }
+#[cfg(any(test, feature = "test-support"))]
+pub use repo::work_tree_scans;

@@ -172,8 +172,9 @@ struct RoleSource {
     workspace: bool,
 }
 
-/// Most specific first. Workspace agent profiles follow the same launch
-/// decision as the Fleet roster: `--no-project-config` leaves them out.
+/// Most specific first. `--no-project-config` leaves workspace agent profiles
+/// out. Unlike the Fleet roster, a role does not need folder trust: only its
+/// name and guidance text are read, and only when the person names it.
 fn role_sources(id: &str, workspace: &Path, project_profiles: bool) -> Vec<RoleSource> {
     let mut sources = vec![RoleSource {
         path: workspace.join(WORKSPACE_ROLE_DIR).join(format!("{id}.md")),

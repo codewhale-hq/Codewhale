@@ -4,6 +4,7 @@
 //! process can access. Policies range from full unrestricted access to
 //! tightly controlled workspace-only write access.
 
+use crate::git_guard::{GitProtection, Guard, read_text, resolve, says_gone};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -188,15 +189,15 @@ impl SandboxOverlay {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(format!("failed to inspect {}: {err}", cw_dir.display())),
         };
-        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-            return Err(format!("{} must be a real directory", cw_dir.display()));
-        }
         let path = cw_dir.join("sandbox.toml");
         let metadata = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if says_gone(&err) => return Ok(None),
             Err(err) => return Err(format!("failed to inspect {}: {err}", path.display())),
         };
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(format!("{} must be a real directory", cw_dir.display()));
+        }
         if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
             return Err(format!("{} must be a regular file", path.display()));
         }
@@ -792,6 +793,7 @@ fn walk_and_match_glob(
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let mut folders = Vec::new();
     for entry in entries.flatten() {
         if *visited >= MAX_GLOB_WALK_ENTRIES {
             return;
@@ -805,8 +807,11 @@ fn walk_and_match_glob(
             .file_type()
             .is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
         {
-            walk_and_match_glob(&path, matches, depth + 1, visited, matched);
+            folders.push(path);
         }
+    }
+    for folder in folders {
+        walk_and_match_glob(&folder, matches, depth + 1, visited, matched);
     }
 }
 
@@ -1134,41 +1139,63 @@ impl SandboxPolicy {
                 let mut workspace_roots = roots.clone();
 
                 // Add the current working directory
-                roots.push(canonical_or_self(cwd));
-                workspace_roots.extend(roots.last().cloned());
+                let cwd = canonical_or_self(cwd);
+                let cwd_has_own_root = roots
+                    .iter()
+                    .map(|root| canonical_or_self(root))
+                    .any(|root| cwd != root && cwd.starts_with(root));
+                roots.push(cwd.clone());
+                workspace_roots.push(cwd.clone());
+
+                let scratch_roots = scratch_roots(*exclude_tmpdir, *exclude_slash_tmp);
 
                 // Git worktrees keep mutable metadata outside the worktree
-                // directory. Allow only the gitdir and commondir derived from
-                // a workspace `.git` pointer, preserving the workspace boundary
-                // for all other external paths.
-                let mut git_dir_roots = Vec::new();
-                for root in roots.clone() {
-                    let git_dirs = resolve_git_worktree_writable_roots(&root);
-                    git_dir_roots.extend(git_dirs.iter().cloned());
-                    roots.extend(git_dirs);
-                }
+                // directory. Allow only the git folders that a workspace `.git`
+                // pointer names and that name the workspace in return,
+                // preserving the workspace boundary for all other external
+                // paths.
+                let git_dir_roots = git_worktree_roots(&workspace_roots, &scratch_roots);
+                roots.extend(git_dir_roots.iter().cloned());
+                roots.extend(scratch_roots);
 
-                // Add /tmp unless excluded
-                if !exclude_slash_tmp && let Ok(tmp) = Path::new("/tmp").canonicalize() {
-                    roots.push(tmp);
-                }
-
-                // Add TMPDIR unless excluded
-                if !exclude_tmpdir
-                    && let Ok(tmpdir) = std::env::var("TMPDIR")
-                    && let Ok(canonical) = Path::new(&tmpdir).canonicalize()
-                {
-                    roots.push(canonical);
+                let mut guard = Guard::new(&roots, &workspace_roots);
+                let mut protections: Vec<GitProtection> = Vec::new();
+                protections.resize_with(roots.len(), GitProtection::default);
+                let mut order: Vec<usize> = (0..roots.len()).collect();
+                order.sort_by_key(|index| {
+                    let root = &roots[*index];
+                    (
+                        *root != cwd,
+                        !git_dir_roots.contains(root),
+                        !workspace_roots.contains(root),
+                    )
+                });
+                let mut done: Vec<usize> = Vec::new();
+                for index in order {
+                    let root = &roots[index];
+                    if let Some(same) = done.iter().find(|same| roots[**same] == *root) {
+                        protections[index] = protections[*same].clone();
+                        continue;
+                    }
+                    done.push(index);
+                    protections[index] = if git_dir_roots.contains(root) && root.is_dir() {
+                        guard.git_dir(root)
+                    } else if workspace_roots.contains(root) {
+                        guard.workspace(root, *root != cwd || !cwd_has_own_root)
+                    } else {
+                        guard.folder(root)
+                    };
                 }
 
                 // Convert to WritableRoot with read-only subpaths
                 roots
                     .into_iter()
-                    .map(|root| {
+                    .zip(protections)
+                    .map(|(root, git)| {
                         let mut read_only_subpaths = Vec::new();
 
                         // Protect .codewhale/ and .deepseek/ from modification, and
-                        // the git hooks and config that later run or configure
+                        // the git metadata that later runs or configures
                         // commands outside the sandbox. A workspace root protects
                         // .codewhale/ even before it exists.
                         let workspace = workspace_roots.contains(&root);
@@ -1180,47 +1207,136 @@ impl SandboxPolicy {
                         if deepseek_dir.is_dir() {
                             read_only_subpaths.push(deepseek_dir);
                         }
-                        let git_dir = if git_dir_roots.contains(&root) {
-                            root.clone()
-                        } else {
-                            root.join(".git")
-                        };
-                        if git_dir.is_dir() {
-                            read_only_subpaths.push(git_dir.join("hooks"));
-                            read_only_subpaths.push(git_dir.join("config"));
-                        }
-
                         WritableRoot {
                             root,
                             read_only_subpaths,
+                            git,
                         }
                     })
                     .collect()
             }
         }
     }
+
+    #[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+    pub(crate) fn create_missing_git_logs(&self, cwd: &Path) {
+        let SandboxPolicy::WorkspaceWrite {
+            writable_roots,
+            exclude_tmpdir,
+            exclude_slash_tmp,
+            ..
+        } = self
+        else {
+            return;
+        };
+        let mut workspaces = writable_roots.clone();
+        workspaces.push(cwd.to_path_buf());
+        let scratch = scratch_roots(*exclude_tmpdir, *exclude_slash_tmp);
+        for folder in git_worktree_roots(&workspaces, &scratch) {
+            if folder.ends_with("logs")
+                && fs::create_dir(&folder).is_ok()
+                && let Ok(refs) = fs::metadata(folder.with_file_name("refs"))
+            {
+                let _ = fs::set_permissions(&folder, refs.permissions());
+            }
+        }
+    }
 }
 
-fn resolve_git_worktree_writable_roots(root: &Path) -> Vec<PathBuf> {
-    let Some(pointer) = resolve_gitdir_pointer(root) else {
+fn scratch_roots(exclude_tmpdir: bool, exclude_slash_tmp: bool) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if !exclude_slash_tmp && let Ok(tmp) = Path::new("/tmp").canonicalize() {
+        roots.push(tmp);
+    }
+    if !exclude_tmpdir
+        && let Ok(tmpdir) = std::env::var("TMPDIR")
+        && let Ok(canonical) = Path::new(&tmpdir).canonicalize()
+    {
+        roots.push(canonical);
+    }
+    roots
+}
+
+fn git_worktree_roots(workspaces: &[PathBuf], scratch: &[PathBuf]) -> Vec<PathBuf> {
+    let workspaces: Vec<PathBuf> = workspaces
+        .iter()
+        .map(|root| canonical_or_self(root))
+        .collect();
+    workspaces
+        .iter()
+        .flat_map(|root| resolve_git_worktree_writable_roots(root, &workspaces, scratch))
+        .collect()
+}
+
+fn resolve_git_worktree_writable_roots(
+    root: &Path,
+    workspaces: &[PathBuf],
+    scratch: &[PathBuf],
+) -> Vec<PathBuf> {
+    let Some(GitDirPointer {
+        work_tree,
+        git_dir,
+        git_file,
+    }) = resolve_gitdir_pointer(root)
+    else {
         return Vec::new();
     };
-    let git_dir = pointer.git_dir;
+    let is_within =
+        |path: &Path, roots: &[PathBuf]| roots.iter().any(|root| path.starts_with(root));
+    let holds_a_root = |path: &Path| {
+        workspaces
+            .iter()
+            .chain(scratch)
+            .any(|root| root.starts_with(path))
+    };
+    if git_dir.starts_with(&work_tree) || is_within(&git_dir, workspaces) || holds_a_root(&git_dir)
+    {
+        return Vec::new();
+    }
     let Some(common_dir) = resolve_git_common_dir(&git_dir) else {
         return Vec::new();
     };
-    if !git_dir.starts_with(common_dir.join("worktrees")) {
+    if git_dir.parent() != Some(common_dir.join("worktrees").as_path())
+        || !is_git_common_dir(&common_dir)
+    {
         return Vec::new();
     }
-    if !worktree_metadata_points_back_to_workspace(&git_dir, &pointer.git_file) {
+    let is_replaceable = |path: &Path| is_within(path, workspaces) || is_within(path, scratch);
+    if resolve_gitdir_back_pointer(&git_dir, is_replaceable).as_ref() != Some(&git_file) {
+        return Vec::new();
+    }
+    if !holds_a_root(&common_dir) {
+        return vec![git_dir, common_dir];
+    }
+    if is_within(&git_dir, scratch) {
         return Vec::new();
     }
 
-    vec![git_dir, common_dir]
+    let mut folders = vec![git_dir];
+    folders.extend(
+        ["objects", "refs", "logs", "reftable"]
+            .iter()
+            .map(|name| common_dir.join(name))
+            .filter(|folder| {
+                let is_usable = match fs::symlink_metadata(folder) {
+                    Ok(entry) => entry.is_dir(),
+                    Err(error) => says_gone(&error) && folder.ends_with("logs"),
+                };
+                is_usable && !holds_a_root(folder)
+            }),
+    );
+    folders
+}
+
+fn is_git_common_dir(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join("HEAD")).is_ok_and(|head| !head.is_dir())
+        && folder.join("objects").is_dir()
+        && folder.join("refs").is_dir()
 }
 
 #[derive(Debug)]
 struct GitDirPointer {
+    work_tree: PathBuf,
     git_dir: PathBuf,
     git_file: PathBuf,
 }
@@ -1229,11 +1345,13 @@ fn resolve_gitdir_pointer(root: &Path) -> Option<GitDirPointer> {
     let search_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     for ancestor in search_root.ancestors() {
         let git_file = ancestor.join(".git");
-        if !git_file.is_file() {
-            continue;
+        match fs::symlink_metadata(&git_file) {
+            Ok(entry) if entry.is_file() => {}
+            Ok(_) => return None,
+            Err(_) => continue,
         }
 
-        let contents = fs::read_to_string(&git_file).ok()?;
+        let contents = read_text(&git_file)?;
         let value = contents
             .lines()
             .find_map(|line| line.strip_prefix("gitdir:"))?
@@ -1250,8 +1368,9 @@ fn resolve_gitdir_pointer(root: &Path) -> Option<GitDirPointer> {
         };
 
         return Some(GitDirPointer {
+            work_tree: ancestor.to_path_buf(),
             git_dir: resolved.canonicalize().ok()?,
-            git_file: git_file.canonicalize().ok()?,
+            git_file,
         });
     }
 
@@ -1259,7 +1378,7 @@ fn resolve_gitdir_pointer(root: &Path) -> Option<GitDirPointer> {
 }
 
 fn resolve_git_common_dir(git_dir: &Path) -> Option<PathBuf> {
-    let contents = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let contents = read_text(&git_dir.join("commondir"))?;
     let value = contents.lines().next()?.trim();
     if value.is_empty() {
         return None;
@@ -1275,28 +1394,23 @@ fn resolve_git_common_dir(git_dir: &Path) -> Option<PathBuf> {
     resolved.canonicalize().ok()
 }
 
-fn worktree_metadata_points_back_to_workspace(git_dir: &Path, expected_git_file: &Path) -> bool {
-    let Some(actual_git_file) = resolve_gitdir_back_pointer(git_dir) else {
-        return false;
-    };
-    actual_git_file == expected_git_file
-}
-
-fn resolve_gitdir_back_pointer(git_dir: &Path) -> Option<PathBuf> {
-    let contents = fs::read_to_string(git_dir.join("gitdir")).ok()?;
+fn resolve_gitdir_back_pointer(
+    git_dir: &Path,
+    is_replaceable: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let contents = read_text(&git_dir.join("gitdir"))?;
     let value = contents.lines().next()?.trim();
     if value.is_empty() {
         return None;
     }
 
-    let path = PathBuf::from(value);
-    let resolved = if path.is_absolute() {
-        path
-    } else {
-        git_dir.join(path)
-    };
+    let named = git_dir.join(value);
+    let (links, _, _) = resolve(&named)?;
+    if links.iter().any(|link| is_replaceable(link)) {
+        return None;
+    }
 
-    resolved.canonicalize().ok()
+    named.canonicalize().ok()
 }
 
 /// A directory tree where writes are allowed, with optional read-only subpaths.
@@ -1309,6 +1423,9 @@ pub struct WritableRoot {
 
     /// Subdirectories within root that should remain read-only.
     pub read_only_subpaths: Vec<PathBuf>,
+
+    /// Git metadata within root that must stay what and where it is.
+    pub git: GitProtection,
 }
 
 impl WritableRoot {
@@ -1317,6 +1434,7 @@ impl WritableRoot {
         Self {
             root,
             read_only_subpaths: vec![],
+            git: GitProtection::default(),
         }
     }
 
@@ -1325,6 +1443,7 @@ impl WritableRoot {
         Self {
             root,
             read_only_subpaths: read_only,
+            git: GitProtection::default(),
         }
     }
 
@@ -1338,7 +1457,12 @@ impl WritableRoot {
         }
 
         // Must not be under any read-only subpath
-        for subpath in &self.read_only_subpaths {
+        for subpath in self
+            .read_only_subpaths
+            .iter()
+            .chain(&self.git.read_only)
+            .chain(&self.git.closed)
+        {
             if path.starts_with(subpath) {
                 return false;
             }
@@ -1563,6 +1687,318 @@ mod tests {
         assert!(policy.should_sandbox());
     }
 
+    fn make_git_dir(folder: &Path) {
+        for name in ["objects", "refs"] {
+            std::fs::create_dir_all(folder.join(name)).expect("mkdir git folder");
+        }
+        std::fs::write(folder.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+    }
+
+    fn link_worktree(work_tree: &Path, git_dir: &Path) {
+        std::fs::create_dir_all(work_tree).expect("mkdir work tree");
+        std::fs::create_dir_all(git_dir).expect("mkdir record");
+        let pointer = work_tree.join(".git");
+        std::fs::write(&pointer, format!("gitdir: {}\n", git_dir.display())).expect("pointer");
+        std::fs::write(git_dir.join("commondir"), "../..\n").expect("commondir");
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/side\n").expect("HEAD");
+        std::fs::write(git_dir.join("gitdir"), format!("{}\n", pointer.display()))
+            .expect("back pointer");
+    }
+
+    #[test]
+    fn workspace_write_rejects_ancestor_commondir_and_in_workspace_gitdir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host_parent = tmp.path().join("host_parent");
+        let worktree = host_parent.join("worktrees").join("proj");
+        let meta = worktree.join("meta");
+        std::fs::create_dir_all(&meta).expect("mkdir meta");
+        make_git_dir(&host_parent);
+        std::fs::write(worktree.join(".git"), "gitdir: ./meta\n").expect("write git pointer");
+        std::fs::write(meta.join("gitdir"), "../.git\n").expect("write gitdir back pointer");
+        std::fs::write(meta.join("commondir"), "../../..\n").expect("write commondir");
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![],
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        };
+        let roots = policy.get_writable_roots(&worktree);
+        let root_paths: Vec<PathBuf> = roots.iter().map(|r| r.root.clone()).collect();
+        let canonical_wt = worktree.canonicalize().expect("canonical wt");
+        assert_eq!(root_paths, vec![canonical_wt.clone()]);
+        assert!(roots[0].git.read_only.contains(&canonical_wt.join(".git")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_write_rejects_nested_worktrees_and_invalid_common_dir_metadata() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let common_git_dir = tmp.path().join("main-repo").join(".git");
+        let worktree = tmp.path().join("feature-worktree");
+        std::fs::create_dir_all(&worktree).expect("mkdir worktree");
+        make_git_dir(&common_git_dir);
+        let nested_git_dir = common_git_dir.join("worktrees").join("a").join("b");
+        std::fs::create_dir_all(&nested_git_dir).expect("mkdir nested gitdir");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", nested_git_dir.display()),
+        )
+        .expect("write git pointer");
+        std::fs::write(nested_git_dir.join("commondir"), "../../..").expect("write commondir");
+        std::fs::write(
+            nested_git_dir.join("gitdir"),
+            worktree.join(".git").display().to_string(),
+        )
+        .expect("write gitdir back pointer");
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![],
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        };
+        assert_eq!(
+            policy
+                .get_writable_roots(&worktree)
+                .into_iter()
+                .map(|r| r.root)
+                .collect::<Vec<_>>(),
+            vec![worktree.canonicalize().expect("canonical wt")]
+        );
+        let bare_common = tmp.path().join("incomplete-common");
+        let direct_git_dir = bare_common.join("worktrees").join("feature");
+        std::fs::create_dir_all(&direct_git_dir).expect("mkdir direct gitdir");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", direct_git_dir.display()),
+        )
+        .expect("write git pointer");
+        std::fs::write(direct_git_dir.join("commondir"), "../..").expect("write commondir");
+        std::fs::write(
+            direct_git_dir.join("gitdir"),
+            worktree.join(".git").display().to_string(),
+        )
+        .expect("write gitdir back pointer");
+
+        assert_eq!(
+            policy
+                .get_writable_roots(&worktree)
+                .into_iter()
+                .map(|r| r.root)
+                .collect::<Vec<_>>(),
+            vec![worktree.canonicalize().expect("canonical wt")]
+        );
+        let real_common = tmp.path().join("real-main").join(".git");
+        let real_wt_git_dir = real_common.join("worktrees").join("feature");
+        let symlink_wt = tmp.path().join("symlink-worktree");
+        let external_ptr = tmp.path().join("external-git-ptr");
+        make_git_dir(&real_common);
+        std::fs::create_dir_all(&real_wt_git_dir).expect("mkdir real wt gitdir");
+        std::fs::create_dir_all(&symlink_wt).expect("mkdir symlink wt");
+        std::fs::write(
+            &external_ptr,
+            format!("gitdir: {}\n", real_wt_git_dir.display()),
+        )
+        .expect("write external ptr");
+        std::os::unix::fs::symlink(&external_ptr, symlink_wt.join(".git")).expect("symlink .git");
+        std::fs::write(real_wt_git_dir.join("commondir"), "../..").expect("write commondir");
+        std::fs::write(
+            real_wt_git_dir.join("gitdir"),
+            symlink_wt.join(".git").display().to_string(),
+        )
+        .expect("write gitdir back pointer");
+
+        assert_eq!(
+            policy
+                .get_writable_roots(&symlink_wt)
+                .into_iter()
+                .map(|r| r.root)
+                .collect::<Vec<_>>(),
+            vec![symlink_wt.canonicalize().expect("canonical symlink wt")]
+        );
+        let trailing_wt = tmp.path().join("trailing-slash-worktree");
+        let link_git_dir = real_common.join("worktrees").join("link-feature");
+        let target_dir = tmp.path().join("target-gitdir");
+        std::fs::create_dir_all(&trailing_wt).expect("mkdir trailing wt");
+        std::fs::create_dir_all(&target_dir).expect("mkdir target gitdir");
+        std::os::unix::fs::symlink(&target_dir, &link_git_dir).expect("symlink gitdir");
+        std::fs::write(
+            trailing_wt.join(".git"),
+            format!("gitdir: {}/\n", link_git_dir.display()),
+        )
+        .expect("write trailing slash git pointer");
+        std::fs::write(target_dir.join("commondir"), "../main-repo/.git").expect("write commondir");
+        std::fs::write(
+            target_dir.join("gitdir"),
+            trailing_wt.join(".git").display().to_string(),
+        )
+        .expect("write gitdir back pointer");
+
+        assert_eq!(
+            policy
+                .get_writable_roots(&trailing_wt)
+                .into_iter()
+                .map(|r| r.root)
+                .collect::<Vec<_>>(),
+            vec![trailing_wt.canonicalize().expect("canonical trailing wt")]
+        );
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    #[test]
+    fn workspace_write_protects_linked_worktree_git_file_under_parent_writable_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = tmp.path().join("parent");
+        let common_git_dir = tmp.path().join("main-repo").join(".git");
+        let worktree_git_dir = common_git_dir.join("worktrees").join("feature");
+        let worktree = parent.join("feature-worktree");
+        let nested = worktree.join("src");
+        make_git_dir(&common_git_dir);
+        std::fs::create_dir_all(&worktree_git_dir).expect("mkdir gitdir");
+        std::fs::create_dir_all(&nested).expect("mkdir nested");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", worktree_git_dir.display()),
+        )
+        .expect("write git pointer");
+        std::fs::write(worktree_git_dir.join("commondir"), "../..").expect("write commondir");
+        std::fs::write(
+            worktree_git_dir.join("gitdir"),
+            worktree.join(".git").display().to_string(),
+        )
+        .expect("write gitdir back pointer");
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![parent.clone()],
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        };
+        let roots = policy.get_writable_roots(&nested);
+        let parent_entry = roots
+            .iter()
+            .find(|r| r.root == parent)
+            .expect("parent entry");
+        assert!(
+            parent_entry.git.read_only.contains(
+                &worktree
+                    .join(".git")
+                    .canonicalize()
+                    .expect("canonical .git")
+            )
+        );
+    }
+
+    #[test]
+    fn workspace_write_allows_linked_worktree_inside_main_working_tree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let main_repo = tmp.path().join("main-repo");
+        let common_git_dir = main_repo.join(".git");
+        let worktree_git_dir = common_git_dir.join("worktrees").join("feature");
+        let worktree = main_repo.join(".worktrees").join("feature");
+        make_git_dir(&common_git_dir);
+        std::fs::create_dir_all(&worktree_git_dir).expect("mkdir gitdir");
+        std::fs::create_dir_all(&worktree).expect("mkdir worktree");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", worktree_git_dir.display()),
+        )
+        .expect("write git pointer");
+        std::fs::write(worktree_git_dir.join("commondir"), "../..").expect("write commondir");
+        std::fs::write(
+            worktree_git_dir.join("gitdir"),
+            worktree.join(".git").display().to_string(),
+        )
+        .expect("write gitdir back pointer");
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![],
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        };
+        let roots = policy.get_writable_roots(&worktree);
+        let root_paths: Vec<PathBuf> = roots.iter().map(|r| r.root.clone()).collect();
+        let canonical_wt = worktree.canonicalize().expect("canonical worktree");
+
+        assert!(root_paths.contains(&canonical_wt));
+        assert!(root_paths.contains(&worktree_git_dir.canonicalize().expect("canonical gitdir")));
+        assert!(root_paths.contains(&common_git_dir.canonicalize().expect("canonical common git")));
+        let wt_entry = roots
+            .iter()
+            .find(|r| r.root == canonical_wt)
+            .expect("worktree entry");
+        assert!(wt_entry.git.read_only.contains(&canonical_wt.join(".git")));
+    }
+
+    #[test]
+    fn a_pointer_into_its_own_folder_adds_no_roots_from_a_subfolder() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().canonicalize().expect("canonical");
+
+        let project = base.join("project");
+        let store = project.join("store");
+        make_git_dir(&store);
+        link_worktree(&project, &store.join("worktrees").join("own"));
+
+        let holder = base.join("holder");
+        make_git_dir(&holder);
+        let work_tree = holder.join("worktrees");
+        link_worktree(&work_tree, &work_tree.join("meta"));
+        std::fs::write(work_tree.join("meta").join("commondir"), "../..\n").expect("commondir");
+
+        for work_tree in [project, work_tree] {
+            let sub = work_tree.join("sub");
+            std::fs::create_dir_all(&sub).expect("mkdir sub");
+            assert_eq!(writable_paths(&[], &sub), std::slice::from_ref(&sub));
+            assert_eq!(
+                writable_paths(&[], &work_tree),
+                std::slice::from_ref(&work_tree)
+            );
+        }
+    }
+
+    #[test]
+    fn a_repository_inside_a_linked_worktree_does_not_open_the_outer_one() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().canonicalize().expect("canonical");
+        let common = base.join("main").join(".git");
+        make_git_dir(&common);
+        let work_tree = base.join("side");
+        link_worktree(&work_tree, &common.join("worktrees").join("side"));
+        let inner = work_tree.join("vendor").join("inner");
+        make_git_dir(&inner.join(".git"));
+
+        assert_eq!(writable_paths(&[], &inner), std::slice::from_ref(&inner));
+        assert!(writable_paths(&[], &work_tree.join("vendor")).contains(&common));
+    }
+
+    fn writable_paths(workspaces: &[&Path], cwd: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = SandboxPolicy::WorkspaceWrite {
+            writable_roots: workspaces.iter().map(|root| root.to_path_buf()).collect(),
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        }
+        .get_writable_roots(cwd)
+        .into_iter()
+        .map(|root| root.root)
+        .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        paths
+    }
+
+    fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = temp.path().canonicalize().expect("canonical");
+        (temp, base)
+    }
+
     #[test]
     fn workspace_write_includes_git_worktree_metadata_roots() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1570,6 +2006,7 @@ mod tests {
         let worktree_git_dir = common_git_dir.join("worktrees").join("feature");
         let worktree = tmp.path().join("feature-worktree");
         std::fs::create_dir_all(&worktree_git_dir).expect("mkdir gitdir");
+        make_git_dir(&common_git_dir);
         std::fs::create_dir_all(&worktree).expect("mkdir worktree");
         std::fs::write(
             worktree.join(".git"),
@@ -1609,6 +2046,7 @@ mod tests {
         let worktree = tmp.path().join("feature-worktree");
         let nested = worktree.join("crates").join("cli");
         std::fs::create_dir_all(&worktree_git_dir).expect("mkdir gitdir");
+        make_git_dir(&common_git_dir);
         std::fs::create_dir_all(&nested).expect("mkdir nested worktree path");
         std::fs::write(
             worktree.join(".git"),
@@ -1648,6 +2086,7 @@ mod tests {
         let worktree = tmp.path().join("feature-worktree");
         let other_worktree = tmp.path().join("other-worktree");
         std::fs::create_dir_all(&worktree_git_dir).expect("mkdir gitdir");
+        make_git_dir(&common_git_dir);
         std::fs::create_dir_all(&worktree).expect("mkdir worktree");
         std::fs::create_dir_all(&other_worktree).expect("mkdir other worktree");
         std::fs::write(
@@ -1684,6 +2123,236 @@ mod tests {
         assert!(!root_paths.contains(&worktree_git_dir.canonicalize().expect("canonical gitdir")));
         assert!(
             !root_paths.contains(&common_git_dir.canonicalize().expect("canonical common git"))
+        );
+    }
+
+    #[test]
+    fn a_plain_workspace_below_a_worktrees_folder_stays_the_boundary() {
+        for has_git_layout in [false, true] {
+            let (_temp, base) = canonical_tempdir();
+            let workspace = base.join("worktrees/project");
+            let inner = workspace.join("record");
+            if has_git_layout {
+                make_git_dir(&base);
+            }
+            for git_dir in [&workspace, &inner] {
+                link_worktree(&workspace, git_dir);
+                std::fs::write(git_dir.join("commondir"), format!("{}\n", base.display()))
+                    .expect("commondir");
+                assert_eq!(
+                    writable_paths(&[&workspace], &workspace),
+                    std::slice::from_ref(&workspace),
+                    "{}",
+                    git_dir.display()
+                );
+                assert_eq!(
+                    writable_paths(&[], &workspace),
+                    std::slice::from_ref(&workspace)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_subfolder_pointer_does_not_reach_above_the_workspace() {
+        let (_temp, base) = canonical_tempdir();
+        make_git_dir(&base);
+        let workspace = base.join("worktrees/project");
+        make_git_dir(&workspace.join(".git"));
+        let part = workspace.join("part");
+        link_worktree(&part, &workspace);
+        assert_eq!(
+            writable_paths(&[&workspace], &part),
+            [workspace.clone(), part.clone()]
+        );
+        assert_eq!(writable_paths(&[], &part), [part]);
+    }
+
+    #[test]
+    fn a_repository_made_inside_the_workspace_adds_no_roots() {
+        let (_temp, base) = canonical_tempdir();
+        let workspace = base.join("project");
+        let store = workspace.join("store");
+        make_git_dir(&store);
+        link_worktree(&workspace, &store.join("worktrees/side"));
+        assert_eq!(writable_paths(&[&workspace], &workspace), [workspace]);
+    }
+
+    #[test]
+    fn a_common_folder_must_be_a_repository_and_own_the_record() {
+        let (_temp, base) = canonical_tempdir();
+        let work_tree = base.join("side");
+        let common = base.join("main/.git");
+        let record = common.join("worktrees/side");
+        link_worktree(&work_tree, &record);
+        assert_eq!(
+            writable_paths(&[], &work_tree),
+            std::slice::from_ref(&work_tree)
+        );
+
+        make_git_dir(&common);
+        assert_eq!(
+            writable_paths(&[], &work_tree),
+            [common.clone(), record, work_tree.clone()]
+        );
+
+        let deeper = common.join("worktrees/group/side");
+        link_worktree(&work_tree, &deeper);
+        std::fs::write(deeper.join("commondir"), "../../..\n").expect("commondir");
+        assert_eq!(writable_paths(&[], &work_tree), [work_tree]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_do_not_stand_in_for_the_worktree_a_record_names() {
+        use std::os::unix::fs::symlink;
+        let (_temp, base) = canonical_tempdir();
+        let common = base.join("main/.git");
+        make_git_dir(&common);
+
+        let other = base.join("other");
+        link_worktree(&other, &common.join("worktrees/other"));
+        let project = base.join("project");
+        std::fs::create_dir(&project).expect("project");
+        symlink(other.join(".git"), project.join(".git")).expect("link");
+        assert_eq!(writable_paths(&[&project], &project), [project]);
+
+        let workspace = base.join("workspace");
+        let record = common.join("worktrees/inner");
+        link_worktree(&workspace.join("inner"), &record);
+        std::fs::rename(workspace.join("inner/.git"), workspace.join(".git")).expect("move");
+        std::fs::remove_dir(workspace.join("inner")).expect("remove");
+        symlink(".", workspace.join("inner")).expect("link");
+        assert_eq!(writable_paths(&[&workspace], &workspace), [workspace]);
+    }
+
+    #[cfg(unix)]
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktrees_that_git_makes_keep_their_repository_writable() {
+        let (_temp, base) = canonical_tempdir();
+        let main = base.join("main");
+        std::fs::create_dir(&main).expect("main");
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+
+        let side = base.join("worktrees/side");
+        git(&main, &["worktree", "add", "-q", "../worktrees/side"]);
+        let common = main.join(".git");
+        let mut expected = vec![side.clone(), common.clone(), common.join("worktrees/side")];
+        expected.sort_unstable();
+        assert_eq!(writable_paths(&[&side], &side), expected);
+
+        let nested = main.join(".codewhale/worktrees/task");
+        git(
+            &main,
+            &["worktree", "add", "-q", ".codewhale/worktrees/task"],
+        );
+        assert_eq!(
+            writable_paths(&[&nested], &nested),
+            [
+                nested.clone(),
+                common.clone(),
+                common.join("worktrees/task")
+            ]
+        );
+        assert_eq!(writable_paths(&[&main], &nested), [main.clone(), nested]);
+
+        git(&base, &["clone", "-q", "--bare", "main", "store.git"]);
+        let store = base.join("store.git");
+        let from_bare = base.join("from-bare");
+        git(&store, &["worktree", "add", "-q", "../from-bare"]);
+        assert_eq!(
+            writable_paths(&[&from_bare], &from_bare),
+            [
+                from_bare.clone(),
+                store.clone(),
+                store.join("worktrees/from-bare")
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_inside_its_bare_repository_may_commit_but_not_configure() {
+        let (_temp, base) = canonical_tempdir();
+        let main = base.join("main");
+        std::fs::create_dir(&main).expect("main");
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&base, &["clone", "-q", "--bare", "main", "store.git"]);
+        let store = base.join("store.git");
+        git(&store, &["worktree", "add", "-q", "side"]);
+        let side = store.join("side");
+        assert_eq!(
+            writable_paths(&[&side], &side),
+            ["logs", "objects", "refs", "side", "worktrees/side"].map(|name| store.join(name))
+        );
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            writable_roots: Vec::new(),
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        };
+        let logs = store.join("logs");
+        let elsewhere = base.join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, &logs).expect("link");
+        policy.create_missing_git_logs(&side);
+        assert!(!elsewhere.exists());
+        std::fs::remove_file(&logs).expect("unlink");
+        policy.create_missing_git_logs(&side);
+        assert!(logs.is_dir());
+
+        git(&store, &["worktree", "add", "-q", "../beside"]);
+        std::fs::remove_dir_all(&logs).expect("remove logs");
+        policy.create_missing_git_logs(&base.join("beside"));
+        assert!(!logs.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submodules_keep_their_roots() {
+        let (_temp, base) = canonical_tempdir();
+        let (library, main) = (base.join("library"), base.join("main"));
+        for folder in [&library, &main] {
+            std::fs::create_dir(folder).expect("folder");
+            git(folder, &["init", "-q"]);
+            git(folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        }
+        let source = library.to_str().expect("utf8");
+        git(&main, &["submodule", "--quiet", "add", source, "sub"]);
+        let sub = main.join("sub");
+        assert_eq!(writable_paths(&[&main], &sub), [main.clone(), sub.clone()]);
+        assert_eq!(writable_paths(&[], &sub), std::slice::from_ref(&sub));
+
+        let side = base.join("side");
+        git(
+            &sub,
+            &["worktree", "add", "-q", side.to_str().expect("utf8")],
+        );
+        let common = main.join(".git/modules/sub");
+        assert_eq!(
+            writable_paths(&[], &side),
+            [common.clone(), common.join("worktrees/side"), side]
         );
     }
 
@@ -1888,6 +2557,33 @@ deny = ["secrets/*.key", "**/*.pem"]
         assert!(placeholder_regex.starts_with('^'));
         assert!(placeholder_regex.ends_with('$'));
         assert!(placeholder_regex.contains(r"/(.*/)?\.[eE][nN][vV]\.("));
+    }
+
+    #[test]
+    fn a_folder_is_searched_before_the_folders_inside_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut expected = Vec::new();
+        for index in 0..8 {
+            let folder = dir.path().join(format!("folder{index}"));
+            std::fs::create_dir(&folder).expect("folder");
+            for file in 0..20 {
+                std::fs::write(folder.join(format!("{file}")), "").expect("file");
+            }
+            let file = dir.path().join(format!(".env.{index}"));
+            std::fs::write(&file, "").expect("env file");
+            expected.push(file);
+        }
+        let mut visited = MAX_GLOB_WALK_ENTRIES - 16;
+        let mut matched = Vec::new();
+        walk_and_match_glob(
+            dir.path(),
+            &crate::read_guard::is_env_file,
+            0,
+            &mut visited,
+            &mut matched,
+        );
+        matched.sort();
+        assert_eq!(matched, expected);
     }
 
     #[test]

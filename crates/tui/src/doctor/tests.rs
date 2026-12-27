@@ -561,7 +561,7 @@ fn doctor_detail_is_short_unless_a_flag_needs_the_sections() {
 #[test]
 fn short_report_splits_the_verdict_from_its_next_step() {
     let lines = short_report_lines(
-        "Not ready: the deepseek route has no verified key → save one with /provider in Codewhale.",
+        "Not ready: the deepseek route has no verified key → save one with /connect in Codewhale.",
         &[
             DoctorShortCheck::Works("Codewhale 0.10.5 is installed".to_string()),
             DoctorShortCheck::NeedsAttention("Model deepseek / deepseek-v4-flash".to_string()),
@@ -579,7 +579,7 @@ fn short_report_splits_the_verdict_from_its_next_step() {
             "Needs attention:".to_string(),
             "  ! Model deepseek / deepseek-v4-flash".to_string(),
             "Next step:".to_string(),
-            "  Save one with /provider in Codewhale.".to_string(),
+            "  Save one with /connect in Codewhale.".to_string(),
             String::new(),
             SHORT_REPORT_FOOTER.to_string(),
         ]
@@ -651,6 +651,20 @@ fn active_env_overrides_reports_sorted_names_without_values() {
     assert!(!json.contains(secret_sentinel));
     assert!(!json.contains(route_sentinel));
     assert_eq!(env_override_human_line(&[]), None);
+
+    let forwarded = |source: &'static str, endpoint: &'static str| {
+        active_env_override_names_from([
+            ("CODEWHALE_TELEMETRY", "false"),
+            ("CODEWHALE_TELEMETRY_FLOOR", "0"),
+            ("CODEWHALE_TELEMETRY_SOURCE", source),
+            ("CODEWHALE_TELEMETRY_ENDPOINT", endpoint),
+        ])
+    };
+    assert!(forwarded("config", codewhale_config::DEFAULT_TELEMETRY_ENDPOINT).is_empty());
+    assert_eq!(
+        forwarded("env", "https://example.test/v1"),
+        ["CODEWHALE_TELEMETRY", "CODEWHALE_TELEMETRY_ENDPOINT"]
+    );
 }
 
 #[test]

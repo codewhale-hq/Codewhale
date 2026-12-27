@@ -573,7 +573,7 @@ pub(crate) fn paths_pass_write_carve_out_exclusions(workspace: &Path, paths: &[S
 
 /// The git work-tree marker the carve-out keys on. `.git` may be a directory
 /// (normal checkout) or a file (worktree or submodule); either counts.
-pub(crate) fn workspace_is_git_work_tree(workspace: &Path) -> bool {
+pub fn workspace_is_git_work_tree(workspace: &Path) -> bool {
     workspace.join(".git").symlink_metadata().is_ok()
 }
 
@@ -968,11 +968,10 @@ fn carve_out_target_allowed(workspace: &Path, workspace_canonical: &Path, raw: &
     if raw.is_empty() {
         return false;
     }
-    let raw_path = Path::new(raw);
-    let candidate = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        workspace.join(raw_path)
+    let candidate = match crate::tools::spec::resolve_home_path(raw) {
+        Ok(Some(home_path)) => home_path,
+        Ok(None) => workspace.join(raw),
+        Err(_) => return false,
     };
     // Lexical containment first: `..` escapes and absolute out-of-tree paths
     // fail here without touching the filesystem.

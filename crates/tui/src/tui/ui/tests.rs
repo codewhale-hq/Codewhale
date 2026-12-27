@@ -57,15 +57,19 @@ use std::time::{Duration, Instant};
 use crate::tui::selection::{SelectionAutoscroll, TranscriptSelectionPoint};
 use codewhale_models::Role;
 use tempfile::TempDir;
+mod connect_question;
 mod conversation_mode;
 mod conversation_undo;
+mod held_posture;
 mod mcp_account_switch;
 mod model_picker_actions;
+mod notices;
 mod persistence_actor_tests;
 mod plan_handoff;
 mod purge_preview;
 mod runtime_store_binding;
 mod session_role;
+mod trust_step;
 
 #[test]
 fn failed_engine_channel_settles_classifier_batch_once() {
@@ -8857,11 +8861,15 @@ fn child_session_grant_auto_approves_next_child_call() {
         .as_any_mut()
         .downcast_mut::<ApprovalView>()
         .expect("approval view");
+    assert!(matches!(
+        approval.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+        ViewAction::None
+    ));
     let ViewAction::EmitAndClose(ViewEvent::ApprovalDecision {
         approval_grouping_key,
         decision,
         ..
-    }) = approval.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
+    }) = approval.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
     else {
         panic!("allow for this conversation emits a decision");
     };
@@ -9978,7 +9986,7 @@ fn same_session_persisted_draft_restores_exact_composer_text() {
             display: "real unsent draft\nwith a second line".to_string(),
             skill_instruction: Some("review this draft".to_string()),
             fleet_coordination: false,
-            skill_provenance: None,
+            ..QueuedSessionMessage::default()
         }),
         ..OfflineQueueState::default()
     };
@@ -11196,6 +11204,22 @@ fn saved_default_provider_syncs_back_to_runtime_config() {
 }
 
 #[test]
+fn the_built_in_default_is_not_written_into_the_config_as_a_choice() {
+    let mut app = create_test_app();
+    app.onboarding_needs_api_key = true;
+    app.startup_route_configured = false;
+    app.route_was_in_use = false;
+    app.api_key_env_only = false;
+    let mut config = Config::default();
+    sync_config_provider_from_app(&mut config, &app);
+    assert_eq!(config.provider, None);
+
+    app.api_key_env_only = true;
+    sync_config_provider_from_app(&mut config, &app);
+    assert_eq!(config.provider.as_deref(), Some("deepseek"));
+}
+
+#[test]
 fn provider_picker_reselecting_active_provider_preserves_current_model() {
     let mut app = create_test_app();
     app.set_provider_identity(ProviderKind::Ollama, "ollama");
@@ -11347,85 +11371,80 @@ async fn reselecting_the_same_provider_says_connected_not_switched() {
     assert!(!first_line.contains('→'), "{summary}");
 }
 
-/// #6566: a local Ollama model adopted while the connect-a-model picker is
-/// open answers that screen: the picker and its onboarding step close, and
-/// the footer names the model and how to change it.
-#[tokio::test]
-async fn adopting_a_local_model_closes_the_connect_picker_and_names_it() {
+#[test]
+fn finishing_setup_repeats_only_what_happened_to_the_key() {
     let _home = SettingsHomeGuard::new();
     let mut app = create_test_app();
+    app.onboarding = OnboardingState::Provider;
+    app.set_provider_identity(ProviderKind::Ollama, ProviderKind::Ollama.as_str());
+    app.set_model_selection("fixture-local:tag".to_string());
+    app.finish_key_step("Your key is stored.".to_string(), StatusToastLevel::Success);
+
+    complete_provider_picker_onboarding(&mut app, ProviderKind::Ollama);
+
+    let notice = app.setup_notice().map(|notice| notice.text.as_str());
+    assert_eq!(notice, Some("Your key is stored."));
+}
+
+#[tokio::test]
+async fn saved_ollama_lookup_names_the_model_and_keeps_the_first_screen() {
+    let _home = SettingsHomeGuard::new();
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    codewhale_engine::provider_catalog_live::reset_cache_for_test();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    let mut config = Config::from_saved_document("provider = 'ollama'\n", None).unwrap();
+    let mut options = create_test_options();
+    options.model = config.default_model();
+    let mut app = App::new(options, &config);
     let mut engine = mock_engine_handle();
-    let mut config = Config::default();
-    app.onboarding = crate::tui::app::OnboardingState::Provider;
-    app.onboarding_needs_api_key = true;
-    app.view_stack
-        .push(ProviderPickerView::new(ProviderKind::Deepseek, &config));
-    let endpoint_v1 = codewhale_engine::local_ollama::ollama_v1_base_url(&config);
-    let catalog = codewhale_engine::local_ollama::LiveLocalOllamaCatalog {
-        ticket: codewhale_engine::provider_catalog_live::begin_refresh_for_identity(
-            ProviderKind::Ollama,
-            "ollama",
-            &endpoint_v1,
-        ),
-        endpoint_v1,
-        tags: vec!["fixture-local:tag".to_string()],
-        chat_tag: Some("fixture-local:tag".to_string()),
-    };
+    assert!(super::provider_routes::spawn_saved_ollama_lookup(&app, &config).is_some());
 
-    let mut changed_endpoint = catalog.clone();
-    changed_endpoint.endpoint_v1 = "http://127.0.0.1:9/v1".to_string();
-    super::event_loop::adopt_live_local_ollama_catalog(
-        &mut app,
-        &mut engine.handle,
-        &mut config,
-        changed_endpoint,
-    )
-    .await;
-    assert_ne!(app.api_provider, ProviderKind::Ollama);
+    super::provider_routes::finish_saved_ollama_lookup(&mut app, &mut engine.handle, &mut config)
+        .await;
+    assert!(app.history.is_empty());
+    assert_eq!(
+        app.visible_notice_text().as_deref(),
+        Some(app.tr(MessageId::OllamaNotAnswering).as_ref())
+    );
 
-    let stale = catalog.clone();
+    let identity = config.active_provider_identity().unwrap();
+    let base_url = config.base_url_for_route(&identity);
     let ticket = codewhale_engine::provider_catalog_live::begin_refresh_for_identity(
         ProviderKind::Ollama,
         "ollama",
-        &catalog.endpoint_v1,
+        &base_url,
     );
-    super::event_loop::adopt_live_local_ollama_catalog(
-        &mut app,
-        &mut engine.handle,
-        &mut config,
-        stale,
-    )
-    .await;
-    assert_ne!(app.api_provider, ProviderKind::Ollama);
-    let catalog = codewhale_engine::local_ollama::LiveLocalOllamaCatalog { ticket, ..catalog };
-
-    super::event_loop::adopt_live_local_ollama_catalog(
-        &mut app,
-        &mut engine.handle,
-        &mut config,
-        catalog,
-    )
-    .await;
-
-    assert_eq!(app.api_provider, ProviderKind::Ollama);
-    assert!(
-        matches!(
-            app.onboarding,
-            crate::tui::app::OnboardingState::TrustDirectory
-                | crate::tui::app::OnboardingState::Ready
+    codewhale_engine::provider_catalog_live::record_success_if_current(
+        &ticket,
+        codewhale_engine::client::ollama_catalog::ollama_catalog_delta(
+            "ollama",
+            &base_url,
+            &["fixture-local:tag".to_string()],
+            &std::collections::HashMap::new(),
+            None,
         ),
-        "{:?}",
-        app.onboarding
     );
-    assert_ne!(
-        app.view_stack.top_kind(),
-        Some(crate::tui::views::ModalKind::ProviderPicker)
-    );
-    let status = app.visible_notice_text().unwrap_or_default();
-    assert!(
-        status.contains("fixture-local:tag") && status.contains("F3"),
-        "{status}"
-    );
+    super::provider_routes::finish_saved_ollama_lookup(&mut app, &mut engine.handle, &mut config)
+        .await;
+    assert_eq!(app.model, "fixture-local:tag");
+    assert!(app.history.is_empty());
+    assert!(app.pending_route_save.is_none());
+    assert!(super::provider_routes::spawn_saved_ollama_lookup(&app, &config).is_none());
+    codewhale_engine::provider_catalog_live::reset_cache_for_test();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+}
+
+#[test]
+fn launch_without_a_choice_never_looks_for_ollama() {
+    let _home = SettingsHomeGuard::new();
+    let _env = first_run_route_env_guards();
+    let config = codewhale_plugins::providers::load_config(None, None).expect("empty home");
+    let mut options = create_test_options();
+    options.model = config.default_model();
+    let app = App::new(options, &config);
+    assert!(!app.startup_route_configured);
+    assert!(super::provider_routes::spawn_saved_ollama_lookup(&app, &config).is_none());
+    assert_ne!(app.api_provider, ProviderKind::Ollama);
 }
 
 #[test]
@@ -11466,10 +11485,9 @@ fn first_run_route_starts_with_configured_provider_and_model() {
         // An options default must not replace the resolved config's model.
         let mut options = create_test_options();
         options.model = DEFAULT_TEXT_MODEL.to_string();
-        let mut app = App::new(options, &config);
+        let app = App::new(options, &config);
         assert_eq!(app.api_provider, ProviderKind::Openai);
         assert_eq!(app.model, "fixture-model");
-        assert!(!app.should_adopt_live_local_ollama());
         assert!(codewhale_config::SetupState::load().unwrap().is_none());
         assert_eq!(
             codewhale_plugins::providers::load_config(None, None)
@@ -11480,8 +11498,8 @@ fn first_run_route_starts_with_configured_provider_and_model() {
     }
 }
 
-#[tokio::test]
-async fn first_run_route_keeps_explicit_choice_when_credentials_are_missing() {
+#[test]
+fn first_run_route_keeps_explicit_choice_when_credentials_are_missing() {
     let _home = SettingsHomeGuard::new();
     for document in [
         "provider = 'openai'\ndefault_text_model = 'fixture-model'\n",
@@ -11489,42 +11507,16 @@ async fn first_run_route_keeps_explicit_choice_when_credentials_are_missing() {
         "default_text_model = 'deepseek-v4-flash'\n",
         "[providers.deepseek]\nmodel = 'deepseek-v4-flash'\n",
     ] {
-        let mut config = Config::from_saved_document(document, None).unwrap();
-        let provider = config.active_provider_identity().unwrap().provider;
-        let model = config.default_model();
+        let config = Config::from_saved_document(document, None).unwrap();
         let mut options = create_test_options();
-        options.model = model.clone();
-        let mut app = App::new(options, &config);
-        // A missing/rejected key can enter recovery after construction too.
-        app.onboarding_needs_api_key = true;
-        app.onboarding_missing_key_recovery = true;
-        sync_config_provider_from_app(&mut config, &app);
-        assert!(!app.should_adopt_live_local_ollama());
-
-        let mut engine = mock_engine_handle();
-        super::event_loop::adopt_live_local_ollama_catalog(
-            &mut app,
-            &mut engine.handle,
-            &mut config,
-            codewhale_engine::local_ollama::LiveLocalOllamaCatalog {
-                endpoint_v1: "http://127.0.0.1:11434/v1".into(),
-                ticket: codewhale_engine::provider_catalog_live::begin_refresh_for_identity(
-                    ProviderKind::Ollama,
-                    "ollama",
-                    "http://127.0.0.1:11434/v1",
-                ),
-                tags: vec!["qwen3:4b".into()],
-                chat_tag: Some("qwen3:4b".into()),
-            },
-        )
-        .await;
-
-        assert_eq!(app.api_provider, provider);
-        assert_eq!(app.model, model);
+        options.model = config.default_model();
+        let app = App::new(options, &config);
+        assert!(app.startup_route_configured, "{document}");
         assert_eq!(
-            config.active_provider_identity().unwrap().provider,
-            provider
+            app.api_provider,
+            config.active_provider_identity().unwrap().provider
         );
+        assert_eq!(app.model, config.default_model());
         assert!(codewhale_config::SetupState::load().unwrap().is_none());
     }
 }
@@ -11601,65 +11593,54 @@ fn first_run_route_env_guards() -> Vec<crate::test_support::EnvVarGuard> {
     .collect()
 }
 
-fn first_run_route_catalog() -> codewhale_engine::local_ollama::LiveLocalOllamaCatalog {
-    let endpoint_v1 = codewhale_engine::local_ollama::ollama_v1_base_url(&Config::default());
-    codewhale_engine::local_ollama::LiveLocalOllamaCatalog {
-        ticket: codewhale_engine::provider_catalog_live::begin_refresh_for_identity(
-            ProviderKind::Ollama,
-            "ollama",
-            &endpoint_v1,
-        ),
-        endpoint_v1,
-        tags: vec!["qwen3:4b".into()],
-        chat_tag: Some("qwen3:4b".into()),
-    }
-}
-
-/// The first launch writes `default_text_model = DEFAULT_TEXT_MODEL` into a
-/// generated config. That template line is not a choice: a person who first
-/// launched without Ollama and starts it later still gets local discovery.
-#[tokio::test]
-async fn first_run_route_generated_config_restart_keeps_local_discovery() {
+/// Older versions wrote `default_text_model = DEFAULT_TEXT_MODEL` into the
+/// config they created. That template line is not a choice.
+#[test]
+fn first_run_route_generated_config_restart_is_not_a_choice() {
     let _home = SettingsHomeGuard::new();
     let _env = first_run_route_env_guards();
     let created = codewhale_runtime::config::ensure_config_file_exists(None)
         .unwrap()
         .expect("first launch writes the template");
-    assert!(
-        std::fs::read_to_string(&created)
-            .unwrap()
-            .contains(&format!("default_text_model = \"{DEFAULT_TEXT_MODEL}\""))
-    );
-    // Launch 0: no daemon answers. Launch 1 (restart): Ollama is up.
-    for launch in 0..2 {
-        let mut config =
+    let new_template = std::fs::read_to_string(&created).unwrap();
+    assert!(!new_template.to_lowercase().contains("deepseek"));
+    let old_template = format!("default_text_model = \"{DEFAULT_TEXT_MODEL}\"\n");
+    for template in [new_template, old_template] {
+        std::fs::write(&created, template).unwrap();
+        let config =
             codewhale_plugins::providers::load_config(None, None).expect("load generated config");
         let mut options = create_test_options();
         options.model = config.default_model();
-        let mut app = App::new(options, &config);
-        app.onboarding_needs_api_key = true;
-        sync_config_provider_from_app(&mut config, &app);
-        assert!(!app.startup_route_configured, "launch {launch}");
-        assert!(app.should_adopt_live_local_ollama(), "launch {launch}");
-        if launch == 1 {
-            let mut engine = mock_engine_handle();
-            super::event_loop::adopt_live_local_ollama_catalog(
-                &mut app,
-                &mut engine.handle,
-                &mut config,
-                first_run_route_catalog(),
-            )
-            .await;
-            assert_eq!(app.api_provider, ProviderKind::Ollama);
-            assert_eq!(app.model, "qwen3:4b");
-        }
+        assert!(!App::new(options, &config).startup_route_configured);
     }
 }
 
+#[test]
+fn an_environment_key_picks_the_same_provider_on_every_launch() {
+    use crate::test_support::EnvVarGuard;
+
+    let _home = SettingsHomeGuard::new();
+    let _env = first_run_route_env_guards();
+    let _other_key = EnvVarGuard::remove("ANTHROPIC_API_KEY");
+    let _key = EnvVarGuard::set("OPENAI_API_KEY", "fixture-key");
+    let provider = || {
+        codewhale_plugins::providers::load_config(None, None)
+            .expect("load config")
+            .active_provider_identity()
+            .expect("provider")
+            .provider
+    };
+    assert_eq!(provider(), ProviderKind::Openai);
+    codewhale_runtime::config::ensure_config_file_exists(None)
+        .unwrap()
+        .expect("first launch writes the template");
+    assert_eq!(provider(), ProviderKind::Openai);
+}
+
 /// An endpoint is a configured route even with no provider, no model and no
-/// working key: a live Ollama must not replace it.
-#[tokio::test]
-async fn first_run_route_endpoint_only_keeps_route_when_credentials_are_missing() {
+/// working key.
+#[test]
+fn first_run_route_endpoint_only_keeps_route_when_credentials_are_missing() {
     use crate::test_support::EnvVarGuard;
 
     for (document, env_url) in [
@@ -11677,31 +11658,15 @@ async fn first_run_route_endpoint_only_keeps_route_when_credentials_are_missing(
         let path = codewhale_runtime::config::home_config_path().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, document).unwrap();
-        let mut config = codewhale_plugins::providers::load_config(None, None)
+        let config = codewhale_plugins::providers::load_config(None, None)
             .expect("load endpoint-only config");
         assert!(config.active_route_endpoint_configured(), "{document:?}");
         let provider = config.active_provider_identity().unwrap().provider;
         let mut options = create_test_options();
         options.model = config.default_model();
-        let mut app = App::new(options, &config);
-        app.onboarding_needs_api_key = true;
-        app.onboarding_missing_key_recovery = true;
+        let app = App::new(options, &config);
         assert!(app.startup_route_configured, "{document:?}");
-        assert!(!app.should_adopt_live_local_ollama());
-        let mut engine = mock_engine_handle();
-        super::event_loop::adopt_live_local_ollama_catalog(
-            &mut app,
-            &mut engine.handle,
-            &mut config,
-            first_run_route_catalog(),
-        )
-        .await;
         assert_eq!(app.api_provider, provider, "{document:?}");
-        assert_eq!(
-            config.active_provider_identity().unwrap().provider,
-            provider,
-            "{document:?}"
-        );
     }
 }
 
@@ -11709,8 +11674,7 @@ async fn first_run_route_endpoint_only_keeps_route_when_credentials_are_missing(
 /// `CODEWHALE_MODEL` pair outranks the file's keyed `openai` route), leave the picker with Esc, then
 /// `/provider openai`. The switch lands on a route that has its key, so the
 /// launch-time "needs a key" state must not survive it: the info line would
-/// keep saying "model not connected" and local Ollama would stay armed to
-/// take over the route the user just chose.
+/// keep saying "model not connected".
 #[tokio::test]
 async fn first_run_switch_to_keyed_route_clears_launch_missing_key_state() {
     use crate::test_support::EnvVarGuard;
@@ -11758,11 +11722,10 @@ async fn first_run_switch_to_keyed_route_clears_launch_missing_key_state() {
     assert_eq!(app.api_provider, ProviderKind::Openai);
     assert!(!app.onboarding_needs_api_key);
     assert!(!app.onboarding_missing_key_recovery);
-    assert!(!app.should_adopt_live_local_ollama());
 }
 
 /// A key supplied only through the environment is a working hosted route:
-/// no onboarding, no local takeover.
+/// no onboarding, and the route stays.
 #[test]
 fn first_run_route_env_key_only_is_not_replaced() {
     use crate::test_support::EnvVarGuard;
@@ -11777,11 +11740,10 @@ fn first_run_route_env_key_only_is_not_replaced() {
         codewhale_plugins::providers::load_config(None, None).expect("load generated config");
     let mut options = create_test_options();
     options.model = config.default_model();
-    let mut app = App::new(options, &config);
+    let app = App::new(options, &config);
     assert!(!app.onboarding_needs_api_key);
     assert!(!app.onboarding_missing_key_recovery);
     assert_eq!(app.api_provider, ProviderKind::Deepseek);
-    assert!(!app.should_adopt_live_local_ollama());
 }
 
 #[tokio::test]
@@ -11875,6 +11837,8 @@ async fn provider_switch_from_mimo_to_openrouter_without_key_fails_before_dispat
     app.api_provider = ProviderKind::XiaomiMimo;
     app.model = "mimo-v2.5-pro".to_string();
     app.model_ids_passthrough = true;
+    app.onboarding_needs_api_key = false;
+    app.api_key_env_only = false;
     let mut engine = mock_engine_handle();
     let mut config = {
         let __cw_config_init_20_0 = Some("xiaomi-mimo".to_string());
@@ -11899,6 +11863,7 @@ async fn provider_switch_from_mimo_to_openrouter_without_key_fails_before_dispat
     );
 
     app.set_provider_identity_record(config.active_provider_identity().unwrap());
+    app.record_provider_choice();
     {
         let captured_fixture_identity = (config).test_identity_for_kind(ProviderKind::Openrouter);
         switch_provider(
@@ -11926,17 +11891,13 @@ async fn provider_switch_from_mimo_to_openrouter_without_key_fails_before_dispat
         None
     );
     assert!(app.pending_provider_switch.is_none());
-    let last_system_message = app
-        .history
-        .iter()
-        .rev()
-        .find_map(|cell| match cell {
-            HistoryCell::System { content } => Some(content.as_str()),
-            _ => None,
-        })
-        .expect("failed provider switch should add a system message");
-    assert!(last_system_message.contains("OpenRouter API key not found"));
-    assert!(last_system_message.contains("Provider unchanged (xiaomi-mimo)"));
+    let notice = app.history.iter().rev().find_map(|cell| match cell {
+        HistoryCell::Notice(notice) => Some(notice),
+        _ => None,
+    });
+    let notice = notice.expect("failed provider switch should add a notice");
+    assert!(notice.detail.contains("OpenRouter API key not found"));
+    assert!(notice.body.contains("still using xiaomi-mimo"));
 }
 
 #[tokio::test]
@@ -12025,7 +11986,7 @@ async fn failed_custom_provider_activation_stays_in_onboarding_recovery() {
 }
 
 #[tokio::test]
-async fn successful_native_xai_oauth_activation_completes_onboarding() {
+async fn successful_native_xai_oauth_opens_models_before_completing_onboarding() {
     let config_env = ConfigPathEnvGuard::new();
     let codewhale_home = config_env
         ._tmp
@@ -12056,7 +12017,6 @@ async fn successful_native_xai_oauth_activation_completes_onboarding() {
         "fixture xAI login complete",
     )
     .await;
-    complete_provider_picker_onboarding_if_switched(&mut app, ProviderKind::Xai, switched);
 
     assert!(
         switched,
@@ -12067,7 +12027,16 @@ async fn successful_native_xai_oauth_activation_completes_onboarding() {
         std::fs::read_to_string(config_env.config_path())
     );
     assert_eq!(app.api_provider, ProviderKind::Xai);
-    assert_ne!(app.onboarding, OnboardingState::Provider);
+    assert_eq!(app.onboarding, OnboardingState::Provider);
+    let identity = config.test_identity_for_kind(ProviderKind::Xai);
+    assert_eq!(app.onboarding_model_choice.as_ref(), Some(&identity));
+    assert!(
+        app.view_stack
+            .top_model_picker()
+            .unwrap()
+            .intended_model(&identity)
+            .is_some()
+    );
     let xai = config
         .provider_config_for(&config.test_identity_for_kind(ProviderKind::Xai))
         .expect("activated xAI slot");
@@ -12108,8 +12077,9 @@ async fn failed_native_xai_oauth_activation_stays_in_onboarding_recovery() {
         "fixture xAI login complete",
     )
     .await;
-    complete_provider_picker_onboarding_if_switched(&mut app, ProviderKind::Xai, switched);
 
+    assert!(app.onboarding_model_choice.is_none());
+    assert_ne!(app.view_stack.top_kind(), Some(ModalKind::ModelPicker));
     assert!(!switched);
     assert_eq!(app.onboarding, OnboardingState::Provider);
     assert_eq!(app.api_provider, ProviderKind::Deepseek);
@@ -12155,9 +12125,9 @@ async fn xai_api_key_confirmation_saves_only_the_selected_xai_slot() {
     assert!(!saved.contains("auth_mode = \"oauth\""));
 }
 
-/// #5195: the save confirmation must name where the key actually landed —
-/// the durable secret store, not the config path — and the scope it is
-/// visible from (user-global credential, available in all folders).
+/// #5195: the save confirmation must say that the provider is ready and that
+/// the key is stored on this computer, without printing the key. `/provider`
+/// details and `codewhale auth` name the exact place.
 /// #5585: this test drives the full guided-setup save path (provider
 /// identity minting, key persistence, model/base-url pinning, and the
 /// settings/TOML round-trips they trigger). Those serde round-trips are deep
@@ -12167,7 +12137,7 @@ async fn xai_api_key_confirmation_saves_only_the_selected_xai_slot() {
 /// in `codewhale-config`), so this test runs its runtime on an equivalently
 /// sized stack instead of crashing.
 #[test]
-fn setup_confirm_toast_names_secret_store_and_global_scope() {
+fn setup_confirm_toast_says_the_key_is_stored_on_this_computer() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -12212,12 +12182,12 @@ fn setup_confirm_toast_names_secret_store_and_global_scope() {
                         .map(|notice| notice.text.as_str())
                         .expect("save toast");
                     assert!(
-                        toast.contains("secret store"),
-                        "toast must name the secret store, got: {toast}"
+                        toast.contains("OpenRouter is ready"),
+                        "toast must say the provider is ready, got: {toast}"
                     );
                     assert!(
-                        toast.contains("available in all folders"),
-                        "toast must state the user-global scope, got: {toast}"
+                        toast.contains("Your key is stored on this computer"),
+                        "toast must say where the key is, got: {toast}"
                     );
                     assert!(
                         !toast.contains("toast-destination-key"),
@@ -12303,37 +12273,6 @@ api_key = "arcee-key"
     assert_eq!(pending.model, "mimo-v2.6-pro");
 }
 
-/// The first-run Ollama probe answers in the background. Once the person has
-/// pressed a key in the provider picker (choosing a provider, typing a key),
-/// the probe must not switch to Ollama and close the picker under them.
-#[test]
-fn local_ollama_probe_leaves_a_picker_the_person_is_using_alone() {
-    let config = Config::default();
-    let mut app = create_test_app();
-    app.api_provider = ProviderKind::Deepseek;
-    app.onboarding_needs_api_key = true;
-    app.onboarding = OnboardingState::Provider;
-    app.view_stack.push(ProviderPickerView::new_for_onboarding(
-        ProviderKind::Deepseek,
-        None,
-        &config,
-        None,
-    ));
-    assert!(
-        app.should_adopt_live_local_ollama(),
-        "an untouched first-run picker still adopts a live local model"
-    );
-
-    let _ = app
-        .view_stack
-        .handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert!(
-        !app.should_adopt_live_local_ollama(),
-        "a picker the person has used is not closed by the background probe"
-    );
-    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ProviderPicker));
-}
-
 /// The provider step is the first run's explicit startup-route decision, not
 /// an ordinary session-local `/provider` preview. Persist it in user-global
 /// config so a completed Ollama setup cannot restart on DeepSeek merely
@@ -12387,7 +12326,7 @@ fn first_run_ollama_choice_survives_restart_from_canonical_config() {
             .map(|notice| notice.text.as_str())
             .is_some_and(|message| {
                 message.contains(&format!(
-                    "Remembered ollama/{}",
+                    "Remembered Ollama · {}",
                     codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL
                 ))
             }),
@@ -13211,9 +13150,8 @@ async fn immediate_submit_custom_provider_preflight_restores_exact_message() {
             .is_some_and(|status| {
                 status.contains("Failed to configure provider route")
                     && status.contains("restored to composer")
-                    && status.contains(
-                        "Next step: Run /provider setup lm-studio to fix base URL/TLS settings.",
-                    )
+                    && status
+                        .contains("Next step: Run /connect lm-studio to fix base URL/TLS settings.")
             })
     );
     let sticky = app
@@ -13298,6 +13236,7 @@ async fn immediate_submit_custom_provider_missing_key_preflight_shows_auth_next_
     provider.api_key_env = Some("CODEWHALE_TEST_MISSING_LM_STUDIO_KEY".to_string());
     let mut app = create_test_app();
     // A returning user: the saved route lost its key.
+    app.startup_route_configured = true;
     app.onboarding_had_provider_step = false;
     app.set_provider_identity(ProviderKind::Custom, "lm-studio");
     app.set_model_selection("local-model".to_string());
@@ -13339,7 +13278,7 @@ async fn immediate_submit_custom_provider_missing_key_preflight_shows_auth_next_
     );
     assert!(
         app.history.iter().any(
-            |cell| matches!(cell, HistoryCell::System { content } if content.starts_with("No model is connected"))
+            |cell| matches!(cell, HistoryCell::Notice(notice) if notice.title.starts_with("No model is connected"))
         ),
         "one transcript line says why: {:?}",
         app.history
@@ -13353,9 +13292,7 @@ async fn immediate_submit_custom_provider_missing_key_preflight_shows_auth_next_
     assert!(status.contains("Message not sent"));
     assert!(status.contains("Failed to configure provider route lm-studio / local-model."));
     assert!(
-        status.contains(
-            "Next step: Run /auth or /provider setup lm-studio to configure credentials."
-        )
+        status.contains("Next step: Run /auth or /connect lm-studio to configure credentials.")
     );
     assert!(
         !status.contains("restored to composer"),
@@ -21194,7 +21131,9 @@ fn arm_quit_shows_press_again_hint() {
         "arming the quit prompt must toast the press-again hint: {:?}",
         app.status_toasts
     );
-    assert_eq!(app.visible_notice_text(), Some(hint));
+    assert_eq!(app.visible_notice_text(), Some(hint.clone()));
+    let done = app.active_status_toast(crate::tui::underwater::ShellPhase::Done);
+    assert_eq!(done.map(|toast| toast.text), Some(hint));
 }
 
 #[test]
@@ -21382,7 +21321,7 @@ fn visible_slash_menu_starts_with_six_tasks_and_still_lists_the_rest() {
     let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(
         names.iter().take(6).copied().collect::<Vec<_>>(),
-        ["/help", "/setup", "/model", "/settings", "/resume", "/rc"],
+        ["/fleet", "/mode", "/undo", "/model", "/help", "/connect"],
         "the six tasks still lead"
     );
     // The rest follow rather than being withheld: the popup scrolls around
@@ -25258,6 +25197,7 @@ fn failed_tool_result_with_hydration_metadata_stays_failed() {
 #[test]
 fn task_shell_wait_folds_into_its_shell_row_instead_of_adding_rows() {
     let mut app = create_test_app();
+    app.turn_started_at = Some(std::time::Instant::now());
     app.push_history_cell(HistoryCell::Tool(ToolCell::Exec(ExecCell {
         command: "cargo test --workspace".to_string(),
         status: ToolStatus::Running,
@@ -25282,7 +25222,7 @@ fn task_shell_wait_folds_into_its_shell_row_instead_of_adding_rows() {
             &mut app,
             id,
             "task_shell_wait",
-            &serde_json::json!({"task_id": "shell_ab08"}),
+            &serde_json::json!({"task_id": "shell_ab08", "wait": true, "timeout_ms": 300000}),
         );
         assert!(
             app.ignored_tool_calls.contains_key(id),
@@ -25290,6 +25230,10 @@ fn task_shell_wait_folds_into_its_shell_row_instead_of_adding_rows() {
         );
     }
     assert_eq!(app.virtual_cell_count(), cells_before);
+    let clock = crate::tui::model_wait::shell_clock;
+    assert!(clock(&app, 100).is_none());
+    crate::tui::tool_routing::handle_tool_execution_started(&mut app, "poll-1");
+    assert!(clock(&app, 100).unwrap().contains("cargo test"));
     handle_tool_call_complete(
         &mut app,
         "poll-1",
@@ -25299,6 +25243,8 @@ fn task_shell_wait_folds_into_its_shell_row_instead_of_adding_rows() {
         )),
     );
     assert_eq!(app.virtual_cell_count(), cells_before);
+    assert!(clock(&app, 100).is_none());
+    crate::tui::tool_routing::handle_tool_execution_started(&mut app, "poll-2");
     handle_tool_call_complete(
         &mut app,
         "poll-2",
@@ -25313,6 +25259,7 @@ fn task_shell_wait_folds_into_its_shell_row_instead_of_adding_rows() {
         "a failed poll still shows its error"
     );
 
+    assert!(clock(&app, 100).is_none());
     for input in [
         serde_json::json!({"task_id": "shell_ab08", "cancel": true}),
         serde_json::json!({"task_id": "shell_ab08", "gate": "test"}),
@@ -30591,11 +30538,11 @@ async fn provider_switch_auth_error_restores_previous_provider_and_model() {
     assert!(!provider_model_result.contains("deepseek-key"));
     assert!(!provider_model_result.contains("kimi-key"));
     assert!(app.pending_provider_switch.is_none());
-    assert!(rollback_status.contains("Provider switch failed"));
+    assert_eq!(rollback_status, "Could not switch to moonshot");
     assert!(
         app.visible_notice_text()
             .as_deref()
-            .is_none_or(|status| !status.contains("Provider switch failed")),
+            .is_none_or(|status| !status.contains("Could not switch to")),
         "status message is set by the async event loop after engine respawn"
     );
 }
@@ -31007,6 +30954,7 @@ async fn auto_answered_approvals_name_their_decider() {
             _ => {}
         }
         let mut mock = mock_engine_handle();
+        mock.handle.set_auto_review_authority_for_test(mode);
         drain_approval_event(&mut app, &mock.handle, parent(id)).await;
         assert_eq!(
             mock.recv_approval_decision().await,
@@ -31518,8 +31466,8 @@ async fn stale_elevation_is_resolved_unavailable_not_dropped() {
     assert!(!resolve_stale_parent_request(&mut app, &mock.handle, &elevation).await);
 }
 
-#[tokio::test]
-async fn web_decision_dismisses_buried_child_card() {
+async fn answer_buried_child_card_from_web(approved: bool) -> App {
+    use codewhale_engine::core::engine::MockApprovalEvent;
     // Web mirroring needs an active parent turn (see the C1 known limit).
     let mut app = ask_posture_app();
     app.is_loading = true;
@@ -31559,7 +31507,7 @@ async fn web_decision_dismisses_buried_child_card() {
             seq: 1,
             command: codewhale_app_server::remote_control::RemoteCommand::Approval {
                 gate,
-                approved: true,
+                approved,
             },
         },
     );
@@ -31567,13 +31515,15 @@ async fn web_decision_dismisses_buried_child_card() {
         .await
         .unwrap();
     let decision = tokio::time::timeout(Duration::from_secs(2), mock.recv_approval_event()).await;
+    let id = child_id.to_string();
+    let expected = if approved {
+        MockApprovalEvent::Approved { id }
+    } else {
+        MockApprovalEvent::Denied { id }
+    };
     assert_eq!(
         decision.ok().flatten(),
-        Some(
-            codewhale_engine::core::engine::MockApprovalEvent::Approved {
-                id: child_id.to_string()
-            }
-        ),
+        Some(expected),
         "status: {:?}",
         app.visible_notice_text()
     );
@@ -31582,6 +31532,22 @@ async fn web_decision_dismisses_buried_child_card() {
     assert!(
         app.view_stack.contains_approval_id("parent-tool"),
         "the unrelated card on top stays"
+    );
+    app
+}
+
+#[tokio::test]
+async fn web_decision_dismisses_buried_child_card() {
+    answer_buried_child_card_from_web(true).await;
+}
+
+#[tokio::test]
+async fn web_denial_dismisses_buried_child_card() {
+    let app = answer_buried_child_card_from_web(false).await;
+    assert!(
+        app.status_toasts
+            .iter()
+            .any(|notice| notice.text == app.tr(MessageId::NotificationWebDenied))
     );
 }
 
@@ -35933,6 +35899,20 @@ fn terminal_snapshot_after_cancel_accepts_only_the_interrupted_tail_and_fences_t
     assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot).is_err());
     reconcile_terminal_snapshot(&mut app, &next, completed.clone()).unwrap();
     assert_eq!(app.api_messages.as_slice(), completed.messages.as_slice());
+    let mut cancelled = terminal_snapshot_fixture(&app, &next);
+    let mut result = text_message("user", "");
+    result.content = vec![ContentBlock::ToolResult {
+        execution: None,
+        tool_use_id: "cancelled".into(),
+        content: "Stopped by the user".into(),
+        execution_id: None,
+        is_error: Some(true),
+        content_blocks: None,
+    }];
+    cancelled.messages.push(result);
+    app.suppress_stream_events_until_turn_complete = true;
+    reconcile_terminal_snapshot(&mut app, &next, cancelled.clone()).unwrap();
+    assert_eq!(app.api_messages.as_slice(), cancelled.messages.as_slice());
     codewhale_engine::session_manager::set_live_session(None);
 }
 
@@ -36572,7 +36552,7 @@ async fn offline_queue_lifecycle_preserves_edits_and_explicit_reset() {
                         display: text.into(),
                         skill_instruction: None,
                         fleet_coordination: false,
-                        skill_provenance: None,
+                        ..QueuedSessionMessage::default()
                     }],
                     ..OfflineQueueState::default()
                 },
@@ -36661,7 +36641,7 @@ async fn offline_queue_lifecycle_preserves_edits_and_explicit_reset() {
         display: "keep C queue".into(),
         skill_instruction: None,
         fleet_coordination: false,
-        skill_provenance: None,
+        ..QueuedSessionMessage::default()
     }));
     let mut session_b = saved_session_with_messages(vec![text_message("user", "B transcript")]);
     session_b.metadata.id = "queue-B".into();
@@ -37474,8 +37454,8 @@ fn credential_rejected_turn_restores_the_prompt_with_one_next_step() {
     assert!(
         app.history.iter().any(|cell| matches!(
             cell,
-            HistoryCell::System { content } if content.contains("did not accept the key")
-                && content.contains("/provider")
+            HistoryCell::Notice(notice) if notice.title.contains("did not accept the key")
+                && notice.hint.contains("/connect")
         )),
         "{:?}",
         app.history
@@ -37532,7 +37512,7 @@ fn credential_rejection_after_output_keeps_the_composer_empty() {
     assert!(app.input.is_empty(), "{:?}", app.input);
     assert!(!app.history.iter().any(|cell| matches!(
         cell,
-        HistoryCell::System { content } if content.contains("did not accept the key")
+        HistoryCell::Notice(notice) if notice.title.contains("did not accept the key")
     )));
 }
 
@@ -38473,6 +38453,8 @@ async fn full_access_extension_calls_open_human_cards_despite_remembered_grants(
         );
         app.approval_session_approved.insert(group.0.clone());
         let mut mock = mock_engine_handle();
+        mock.handle
+            .set_auto_review_authority_for_test(ApprovalMode::Bypass);
         drain_approval_event(
             &mut app,
             &mock.handle,
@@ -38605,6 +38587,24 @@ fn engine_retry_status_receipts_survive_footer_overwrite_in_the_existing_transcr
         app.visible_notice_text().as_deref(),
         Some("Executing tools sequentially")
     );
+}
+
+#[test]
+fn a_skipped_mcp_server_warning_reaches_the_transcript_once() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = App::new(create_test_options(), &Config::default());
+    let warning = "Warning: Skipped MCP server \"Brave Search\" in mcp.json: rename it there";
+    let before = app.history.len();
+    assert!(super::event_loop::apply_engine_status(
+        &mut app,
+        warning.into()
+    ));
+    assert!(!super::event_loop::apply_engine_status(
+        &mut app,
+        warning.into()
+    ));
+    assert_eq!(app.history.len(), before + 1);
+    assert!(matches!(&app.history[before], HistoryCell::System { content } if content == warning));
 }
 
 #[test]
@@ -39825,7 +39825,7 @@ fn prose_after_an_interposed_thinking_block_returns_to_the_assistant_cell() {
 fn status_toast_event_pushes_typed_error_toast_visible_when_done() {
     let mut app = create_test_app();
     let message =
-        "! other_code/model is locked — Open /provider and select other_code to authenticate, then refresh."
+        "! other_code/model is locked — Run /connect other_code to sign in or add its key, then refresh."
             .to_string();
 
     super::handlers::apply_status_toast_event(&mut app, message.clone(), StatusToastLevel::Error);

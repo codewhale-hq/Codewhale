@@ -18,7 +18,8 @@ owner for model-ID resolution, per-provider `models` naming rules, signed
 | Question | Answer |
 |---|---|
 | Do users need a special model just to refresh models? | **No.** |
-| Does Codewhale auto-update the public model catalog? | **Yes.** Codewhale checks [its website](https://codewhale.net/api/models/catalog.json) about once an hour. [Models.dev](https://models.dev/catalog.json) provides a fallback. |
+| Does Codewhale auto-update the public model catalog? | **Yes, at runtime.** It checks our own list at `https://codewhale.net/api/models/catalog.json` about once an hour and asks [Models.dev](https://models.dev/catalog.json) directly when ours cannot answer. |
+| Can I use a model that is on no list yet? | **Yes.** Type its exact ID with `/model` for a provider you have set up. Codewhale assumes cautious limits and shows no price until a list has the facts. |
 | Is the offline bundled seed refreshed automatically? | **Yes, by pull request.** `.github/workflows/catalog-refresh.yml` runs daily, regenerates the seed and opens one PR; a maintainer reviews and merges it. Nothing is pushed to `main`. CI still fails a hand edit (`seed render --check`) and a pin nobody re-locked (`seed age --max-days 30`). |
 | Should an LLM rewrite catalog JSON? | **No.** Ingest is deterministic public JSON. An LLM can *review* a PR, not own the source of truth. |
 
@@ -76,7 +77,7 @@ Key code:
 
 | Piece | Path | Role |
 |---|---|---|
-| Live fetch + cache | `crates/engine/src/models_dev_live.rs` | Background refresh, TTL, atomic write, freshness status |
+| Live fetch + cache | `crates/engine/src/models_dev_live.rs` | Source order, background checks, one cache per source, freshness status |
 | Schema / parse | `crates/config/src/models_dev.rs` | Network-free Models.dev JSON shape |
 | Compile + provenance | `crates/config/src/catalog.rs` | Ordered sources, independent price provenance, policy deny, id normalization |
 | Provider lake merge | `crates/engine/src/provider_lake.rs` | Shared catalog projection with exact route-scoped provider authority |
@@ -90,25 +91,60 @@ Key code:
 
 ## What already auto-updates (runtime)
 
-The picker starts from saved data or the bundled seed. It checks
-`https://codewhale.net/api/models/catalog.json` in the background on startup
-and about hourly thereafter. Opening the picker can trigger a check after
-15 minutes. Checks use a public GET with a 15-second timeout and the ETag
-of that source’s cached response. After a failed attempt, automatic checks
-back off for 15 minutes, or one minute when the picker opens.
+When the TUI/runtime starts (and is not disabled):
 
-If Codewhale’s website is unreachable, returns invalid data or has gone
-24 hours without a successful refresh, the app can ask Models.dev directly.
-The website copy stays preferred for six hours from its last refresh.
-After that, the newer valid copy wins. A failed download leaves saved models
-available. A model listing never changes the user’s selection.
+1. Seed pickers from the **saved lists** if present (even if stale). Nothing at
+   startup waits for the network.
+2. In the background, check for a newer list when the last check on this
+   computer is over **1 hour** old, and about hourly while Codewhale stays open.
+   Opening a model picker checks when the last one is over **15 minutes** old.
+   After a failed check the next one waits 15 minutes, or 1 minute for a picker.
+3. Ask `codewhale.net` first (15 s timeout, generic Codewhale user-agent, **no
+   account, key, model use or install identifier**), sending the ETag of the
+   saved copy, so an unchanged list costs one short 304 answer. Ask Models.dev
+   directly when our address is unreachable, answers with an error or something
+   that is not a model list, or has not refreshed for 24 hours.
+4. On success: write that source's own cache file and publish the rows into
+   ProviderLake as `CatalogSource::ModelsDevLive` — layer 10, carrying no
+   endpoint fingerprint. Both lists only describe models, so a refreshed row is
+   treated exactly like the layer-0 seed it supersedes and stays correctable by
+   layers 12 and 15. `CatalogSource::Live` is reserved for a provider's own
+   credential-scoped `/models` answer at layer 20.
+5. On failure: keep the saved lists or fall back to the **bundled** seed. Model
+   selection never hard-fails because a list is down, and no list ever changes
+   the selected, saved or default model.
 
-Both sources enter the compiler at layer 10. Corrections, verified overlays,
-provider rosters and explicit selections keep their priority. Signed
-[provider updates](CLOUD_FACTS.md#model-and-provider-registry-registryjson)
-run separately. Set `auto_refresh = false` under `[catalog]` to disable
-automatic model checks. Set `enabled = false` under `[cloud_facts]` to turn
-off provider downloads too.
+Our list is shown while its last refresh (`x-codewhale-models-updated`) is at
+most 6 hours old, even when Models.dev was fetched directly after that, so a
+model our maintainers add early appears at the next check and a short outage does
+not drop it. Otherwise the newer list is shown, with Models.dev dated by the time
+it was fetched. An older copy of our own list never replaces a newer one.
+
+Several Codewhale windows on one computer share the time of the last check
+(`models-list-check`, a small locked file), so one of them asks and the others
+pick up what it saved. Each process adds a random delay of up to 10 minutes to
+its hourly check, so installs do not all ask at once.
+
+The app server also refreshes the lists it reads directly from relays and custom
+endpoints, plus the ChatGPT list. Those belong to one account or address, so
+they keep their own schedule and never replace the public list above. They
+refresh at start and every 6 hours. Every 30 minutes it retries lists that are
+out of date or failed on a network error or rate limit, and fetches the ChatGPT
+list when it is older than 24 hours or its last refresh failed. If ChatGPT
+rejected the sign-in or refused access, or the list has no context sizes, it
+waits for the 6-hour refresh.
+
+Codewhale contacts a local server in the background, including at start, only
+while it is the active provider. That covers Ollama, vLLM, SGLang and any custom
+endpoint on this computer. Opening the model picker or asking for a refresh also
+contacts the other local servers you have set up.
+
+A network error or rate limit during a background refresh leaves a list that is
+still current in use. Ollama is the exception: its list is marked as failed, so
+Codewhale can say that Ollama isn't running. Until a newer ChatGPT list arrives,
+the last one still supplies picture support, context size and thinking levels.
+The switches that turn off the public list's automatic checks also stop these
+repeated checks; the refresh at start still runs.
 
 ### Manual force refresh
 
@@ -118,9 +154,13 @@ In the TUI:
 /model refresh
 ```
 
-The terminal requests the latest model list and the signed provider list.
-Explicit opt-outs and signature checks still apply. If other cloud facts are
-enabled, the terminal also requests those updates.
+That checks now, whatever the last check said, and then says whether the list
+changed, was already up to date, could not be updated, or is turned off. It
+dispatches `AppAction::RefreshModelsDevCatalog`, which runs in the background
+and does not block the composer. By default it also checks the signed provider
+list. In `[cloud_facts]`, omitting `enabled` enables only the provider registry.
+Set it to `false` to disable both channels or `true` to enable the registry and
+the model metadata overlay. Signature checks and network restrictions apply.
 
 Runtime clients use the existing route-scoped endpoint:
 
@@ -128,10 +168,10 @@ Runtime clients use the existing route-scoped endpoint:
 POST /v1/providers/{id}/models/refresh?force_catalog=true
 ```
 
-Include `model_provider_id` for a named route. This refreshes public Models.dev
-metadata and that exact provider's model list independently. Omitting
-`force_catalog` keeps the public metadata TTL; setting it bypasses the TTL and
-network-failure backoff. Concurrent public refreshes share one fetch owner.
+Include `model_provider_id` for a named route. This refreshes the public model
+list and that exact provider's model list independently. Omitting
+`force_catalog` checks the public list only when the last check is over 15
+minutes old and background checks are on; setting it checks now. Concurrent public refreshes share one fetch owner.
 `GET /v1/providers` exposes the existing catalog generation as `catalog_revision`.
 It and the refresh receipt expose `public_catalog` with
 `freshness`, `fetched_at`, `outcome`, and a bounded error category. A provider
@@ -144,6 +184,8 @@ Engine's catalog revision every 30 seconds and rereads model rows when it change
 This picks up background completion without repeatedly loading the full catalog. A failed
 read keeps the previous rows for that exact route and shows retry feedback.
 Catalog data is discarded when its workspace, account, or Engine owner changes.
+An open terminal picker also gains new rows by itself; its highlight stays on
+the same model.
 
 New models on an already supported route can appear without a binary update.
 A fresh provider/account roster still owns which IDs that route exposes; public
@@ -153,15 +195,22 @@ metadata cannot grant access or invent a new provider protocol.
 
 | Variable | Effect |
 |---|---|
-| `CODEWHALE_MODELS_DEV_URL` | Override base URL or full `*.json` catalog URL |
+| `CODEWHALE_MODELS_DEV_URL` | Base URL or full `*.json` catalog URL to use instead of both default addresses |
 | `CODEWHALE_MODELS_DEV_PATH` | Load catalog from a local file; skip network |
-| `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | Truthy → never hit the network (`1` / `true` / `yes` / `on`) |
+| `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | Truthy → never hit the network for either list (`1` / `true` / `yes` / `on`) |
+
+Setting `[catalog] auto_refresh = false` or `DO_NOT_TRACK=1` suppresses automatic
+network checks for model lists and the provider registry. You can still run
+`/model refresh`. In CI, automatic checks and provider downloads are disabled.
 
 Defaults:
 
-- Codewhale stores its list in `catalog/codewhale-models.json`.
-- The direct fallback uses `catalog/models-dev-catalog.json`.
-- The stale threshold is 24 hours. Each source keeps its own ETag.
+- Addresses, in order: `https://codewhale.net/api/models/catalog.json`, then
+  `https://models.dev/catalog.json`
+- A list older than `24 * 60 * 60` seconds (`DEFAULT_MODELS_DEV_TTL_SECS`) is
+  reported as stale and stays usable
+- Files under the Codewhale `catalog` state dir: `codewhale-models.json`,
+  `models-dev-catalog.json` and `models-list-check`
 
 Freshness values exposed for UI / status chips: `bundled` | `live` | `stale` |
 `failed`.
@@ -242,10 +291,10 @@ renamed wire ID. Other removed non-default rows are no longer seeded.
 ## The codewhale.net model list
 
 The website has a separate refresh job for `/api/models/catalog.json`.
-It checks Models.dev every four hours. The website checks
+When deployed, it checks Models.dev every four hours. The website checks
 `web/data/early-models.json` on the main branch every 15 minutes so a
 verified launch can appear sooner. Older clients that only check Models.dev
-need an Engine update to use the website.
+need an Engine update to use the website list.
 
 The website's Models page searches names, provider IDs and exact model IDs
 from this same snapshot. Expand a result to compare the context and maximum

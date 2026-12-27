@@ -35,6 +35,7 @@ pub mod fim;
 pub mod git;
 pub mod git_history;
 pub mod git_tool;
+mod git_writer;
 pub mod github;
 pub mod goal;
 pub mod handle;

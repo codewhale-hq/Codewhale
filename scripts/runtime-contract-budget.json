@@ -1,4 +1,5 @@
 {
+  "_20261225_affordances": "Provider-free receipt from December 25, 2026. Goal confirmation and session scratch guidance change base text by 44 bytes. The measured catalogs include filtered discovery, session coordination and guarded GitHub actions. Recheck on the final candidate.",
   "_agy_20261114_main_remeasure": "2026-11-14: record merged CW-8215 (059529678f5) schema growth on Act and Operate full catalogs (plan replan_if and send_later delay_seconds parameters: 87575 -> 87803 bytes, 21894 -> 21951 estimated tokens; +228 B / +57 estimated tokens) measured provider-free on current origin/main (9b567b2b25a + native_runtime Windows fix); tool identities, Plan surfaces, active surfaces, and prompt ceilings are unchanged. bytes/4 remains an estimate, not provider usage or billing.",
   "_claude_20261017_task_shell_wait": "2026-10-17: ecf50ab598 makes task_shell_wait eager on Act/Operate (DEFAULT_ACTIVE_NATIVE_TOOLS; Plan registers only the foreground shell, so its surfaces gain no tool). The bash description, timeout parameter and backgrounded-result texts now name task_shell_wait directly instead of via tool_search. Measured provider-free on macOS aarch64 from 72c1327be4: Act/Operate active 37822 -> 38870 B (+1048 = task_shell_wait schema plus the wording), 9456 -> 9718 estimated tokens, 14 -> 15 tools, name-set identity re-hashed; Act/Operate full 84503 -> 84582 (+79), Plan active 36292 -> 36370 (+78), Plan full 55282 -> 55360 (+78) from the wording alone. Removes the mid-session tool_search activation and change:tool_surface re-pin each background job used to cost (CW-7450). Re-lock from a Linux Lint run if CI reports drift. bytes/4 remains an estimate, not provider usage or billing.",
   "_claude_20261108_eager_agents_ask_options": "2026-11-08: 5ba1aa63bc (eager sub-agents and goals by default, clearer tool text) and 080554911c (ask the user with options when a choice is theirs) intentionally grow the base system prompt from 7231 to 9063 bytes and change every representative-stage identity; the shared tool-description edits are recorded in their commit messages. Measured provider-free on macOS aarch64 with the existing runtime-contract metric tests on source e59a119643. Hosted Linux Lint on e59a119643 reported only the base-stage identity change, so the numeric ceilings are unchanged in kind.",
@@ -29,43 +30,43 @@
     "fixture_id": "representative-v1",
     "stages": {
       "base": {
-        "bytes": 5930,
-        "identity_sha256": "df755e121ee13f60ff86e1f19d94f3ff7b16fb27ea192c03bc9d55f1296e2082"
+        "bytes": 5974,
+        "identity_sha256": "8d782b647778be0b3cceb69ac48652c21bfed33db038f74f3ab19e3ab76a89cc"
       },
       "goal": {
-        "bytes": 6974,
+        "bytes": 7018,
         "delta_bytes": 81,
-        "identity_sha256": "6e9875222e898c5c0ea63517d7e2a3a3c51d6ea272cbbccee4698ff6480ff63b"
+        "identity_sha256": "a4d2a1a9d02126c0f4e68772f55891497913219f7ffa5745075089a0ba40cd24"
       },
       "handoff": {
-        "bytes": 7363,
+        "bytes": 7407,
         "delta_bytes": 389,
-        "identity_sha256": "729bdcab3f713e71d5f49250c44b71570e3b458927b7150e61f905d141b3e96a"
+        "identity_sha256": "7a72074ac9fb6c8f8625467cf71fc7168f8b63584b93c2bcad76d6958d95f84e"
       },
       "instructions": {
-        "bytes": 5930,
+        "bytes": 5974,
         "delta_bytes": 0,
-        "identity_sha256": "df755e121ee13f60ff86e1f19d94f3ff7b16fb27ea192c03bc9d55f1296e2082"
+        "identity_sha256": "8d782b647778be0b3cceb69ac48652c21bfed33db038f74f3ab19e3ab76a89cc"
       },
       "memory": {
-        "bytes": 6893,
+        "bytes": 6937,
         "delta_bytes": 963,
-        "identity_sha256": "9181bb4d0c6ec7f46b97133d2b2d6d10bdaa25e2634e36a3c0a9864e1d2cf954"
+        "identity_sha256": "fd6c6e093a067a9d8ee5eb00eecdaaf78eb3e01efa98fe7b7f0cec7d7558194e"
       },
       "project": {
-        "bytes": 5930,
+        "bytes": 5974,
         "delta_bytes": 0,
-        "identity_sha256": "df755e121ee13f60ff86e1f19d94f3ff7b16fb27ea192c03bc9d55f1296e2082"
+        "identity_sha256": "8d782b647778be0b3cceb69ac48652c21bfed33db038f74f3ab19e3ab76a89cc"
       },
       "skill": {
-        "bytes": 5930,
+        "bytes": 5974,
         "delta_bytes": 0,
-        "identity_sha256": "df755e121ee13f60ff86e1f19d94f3ff7b16fb27ea192c03bc9d55f1296e2082"
+        "identity_sha256": "8d782b647778be0b3cceb69ac48652c21bfed33db038f74f3ab19e3ab76a89cc"
       }
     },
     "system_prompt_blocks": 5,
-    "total_bytes": 7363,
-    "total_tokens_est": 1841
+    "total_bytes": 7407,
+    "total_tokens_est": 1852
   },
   "schema_version": 1,
   "skill_discovery": {
@@ -86,22 +87,22 @@
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5925,
-        "system_prompt_tokens_est": 1482
+        "system_prompt_bytes": 5969,
+        "system_prompt_tokens_est": 1493
       },
       "operate": {
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5925,
-        "system_prompt_tokens_est": 1482
+        "system_prompt_bytes": 5969,
+        "system_prompt_tokens_est": 1493
       },
       "plan": {
         "mode_instructions_bytes": 0,
         "mode_instructions_tokens_est": 0,
         "system_prompt_blocks": 4,
-        "system_prompt_bytes": 5925,
-        "system_prompt_tokens_est": 1482
+        "system_prompt_bytes": 5969,
+        "system_prompt_tokens_est": 1493
       }
     }
   },
@@ -110,9 +111,9 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 31281,
+          "bytes": 31148,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 7821,
+          "tokens_est": 7787,
           "tool_names": [
             "agent",
             "bash",
@@ -131,9 +132,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 84854,
+          "bytes": 85292,
           "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
-          "tokens_est": 21214,
+          "tokens_est": 21323,
           "tool_names": [
             "Git",
             "Run",
@@ -188,9 +189,9 @@
       },
       "operate": {
         "active": {
-          "bytes": 31281,
+          "bytes": 31148,
           "identity_sha256": "cde66c25ad4a63e3fb21489a41483598b9ecb8a07ac4e546fa9b4f17f515821e",
-          "tokens_est": 7821,
+          "tokens_est": 7787,
           "tool_names": [
             "agent",
             "bash",
@@ -209,9 +210,9 @@
           "tools": 13
         },
         "full": {
-          "bytes": 84854,
+          "bytes": 85292,
           "identity_sha256": "efd6943c0b77373b873b46ee001801dfe49e2a2a0aa0bc0b2c9b0f4182945972",
-          "tokens_est": 21214,
+          "tokens_est": 21323,
           "tool_names": [
             "Git",
             "Run",
@@ -266,9 +267,9 @@
       },
       "plan": {
         "active": {
-          "bytes": 27575,
+          "bytes": 27442,
           "identity_sha256": "49492065e7e3ed0fdf4edf8e0d8965846e25d72c949d86c6509a7357fdc3f5a5",
-          "tokens_est": 6894,
+          "tokens_est": 6861,
           "tool_names": [
             "agent",
             "create_goal",
@@ -286,9 +287,9 @@
           "tools": 12
         },
         "full": {
-          "bytes": 56603,
+          "bytes": 56470,
           "identity_sha256": "cc942bd115589d67b01fe6a7a6fe5a6c3f811d6fcc5b2478a268395f2f53eec9",
-          "tokens_est": 14151,
+          "tokens_est": 14118,
           "tool_names": [
             "Git",
             "Web",

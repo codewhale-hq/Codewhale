@@ -394,7 +394,7 @@ fn render_review_argv(arguments: &[String], context: ReviewTextContext) -> Vec<S
         .collect()
 }
 
-fn render_review_argv_value(value: &str, context: ReviewTextContext) -> String {
+pub(super) fn render_review_argv_value(value: &str, context: ReviewTextContext) -> String {
     // JSON string syntax is a lossless, unambiguous terminal representation:
     // whitespace, quotes, backslashes, and punctuation retain their exact
     // argv semantics without hiding arbitrary values behind redaction.

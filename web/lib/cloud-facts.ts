@@ -14,7 +14,7 @@ import {
   type KeyRole,
   type TrustedKey,
 } from "./cloud-facts/keys";
-import { readBoundedBody } from "./bounded-body";
+import { fetchWithoutRedirects, readBoundedBody } from "./bounded-body";
 import bundledRegistryTrust from "./cloud-facts/bundled-providers.json";
 import { readBoundedKvJson, type KVStreamNamespace } from "./kv";
 
@@ -450,11 +450,10 @@ export async function fetchCurrentRow(channel: string, env: CloudFactsEnv, opts:
   try {
     const url = new URL(`${base.href.replace(/\/+$/, "")}/rest/v1/facts_current`);
     url.search = new URLSearchParams({ channel: `eq.${channel}`, scope: "eq.global", select: "channel,release_id,facts_version,schema_version,envelope_version,applies_to,key_id,payload_b64,sig_b64,sigs,payload_sha256,published_at,not_after", limit: "1" }).toString();
-    const res = await (opts.fetchImpl ?? fetch)(url, {
+    const res = await fetchWithoutRedirects(url, {
       headers: { apikey: key!, Authorization: `Bearer ${key}`, Accept: "application/json" },
       signal: controller.signal,
-      redirect: "error",
-    });
+    }, opts.fetchImpl);
     if (!res.ok) { await res.body?.cancel(); throw new Error(`supabase-http-${res.status}`); }
     const bytes = await readBoundedBody(res, maxEnvelopeBytesFor(channel));
     const rows: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));

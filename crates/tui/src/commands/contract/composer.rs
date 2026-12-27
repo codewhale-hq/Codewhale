@@ -42,20 +42,29 @@ impl CommandComposerContext for ComposerAdapter<'_> {
     }
 
     fn drop_queued(&mut self, index: usize) -> bool {
-        self.host
-            .app
-            .borrow_mut()
-            .remove_queued_message(index)
-            .is_some()
+        let mut app = self.host.app.borrow_mut();
+        let Some(dropped) = app.remove_queued_message(index) else {
+            return false;
+        };
+        crate::tui::ui::release_dropped_mission(&mut app, dropped.fleet_mission);
+        true
     }
 
     fn clear_queued(&mut self) -> bool {
         let mut app = self.host.app.borrow_mut();
         let queued = app.queued_message_count();
+        let pending = app.fleet_board.pending_mission();
+        let dropped = app
+            .queued_messages
+            .iter()
+            .chain(app.queued_draft.as_ref())
+            .filter_map(|message| message.fleet_mission)
+            .find(|mission| Some(*mission) == pending);
         let had_draft = app.queued_draft.take().is_some();
         app.queued_draft_was_held = false;
         app.clear_visible_queued_messages();
         app.held_restored_queue = 0;
+        crate::tui::ui::release_dropped_mission(&mut app, dropped);
         queued != 0 || had_draft
     }
 

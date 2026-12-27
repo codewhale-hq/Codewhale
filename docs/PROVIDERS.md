@@ -35,6 +35,17 @@ and a key" path for exactly this. Where available, offerings come from live
 
 ### Connecting from the terminal model picker
 
+In `/provider`, type a provider name and press Enter to browse its models.
+Ctrl+U switches directly to a connected provider. When adding a key, type
+part of a model name to narrow the choices before saving.
+
+In `/model`, type a name or press / first to search with capital letters.
+An exact model ID takes priority. Otherwise usable results come before
+models that still need setup. Esc clears a search. Choose **All models**
+to leave a provider, or press Esc on an empty result to repeat the
+search across providers. Enter switches this session. To change the
+startup model as well, use Shift+D, or Alt+D during a search.
+
 Selecting a locked row in `/model` opens setup for that exact provider. Backing out returns to the model list. After a key check, setup highlights the requested model if the endpoint offers it. If a complete roster contains no models, press Esc to return to key entry, check the account or endpoint, and retry.
 
 Built-in OAuth setup continues to a model list scoped to the connected provider. Select a model to finish first-run provider setup and continue to the workspace trust decision when required. A refreshed account roster requires an explicit selection from the current account.
@@ -233,9 +244,11 @@ The built-in Go descriptor keeps `https://opencode.ai/zen/go/v1` for existing co
 
 OpenCode Zen and OpenCode Go are first-class provider routes, configured like
 any other provider below; they are not part of this table. In `/provider`,
-type to filter the list (letters not bound to a row action); `Ctrl+T` probes the
-selected row's `/models` and records reachability only (a 2xx is not
-model-ready).
+press `/` to search the list and `?` to see every key (letters not bound to a
+key also start a search); `Ctrl+T` probes the selected row's `/models` and
+records reachability only (a 2xx is not model-ready). The check runs in the
+background while the list stays open, and `Esc` stops it. `Alt+V` shows the
+provider's address, where its key is stored, its default model and its prices.
 
 Sources to keep in sync (full architecture and rules in
 [Models and providers](MODELS_AND_PROVIDERS.md)):
@@ -317,8 +330,7 @@ Codewhale uses `deepseek-flash` by default, so it runs the
 new model without an update:
 
 1. Create an API key at <https://platform.deepseek.com/api_keys>.
-2. Run `codewhale`, open `/provider` (or press `F3`), choose DeepSeek and
-   paste the key. Setting `DEEPSEEK_API_KEY` works too.
+2. Run `codewhale`, type `/connect deepseek` and paste the key. Setting `DEEPSEEK_API_KEY` works too.
 3. Give it a task. To choose the model explicitly, run
    `codewhale --provider deepseek --model deepseek-flash`, or type
    `/model deepseek-flash` in a session.
@@ -336,8 +348,8 @@ codewhale models --update --provider openai
 codewhale models --provider openai --json
 ```
 
-`models --update` (also `--refresh`) updates the shared Models.dev metadata
-and calls each configured provider’s `/models` endpoint. Authenticated
+`models --update` (also `--refresh`) updates the public model list (from
+`codewhale.net`, or Models.dev when that cannot answer) and calls each configured provider’s `/models` endpoint. Authenticated
 endpoints use that provider’s credentials. Bundled public catalog endpoints
 can be refreshed anonymously. `--provider ID` restricts the refresh to that exact
 provider, including named custom endpoints. It makes no inference requests
@@ -930,7 +942,7 @@ configuration path instead of guessing a vendor page.
 | `meta` | [Meta Model API](https://developer.meta.com/ai/) |
 | `telecomjs` | [TelecomJS TokenHub](https://aigw.telecomjs.com/) |
 | `xai` | [xAI Console](https://console.x.ai/) for an API key, Codewhale-owned device login, or explicitly consented read-only Grok CLI credentials. |
-| `mistral` | [Mistral Console (la Plateforme)](https://console.mistral.ai/api-keys) |
+| `mistral` | [Mistral Vibe account or key](MISTRAL_VIBE.md) · [Mistral Console (la Plateforme)](https://console.mistral.ai/api-keys) |
 | `google` | [Google AI Studio](https://aistudio.google.com/apikey) — Codewhale uses the official Gemini OpenAI-compatible endpoint and never reads Google OAuth files. |
 | `edenai` | [Eden AI API keys](https://app.edenai.run/settings/api-keys) |
 | `zenmux` | [ZenMux API keys](https://zenmux.ai/platform/pay-as-you-go) |
@@ -939,6 +951,31 @@ configuration path instead of guessing a vendor page.
 | `modelstudio-token-plan`, `modelstudio-token-plan-anthropic`, `modelstudio-coding-plan`, `modelstudio-coding-plan-anthropic` | [Alibaba Cloud Model Studio (Bailian console)](https://bailian.console.aliyun.com/) — create or copy a Model Studio API key. |
 | `codewhale` | Codewhale account API key — create one with the `models:infer` scope by running `codewhale account api-keys create --name <name> --use` from a signed-in terminal. |
 | `custom` | Set the named provider's `base_url` and `api_key_env` or `api_key`; no canonical vendor credential page exists. |
+
+On the key screen in `/provider`, press Enter with no key typed to open the
+provider's page. If a key is already set up, press Ctrl+G instead. Over SSH, or
+when no browser can be opened, Codewhale shows the address to visit. Hosts that
+read their key only from an environment variable do not have this screen.
+
+When you enter a key in `/provider`, Codewhale checks it with the provider
+before saving it. Press Esc to cancel the check. If the provider cannot be
+reached, your key stays in the field, so Enter tries again. The check uses only
+`GET` requests that cost no tokens. The address in use decides which one, so a
+custom provider at a known address is checked the same way:
+
+| Address in use | How the key is checked |
+| --- | --- |
+| `openrouter.ai` | `https://openrouter.ai/api/v1/key` |
+| `router.huggingface.co` | `https://huggingface.co/api/whoami-v2`; redirects are never followed |
+| `api.deepseek.com/anthropic` | `https://api.deepseek.com/models` |
+| `api.concentrate.ai`, `api.kilo.ai`, `zenmux.ai`, and the hosts Codewhale ships with a public model list | Not checked: the model list answers without a key |
+| Hosts with no model list, such as Tinker, or `deepseek-anthropic` at another address | Not checked: there is nothing to ask |
+| Everywhere else | The provider's own model list |
+
+When a key cannot be checked, Codewhale says that it has not been checked yet,
+and your first message shows whether it works. Where such a provider has a
+model list, Codewhale still requests it, so you see the current models and find
+out if the server cannot be reached.
 
 For Kimi, the official [quickstart](https://platform.kimi.ai/docs/overview)
 directs users to sign in, open **API Keys**, create and copy a key, and keep it
@@ -1089,7 +1126,7 @@ overlay and lets DSH resolve its own keys.
 | `deepinfra` | `[providers.deepinfra]` | `DEEPINFRA_API_KEY`, `DEEPINFRA_TOKEN` | `DEEPINFRA_BASE_URL`; default `https://api.deepinfra.com/v1/openai` | `deepseek-ai/DeepSeek-V4-Pro` (default), `deepseek-ai/DeepSeek-V4-Flash`; also selectable: `deepseek-ai/DeepSeek-V4-Pro-0813`, `deepseek-ai/DeepSeek-V4.1-Flash-1017`, `deepseek-ai/DeepSeek-V4.1-Flash`, `deepseek-ai/DeepSeek-V4-Flash-0731` | DeepInfra OpenAI-compatible route. Drop-in replacement for OpenAI SDK. `deepseek-v4-pro` selects V4-Pro and `deepseek-flash` / `deepseek-v4-flash` select V4-Flash. DeepInfra lists V4-Pro-0813, both V4.1 Flash ids and V4-Flash-0731 at 1,048,576 context and publishes no separate output limit for them, so none is assumed; the V4.1 Flash ids take image input. |
 | `together` | `[providers.together]` | `TOGETHER_API_KEY` | `TOGETHER_BASE_URL`; default `https://api.together.xyz/v1` | `deepseek-ai/DeepSeek-V4-Pro`, `deepseek-ai/DeepSeek-V4-Flash`, `thinkingmachines/inkling` | Together AI OpenAI-compatible route. `TOGETHER_MODEL` is accepted. Model aliases `deepseek-v4-pro` and `deepseek-v4-flash` normalize to Together's org-prefixed IDs; `inkling` and `together-inkling` normalize to Together's published lowercase Inkling wire ID. Inkling uses the exact `none`/`minimal`/`low`/`medium`/`high`/`max` reasoning vocabulary from Thinking Machines' [official model repository](https://huggingface.co/thinkingmachines/Inkling). Together's [launch post](https://www.together.ai/blog/together-ai-brings-thinking-machines-labs-new-model-inkling-on-day-0) currently says Inkling is live with 1M context, while its [model detail page](https://www.together.ai/models/inkling) says coming soon with 256K context and publishes no price. Until Together's active `/models` endpoint and the Models.dev catalog resolve that conflict, Inkling is not seeded into Codewhale's offline picker and no route-specific context or cost is inferred. |
 | `qianfan` | `[providers.qianfan]` | `QIANFAN_API_KEY`, `BAIDU_QIANFAN_API_KEY` | `QIANFAN_BASE_URL`, `BAIDU_QIANFAN_BASE_URL`; default `https://api.baiduqianfan.ai/v1` | `ernie-4.0-turbo-8k`; provider-scoped custom Qianfan service/model IDs pass through | Baidu Qianfan OpenAI-compatible route. Requests use Bearer auth and Chat Completions payloads. `QIANFAN_MODEL` and `BAIDU_QIANFAN_MODEL` are accepted; aliases `baidu-qianfan`, `baidu_qianfan`, and `baidu` resolve to this provider. Tool/function calling is model-scoped in Qianfan docs, so Codewhale preserves the selected wire model and leaves live capability proof to follow-up route/capability work. |
-| `openai-codex` | `[providers.openai_codex]` | Official Sign in with ChatGPT (`codewhale auth chatgpt` / `/provider setup openai-codex`) | Official `https://api.openai.com/v1` | Selected account catalog; configured model IDs remain explicit selections | **Experimental.** Public Responses endpoint (`/v1/responses`) with a validated `chatgpt.tokens.use.direct` grant. Dynamic OSS registration issues a client ID for the selected account/workspace; Codewhale protects and renews its own tokens. The account catalog supplies selectable models; public model lists and legacy Codex tokens do not establish plan permission. No silent billing fallback. See [Sign in with ChatGPT](#sign-in-with-chatgpt) for setup, usage limits, and preview boundaries. |
+| `openai-codex` | `[providers.openai_codex]` | Official Sign in with ChatGPT (`codewhale auth chatgpt` / `/connect openai-codex`) | Official `https://api.openai.com/v1` | Selected account catalog; configured model IDs remain explicit selections | **Experimental.** Public Responses endpoint (`/v1/responses`) with a validated `chatgpt.tokens.use.direct` grant. Dynamic OSS registration issues a client ID for the selected account/workspace; Codewhale protects and renews its own tokens. The account catalog supplies selectable models; public model lists and legacy Codex tokens do not establish plan permission. No silent billing fallback. See [Sign in with ChatGPT](#sign-in-with-chatgpt) for setup, usage limits, and preview boundaries. |
 | `anthropic` | `[providers.anthropic]` | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL`; default `https://api.anthropic.com` | `claude-opus-5-5`, `claude-sonnet-5-5` (default), `claude-fable-5-2`, `claude-fable-5-1`, `claude-sonnet-4-6`, `claude-haiku-5-5` | Native Anthropic Messages API route (`/v1/messages`, `x-api-key` + `anthropic-version: 2023-06-01`) — not OpenAI-compatible. Prompt caching via `cache_control` breakpoints, adaptive thinking + `output_config.effort`, signed thinking blocks replayed verbatim, cache telemetry normalized per #2961. The [current models](https://platform.claude.com/docs/en/about-claude/models/overview) have 1M context and 128K output; the auto-router's cheap tier stays `claude-haiku-4-5`; `claude-haiku-5-5` is selectable and priced from the catalog because its rate rises above 100,000 prompt tokens. Codewhale softens a forced `tool_choice` to `auto` for Opus 5.5 and Sonnet 5.5, which reject it, and omits sampling parameters on the models that reject them; `/effort off` on a native route omits the `thinking` block, so the model's own default reasoning behaviour applies. The default is `claude-sonnet-5-5`. No default uses `claude-sonnet-4-5`, which [retires](https://platform.claude.com/docs/en/about-claude/model-deprecations) on 2026-11-30. `ANTHROPIC_MODEL` is accepted. |
 | `openmodel` | `[providers.openmodel]` | `OPENMODEL_API_KEY` | `OPENMODEL_BASE_URL`; default `https://api.openmodel.ai` | `deepseek-v4-flash`; provider-scoped custom model IDs pass through | OpenModel Anthropic-compatible Messages route. Uses `/v1/messages`, Bearer auth, and `anthropic-version: 2023-06-01`; OpenModel selects DeepSeek, DashScope, Xiaomi, Claude, and other routes by model id. `OPENMODEL_MODEL` is accepted. |
 | `sakana` | `[providers.sakana]` | `FUGU_API_KEY`, `SAKANA_API_KEY` | `SAKANA_BASE_URL`; default `https://api.sakana.ai/v1` | `fugu` (default), `fugu-ultra-20260615` | Sakana AI Fugu OpenAI-compatible route. Standard Chat Completions wire protocol; streaming supported. `fugu-ultra-20260615` is the heavy/reasoning variant. Env var aliases: `FUGU_API_KEY` (primary), `SAKANA_API_KEY`; provider aliases: `sakana-ai`, `sakana_ai`, `fugu`. |
@@ -1307,15 +1344,18 @@ and no catalog row marked as the provider default starts on
 
 #### OrcaRouter credentials: API key or OAuth 2.0 + PKCE
 
-OrcaRouter accepts two credential sources, and both write the same durable
-`sk-orca-…` key to the same `orcarouter` secret-store slot with
-`auth_mode = "api_key"`:
+OrcaRouter accepts two credential sources, and both write a durable API key
+to the same `orcarouter` secret-store slot with `auth_mode = "api_key"`. Keys
+often start with `sk-orca-`; a pasted key that does not is still accepted:
 
 - **API key** — `codewhale auth set --provider orcarouter`, `/provider`, or
   `ORCAROUTER_API_KEY`. Use this when you already have a key.
-- **Connect with OrcaRouter** — `codewhale auth orcarouter` (CLI) or
-  `/auth orcarouter` (in-session). This runs an OAuth 2.0 authorization-code
-  flow with PKCE (S256) on a loopback redirect. The browser is sent to
+- **Sign in with your browser** — `/connect orcarouter` or
+  `/auth orcarouter` in the terminal app (see
+  [Browser Sign-In For An API Key](#browser-sign-in-for-an-api-key)), or
+  `codewhale auth orcarouter` in a shell. This runs an OAuth 2.0
+  authorization-code flow with PKCE (S256) on a loopback redirect. The browser
+  is sent to
   `GET https://www.orcarouter.ai/auth` with `callback_url`, `code_challenge`,
   `code_challenge_method=S256`, `state`, `app_name`, `scope`, and `ref`
   (Codewhale's public OrcaRouter identifier; `app_id` is added once
@@ -1359,6 +1399,42 @@ local Engine: the app opens the returned consent link in the system browser,
 and the Engine waits on its loopback callback, exchanges the code and stores
 the key exactly as `codewhale auth orcarouter` does. See
 [RUNTIME_API.md](RUNTIME_API.md).
+
+### Browser Sign-In For An API Key
+
+Some providers can make an ordinary API key for Codewhale while you are signed
+in to them in your browser. In the terminal app, `/connect <provider>` then
+offers two choices for that provider: **Paste a key** and **Sign in with your
+browser**. Today these are `openrouter` and `orcarouter`.
+
+1. Codewhale opens the provider's page. Approve there and come back.
+2. Codewhale checks the key the same way as a pasted key and asks for a model.
+3. The key is saved when you finish. Until then, nothing changes. If you stop
+   before that, the provider may still list a key for Codewhale; you can delete
+   it on the provider's website.
+
+Your key is stored on this computer, in the same place as a pasted key.
+
+- **No browser here, or working over SSH:** the paste field is open from the
+  start. For OpenRouter, open the address on any device and paste the code it
+  shows. For OrcaRouter, approve in a browser, then copy the whole address of
+  the last page and paste it, even if that page does not load.
+- **Time limit:** a sign-in waits 10 minutes for OpenRouter and 15 minutes for
+  OrcaRouter. After that you can try again.
+- **A key from an environment variable still wins.** The screen names the
+  variable before the browser opens. The new key is saved, but it is not used
+  while the variable is set.
+- **Your own address:** with a custom `base_url` for the provider, only
+  **Paste a key** is offered, because a key from the provider's website may not
+  work at your address.
+- **The provider does not answer the key check:** the key is kept, and
+  Codewhale says it has not been checked yet. A key the provider refuses is not
+  saved.
+
+For OpenRouter the browser opens `https://openrouter.ai/auth` with a PKCE
+(S256) challenge, and the code is exchanged at
+`POST https://openrouter.ai/api/v1/auth/keys`. See
+[OpenRouter's own guide](https://openrouter.ai/docs/guides/overview/auth/oauth).
 
 ### Recent OpenRouter Large Models
 
@@ -1737,7 +1813,7 @@ Claude Pro/Max sign-in has been removed: `codewhale auth claude`,
 `/auth claude` and the Claude choice in `/provider setup anthropic`. It used
 Claude Code's sign-in, which Anthropic doesn't allow other apps to use. Use an
 Anthropic API key instead, through `codewhale auth set --provider anthropic`,
-`/provider setup anthropic` or `ANTHROPIC_API_KEY`.
+`/connect anthropic` or `ANTHROPIC_API_KEY`.
 
 A config that still selects `auth_mode = "oauth"` under `[providers.anthropic]`
 fails with that guidance. It never falls back to an API key on its own, so

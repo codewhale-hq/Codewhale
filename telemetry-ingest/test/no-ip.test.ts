@@ -113,19 +113,21 @@ describe("no client IP, structurally", () => {
   });
 
   it("keeps the request out of the storage path", () => {
-    // `datapoint.ts` builds every Analytics Engine row. If it can see a
-    // `Request`, it can see an address; it must only ever see a validated
-    // batch.
-    const datapoint = readFileSync(`${ROOT}src/datapoint.ts`, "utf8");
-    expect(/\bRequest\b/.test(datapoint)).toBe(false);
-    expect(/\brequest\b/.test(datapoint)).toBe(false);
+    // `datapoint.ts` builds every Analytics Engine row, `tally.ts` every daily
+    // total and `health.ts` every ingest health count. If one of them can see
+    // a `Request`, it can see an address; they must only ever see a validated
+    // batch or a closed outcome.
+    for (const name of ["datapoint", "tally", "health"]) {
+      const source = readFileSync(`${ROOT}src/${name}.ts`, "utf8");
+      expect(/\bRequest\b/.test(source), name).toBe(false);
+      expect(/\brequest\b/.test(source), name).toBe(false);
+    }
   });
 
-  it("declares no binding that could hold per-request state", () => {
+  it("declares no key-value, object, queue or other stateful binding beyond the totals database", () => {
     const config = readFileSync(`${ROOT}wrangler.jsonc`, "utf8");
     for (const binding of [
       "kv_namespaces",
-      "d1_databases",
       "r2_buckets",
       "durable_objects",
       "queues",

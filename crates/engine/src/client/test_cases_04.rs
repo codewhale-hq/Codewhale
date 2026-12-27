@@ -588,8 +588,9 @@
             let client = deepseek_anthropic_client(&server);
 
             assert!(client.health_check().await.expect("health check"));
-            assert!(!provider_api_key_verification_is_observed(
-                ProviderKind::DeepseekAnthropic
+            assert!(!provider_api_key_verification_is_observed_for_route(
+                ProviderKind::DeepseekAnthropic,
+                &server.uri()
             ));
             let requests = server.received_requests().await.expect("recorded requests");
             assert!(

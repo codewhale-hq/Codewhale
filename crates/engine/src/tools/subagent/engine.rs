@@ -2003,7 +2003,7 @@ pub(super) async fn run_child_agent(
     } else {
         prepare_child_membership(runtime, &assignment, &agent_id, allow_mcp).await?
     };
-    let (owner_agent_name, executed_actions) = {
+    let (owner_agent_name, board_name, executed_actions) = {
         let manager = runtime.manager.read().await;
         let name = manager
             .get_result(&agent_id)
@@ -2014,7 +2014,11 @@ pub(super) async fn run_child_agent(
                     .clone()
                     .unwrap_or_else(|| agent_type.as_str().to_owned())
             });
-        (name, manager.executed_actions_handle(&agent_id))
+        (
+            name,
+            manager.fleet_board_resolve_caller_name(Some(&agent_id)),
+            manager.executed_actions_handle(&agent_id),
+        )
     };
     let branch_workspace = runtime.context.workspace.clone();
     let branch = tokio::task::spawn_blocking(move || current_git_branch(&branch_workspace))
@@ -2041,8 +2045,11 @@ pub(super) async fn run_child_agent(
     }
     let mut system =
         build_subagent_system_prompt_with_memory(&agent_type, &assignment, &runtime.context);
-    if runtime.fleet_coordination_active() && authority.is_tool_allowed("agent") {
-        system.push_str(&board::worker_board_section(&owner_agent_name));
+    let board_access = runtime.fleet_coordination_active()
+        && authority.is_tool_allowed("agent")
+        && !tool_denied(Some(&runtime.context.disallowed_tools), "agent");
+    if board_access {
+        system.push_str(&board::worker_board_section(&board_name));
     }
     if let Some(persona) = runtime
         .activation
@@ -2088,6 +2095,17 @@ pub(super) async fn run_child_agent(
     let initial = seed
         .pop()
         .ok_or_else(|| anyhow!("child assignment has no task message"))?;
+    if board_access
+        && let Some(preview) = runtime
+            .manager
+            .read()
+            .await
+            .fleet_worker_handoff(&runtime.context.state_namespace, &agent_id)
+    {
+        seed.push(crate::runtime_handoff::harness_notice_runtime_message(
+            &runtime.client.redact_model_bound_text(&preview),
+        ));
+    }
     if let Some(section) =
         subagent_inherited_instructions_section(&runtime.parent_pinned_project_instructions)
     {

@@ -1791,7 +1791,6 @@ impl CodewhaleClient {
         let response = self.send_json_with_retry(url, body).await?;
 
         let status = response.status();
-        crate::client::record_provider_response(self.api_provider, status.as_u16());
         if !status.is_success() {
             let raw_error_text = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
             let error_text = self.disclosed_http_error_body(
@@ -1872,7 +1871,6 @@ impl CodewhaleClient {
         };
 
         let status = response.status();
-        crate::client::record_provider_response(self.api_provider, status.as_u16());
         if !status.is_success() {
             let raw_error_text = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
             let error_text = self.disclosed_http_error_body(

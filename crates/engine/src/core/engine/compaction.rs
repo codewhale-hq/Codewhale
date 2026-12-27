@@ -187,6 +187,7 @@ pub(super) enum AutoCompactionStep {
 /// is already in the log via `logging::warn`.
 #[derive(Debug)]
 struct EngineCompactionNoticeSink {
+    spend: parking_lot::Mutex<crate::core::session::SessionUsage>,
     tx: mpsc::Sender<Event>,
     child: Option<Arc<crate::tools::subagent::engine::ChildAuthority>>,
     origin: Option<crate::cost_status::NativeUsageOrigin>,
@@ -216,6 +217,7 @@ impl crate::compaction::CompactionNoticeSink for EngineCompactionNoticeSink {
         record: &'a crate::cost_status::RuntimeUsageRecord,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send + 'a>> {
         Box::pin(async move {
+            self.spend.lock().record_spend(Some(record));
             if let Some(child) = self.child.as_ref()
                 && let Err(error) = child.project_settled_response(record).await
             {
@@ -410,17 +412,23 @@ impl Engine {
                 } else {
                     crate::compaction::estimate_message_text_tokens(current_text) + 12
                 });
-        let budget = crate::route_budget::route_context_budget_with_window(
+        let Some(budget) = crate::route_budget::route_context_budget_with_window(
             prompt_context.provider,
             &prompt_context.model,
             prompt_context.route_limits,
             prompt_context.context_window.map(|window| window.tokens),
             input_tokens,
-        )?;
+        ) else {
+            return Some(format!(
+                "Estimated conversation input: {input_tokens} tokens. Context window, percentage and input budget unknown."
+            ));
+        };
         let estimate = format!(
-            "Estimated conversation input: {input_tokens} / {} context tokens ({:.1}%).",
+            "Estimated conversation input: {input_tokens} / {} context tokens ({:.1}%). Input budget: {} tokens, {} remaining.",
             budget.window_tokens,
             budget.usage_percent(),
+            budget.input_budget_ceiling,
+            budget.available_input_tokens,
         );
         let compaction = planned_compaction.unwrap_or(&self.config.compaction);
         if compaction.enabled {
@@ -483,8 +491,15 @@ impl Engine {
 
     pub(super) fn prepare_compaction_envelope(
         &self,
-        mut config: CompactionConfig,
+        config: CompactionConfig,
     ) -> PreparedCompactionEnvelope {
+        self.prepare_metered_compaction(config).0
+    }
+
+    fn prepare_metered_compaction(
+        &self,
+        mut config: CompactionConfig,
+    ) -> (PreparedCompactionEnvelope, Arc<EngineCompactionNoticeSink>) {
         // Host-supplied configs may not carry the workspace; compaction needs
         // it only to re-state the user's `/anchor` file after the summary.
         config
@@ -499,14 +514,16 @@ impl Engine {
         let mut prepared = PreparedCompactionEnvelope::new(config);
         prepared.image_cap = image_cap;
         prepared.session_id = Some(self.session.id.clone());
-        prepared.notice_sink = Some(std::sync::Arc::new(EngineCompactionNoticeSink {
+        let sink = Arc::new(EngineCompactionNoticeSink {
+            spend: Default::default(),
             tx: self.tx_event.clone(),
             origin: self.turn_accounting_origin(),
             child: self
                 .child_host
                 .as_ref()
                 .map(|child| child.authority.clone()),
-        }));
+        });
+        prepared.notice_sink = Some(sink.clone());
         // The summary request must carry the reasoning tier the turn sends:
         // reasoning routes render it at the head of the prompt, so omitting
         // it forfeited the whole cached history prefix (#6540).
@@ -516,7 +533,7 @@ impl Engine {
             &self.api_config.active_route_base_url(),
             &self.config.model,
         );
-        prepared
+        (prepared, sink)
     }
 
     async fn reconstruct_active_tools_for_compaction(&mut self) -> Option<Vec<Tool>> {
@@ -876,7 +893,7 @@ impl Engine {
         let mut turn_error = None;
         let mut turn_error_source = None;
 
-        let mut prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
+        let (mut prepared, meter) = self.prepare_metered_compaction(self.config.compaction.clone());
         let threshold_tokens = prepared.config.token_threshold;
         let compaction_window_tokens = prepared.config.effective_context_window;
         let pass = |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
@@ -926,6 +943,9 @@ impl Engine {
         };
         self.session.total_usage.add(&compaction_usage);
         self.record_goal_usage_for_turn(&compaction_usage, started);
+        self.session
+            .total_usage
+            .absorb_compaction_spend(&mut meter.spend.lock());
         self.emit_compaction_usage(&compaction_usage, started.elapsed())
             .await;
 
@@ -1064,15 +1084,15 @@ impl Engine {
                 .unwrap_or(0)
                 >= auto_compaction_config.token_threshold
         {
-            let mut prepared = self.prepare_compaction_envelope(auto_compaction_config);
+            let (mut prepared, meter) = self.prepare_metered_compaction(auto_compaction_config);
             prepared.input_token_ratio = turn.input_token_ratio;
             prepared.tools = active_tools.map(<[Tool]>::to_vec);
-            Some(prepared)
+            Some((prepared, meter))
         } else {
             None
         };
 
-        let todos = if let Some(prepared) = prepared.as_ref() {
+        let todos = if let Some((prepared, _)) = prepared.as_ref() {
             let started = Instant::now();
             let turn_cancel = self.cancel_token.clone();
             let deadline = CompactionDeadline::new();
@@ -1129,7 +1149,7 @@ impl Engine {
         };
         let compaction_go = match prepared.as_ref() {
             None => false,
-            Some(prepared) => match crate::compaction::compaction_decision_with_todos(
+            Some((prepared, _)) => match crate::compaction::compaction_decision_with_todos(
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 prepared,
@@ -1185,7 +1205,7 @@ impl Engine {
                 }
             },
         };
-        if let Some(prepared) = prepared
+        if let Some((prepared, meter)) = prepared
             && compaction_go
         {
             if let Some(message) = turn.compaction_thrash_message() {
@@ -1259,6 +1279,9 @@ impl Engine {
             };
             drop(preparing);
             turn.add_usage(&compaction_usage);
+            self.session
+                .total_usage
+                .absorb_compaction_spend(&mut meter.spend.lock());
             self.emit_compaction_usage(&compaction_usage, started.elapsed())
                 .await;
             let Some(compaction_result) = prefer_compaction_cancellation(
@@ -1504,7 +1527,7 @@ impl Engine {
             .token_threshold
             .min(target_budget.saturating_sub(1))
             .max(1);
-        let mut prepared = self.prepare_compaction_envelope(forced_config);
+        let (mut prepared, meter) = self.prepare_metered_compaction(forced_config);
         prepared.input_token_ratio = turn.input_token_ratio;
         prepared.tools = tools.map(<[Tool]>::to_vec);
 
@@ -1579,6 +1602,9 @@ impl Engine {
         };
         drop(preparing);
         turn.add_usage(&compaction_usage);
+        self.session
+            .total_usage
+            .absorb_compaction_spend(&mut meter.spend.lock());
         self.emit_compaction_usage(&compaction_usage, started.elapsed())
             .await;
         let Some(compaction_result) = prefer_compaction_cancellation(
@@ -1805,6 +1831,7 @@ mod tests {
     async fn compaction_notice_sink_delivers_a_status_event() {
         let (tx, mut rx) = mpsc::channel(4);
         let sink = EngineCompactionNoticeSink {
+            spend: Default::default(),
             tx,
             child: None,
             origin: None,
@@ -1838,6 +1865,7 @@ mod tests {
             crate::compaction::CompactionConfig::default(),
         );
         prepared.notice_sink = Some(Arc::new(EngineCompactionNoticeSink {
+            spend: Default::default(),
             tx,
             child: None,
             origin: None,

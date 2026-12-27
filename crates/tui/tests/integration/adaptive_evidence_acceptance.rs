@@ -464,7 +464,7 @@ fn json_response(value: Value) -> ResponseTemplate {
 }
 
 fn preserve_host_env(command: &mut Command) {
-    command.env_clear();
+    command.env_clear().env("CODEWHALE_TELEMETRY", "0");
     for key in [
         "PATH",
         "PATHEXT",

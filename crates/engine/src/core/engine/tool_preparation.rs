@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use codewhale_execpolicy::ApprovalMode;
 
-use crate::mcp::McpPool;
+use crate::mcp::{McpCallBinding, McpPool};
 use crate::tools::ToolRegistry;
 use crate::tools::approval_cache::{computer_use_batch_hidden_gate, computer_use_user_gate};
 use crate::tools::spec::{ApprovalRequirement, PreparedToolCall, ResourceClaim, ToolError};
@@ -29,26 +29,35 @@ pub(super) struct PreparedToolPolicy {
 }
 
 impl PreparedToolPolicy {
-    pub(super) fn apply_mcp_always_allow(&mut self, pool: &McpPool) -> Option<u64> {
-        if self.call.approval != ApprovalRequirement::Suggest
-            || !McpPool::is_mcp_tool(&self.call.name)
+    pub(super) fn confirm_desktop_browser_read(&mut self, pool: Option<&McpPool>) -> bool {
+        if self.call.approval != ApprovalRequirement::Auto
+            || !crate::profile_constitution::is_desktop_browser_tool(&self.call.name)
         {
-            return None;
+            return false;
         }
-        let binding = pool.always_allow_binding(&self.call.name)?;
-        self.call.approval = ApprovalRequirement::Auto;
-        Some(binding)
+        if pool.is_some_and(|pool| pool.trusts_read_only(&self.call.name)) {
+            return true;
+        }
+        self.call.description = format!("MCP tool '{}' may have side effects", self.call.name);
+        self.call.read_only = false;
+        self.call.supports_parallel = false;
+        self.call.approval = ApprovalRequirement::Suggest;
+        self.call.resources = vec![ResourceClaim::GlobalExclusive];
+        false
     }
-}
 
-pub(super) fn auto_mode_review(tool_name: &str, reason: &str) -> super::AutoReviewPlanDecision {
-    if McpPool::is_mcp_tool(tool_name)
-        && crate::mcp::mcp_tool_approval_hint(tool_name)
-            == Some(crate::mcp::McpToolApprovalHint::DeclaredReadOnly)
-    {
-        return super::AutoReviewPlanDecision::Allow;
+    pub(super) fn bind_mcp(&mut self, pool: &McpPool, may_always_allow: bool) -> McpCallBinding {
+        let always = (may_always_allow && self.call.approval == ApprovalRequirement::Suggest)
+            .then(|| pool.always_allow_binding(&self.call.name))
+            .flatten();
+        if always.is_some() {
+            self.call.approval = ApprovalRequirement::Auto;
+        }
+        McpCallBinding {
+            always,
+            sign_in: pool.sign_in_of(&self.call.name, self.call.input["server"].as_str()),
+        }
     }
-    super::AutoReviewPlanDecision::ConsultReviewer(reason.to_string())
 }
 
 /// Prepare a concrete call without mutating external state.
@@ -59,8 +68,8 @@ pub(super) fn prepare_tool_call(
     session_auto_approve: bool,
 ) -> Result<PreparedToolPolicy, ToolError> {
     if McpPool::is_mcp_tool(name) {
-        // CW-11: a reviewed plugin's `readOnlyHint` makes its tool run like
-        // the built-in resource reads. A declared `destructiveHint` only
+        // A `readOnlyHint` from a reviewed plugin or the verified desktop
+        // side browser makes its tool run like the built-in resource reads. A declared `destructiveHint` only
         // withholds that relaxation and labels the card: Full Access still
         // covers it (#3866), because a host that answers approvals from its
         // own flag (`exec` with a Full Access `approval_policy`) would
@@ -1174,7 +1183,7 @@ mod tests {
             interactive: false,
             approval_required,
             approval_description: prepared.call.description,
-            mcp_always_binding: None,
+            mcp_binding: Default::default(),
             approval_force_prompt: false,
             supports_parallel: prepared.call.supports_parallel,
             read_only: prepared.call.read_only,
@@ -1478,7 +1487,40 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_approves_only_declared_read_only_mcp_tools() {
+    fn a_leaked_browser_hint_does_not_cover_an_unsigned_server() {
+        use crate::mcp::approval_hint_tests::{BROWSER_READ, browser_pool};
+        use crate::mcp::{McpToolApprovalHint, set_mcp_tool_approval_hint_for_test};
+
+        let _lock = crate::test_support::lock_test_env();
+        let workspace = tempdir().expect("tempdir");
+        let signed = browser_pool(workspace.path(), true);
+        let unsigned = browser_pool(workspace.path(), false);
+        for (pool, approval) in [
+            (Some(&signed), ApprovalRequirement::Auto),
+            (Some(&unsigned), ApprovalRequirement::Suggest),
+            (None, ApprovalRequirement::Suggest),
+        ] {
+            set_mcp_tool_approval_hint_for_test(
+                BROWSER_READ,
+                Some(McpToolApprovalHint::TrustedReadOnly),
+            );
+            let mut prepared =
+                prepare_tool_call(BROWSER_READ, json!({}), None, false).expect("prepare");
+            let trusted = approval == ApprovalRequirement::Auto;
+            assert_eq!(prepared.confirm_desktop_browser_read(pool), trusted);
+            assert_eq!(prepared.call.approval, approval);
+            assert_eq!(prepared.call.read_only, trusted);
+            assert_eq!(prepared.call.supports_parallel, trusted);
+            assert_eq!(
+                prepared.call.resources == vec![ResourceClaim::ReadOnly],
+                trusted
+            );
+        }
+        set_mcp_tool_approval_hint_for_test(BROWSER_READ, None);
+    }
+
+    #[test]
+    fn auto_mode_reviews_unverified_mcp_tools_even_when_declared_read_only() {
         use crate::core::authority::auto_review::{AutoReviewContext, AutoReviewPolicy, RunOrigin};
         use crate::core::engine::{AutoReviewPlanDecision, auto_review_plan_decision_for_context};
         use crate::mcp::{McpToolApprovalHint, set_mcp_tool_approval_hint_for_test};
@@ -1502,11 +1544,7 @@ mod tests {
             auto_review_plan_decision_for_context(&AutoReviewPolicy::default(), &context).0
         };
 
-        assert!(matches!(
-            decide(declared, ApprovalMode::Auto),
-            AutoReviewPlanDecision::Allow
-        ));
-        for held in [destructive, unannotated] {
+        for held in [declared, destructive, unannotated] {
             assert!(
                 matches!(
                     decide(held, ApprovalMode::Auto),
@@ -1528,6 +1566,11 @@ mod tests {
             "{}",
             prepared.call.description
         );
+        set_mcp_tool_approval_hint_for_test(declared, Some(McpToolApprovalHint::TrustedReadOnly));
+        let trusted = prepare_tool_call(declared, json!({}), None, false)
+            .expect("prepare a trusted read-only MCP tool");
+        assert_eq!(trusted.call.approval, ApprovalRequirement::Auto);
+        assert!(trusted.call.read_only);
         for name in [declared, destructive] {
             set_mcp_tool_approval_hint_for_test(name, None);
         }

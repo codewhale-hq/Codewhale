@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ cargo install codewhale-cli --locked                              # builds from 
 У терміналі:
 
 1. Закомітьте або відкладіть (stash) поточну роботу, потім запустіть `codewhale` із кореня git-репозиторію.
-2. Виконайте `/provider` (або натисніть `F3`), щоб обрати провайдера, вставити API-ключ і вибрати модель. За замовчуванням використовується DeepSeek; якщо ключ не налаштовано, а локальний сервер Ollama відповідає, Codewhale запропонує його моделі під час першого повідомлення.
+2. Виконайте `/connect`, щоб увійти в Codewhale, скористатися наявним акаунтом чи API-ключем або моделлю на цьому комп’ютері. Змінити вибір пізніше можна через `/provider` або `F3`.
 3. Дайте завдання:
 
 ```text
@@ -101,7 +101,7 @@ API-ключі, додані через `/provider`, залишаються на
 codewhale config set telemetry false
 ```
 
-Під час запуску Codewhale також перевіряє нові релізи на GitHub (`CODEWHALE_NO_UPDATE_CHECK=1`, щоб пропустити) та кожні 24 години оновлює публічний каталог моделей `models.dev` (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` або `[catalog] auto_refresh = false`, щоб вимкнути; автоматично вимикається в CI та за `DO_NOT_TRACK`). Детальніше: [порядок авторизації](../AUTHORIZATION_ORDER.md), [пісочниця](../SANDBOX.md) та [телеметрія](../TELEMETRY.md).
+Під час запуску Codewhale також перевіряє нові релізи на GitHub (`CODEWHALE_NO_UPDATE_CHECK=1`, щоб пропустити) та приблизно щогодини перевіряє нові моделі на `codewhale.net` або на `models.dev`, якщо перший не може відповісти (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` або `[catalog] auto_refresh = false`, щоб вимкнути; автоматично вимикається в CI та за `DO_NOT_TRACK`). Детальніше: [порядок авторизації](../AUTHORIZATION_ORDER.md), [пісочниця](../SANDBOX.md) та [телеметрія](../TELEMETRY.md).
 
 ## Документація
 

@@ -6,6 +6,25 @@ use super::{ThreadEdgeKind, ThreadOrigin, ThreadRecord};
 
 pub const MAX_THREAD_GRAPH_NODES: usize = 256;
 
+/// The session document a Runtime thread writes under when nothing bound it
+/// to one yet (#6144).
+///
+/// A Runtime thread's engine used to mint a random conversation id every time
+/// it was loaded, so everything it kept under its session directory —
+/// compaction transfers, background-shell evidence, truncation spills — went
+/// to a directory no document would ever name, and even the thread lost it at
+/// the next load. Exporting the thread (`POST /v1/sessions`) minted yet
+/// another id. Deriving the id from the thread makes all three agree, and
+/// makes the export idempotent: a retry after a crash between "save the
+/// document" and "bind the checkpoint" finds the document it already wrote.
+pub fn thread_session_id(thread_id: &str) -> String {
+    // The thread's own id: the same id its engine runs under (see
+    // `ensure_engine_loaded`, #6621), so the export, the engine's session
+    // directory and the thread all name one conversation, and the export
+    // stays idempotent because the id is fixed by the thread.
+    thread_id.to_string()
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadGraphNodeKind {
@@ -215,6 +234,7 @@ mod tests {
             agent_preset: None,
             pull_request: None,
             session_role: None,
+            automatic_turns_ask: false,
         }
     }
 

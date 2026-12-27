@@ -441,7 +441,7 @@ built" sections below, this one is current.
   digest like a changed plugin (revoke, new generation), so settings re-read
   at `/plugin reload` re-activate exactly the plugins whose table changed. A
   refused config is hashed from its reason, so it is neither retried every turn
-  nor stuck once fixed. `/plugin show` lists the configured keys (never the
+  nor stuck once fixed. `/plugin show <name> details` lists the configured keys (never the
   values) or the refusal. The example plugin reads one setting through its own
   `Config` schema.
 - **Tests.** Rust: settings parse, size/depth/date-time refusal and digest
@@ -454,7 +454,7 @@ built" sections below, this one is current.
 
 Not done: a running session does not watch `config.toml` (only `/plugin reload`
 re-reads it); `[plugins]` is not profile-scoped; the review screen shows the
-config keys through `/plugin show`, not the trust review itself; the `Config`
+config keys through `/plugin show <name> details`, not the trust review itself; the `Config`
 schema is not exported into the plugin's registered tool schema; there is still
 no storage service beyond the directory; the Linux and Windows runs of the new
 Rust tests did not happen on this machine.
@@ -736,7 +736,7 @@ Rust manager, owner registry, attachment snapshots, and approval gate:
   resets the unexpected-crash budget. Late old-process outcomes cannot dirty
   the replacement.
 
-The authoring follow-up adds an escaped `/plugin show` owner section with state,
+The authoring follow-up adds an escaped `/plugin show <name> details` owner section with state,
 live tools and up to 20 recent attributed messages from the bounded 64-entry
 shared diagnostic ring. Regular `.mts` entries use the same reviewed-byte and
 discovery rules as `.mjs`/`.js`; Node strips erasable types. The executable

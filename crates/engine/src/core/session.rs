@@ -2,6 +2,8 @@
 //!
 //! Tracks conversation history, token usage, and session metadata.
 
+mod spend;
+
 use crate::project_context::{PinnedProjectInstructions, ProjectContext};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -490,6 +492,7 @@ pub struct Session {
 #[derive(Debug, Clone, Default)]
 #[allow(clippy::struct_field_names)]
 pub struct SessionUsage {
+    spend: spend::SessionSpend,
     pub input_tokens: u64,
     pub output_tokens: u64,
     /// Cache creation (write) tokens. `None` when never observed by the API —

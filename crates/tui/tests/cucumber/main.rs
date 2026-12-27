@@ -10,6 +10,10 @@
 mod binary;
 
 #[cfg(all(unix, feature = "long-running-tests"))]
+#[path = "../support/loopback_model_host.rs"]
+mod loopback_model_host;
+
+#[cfg(all(unix, feature = "long-running-tests"))]
 #[path = "../support/qa_harness/mod.rs"]
 mod qa_harness;
 
@@ -17,6 +21,8 @@ mod qa_harness;
 mod active_composer_pointer_pty;
 #[cfg(all(unix, feature = "long-running-tests"))]
 mod automations_editor_pty;
+#[cfg(all(unix, feature = "long-running-tests"))]
+mod cloud_session_pty;
 #[cfg(all(unix, feature = "long-running-tests"))]
 mod config_theme_nav_pty;
 #[cfg(all(unix, feature = "long-running-tests"))]
@@ -29,6 +35,10 @@ mod creator_acceptance;
 mod directory_listing_acceptance;
 mod epic_acceptance_harness;
 mod eval_smoke_acceptance;
+#[cfg(all(unix, feature = "long-running-tests"))]
+mod external_agent_model_pty;
+#[cfg(all(unix, feature = "long-running-tests"))]
+mod first_run_pty;
 #[cfg(all(unix, feature = "long-running-tests"))]
 mod launch_card_pty;
 #[cfg(all(unix, feature = "long-running-tests"))]

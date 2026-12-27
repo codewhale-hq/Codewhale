@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
-use codewhale_account_cli::{AccountClient, ClaudeOrgError, ClaudeOrgErrorKind, ClaudeOrgToken};
+use codewhale_account_cli::{
+    AccountClient, ClaudeOrgError, ClaudeOrgErrorKind, ClaudeOrgToken, claude_org_account,
+};
 use codewhale_config::credentials::CLAUDE_ORG_LINK_COMMAND;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
@@ -10,6 +12,11 @@ use crate::llm_client::LlmError;
 
 pub(super) type ClaudeOrgTokenSource =
     Arc<dyn Fn() -> std::result::Result<ClaudeOrgToken, ClaudeOrgError> + Send + Sync>;
+
+type ClaudeOrgAccount = Option<(String, String)>;
+
+pub(super) type ClaudeOrgAccountSource =
+    Arc<dyn Fn() -> std::result::Result<ClaudeOrgAccount, ClaudeOrgError> + Send + Sync>;
 
 const USER_PROFILES_BETA: &str = "user-profiles-billing-2026-10-01";
 const ISSUED_TOKENS_KEPT: usize = 4;
@@ -29,6 +36,7 @@ fn resume_identity(token: &ClaudeOrgToken) -> Option<ClaudeOrgResumeIdentity> {
 
 pub(super) struct ClaudeOrgAuth {
     source: ClaudeOrgTokenSource,
+    account: ClaudeOrgAccountSource,
     default_beta: Option<String>,
     cached: Mutex<Option<ClaudeOrgToken>>,
     issued: StdMutex<Vec<String>>,
@@ -37,6 +45,7 @@ pub(super) struct ClaudeOrgAuth {
 
 impl ClaudeOrgAuth {
     pub(super) fn for_profile(profile: Option<String>, default_beta: Option<String>) -> Self {
+        let account_profile = profile.clone();
         Self::with_source(
             Arc::new(move || {
                 AccountClient::new(profile.as_deref(), None)
@@ -48,13 +57,19 @@ impl ClaudeOrgAuth {
                     })?
                     .claude_org_token()
             }),
+            Arc::new(move || claude_org_account(account_profile.as_deref())),
             default_beta,
         )
     }
 
-    pub(super) fn with_source(source: ClaudeOrgTokenSource, default_beta: Option<String>) -> Self {
+    pub(super) fn with_source(
+        source: ClaudeOrgTokenSource,
+        account: ClaudeOrgAccountSource,
+        default_beta: Option<String>,
+    ) -> Self {
         Self {
             source,
+            account,
             default_beta,
             cached: Mutex::new(None),
             issued: StdMutex::new(Vec::new()),
@@ -93,33 +108,52 @@ impl ClaudeOrgAuth {
     }
 
     #[allow(clippy::result_large_err)]
-    async fn token(&self, rejected: Option<&str>) -> Result<ClaudeOrgToken, LlmError> {
-        let mut cached = self.cached.lock().await;
-        if let Some(token) = cached.as_ref().filter(|token| {
-            token.is_fresh_at(chrono::Utc::now())
-                && rejected.is_none_or(|rejected| rejected != token.access_token)
-        }) {
-            self.check_resume_identity(token)?;
-            return Ok(token.clone());
-        }
-        *cached = None;
-        let source = Arc::clone(&self.source);
-        let token = tokio::task::spawn_blocking(move || source())
+    async fn current_account(&self) -> Result<ClaudeOrgAccount, LlmError> {
+        let account = Arc::clone(&self.account);
+        tokio::task::spawn_blocking(move || account())
             .await
             .map_err(|error| {
-                LlmError::Other(format!("Claude organization token task failed: {error}"))
+                LlmError::Other(format!("Codewhale account check task failed: {error}"))
             })?
-            .map_err(token_error)?;
-        self.check_resume_identity(&token)?;
-        if let Ok(mut issued) = self.issued.lock() {
-            if !issued.contains(&token.access_token) {
-                issued.push(token.access_token.clone());
-            }
-            let excess = issued.len().saturating_sub(ISSUED_TOKENS_KEPT);
-            issued.drain(..excess);
+            .map_err(token_error)
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn token(&self, rejected: Option<&str>) -> Result<ClaudeOrgToken, LlmError> {
+        let mut cached = self.cached.lock().await;
+        if let Some(token) = cached.take().filter(|token| {
+            token.is_fresh_at(chrono::Utc::now())
+                && rejected.is_none_or(|rejected| rejected != token.access_token)
+        }) && self.current_account().await? == token.account
+        {
+            self.check_resume_identity(&token)?;
+            *cached = Some(token.clone());
+            return Ok(token);
         }
-        *cached = Some(token.clone());
-        Ok(token)
+        for _ in 0..2 {
+            let source = Arc::clone(&self.source);
+            let token = tokio::task::spawn_blocking(move || source())
+                .await
+                .map_err(|error| {
+                    LlmError::Other(format!("Claude organization token task failed: {error}"))
+                })?
+                .map_err(token_error)?;
+            if let Ok(mut issued) = self.issued.lock() {
+                if !issued.contains(&token.access_token) {
+                    issued.push(token.access_token.clone());
+                }
+                let excess = issued.len().saturating_sub(ISSUED_TOKENS_KEPT);
+                issued.drain(..excess);
+            }
+            if self.current_account().await? == token.account {
+                self.check_resume_identity(&token)?;
+                *cached = Some(token.clone());
+                return Ok(token);
+            }
+        }
+        Err(LlmError::authentication_error(
+            "The signed-in Codewhale account changed while connecting to the linked Claude organization. Try again.",
+        ))
     }
 
     #[allow(clippy::result_large_err)]
@@ -280,6 +314,10 @@ mod tests {
     use crate::client::CodewhaleClient;
     use crate::llm_client::LlmClient;
 
+    fn fixture_account() -> ClaudeOrgAccount {
+        Some(("fixture-account-service".into(), "fixture-account".into()))
+    }
+
     fn claude_org_config() -> Config {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut config = Config::default();
@@ -312,7 +350,7 @@ mod tests {
             Arc::new(move || {
                 let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 Ok(ClaudeOrgToken {
-                    account: Some(("fixture-account-service".into(), "fixture-account".into())),
+                    account: fixture_account(),
                     access_token: format!("org-token-{n}"),
                     expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
                     base_url: "https://api.anthropic.com".to_string(),
@@ -320,6 +358,7 @@ mod tests {
                     user_profile_id: user_profile_id.clone(),
                 })
             }),
+            Arc::new(|| Ok(fixture_account())),
             default_beta.map(str::to_string),
         )));
         client.test_messages_transport_base_url = Some(server.uri());
@@ -417,7 +456,7 @@ mod tests {
             Arc::new(move || {
                 let n = fetches.fetch_add(1, Ordering::SeqCst);
                 Ok(ClaudeOrgToken {
-                    account: Some(("fixture-account-service".into(), "fixture-account".into())),
+                    account: fixture_account(),
                     access_token: format!("fixture-token-{n}"),
                     expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
                     base_url: "https://api.anthropic.com".into(),
@@ -425,6 +464,7 @@ mod tests {
                     user_profile_id: Some(format!("uprof_fixture_{n}")),
                 })
             }),
+            Arc::new(|| Ok(fixture_account())),
             None,
         );
         assert!(auth.pin_resume_identity().await.unwrap().is_some());
@@ -443,7 +483,7 @@ mod tests {
             Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(ClaudeOrgToken {
-                    account: Some(("fixture-account-service".into(), "fixture-account".into())),
+                    account: fixture_account(),
                     access_token: "org-token-bound".to_string(),
                     expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
                     base_url: "https://api.anthropic.com".to_string(),
@@ -451,6 +491,7 @@ mod tests {
                     user_profile_id: None,
                 })
             }),
+            Arc::new(|| Ok(fixture_account())),
             None,
         );
         let http = crate::platform_client_builder()
@@ -569,5 +610,70 @@ mod tests {
         let client = CodewhaleClient::new(&config).expect("session-key client");
         assert!(client.claude_org.is_none());
         assert_eq!(client.api_key, "sk-ant-session");
+    }
+
+    #[tokio::test]
+    async fn a_cached_token_is_dropped_on_sign_out_and_account_switch() {
+        let account = |name: &str| Some(("service".to_string(), name.to_string()));
+        let active = Arc::new(StdMutex::new(Some(account("a"))));
+        let switch_after_fetch = Arc::new(StdMutex::new(None));
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let auth = ClaudeOrgAuth::with_source(
+            Arc::new({
+                let active = Arc::clone(&active);
+                let switch_after_fetch = Arc::clone(&switch_after_fetch);
+                let fetches = Arc::clone(&fetches);
+                move || {
+                    let n = fetches.fetch_add(1, Ordering::SeqCst) + 1;
+                    let account = active
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .ok_or_else(|| ClaudeOrgError::new(ClaudeOrgErrorKind::NotSignedIn))?;
+                    if let Some(next) = switch_after_fetch.lock().unwrap().take() {
+                        *active.lock().unwrap() = Some(next);
+                    }
+                    Ok(ClaudeOrgToken {
+                        account,
+                        access_token: format!("org-token-{n}"),
+                        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                        base_url: "https://api.anthropic.com".to_string(),
+                        anthropic_version: "2026-10-21".to_string(),
+                        user_profile_id: None,
+                    })
+                }
+            }),
+            Arc::new({
+                let active = Arc::clone(&active);
+                move || {
+                    active
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .ok_or_else(|| ClaudeOrgError::new(ClaudeOrgErrorKind::NotSignedIn))
+                }
+            }),
+            None,
+        );
+        assert_eq!(auth.token(None).await.unwrap().access_token, "org-token-1");
+        assert_eq!(auth.token(None).await.unwrap().access_token, "org-token-1");
+
+        *active.lock().unwrap() = None;
+        assert!(matches!(
+            auth.token(None).await,
+            Err(LlmError::AuthenticationError(_))
+        ));
+        *active.lock().unwrap() = Some(account("a"));
+        assert_eq!(auth.token(None).await.unwrap().access_token, "org-token-2");
+
+        *active.lock().unwrap() = Some(account("b"));
+        assert_eq!(auth.token(None).await.unwrap().access_token, "org-token-3");
+
+        *active.lock().unwrap() = Some(account("a"));
+        *switch_after_fetch.lock().unwrap() = Some(account("b"));
+        let token = auth.token(None).await.unwrap();
+        assert_eq!(token.access_token, "org-token-5");
+        assert_eq!(token.account, account("b"));
+        assert_eq!(fetches.load(Ordering::SeqCst), 5);
     }
 }

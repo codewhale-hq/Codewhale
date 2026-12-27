@@ -43,6 +43,11 @@ const CODE_PROJECT_MARKERS: &[&str] = &[
 ];
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
+    if app.onboarding == OnboardingState::TrustDirectory
+        || app.onboarding == OnboardingState::Provider && !app.view_stack.is_empty()
+    {
+        return;
+    }
     let title = app.tr(MessageId::OnboardStepsTitle).into_owned();
     let progress = required_progress(app).map(|(current, total)| format!("{current}/{total}"));
     let hints = action_hints(app);
@@ -98,6 +103,18 @@ pub(super) fn theme_or(color: Color, fallback: Color) -> Color {
     }
 }
 
+fn notice_color(app: &App, level: super::app::StatusToastLevel) -> Color {
+    match level {
+        super::app::StatusToastLevel::Error => {
+            theme_or(app.ui_theme.error_fg, palette::STATUS_ERROR)
+        }
+        super::app::StatusToastLevel::Warning => {
+            theme_or(app.ui_theme.warning, palette::STATUS_WARNING)
+        }
+        _ => theme_or(app.ui_theme.text_body, palette::TEXT_PRIMARY),
+    }
+}
+
 /// The hairline surface title counts only the REQUIRED decisions left in
 /// this run — never a "Step 1/7" spine. Screens that are not themselves a
 /// required decision (welcome, ready) show no counter. A decision drops out
@@ -142,11 +159,6 @@ fn action_hints(app: &App) -> Vec<ActionHint> {
             ActionHint::new("Enter", app.tr(MessageId::OnboardLanguageKeep).to_string()),
             ActionHint::new("Esc", app.tr(MessageId::OnboardActionBack).to_string()),
         ],
-        OnboardingState::Provider
-            if app.view_stack.top_kind() == Some(crate::tui::views::ModalKind::AccountLogin) =>
-        {
-            Vec::new()
-        }
         OnboardingState::Provider => vec![
             ActionHint::new(
                 "Enter",
@@ -158,41 +170,30 @@ fn action_hints(app: &App) -> Vec<ActionHint> {
             ),
             ActionHint::new("Esc", app.tr(MessageId::OnboardActionBack).to_string()),
         ],
-        OnboardingState::TrustDirectory => vec![
-            ActionHint::new("1", app.tr(MessageId::OnboardTrustActionTrust).to_string()),
-            ActionHint::new("2", app.tr(MessageId::OnboardTrustActionSkip).to_string()),
-            ActionHint::new("3", app.tr(MessageId::OnboardTrustActionQuit).to_string()),
-        ],
         OnboardingState::Ready => vec![
             // Only keys this screen handles: a `/rc` hint here could not be
             // typed, because the Ready screen owns the keyboard.
             ActionHint::new("Enter", app.tr(MessageId::OnboardReadyStart).to_string()),
             ActionHint::new("C", app.tr(MessageId::OnboardReadyCustomize).to_string()),
         ],
-        OnboardingState::None => Vec::new(),
+        OnboardingState::TrustDirectory | OnboardingState::None => Vec::new(),
     }
 }
 
 pub(crate) fn render_provider_notice(f: &mut Frame, area: Rect, app: &App) -> Rect {
-    let Some(notice) = app.setup_notice() else {
-        return area;
+    let (text, level) = match (app.setup_notice(), app.onboarding_key_rejected.as_deref()) {
+        (Some(notice), _) => (notice.text.as_str(), notice.level),
+        (None, Some(rejected)) => (rejected, super::app::StatusToastLevel::Error),
+        (None, None) => return area,
     };
     if app.onboarding != OnboardingState::Provider || area.height < 2 {
         return area;
     }
-    let lines = wrap_words(&notice.text, usize::from(area.width.max(1)));
+    let lines = wrap_words(text, usize::from(area.width.max(1)));
     let height = u16::try_from(lines.len())
         .unwrap_or(u16::MAX)
         .min((area.height / 3).max(1));
-    let color = match notice.level {
-        super::app::StatusToastLevel::Error => {
-            theme_or(app.ui_theme.error_fg, palette::STATUS_ERROR)
-        }
-        super::app::StatusToastLevel::Warning => {
-            theme_or(app.ui_theme.warning, palette::STATUS_WARNING)
-        }
-        _ => theme_or(app.ui_theme.text_body, palette::TEXT_PRIMARY),
-    };
+    let color = notice_color(app, level);
     let header = Rect::new(area.x, area.y, area.width, height);
     f.render_widget(
         Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
@@ -207,9 +208,8 @@ fn screen_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
         OnboardingState::Welcome => welcome::lines(app, width),
         OnboardingState::Language => language::lines(app, width, height),
         OnboardingState::Provider => provider_lines(app, width),
-        OnboardingState::TrustDirectory => trust_directory::lines(app, width),
         OnboardingState::Ready => welcome::ready_lines(app, width),
-        OnboardingState::None => Vec::new(),
+        OnboardingState::TrustDirectory | OnboardingState::None => Vec::new(),
     };
     if matches!(
         app.onboarding,
@@ -217,15 +217,7 @@ fn screen_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
     ) && let Some(notice) = app.setup_notice()
         && app.onboarding_key_rejected.as_deref() != Some(notice.text.as_str())
     {
-        let color = match notice.level {
-            super::app::StatusToastLevel::Error => {
-                theme_or(app.ui_theme.error_fg, palette::STATUS_ERROR)
-            }
-            super::app::StatusToastLevel::Warning => {
-                theme_or(app.ui_theme.warning, palette::STATUS_WARNING)
-            }
-            _ => theme_or(app.ui_theme.text_body, palette::TEXT_PRIMARY),
-        };
+        let color = notice_color(app, notice.level);
         let offset = lines.len().min(1);
         lines.splice(
             offset..offset,
@@ -1100,11 +1092,42 @@ mod tests {
             rail.contains(tr(Locale::En, MessageId::OnboardProviderOffline).as_ref()),
             "offline exit needs its translated label: {rail}"
         );
+    }
+
+    #[test]
+    fn the_rejected_key_message_shows_once_inside_the_question_window() {
+        let mut app = test_app_with_locale(Locale::En);
+        app.onboarding = OnboardingState::Provider;
+        app.onboarding_key_rejected = Some("That key did not work.".to_string());
         app.view_stack
             .push(crate::tui::account_login::ConnectionSetupView::new(
                 Locale::En,
             ));
-        assert!(action_hints(&app).is_empty());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).expect("terminal");
+        terminal
+            .draw(|f| {
+                crate::tui::ui::render(f, &mut app, &Config::default());
+            })
+            .expect("draw");
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            screen.contains("How do you want to connect a model?"),
+            "{screen}"
+        );
+        assert_eq!(
+            screen.matches("That key did not work.").count(),
+            1,
+            "{screen}"
+        );
+        assert!(!screen.contains("Getting started"), "{screen}");
+        assert!(!screen.contains("Choose your model provider"), "{screen}");
     }
 
     #[test]

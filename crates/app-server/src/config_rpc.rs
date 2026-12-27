@@ -85,7 +85,9 @@ pub(crate) async fn process_app_request(
                         "auth.mode" => Some("auth_mode"),
                         "provider" | "http_headers" | "default_text_model" | "model"
                         | "verbosity" | "log_level" | "telemetry" | "telemetry_endpoint"
-                        | "approval_policy" | "sandbox_mode" => Some(key.as_str()),
+                        | "telemetry_cohort" | "approval_policy" | "sandbox_mode" => {
+                            Some(key.as_str())
+                        }
                         _ if !nested && store.config.extras.contains_key(&key) => {
                             Some(key.as_str())
                         }

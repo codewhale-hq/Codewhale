@@ -115,9 +115,9 @@ pub(crate) struct SessionArgs {
 }
 
 pub(super) struct SessionClient<'a, 'b, T: CloudTransport> {
-    client: &'a CloudClient<'b, T>,
-    account: String,
-    session: String,
+    pub(super) client: &'a CloudClient<'b, T>,
+    pub(super) account: String,
+    pub(super) session: String,
 }
 
 impl<'a, 'b, T: CloudTransport> SessionClient<'a, 'b, T> {
@@ -825,7 +825,7 @@ pub(super) fn run<T: CloudTransport, W: Write>(
     Ok(())
 }
 
-fn portable_model(
+pub(super) fn portable_model(
     local: &codewhale_config::ResolvedRuntimeOptions,
     config: &ConfigStore,
 ) -> Result<()> {

@@ -796,6 +796,28 @@ impl ProviderReadinessSnapshot {
         self.replace(route, LastProviderCheck::ModelsEndpointPassed);
     }
 
+    pub fn record_server_reached(
+        &mut self,
+        config: &codewhale_runtime::config::Config,
+        identity: &ProviderIdentity,
+        model: &str,
+        generation: codewhale_config::credentials::CredentialGeneration,
+    ) {
+        let mut route = route_identity_for_model(config, identity, model);
+        route.credential_generation = Some(generation);
+        self.checks.retain(|(candidate, check)| {
+            candidate != &route
+                || !matches!(
+                    check,
+                    LastProviderCheck::Failed { category, .. }
+                        if !matches!(
+                            category,
+                            ErrorCategory::Authentication | ErrorCategory::Authorization
+                        )
+                )
+        });
+    }
+
     pub fn record_failure(
         &mut self,
         config: &codewhale_runtime::config::Config,

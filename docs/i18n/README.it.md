@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ Nell’app desktop, scegli la cartella in cui vuoi lavorare, scegli Trust folder
 Nel terminale:
 
 1. Esegui commit o `git stash` del tuo lavoro, quindi avvia `codewhale` dalla radice di un repository git.
-2. Esegui `/provider` (oppure premi `F3`) per scegliere un provider, incollare una chiave API e selezionare un modello. DeepSeek è l’impostazione predefinita; se non è configurata alcuna chiave e risponde un server Ollama locale, Codewhale propone i suoi modelli al primo messaggio.
+2. Esegui `/connect` per accedere a Codewhale, usare un account o una chiave API che hai già oppure usare un modello su questo computer. Puoi cambiare in seguito con `/provider` o `F3`.
 3. Assegna un’attività:
 
 ```text
@@ -101,7 +101,7 @@ La telemetria aggregata è attiva per impostazione predefinita (versione, SO, du
 codewhale config set telemetry false
 ```
 
-All'avvio Codewhale controlla anche eventuali nuove release su GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` per saltare) e aggiorna il catalogo pubblico `models.dev` ogni 24 ore (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` o `[catalog] auto_refresh = false` per saltare; disattivato automaticamente in CI e con `DO_NOT_TRACK`). Dettagli: [ordine di autorizzazione](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) e [telemetria](../TELEMETRY.md).
+All'avvio Codewhale controlla anche eventuali nuove release su GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` per saltare) e, circa ogni ora, cerca nuovi modelli su `codewhale.net`, o su `models.dev` quando il primo non può rispondere (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` o `[catalog] auto_refresh = false` per saltare; disattivato automaticamente in CI e con `DO_NOT_TRACK`). Dettagli: [ordine di autorizzazione](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) e [telemetria](../TELEMETRY.md).
 
 ## Documentazione
 

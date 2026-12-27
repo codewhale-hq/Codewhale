@@ -610,7 +610,7 @@ impl HotbarActionSource for BuiltinHotbarActionSource {
             "trust.toggle",
             "trust",
             "Toggle trust",
-            "Turn workspace trust on or off.",
+            "Let file tools reach files outside this folder for this session, or stop that.",
             AppHotbarKind::TrustToggle,
         ));
     }
@@ -1065,11 +1065,7 @@ impl HotbarAction for AppHotbarAction {
             AppHotbarKind::TrustToggle => {
                 app.trust_mode = !app.trust_mode;
                 app.show_command_result(
-                    if app.trust_mode {
-                        "Workspace trust mode enabled.".to_string()
-                    } else {
-                        "Workspace trust mode disabled.".to_string()
-                    },
+                    commands::trust_note::trust_note(app, false),
                     StatusToastLevel::Info,
                 );
                 Ok(HotbarDispatch::Handled)

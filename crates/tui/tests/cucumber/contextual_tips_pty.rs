@@ -1,4 +1,4 @@
-//! User preference and impression receipts through the real terminal host.
+//! The guidance preference and its receipts through the real terminal host.
 //! Every process uses a sealed HOME; commands never submit a model request.
 
 use std::time::Duration;
@@ -45,22 +45,12 @@ fn clear_draft(tui: &mut Harness) {
     tui.paste("unsent draft").unwrap();
     tui.wait_for_text("unsent draft", TIMEOUT).unwrap();
     tui.send(keys::key::ctrl('u')).unwrap();
-    tui.wait_for_text("Describe a task", TIMEOUT).unwrap();
-    tui.wait_for_idle(Duration::from_millis(150), TIMEOUT)
-        .unwrap();
+    tui.wait_for_text("Cleared", TIMEOUT).unwrap();
 }
 
 fn settings(workspace: &SealedWorkspace) -> toml::Value {
     let path = workspace.home().join(".codewhale/settings.toml");
     toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-fn impressions(workspace: &SealedWorkspace) -> i64 {
-    settings(workspace)
-        .get("behavioral_tip_impressions")
-        .and_then(|counts| counts.get("cleared_input_restore"))
-        .and_then(toml::Value::as_integer)
-        .unwrap_or(0)
 }
 
 fn tips_click_target(frame: &Frame) -> Option<(u16, u16)> {
@@ -88,21 +78,39 @@ fn contextual_tips_click_waits_for_the_filtered_row() {
 }
 
 #[test]
-fn contextual_tips_opt_out_survives_restart_and_preserves_caps() {
+fn contextual_tips_everyday_word_fills_the_command_without_running_it() {
     let workspace = make_sealed_workspace().unwrap();
+    let mut tui = launch(&workspace);
+    tui.paste("/revert").unwrap();
+    tui.wait_for_text("▸ /undo", TIMEOUT).unwrap();
+    tui.send(keys::key::enter()).unwrap();
+    tui.wait_for_text("❯ /undo", TIMEOUT).unwrap();
+    tui.send(keys::key::enter()).unwrap();
+    tui.wait_for_text("Describe a task", TIMEOUT).unwrap();
+    tui.shutdown();
+}
+
+#[test]
+fn contextual_tips_opt_out_survives_restart_and_retires_old_counts() {
+    let workspace = make_sealed_workspace().unwrap();
+    let path = workspace.home().join(".codewhale/settings.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "help_expand_groups = true\n\n[behavioral_tip_impressions]\ncleared_input_restore = 2\n",
+    )
+    .unwrap();
     let mut tui = launch(&workspace);
     command(
         &mut tui,
         "/config contextual_tips off --save",
         "contextual_tips = false",
     );
-    assert_eq!(
-        settings(&workspace)["contextual_tips"].as_bool(),
-        Some(false)
-    );
+    let saved = settings(&workspace);
+    assert_eq!(saved["contextual_tips"].as_bool(), Some(false));
+    assert_eq!(saved["help_expand_groups"].as_bool(), Some(true));
+    assert!(saved.get("behavioral_tip_impressions").is_none());
     clear_draft(&mut tui);
-    assert!(!tui.frame().contains("Cleared"));
-    assert_eq!(impressions(&workspace), 0);
     tui.shutdown();
 
     let mut tui = launch(&workspace);
@@ -112,8 +120,6 @@ fn contextual_tips_opt_out_survives_restart_and_preserves_caps() {
         "contextual_tips = false",
     );
     clear_draft(&mut tui);
-    assert!(!tui.frame().contains("Cleared"));
-    assert_eq!(impressions(&workspace), 0);
 
     // The existing Settings row supports pointer activation as well as the
     // command route. One click selects; the second activates the same row.
@@ -160,46 +166,7 @@ fn contextual_tips_opt_out_survives_restart_and_preserves_caps() {
             .unwrap();
     }
     clear_draft(&mut tui);
-    tui.wait_for_text("Cleared", TIMEOUT).unwrap();
-    assert_eq!(impressions(&workspace), 1);
-    clear_draft(&mut tui);
-    assert_eq!(impressions(&workspace), 1);
-    command(
-        &mut tui,
-        "/config contextual_tips off --save",
-        "contextual_tips = false",
-    );
-    command(
-        &mut tui,
-        "/config contextual_tips on --save",
-        "contextual_tips = true",
-    );
-    clear_draft(&mut tui);
-    assert_eq!(
-        impressions(&workspace),
-        1,
-        "toggle must not reset the session cap"
-    );
     tui.shutdown();
-
-    for expected in [2, 2] {
-        let mut tui = launch(&workspace);
-        command(
-            &mut tui,
-            "/config contextual_tips",
-            "contextual_tips = true",
-        );
-        let before = impressions(&workspace);
-        clear_draft(&mut tui);
-        assert_eq!(impressions(&workspace), expected);
-        if before == 2 {
-            assert!(
-                !tui.frame().contains("Cleared"),
-                "lifetime cap still suppresses the tip"
-            );
-        }
-        tui.shutdown();
-    }
 }
 
 #[test]
@@ -227,7 +194,6 @@ fn contextual_tips_failed_save_is_visible_and_preserves_settings() {
         "contextual_tips = false",
     );
     clear_draft(&mut tui);
-    assert!(!tui.frame().contains("Cleared"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), malformed);
     tui.shutdown();
 }

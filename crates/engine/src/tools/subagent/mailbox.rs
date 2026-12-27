@@ -112,6 +112,11 @@ pub enum MailboxMessage {
         agent_id: String,
         member: super::board::FleetBoardMemberCursor,
     },
+    FleetMissionStarted {
+        agent_id: String,
+        mission: u64,
+        after_seq: u64,
+    },
 }
 
 impl MailboxMessage {
@@ -134,7 +139,8 @@ impl MailboxMessage {
             | Self::TokenUsage { agent_id, .. }
             | Self::FleetBoardPost { agent_id, .. }
             | Self::FleetPlanUpdated { agent_id, .. }
-            | Self::FleetMemberState { agent_id, .. } => agent_id,
+            | Self::FleetMemberState { agent_id, .. }
+            | Self::FleetMissionStarted { agent_id, .. } => agent_id,
             Self::ChildSpawned { child_id, .. } => child_id,
         }
     }

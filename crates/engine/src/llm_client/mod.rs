@@ -23,6 +23,7 @@
 //! ```
 
 pub mod rate_limit;
+pub mod tool_support;
 
 pub use codewhale_error_taxonomy::RequestTransmission;
 
@@ -433,7 +434,12 @@ pub enum LlmError {
     QuotaExhausted(QuotaExhaustionError),
 
     /// Server error (HTTP 5xx)
-    ServerError { status: u16, message: String },
+    ServerError {
+        status: u16,
+        message: String,
+        retry_after: Option<Duration>,
+        retry_refused: bool,
+    },
 
     /// Network connectivity error
     NetworkError(String),
@@ -515,7 +521,9 @@ impl std::fmt::Display for LlmError {
             LlmError::QuotaExhausted(error) => {
                 write!(f, "Provider plan quota exhausted: {}", error.message)
             }
-            LlmError::ServerError { status, message } => {
+            LlmError::ServerError {
+                status, message, ..
+            } => {
                 write!(f, "Server error ({status}): {message}")
             }
             LlmError::NetworkError(msg) => write!(f, "Network error: {msg}"),
@@ -656,6 +664,17 @@ impl LlmError {
                 transient: false,
                 timed_out,
             },
+            Self::ServerError {
+                status,
+                message,
+                retry_after,
+                ..
+            } => Self::ServerError {
+                status,
+                message,
+                retry_after,
+                retry_refused: true,
+            },
             other => other,
         }
     }
@@ -715,6 +734,8 @@ impl LlmError {
             return Self::ServerError {
                 status,
                 message: body.to_string(),
+                retry_after: retry_after.max(body_retry_after),
+                retry_refused: false,
             };
         }
         if !matches!(status, 400 | 401 | 402 | 403 | 404 | 413 | 429) {
@@ -2652,10 +2673,7 @@ mod tests {
         };
         assert_eq!(err.suggested_retry_delay(), Some(Duration::from_secs(60)));
 
-        let err = LlmError::ServerError {
-            status: 500,
-            message: "error".to_string(),
-        };
+        let err = LlmError::from_http_response(500, "error");
         assert_eq!(err.suggested_retry_delay(), None);
     }
 
@@ -2764,12 +2782,7 @@ mod tests {
             &config,
             || {
                 call_count += 1;
-                async {
-                    Err(LlmError::ServerError {
-                        status: 500,
-                        message: "error".to_string(),
-                    })
-                }
+                async { Err(LlmError::from_http_response(500, "error")) }
             },
             None,
         )
@@ -2795,10 +2808,7 @@ mod tests {
                 let count = cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 async move {
                     if count < 2 {
-                        Err(LlmError::ServerError {
-                            status: 500,
-                            message: "temporary error".to_string(),
-                        })
+                        Err(LlmError::from_http_response(500, "temporary error"))
                     } else {
                         Ok::<_, LlmError>(42)
                     }
@@ -2827,12 +2837,7 @@ mod tests {
             &config,
             || {
                 cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async {
-                    Err(LlmError::ServerError {
-                        status: 500,
-                        message: "persistent error".to_string(),
-                    })
-                }
+                async { Err(LlmError::from_http_response(500, "persistent error")) }
             },
             None,
         )
@@ -2856,12 +2861,7 @@ mod tests {
 
         let _: RetryResult<i32> = with_retry(
             &config,
-            || async {
-                Err(LlmError::ServerError {
-                    status: 500,
-                    message: "error".to_string(),
-                })
-            },
+            || async { Err(LlmError::from_http_response(500, "error")) },
             Some(Box::new(move |_err, _attempt, _delay| {
                 cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             })),
@@ -2875,10 +2875,7 @@ mod tests {
     #[test]
     fn test_retry_error_display() {
         let err = RetryError {
-            last_error: LlmError::ServerError {
-                status: 500,
-                message: "internal error".to_string(),
-            },
+            last_error: LlmError::from_http_response(500, "internal error"),
             attempts: 4,
             total_time: Duration::from_secs(10),
         };

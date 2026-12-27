@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize)]
 pub enum Request {
+    AutoMerge(super::auto_merge::Proposal),
     Issue {
         number: u64,
         comments: bool,
@@ -54,6 +55,7 @@ impl Request {
             return Err(ToolError::invalid_input("GitHub input exceeds 1 MiB"));
         }
         Ok(match action {
+            "enable_auto_merge" => Self::AutoMerge(super::auto_merge::Proposal::parse(input)?),
             "issue_context" => Self::Issue {
                 number: required_u64(input, "number")?,
                 comments: optional_bool(input, "include_comments", true)?,
@@ -117,7 +119,7 @@ impl Request {
             }
             other => {
                 return Err(ToolError::invalid_input(format!(
-                    "github: unknown action {}; nothing was run. Pass one of: issue_context, pr_context, comment, close_issue, close_pr, report_draft, report_read.",
+                    "github: unknown action {}; nothing was run. Pass one of: issue_context, pr_context, enable_auto_merge, comment, close_issue, close_pr, report_draft, report_read.",
                     codewhale_tools::value_preview(&Value::String(other.to_string()))
                 )));
             }
@@ -130,6 +132,8 @@ impl Request {
 enum Mutation {
     #[default]
     None,
+    AutoMergePending,
+    AutoMergeCompleted,
     CommentPending,
     CommentCompleted,
     ClosePending {
@@ -177,6 +181,12 @@ impl Mutation {
     fn failure(self, error: ToolError) -> ToolError {
         let fact = match self {
             Self::None => return error,
+            Self::AutoMergePending => {
+                "GitHub auto-merge outcome is uncertain. Inspect the PR before retrying."
+            }
+            Self::AutoMergeCompleted => {
+                "GitHub confirmed auto-merge. Inspect the PR and do not replay the request."
+            }
             Self::CommentPending => {
                 "GitHub comment outcome is uncertain; inspect the thread before retrying; do not replay automatically"
             }
@@ -283,6 +293,9 @@ fn context_outcome(
     mut raw: Value,
     diff: Option<String>,
 ) -> Result<Outcome, ToolError> {
+    if action == "pr_context" {
+        raw = super::pr_status(raw);
+    }
     let body = raw.get("body").and_then(Value::as_str).map(str::to_string);
     let large = body
         .as_ref()
@@ -372,16 +385,37 @@ where
     }
     check().await?;
     match request {
+        Request::AutoMerge(proposal) => {
+            let context = context
+                .as_ref()
+                .ok_or_else(|| ToolError::not_available("GitHub caller missing"))?;
+            let (target, pr) = proposal.prepare(context, &cancel).await?;
+            check().await?;
+            if !proposal.dry {
+                RunState::mark(&state, Mutation::AutoMergePending);
+                proposal
+                    .submit(context, &target, &pr, &cancel)
+                    .await
+                    .map_err(|error| Mutation::AutoMergePending.failure(error))?;
+                RunState::mark(&state, Mutation::AutoMergeCompleted);
+            }
+            let receipt = json!({"title":if proposal.dry {"Auto-merge preview only"} else {"GitHub auto-merge enabled"},"action":"enable_auto_merge","repo":proposal.repo,"number":proposal.number,"headRefOid":proposal.head,"baseRefOid":proposal.base,"baseRefName":pr["baseRefName"],"dry_run":proposal.dry,"url":pr["url"]});
+            let mut outcome = context_outcome(
+                context,
+                "pr_context",
+                proposal.number,
+                receipt.clone(),
+                None,
+            )?;
+            outcome.metadata = Some(json!({"github_auto_merge":receipt}));
+            Ok(outcome)
+        }
         Request::Issue { number, comments } => {
             let context = context
                 .as_ref()
                 .ok_or_else(|| ToolError::not_available("GitHub caller missing"))?;
             cli::host_git(context, &["rev-parse", "--is-inside-work-tree"], &cancel).await?;
-            let fields = if comments {
-                "number,title,state,author,labels,assignees,milestone,body,comments,url,createdAt,updatedAt"
-            } else {
-                "number,title,state,author,labels,assignees,milestone,body,url,createdAt,updatedAt"
-            };
+            let fields = super::issue_fields(comments);
             let target = cli::host_target(context, &cancel).await?;
             check().await?;
             let raw = cli::host_gh(
@@ -409,7 +443,20 @@ where
             cli::host_git(context, &["rev-parse", "--is-inside-work-tree"], &cancel).await?;
             let target = cli::host_target(context, &cancel).await?;
             check().await?;
-            let raw=cli::host_gh(context,&target,&["pr","view",&number.to_string(),"--json","number,title,state,author,body,comments,reviews,reviewDecision,statusCheckRollup,baseRefName,headRefName,headRefOid,baseRefOid,files,url,createdAt,updatedAt"],None,&cancel).await?;
+            let raw = cli::host_gh(
+                context,
+                &target,
+                &[
+                    "pr",
+                    "view",
+                    &number.to_string(),
+                    "--json",
+                    super::PR_FIELDS,
+                ],
+                None,
+                &cancel,
+            )
+            .await?;
             let diff = if diff {
                 Some(
                     cli::host_gh(

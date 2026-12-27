@@ -106,6 +106,26 @@ pub fn hidden_chars(text: &str) -> Vec<(usize, char)> {
     hidden
 }
 
+#[must_use]
+#[expect(
+    missing_docs,
+    reason = "Writes each `hidden_chars` match as a JSON escape"
+)]
+pub fn escape_hidden_chars(text: &str) -> String {
+    let mut hidden = hidden_chars(text).into_iter().peekable();
+    let mut out = String::with_capacity(text.len());
+    for (index, ch) in text.chars().enumerate() {
+        if hidden.next_if(|(at, _)| *at == index).is_some() {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Like [`strip_ansi_into`], but SGR sequences (`ESC [ … m`: colour, bold,
 /// underline, reset) pass through untouched so a renderer that understands
 /// them can paint the output as the tool emitted it. Everything else — OSC
@@ -584,6 +604,15 @@ fn url_regex() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_characters_become_json_escapes_that_parse_back() {
+        let source = "go \u{202e}back\u{200b} \u{e0041}\u{7f} 你好 👩‍💻";
+        let shown = escape_hidden_chars(source);
+        assert_eq!(shown, r"go \u202eback\u200b \udb40\udc41\u007f 你好 👩‍💻");
+        let parsed: String = serde_json::from_str(&format!("\"{shown}\"")).unwrap();
+        assert_eq!(parsed, source);
+    }
 
     #[test]
     fn shared_vocabulary_redacts_camel_case_and_keeps_safe_key_names() {

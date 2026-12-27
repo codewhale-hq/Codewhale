@@ -298,7 +298,7 @@ impl BuiltinModule {
 pub static BUILTIN_MODULES: &[BuiltinModule] = &[
     BuiltinModule {
         id: "harness",
-        source_sha256: "1cf92d755d1f661c2080fff99e98ac1ab0081827e94fe4dc26359b5725343a23",
+        source_sha256: "7448a192b3f5eb55cb6eb600f1052c2eb37c90d9f92f45120e62ffddb9a36859",
         tools: &[],
         services: &[],
     },

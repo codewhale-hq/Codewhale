@@ -1,3 +1,4 @@
+mod project;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ use codewhale_protocol::fleet::FleetRunStatus;
 enum FleetBoardTab {
     Overview,
     Board,
+    Project,
     Missions,
 }
 
@@ -42,13 +44,15 @@ impl FleetBoardTab {
         match self {
             Self::Overview => Self::Board,
             Self::Board => Self::Missions,
-            Self::Missions => Self::Overview,
+            Self::Missions => Self::Project,
+            Self::Project => Self::Overview,
         }
     }
 
     fn prev(self) -> Self {
         match self {
-            Self::Overview => Self::Missions,
+            Self::Overview => Self::Project,
+            Self::Project => Self::Missions,
             Self::Board => Self::Overview,
             Self::Missions => Self::Board,
         }
@@ -171,14 +175,41 @@ fn missions(
         .collect())
 }
 
-fn member_state_badge(state: FleetBoardMemberState) -> (&'static str, ratatui::style::Color) {
-    match state {
-        FleetBoardMemberState::Working => ("● working", palette::WHALE_ACTION),
-        FleetBoardMemberState::Waiting => ("◐ waiting", palette::TEXT_MUTED),
-        FleetBoardMemberState::Done => ("✓ done", palette::STATUS_SUCCESS),
-        FleetBoardMemberState::Stopped => ("■ stopped", palette::STATUS_WARNING),
-        FleetBoardMemberState::Killed => ("× killed", palette::STATUS_ERROR),
-    }
+fn member_state_badge(
+    member: &FleetBoardMemberCursor,
+    locale: Locale,
+) -> (String, ratatui::style::Color) {
+    let (glyph, id, color) = match member.state {
+        FleetBoardMemberState::Working => ("●", MessageId::PhaseWorking, palette::WHALE_ACTION),
+        FleetBoardMemberState::Waiting => (
+            "◐",
+            match member.parked_on.as_deref() {
+                Some("@mentions") => MessageId::FleetMemberWaitingMention,
+                Some("board") => MessageId::FleetMemberWaitingBoard,
+                _ => MessageId::WorkflowStatusWaiting,
+            },
+            palette::TEXT_MUTED,
+        ),
+        FleetBoardMemberState::Done => (
+            "✓",
+            MessageId::AgentStatusCompleted,
+            palette::STATUS_SUCCESS,
+        ),
+        FleetBoardMemberState::Stopped => {
+            ("■", MessageId::WorkflowLineStopped, palette::STATUS_WARNING)
+        }
+        FleetBoardMemberState::Failed => (
+            codewhale_tui_kit::glyphs::FAILED,
+            MessageId::PhaseFailed,
+            palette::STATUS_ERROR,
+        ),
+        FleetBoardMemberState::Killed => (
+            "×",
+            MessageId::BackgroundOutcomeKilled,
+            palette::STATUS_ERROR,
+        ),
+    };
+    (format!("{glyph} {}", tr(locale, id)), color)
 }
 
 pub(crate) struct FleetMissionsView {
@@ -189,7 +220,9 @@ pub(crate) struct FleetMissionsView {
     tab: FleetBoardTab,
     overview_selected: usize,
     armed_stop: Option<String>,
-    board_scroll: usize,
+    project: project::Project,
+    board_scroll: Option<usize>,
+    board_max: std::cell::Cell<usize>,
     board_filter: Option<String>,
     missions: Vec<Mission>,
     selected: usize,
@@ -232,7 +265,9 @@ impl FleetMissionsView {
             tab,
             overview_selected: 0,
             armed_stop: None,
-            board_scroll: 0,
+            project: project::Project::default(),
+            board_scroll: None,
+            board_max: std::cell::Cell::new(0),
             board_filter: None,
             missions: Vec::new(),
             selected: 0,
@@ -333,7 +368,17 @@ impl FleetMissionsView {
                 .position(|c| c == current)
                 .and_then(|idx| candidates.get(idx + 1).cloned()),
         };
-        self.board_scroll = 0;
+        self.board_scroll = None;
+    }
+
+    fn move_on_board(&mut self, delta: isize) {
+        let max = self.board_max.get();
+        let next = self
+            .board_scroll
+            .unwrap_or(max)
+            .min(max)
+            .saturating_add_signed(delta);
+        self.board_scroll = (next < max).then_some(next);
     }
 
     fn filtered_posts(&self) -> Vec<&FleetBoardPost> {
@@ -462,6 +507,7 @@ impl FleetMissionsView {
                 },
             ),
             (FleetBoardTab::Missions, "3 Missions"),
+            (FleetBoardTab::Project, "4 Project"),
         ];
         let mut spans = Vec::new();
         for (idx, (tab, title)) in tabs.into_iter().enumerate() {
@@ -611,7 +657,7 @@ impl FleetMissionsView {
     }
 
     fn render_member_line(&self, member: &FleetBoardMemberCursor, selected: bool) -> Line<'static> {
-        let (badge, badge_color) = member_state_badge(member.state);
+        let (badge, badge_color) = member_state_badge(member, self.locale);
         let mark = if selected { "› " } else { "  " };
         let task_desc = self
             .live_board
@@ -643,7 +689,7 @@ impl FleetMissionsView {
                     palette::TEXT_MUTED
                 }),
             ),
-            Span::styled(badge.to_string(), Style::default().fg(badge_color)),
+            Span::styled(badge, Style::default().fg(badge_color)),
             Span::raw(" "),
             Span::styled(
                 format!("@{}", label(&member.name)),
@@ -759,6 +805,11 @@ impl ModalView for FleetMissionsView {
         {
             return ViewAction::None;
         }
+        if self.tab == FleetBoardTab::Project
+            && let Some(action) = self.project.handle(key, &self.workspace)
+        {
+            return action;
+        }
         if let Some(agent_id) = self.armed_stop.take() {
             if key.code == KeyCode::Esc {
                 return ViewAction::Redraw;
@@ -776,23 +827,27 @@ impl ModalView for FleetMissionsView {
             }
             KeyCode::Esc => return ViewAction::Close,
             KeyCode::Tab | KeyCode::Right => {
-                self.tab = self.tab.next();
+                self.change_tab(self.tab.next());
                 return ViewAction::Redraw;
             }
             KeyCode::BackTab | KeyCode::Left => {
-                self.tab = self.tab.prev();
+                self.change_tab(self.tab.prev());
                 return ViewAction::Redraw;
             }
             KeyCode::Char('1') => {
-                self.tab = FleetBoardTab::Overview;
+                self.change_tab(FleetBoardTab::Overview);
                 return ViewAction::Redraw;
             }
             KeyCode::Char('2') => {
-                self.tab = FleetBoardTab::Board;
+                self.change_tab(FleetBoardTab::Board);
+                return ViewAction::Redraw;
+            }
+            KeyCode::Char('4') => {
+                self.change_tab(FleetBoardTab::Project);
                 return ViewAction::Redraw;
             }
             KeyCode::Char('3') => {
-                self.tab = FleetBoardTab::Missions;
+                self.change_tab(FleetBoardTab::Missions);
                 return ViewAction::Redraw;
             }
             _ => {}
@@ -825,29 +880,30 @@ impl ModalView for FleetMissionsView {
                     _ => ViewAction::None,
                 }
             }
+            FleetBoardTab::Project => ViewAction::None,
             FleetBoardTab::Board => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.board_scroll = self.board_scroll.saturating_sub(1);
+                    self.move_on_board(-1);
                     ViewAction::Redraw
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.board_scroll = self.board_scroll.saturating_add(1);
+                    self.move_on_board(1);
                     ViewAction::Redraw
                 }
                 KeyCode::PageUp => {
-                    self.board_scroll = self.board_scroll.saturating_sub(8);
+                    self.move_on_board(-8);
                     ViewAction::Redraw
                 }
                 KeyCode::PageDown => {
-                    self.board_scroll = self.board_scroll.saturating_add(8);
+                    self.move_on_board(8);
                     ViewAction::Redraw
                 }
                 KeyCode::Home | KeyCode::Char('g') => {
-                    self.board_scroll = 0;
+                    self.board_scroll = Some(0);
                     ViewAction::Redraw
                 }
                 KeyCode::End | KeyCode::Char('G') => {
-                    self.board_scroll = self.render_board_lines().len().saturating_sub(1);
+                    self.board_scroll = None;
                     ViewAction::Redraw
                 }
                 KeyCode::Char('f') => {
@@ -960,6 +1016,9 @@ impl ModalView for FleetMissionsView {
     }
 
     fn tick(&mut self) -> ViewAction {
+        if self.project.poll() {
+            return ViewAction::Redraw;
+        }
         if let Some((title, pending)) = self.pending_board.as_mut() {
             let result = match pending.try_recv() {
                 Ok(result) => result,
@@ -1057,7 +1116,7 @@ impl ModalView for FleetMissionsView {
             tr(self.locale, MessageId::WorkSurfaceStopConfirmHint),
         )];
         let mut hints_overview = vec![ActionHint::new(
-            "Tab/1-3",
+            "Tab/1-4",
             tr(self.locale, MessageId::PickerActionSwitch),
         )];
         if !self.overview_members().is_empty() {
@@ -1078,13 +1137,15 @@ impl ModalView for FleetMissionsView {
             tr(self.locale, MessageId::SessionsActionClose),
         ));
         let hints_board = [
-            ActionHint::new("Tab/1-3", "Switch tab"),
+            ActionHint::new("Tab/1-4", "Switch tab"),
             ActionHint::new("↑/↓", "Scroll"),
             ActionHint::new("f", "Filter"),
+            ActionHint::new("End", "Latest"),
+            ActionHint::new("4", "Pin to project"),
             ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
         ];
         let mut hints_missions = vec![ActionHint::new(
-            "Tab/1-3",
+            "Tab/1-4",
             tr(self.locale, MessageId::PickerActionSwitch),
         )];
         if self.missions.len() > 1 || self.task.is_some() {
@@ -1127,7 +1188,9 @@ impl ModalView for FleetMissionsView {
                 ),
             ),
         ]);
+        let project_hints = self.project.hints();
         let hints: &[ActionHint] = match self.tab {
+            FleetBoardTab::Project => &project_hints,
             FleetBoardTab::Overview if self.armed_stop.is_some() => &confirm_stop,
             FleetBoardTab::Overview => &hints_overview,
             FleetBoardTab::Board => &hints_board,
@@ -1158,13 +1221,20 @@ impl ModalView for FleetMissionsView {
         let lines: Vec<Line<'_>> = match self.tab {
             FleetBoardTab::Overview => self.render_overview_lines(body_area.height.into()),
             FleetBoardTab::Board => {
-                let all = self.render_board_lines();
-                let max_scroll = all.len().saturating_sub(usize::from(body_area.height));
-                let offset = self.board_scroll.min(max_scroll);
-                all.into_iter()
-                    .skip(offset)
-                    .take(body_area.height.into())
-                    .collect()
+                let board = Paragraph::new(self.render_board_lines()).wrap(Wrap { trim: false });
+                let max_scroll = board
+                    .line_count(body_area.width.max(1))
+                    .saturating_sub(usize::from(body_area.height));
+                self.board_max.set(max_scroll);
+                let offset = self.board_scroll.unwrap_or(max_scroll).min(max_scroll);
+                board
+                    .scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0))
+                    .render(body_area, buf);
+                return;
+            }
+            FleetBoardTab::Project => {
+                Paragraph::new(self.project.lines(body_area.height.into())).render(body_area, buf);
+                return;
             }
             FleetBoardTab::Missions => {
                 if let Some(error) = self.error.as_deref() {
@@ -1576,7 +1646,35 @@ mod tests {
         assert!(rendered.contains("Ship 0.10.5"), "{rendered}");
         assert!(rendered.contains("Verification"), "{rendered}");
         assert!(rendered.contains("@scout-a"), "{rendered}");
-        assert!(rendered.contains("waiting"), "{rendered}");
+        assert!(rendered.contains("waiting for an @mention"), "{rendered}");
+        let row = |view: &FleetMissionsView| {
+            view.render_overview_lines(28)[..]
+                .iter()
+                .map(Line::to_string)
+                .find(|line| line.contains("@scout-a"))
+                .unwrap()
+        };
+        let mut member = view.live_board.members["scout-a"].clone();
+        member.parked_on = Some("board".to_string());
+        view.live_board.apply_member(member.clone());
+        assert!(row(&view).contains("waiting for a board post"));
+        member.parked_on = None;
+        member.state = FleetBoardMemberState::Failed;
+        view.live_board.apply_member(member.clone());
+        assert!(row(&view).contains("failed"));
+        member.state = FleetBoardMemberState::Stopped;
+        view.live_board.apply_member(member.clone());
+        assert!(row(&view).contains("stopped"));
+        for (state, german) in [
+            (FleetBoardMemberState::Working, "● arbeitet"),
+            (FleetBoardMemberState::Waiting, "◐ wartet"),
+            (FleetBoardMemberState::Done, "✓ fertig"),
+            (FleetBoardMemberState::Stopped, "■ gestoppt"),
+            (FleetBoardMemberState::Killed, "× zwangsweise beendet"),
+        ] {
+            member.state = state;
+            assert_eq!(member_state_badge(&member, Locale::De).0, german);
+        }
 
         let peek = view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(
@@ -1596,6 +1694,28 @@ mod tests {
             .join("");
         assert!(board_text.contains("#1"), "{board_text}");
         assert!(board_text.contains("@coordinator"), "{board_text}");
+
+        for seq in 2..=25 {
+            view.live_board.apply_post(FleetBoardPost {
+                seq,
+                author: "scout-a".into(),
+                mentions: Vec::new(),
+                channel: None,
+                body: format!("Peer update {seq} {}", "more ".repeat(24)),
+                kind: FleetBoardPostKind::Message,
+                created_at_ms: seq,
+            });
+        }
+        let render = |view: &FleetMissionsView| {
+            let mut buf = Buffer::empty(area);
+            view.render(area, &mut buf);
+            buf.content().iter().map(|c| c.symbol()).collect::<String>()
+        };
+        assert!(render(&view).contains("Peer update 25"));
+        view.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        assert!(render(&view).contains("@coordinator"));
+        view.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        assert!(render(&view).contains("Peer update 25"));
 
         let _ = view.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
         assert!(view.board_filter.is_some());

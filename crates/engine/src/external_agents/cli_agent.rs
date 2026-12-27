@@ -65,6 +65,10 @@ fn non_empty(value: &Option<String>) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
+fn chosen_model(value: &Option<String>) -> Option<&str> {
+    non_empty(value).filter(|model| !model.eq_ignore_ascii_case("auto"))
+}
+
 pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
     match req.kind {
         DirectCliKind::Antigravity => {
@@ -73,7 +77,7 @@ pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
                 "--output-format".to_string(),
                 "stream-json".to_string(),
             ];
-            if let Some(model) = non_empty(&req.model) {
+            if let Some(model) = chosen_model(&req.model) {
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
@@ -119,7 +123,7 @@ pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
                 "stream-json".to_string(),
                 "--verbose".to_string(),
             ];
-            if let Some(model) = non_empty(&req.model) {
+            if let Some(model) = chosen_model(&req.model) {
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
@@ -152,6 +156,7 @@ pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
                 args.push("--resume".to_string());
                 args.push(session_id.to_string());
             }
+            args.push("--".to_string());
             args.push(req.prompt.clone());
             args
         }
@@ -162,7 +167,7 @@ pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
                 args.push(session_id.to_string());
             }
             args.push("--json".to_string());
-            if let Some(model) = non_empty(&req.model) {
+            if let Some(model) = chosen_model(&req.model) {
                 args.push("-m".to_string());
                 args.push(model.to_string());
             }
@@ -176,24 +181,40 @@ pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
                     args.push(format!("model_reasoning_effort=\"{safe}\""));
                 }
             }
-            for dir in &req.add_dirs {
-                args.push("--add-dir".to_string());
-                args.push(dir.display().to_string());
+            if non_empty(&req.session_id).is_none() {
+                for dir in &req.add_dirs {
+                    args.push("--add-dir".to_string());
+                    args.push(dir.display().to_string());
+                }
+            } else if !req.add_dirs.is_empty() {
+                let dirs = req.add_dirs.iter().map(|dir| dir.display().to_string());
+                args.push("-c".to_string());
+                args.push(format!(
+                    "sandbox_workspace_write.writable_roots={}",
+                    Value::from_iter(dirs)
+                ));
             }
             if req.plan || req.permission == ApprovalMode::Never {
-                args.push("--sandbox".to_string());
-                args.push("read-only".to_string());
+                if non_empty(&req.session_id).is_some() {
+                    args.push("-c".to_string());
+                    args.push("sandbox_mode=\"read-only\"".to_string());
+                } else {
+                    args.push("--sandbox".to_string());
+                    args.push("read-only".to_string());
+                }
             } else {
                 match req.permission {
                     ApprovalMode::Bypass => {
                         args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
                     }
                     ApprovalMode::AcceptEdits | ApprovalMode::Auto => {
-                        args.push("--full-auto".to_string());
+                        args.push("-c".to_string());
+                        args.push("sandbox_mode=\"workspace-write\"".to_string());
                     }
                     ApprovalMode::Suggest | ApprovalMode::Never => {}
                 }
             }
+            args.push("--".to_string());
             args.push(req.prompt.clone());
             args
         }
@@ -204,7 +225,7 @@ pub fn build_cli_args(req: &CliTurnRequest) -> Vec<String> {
             if !req.plan && req.permission == ApprovalMode::Bypass {
                 args.push("--always-approve".to_string());
             }
-            if let Some(model) = non_empty(&req.model) {
+            if let Some(model) = chosen_model(&req.model) {
                 args.push("--model".to_string());
                 args.push(model.to_string());
             }
@@ -828,6 +849,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_passes_no_model_to_any_cli() {
+        for kind in [
+            DirectCliKind::Antigravity,
+            DirectCliKind::Claude,
+            DirectCliKind::Codex,
+            DirectCliKind::Grok,
+        ] {
+            let mut req = base_req(kind);
+            req.model = Some("auto".to_string());
+            let args = build_cli_args(&req);
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "--model" || arg == "-m" || arg == "auto"),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn build_cli_args_matches_each_direct_cli_kind() {
         let agy = build_cli_args(&base_req(DirectCliKind::Antigravity));
         assert_eq!(
@@ -875,6 +916,7 @@ mod tests {
                 "acceptEdits",
                 "--resume",
                 "sess-42",
+                "--",
                 "hello",
             ]
         );
@@ -891,9 +933,11 @@ mod tests {
                 "sonnet",
                 "-c",
                 "model_reasoning_effort=\"high\"",
-                "--add-dir",
-                "/tmp/extra",
-                "--full-auto",
+                "-c",
+                "sandbox_workspace_write.writable_roots=[\"/tmp/extra\"]",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+                "--",
                 "hello",
             ]
         );
@@ -907,6 +951,17 @@ mod tests {
             codex_plan_args
                 .windows(2)
                 .any(|w| w == ["--sandbox", "read-only"])
+        );
+
+        let mut codex_resumed_plan = base_req(DirectCliKind::Codex);
+        codex_resumed_plan.plan = true;
+        codex_resumed_plan.prompt = "--full-auto".to_string();
+        let args = build_cli_args(&codex_resumed_plan);
+        assert_eq!(&args[..3], &["exec", "resume", "sess-42"]);
+        assert!(!args.iter().any(|arg| arg == "--sandbox"));
+        assert_eq!(
+            &args[args.len() - 4..],
+            &["-c", "sandbox_mode=\"read-only\"", "--", "--full-auto"]
         );
 
         let mut grok = base_req(DirectCliKind::Grok);

@@ -13,6 +13,8 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(all(unix, feature = "long-running-tests"))]
+use std::time::Duration;
 
 use cucumber::{World as _, given, then, when, writer::Stats as _};
 use tempfile::TempDir;
@@ -770,12 +772,12 @@ fn wait_for_composer_ready(tui: &mut Harness) {
     }
 }
 
-/// This acceptance starts as a fresh interactive launch. Select the real
-/// Startup "New session" action before testing commands that belong to a
-/// live conversation; a focused pre-session composer is not itself a session.
+/// This acceptance starts as a fresh interactive launch. Send a first message
+/// from home before testing commands that belong to a live conversation; a
+/// focused pre-session composer is not itself a session.
 #[cfg(all(unix, feature = "long-running-tests"))]
 fn begin_new_session_from_startup(tui: &mut Harness) {
-    expect_visible(tui, "New session", "show the launch card");
+    super::launch_card_pty::wait_for_home(tui);
     // Typing goes straight to the composer; Enter sends the first message
     // and the session begins (the card dissolved on the first keystroke).
     // type_line, not send+enter: a zero-gap PTY write is paste-classified
@@ -901,7 +903,7 @@ async fn plugin_toml_binary_lifecycle_skill_and_stdio_mcp_acceptance() {
     submit_tui_command(&mut tui, "/plugin show demo");
     expect_visible(
         &mut tui,
-        "Qualified skills: [demo:review]",
+        "Skills: demo:review",
         "show reviewed Skill inventory",
     );
     assert!(
@@ -931,8 +933,12 @@ async fn plugin_toml_binary_lifecycle_skill_and_stdio_mcp_acceptance() {
 
     submit_tui_command(&mut tui, "call plugin echo");
     expect_visible(&mut tui, "✓ Allow", "MCP approval prompt");
+    std::thread::sleep(Duration::from_millis(900));
     tui.send(keys::key::ch('a'))
-        .expect("approve this reviewed MCP kind for the sealed session");
+        .expect("select approving this reviewed MCP kind for the sealed session");
+    std::thread::sleep(Duration::from_millis(300));
+    tui.send(keys::key::enter())
+        .expect("confirm the session approval");
     wait_for_log(&mut tui, &mcp_log, "started");
     wait_for_log(&mut tui, &mcp_log, "api-key-present:false");
     wait_for_log(&mut tui, &mcp_log, "tools:list");

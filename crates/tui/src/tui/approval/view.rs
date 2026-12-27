@@ -9,8 +9,10 @@
 //! `ENTER_ARMING_DELAY` (the view stack re-arms it each time the card becomes
 //! the top view again) and `ENTER_QUIET_GAP` after the previous Enter or
 //! character key on this card. A refused Enter says so in a status notice.
+//! The shortcut keys wait for the same arming delay and quiet gap, so typing
+//! that a card interrupts does not answer it.
 //! Known limits: a key-repeat delay longer than the arming delay, a repeat
-//! slower than the quiet gap, and the letter shortcuts (`y`, `a`, `1`) are
+//! slower than the quiet gap, and a sentence begun after both have passed are
 //! not covered by this guard. Unit tests answer a card the instant it is
 //! built, so the guard starts off under `cfg(test)` and a test turns it on.
 
@@ -127,6 +129,7 @@ pub struct ApprovalView {
     /// false: nothing is offered before the card has been painted.
     save_preview_shown: Cell<bool>,
     details_shown: Cell<bool>,
+    goal_shown: Cell<bool>,
     locale: Locale,
     pub(super) timeout: Option<Duration>,
     pub(super) requested_at: Instant,
@@ -174,6 +177,7 @@ impl ApprovalView {
             scope_menu_hitboxes: RefCell::new(Vec::new()),
             save_preview_shown: Cell::new(false),
             details_shown: Cell::new(false),
+            goal_shown: Cell::new(false),
             locale,
             timeout: None,
             requested_at: Instant::now(),
@@ -223,6 +227,9 @@ impl ApprovalView {
     }
 
     fn toggle_scopes(&mut self) {
+        if self.request.once_only {
+            return;
+        }
         self.scopes_open = !self.scopes_open;
         if self.scopes_open {
             self.details_expanded = false;
@@ -288,6 +295,10 @@ impl ApprovalView {
                         .iter()
                         .any(|(option, _)| *option == ApprovalOption::OpenPermissions)
             }
+            ApprovalOption::ApproveOnce if self.request.is_goal() => {
+                self.goal_shown.get() && self.request.goal_is_readable()
+            }
+            ApprovalOption::ApproveAlways if self.request.once_only => false,
             ApprovalOption::AllowExactRepo => self.save_preview_shown.get(),
             ApprovalOption::ApproveAlways => {
                 ApprovalOption::order_for(&self.request).contains(&option)
@@ -301,6 +312,10 @@ impl ApprovalView {
     /// Record whether the paint that just ran showed the save preview.
     pub(crate) fn set_save_preview_shown(&self, shown: bool) {
         self.save_preview_shown.set(shown);
+    }
+
+    pub(crate) fn mark_goal_shown(&self) {
+        self.goal_shown.set(true);
     }
 
     pub(super) fn current_option(&self) -> ApprovalOption {
@@ -370,11 +385,21 @@ impl ApprovalView {
         if !option.grants() {
             return true;
         }
+        let quiet = |at: Instant| now.saturating_duration_since(at) >= ENTER_QUIET_GAP;
         now.saturating_duration_since(answerable_since) >= ENTER_ARMING_DELAY
-            && previous_enter.is_none_or(|at| now.saturating_duration_since(at) >= ENTER_QUIET_GAP)
-            && self
-                .last_char_key_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= ENTER_QUIET_GAP)
+            && previous_enter.is_none_or(quiet)
+            && self.last_char_key_at.is_none_or(quiet)
+    }
+
+    pub(super) fn letter_may_allow(&self, previous_char: Option<Instant>, now: Instant) -> bool {
+        if !self.enter_guard || !self.request.once_only {
+            return true;
+        }
+        let quiet = |at: Instant| now.saturating_duration_since(at) >= ENTER_QUIET_GAP;
+        self.answerable_since
+            .is_some_and(|at| now.saturating_duration_since(at) >= ENTER_ARMING_DELAY)
+            && self.last_enter_at.is_none_or(quiet)
+            && previous_char.is_none_or(quiet)
     }
 
     /// Commit the given option and close the approval modal.
@@ -382,6 +407,20 @@ impl ApprovalView {
         if !self.offers(option) {
             // Fail closed: a rule whose coverage is not on screen is never
             // saved, and nothing else is decided in its place.
+            if option == ApprovalOption::ApproveOnce {
+                let message = if self.request.goal_is_readable() {
+                    tr(self.locale, MessageId::ApprovalGoalTooSmall).replace(
+                        "{details}",
+                        &crate::tui::shell_key_routing::tool_details_chord(),
+                    )
+                } else {
+                    tr(self.locale, MessageId::ApprovalGoalUnreadable).into_owned()
+                };
+                return ViewAction::Emit(ViewEvent::StatusToast {
+                    message,
+                    level: crate::tui::app::StatusToastLevel::Info,
+                });
+            }
             return ViewAction::None;
         }
         let Some(decision) = option.decision() else {
@@ -448,9 +487,9 @@ impl ApprovalView {
             }
             content.push('\n');
         }
-        if !self.is_workflow_plan_approval() {
+        if !self.is_workflow_plan_approval() && !self.request.once_only {
             content.push_str(&format!(
-                "[a] {}\n",
+                "[a → Enter] {}\n",
                 tr(locale, MessageId::ApprovalOptionApproveAlways)
             ));
         }
@@ -475,18 +514,19 @@ impl ApprovalView {
                 }
             ));
         }
-        if self.request.owner.is_none() {
+        if self.request.owner.is_none() || self.request.once_only {
             content.push_str(&format!(
                 "[Esc] {}\n",
                 tr(locale, MessageId::ApprovalOptionAbortTurn)
             ));
         }
         content.push('\n');
-        content.push_str(
+        content.push_str(&codewhale_sanitize::sanitize::escape_hidden_chars(
             &serde_json::to_string_pretty(&self.request.params)
                 .unwrap_or_else(|_| self.request.params.to_string()),
-        );
+        ));
         self.details_shown.set(true);
+        self.goal_shown.set(true);
         ViewAction::Emit(ViewEvent::OpenTextPager {
             title: tr(locale, MessageId::ApprovalToolParamsTitle)
                 .replace("{tool}", &self.request.tool_name),
@@ -546,9 +586,20 @@ impl ModalView for ApprovalView {
             }
             return self.commit_option(option);
         }
-        self.answerable_since.get_or_insert(now);
-        if matches!(key.code, KeyCode::Char(_)) {
-            self.last_char_key_at = Some(now);
+        let previous_char = self.last_char_key_at;
+        let answerable_since = *self.answerable_since.get_or_insert(now);
+        if let KeyCode::Char(typed) = key.code {
+            let previous = self.last_char_key_at.replace(now);
+            let interrupted = self.enter_guard
+                && (now.saturating_duration_since(answerable_since) < ENTER_ARMING_DELAY
+                    || previous
+                        .is_some_and(|at| now.saturating_duration_since(at) < ENTER_QUIET_GAP));
+            if interrupted
+                && ("jJkKmMnN".contains(typed)
+                    || (!self.request.once_only && "yYaApPsSeE123".contains(typed)))
+            {
+                return ViewAction::None;
+            }
         }
         match key.code {
             KeyCode::Tab | KeyCode::Char('d') | KeyCode::Char('D') => {
@@ -570,6 +621,12 @@ impl ModalView for ApprovalView {
             // Direct shortcuts; '1' / '2' map to the first two options
             // so a numeric pad still works for approve flows.
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('1') => {
+                if !self.letter_may_allow(previous_char, now) {
+                    return ViewAction::Emit(ViewEvent::StatusToast {
+                        message: tr(self.locale, MessageId::CloudKeyIgnored).into_owned(),
+                        level: crate::tui::app::StatusToastLevel::Info,
+                    });
+                }
                 self.commit_option(ApprovalOption::ApproveOnce)
             }
             KeyCode::Char('2') if self.scopes_open && !self.is_workflow_plan_approval() => {
@@ -586,7 +643,13 @@ impl ModalView for ApprovalView {
                 self.commit_option(ApprovalOption::AllowExactRepo)
             }
             KeyCode::Char('a') | KeyCode::Char('A') if !self.is_workflow_plan_approval() => {
-                self.commit_option(ApprovalOption::ApproveAlways)
+                if self.offers(ApprovalOption::ApproveAlways) {
+                    if !self.scopes_open {
+                        self.toggle_scopes();
+                    }
+                    self.scope_selected = ApprovalOption::ApproveAlways;
+                }
+                ViewAction::None
             }
             // Workflow plan card (#4126): [2/e] Edit plan, [3/n/d] Cancel.
             KeyCode::Char('e') | KeyCode::Char('E') | KeyCode::Char('2')
@@ -619,13 +682,17 @@ impl ModalView for ApprovalView {
             }
             // A child's card hides on Esc: the request stays pending (footer
             // row, `/agents`) and the parent's turn is never cancelled.
-            KeyCode::Esc if self.request.owner.is_some() => ViewAction::Close,
+            KeyCode::Esc if self.request.owner.is_some() && !self.request.once_only => {
+                ViewAction::Close
+            }
             KeyCode::Esc => self.emit_decision(ReviewDecision::Abort, false),
             KeyCode::Char('g') | KeyCode::Char('G') => match self.request.owner.as_ref() {
-                Some(owner) => ViewAction::Emit(ViewEvent::OpenAgentTranscript {
-                    agent_id: owner.agent_id.clone(),
-                }),
-                None => ViewAction::None,
+                Some(owner) if !self.request.once_only => {
+                    ViewAction::Emit(ViewEvent::OpenAgentTranscript {
+                        agent_id: owner.agent_id.clone(),
+                    })
+                }
+                _ => ViewAction::None,
             },
             _ => ViewAction::None,
         }

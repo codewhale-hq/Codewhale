@@ -985,12 +985,12 @@ pub fn login(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandR
             ConfigCommandResult::message(format!(
                 "Codewhale login\nAccount: {account}\nActive provider: {}\n\n\
                  {sign_in}\
-                 Provider key: `codewhale auth set --provider <id>` or `/provider`\n\
+                 Provider key: `codewhale auth set --provider <id>` or `/connect`\n\
                  Sign out: `/logout` or `codewhale logout`",
                 status.provider
             ))
         }
-        "key" | "provider" => ConfigCommandResult::action(ConfigAction::OpenProviderPicker),
+        "key" | "provider" => ConfigCommandResult::action(ConfigAction::OpenProviderKeys),
         other => ConfigCommandResult::error(format!(
             "Usage: /login [status|account|key]\nUnknown argument: {other}\n\
              To sign in to a plugin provider, use `/connect <provider>`."
@@ -1188,15 +1188,7 @@ pub fn trust(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandR
     match sub.as_str() {
         "" | "status" | "list" => {
             let force_paths = sub == "list";
-            let mut lines = Vec::new();
-            lines.push(format!(
-                "Workspace trust mode: {}",
-                if facet.trust_mode() {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            ));
+            let mut lines = facet.status_lines();
             let paths = facet.trusted_paths();
             if paths.is_empty() {
                 lines.push(if force_paths {
@@ -1278,14 +1270,18 @@ pub fn auth(arg: Option<&str>) -> ConfigCommandResult {
         Some("xai-device") | Some("xai_device") => ConfigAction::StartXaiDeviceLogin,
         Some("claude") | Some("anthropic") | Some("claude-revoke") => {
             return ConfigCommandResult::error(
-                "Claude subscription sign-in was removed in 0.10.3. Use an Anthropic API key: /provider setup anthropic",
+                "Claude subscription sign-in was removed in 0.10.3. Use an Anthropic API key: /connect anthropic",
             );
         }
         Some("chatgpt") | Some("openai-codex") | Some("openai_codex") => {
             ConfigAction::StartChatgptPkceLogin
         }
         Some("chatgpt-revoke") | Some("chatgpt_revoke") => ConfigAction::StartChatgptRevoke,
-        Some("orcarouter") | Some("orca") => ConfigAction::StartOrcarouterPkceLogin,
+        Some("orcarouter") | Some("orca") => ConfigAction::OpenProviderSetup {
+            provider: codewhale_command_contract::types::CommandProviderId(
+                "orcarouter".to_string(),
+            ),
+        },
         Some("orcarouter-revoke") | Some("orcarouter_revoke") | Some("orca-revoke") => {
             ConfigAction::StartOrcarouterRevoke
         }

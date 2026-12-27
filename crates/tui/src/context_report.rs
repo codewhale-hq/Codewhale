@@ -845,11 +845,10 @@ fn add_app_runtime_entries(builder: &mut ReportBuilder, app: &App) {
 }
 
 fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
-    let (path, _) = codewhale_engine::prompts::resolve_handoff_path(workspace);
-    let Some(raw) = std::fs::read_to_string(&path)
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-    else {
+    let relay = codewhale_engine::prompts::open_handoff_file(workspace)
+        .and_then(|(file, shown)| Some((std::io::read_to_string(file).ok()?, shown)))
+        .filter(|(raw, _)| !raw.trim().is_empty());
+    let Some((raw, shown)) = relay else {
         builder.push(SourceEntry::omitted(
             SourceKind::HandoffRelay,
             "Previous session relay",
@@ -860,7 +859,7 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
                     .to_string(),
             ),
             Some(6),
-            "no relay artifact found",
+            "no relay artifact found; linked files are not read",
         ));
         return;
     };
@@ -868,7 +867,7 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
     builder.push(SourceEntry::text(
         SourceKind::HandoffRelay,
         "Previous session relay",
-        Some(path.display().to_string()),
+        Some(workspace.join(shown).display().to_string()),
         ActivationReason::FilePresent,
         &raw,
         CountingConfidence::High,
@@ -1700,6 +1699,57 @@ mod tests {
 
         assert_eq!(memory_entry.activation_reason, ActivationReason::Omitted);
         assert!(!context_report_json(&report).contains("private legacy memory"));
+    }
+
+    #[test]
+    fn context_report_counts_the_relay_file_and_names_its_path() {
+        for relative in [".codewhale/handoff.md", ".deepseek/handoff.md"] {
+            let workspace = tempdir().expect("workspace");
+            let path = workspace.path().join(relative);
+            fs::create_dir(path.parent().unwrap()).expect("create relay directory");
+            fs::write(&path, "relay body").expect("write relay");
+
+            let report = build_headless_context_report(&Config::default(), workspace.path());
+            let relay = report
+                .entries
+                .iter()
+                .find(|entry| entry.source_kind == SourceKind::HandoffRelay)
+                .expect("relay entry");
+            assert_eq!(relay.activation_reason, ActivationReason::FilePresent);
+            assert_eq!(
+                relay.source_path.as_deref(),
+                Some(path.display().to_string().as_str())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn context_report_omits_a_linked_relay_file() {
+        use std::os::unix::fs::symlink;
+        for directory in [".codewhale", ".deepseek"] {
+            for linked_directory in [false, true] {
+                let workspace = tempdir().expect("workspace");
+                let outside = tempdir().expect("outside");
+                let target = outside.path().join("handoff.md");
+                fs::write(&target, "separate text").expect("write target");
+                let parent = workspace.path().join(directory);
+                if linked_directory {
+                    symlink(outside.path(), &parent).expect("link directory");
+                } else {
+                    fs::create_dir(&parent).expect("create directory");
+                    symlink(&target, parent.join("handoff.md")).expect("link file");
+                }
+
+                let report = build_headless_context_report(&Config::default(), workspace.path());
+                let relay = report
+                    .entries
+                    .iter()
+                    .find(|entry| entry.source_kind == SourceKind::HandoffRelay)
+                    .expect("relay entry");
+                assert_eq!(relay.activation_reason, ActivationReason::Omitted);
+            }
+        }
     }
 
     #[test]

@@ -717,7 +717,8 @@ impl NetworkPolicyDecider {
         &self.cache
     }
 
-    /// Decide for `host`, consulting the session cache first.
+    /// Decide for `host`, enforcing session and policy denials before allowing
+    /// a session approval to satisfy a `Prompt` policy.
     ///
     /// Audit logging happens **only** for terminal decisions (Allow / Deny).
     /// `Prompt` is intentionally not logged here — the caller is responsible
@@ -732,17 +733,24 @@ impl NetworkPolicyDecider {
             self.audit_record(&normalized, tool, "Deny");
             return Decision::Deny;
         }
-        if self.cache.is_approved(&normalized) {
-            self.audit_record(&normalized, tool, "Allow");
-            return Decision::Allow;
+        match self.policy.decide(&normalized) {
+            Decision::Allow => {
+                self.audit_record(&normalized, tool, "Allow");
+                Decision::Allow
+            }
+            Decision::Deny => {
+                self.audit_record(&normalized, tool, "Deny");
+                Decision::Deny
+            }
+            Decision::Prompt => {
+                if self.cache.is_approved(&normalized) {
+                    self.audit_record(&normalized, tool, "Allow");
+                    Decision::Allow
+                } else {
+                    Decision::Prompt
+                }
+            }
         }
-        let decision = self.policy.decide(&normalized);
-        match decision {
-            Decision::Allow => self.audit_record(&normalized, tool, "Allow"),
-            Decision::Deny => self.audit_record(&normalized, tool, "Deny"),
-            Decision::Prompt => {}
-        }
-        decision
     }
 
     /// Approve `host` for the rest of the session (one-shot). Audit log gets
@@ -1138,6 +1146,60 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_policy_deny_overrides_prior_session_approval() {
+        let dir = tempdir().expect("tempdir");
+        let auditor = NetworkAuditor::new(dir.path().join("audit.log"), true);
+        let mk_audited = |default, allow, deny| {
+            let mut p = mk(default, allow, deny);
+            p.audit = true;
+            p
+        };
+        let decider =
+            NetworkPolicyDecider::new(mk_audited(Decision::Prompt, &[], &[]), Some(auditor));
+        decider.approve_session("sub.example.com", "fetch_url");
+        assert_eq!(
+            decider.evaluate("sub.example.com", "fetch_url"),
+            Decision::Allow
+        );
+
+        let exact_denied =
+            decider.with_policy_refreshed(mk_audited(Decision::Prompt, &[], &["sub.example.com"]));
+        assert_eq!(
+            exact_denied.evaluate("sub.example.com", "fetch_url"),
+            Decision::Deny
+        );
+
+        let wildcard_denied =
+            decider.with_policy_refreshed(mk_audited(Decision::Prompt, &[], &[".example.com"]));
+        assert_eq!(
+            wildcard_denied.evaluate("sub.example.com", "fetch_url"),
+            Decision::Deny
+        );
+
+        let default_denied = decider.with_policy_refreshed(mk_audited(Decision::Deny, &[], &[]));
+        assert_eq!(
+            default_denied.evaluate("sub.example.com", "fetch_url"),
+            Decision::Deny
+        );
+
+        let body = std::fs::read_to_string(dir.path().join("audit.log")).expect("read");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[2..].iter().all(|line| line.ends_with("Deny")));
+    }
+
+    #[test]
+    fn approve_persistent_does_not_override_active_deny_rule() {
+        let mut decider =
+            NetworkPolicyDecider::new(mk(Decision::Prompt, &[], &[".example.com"]), None);
+        decider.approve_persistent("sub.example.com", "fetch_url");
+        assert_eq!(
+            decider.evaluate("sub.example.com", "fetch_url"),
+            Decision::Deny
+        );
+    }
+
+    #[test]
     fn refreshed_policy_keeps_the_authority_marking() {
         let decider =
             NetworkPolicyDecider::new(mk(Decision::Deny, &[], &[]), None).with_authoritative();
@@ -1288,7 +1350,7 @@ mod tests {
                 .iter()
                 .any(|h| h == "api.example.com")
         );
-        // And the session cache also got updated, so fresh evaluate returns Allow.
+        assert!(decider.cache().is_approved("api.example.com"));
         assert_eq!(
             decider.evaluate("api.example.com", "fetch_url"),
             Decision::Allow

@@ -32,11 +32,19 @@ Concretely:
   arrive this way. Each delta is delivered exactly once (`/cache stats` shows
   `Context updates: N`).
 - **Tool steps end on the tool result.** The Engine adds no status text between a
-  tool result and the next model step. The context figure arrives once per user
-  turn in `<turn_meta>`. A `[harness]` notice is an ordinary history append. One
+  tool result and the next model step. Each new user turn carries an estimate
+  of context use and remaining input space in `<turn_meta>`, alongside reported
+  tokens for this session, estimated cost and any active goal token budget.
+  These figures describe the start of the turn. The cost uses prices recorded
+  when requests ran. It reads `unknown` if the receipts don't cover the
+  reported usage in a common currency. A `[harness]` notice is an ordinary history append. One
   is sent when the active provider starts rate limiting. It states when it
-  expires, and another follows only if the limits outlast that time. One is sent
-  when context first passes half the window. Chats without tools get neither.
+  expires, and another follows only if the limits outlast that time. An early
+  warning appears at 90% of the automatic compaction threshold, or sooner
+  when pruning is available and context reaches half the window. If a single
+  result crosses the compaction threshold, compaction can run before the
+  model sees a warning. There is at
+  most one such warning in the retained history. Chats without tools get neither.
   One exception is not saved: after a reply that holds only reasoning, a retry
   can carry a short nudge. It rides that request alone and is logged as a
   request receipt. Version 0.10.5 instead added a `[harness]` line to every
@@ -108,11 +116,12 @@ requests follow.
   tool list when context passed half the window, which re-pinned the whole
   prefix even when nothing was pruned (#7810).
 - The model hears about the tool from tool discovery and from one `[harness]`
-  notice when context first passes half the window. The base prompt does not
+  notice when context reaches half the window or nears compaction. The base prompt does not
   mention it.
 
 To guarantee that the model cannot rewrite history, turn the tool off. This also
-removes the notice. See [Turn off `prune_context`](CONFIGURATION.md#turn-off-prune_context).
+removes the pruning suggestion. The compaction warning can still appear.
+See [Turn off `prune_context`](CONFIGURATION.md#turn-off-prune_context).
 
 ## Compaction summary requests
 

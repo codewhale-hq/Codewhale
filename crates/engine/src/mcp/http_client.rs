@@ -382,6 +382,13 @@ impl McpHttpClient {
         self.mcp_auth.workspace_generation
     }
 
+    pub(super) fn sign_in(&self) -> Option<u64> {
+        self.mcp_auth
+            .oauth
+            .as_ref()
+            .map(oauth::McpOAuthRuntime::sign_in)
+    }
+
     /// Bind the server's request-time credentials to its guarded HTTP session.
     pub(super) fn with_mcp_auth(mut self, auth: McpHttpAuth) -> Self {
         self.mcp_auth = auth;

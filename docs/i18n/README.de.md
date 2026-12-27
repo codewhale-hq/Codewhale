@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ Wähle in der Desktop-App den Ordner, in dem du arbeiten willst, wähle Trust fo
 Im Terminal:
 
 1. Committe oder stashe deine Arbeit und starte `codewhale` im Wurzelverzeichnis eines Git-Repositories.
-2. Rufe `/provider` auf (oder drücke `F3`), wähle einen Anbieter, füge deinen API-Schlüssel ein und wähle ein Modell. DeepSeek ist die Voreinstellung; ist kein Schlüssel eingerichtet und ein lokaler Ollama-Server antwortet, bietet Codewhale beim ersten Prompt dessen Modelle an.
+2. Rufe `/connect` auf, um dich bei Codewhale anzumelden, ein vorhandenes Konto oder einen vorhandenen API-Schlüssel zu nutzen oder ein Modell auf diesem Computer zu verwenden. Später änderst du das mit `/provider` oder `F3`.
 3. Gib eine Aufgabe ein:
 
 ```text
@@ -101,7 +101,7 @@ Aggregierte Telemetrie ist standardmäßig aktiv (Version, Betriebssystem, Sitzu
 codewhale config set telemetry false
 ```
 
-Beim Start prüft Codewhale außerdem GitHub auf neue Releases (`CODEWHALE_NO_UPDATE_CHECK=1` zum Überspringen) und aktualisiert alle 24 Stunden den öffentlichen `models.dev`-Modellkatalog (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` oder `[catalog] auto_refresh = false` zum Überspringen; in CI und bei `DO_NOT_TRACK` automatisch unterdrückt). Details: [Autorisierungsreihenfolge](../AUTHORIZATION_ORDER.md), [Sandboxing](../SANDBOX.md) und [Telemetrie](../TELEMETRY.md).
+Beim Start prüft Codewhale außerdem GitHub auf neue Releases (`CODEWHALE_NO_UPDATE_CHECK=1` zum Überspringen) und sucht etwa stündlich bei `codewhale.net` nach neuen Modellen, oder bei `models.dev`, wenn dort keine Antwort kommt (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` oder `[catalog] auto_refresh = false` zum Überspringen; in CI und bei `DO_NOT_TRACK` automatisch unterdrückt). Details: [Autorisierungsreihenfolge](../AUTHORIZATION_ORDER.md), [Sandboxing](../SANDBOX.md) und [Telemetrie](../TELEMETRY.md).
 
 ## Dokumentation
 

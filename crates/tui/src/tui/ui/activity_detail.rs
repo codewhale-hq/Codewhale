@@ -11,7 +11,7 @@ use crate::tui::app::App;
 use crate::tui::context_menu::ContextMenuEntry;
 use crate::tui::footer_ui::one_line_summary;
 use crate::tui::history::text::{history_cell_to_clipboard_text, history_cell_to_text};
-use crate::tui::history::{HistoryCell, ToolCell, ToolStatus, tool_status_label};
+use crate::tui::history::{HistoryCell, NoticeKind, ToolCell, ToolStatus, tool_status_label};
 use crate::tui::pager::{PagerPage, PagerView};
 use crate::tui::views::ContextMenuAction;
 use codewhale_localization::{MessageId, tr};
@@ -224,6 +224,8 @@ fn activity_cell_label(app: &App, cell_index: usize, cell: &HistoryCell) -> Stri
     match cell {
         HistoryCell::Thinking { .. } => "thinking".to_string(),
         HistoryCell::Error { .. } => "error".to_string(),
+        HistoryCell::Notice(notice) if notice.kind == NoticeKind::Error => "error".to_string(),
+        HistoryCell::Notice(_) => "message".to_string(),
         HistoryCell::SubAgent(_) => "sub-agent".to_string(),
         HistoryCell::Tool(ToolCell::Generic(generic)) => {
             crate::tui::widgets::tool_card::tool_activity_label_for_name(
@@ -379,8 +381,9 @@ pub(crate) fn open_details_pager_for_cell(app: &mut App, cell_index: usize) -> b
         HistoryCell::User { .. } => "You".to_string(),
         HistoryCell::Answer { .. } => "Your answer".to_string(),
         HistoryCell::Assistant { .. } => "Assistant".to_string(),
-        HistoryCell::System { .. } => "Note".to_string(),
-        HistoryCell::Error { .. } => "Error".to_string(),
+        HistoryCell::System { .. } => NoticeKind::Information.word(app.ui_locale).into_owned(),
+        HistoryCell::Error { .. } => NoticeKind::Error.word(app.ui_locale).into_owned(),
+        HistoryCell::Notice(notice) => notice.kind.word(app.ui_locale).into_owned(),
         HistoryCell::Thinking { .. } => "Reasoning".to_string(),
         HistoryCell::Tool(_) => "Message".to_string(),
         HistoryCell::SubAgent(_) => "Sub-agent".to_string(),
@@ -434,8 +437,9 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
         HistoryCell::User { .. } => "You".to_string(),
         HistoryCell::Answer { .. } => "Your answer".to_string(),
         HistoryCell::Assistant { .. } => "Assistant".to_string(),
-        HistoryCell::System { .. } => "Note".to_string(),
-        HistoryCell::Error { .. } => "Error".to_string(),
+        HistoryCell::System { .. } => NoticeKind::Information.word(app.ui_locale).into_owned(),
+        HistoryCell::Error { .. } => NoticeKind::Error.word(app.ui_locale).into_owned(),
+        HistoryCell::Notice(notice) => notice.kind.word(app.ui_locale).into_owned(),
         HistoryCell::Thinking { .. } => "Reasoning".to_string(),
         HistoryCell::Tool(_) => "Tool".to_string(),
         HistoryCell::SubAgent(_) => "Sub-agent".to_string(),
@@ -658,7 +662,7 @@ pub(crate) fn detail_target_label(app: &App, cell_index: usize) -> Option<String
             ),
         ),
         HistoryCell::SubAgent(_) => Some("sub-agent".to_string()),
-        HistoryCell::Error { .. } => Some("full error message".to_string()),
+        cell if cell.reports_failure() => Some("full error message".to_string()),
         _ => None,
     }
 }
@@ -970,6 +974,7 @@ fn turn_full_conversation_lines(app: &App, start: usize, end: usize) -> Vec<Stri
             HistoryCell::Error { .. } => "[!]".to_string(),
             HistoryCell::Automation(_) => "[⏱]".to_string(),
             HistoryCell::ApprovalReceipt(_) => "[✓]".to_string(),
+            HistoryCell::Notice(notice) => format!("[{}]", notice.kind.glyph()),
             HistoryCell::System { .. } | HistoryCell::ArchivedContext { .. } => "[i]".to_string(),
         };
         if !out.is_empty() {
@@ -1133,7 +1138,7 @@ fn selected_item_context_line(app: &App) -> Option<String> {
             )
             .footer_chord,
         );
-        if matches!(cell, HistoryCell::Error { .. }) {
+        if cell.reports_failure() {
             format!(" · {details} opens the full error")
         } else {
             format!(" · {details} opens its raw detail")
@@ -1213,9 +1218,7 @@ fn turn_timeline_lines(app: &App, start: usize, end: usize) -> Vec<String> {
                 let (kind, summary) = timeline_tool_summary(app, idx, tool);
                 let duration = tool_duration_for_activity(tool)
                     .map(codewhale_command_contract::elapsed::format_elapsed_ms);
-                let status = tool
-                    .status()
-                    .map(|status| tool_status_label(status, app.ui_locale));
+                let status = tool.timeline_status(app.ui_locale);
                 let actions = timeline_cell_actions(app, idx, cell);
                 rows.push(timeline_row(
                     kind,
@@ -1255,6 +1258,14 @@ fn turn_timeline_lines(app: &App, start: usize, end: usize) -> Vec<String> {
             HistoryCell::ApprovalReceipt(cell) => {
                 let summary = one_line_summary(&cell.plain_summary(), 96);
                 rows.push(timeline_row("approval", &summary, None, None, &[]));
+            }
+            HistoryCell::Notice(notice) => {
+                let kind = match notice.kind {
+                    NoticeKind::Error => "error",
+                    _ => "system note",
+                };
+                let summary = one_line_summary(&notice.source_text(), 96);
+                rows.push(timeline_row(kind, &summary, None, None, &[]));
             }
             HistoryCell::System { content }
             | HistoryCell::ArchivedContext {
@@ -1387,7 +1398,7 @@ fn timeline_cell_actions(app: &App, idx: usize, cell: &HistoryCell) -> Vec<Strin
             );
         if is_diff {
             actions.push(format!("{details} diff"));
-        } else if matches!(cell, HistoryCell::Error { .. }) {
+        } else if cell.reports_failure() {
             actions.push(format!("{details} full error"));
         } else {
             actions.push(format!("{details} raw detail"));

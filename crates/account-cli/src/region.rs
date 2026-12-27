@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum ComputeRegion {
+pub enum ComputeRegion {
     #[value(help = "The United States")]
     Us,
     #[value(help = "The EU or the UK")]
@@ -19,7 +19,7 @@ impl ComputeRegion {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(super) fn id(self) -> &'static str {
         match self {
             Self::Us => "us",
             Self::Eu => "eu",

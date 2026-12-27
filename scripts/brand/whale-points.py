@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derive the pet body (`crates/tui/src/tui/ambient_life/whale-points.tsv`).
+"""Derive the pet body (`crates/tui-support/src/whale-points.tsv`).
 
     python3 scripts/brand/whale-points.py            # rewrite the point cloud
     python3 scripts/brand/whale-points.py --check     # exit 1 if it drifted
@@ -42,7 +42,7 @@ except ImportError:
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SHEET = ROOT / "brand" / "codewhalemarkfinal.png"
-OUT = ROOT / "crates" / "tui" / "src" / "tui" / "ambient_life" / "whale-points.tsv"
+OUT = ROOT / "crates" / "tui-support" / "src" / "whale-points.tsv"
 
 # `pet-native.js` rejects any body that is not exactly 980 x 2 finite points in
 # [-1, 1]; the sim, the served TSV and the desktop client must agree on a count.

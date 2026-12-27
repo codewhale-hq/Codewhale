@@ -1,11 +1,12 @@
 use codewhale_runtime::config::SearchProvider;
 
 use super::{
-    BAIDU_ENDPOINT, BAIDU_HTML_ENDPOINT, BING_ENDPOINT, BOCHA_ENDPOINT, DEEPSEEK_ENDPOINT,
-    DUCKDUCKGO_ENDPOINT, FIRECRAWL_ENDPOINT, METASO_ENDPOINT, SEARCHAPI_ENDPOINT, SERPLY_ENDPOINT,
-    SOFYA_ENDPOINT, TAVILY_ENDPOINT, VOLCENGINE_RESPONSES_ENDPOINT, configured_search_base_url,
-    olostep, specstream,
+    BAIDU_ENDPOINT, BAIDU_HTML_ENDPOINT, BING_ENDPOINT, BOCHA_ENDPOINT, DUCKDUCKGO_ENDPOINT,
+    FIRECRAWL_ENDPOINT, METASO_ENDPOINT, SEARCHAPI_ENDPOINT, SERPLY_ENDPOINT, SOFYA_ENDPOINT,
+    TAVILY_ENDPOINT, VOLCENGINE_RESPONSES_ENDPOINT, configured_search_base_url, olostep,
+    specstream, tinyfish,
 };
+use crate::tools::web::deepseek::SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT;
 
 /// Credential-free endpoint selected for an explicit doctor reachability
 /// probe. The ordinary search request builders remain the source of truth for
@@ -70,6 +71,7 @@ pub fn search_probe_target(
         SearchProvider::DeepSeek => (DEEPSEEK_ENDPOINT, false),
         SearchProvider::SearchApi => (SEARCHAPI_ENDPOINT, false),
         SearchProvider::SpecStream => (specstream::ENDPOINT, false),
+        SearchProvider::TinyFish => (tinyfish::ENDPOINT, false),
         SearchProvider::Olostep => (olostep::ENDPOINT, false),
     };
 
@@ -93,4 +95,96 @@ pub fn search_probe_target(
         .to_string();
 
     Ok(SearchProbeTarget { url, host })
+}
+
+#[cfg(test)]
+mod tests {
+    use codewhale_runtime::config::SearchProvider;
+
+    use super::{SearchProbeTargetError, search_probe_target};
+
+    #[test]
+    fn doctor_search_probe_targets_cover_every_builtin_provider() {
+        let cases = [
+            (SearchProvider::Bing, "https://www.bing.com/search"),
+            (
+                SearchProvider::DuckDuckGo,
+                "https://html.duckduckgo.com/html/",
+            ),
+            (
+                SearchProvider::Firecrawl,
+                "https://api.firecrawl.dev/v2/search",
+            ),
+            (SearchProvider::Tavily, "https://api.tavily.com/search"),
+            (
+                SearchProvider::Bocha,
+                "https://api.bochaai.com/v1/web-search",
+            ),
+            (SearchProvider::Metaso, "https://metaso.cn/api/v1"),
+            (
+                SearchProvider::Baidu,
+                "https://qianfan.baidubce.com/v2/ai_search/web_search",
+            ),
+            (SearchProvider::BaiduHtml, "https://www.baidu.com/s"),
+            (
+                SearchProvider::Volcengine,
+                "https://ark.cn-beijing.volces.com/api/v3/responses",
+            ),
+            (SearchProvider::Sofya, "https://sofya.co/v1/search"),
+            (SearchProvider::Serply, "https://api.serply.io/v1/search"),
+            (
+                SearchProvider::DeepSeek,
+                "https://api.deepseek.com/v1/tools/search",
+            ),
+            (
+                SearchProvider::SearchApi,
+                "https://www.searchapi.io/api/v1/search",
+            ),
+            (
+                SearchProvider::SpecStream,
+                "https://api.specstream.ai/v1/web-search",
+            ),
+            (SearchProvider::TinyFish, "https://api.search.tinyfish.ai/"),
+            (
+                SearchProvider::Olostep,
+                "https://api.olostep.com/v1/searches",
+            ),
+        ];
+
+        for (provider, expected) in cases {
+            let target = search_probe_target(provider, None).expect("built-in target");
+            assert_eq!(target.url.as_str(), expected, "{provider:?}");
+            assert_eq!(target.host, target.url.host_str().unwrap(), "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn doctor_search_probe_strips_every_secret_capable_custom_url_component() {
+        let target = search_probe_target(
+            SearchProvider::Searxng,
+            Some(
+                "https://URL-USER:URL-PASSWORD@search.example:8443/private/URL-PATH?URL-QUERY=secret#URL-FRAGMENT",
+            ),
+        )
+        .expect("credential-free target");
+
+        assert_eq!(target.url.as_str(), "https://search.example:8443/");
+        assert_eq!(target.host, "search.example");
+    }
+
+    #[test]
+    fn doctor_search_probe_rejects_configuration_that_runtime_cannot_use() {
+        assert_eq!(
+            search_probe_target(SearchProvider::Searxng, None),
+            Err(SearchProbeTargetError::Missing)
+        );
+        assert_eq!(
+            search_probe_target(SearchProvider::Tavily, Some("https://ignored.example")),
+            Err(SearchProbeTargetError::Unsupported)
+        );
+        assert_eq!(
+            search_probe_target(SearchProvider::DuckDuckGo, Some("file:///tmp/search")),
+            Err(SearchProbeTargetError::Invalid)
+        );
+    }
 }

@@ -25,6 +25,9 @@
 //! — probing a binary involves a `Command::output` per candidate and
 //! we'd rather not pay that on every model turn.
 
+mod git_fetch;
+mod git_work_tree;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -1291,7 +1294,9 @@ impl Git {
         ("protocol.ext.allow", "never"),
     ];
 
-    pub const REVIEW_BASE_CONFIG: [(&'static str, &'static str); 10] = [
+    pub const REVIEW_BASE_CONFIG: [(&'static str, &'static str); 14] = [
+        ("safe.bareRepository", "explicit"),
+        ("submodule.recurse", "false"),
         ("core.fsmonitor", "false"),
         (
             "core.hooksPath",
@@ -1301,20 +1306,24 @@ impl Git {
         ("diff.ignoreSubmodules", "dirty"),
         ("status.submoduleSummary", "false"),
         ("log.showSignature", "false"),
+        ("maintenance.auto", "false"),
+        ("gc.auto", "0"),
         ("gpg.program", Self::INERT_HELPER),
         ("gpg.openpgp.program", Self::INERT_HELPER),
         ("gpg.x509.program", Self::INERT_HELPER),
         ("gpg.ssh.program", Self::INERT_HELPER),
     ];
 
-    /// Construct a read-only review command with content conversion disabled.
+    /// Construct a read-only review command with content conversion and every
+    /// hook disabled, including hooks defined in the user's own settings.
     /// Review callers also pass [`Self::REVIEW_DIFF_ARGS`] for diffs.
     /// Configured filters otherwise execute even when those flags are present.
     pub fn review_command(workspace: &Path) -> anyhow::Result<Command> {
+        let settings = git_work_tree::checked_settings(workspace)?;
         let overrides = Self::READ_ONLY_CONFIG
             .iter()
             .map(|(key, value)| ((*key).to_string(), *value))
-            .chain(Self::review_filter_overrides(workspace)?)
+            .chain(Self::filter_overrides(&settings, false)?)
             .collect();
         Self::with_filter_overrides(workspace, overrides)
     }
@@ -1322,9 +1331,9 @@ impl Git {
     /// Returns `git status --ignore-submodules=dirty`; callers append output
     /// options and pathspecs. Like [`Self::review_command`] it keeps the
     /// user's own global or system filters (such as Git LFS) working and
-    /// neutralizes only repository-controlled filter drivers. Every driver is
-    /// neutralized if the scoped probe fails, or if repository config selects
-    /// a program for the user's own Git LFS filter to start.
+    /// neutralizes only repository-controlled filter drivers and hook
+    /// settings. Every one is neutralized if repository config selects a
+    /// program for the user's own Git LFS filter to start.
     pub fn status_command(workspace: &Path) -> anyhow::Result<Command> {
         let mut command = Self::workspace_command(workspace)?;
         command.args(["status", "--ignore-submodules=dirty"]);
@@ -1332,16 +1341,23 @@ impl Git {
     }
 
     pub fn workspace_command(workspace: &Path) -> anyhow::Result<Command> {
-        let overrides = match Self::filter_overrides(workspace, true) {
-            Ok(overrides) => overrides,
-            Err(_) => Self::review_filter_overrides(workspace)?,
-        };
+        let settings = git_work_tree::checked_settings(workspace)?;
+        let overrides = Self::filter_overrides(&settings, true)?;
         Self::with_filter_overrides(workspace, overrides)
     }
 
-    fn with_filter_overrides(
+    /// Git in `folder`, ready for a `fetch` from `remote`. Of the settings
+    /// the repository brings, only those a fetch needs apply; the user's own
+    /// global and system settings all do. A remote that is a folder on this
+    /// computer must lie in `workspace` or in the repository itself.
+    pub fn fetch_command(workspace: &Path, folder: &Path, remote: &str) -> anyhow::Result<Command> {
+        let overrides = git_fetch::checked_overrides(workspace, folder, remote)?;
+        Self::with_filter_overrides(folder, overrides)
+    }
+
+    fn with_filter_overrides<V: AsRef<std::ffi::OsStr>>(
         workspace: &Path,
-        overrides: Vec<(String, &'static str)>,
+        overrides: Vec<(String, V)>,
     ) -> anyhow::Result<Command> {
         let mut command = Self::review_base(workspace)?;
         let mut count = Self::REVIEW_BASE_CONFIG.len();
@@ -1356,17 +1372,19 @@ impl Git {
         Ok(command)
     }
 
-    /// Git with fsmonitor, hooks, lazy fetch, replace objects, path quoting
-    /// and signature verification (including every signature program)
-    /// disabled, running in `workspace`, and submodule dirty checks off by
+    /// Git with fsmonitor, hook files, automatic maintenance, lazy fetch,
+    /// replace objects, path quoting, repositories without a `.git` entry, and signature verification
+    /// (including every signature program) disabled, running in `workspace`, and submodule dirty checks off by
     /// default. That default is only a config value: a tracked `.gitmodules`
     /// `ignore` entry takes precedence over it, so every `status` or `diff`
     /// also passes `--ignore-submodules=dirty` on its own command line
     /// ([`Self::REVIEW_DIFF_ARGS`] carries it for diffs). Filter and merge
-    /// drivers defined in repository config are neutralized only by
+    /// drivers and hooks defined in repository config are neutralized only by
     /// [`Self::review_command`],
-    /// [`Self::status_command`] and [`Self::workspace_command`]; filters from
-    /// the user's global or system config are left alone by the last two.
+    /// [`Self::status_command`] and [`Self::workspace_command`]; filters and
+    /// hooks from the user's global or system config are left alone by the last two. The
+    /// same three also refuse a repository that reaches into files elsewhere
+    /// on the computer; this command does not check.
     pub fn review_base(workspace: &Path) -> anyhow::Result<Command> {
         use anyhow::Context;
 
@@ -1441,46 +1459,18 @@ impl Git {
         Ok(command)
     }
 
-    /// Config overrides (`key`, `value`) that neutralize every clean, smudge and
-    /// process filter driver and every merge driver configured for the repository at `workspace`. Callers
-    /// apply them through `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`.
-    pub fn review_filter_overrides(
-        workspace: &Path,
-    ) -> anyhow::Result<Vec<(String, &'static str)>> {
-        Self::filter_overrides(workspace, false)
-    }
-
+    /// Config overrides (`key`, `value`) that neutralize every program and
+    /// outside attributes file configured for the repository at `workspace`,
+    /// for a shell read that applies them through
+    /// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`.
     pub fn review_shell_config_overrides(
         workspace: &Path,
     ) -> anyhow::Result<Vec<(String, &'static str)>> {
-        use anyhow::{Context, bail};
+        use anyhow::Context;
 
-        let mut command = Self::review_base(workspace)?;
-        command.args([
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            r"^(filter\..*\.(clean|smudge|process|required)|diff\..*\.(command|textconv)|merge\..*\.driver|gpg\..*\.program|credential\..*\.helper)$",
-        ]);
-        let output =
-            run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
-                .context("Failed to inspect Git review configuration")?;
-        let no_matches =
-            output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty();
-        if (!output.status.success() && !no_matches)
-            || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0]))
-        {
-            bail!("Cannot safely inspect Git review configuration");
-        }
         let mut overrides = std::collections::BTreeMap::<String, &'static str>::new();
-        for field in output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|field| !field.is_empty())
-        {
-            let key =
-                std::str::from_utf8(field).context("Git review config key is not valid UTF-8")?;
+        for setting in git_work_tree::checked_settings(workspace)? {
+            let key = setting.key;
             let lower = key.to_ascii_lowercase();
             if lower.starts_with("filter.") {
                 let (driver, _) = key
@@ -1490,27 +1480,34 @@ impl Git {
                 overrides.insert(format!("{driver}.smudge"), "");
                 overrides.insert(format!("{driver}.process"), "");
                 overrides.insert(format!("{driver}.required"), "false");
-            } else if lower.starts_with("diff.") || lower.starts_with("credential.") {
-                overrides.insert(key.to_string(), "");
+            } else if lower.starts_with("diff.")
+                || lower.starts_with("credential.")
+                || lower == "core.attributesfile"
+            {
+                overrides.insert(key, "");
             } else if lower.starts_with("gpg.") || lower.starts_with("merge.") {
-                overrides.insert(key.to_string(), Self::INERT_HELPER);
+                overrides.insert(key, Self::INERT_HELPER);
+            } else if lower.starts_with("hook.") {
+                let (hook, _) = key.rsplit_once('.').context("Invalid Git hook key")?;
+                overrides.insert(format!("{hook}.enabled"), "false");
             }
         }
         Ok(overrides.into_iter().collect())
     }
 
     pub fn defines_repository_filters(workspace: &Path) -> anyhow::Result<bool> {
-        let drivers = Self::repository_drivers(workspace, true)?;
+        let settings = git_work_tree::checked_settings(workspace)?;
+        let drivers = Self::repository_drivers(&settings, true)?;
         Ok(drivers.lfs_programs || !drivers.filters.is_empty())
     }
 
     fn filter_overrides(
-        workspace: &Path,
+        settings: &[git_work_tree::Setting],
         repository_only: bool,
     ) -> anyhow::Result<Vec<(String, &'static str)>> {
-        let mut drivers = Self::repository_drivers(workspace, repository_only)?;
+        let mut drivers = Self::repository_drivers(settings, repository_only)?;
         if repository_only && drivers.lfs_programs {
-            drivers = Self::repository_drivers(workspace, false)?;
+            drivers = Self::repository_drivers(settings, false)?;
         }
         Ok(drivers
             .filters
@@ -1569,63 +1566,36 @@ impl Git {
     }
 
     fn repository_drivers(
-        workspace: &Path,
+        settings: &[git_work_tree::Setting],
         repository_only: bool,
     ) -> anyhow::Result<RepositoryDrivers> {
-        use anyhow::{Context, bail};
+        use anyhow::Context;
 
-        let mut command = Self::review_base(workspace)?;
-        command.arg("config");
-        if repository_only {
-            command.arg("--show-scope");
-        }
-        command.args([
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|lfs\..*|credential\.(.*\.)?helper|core\.(askpass|sshcommand|gitproxy))$",
-        ]);
-        let output =
-            run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
-                .context("Failed to inspect Git review filters")?;
-        let no_filters =
-            output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty();
-        if (!output.status.success() && !no_filters)
-            || (!output.stdout.is_empty() && !output.stdout.ends_with(&[0]))
-        {
-            bail!("Cannot safely inspect Git review configuration");
-        }
         let mut drivers = RepositoryDrivers::default();
-        let mut fields = output
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|field| !field.is_empty());
-        while let Some(field) = fields.next() {
-            let key = if repository_only {
-                let key = fields
-                    .next()
-                    .context("Git review filter scope has no key")?;
-                if matches!(field, b"global" | b"system") {
-                    continue;
-                }
-                key
-            } else {
-                field
-            };
-            let key =
-                std::str::from_utf8(key).context("Git review filter name is not valid UTF-8")?;
+        for setting in settings {
+            if repository_only && !setting.repository {
+                continue;
+            }
+            let key = &setting.key;
             let lower = key.to_ascii_lowercase();
             if lower.starts_with("merge.") {
-                drivers.helpers.insert(key.to_string(), Self::INERT_HELPER);
+                drivers.helpers.insert(key.clone(), Self::INERT_HELPER);
+            } else if lower.starts_with("hook.") {
+                let (hook, _) = key.rsplit_once('.').context("Invalid Git hook key")?;
+                drivers.helpers.insert(format!("{hook}.enabled"), "false");
             } else if lower.starts_with("lfs.") {
                 drivers.lfs_programs |= !Self::lfs_key_is_plain_value(key);
             } else if lower.starts_with("credential.") {
                 drivers.helpers.insert("credential.helper".to_string(), "");
+            } else if lower == "core.attributesfile" {
+                if setting.repository {
+                    drivers.helpers.insert(key.clone(), "");
+                }
             } else if lower == "core.gitproxy" {
-                drivers.helpers.insert(key.to_string(), "none");
-            } else if lower.starts_with("core.") {
-                drivers.helpers.insert(key.to_string(), Self::INERT_HELPER);
-            } else {
+                drivers.helpers.insert(key.clone(), "none");
+            } else if lower == "core.askpass" || lower == "core.sshcommand" {
+                drivers.helpers.insert(key.clone(), Self::INERT_HELPER);
+            } else if lower.starts_with("filter.") {
                 let (driver, _) = key
                     .rsplit_once('.')
                     .context("Invalid Git review filter key")?;

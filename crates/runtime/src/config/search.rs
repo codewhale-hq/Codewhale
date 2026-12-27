@@ -79,6 +79,17 @@ pub enum SearchProvider {
     /// `SPECSTREAM_API_KEY` env var when `[search] api_key` is not set.
     #[serde(rename = "specstream", alias = "spec-stream", alias = "spec_stream")]
     SpecStream,
+    /// TinySearch, TinyFish's web search API for agents
+    /// (<https://docs.tinyfish.ai>). Requires api_key; returns ranked results
+    /// with snippets. Falls back to the `TINYFISH_API_KEY` env var when
+    /// `[search] api_key` is not set.
+    #[serde(
+        rename = "tinyfish",
+        alias = "tiny-fish",
+        alias = "tiny_fish",
+        alias = "tinysearch"
+    )]
+    TinyFish,
     /// Olostep web search API (<https://docs.olostep.com/features/search>).
     /// Requires api_key; returns ranked links with titles and descriptions.
     /// Falls back to the `OLOSTEP_API_KEY` env var when `[search] api_key` is
@@ -108,6 +119,7 @@ impl SearchProvider {
             "deepseek" | "deep-seek" | "deepseek-search" => Some(Self::DeepSeek),
             "searchapi" | "search-api" | "search_api" => Some(Self::SearchApi),
             "specstream" | "spec-stream" | "spec_stream" => Some(Self::SpecStream),
+            "tinyfish" | "tiny-fish" | "tiny_fish" | "tinysearch" => Some(Self::TinyFish),
             "olostep" => Some(Self::Olostep),
             _ => None,
         }
@@ -131,13 +143,14 @@ impl SearchProvider {
             Self::DeepSeek => "deepseek",
             Self::SearchApi => "searchapi",
             Self::SpecStream => "specstream",
+            Self::TinyFish => "tinyfish",
             Self::Olostep => "olostep",
         }
     }
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, olostep"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish, olostep"
     }
 }
 
@@ -238,12 +251,13 @@ pub struct SearchConfig {
     /// SearXNG instance root or `/search` endpoint.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, or Olostep.
+    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, TinyFish, or Olostep.
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY` env var.
     /// Serply also falls back to the `SERPLY_API_KEY` env var.
     /// SearchApi also falls back to the `SEARCHAPI_API_KEY` env var.
     /// SpecStream also falls back to the `SPECSTREAM_API_KEY` env var.
+    /// TinyFish also falls back to the `TINYFISH_API_KEY` env var.
     /// Olostep also falls back to the `OLOSTEP_API_KEY` env var.
     /// Volcengine also falls back to `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY` env vars.
     ///
@@ -373,6 +387,7 @@ impl SearchProvider {
             Self::DeepSeek => "DeepSeek",
             Self::SearchApi => "SearchApi",
             Self::SpecStream => "SpecStream",
+            Self::TinyFish => "TinyFish",
             Self::Olostep => "Olostep",
         }
     }
@@ -399,6 +414,7 @@ impl SearchProvider {
             Self::Serply => &["SERPLY_API_KEY"],
             Self::SearchApi => &["SEARCHAPI_API_KEY"],
             Self::SpecStream => &["SPECSTREAM_API_KEY"],
+            Self::TinyFish => &["TINYFISH_API_KEY"],
             Self::Olostep => &["OLOSTEP_API_KEY"],
             Self::DeepSeek => &["DEEPSEEK_API_KEY"],
             _ => &[],
@@ -415,7 +431,7 @@ pub struct SearchProviderOption {
     pub keyless: bool,
 }
 
-const KEYED_PROVIDER_ORDER: [SearchProvider; 11] = [
+const KEYED_PROVIDER_ORDER: [SearchProvider; 12] = [
     SearchProvider::Tavily,
     SearchProvider::Bocha,
     SearchProvider::Metaso,
@@ -426,6 +442,7 @@ const KEYED_PROVIDER_ORDER: [SearchProvider; 11] = [
     SearchProvider::DeepSeek,
     SearchProvider::SearchApi,
     SearchProvider::SpecStream,
+    SearchProvider::TinyFish,
     SearchProvider::Olostep,
 ];
 
@@ -739,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn specstream_is_the_last_keyed_choice_and_never_the_default() {
+    fn specstream_is_a_keyed_choice_and_never_the_default() {
         assert_eq!(SearchProvider::default(), SearchProvider::Firecrawl);
         assert!(KEYED_PROVIDER_ORDER.contains(&SearchProvider::SpecStream));
         assert!(!SearchProvider::SpecStream.is_keyless());
@@ -758,6 +775,64 @@ mod tests {
     fn a_specstream_key_alone_does_not_select_specstream() {
         with_search_consent_env(&[], || {
             let _key = EnvVarGuard::set("SPECSTREAM_API_KEY", "synthetic-specstream-key");
+            assert_eq!(
+                Config::default().search_provider_resolution().provider,
+                SearchProvider::Firecrawl
+            );
+        });
+    }
+
+    #[test]
+    fn tinyfish_search_provider_parses_aliases_and_round_trips() {
+        for value in [
+            "tinyfish",
+            "TinyFish",
+            "tiny-fish",
+            "tiny_fish",
+            "tinysearch",
+        ] {
+            assert_eq!(
+                SearchProvider::parse(value),
+                Some(SearchProvider::TinyFish),
+                "{value}"
+            );
+        }
+        assert_eq!(SearchProvider::TinyFish.as_str(), "tinyfish");
+        let json = serde_json::to_string(&SearchProvider::TinyFish).expect("serialize");
+        assert_eq!(json, "\"tinyfish\"");
+        let config: Config = toml::from_str(
+            r#"
+            [search]
+            provider = "tinysearch"
+            "#,
+        )
+        .expect("tinyfish search config");
+        assert_eq!(
+            config.search.and_then(|search| search.provider),
+            Some(SearchProvider::TinyFish)
+        );
+    }
+
+    #[test]
+    fn tinyfish_follows_the_older_keyed_choices_and_is_never_the_default() {
+        assert_eq!(
+            KEYED_PROVIDER_ORDER[KEYED_PROVIDER_ORDER.len() - 2],
+            SearchProvider::TinyFish
+        );
+        assert!(!SearchProvider::TinyFish.is_keyless());
+        assert!(is_dedicated_search_key_env("TINYFISH_API_KEY"));
+        let options = search_provider_options(SearchProvider::TinyFish, Some("tf-1"));
+        let last = options.last().expect("the configured provider is offered");
+        assert_eq!(
+            (last.id.as_str(), last.label.as_str(), last.keyless),
+            ("tinyfish", "TinyFish", false)
+        );
+    }
+
+    #[test]
+    fn a_tinyfish_key_alone_does_not_select_tinyfish() {
+        with_search_consent_env(&[], || {
+            let _key = EnvVarGuard::set("TINYFISH_API_KEY", "synthetic-tinyfish-key");
             assert_eq!(
                 Config::default().search_provider_resolution().provider,
                 SearchProvider::Firecrawl

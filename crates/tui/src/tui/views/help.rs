@@ -1,23 +1,23 @@
-//! Searchable help overlay for `Alt+?`, `F1`, and `Ctrl+/`.
+//! The one Help page, opened by `F1`, `Ctrl+/`, `Alt+?`, `/help` and the
+//! launch screen.
 //!
-//! Renders two stacked sections — *Slash commands* and *Keybindings* — with
-//! a live substring filter applied as the user types in the search box. The
-//! entry point decides which section comes first: `/help` and context-menu
-//! Help lead with commands, while keyboard shortcuts lead with the key
-//! reference that the footer promises. The command list is sourced from
+//! It opens on what Codewhale can do, in plain words, with examples, commands
+//! and keys folded below and a live substring filter over all of them. The
+//! capabilities come from [`crate::tui::discovery`], the command list from
 //! [`crate::commands::command_infos()`] and the keybinding list from
-//! [`codewhale_engine::keybinding_table::KEYBINDINGS`] so neither can drift from the
-//! wired-up handlers.
+//! [`codewhale_engine::keybinding_table::KEYBINDINGS`], so none of them can
+//! drift from the wired-up handlers.
 //!
 //! Keys: any printable character extends the filter, `Backspace` (or `Ctrl+H`)
 //! shrinks it,
 //! `↑`/`↓` (or `Ctrl+P`/`Ctrl+N`) move the selection, `PgUp`/`PgDn` jump by
-//! ten rows, `Home`/`End` jump to ends, and `Esc` closes. Pressing `?` again
+//! ten rows, `Home`/`End` jump to ends, `Enter` puts the selected row in the
+//! composer, and `Esc` closes. Pressing `?` again
 //! at the call-site (`tui::ui`) also toggles the overlay closed.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 #[cfg(test)]
@@ -34,10 +34,14 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::commands;
+use crate::tui::discovery;
 use crate::tui::views::rounded::{
     pad_selected_line, render_rounded_footer, render_rounded_surface,
 };
-use crate::tui::views::{ActionHint, ModalKind, ModalView, ViewAction, render_panel_scroll_rail};
+use crate::tui::views::{
+    ActionHint, CommandPaletteAction, ModalKind, ModalView, ViewAction, ViewEvent,
+    render_panel_scroll_rail,
+};
 use codewhale_engine::keybinding_table::KEYBINDINGS;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
@@ -45,51 +49,52 @@ use codewhale_tui_kit::menu_style;
 
 mod keycaps;
 
-/// Two top-level sections rendered in the overlay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The page's sections, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum HelpSection {
-    Command,
+    Capability,
+    Example,
+    CommonCommand,
     UserCommand,
     Skill,
     Keybinding,
+    Command,
 }
 
 impl HelpSection {
+    const FOLDED: [Self; 6] = [
+        Self::Example,
+        Self::CommonCommand,
+        Self::UserCommand,
+        Self::Skill,
+        Self::Keybinding,
+        Self::Command,
+    ];
+
     fn label(self, locale: Locale) -> Cow<'static, str> {
-        match self {
-            Self::Command => tr(locale, MessageId::HelpSlashCommands),
-            Self::UserCommand => tr(locale, MessageId::HelpUserCommands),
-            Self::Skill => tr(locale, MessageId::HelpSkills),
-            Self::Keybinding => tr(locale, MessageId::HelpKeybindings),
-        }
+        tr(
+            locale,
+            match self {
+                Self::Capability => MessageId::HelpGroupCapabilities,
+                Self::Example => MessageId::HelpGroupExamples,
+                Self::CommonCommand => MessageId::HelpGroupCommonCommands,
+                Self::UserCommand => MessageId::HelpUserCommands,
+                Self::Skill => MessageId::HelpSkills,
+                Self::Keybinding => MessageId::HelpKeybindings,
+                Self::Command => MessageId::HelpGroupAllCommands,
+            },
+        )
     }
 }
 
-/// Which reference surface owns the first visible section when Help opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HelpOrdering {
-    /// `/help` and context-menu Help are command discovery surfaces.
-    CommandsFirst,
-    /// F1 and its Ctrl+/ and Alt+? fallbacks open the keyboard reference.
-    KeybindingsFirst,
-}
-
-impl HelpOrdering {
-    fn section_rank(self, section: HelpSection) -> u8 {
-        // User commands and skills sit with the built-in commands: they are
-        // the same kind of thing to the user (#3912), so a keyboard-reference
-        // open still sorts every command surface below the chords.
-        match (self, section) {
-            (Self::CommandsFirst, HelpSection::Command) => 0,
-            (Self::CommandsFirst, HelpSection::UserCommand) => 1,
-            (Self::CommandsFirst, HelpSection::Skill) => 2,
-            (Self::CommandsFirst, HelpSection::Keybinding) => 3,
-            (Self::KeybindingsFirst, HelpSection::Keybinding) => 0,
-            (Self::KeybindingsFirst, HelpSection::Command) => 1,
-            (Self::KeybindingsFirst, HelpSection::UserCommand) => 2,
-            (Self::KeybindingsFirst, HelpSection::Skill) => 3,
-        }
-    }
+/// What Enter does on a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HelpUse {
+    /// Put this in the composer and close.
+    Fill(String),
+    /// Close, so the key the row names can be pressed.
+    Close,
+    Nothing,
 }
 
 #[derive(Debug, Clone)]
@@ -97,10 +102,14 @@ struct HelpEntry {
     binding: Option<MessageId>,
     section: HelpSection,
     /// Sort-within-section key — keybinding entries reuse their declared
-    /// section's rank so the help overlay groups Navigation, Editing, … in
-    /// the same order as `keybinding_table`.
+    /// section's rank so Navigation, Editing, … keep the order of
+    /// `keybinding_table`; capabilities and examples keep their table's.
     sub_rank: u8,
     label: String,
+    /// What to type or press, set against the right edge. Rows that have one
+    /// lead with a sentence in `label` and carry no description.
+    way_in: Option<String>,
+    on_enter: HelpUse,
     description: String,
     /// The command's argument shape, when it has one worth stating — the
     /// registry `usage` string for built-ins, the front-matter usage for
@@ -115,8 +124,7 @@ struct HelpEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HelpRenderRow {
     Group {
-        key: String,
-        label: String,
+        section: HelpSection,
         count: usize,
         collapsed: bool,
     },
@@ -124,17 +132,20 @@ enum HelpRenderRow {
         slot: usize,
         entry_idx: usize,
     },
+    Note {
+        slot: usize,
+        entry_idx: usize,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpHit {
-    Group(String),
+    Group(HelpSection),
     Entry(usize),
 }
 
 pub struct HelpView {
     locale: Locale,
-    ordering: HelpOrdering,
     entries: Vec<HelpEntry>,
     /// Indices into `entries`, in display order, after filtering.
     filtered: Vec<usize>,
@@ -144,7 +155,7 @@ pub struct HelpView {
     /// tests keep a stable target while a header owns focus.
     focus: Option<HelpHit>,
     selected: usize,
-    collapsed: HashSet<String>,
+    collapsed: HashSet<HelpSection>,
     row_hitboxes: RefCell<Vec<(Rect, HelpHit)>>,
     theme: palette::UiTheme,
     animate_keys: bool,
@@ -163,7 +174,8 @@ impl HelpView {
     }
 
     pub fn new_for_locale(locale: Locale) -> Self {
-        Self::new_with_ordering(locale, HelpOrdering::CommandsFirst)
+        let registry = commands::user_registry::UserCommandRegistry::new();
+        Self::new_with_registry(locale, &registry, &[], false)
     }
 
     /// Discoverability index over every user-invocable surface (#3912):
@@ -176,19 +188,14 @@ impl HelpView {
         skills: &[(String, String)],
     ) -> Self {
         commands::user_registry::with_registry_for_workspace(Some(workspace), |registry| {
-            Self::new_with_registry(locale, HelpOrdering::CommandsFirst, registry, skills, false)
+            Self::new_with_registry(locale, registry, skills, false)
         })
     }
 
-    pub fn new_for_app(app: &crate::tui::app::App, shortcuts: bool) -> Self {
+    pub fn new_for_app(app: &crate::tui::app::App) -> Self {
         let mut view = commands::user_registry::with_registry_for_app(app, |registry| {
             Self::new_with_registry(
                 app.ui_locale,
-                if shortcuts {
-                    HelpOrdering::KeybindingsFirst
-                } else {
-                    HelpOrdering::CommandsFirst
-                },
                 registry,
                 &app.cached_skills,
                 app.composer_multiline_mode,
@@ -205,34 +212,11 @@ impl HelpView {
                         | codewhale_ratatui::color::ColorDepth::Ansi256
                 )
             });
-        if shortcuts && app.focus() == crate::tui::shell_key_routing::Focus::Composer {
-            let binding = if !app.viewport.transcript_scroll.is_at_tail() {
-                MessageId::KbJumpTopBottom
-            } else if app.is_loading || app.queued_message_count() > 0 {
-                MessageId::KbSendDraft
-            } else {
-                MessageId::KbScrollTranscriptAlt
-            };
-            if let Some(slot) = view
-                .filtered
-                .iter()
-                .position(|&i| view.entries[i].binding == Some(binding))
-            {
-                view.collapsed
-                    .remove(&group_key(&view.entries[view.filtered[slot]]));
-                view.set_focus(HelpHit::Entry(slot));
-            }
-        }
         view
-    }
-    fn new_with_ordering(locale: Locale, ordering: HelpOrdering) -> Self {
-        let registry = commands::user_registry::UserCommandRegistry::new();
-        Self::new_with_registry(locale, ordering, &registry, &[], false)
     }
 
     fn new_with_registry(
         locale: Locale,
-        ordering: HelpOrdering,
         registry: &commands::user_registry::UserCommandRegistry,
         skills: &[(String, String)],
         multiline_mode: bool,
@@ -240,13 +224,12 @@ impl HelpView {
         let entries = build_entries(locale, registry, skills, multiline_mode);
         let mut view = Self {
             locale,
-            ordering,
             entries,
             filtered: Vec::new(),
             query: String::new(),
             focus: None,
             selected: 0,
-            collapsed: default_collapsed(ordering),
+            collapsed: HelpSection::FOLDED.into_iter().collect(),
             row_hitboxes: RefCell::new(Vec::new()),
             theme: palette::UI_THEME,
             animate_keys: false,
@@ -256,8 +239,8 @@ impl HelpView {
         view
     }
 
-    /// Start with every Help/shortcuts group expanded. Default is the
-    /// Grok-like folded long tail; `/config help_expand_groups true` opts in.
+    /// Start with every Help group expanded. By default only the
+    /// capabilities are; `/config help_expand_groups true` opts in.
     #[must_use]
     pub fn with_groups_expanded(mut self, expand: bool) -> Self {
         if expand {
@@ -276,7 +259,7 @@ impl HelpView {
         // exact-prefix hit a user is typing toward, which is the wrong
         // failure mode for a *help* surface. We split on whitespace so
         // multi-term queries (`apply mode`) act as an AND.
-        let query = self.query.trim().to_ascii_lowercase();
+        let query = self.query.trim().to_lowercase();
         let terms: Vec<&str> = query
             .split_whitespace()
             .filter(|term| !term.is_empty())
@@ -292,11 +275,7 @@ impl HelpView {
 
         filtered.sort_by_key(|idx| {
             let entry = &self.entries[*idx];
-            (
-                self.ordering.section_rank(entry.section),
-                entry.sub_rank,
-                entry.label.clone(),
-            )
+            (entry.section, entry.sub_rank, entry.label.clone())
         });
         let previous = self.selected_shortcut().and_then(|entry| entry.binding);
         self.filtered = filtered;
@@ -335,8 +314,7 @@ impl HelpView {
             .copied()
             .enumerate()
             .filter_map(|(slot, entry_idx)| {
-                let key = group_key(&self.entries[entry_idx]);
-                if self.group_is_collapsed(&key) {
+                if self.group_is_collapsed(self.entries[entry_idx].section) {
                     None
                 } else {
                     Some(slot)
@@ -345,15 +323,15 @@ impl HelpView {
             .collect()
     }
 
-    fn group_is_collapsed(&self, key: &str) -> bool {
-        self.query.trim().is_empty() && self.collapsed.contains(key)
+    fn group_is_collapsed(&self, section: HelpSection) -> bool {
+        self.query.trim().is_empty() && self.collapsed.contains(&section)
     }
 
-    fn toggle_group(&mut self, key: &str) {
-        if !self.collapsed.remove(key) {
-            self.collapsed.insert(key.to_string());
+    fn toggle_group(&mut self, section: HelpSection) {
+        if !self.collapsed.remove(&section) {
+            self.collapsed.insert(section);
         }
-        self.focus = Some(HelpHit::Group(key.to_string()));
+        self.focus = Some(HelpHit::Group(section));
         self.clamp_focus_to_visible();
     }
 
@@ -370,7 +348,7 @@ impl HelpView {
             .position(|candidate| self.focus.as_ref() == Some(candidate))
             .unwrap_or(0);
         let next = codewhale_tui_kit::list_nav::wrap_index(pos, focusable.len(), delta);
-        self.set_focus(focusable[next].clone());
+        self.set_focus(focusable[next]);
     }
 
     fn move_selection_wrapping(&mut self, delta: isize) {
@@ -379,30 +357,32 @@ impl HelpView {
 
     fn render_rows(&self) -> Vec<HelpRenderRow> {
         let mut rows = Vec::new();
-        let mut active_group: Option<String> = None;
+        let mut active_group = None;
 
         for (slot, entry_idx) in self.filtered.iter().copied().enumerate() {
-            let entry = &self.entries[entry_idx];
-            let key = group_key(entry);
-            if active_group.as_deref() != Some(key.as_str()) {
+            let section = self.entries[entry_idx].section;
+            let collapsed = self.group_is_collapsed(section);
+            if active_group != Some(section) {
                 let count = self
                     .filtered
                     .iter()
-                    .filter(|idx| group_key(&self.entries[**idx]) == key)
+                    .filter(|idx| self.entries[**idx].section == section)
                     .count();
-                let collapsed = self.group_is_collapsed(&key);
                 rows.push(HelpRenderRow::Group {
-                    key: key.clone(),
-                    label: group_label(entry, self.locale),
+                    section,
                     count,
                     collapsed,
                 });
-                active_group = Some(key.clone());
+                active_group = Some(section);
             }
-            if self.group_is_collapsed(&key) {
+            if collapsed {
                 continue;
             }
             rows.push(HelpRenderRow::Entry { slot, entry_idx });
+            let entry = &self.entries[entry_idx];
+            if entry.way_in.is_some() && entry.usage.is_some() {
+                rows.push(HelpRenderRow::Note { slot, entry_idx });
+            }
         }
 
         rows
@@ -418,12 +398,12 @@ impl HelpView {
     /// under each header reading as one table while handing the slack back to
     /// the descriptions; it is stable while scrolling because it does not
     /// depend on which rows are on screen.
-    fn label_widths(&self, cap: usize) -> std::collections::HashMap<String, usize> {
-        let mut widths: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    fn label_widths(&self, cap: usize) -> HashMap<HelpSection, usize> {
+        let mut widths: HashMap<HelpSection, usize> = HashMap::new();
         for entry_idx in self.filtered.iter().copied() {
             let entry = &self.entries[entry_idx];
             let width = entry.label.width().min(cap);
-            let slot = widths.entry(group_key(entry)).or_default();
+            let slot = widths.entry(entry.section).or_default();
             *slot = (*slot).max(width);
         }
         widths
@@ -444,15 +424,19 @@ impl HelpView {
         &self,
         inner_width: usize,
         label_cap: usize,
-        label_widths: &std::collections::HashMap<String, usize>,
+        label_widths: &HashMap<HelpSection, usize>,
     ) -> Option<String> {
         let HelpHit::Entry(slot) = self.focus.as_ref()? else {
             return None;
         };
         let entry_idx = *self.filtered.get(*slot)?;
         let entry = &self.entries[entry_idx];
+        if let Some(way_in) = &entry.way_in {
+            return (entry.label.width() > lead_width(inner_width, way_in))
+                .then(|| shed_to_width(&entry.label, inner_width, self.locale).to_string());
+        }
         let label_width = label_widths
-            .get(&group_key(entry))
+            .get(&entry.section)
             .copied()
             .unwrap_or(label_cap);
         let inline_capacity = inner_width.saturating_sub(label_width + 4);
@@ -474,12 +458,40 @@ impl HelpView {
         }
     }
 
+    /// Enter, or a second click: open or fold a group, or put the focused row
+    /// in the composer.
+    fn use_focused(&mut self) -> ViewAction {
+        match self.focus {
+            Some(HelpHit::Group(section)) => {
+                self.toggle_group(section);
+                ViewAction::None
+            }
+            Some(HelpHit::Entry(slot)) => {
+                match self
+                    .filtered
+                    .get(slot)
+                    .map(|idx| &self.entries[*idx].on_enter)
+                {
+                    Some(HelpUse::Fill(text)) => {
+                        ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
+                            action: CommandPaletteAction::InsertText { text: text.clone() },
+                        })
+                    }
+                    Some(HelpUse::Close) => ViewAction::Close,
+                    Some(HelpUse::Nothing) | None => ViewAction::None,
+                }
+            }
+            None => ViewAction::None,
+        }
+    }
+
     fn focusable_rows(&self) -> Vec<HelpHit> {
         self.render_rows()
             .into_iter()
-            .map(|row| match row {
-                HelpRenderRow::Group { key, .. } => HelpHit::Group(key),
-                HelpRenderRow::Entry { slot, .. } => HelpHit::Entry(slot),
+            .filter_map(|row| match row {
+                HelpRenderRow::Group { section, .. } => Some(HelpHit::Group(section)),
+                HelpRenderRow::Entry { slot, .. } => Some(HelpHit::Entry(slot)),
+                HelpRenderRow::Note { .. } => None,
             })
             .collect()
     }
@@ -511,20 +523,22 @@ impl HelpView {
         self.key_pressed = (self.animate_keys && self.selected_shortcut().is_some()).then_some(at);
     }
 
-    fn focused_group_key(&self) -> Option<String> {
+    fn focused_group(&self) -> Option<HelpSection> {
         match self.focus.as_ref()? {
-            HelpHit::Group(key) => Some(key.clone()),
+            HelpHit::Group(section) => Some(*section),
             HelpHit::Entry(slot) => self
                 .filtered
                 .get(*slot)
-                .map(|entry_idx| group_key(&self.entries[*entry_idx])),
+                .map(|entry_idx| self.entries[*entry_idx].section),
         }
     }
 
     fn selected_render_row(rows: &[HelpRenderRow], focus: Option<&HelpHit>) -> usize {
         rows.iter()
             .position(|row| match (row, focus) {
-                (HelpRenderRow::Group { key, .. }, Some(HelpHit::Group(focused))) => key == focused,
+                (HelpRenderRow::Group { section, .. }, Some(HelpHit::Group(focused))) => {
+                    section == focused
+                }
                 (HelpRenderRow::Entry { slot, .. }, Some(HelpHit::Entry(focused))) => {
                     slot == focused
                 }
@@ -552,6 +566,100 @@ impl HelpView {
             selected_row.saturating_sub(half)
         }
     }
+
+    fn visible_row_range(
+        rows: &[HelpRenderRow],
+        focus: Option<&HelpHit>,
+        visible_budget: usize,
+    ) -> std::ops::Range<usize> {
+        let start = Self::visible_row_start(rows, focus, visible_budget);
+        let end = rows.len().min(start + visible_budget);
+        if visible_budget < 2 || !matches!(rows.get(end), Some(HelpRenderRow::Note { .. })) {
+            start..end
+        } else if Self::selected_render_row(rows, focus) > start {
+            start + 1..end + 1
+        } else {
+            start..end - 1
+        }
+    }
+}
+
+/// Cells left for a row's sentence once its way in has the right edge.
+fn lead_width(inner_width: usize, way_in: &str) -> usize {
+    inner_width.saturating_sub(2 + way_in.width() + usize::from(!way_in.is_empty()) * 2)
+}
+
+/// Capability and example rows: a sentence, and what to type or press.
+fn discovery_entries(locale: Locale) -> Vec<HelpEntry> {
+    let capabilities = discovery::CAPABILITIES
+        .iter()
+        .enumerate()
+        .map(|(rank, capability)| {
+            let (way_in, on_enter) = match capability.entry {
+                discovery::Entry::Command { shown, fill } => {
+                    (shown.to_string(), HelpUse::Fill(fill.to_string()))
+                }
+                discovery::Entry::PermissionKey => {
+                    use crate::tui::shell_key_routing::{ShellBindingId, binding};
+                    (
+                        binding(ShellBindingId::PermissionCycle)
+                            .footer_chord
+                            .to_string(),
+                        HelpUse::Close,
+                    )
+                }
+            };
+            let label = tr(locale, capability.label).into_owned();
+            let usage = capability.note.map(|note| tr(locale, note).into_owned());
+            (
+                HelpSection::Capability,
+                rank,
+                label,
+                way_in,
+                on_enter,
+                usage,
+            )
+        });
+    let examples = discovery::Example::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(rank, example)| {
+            (
+                HelpSection::Example,
+                rank,
+                example.label(locale).into_owned(),
+                example.detail(locale),
+                HelpUse::Fill(example.fill(locale)),
+                None,
+            )
+        });
+    capabilities
+        .chain(examples)
+        .map(
+            |(section, rank, label, way_in, on_enter, usage)| HelpEntry {
+                binding: None,
+                section,
+                sub_rank: rank as u8,
+                haystack: format!("{label} {way_in} {}", usage.as_deref().unwrap_or_default())
+                    .to_lowercase(),
+                label,
+                way_in: Some(way_in),
+                on_enter,
+                description: String::new(),
+                usage,
+            },
+        )
+        .collect()
+}
+
+/// What Enter fills in for a command: its name, with room for an argument
+/// when it takes one.
+fn command_fill(label: &str, usage: Option<&str>) -> HelpUse {
+    HelpUse::Fill(if usage.is_some() {
+        format!("{label} ")
+    } else {
+        label.to_string()
+    })
 }
 
 fn build_entries(
@@ -560,7 +668,7 @@ fn build_entries(
     skills: &[(String, String)],
     multiline_mode: bool,
 ) -> Vec<HelpEntry> {
-    let mut entries = Vec::new();
+    let mut entries = discovery_entries(locale);
 
     for command in commands::command_infos() {
         if registry.get(command.name).is_some() {
@@ -599,19 +707,25 @@ fn build_entries(
             )
         };
         let haystack = format!(
-            "{} {} {} {}",
-            label.to_ascii_lowercase(),
-            description.to_ascii_lowercase(),
-            command.usage.to_ascii_lowercase(),
-            alias_terms.to_lowercase()
+            "{} {} {} {} {}",
+            label.to_lowercase(),
+            description.to_lowercase(),
+            command.usage.to_lowercase(),
+            alias_terms.to_lowercase(),
+            commands::traits::plain_words(command.name).join(" ")
         );
+        let usage = stated_usage(command.usage, &label);
         entries.push(HelpEntry {
             binding: None,
-            section: HelpSection::Command,
-            // Curated commands first, then the catalog; alphabetical within
-            // each by leaning on `label.clone()` in the final sort_by_key tuple.
-            sub_rank: command_sub_rank(&label),
-            usage: stated_usage(command.usage, &label),
+            section: if COMMON_COMMANDS.contains(&label.as_str()) {
+                HelpSection::CommonCommand
+            } else {
+                HelpSection::Command
+            },
+            sub_rank: 0,
+            way_in: None,
+            on_enter: command_fill(&label, usage.as_deref()),
+            usage,
             label,
             description,
             haystack,
@@ -637,15 +751,18 @@ fn build_entries(
             .unwrap_or_else(|| label.clone());
         let haystack = format!(
             "{} {} {}",
-            label.to_ascii_lowercase(),
-            description.to_ascii_lowercase(),
-            usage.to_ascii_lowercase()
+            label.to_lowercase(),
+            description.to_lowercase(),
+            usage.to_lowercase()
         );
+        let usage = stated_usage(&usage, &label);
         entries.push(HelpEntry {
             binding: None,
             section: HelpSection::UserCommand,
             sub_rank: 0,
-            usage: stated_usage(&usage, &label),
+            way_in: None,
+            on_enter: command_fill(&label, usage.as_deref()),
+            usage,
             label,
             description,
             haystack,
@@ -659,14 +776,16 @@ fn build_entries(
         let description = description.trim().to_string();
         let haystack = format!(
             "{} {} /skill {}",
-            label.to_ascii_lowercase(),
-            description.to_ascii_lowercase(),
-            name.to_ascii_lowercase()
+            label.to_lowercase(),
+            description.to_lowercase(),
+            name.to_lowercase()
         );
         entries.push(HelpEntry {
             binding: None,
             section: HelpSection::Skill,
             sub_rank: 0,
+            way_in: None,
+            on_enter: HelpUse::Fill(format!("{label} ")),
             usage: None,
             label,
             description,
@@ -692,14 +811,17 @@ fn build_entries(
         }
         let description = tr(locale, binding.description_id).into_owned();
         let haystack = format!(
-            "{} {}",
-            label.to_ascii_lowercase(),
-            description.to_ascii_lowercase()
+            "{} {} {}",
+            label.to_lowercase(),
+            description.to_lowercase(),
+            binding.section.label(locale).to_lowercase()
         );
         entries.push(HelpEntry {
             binding: Some(binding.description_id),
             section: HelpSection::Keybinding,
             sub_rank: binding.section.rank(),
+            way_in: None,
+            on_enter: HelpUse::Nothing,
             usage: None,
             label,
             description,
@@ -780,18 +902,15 @@ fn stated_usage(usage: &str, label: &str) -> Option<String> {
     })
 }
 
-/// The commands Help opens on. Everything else stays one keystroke away under
-/// *All commands* — 103 rows sorted alphabetically is a catalog, not an answer,
-/// and it buried the handful of commands people actually reach for.
+/// The commands listed ahead of *All commands*, a catalog of over a hundred
+/// alphabetical rows that buries the handful people actually reach for.
 ///
 /// Membership is a product judgement, not a usage metric: these are the ones a
-/// session needs to steer itself. The first five agree with the composer's own
-/// curated slash menu on purpose, so the two surfaces teach the same thing.
-const COMMON_COMMANDS: [&str; 12] = [
-    "/setup",
+/// session needs to steer itself and the capabilities above do not name.
+const COMMON_COMMANDS: [&str; 11] = [
+    "/connect",
     "/model",
     "/settings",
-    "/resume",
     "/clear",
     "/compact",
     "/context",
@@ -801,82 +920,6 @@ const COMMON_COMMANDS: [&str; 12] = [
     "/theme",
     "/exit",
 ];
-
-/// Sort rank that also selects the group: curated commands sort and group ahead
-/// of the full catalog, because `filtered` is ordered by
-/// `(section_rank, sub_rank, label)` and `group_key` reads the same field.
-const COMMAND_RANK_COMMON: u8 = 0;
-const COMMAND_RANK_ALL: u8 = 1;
-
-fn command_sub_rank(label: &str) -> u8 {
-    if COMMON_COMMANDS.contains(&label) {
-        COMMAND_RANK_COMMON
-    } else {
-        COMMAND_RANK_ALL
-    }
-}
-
-fn group_key(entry: &HelpEntry) -> String {
-    match entry.section {
-        HelpSection::Command if entry.sub_rank == COMMAND_RANK_COMMON => "cmd:common".into(),
-        HelpSection::Command => "cmd:all".into(),
-        HelpSection::UserCommand => "usercmd".into(),
-        HelpSection::Skill => "skill".into(),
-        HelpSection::Keybinding => format!("kb:{}", entry.sub_rank),
-    }
-}
-
-fn group_label(entry: &HelpEntry, locale: Locale) -> String {
-    match entry.section {
-        HelpSection::Command if entry.sub_rank == COMMAND_RANK_COMMON => {
-            tr(locale, MessageId::HelpGroupCommonCommands).into_owned()
-        }
-        HelpSection::Command => tr(locale, MessageId::HelpGroupAllCommands).into_owned(),
-        HelpSection::Keybinding => keybinding_section_for_rank(entry.sub_rank)
-            .map(|section| section.label(locale).into_owned())
-            .unwrap_or_else(|| entry.section.label(locale).into_owned()),
-        other => other.label(locale).into_owned(),
-    }
-}
-
-fn keybinding_section_for_rank(
-    rank: u8,
-) -> Option<codewhale_engine::keybinding_table::KeybindingSection> {
-    codewhale_engine::keybinding_table::KeybindingSection::ALL
-        .into_iter()
-        .find(|section| section.rank() == rank)
-}
-
-fn default_collapsed(ordering: HelpOrdering) -> HashSet<String> {
-    use codewhale_engine::keybinding_table::KeybindingSection;
-    let kb_keys = KeybindingSection::ALL
-        .into_iter()
-        .map(|section| format!("kb:{}", section.rank()));
-
-    match ordering {
-        HelpOrdering::KeybindingsFirst => {
-            // Show Navigation only — the rest is a long tail the user
-            // expands or searches. Slash/skill catalogs stay folded.
-            let mut set: HashSet<String> = ["cmd:common", "cmd:all", "usercmd", "skill"]
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            set.extend(kb_keys.filter(|key| key != "kb:0"));
-            set
-        }
-        HelpOrdering::CommandsFirst => {
-            // Open on the curated commands with everything else folded. The
-            // catalogs are still one keystroke — or one keystroke of typing,
-            // since a query ignores collapse entirely — away.
-            let mut set: HashSet<String> = ["cmd:all", "usercmd", "skill"]
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            set.extend(kb_keys);
-            set
-        }
-    }
-}
 
 /// Joints a one-line description may shed at, longest-binding first. These
 /// are the marks the descriptions already use: a trailing parenthetical (the
@@ -1135,12 +1178,14 @@ impl ModalView for HelpView {
             MouseEventKind::Down(MouseButton::Left) => {
                 let hit = self.row_hitboxes.borrow().iter().find_map(|(rect, hit)| {
                     rect.contains(ratatui::layout::Position::new(mouse.column, mouse.row))
-                        .then_some(hit.clone())
+                        .then_some(*hit)
                 });
                 if let Some(hit) = hit {
                     match hit {
-                        HelpHit::Group(key) => self.toggle_group(&key),
-                        HelpHit::Entry(slot) => self.set_focus(HelpHit::Entry(slot)),
+                        HelpHit::Group(section) => self.toggle_group(section),
+                        // The first click selects, the second uses the row.
+                        hit if self.focus.as_ref() == Some(&hit) => return self.use_focused(),
+                        hit => self.set_focus(hit),
                     }
                 }
             }
@@ -1191,27 +1236,22 @@ impl ModalView for HelpView {
                 }
                 ViewAction::None
             }
-            KeyCode::Enter => {
-                if let Some(HelpHit::Group(key)) = self.focus.clone() {
-                    self.toggle_group(&key);
-                }
-                ViewAction::None
-            }
+            KeyCode::Enter => self.use_focused(),
             KeyCode::Right => {
-                if let Some(HelpHit::Group(key)) = self.focus.clone()
-                    && self.group_is_collapsed(&key)
+                if let Some(HelpHit::Group(section)) = self.focus
+                    && self.group_is_collapsed(section)
                 {
-                    self.toggle_group(&key);
+                    self.toggle_group(section);
                 }
                 ViewAction::None
             }
             KeyCode::Left => {
-                if let Some(key) = self.focused_group_key() {
+                if let Some(section) = self.focused_group() {
                     match self.focus.as_ref() {
-                        Some(HelpHit::Entry(_)) => self.set_focus(HelpHit::Group(key)),
-                        Some(HelpHit::Group(_)) if !self.group_is_collapsed(&key) => {
-                            self.collapsed.insert(key.clone());
-                            self.set_focus(HelpHit::Group(key));
+                        Some(HelpHit::Entry(_)) => self.set_focus(HelpHit::Group(section)),
+                        Some(HelpHit::Group(_)) if !self.group_is_collapsed(section) => {
+                            self.collapsed.insert(section);
+                            self.set_focus(HelpHit::Group(section));
                             self.clamp_focus_to_visible();
                         }
                         _ => {}
@@ -1263,8 +1303,9 @@ impl ModalView for HelpView {
             buf,
             &[
                 ActionHint::new("", self.tr(MessageId::HelpFooterMove)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterJump)),
+                ActionHint::new("", self.tr(MessageId::HelpFooterUse)),
                 ActionHint::new("", self.tr(MessageId::HelpFooterClose)),
+                ActionHint::new("", self.tr(MessageId::HelpFooterJump)),
             ],
         );
 
@@ -1284,14 +1325,13 @@ impl ModalView for HelpView {
                 .replace("{total}", &self.entries.len().to_string())
         };
         let rows = self.render_rows();
-        let keycap_row = self.ordering == HelpOrdering::KeybindingsFirst && content.height >= 6;
-        let visible_rows = content.height.saturating_sub(2 + u16::from(keycap_row)) as usize;
-        let row_start = Self::visible_row_start(&rows, self.focus.as_ref(), visible_rows.max(1));
+        let visible_rows = content.height.saturating_sub(2) as usize;
+        let visible = Self::visible_row_range(&rows, self.focus.as_ref(), visible_rows.max(1));
         let content = render_panel_scroll_rail(
             content,
             buf,
             rows.len(),
-            row_start,
+            visible.start,
             visible_rows.max(1),
             true,
         );
@@ -1314,9 +1354,6 @@ impl ModalView for HelpView {
             Span::styled(match_count, Style::default().fg(palette::TEXT_MUTED)),
         ]));
 
-        if keycap_row {
-            lines.push(Line::default());
-        }
         let detail = self
             .focused_entry_detail(inner_width, label_cap, &label_widths)
             .unwrap_or_default();
@@ -1334,23 +1371,17 @@ impl ModalView for HelpView {
                     .add_modifier(Modifier::ITALIC),
             )));
         } else {
-            let header_lines = lines.len();
-            let visible_budget = (content.height as usize)
-                .saturating_sub(header_lines)
-                .max(1);
-
-            for row in rows.iter().skip(row_start).take(visible_budget) {
+            for row in &rows[visible] {
                 match *row {
                     HelpRenderRow::Group {
-                        ref key,
-                        ref label,
+                        section,
                         count,
                         collapsed,
                     } => {
                         let row_y = content.y.saturating_add(lines.len() as u16);
                         self.row_hitboxes.borrow_mut().push((
                             Rect::new(content.x, row_y, content.width, 1),
-                            HelpHit::Group(key.clone()),
+                            HelpHit::Group(section),
                         ));
                         let ascii = crate::tui::color_compat::ascii_safe_enabled();
                         let marker = if collapsed {
@@ -1360,7 +1391,8 @@ impl ModalView for HelpView {
                         } else {
                             "▾"
                         };
-                        let is_focused = self.focus.as_ref() == Some(&HelpHit::Group(key.clone()));
+                        let label = section.label(self.locale);
+                        let is_focused = self.focus == Some(HelpHit::Group(section));
                         if is_focused {
                             let sel = menu_style::selected_row_style();
                             lines.push(pad_selected_line(
@@ -1386,6 +1418,19 @@ impl ModalView for HelpView {
                             ]));
                         }
                     }
+                    HelpRenderRow::Note { slot, entry_idx } => {
+                        let row_y = content.y.saturating_add(lines.len() as u16);
+                        self.row_hitboxes.borrow_mut().push((
+                            Rect::new(content.x, row_y, content.width, 1),
+                            HelpHit::Entry(slot),
+                        ));
+                        let note = self.entries[entry_idx].usage.as_deref().unwrap_or_default();
+                        let note = shed_to_width(note, inner_width.saturating_sub(2), self.locale);
+                        lines.push(Line::from(Span::styled(
+                            format!("  {note}"),
+                            Style::default().fg(palette::TEXT_MUTED),
+                        )));
+                    }
                     HelpRenderRow::Entry { slot, entry_idx } => {
                         let row_y = content.y.saturating_add(lines.len() as u16);
                         self.row_hitboxes.borrow_mut().push((
@@ -1398,8 +1443,32 @@ impl ModalView for HelpView {
                             "{} ",
                             codewhale_tui_kit::glyphs::selection_marker(is_selected)
                         );
+                        if let Some(way_in) = &entry.way_in {
+                            let lead = shed_to_width(
+                                &entry.label,
+                                lead_width(inner_width, way_in),
+                                self.locale,
+                            );
+                            let gap = inner_width
+                                .saturating_sub(cursor.width() + lead.width() + way_in.width());
+                            let (lead_style, way_in_style) = if is_selected {
+                                let selected = menu_style::selected_row_style();
+                                (selected, selected)
+                            } else {
+                                (
+                                    Style::default().fg(palette::TEXT_PRIMARY),
+                                    Style::default().fg(palette::TEXT_MUTED),
+                                )
+                            };
+                            lines.push(Line::from(vec![
+                                Span::styled(format!("{cursor}{lead}"), lead_style),
+                                Span::styled(" ".repeat(gap), lead_style),
+                                Span::styled(way_in.clone(), way_in_style),
+                            ]));
+                            continue;
+                        }
                         let label_width = label_widths
-                            .get(&group_key(entry))
+                            .get(&entry.section)
                             .copied()
                             .unwrap_or(label_cap);
                         let pad = label_width.saturating_sub(entry.label.width());
@@ -1439,7 +1508,7 @@ impl ModalView for HelpView {
         if let Some(entry) = self.selected_shortcut()
             && content.height >= 3
         {
-            let offset = if keycap_row || detail_used == 0 {
+            let offset = if detail_used == 0 {
                 0
             } else {
                 detail_used.saturating_add(2)
@@ -1473,38 +1542,30 @@ mod tests {
         }
     }
 
-    fn first_filtered_section(view: &HelpView) -> HelpSection {
-        view.entries[*view
+    fn focus_label(view: &mut HelpView, label: &str) {
+        let slot = view
             .filtered
-            .first()
-            .expect("help should contain at least one entry")]
-        .section
+            .iter()
+            .position(|idx| view.entries[*idx].label == label)
+            .unwrap_or_else(|| panic!("{label} is listed"));
+        view.set_focus(HelpHit::Entry(slot));
+    }
+
+    fn filled(action: ViewAction) -> String {
+        match action {
+            ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
+                action: CommandPaletteAction::InsertText { text },
+            }) => text,
+            other => panic!("expected the composer to be filled, got {other:?}"),
+        }
     }
 
     #[test]
-    fn composer_help_selects_the_active_binding_without_delaying_input() {
-        use crate::tui::app::{App, OnboardingState};
-        let workspace = tempfile::TempDir::new().unwrap();
-        let mut app = App::new(
-            crate::tui::test_support::test_tui_options(workspace.path()),
-            &codewhale_runtime::config::Config::default(),
-        );
-        app.onboarding = OnboardingState::None;
-        app.launch.visible = false;
-        app.redaction_gate = false;
-        app.work_surface.focused = false;
-        let selected = |app: &App| {
-            let view = HelpView::new_for_app(app, true);
-            view.selected_shortcut().and_then(|entry| entry.binding)
-        };
-        assert_eq!(selected(&app), Some(MessageId::KbScrollTranscriptAlt));
-        app.is_loading = true;
-        assert_eq!(selected(&app), Some(MessageId::KbSendDraft));
-        app.scroll_to_transcript_line(1);
-        assert_eq!(selected(&app), Some(MessageId::KbJumpTopBottom));
-
-        let mut view = HelpView::new_for_app(&app, true);
+    fn a_selected_key_pulses_without_delaying_input() {
+        let mut view = HelpView::new();
         view.animate_keys = true;
+        type_filter(&mut view, "ctrl+r");
+        assert!(view.selected_shortcut().is_some());
         view.on_became_top(Instant::now());
         assert!(matches!(view.tick(), ViewAction::Redraw));
         assert!(matches!(
@@ -1520,31 +1581,71 @@ mod tests {
     }
 
     #[test]
+    fn enter_puts_the_selected_row_in_the_composer() {
+        let mut view = HelpView::new();
+        assert_eq!(filled(view.handle_key(key(KeyCode::Enter))), "/mode plan");
+
+        for (label, text) in [
+            (
+                "Review my uncommitted changes",
+                "Review my uncommitted changes",
+            ),
+            (
+                "Have a team find and fix a bug",
+                "/fleet Find a bug in this project, fix it and run the tests",
+            ),
+            ("Put a team of agents on one task", "/fleet "),
+            ("/copy", "/copy"),
+            ("/queue", "/queue "),
+        ] {
+            let mut view = HelpView::new();
+            focus_label(&mut view, label);
+            assert_eq!(filled(view.handle_key(key(KeyCode::Enter))), text);
+        }
+
+        let mut view = HelpView::new();
+        focus_label(&mut view, "Choose when Codewhale asks first");
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::Close
+        ));
+        type_filter(&mut view, "ctrl+r");
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Enter)),
+            ViewAction::None
+        ));
+    }
+
+    #[test]
+    fn plain_words_find_the_team_capability() {
+        for words in ["team", "parallel"] {
+            let mut view = HelpView::new();
+            type_filter(&mut view, words);
+            assert!(
+                view.filtered.iter().any(|idx| {
+                    let entry = &view.entries[*idx];
+                    entry.label == "/fleet" || entry.way_in.as_deref() == Some("/fleet <task>")
+                }),
+                "{words} should find /fleet"
+            );
+        }
+    }
+
+    #[test]
     fn empty_filter_lists_all_entries() {
         let view = HelpView::new();
-        // Total = registered slash commands + catalogued keybindings.
-        let expected = commands::command_infos().len() + KEYBINDINGS.len();
+        let expected = commands::command_infos().len()
+            + KEYBINDINGS.len()
+            + discovery::CAPABILITIES.len()
+            + discovery::Example::ALL.len();
         assert_eq!(view.filtered.len(), expected);
         assert_eq!(view.entries.len(), expected);
     }
 
     #[test]
-    fn entry_points_choose_the_section_they_promise() {
-        let commands = HelpView::new_for_locale(Locale::En);
-        assert_eq!(commands.ordering, HelpOrdering::CommandsFirst);
-        assert_eq!(first_filtered_section(&commands), HelpSection::Command);
-
-        let shortcuts = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst);
-        assert_eq!(shortcuts.ordering, HelpOrdering::KeybindingsFirst);
-        assert_eq!(first_filtered_section(&shortcuts), HelpSection::Keybinding);
+    fn multiline_mode_swaps_the_send_and_newline_keys() {
         let registry = commands::user_registry::UserCommandRegistry::new();
-        let multiline = HelpView::new_with_registry(
-            Locale::En,
-            HelpOrdering::KeybindingsFirst,
-            &registry,
-            &[],
-            true,
-        );
+        let multiline = HelpView::new_with_registry(Locale::En, &registry, &[], true);
         assert!(multiline.entries.iter().any(|entry| {
             entry.label == "Enter / Ctrl+J"
                 && entry.description == tr(Locale::En, MessageId::KbInsertNewline)
@@ -1876,38 +1977,57 @@ mod tests {
         assert_eq!(view.focus, Some(HelpHit::Entry(slot)));
     }
 
-    /// `/help` used to open on all 103 slash commands sorted alphabetically —
-    /// a catalog, not an answer, and it buried the handful of commands a
-    /// session actually steers itself with. It opens on the curated group now,
-    /// with the catalog one keystroke below it.
+    /// Help opens on the capabilities alone, all of them, with every catalog
+    /// folded below.
     #[test]
-    fn help_opens_on_the_curated_commands_with_the_catalog_folded() {
+    fn help_opens_on_what_codewhale_can_do_with_the_rest_folded() {
         let view = HelpView::new();
-        assert!(
-            !view.group_is_collapsed("cmd:common"),
-            "the curated commands are the point of opening Help"
+        let open: Vec<HelpSection> = view
+            .render_rows()
+            .iter()
+            .filter_map(|row| match row {
+                HelpRenderRow::Entry { entry_idx, .. } => Some(view.entries[*entry_idx].section),
+                HelpRenderRow::Group { .. } | HelpRenderRow::Note { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            open,
+            vec![HelpSection::Capability; discovery::CAPABILITIES.len()]
         );
-        assert!(
-            view.group_is_collapsed("cmd:all"),
-            "the full catalog stays folded until asked for"
+        for section in HelpSection::FOLDED {
+            assert!(view.group_is_collapsed(section), "{section:?}");
+        }
+
+        let leads: Vec<&str> = view
+            .visible_entry_slots()
+            .into_iter()
+            .filter_map(|slot| view.entries[view.filtered[slot]].way_in.as_deref())
+            .collect();
+        assert_eq!(
+            leads,
+            [
+                "/mode plan",
+                "Shift+Tab",
+                "/undo",
+                "/resume",
+                "/review",
+                "/fleet <task>",
+                "/goal",
+                "/plugin",
+            ],
+            "everyday actions come before the one that costs more"
         );
 
-        let rows = view.render_rows();
-        let entries = rows
-            .iter()
-            .filter(|row| matches!(row, HelpRenderRow::Entry { .. }))
-            .count();
-        assert!(
-            entries <= COMMON_COMMANDS.len(),
-            "Help opened with {entries} rows; only the curated set should be expanded: {:?}",
-            rows.iter()
-                .filter_map(|row| match row {
-                    HelpRenderRow::Entry { entry_idx, .. } =>
-                        Some(view.entries[*entry_idx].label.clone()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        );
+        let rows = rows_at(&view, 100, 30).join("\n");
+        for text in [
+            "Put a team of agents on one task",
+            "/fleet <task>",
+            "Uses more tokens than one agent.",
+            "Choose when Codewhale asks first",
+            "Shift+Tab",
+        ] {
+            assert!(rows.contains(text), "missing {text}:\n{rows}");
+        }
 
         // Every curated command is a real registered command, and each is on
         // screen. A typo here would silently shrink the opening view.
@@ -1943,10 +2063,10 @@ mod tests {
     /// Help opens with the full command catalog folded. Tests about layout,
     /// scrolling or a specific catalog command open it first — what they
     /// exercise is the rendering of those rows, not the default fold state,
-    /// which `help_opens_on_the_curated_commands` covers on its own.
+    /// which `help_opens_on_what_codewhale_can_do` covers on its own.
     fn view_with_catalog_open() -> HelpView {
         let mut view = HelpView::new();
-        view.toggle_group("cmd:all");
+        view.toggle_group(HelpSection::Command);
         view.focus = None;
         view
     }
@@ -2086,9 +2206,7 @@ mod tests {
         let widest = view
             .entries
             .iter()
-            .filter(|entry| {
-                entry.section == HelpSection::Command && entry.sub_rank == COMMAND_RANK_ALL
-            })
+            .filter(|entry| entry.section == HelpSection::Command)
             .map(|entry| entry.label.width())
             .max()
             .expect("commands exist");
@@ -2096,9 +2214,12 @@ mod tests {
             widest < 28,
             "slash command labels are short; the fixture assumes it"
         );
-        assert_eq!(view.label_widths(28).get("cmd:all").copied(), Some(widest));
+        assert_eq!(
+            view.label_widths(28).get(&HelpSection::Command).copied(),
+            Some(widest)
+        );
 
-        // Tall enough to reach past the curated group into the catalog.
+        // Tall enough to reach past the folded groups into the catalog.
         let rows = rows_at(&view, 60, 60);
         let row = rows
             .iter()
@@ -2140,8 +2261,8 @@ mod tests {
     #[test]
     fn a_group_header_spends_one_glyph_on_one_meaning() {
         let mut view = view_with_catalog_open();
-        view.toggle_group("cmd:all");
-        assert_eq!(view.focus, Some(HelpHit::Group("cmd:all".to_string())));
+        view.toggle_group(HelpSection::Command);
+        assert_eq!(view.focus, Some(HelpHit::Group(HelpSection::Command)));
         let rows = rows_at(&view, 96, 60);
         let header = rows
             .iter()
@@ -2283,6 +2404,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_narrow_panel_always_states_what_a_team_costs() {
+        for locale in Locale::shipped_complete() {
+            let view = HelpView::new_for_locale(*locale);
+            let note = tr(*locale, MessageId::CapabilityTeamNote);
+            let squash = |text: &str| text.split_whitespace().collect::<String>();
+            let rows = rows_at(&view, 60, 24);
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| squash(row).contains(&squash(&note)))
+                    .count(),
+                1,
+                "{locale:?}: {rows:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_focused_team_row_keeps_its_cost_on_screen_in_a_short_panel() {
+        let mut view = HelpView::new();
+        focus_label(&mut view, "Put a team of agents on one task");
+        for (width, height) in HELP_SIZES {
+            let rows = rows_at(&view, width, height).join("\n");
+            assert!(rows.contains("/fleet <task>"), "{width}x{height}:\n{rows}");
+            assert_eq!(
+                rows.matches("Uses more tokens").count(),
+                1,
+                "{width}x{height}:\n{rows}"
+            );
+        }
+        let before = view.focus;
+        view.handle_key(key(KeyCode::Down));
+        view.handle_key(key(KeyCode::Up));
+        assert_eq!(view.focus, before, "the note is not a stop of its own");
+    }
+
+    #[test]
+    fn a_team_row_is_never_painted_without_its_cost() {
+        let mut view = HelpView::new();
+        for focus in view.focusable_rows() {
+            view.set_focus(focus);
+            for height in 5u16..=40 {
+                let text = rows_at(&view, 60, height).join("\n");
+                let list_rows = view.row_hitboxes.borrow().len();
+                assert!(
+                    list_rows < 2
+                        || !text.contains("/fleet <task>")
+                        || text.contains("Uses more tokens"),
+                    "height {height} at {focus:?}:\n{text}"
+                );
+                let focus_painted = view
+                    .row_hitboxes
+                    .borrow()
+                    .iter()
+                    .any(|(_, hit)| *hit == focus);
+                assert!(
+                    list_rows == 0 || focus_painted,
+                    "height {height} at {focus:?}:\n{text}"
+                );
+            }
+        }
+    }
+
     /// Workspace commands declare their own usage in front matter; the row
     /// reads it from the same place the built-ins read theirs.
     #[test]
@@ -2308,7 +2492,7 @@ mod tests {
 
     #[test]
     fn render_keeps_next_row_after_help_visible() {
-        let mut view = HelpView::new();
+        let mut view = view_with_catalog_open();
         let help_slot = view
             .filtered
             .iter()
@@ -2388,8 +2572,6 @@ mod tests {
             dump.contains("Type to filter"),
             "missing filter prompt:\n{dump}"
         );
-        // Help opens on the curated set with the catalog folded beneath it,
-        // so both group headings are part of the chrome a user always sees.
         assert!(
             dump.contains("Common commands"),
             "missing curated-command heading:\n{dump}"
@@ -2460,8 +2642,8 @@ mod tests {
             .collect();
         assert!(!kb_entries.is_empty(), "no keybinding entries found");
 
+        let group = HelpSection::Keybinding.label(Locale::ZhHans);
         for entry in &kb_entries {
-            let group = group_label(entry, Locale::ZhHans);
             assert!(
                 group
                     .chars()
@@ -2476,17 +2658,13 @@ mod tests {
     /// every overlay to remain readable and fully operable at.
     const BLOCKER_SIZES: [(u16, u16); 4] = [(80, 24), (100, 30), (120, 32), (160, 40)];
 
-    const SHORTCUT_HELP_SIZES: [(u16, u16); 5] =
-        [(40, 12), (60, 16), (80, 24), (100, 32), (140, 40)];
+    const HELP_SIZES: [(u16, u16); 5] = [(40, 12), (60, 16), (80, 24), (100, 32), (140, 40)];
 
     #[test]
-    fn shortcut_help_leads_with_keys_at_responsive_sizes() {
+    fn help_leads_with_capabilities_at_responsive_sizes() {
         use crate::tui::views::ViewStack;
 
-        let keybindings_heading = tr(Locale::En, MessageId::HelpSectionNavigation);
-        let commands_heading = tr(Locale::En, MessageId::HelpSlashCommands);
-
-        for (w, h) in SHORTCUT_HELP_SIZES {
+        for (w, h) in HELP_SIZES {
             let area = Rect::new(0, 0, w, h);
             let mut buf = Buffer::empty(area);
             for y in 0..h {
@@ -2496,10 +2674,7 @@ mod tests {
             }
 
             let mut stack = ViewStack::new();
-            stack.push(HelpView::new_with_ordering(
-                Locale::En,
-                HelpOrdering::KeybindingsFirst,
-            ));
+            stack.push(HelpView::new());
             stack.render(area, &mut buf);
 
             let rows: Vec<String> = (0..h)
@@ -2510,18 +2685,13 @@ mod tests {
                 })
                 .collect();
             let text = rows.join("\n");
-            let keys_at = text.find(keybindings_heading.as_ref()).unwrap_or_else(|| {
-                panic!("{w}x{h}: shortcut Help hid the keybindings heading:\n{text}")
-            });
-            if let Some(commands_at) = text.find(commands_heading.as_ref()) {
-                assert!(
-                    keys_at < commands_at,
-                    "{w}x{h}: shortcut Help rendered commands before keybindings:\n{text}"
-                );
-            }
+            assert!(
+                text.contains("What Codewhale can do") && text.contains("/mode plan"),
+                "{w}x{h}: Help hid what Codewhale can do:\n{text}"
+            );
             assert!(
                 !text.contains('§'),
-                "{w}x{h}: background bleed-through into shortcut Help"
+                "{w}x{h}: background bleed-through into Help"
             );
             assert!(
                 (0..h).any(|y| {
@@ -2530,7 +2700,7 @@ mod tests {
                         cell.bg == palette::SELECTION_BG && cell.fg == palette::SELECTION_TEXT
                     })
                 }),
-                "{w}x{h}: first keybinding row lost its selection highlight"
+                "{w}x{h}: first row lost its selection highlight"
             );
             for (y, row) in rows.iter().enumerate() {
                 assert!(
@@ -2571,6 +2741,7 @@ mod tests {
             for label in [
                 "Type to filter",
                 "Up/Down move",
+                "Enter use",
                 "PgUp/PgDn jump",
                 "Esc close",
             ] {
@@ -2595,63 +2766,8 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_open_folds_the_long_tail() {
-        let view = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst);
-        let rows = view.render_rows();
-        let groups: Vec<&str> = rows
-            .iter()
-            .filter_map(|row| match row {
-                HelpRenderRow::Group {
-                    label, collapsed, ..
-                } => Some((*collapsed, label.as_str())),
-                _ => None,
-            })
-            .map(|(collapsed, label)| {
-                if collapsed {
-                    label
-                } else {
-                    // keep expanded groups in a second pass
-                    label
-                }
-            })
-            .collect();
-        assert!(
-            groups.contains(&"Navigation"),
-            "shortcuts should surface Navigation: {groups:?}"
-        );
-        assert!(
-            rows.iter().any(|row| matches!(
-                row,
-                HelpRenderRow::Group {
-                    collapsed: false,
-                    ..
-                }
-            )),
-            "at least one group stays open"
-        );
-        assert!(
-            rows.iter().any(|row| matches!(
-                row,
-                HelpRenderRow::Group {
-                    collapsed: true,
-                    ..
-                }
-            )),
-            "the long tail should start collapsed"
-        );
-        assert!(
-            !rows.iter().any(|row| matches!(
-                row,
-                HelpRenderRow::Entry { entry_idx, .. }
-                    if view.entries[*entry_idx].section == HelpSection::Command
-            )),
-            "slash commands stay folded until the user expands or searches"
-        );
-    }
-
-    #[test]
     fn enter_toggles_the_selected_group() {
-        let mut view = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst);
+        let mut view = HelpView::new();
         // Focus opens on the first entry, so step up onto its header first.
         view.handle_key(key(KeyCode::Up));
         assert!(matches!(view.focus, Some(HelpHit::Group(_))));
@@ -2672,23 +2788,23 @@ mod tests {
 
     #[test]
     fn right_expands_and_left_collapses_a_focused_header() {
-        let mut view = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst);
-        let group_key = "cmd:all".to_string();
-        assert!(view.group_is_collapsed(&group_key));
-        view.focus = Some(HelpHit::Group(group_key.clone()));
+        let mut view = HelpView::new();
+        let group = HelpSection::Command;
+        assert!(view.group_is_collapsed(group));
+        view.focus = Some(HelpHit::Group(group));
 
         view.handle_key(key(KeyCode::Right));
-        assert!(!view.group_is_collapsed(&group_key));
-        assert_eq!(view.focus, Some(HelpHit::Group(group_key.clone())));
+        assert!(!view.group_is_collapsed(group));
+        assert_eq!(view.focus, Some(HelpHit::Group(group)));
 
         view.handle_key(key(KeyCode::Left));
-        assert!(view.group_is_collapsed(&group_key));
-        assert_eq!(view.focus, Some(HelpHit::Group(group_key)));
+        assert!(view.group_is_collapsed(group));
+        assert_eq!(view.focus, Some(HelpHit::Group(group)));
     }
 
     #[test]
     fn mouse_click_on_group_header_matches_enter_toggle() {
-        let mut view = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst);
+        let mut view = HelpView::new();
         let area = Rect::new(0, 0, 100, 120);
         let mut buf = Buffer::empty(area);
         view.render(area, &mut buf);
@@ -2697,7 +2813,7 @@ mod tests {
             .borrow()
             .iter()
             .find_map(|(rect, hit)| match hit {
-                HelpHit::Group(key) if view.group_is_collapsed(key) => Some((*rect, key.clone())),
+                HelpHit::Group(group) if view.group_is_collapsed(*group) => Some((*rect, *group)),
                 _ => None,
             })
             .expect("at least one collapsed group header is visible");
@@ -2709,20 +2825,20 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
 
-        assert!(!view.group_is_collapsed(&group));
+        assert!(!view.group_is_collapsed(group));
         assert_eq!(view.focus, Some(HelpHit::Group(group)));
     }
 
     #[test]
     fn search_unfolds_collapsed_groups() {
-        let mut view = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst);
+        let mut view = HelpView::new();
         assert!(
-            view.group_is_collapsed("cmd:all"),
-            "slash commands start collapsed on the shortcuts surface"
+            view.group_is_collapsed(HelpSection::Command),
+            "the command catalog starts folded"
         );
         type_filter(&mut view, "/mode");
         assert!(
-            !view.group_is_collapsed("cmd:all"),
+            !view.group_is_collapsed(HelpSection::Command),
             "a search query must reveal matching groups"
         );
         assert!(
@@ -2734,10 +2850,9 @@ mod tests {
 
     #[test]
     fn help_expand_groups_starts_unfolded() {
-        let view = HelpView::new_with_ordering(Locale::En, HelpOrdering::KeybindingsFirst)
-            .with_groups_expanded(true);
+        let view = HelpView::new().with_groups_expanded(true);
         assert!(
-            !view.group_is_collapsed("cmd:all"),
+            !view.group_is_collapsed(HelpSection::Command),
             "help_expand_groups must start with slash commands visible"
         );
         assert!(
@@ -2746,7 +2861,7 @@ mod tests {
                 HelpRenderRow::Entry { entry_idx, .. }
                     if view.entries[*entry_idx].section == HelpSection::Command
             )),
-            "expanded shortcuts include slash command rows"
+            "expanded Help includes slash command rows"
         );
     }
 

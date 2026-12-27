@@ -62,6 +62,10 @@ enum StreamOpenFailure {
     /// A provider answered with an HTTP rejection whose body mentions a
     /// connection reset, as the Anthropic adapter reports it (untyped).
     HttpRejectionMentioningConnection,
+    /// A typed 5xx refusal, the shape `stream.server_error_retries` reads.
+    TypedServerError503,
+    ServerErrorAskingToWait(u64),
+    ServerErrorRefusingRetry,
 }
 
 impl StreamOpenFailure {
@@ -102,6 +106,21 @@ impl StreamOpenFailure {
             Self::HttpRejectionMentioningConnection => anyhow::anyhow!(
                 "Anthropic API error (HTTP 500 Internal Server Error api_error): \
                  upstream connection reset"
+            ),
+            Self::TypedServerError503 => {
+                anyhow::Error::new(crate::llm_client::LlmError::from_http_response(503, "upstream connect error or disconnect/reset before headers"))
+            }
+            Self::ServerErrorAskingToWait(seconds) => {
+                anyhow::Error::new(crate::llm_client::LlmError::from_http_response_with_retry_hints(
+                    503,
+                    "overloaded",
+                    Some(std::time::Duration::from_secs(seconds)),
+                    None,
+                ))
+            }
+            Self::ServerErrorRefusingRetry => anyhow::Error::new(
+                crate::llm_client::LlmError::from_http_response(503, "overloaded")
+                    .into_non_retryable(),
             ),
         }
     }
@@ -406,6 +425,7 @@ async fn run_turn_with_stream_open_failures(
     failures: usize,
     max_resumes: Option<u32>,
     open_retries: Option<u32>,
+    server_error_retries: Option<u32>,
     open_failure: StreamOpenFailure,
 ) -> (
     std::sync::Arc<FlakyNetworkDropModelClient>,
@@ -431,6 +451,7 @@ async fn run_turn_with_stream_open_failures(
             None,
             open_retries,
             None,
+            server_error_retries,
         ),
         ..deterministic_engine_config(workspace.path())
     };
@@ -455,7 +476,7 @@ async fn run_turn_with_stream_open_failures(
 #[tokio::test]
 async fn header_timeout_is_retried_once_and_the_turn_recovers() {
     let (model, status, error, terminal, events) =
-        run_turn_with_stream_open_failures(1, Some(0), None, StreamOpenFailure::HeaderStall).await;
+        run_turn_with_stream_open_failures(1, Some(0), None, None, StreamOpenFailure::HeaderStall).await;
     assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -491,7 +512,7 @@ async fn header_timeout_is_retried_once_and_the_turn_recovers() {
 #[tokio::test]
 async fn header_timeout_fails_the_turn_when_the_retry_also_times_out() {
     let (model, status, error, terminal, events) =
-        run_turn_with_stream_open_failures(usize::MAX, None, None, StreamOpenFailure::HeaderStall)
+        run_turn_with_stream_open_failures(usize::MAX, None, None, None, StreamOpenFailure::HeaderStall)
             .await;
     assert_eq!(status, TurnOutcomeStatus::Failed);
     assert_eq!(
@@ -525,6 +546,7 @@ async fn header_timeout_is_not_retried_when_open_retries_is_zero() {
         usize::MAX,
         None,
         Some(0),
+        None,
         StreamOpenFailure::HeaderStall,
     )
     .await;
@@ -558,7 +580,7 @@ async fn stream_open_failure_behind_adapter_context_is_retried() {
         StreamOpenFailure::WrappedTypedNetworkError,
     ] {
         let (model, status, error, terminal, _events) =
-            run_turn_with_stream_open_failures(1, None, None, open_failure).await;
+            run_turn_with_stream_open_failures(1, None, None, None, open_failure).await;
         let safe = matches!(open_failure, StreamOpenFailure::WrappedConnectError);
         assert_eq!(
             status,
@@ -587,6 +609,7 @@ async fn stream_open_http_rejection_mentioning_connection_is_not_retried() {
         usize::MAX,
         None,
         None,
+        None,
         StreamOpenFailure::HttpRejectionMentioningConnection,
     )
     .await;
@@ -605,6 +628,126 @@ async fn stream_open_http_rejection_mentioning_connection_is_not_retried() {
         1,
         "{events:?}"
     );
+}
+
+/// A gateway that answers 503 for a moment used to end the turn. With
+/// `stream.server_error_retries` set, the request is re-sent and the turn
+/// finishes.
+#[tokio::test]
+async fn stream_open_server_error_is_retried_when_configured() {
+    let (model, status, error, terminal, events) = run_turn_with_stream_open_failures(
+        1,
+        None,
+        None,
+        Some(1),
+        StreamOpenFailure::TypedServerError503,
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(
+        model.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the 5xx answer plus the one configured re-send"
+    );
+    assert_eq!(terminal.stream_resumes, 1);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message } if message.contains("stream-server-error 1/1")
+        )),
+        "the re-send must name the configured limit, not just any limit: {events:?}"
+    );
+}
+
+/// Off by default: a model that is listed but not serving answers 503 to every
+/// attempt, and re-sending would only spend turns and money.
+#[tokio::test]
+async fn stream_open_server_error_is_not_retried_by_default() {
+    let (model, status, _error, terminal, _events) = run_turn_with_stream_open_failures(
+        usize::MAX,
+        None,
+        None,
+        None,
+        StreamOpenFailure::TypedServerError503,
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(
+        model.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "an opt-in budget that nobody set must not re-send"
+    );
+    assert_eq!(terminal.stream_resumes, 0);
+}
+
+/// The budget bounds the re-sends: past it the turn fails with a receipt that
+/// says so, rather than looping on a gateway that never recovers.
+#[tokio::test]
+async fn stream_open_server_error_stops_after_the_configured_budget() {
+    let (model, status, error, _terminal, events) = run_turn_with_stream_open_failures(
+        usize::MAX,
+        None,
+        None,
+        Some(2),
+        StreamOpenFailure::TypedServerError503,
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(
+        model.calls.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "the initial request plus exactly two configured re-sends"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message }
+                if message.contains("Retry exhaustion: stream-server-error stopped after 2 retries")
+        )),
+        "the exhausted budget must say so: {events:?}"
+    );
+    let error = error.expect("the 5xx must surface once the budget is spent");
+    assert!(
+        error.contains("503"),
+        "the surfaced error must keep the upstream status: {error}"
+    );
+}
+
+#[tokio::test]
+async fn stream_open_server_error_waits_as_long_as_the_provider_asks() {
+    let started = std::time::Instant::now();
+    let (model, status, error, _terminal, events) = run_turn_with_stream_open_failures(
+        1,
+        None,
+        None,
+        Some(1),
+        StreamOpenFailure::ServerErrorAskingToWait(3),
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message } if message.contains("waiting 3.0s")
+        )),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn stream_open_server_error_is_not_resent_when_the_provider_rules_it_out() {
+    for failure in [
+        StreamOpenFailure::ServerErrorAskingToWait(86_400),
+        StreamOpenFailure::ServerErrorRefusingRetry,
+    ] {
+        let (model, status, _error, terminal, _events) =
+            run_turn_with_stream_open_failures(usize::MAX, None, None, Some(3), failure).await;
+        assert_eq!(status, TurnOutcomeStatus::Failed);
+        assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(terminal.stream_resumes, 0);
+    }
 }
 
 #[tokio::test]
@@ -1835,6 +1978,7 @@ async fn run_turn_with_unknown_outcome_case(
             None,
             None,
             unknown_outcome_retries,
+            None,
         ),
         ..deterministic_engine_config(workspace.path())
     };

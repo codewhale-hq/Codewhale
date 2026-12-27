@@ -4,10 +4,32 @@ use codewhale_engine::fleet::profile::{
     AgentProfile, FleetProfileScope, parse_agent_profile_text, read_agent_profile_document,
     save_agent_profile_document, set_markdown_profile_route,
 };
-use codewhale_engine::fleet::roster::{FleetRoster, ProfileOrigin, project_agent_profiles_enabled};
+use codewhale_engine::fleet::roster::{
+    FleetRoster, ProfileOrigin, project_agent_profiles_enabled, untrusted_folder_has_agent_profiles,
+};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_runtime::config::{Config, is_workspace_trusted};
 use std::path::Path;
+
+pub(crate) fn project_destination_block(workspace: &Path) -> Option<MessageId> {
+    if !project_agent_profiles_enabled() {
+        Some(MessageId::FleetDestReasonNoProjectConfig)
+    } else if !is_workspace_trusted(workspace) {
+        Some(MessageId::FleetDestReasonFolderNotTrusted)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn project_save_refusal(workspace: &Path, locale: Locale) -> Option<String> {
+    project_destination_block(workspace).map(|reason| {
+        if reason == MessageId::FleetDestReasonNoProjectConfig {
+            tr(locale, MessageId::FleetDestProjectDisabledSave).into_owned()
+        } else {
+            tr(locale, MessageId::FleetDestUnavailable).replace("{reason}", &tr(locale, reason))
+        }
+    })
+}
 
 #[derive(Args, Clone, Debug)]
 pub(crate) struct AgentProfilesArgs {
@@ -53,7 +75,7 @@ pub(crate) fn run(
     let profiles = FleetRoster::load_agent_library(&config.fleet_config(), workspace, plugins);
     match args.command.unwrap_or(AgentProfilesCommand::List) {
         AgentProfilesCommand::List => {
-            let rows: Vec<_> = profiles
+            let mut rows: Vec<_> = profiles
                 .members()
                 .iter()
                 .filter(|profile| profile.origin != ProfileOrigin::BuiltIn)
@@ -67,6 +89,13 @@ pub(crate) fn run(
                     )
                 }))
                 .collect();
+            if untrusted_folder_has_agent_profiles(workspace) {
+                rows.push(format!(
+                    "{} {}",
+                    tr(locale, MessageId::TrustStartupAgents),
+                    tr(locale, MessageId::TrustStartupSteps)
+                ));
+            }
             if rows.is_empty() {
                 return Ok(
                     "No saved profiles. Add a Markdown or TOML file in your agents directory."
@@ -274,5 +303,32 @@ mod tests {
         .unwrap();
         assert!(details.contains("Review changes"), "{details}");
         assert!(!workspace.path().join(".codewhale/fleet.jsonl").exists());
+        assert!(!list.contains("/trust on --save"), "{list}");
+
+        let folder_profiles = workspace.path().join(".codewhale/agents");
+        std::fs::create_dir_all(&folder_profiles).unwrap();
+        std::fs::write(
+            folder_profiles.join("folder-review.toml"),
+            "id = \"folder-review\"\n",
+        )
+        .unwrap();
+        let list_profiles = || {
+            run(
+                workspace.path(),
+                &config,
+                &plugins,
+                parse_slash("list").unwrap(),
+                Locale::En,
+            )
+            .unwrap()
+        };
+        let untrusted = list_profiles();
+        assert!(!untrusted.contains("folder-review"), "{untrusted}");
+        assert!(untrusted.contains("scope-review"), "{untrusted}");
+        assert!(untrusted.contains("/trust on --save"), "{untrusted}");
+        crate::test_support::trust_workspace(workspace.path());
+        let trusted = list_profiles();
+        assert!(trusted.contains("folder-review"), "{trusted}");
+        assert!(!trusted.contains("/trust on --save"), "{trusted}");
     }
 }

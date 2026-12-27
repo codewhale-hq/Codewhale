@@ -1,0 +1,45 @@
+[package]
+name = "codewhale-tui-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Terminal-independent support utilities split out of the Codewhale terminal UI"
+
+[lints]
+workspace = true
+
+[features]
+test-support = ["codewhale-tui-kit/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+codewhale-config = { path = "../config", version = "0.10.6" }
+codewhale-engine = { path = "../engine", version = "0.10.6" }
+codewhale-execpolicy = { path = "../execpolicy", version = "0.10.6" }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
+codewhale-localization = { path = "../localization", version = "0.10.6" }
+codewhale-models = { path = "../models", version = "0.10.6" }
+codewhale-palette = { path = "../palette", version = "0.10.6" }
+codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
+codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6" }
+codewhale-tools = { path = "../tools", version = "0.10.6" }
+codewhale-util = { path = "../util", version = "0.10.6" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+parking_lot = "0.12"
+ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
+serde.workspace = true
+serde_json.workspace = true
+shlex = "2.0.1"
+tokio.workspace = true
+tracing.workspace = true
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+
+[dev-dependencies]
+codewhale-agent-contract = { path = "../agent-contract", version = "0.10.6", features = ["test-support"] }
+codewhale-engine = { path = "../engine", version = "0.10.6", features = ["test-support"] }
+codewhale-tui-kit = { path = "../tui-kit", version = "0.10.6", features = ["test-support"] }
+tempfile.workspace = true

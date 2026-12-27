@@ -225,7 +225,9 @@ impl From<LlmError> for ErrorEnvelope {
                 "llm_quota_exhausted",
                 error.into_message(),
             ),
-            LlmError::ServerError { status, message } => Self::new(
+            LlmError::ServerError {
+                status, message, ..
+            } => Self::new(
                 ErrorCategory::Internal,
                 ErrorSeverity::Error,
                 false,
@@ -445,11 +447,7 @@ mod tests {
                 true,
             ),
             (
-                LlmError::ServerError {
-                    status: 503,
-                    message: secret.into(),
-                }
-                .into(),
+                LlmError::from_http_response(503, secret).into(),
                 &[
                     "code=llm_server_503",
                     "category=internal",
@@ -669,11 +667,7 @@ mod tests {
         assert_eq!(cause.timeout_ms, Some(45_000));
         assert_eq!(cause.phase.as_deref(), Some("header_timeout"));
 
-        let server_502: anyhow::Error = LlmError::ServerError {
-            status: 502,
-            message: "bad gateway".to_string(),
-        }
-        .into();
+        let server_502: anyhow::Error = LlmError::from_http_response(502, "bad gateway").into();
         let cause = ProviderFailureCause::from_llm_error(&server_502, Some("open"));
         assert_eq!(cause.code, "llm_server_502");
         assert_eq!(cause.category, ErrorCategory::Internal);

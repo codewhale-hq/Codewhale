@@ -38,6 +38,7 @@ pub(super) fn reset_approval_scope_for_new_conversation(app: &mut App) {
     app.approval_session_denied.clear();
     app.approval_session_approved.clear();
     app.auto_review_blocked_receipts.clear();
+    app.guidance_leaves_conversation();
     crate::tui::pending_requests::clear_all(app);
 }
 
@@ -109,17 +110,25 @@ pub(super) fn app_auto_approve_enabled(app: &App) -> bool {
     app.approval_mode == ApprovalMode::Bypass
 }
 
+pub(super) fn held_approval_mode(app: &App, engine_handle: &EngineHandle) -> ApprovalMode {
+    app.approval_mode
+        .capped_at(engine_handle.runtime_permission_authority().approval_mode)
+}
+
 /// Build the UI-side TurnAuthority for approval disposition (#4412).
 ///
 /// Shell/trust bits do not affect disposition; mode + approval_mode + the
 /// full-access shape (Bypass) are what the shared resolver consults.
-fn app_turn_authority_for_approvals(app: &App) -> codewhale_engine::core::authority::TurnAuthority {
+fn app_turn_authority_for_approvals(
+    app: &App,
+    approval_mode: ApprovalMode,
+) -> codewhale_engine::core::authority::TurnAuthority {
     codewhale_engine::core::authority::TurnAuthority::for_tui_surface(
         app.mode,
         true,
         false,
-        app_auto_approve_enabled(app),
-        app.approval_mode,
+        approval_mode == ApprovalMode::Bypass,
+        approval_mode,
     )
 }
 
@@ -127,11 +136,12 @@ fn app_turn_authority_for_approvals(app: &App) -> codewhale_engine::core::author
 /// call on its own, otherwise the remembered session rule that did.
 pub(super) fn auto_approval_decider(
     app: &App,
+    held: ApprovalMode,
     approval_force_prompt: bool,
 ) -> codewhale_engine::approval_log::ApprovalDecider {
     use codewhale_engine::core::authority::ApprovalRequestDisposition;
     match codewhale_engine::core::authority::resolve_approval_request_disposition(
-        &app_turn_authority_for_approvals(app),
+        &app_turn_authority_for_approvals(app, held),
         false,
         false,
         approval_force_prompt,
@@ -144,6 +154,7 @@ pub(super) fn auto_approval_decider(
     }
 }
 
+#[cfg(test)]
 pub(super) fn resolve_ui_approval_disposition(
     app: &App,
     tool_name: &str,
@@ -151,8 +162,26 @@ pub(super) fn resolve_ui_approval_disposition(
     approval_key: &str,
     approval_force_prompt: bool,
 ) -> codewhale_engine::core::authority::ApprovalRequestDisposition {
+    resolve_held_approval_disposition(
+        app,
+        app.approval_mode,
+        tool_name,
+        grouping_key,
+        approval_key,
+        approval_force_prompt,
+    )
+}
+
+pub(super) fn resolve_held_approval_disposition(
+    app: &App,
+    held: ApprovalMode,
+    tool_name: &str,
+    grouping_key: &str,
+    approval_key: &str,
+    approval_force_prompt: bool,
+) -> codewhale_engine::core::authority::ApprovalRequestDisposition {
     let disposition = codewhale_engine::core::authority::resolve_approval_request_disposition(
-        &app_turn_authority_for_approvals(app),
+        &app_turn_authority_for_approvals(app, held),
         is_session_approved_for_tool(app, tool_name, grouping_key),
         is_session_denied_for_key(app, approval_key),
         approval_force_prompt,

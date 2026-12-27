@@ -26,6 +26,14 @@ impl Engine {
         }
     }
 
+    pub(super) async fn report_skipped_mcp_servers(&self, pool: &AsyncMutex<McpPool>) {
+        let warnings = pool.lock().await.skipped_server_warnings();
+        if !warnings.is_empty() {
+            let message = format!("Warning: {}", warnings.join(". "));
+            let _ = self.send_event(Event::status(message)).await;
+        }
+    }
+
     pub(super) fn agent_tool_surface_options(
         &self,
         shell_policy: ShellPolicy,

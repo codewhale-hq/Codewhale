@@ -89,8 +89,8 @@ pub(crate) fn rounded_titled_block_with_colors(
         .bg(bg)
         .add_modifier(Modifier::BOLD);
     let meta_style = Style::default().fg(meta_color).bg(bg);
-    let title_budget = usize::from(max_width.saturating_sub(6));
-    let clipped_title = codewhale_tui_kit::ui_text::semantic_truncate(title, title_budget);
+    let clipped_title =
+        codewhale_tui_kit::ui_text::semantic_truncate(title, rounded_title_width(max_width));
     let mut block =
         rounded_block_with_colors(border_color, text_color, bg).title_top(Line::from(vec![
             Span::styled(rule, border_style),
@@ -175,6 +175,20 @@ pub(super) fn light_title_edge(
     }
 }
 
+fn rounded_surface_bounds(area: Rect) -> Rect {
+    let margin_x = u16::from(area.width >= 96);
+    let margin_y = u16::from(area.height >= 28);
+    super::room_bounds(area, margin_x, margin_y)
+}
+
+pub(crate) fn rounded_surface_title_width(area: Rect) -> usize {
+    rounded_title_width(rounded_surface_bounds(area).width)
+}
+
+fn rounded_title_width(max_width: u16) -> usize {
+    usize::from(max_width.saturating_sub(6))
+}
+
 pub(crate) fn render_rounded_surface(
     area: Rect,
     buf: &mut Buffer,
@@ -219,9 +233,7 @@ pub(crate) fn render_rounded_surface_themed(
         .unwrap_or(palette::TEXT_MUTED);
     let border_color = room_border(quiet_border, accent, bg, active);
 
-    let margin_x = u16::from(area.width >= 96);
-    let margin_y = u16::from(area.height >= 28);
-    let surface = super::room_bounds(area, margin_x, margin_y);
+    let surface = rounded_surface_bounds(area);
     super::prepare_room(area, surface, buf, text_fg, backdrop_bg);
 
     let title = title.into();
@@ -247,6 +259,22 @@ pub(crate) fn render_rounded_surface_themed(
 
 pub(super) fn paint_room_shadow(area: Rect, popup_area: Rect, buf: &mut Buffer) {
     if let Some(caps) = super::ACTIVE_MODAL_THEME.with(std::cell::Cell::get).caps {
+        if let Some(theme) = super::active_modal_theme()
+            && theme.mode != palette::PaletteMode::Dark
+        {
+            let shadow = Rect::new(
+                popup_area.x,
+                popup_area.y,
+                popup_area.width.saturating_add(2),
+                popup_area.height.saturating_add(1),
+            );
+            for position in shadow.intersection(area).intersection(buf.area).positions() {
+                let cell = &mut buf[position];
+                if cell.bg == palette::WHALE_BG {
+                    cell.bg = theme.surface_bg;
+                }
+            }
+        }
         codewhale_ratatui::color::paint_translucent_shadow(
             popup_area, area, buf, caps.depth, caps.ascii,
         );
@@ -401,6 +429,36 @@ mod tests {
             buf[(popup.right(), popup.y + 2)].bg,
             palette::SURFACE_ELEVATED
         );
+    }
+
+    #[test]
+    fn a_light_theme_never_casts_a_black_shadow() {
+        let area = Rect::new(0, 0, 60, 18);
+        let popup = Rect::new(10, 4, 36, 9);
+        let caps = codewhale_ratatui::Caps {
+            depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+            ascii: false,
+            appearance: codewhale_ratatui::detect::Appearance::Light,
+        };
+        let paper = Color::Rgb(0xf4, 0xf6, 0xfa);
+        for surface_bg in [Color::Reset, paper] {
+            let mut theme = palette::LIGHT_UI_THEME;
+            theme.surface_bg = surface_bg;
+            let mut buf = Buffer::empty(area);
+            buf.set_style(area, Style::default().bg(palette::WHALE_BG));
+            let _scope = super::super::ModalThemeScope::with_ocean(Some(theme), None, Some(caps));
+            render_rounded_modal(area, popup, &mut buf, "Preview", None, true);
+            let below = &buf[(popup.x + 2, popup.bottom())];
+            if surface_bg == Color::Reset {
+                assert_eq!((below.symbol(), below.bg), (" ", Color::Reset));
+            } else {
+                let Color::Rgb(red, _, _) = below.fg else {
+                    panic!("no shadow: {below:?}")
+                };
+                assert_eq!((below.symbol(), below.bg), ("▀", paper));
+                assert!(red > 0x80, "{below:?}");
+            }
+        }
     }
 
     #[test]

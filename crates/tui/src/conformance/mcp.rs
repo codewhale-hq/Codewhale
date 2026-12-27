@@ -118,8 +118,8 @@ trait McpDispatchUnderTest: Send + Sync {
     /// Addition for the approval-hint case: how the approval path may treat
     /// `model_name` given what the server's catalog declared, read after
     /// `catalog()`. `"destructive"` (each call keeps its prompt),
-    /// `"trusted_read_only"` (a reviewed plugin's read-only tool runs
-    /// unprompted), or `None`. Implementation-neutral: any dispatch that
+    /// `"trusted_read_only"` (a read-only tool of a reviewed plugin or the
+    /// verified desktop side browser runs unprompted), or `None`. Implementation-neutral: any dispatch that
     /// consumes MCP tool annotations has this answer.
     async fn approval_hint(&self, model_name: &str) -> Option<&'static str>;
     async fn shutdown(&self);
@@ -197,7 +197,7 @@ impl McpDispatchUnderTest for McpPoolDispatch {
                 // Conformance probes cannot supply a person's card decision.
                 None,
                 None,
-                None,
+                Default::default(),
                 None,
             ) => result,
         }

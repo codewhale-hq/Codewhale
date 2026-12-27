@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ No aplicativo desktop, escolha a pasta em que você quer trabalhar, escolha Trus
 No terminal:
 
 1. Faça commit ou `git stash` do seu trabalho e execute `codewhale` na raiz de um repositório git.
-2. Execute `/provider` (ou pressione `F3`) para escolher um provedor, colar uma chave de API e selecionar um modelo. DeepSeek é o padrão; se nenhuma chave estiver configurada e um servidor Ollama local responder, o Codewhale oferece seus modelos na primeira mensagem.
+2. Execute `/connect` para entrar no Codewhale, usar uma conta ou chave de API que você já tem ou usar um modelo neste computador. Mude depois com `/provider` ou `F3`.
 3. Envie uma tarefa:
 
 ```text
@@ -101,7 +101,7 @@ A telemetria agregada é ativada por padrão (versão, SO, duração e resultado
 codewhale config set telemetry false
 ```
 
-Na inicialização, o Codewhale também verifica novas versões no GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` para pular) e atualiza o catálogo público `models.dev` a cada 24 horas (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` ou `[catalog] auto_refresh = false` para pular; desativado automaticamente em CI e sob `DO_NOT_TRACK`). Detalhes: [ordem de autorização](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) e [telemetria](../TELEMETRY.md).
+Na inicialização, o Codewhale também verifica novas versões no GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` para pular) e, cerca de uma vez por hora, procura novos modelos em `codewhale.net`, ou em `models.dev` quando aquele não pode responder (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` ou `[catalog] auto_refresh = false` para pular; desativado automaticamente em CI e sob `DO_NOT_TRACK`). Detalhes: [ordem de autorização](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) e [telemetria](../TELEMETRY.md).
 
 ## Documentação
 

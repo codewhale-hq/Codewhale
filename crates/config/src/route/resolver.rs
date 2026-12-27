@@ -129,16 +129,24 @@ fn find_offering<'a>(
     let mut suffix_match: Option<&'a ProviderModelOffering> = None;
     let mut suffix_ambiguous = false;
 
+    if let Some(offering) = offerings.iter().find(|offering| {
+        offering.provider == *provider_id && offering.wire_model_id.as_str() == candidate
+    }) {
+        return Some(offering);
+    }
+    let asked_free = candidate.to_ascii_lowercase().ends_with(":free");
+
     for offering in offerings {
-        if offering.provider != *provider_id {
+        if offering.provider != *provider_id
+            || (!asked_free && offering.wire_model_id.as_str().ends_with(":free"))
+        {
             continue;
         }
-        let exact_wire = offering.wire_model_id.as_str() == candidate;
-        let exact_canonical = offering
+        if offering
             .canonical_model
             .as_ref()
-            .is_some_and(|m| m.as_str() == candidate);
-        if exact_wire || exact_canonical {
+            .is_some_and(|m| m.as_str() == candidate)
+        {
             return Some(offering);
         }
         if allow_casefold

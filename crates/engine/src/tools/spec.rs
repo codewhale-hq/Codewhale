@@ -115,6 +115,7 @@ pub struct RuntimeToolServices {
     pub task_data_dir: Option<PathBuf>,
     pub active_task_id: Option<String>,
     pub active_thread_id: Option<String>,
+    pub session_coordination: Option<Arc<dyn ToolSpec>>,
     pub dynamic_tool_executor: Option<Arc<dyn DynamicToolExecutor>>,
     /// Active-session Work Graph authority plus its legacy Plan/To-do views.
     pub work: Option<crate::work_graph::SharedWorkRuntime>,
@@ -150,6 +151,7 @@ impl Default for RuntimeToolServices {
             task_data_dir: None,
             active_task_id: None,
             active_thread_id: None,
+            session_coordination: None,
             dynamic_tool_executor: None,
             work: None,
             hook_executor: None,
@@ -187,6 +189,7 @@ impl std::fmt::Debug for RuntimeToolServices {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileReadSnapshot {
+    digest: Option<String>,
     len: u64,
     modified: Option<SystemTime>,
 }
@@ -207,6 +210,7 @@ fn file_read_snapshot(path: &Path) -> Result<FileReadSnapshot, ToolError> {
         ToolError::execution_failed(format!("Failed to inspect {}: {e}", path.display()))
     })?;
     Ok(FileReadSnapshot {
+        digest: None,
         len: metadata.len(),
         modified: metadata.modified().ok(),
     })
@@ -623,7 +627,7 @@ pub struct ToolExecutionState {
     pub(crate) team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Carried authorization for a changing `plugin_manager` call.
     pub creator_decision: Option<crate::extension_host::creator_policy::CreatorDecisionCarrier>,
-    pub mcp_always_binding: Option<u64>,
+    pub mcp_binding: crate::mcp::McpCallBinding,
     pub account_fence: Option<Arc<crate::profile_constitution::AccountFence>>,
     /// Shared shell manager for background tasks and streaming IO.
     pub shell_manager: SharedShellManager,
@@ -706,6 +710,7 @@ pub struct ToolExecutionState {
     /// objects. Tools only receive compact cards unless explicitly opening a
     /// bounded object through `rlm_open`.
     pub session_objects: Option<SessionObjectSnapshot>,
+    pub(crate) scratch_session: Option<String>,
     /// Cancellation token for the active engine turn. Tools that may wait on
     /// external work should observe this so UI cancel can interrupt them.
     pub cancel_token: Option<CancellationToken>,
@@ -818,7 +823,7 @@ impl ToolContext {
                 human_decision: None,
                 team_approval: std::sync::Weak::new(),
                 creator_decision: None,
-                mcp_always_binding: None,
+                mcp_binding: Default::default(),
                 account_fence: None,
                 shell_manager,
                 file_read_tracker: new_shared_file_read_tracker(),
@@ -847,6 +852,7 @@ impl ToolContext {
                 network_policy: None,
                 runtime: RuntimeToolServices::default(),
                 session_objects: None,
+                scratch_session: None,
                 cancel_token: None,
                 turn_deadline: None,
                 sandbox_backend: None,
@@ -1089,12 +1095,17 @@ impl ToolContext {
     /// not fail after completing only because a post-operation metadata lookup
     /// raced with filesystem changes.
     pub fn note_file_read(&self, path: &Path) {
-        let Ok(snapshot) = file_read_snapshot(path) else {
+        self.note_file_snapshot(path, None);
+    }
+
+    pub(super) fn note_file_snapshot(&self, path: &Path, digest: Option<&str>) {
+        let Ok(mut snapshot) = file_read_snapshot(path) else {
             return;
         };
         let Ok(mut tracker) = self.file_read_tracker.lock() else {
             return;
         };
+        snapshot.digest = digest.map(str::to_owned);
         tracker.reads.insert(path.to_path_buf(), snapshot);
     }
 
@@ -1106,7 +1117,7 @@ impl ToolContext {
         path: &Path,
         requested_path: &str,
     ) -> Result<(), ToolError> {
-        self.require_fresh_read_for(path, requested_path, "edit", "read", "read")
+        self.require_fresh_read_for(path, requested_path, "edit", None)
     }
 
     pub fn require_fresh_read_before_write(
@@ -1114,16 +1125,15 @@ impl ToolContext {
         path: &Path,
         requested_path: &str,
     ) -> Result<(), ToolError> {
-        self.require_fresh_read_for(path, requested_path, "write", "read", "read")
+        self.require_fresh_read_for(path, requested_path, "write", None)
     }
 
-    fn require_fresh_read_for(
+    pub(super) fn require_fresh_read_for(
         &self,
         path: &Path,
         requested_path: &str,
         mutation: &str,
-        read_call: &str,
-        read: &str,
+        bytes: Option<&[u8]>,
     ) -> Result<(), ToolError> {
         let prior = {
             let tracker = self.file_read_tracker.lock().map_err(|_| {
@@ -1137,7 +1147,7 @@ impl ToolContext {
         let Some(prior) = prior else {
             return Err(ToolError::execution_failed(format!(
                 "Refusing {mutation} for {} because it has not been read in this session. \
-                 Recovery: call {read_call} path=\"{requested_path}\" to inspect the current contents, \
+                 Recovery: call read path=\"{requested_path}\" to inspect the current contents, \
                  then retry {mutation}.",
                 path.display()
             )));
@@ -1146,15 +1156,18 @@ impl ToolContext {
         let current = file_read_snapshot(path).map_err(|e| {
             ToolError::execution_failed(format!(
                 "Refusing {mutation} for {} because the file could not be checked for staleness ({e}). \
-                 Recovery: call {read_call} path=\"{requested_path}\" again, then retry {mutation}.",
+                 Recovery: call read path=\"{requested_path}\" again, then retry {mutation}.",
                 path.display()
             ))
         })?;
 
-        if current != prior {
+        if current.len != prior.len
+            || current.modified != prior.modified
+            || matches!((prior.digest.as_ref(), bytes), (Some(expected), Some(observed)) if expected != &super::file::content_hash(observed))
+        {
             return Err(ToolError::execution_failed(format!(
-                "Refusing {mutation} for {} because it changed since the last {read} call. \
-                 Recovery: call {read_call} path=\"{requested_path}\" again and retry with the current contents.",
+                "Refusing {mutation} for {} because it changed since the last read call. \
+                 Recovery: call read path=\"{requested_path}\" again and retry with the current contents.",
                 path.display()
             )));
         }
@@ -1201,6 +1214,11 @@ impl ToolContext {
     /// # Ok::<(), crate::tools::spec::ToolError>(())
     /// ```
     pub fn resolve_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        if raw.starts_with("scratch:") {
+            return Err(ToolError::invalid_input(
+                "scratch:// is only available to read, write and list_dir",
+            ));
+        }
         let candidate = if let Some(home_path) = resolve_home_path(raw)? {
             home_path
         } else if std::path::Path::new(raw).is_absolute() {

@@ -184,6 +184,14 @@ impl LoadedPlugin {
         self.trust_status == PluginTrustStatus::Trusted
     }
 
+    #[must_use]
+    pub fn shipped_default(&self) -> bool {
+        super::builtin::is_bundled_agent_teams(self.scope, self.name())
+            && self.trusted()
+            && self.approved_by.is_none()
+            && self.reviewed_at.is_none()
+    }
+
     /// Explicit-review confirmation token binding a trust confirmation to
     /// both complete SHA-256 receipts, so a same-inventory bundle cannot
     /// collide through a short content prefix. The TUI `/plugin trust` flow

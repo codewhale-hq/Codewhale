@@ -809,23 +809,41 @@ fn density_hints_match_selectable_values() {
 }
 
 #[test]
-fn behavioral_tip_impressions_are_backward_compatible_and_persist_when_seen() {
-    let default_body = toml::to_string_pretty(&Settings::default()).expect("serialize");
-    assert!(!default_body.contains("behavioral_tip_impressions"));
+fn retired_tip_counts_load_and_are_dropped_on_the_next_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        concat!(
+            "# my notes\n",
+            "theme = \"terminal\"\n",
+            "contextual_tips = false\n",
+            "\n",
+            "[behavioral_tip_impressions]\n",
+            "cleared_input_restore = 2\n",
+            "\n",
+            "[footer_hint_uses]\n",
+            "help_route = 1\n",
+        ),
+    )
+    .unwrap();
+    let mut settings =
+        Settings::load_persisted_from_candidates(Some(path.clone()), None, None).unwrap();
+    assert!(settings.load_error.is_none());
+    assert_eq!(settings.theme, "terminal");
+    assert!(!settings.contextual_tips);
 
-    let mut settings = Settings::default();
-    settings
-        .behavioral_tip_impressions
-        .insert("planning_mode".to_string(), 1);
-    let body = toml::to_string_pretty(&settings).expect("serialize");
-    let restored: Settings = toml::from_str(&body).expect("restore settings");
-    assert_eq!(
-        restored
-            .behavioral_tip_impressions
-            .get("planning_mode")
-            .copied(),
-        Some(1)
-    );
+    settings.set("contextual_tips", "on").unwrap();
+    settings.save_to_path(&path).unwrap();
+
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("behavioral_tip_impressions"), "{saved}");
+    assert!(!saved.contains("cleared_input_restore"), "{saved}");
+    assert!(saved.contains("# my notes"), "{saved}");
+    let restored: Settings = toml::from_str(&saved).unwrap();
+    assert_eq!(restored.theme, "terminal");
+    assert!(restored.contextual_tips);
+    assert_eq!(restored.footer_hint_uses.get("help_route"), Some(&1));
 }
 
 #[test]
@@ -847,10 +865,8 @@ fn settings_save_preserves_malformed_document_instead_of_fallback_defaults() {
     let mut settings =
         Settings::load_persisted_from_candidates(Some(path.clone()), None, None).unwrap();
     assert!(settings.load_error.is_some());
-    // Impression writers use this same save boundary as the opt-out.
-    settings
-        .behavioral_tip_impressions
-        .insert("planning_mode".into(), 1);
+    // Hint-use writers use this same save boundary as the opt-out.
+    settings.footer_hint_uses.insert("help_route".into(), 1);
     let error = settings.save_to_path(&path).unwrap_err().to_string();
     assert_eq!(std::fs::read_to_string(path).unwrap(), malformed);
     assert!(!error.contains("private_fixture_payload"));
@@ -2544,6 +2560,26 @@ fn unrelated_settings_save_preserves_inherited_default_mode() -> Result<()> {
     assert!(settings.is_set("default_mode"));
     assert!(settings.is_set("permission_posture"));
     Ok(())
+}
+
+#[test]
+fn a_single_setting_edit_also_drops_retired_tip_counts() {
+    let _lock = config_path_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = EnvVarRestore::set("CODEWHALE_HOME", tmp.path());
+    let _config = EnvVarRestore::set("CODEWHALE_CONFIG_PATH", tmp.path().join("demo.toml"));
+    let path = tmp.path().join("demo.toml.settings.toml");
+    std::fs::write(
+        &path,
+        "# mine\nfuture_field = 'keep'\n\n[behavioral_tip_impressions]\nplanning_mode = 1\n",
+    )
+    .unwrap();
+    Settings::edit_persisted_key("contextual_tips", Some("off")).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("behavioral_tip_impressions"), "{saved}");
+    assert!(!saved.contains("planning_mode"), "{saved}");
+    assert!(saved.contains("# mine\nfuture_field = 'keep'"), "{saved}");
+    assert!(!Settings::load_persisted().unwrap().contextual_tips);
 }
 
 #[test]

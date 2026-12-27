@@ -1467,6 +1467,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         "0",
         None,
     ),
+    def("stream.server_error_retries", SettingKind::Int, "0", None),
     def("stream.chunk_timeout_secs", SettingKind::Int, "900", None),
     def("stream.max_resumes", SettingKind::Int, "3", None),
     def(
@@ -1577,8 +1578,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def("provider_models", SettingKind::String, "", None),
     def("enabled_models", SettingKind::String, "", None),
     def("pinned_models", SettingKind::String, "", None),
-    // One-way internal flags: shown an intro, shown a deprecation, counted
-    // tip impressions. Read back to suppress repeats, never edited.
+    // One-way internal flags: shown an intro, shown a deprecation. Read
+    // back to suppress repeats, never edited.
     def(
         "feature_intro_shown",
         SettingKind::Bool(ON_OFF),
@@ -1610,7 +1611,6 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         "false",
         None,
     ),
-    def("behavioral_tip_impressions", SettingKind::String, "", None),
     // Footer key-hint use counts: a hint retires to its bare state once its
     // binding has been used enough times. Written by the footer, never edited.
     def("footer_hint_uses", SettingKind::String, "", None),

@@ -1036,6 +1036,7 @@ pub const RESERVED_TOOL_NAMES: &[&str] = &[
     "memory_search",
     "memory_get",
     "session_search",
+    "session_coordination",
     "session_get",
     "lsp",
     "notify",
@@ -1899,6 +1900,14 @@ impl ToolRegistryBuilder {
                 .filter(|tool| !(blind && tool.name() == "read_media"))
                 .collect(),
         );
+        if registry.contains("session_search")
+            && registry.context.owner_agent_id.is_none()
+            && registry.context.child_host.is_none()
+            && registry.context.tool_authority.is_none()
+            && let Some(tool) = registry.context.runtime.session_coordination.clone()
+        {
+            registry.register(tool);
+        }
         registry
     }
 }
@@ -2063,6 +2072,7 @@ impl ToolSpec for McpToolAdapter {
             input,
             &context.disallowed_tools,
             context.human_decision.as_ref(),
+            context.mcp_binding.sign_in,
             cancel,
             admit,
         )

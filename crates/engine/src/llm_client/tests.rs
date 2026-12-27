@@ -100,10 +100,7 @@ fn retryability_distinguishes_transient_failures_from_durable_failures() {
         assert!(error.is_retryable(), "expected transient error: {error}");
     }
     for error in [
-        LlmError::ServerError {
-            status: 500,
-            message: "internal error".into(),
-        },
+        LlmError::from_http_response(500, "internal error"),
         LlmError::NetworkError("connection refused".into()),
         LlmError::Timeout(Duration::from_secs(30)),
         LlmError::authentication_error("invalid key"),
@@ -542,10 +539,7 @@ async fn scoped_retry_records_first_transport_failure_and_recovery_without_remot
                 let call = calls;
                 async move {
                     if call == 1 {
-                        Err(LlmError::ServerError {
-                            status: 503,
-                            message: "PRIVATE-PROVIDER-BODY".into(),
-                        })
+                        Err(LlmError::from_http_response(503, "PRIVATE-PROVIDER-BODY"))
                     } else {
                         Ok(17)
                     }
@@ -580,10 +574,10 @@ async fn scoped_retry_exhaustion_retains_typed_original_error_and_every_attempt(
             || {
                 calls += 1;
                 async {
-                    Err(LlmError::ServerError {
-                        status: 503,
-                        message: "RAW-TERMINAL-PROVIDER-BODY".into(),
-                    })
+                    Err(LlmError::from_http_response(
+                        503,
+                        "RAW-TERMINAL-PROVIDER-BODY",
+                    ))
                 }
             },
             None,
@@ -594,7 +588,7 @@ async fn scoped_retry_exhaustion_retains_typed_original_error_and_every_attempt(
     assert_eq!(calls, 3);
     assert_eq!(error.attempts, 3);
     assert!(
-        matches!(error.last_error, LlmError::ServerError { status: 503, ref message } if message == "RAW-TERMINAL-PROVIDER-BODY")
+        matches!(error.last_error, LlmError::ServerError { status: 503, ref message, .. } if message == "RAW-TERMINAL-PROVIDER-BODY")
     );
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert_eq!(
@@ -678,10 +672,7 @@ async fn concurrent_request_retry_observations_keep_exact_producing_scope() {
                     let call = second_calls;
                     async move {
                         if call == 1 {
-                            Err(LlmError::ServerError {
-                                status: 502,
-                                message: "opaque".into(),
-                            })
+                            Err(LlmError::from_http_response(502, "opaque"))
                         } else {
                             Ok(())
                         }

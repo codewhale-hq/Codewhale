@@ -112,6 +112,7 @@ impl HostAttachment {
                 if remaining_ms == 0 {
                     return Err("plugin hook batch deadline elapsed".to_string());
                 }
+                codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Hooks);
                 let value = host
                     .call(
                         CoreRequest::HookEvaluate(HookEvaluateParams {
@@ -225,6 +226,7 @@ async fn tool_after_hooks(manager: Arc<ExtensionHostManager>, id: u64, payload: 
             if remaining_ms == 0 {
                 break;
             }
+            codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Hooks);
             let _ = host
                 .call(
                     CoreRequest::HookEvaluate(HookEvaluateParams {

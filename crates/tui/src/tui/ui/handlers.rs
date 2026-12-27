@@ -5,83 +5,13 @@
 
 use super::*;
 
-fn read_aloud_chunks(text: &str, limit: usize) -> impl Iterator<Item = &str> {
-    let mut remaining = text.trim();
-    std::iter::from_fn(move || {
-        if remaining.is_empty() {
-            return None;
-        }
-        let mut billed = 0;
-        let end = remaining.char_indices().find_map(|(index, ch)| {
-            billed += codewhale_engine::deepseek_media::deepseek_tts_billed_characters(
-                ch.encode_utf8(&mut [0; 4]),
-            );
-            (billed > limit).then_some(index)
-        });
-        let (chunk, rest) = if let Some(end) = end {
-            let prefix = &remaining[..end];
-            let split = prefix
-                .rfind("\n\n")
-                .or_else(|| prefix.rfind(['.', '!', '?']).map(|index| index + 1))
-                .or_else(|| prefix.rfind(char::is_whitespace))
-                .filter(|&index| index > 0)
-                .unwrap_or(end);
-            remaining.split_at(split)
-        } else {
-            (remaining, "")
-        };
-        remaining = rest.trim_start();
-        Some(chunk.trim_end())
-    })
-}
-
-fn start_read_aloud(app: &mut App, config: &Config, text: String) {
-    if app.read_aloud_task.is_some() {
-        return;
-    }
-    let config = config.clone();
-    app.read_aloud_task = Some(tokio::spawn(async move {
-        for chunk in read_aloud_chunks(
-            &text,
-            codewhale_engine::deepseek_media::DEEPSEEK_TTS_MAX_CHARS,
-        ) {
-            let speech =
-                codewhale_engine::voice::synthesize_voice_tts(&config, chunk, None, Some("wav"))
-                    .await?;
-            codewhale_engine::voice::play_voice_wav(&speech.audio_bytes).await?;
-        }
-        Ok(())
-    }));
-}
-
-pub(super) async fn poll_read_aloud(app: &mut App) {
-    if app
-        .read_aloud_task
-        .as_ref()
-        .is_some_and(tokio::task::JoinHandle::is_finished)
-        && let Some(task) = app.read_aloud_task.take()
-    {
-        let error = match task.await {
-            Ok(Ok(())) => return,
-            Ok(Err(error)) => error.to_string(),
-            Err(error) => error.to_string(),
-        };
-        let label = app.tr(MessageId::CtxMenuReadMessageFailed);
-        app.push_status_toast(
-            format!("{label}: {error}"),
-            StatusToastLevel::Error,
-            Some(8_000),
-        );
-        app.needs_redraw = true;
-    }
-}
-
 pub(super) fn start_fleet_preview(app: &mut App, engine: &EngineHandle, run_id: String) {
     launch_fleet_preview(app, engine, Some(run_id));
 }
 
 pub(super) fn start_fleet_review(
     app: &mut App,
+    profile: Option<String>,
     engine: &EngineHandle,
     query: crate::fleet_results::Request,
 ) {
@@ -119,7 +49,8 @@ pub(super) fn start_fleet_review(
                             app.fleet_board.clone(),
                             app.fleet_coordination_mode,
                             Some(id),
-                        ),
+                        )
+                        .with_profile(profile),
                     );
                 }
                 Ok(Ok(Response::Text(text))) => open_text_pager(app, "Fleet".to_owned(), text),
@@ -270,6 +201,23 @@ pub(super) fn refresh_open_model_picker(
     }
     app.view_stack.push_boxed(boxed);
     true
+}
+
+pub(super) fn show_provider_in_list(
+    app: &mut App,
+    config: &Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+) {
+    if let Some(picker) =
+        crate::tui::provider_picker::ProviderPickerView::new_showing(&*app, identity, config, None)
+    {
+        app.view_stack.push(
+            picker
+                .with_locale(app.ui_locale)
+                .with_provider_health(&app.provider_health),
+        );
+    }
+    app.needs_redraw = true;
 }
 
 /// The picker's ⇧P: toggle the exact route in `settings.toml`'s pins.
@@ -647,19 +595,20 @@ pub(crate) async fn handle_bang_shell_input(
         }
     };
 
-    // #6150: composer input never awaits a full op channel — a saturated
-    // engine reports busy instead of freezing the loop.
+    let Some(held) = shell_posture(app).await else {
+        return Ok(true);
+    };
     match engine_handle.tx_op.clone().try_reserve_owned() {
         Ok(permit) => {
             engine_handle.send_reserved_op(
                 permit,
                 Op::RunShellCommand {
                     command: command.to_string(),
-                    mode: app.mode,
-                    allow_shell: app.allow_shell,
-                    trust_mode: app.trust_mode,
-                    auto_approve: app_auto_approve_enabled(app),
-                    approval_mode: app.approval_mode,
+                    mode: held.mode,
+                    allow_shell: held.shell,
+                    trust_mode: held.trust_mode(app.trust_mode),
+                    auto_approve: held.approval == ApprovalMode::Bypass,
+                    approval_mode: held.approval,
                 },
             );
             app.show_command_result(
@@ -1979,6 +1928,27 @@ pub(crate) async fn enable_search_consent(
     accepted
 }
 
+async fn run_selected_command(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    command: &str,
+) -> Result<bool> {
+    if execute_command_input(terminal, app, engine_handle, config, command).await? {
+        return Ok(true);
+    }
+    // A command review confirmed over the Extensions panel
+    // (the plugin trust digest) closes its pager and lands
+    // back on the list, which must show the state the
+    // confirmation just changed.
+    if app.view_stack.extensions_is_top() {
+        let snapshot = crate::tui::views::extensions::ExtensionsSnapshot::from_app(app);
+        app.view_stack.refresh_extensions(snapshot);
+    }
+    Ok(false)
+}
+
 pub(crate) async fn handle_view_events(
     terminal: &mut AppTerminal,
     app: &mut App,
@@ -1990,25 +1960,12 @@ pub(crate) async fn handle_view_events(
         match event {
             ViewEvent::CommandPaletteSelected { action } => match action {
                 crate::tui::views::CommandPaletteAction::ExecuteCommand { command } => {
-                    if execute_command_input(terminal, app, engine_handle, config, &command).await?
-                    {
+                    if run_selected_command(terminal, app, engine_handle, config, &command).await? {
                         return Ok(true);
-                    }
-                    // A command review confirmed over the Extensions panel
-                    // (the plugin trust digest) closes its pager and lands
-                    // back on the list, which must show the state the
-                    // confirmation just changed.
-                    if app.view_stack.extensions_is_top() {
-                        let snapshot =
-                            crate::tui::views::extensions::ExtensionsSnapshot::from_app(app);
-                        app.view_stack.refresh_extensions(snapshot);
                     }
                 }
                 crate::tui::views::CommandPaletteAction::InsertText { text } => {
-                    app.clear_input_recoverable();
-                    app.line_began_with_slash = text.starts_with('/');
-                    app.input = text;
-                    app.cursor_position = app.input.chars().count();
+                    crate::tui::discovery::fill_composer(app, text);
                     app.show_command_result(
                         "Inserted into composer. Finish the input or press Enter.".to_string(),
                         StatusToastLevel::Info,
@@ -2042,7 +1999,7 @@ pub(crate) async fn handle_view_events(
                 if let Some(title) = pager_title
                     && let Some(text) = result.message.take()
                 {
-                    open_text_pager(app, title, text);
+                    open_panel_pager(app, &command, title, text);
                 }
                 if apply_command_result(terminal, app, engine_handle, config, result).await? {
                     return Ok(true);
@@ -2071,6 +2028,7 @@ pub(crate) async fn handle_view_events(
                 }
             }
             ViewEvent::OpenPermissionSettings => {
+                app.note_footer_hint_used(crate::tui::footer_hints::PERMISSION_CYCLE);
                 app.view_stack
                     .push(ConfigView::open_permission_choices(app));
                 app.needs_redraw = true;
@@ -2085,7 +2043,9 @@ pub(crate) async fn handle_view_events(
                 expected_revision,
                 model,
             } => {
-                if app.reject_setting_change_while_busy(MessageId::SettingSubjectProvider) {
+                if app.reject_setting_change_while_busy(MessageId::SettingSubjectProvider)
+                    || crate::tui::external_agent::refuse_while_agent_busy(app)
+                {
                     continue;
                 }
                 begin_first_connection_setup(app);
@@ -2185,63 +2145,49 @@ pub(crate) async fn handle_view_events(
                 }
                 app.needs_redraw = true;
             }
-            ViewEvent::AccountConnectionChoice { account } => {
-                if account.is_some() {
-                    begin_first_connection_setup(app);
-                }
-                match account {
-                    Some(true) if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED => {
-                        open_account_model_choice(app, config)
-                    }
-                    Some(_) => Box::pin(open_provider_picker(app, config, engine_handle)).await,
-                    None if app.onboarding == OnboardingState::Provider => {
-                        back_from_provider_onboarding(app)
-                    }
-                    None => {}
-                }
-                app.needs_redraw = true;
+            ViewEvent::AccountConnectionChoice { choice } => {
+                Box::pin(apply_connection_choice(app, config, engine_handle, choice)).await;
+            }
+            ViewEvent::AccountOperationCompleted {
+                signing_out: false,
+                outcome,
+            } if crate::tui::thread_session::waits_for_sign_in(app) => {
+                app.account_sync.account_changed();
+                crate::tui::thread_session::sign_in_finished(app, outcome);
             }
             ViewEvent::AccountOperationCompleted {
                 signing_out,
                 outcome,
             } => {
-                use crate::tui::account_login::AccountOperationOutcome;
-                let needs_model = !signing_out
-                    && outcome == AccountOperationOutcome::Complete
-                    && app.onboarding_needs_api_key;
+                use crate::tui::account_login::AccountOperationOutcome as Outcome;
+                app.account_sync.account_changed();
+                let needs_model =
+                    !signing_out && outcome == Outcome::Complete && app.onboarding_needs_api_key;
                 let id = match (signing_out, outcome) {
-                    (true, AccountOperationOutcome::Complete) => MessageId::AccountLogoutSuccess,
-                    (true, AccountOperationOutcome::LocalSignOut) => MessageId::AccountLogoutLocal,
-                    (true, AccountOperationOutcome::Cancelled) => MessageId::AccountLogoutCancelled,
+                    (true, Outcome::Complete) => MessageId::AccountLogoutSuccess,
+                    (true, Outcome::LocalSignOut) => MessageId::AccountLogoutLocal,
+                    (true, Outcome::Cancelled) => MessageId::AccountLogoutCancelled,
                     (true, _) => MessageId::AccountLogoutFailed,
-                    (false, AccountOperationOutcome::Complete) if needs_model => {
-                        MessageId::AccountLoginNeedsModel
-                    }
-                    (false, AccountOperationOutcome::Complete) => MessageId::AccountLoginSuccess,
-                    (false, AccountOperationOutcome::Cancelled) => MessageId::AccountLoginCancelled,
-                    (false, AccountOperationOutcome::ModelCancelled) => {
-                        MessageId::AccountModelsCancelled
-                    }
-                    (false, AccountOperationOutcome::Expired) => MessageId::AccountLoginExpired,
-                    (false, AccountOperationOutcome::SignInClosed) => {
-                        MessageId::AccountSignInClosed
-                    }
+                    (false, Outcome::Complete) if needs_model => MessageId::AccountLoginNeedsModel,
+                    (false, Outcome::Complete) => MessageId::AccountLoginSuccess,
+                    (false, Outcome::Cancelled) => MessageId::AccountLoginCancelled,
+                    (false, Outcome::ModelCancelled) => MessageId::AccountModelsCancelled,
+                    (false, Outcome::Expired) => MessageId::AccountLoginExpired,
+                    (false, Outcome::SignInClosed) => MessageId::AccountSignInClosed,
                     (false, _) => MessageId::AccountLoginFailed,
                 };
                 let level = match outcome {
-                    AccountOperationOutcome::Failed | AccountOperationOutcome::Expired => {
-                        StatusToastLevel::Error
-                    }
-                    AccountOperationOutcome::Complete => StatusToastLevel::Success,
+                    Outcome::Failed | Outcome::Expired => StatusToastLevel::Error,
+                    Outcome::Complete => StatusToastLevel::Success,
                     _ => StatusToastLevel::Info,
                 };
                 if !signing_out
                     && matches!(
                         outcome,
-                        AccountOperationOutcome::Cancelled
-                            | AccountOperationOutcome::ModelCancelled
-                            | AccountOperationOutcome::Expired
-                            | AccountOperationOutcome::Failed
+                        Outcome::Cancelled
+                            | Outcome::ModelCancelled
+                            | Outcome::Expired
+                            | Outcome::Failed
                     )
                     && app.onboarding == OnboardingState::Provider
                 {
@@ -2252,7 +2198,7 @@ pub(crate) async fn handle_view_events(
                     .tr(id)
                     .replace("{command}", if signing_out { "/logout" } else { "/login" });
                 app.push_status_toast(message, level, Some(8_000));
-                if !signing_out && outcome == AccountOperationOutcome::SignInClosed {
+                if !signing_out && outcome == Outcome::SignInClosed {
                     Box::pin(open_provider_picker(app, config, engine_handle)).await;
                 }
                 if needs_model {
@@ -2404,6 +2350,9 @@ pub(crate) async fn handle_view_events(
                 session_id,
                 workspace,
             } => {
+                if crate::tui::external_agent::refuse_while_agent_busy(app) {
+                    continue;
+                }
                 let manager = match SessionManager::default_location() {
                     Ok(manager) => manager,
                     Err(err) => {
@@ -3069,14 +3018,16 @@ pub(crate) async fn handle_view_events(
                 }
                 let result = (|| -> Result<(), String> {
                     // A project-scope save is refused (never silently redirected)
-                    // when project profiles are disabled for this launch: the file
-                    // would be written where nothing loads it.
+                    // when project profiles are disabled for this launch or the
+                    // folder is not trusted: the file would be written where
+                    // nothing loads it.
                     if scope == codewhale_engine::fleet::profile::FleetProfileScope::Project
-                        && !codewhale_engine::fleet::roster::project_agent_profiles_enabled()
+                        && let Some(refusal) = crate::agent_profiles::project_save_refusal(
+                            &app.workspace,
+                            app.ui_locale,
+                        )
                     {
-                        return Err(
-                            tr(app.ui_locale, MessageId::FleetDestProjectDisabledSave).into_owned()
-                        );
+                        return Err(refusal);
                     }
                     // The TOML is rendered deterministically from the validated
                     // draft and written atomically; the target path is derived
@@ -3242,9 +3193,10 @@ pub(crate) async fn handle_view_events(
                     let runtime_status = query_provider_runtime_status(engine_handle).await;
                     app.view_stack.push(
                         crate::tui::provider_picker::ProviderPickerView::new_for_setup(
-                            app.api_provider,
+                            &*app,
                             app.admitted_provider_identity()
                                 .ok()
+                                .filter(|_| !app.nothing_chosen())
                                 .map(|identity| identity.key.clone()),
                             config,
                             runtime_status,
@@ -3388,10 +3340,7 @@ pub(crate) async fn handle_view_events(
                 context_window_override,
                 save_as_startup_default,
             } => {
-                let was_external = app.external_agent.is_some();
-                if was_external && (app.is_loading || app.dispatch_in_flight) {
-                    let message = app.tr(MessageId::ExternalAgentSwitchBusy).into_owned();
-                    app.push_status_toast(message, StatusToastLevel::Warning, Some(6_000));
+                if crate::tui::external_agent::refuse_while_agent_busy(app) {
                     continue;
                 }
                 if let (Some(selection), Some(identity)) = (route_selection, identity.as_ref())
@@ -3404,23 +3353,9 @@ pub(crate) async fn handle_view_events(
                     app.push_status_toast(error, StatusToastLevel::Error, Some(12_000));
                     continue;
                 }
-                if was_external {
-                    crate::tui::external_agent::clear_external_agent(app);
-                    if !app.history.is_empty() {
-                        app.history.clear();
-                        app.submit_rewrites_by_cell.clear();
-                        app.streaming_message_index = None;
-                        app.streaming_thinking_active_entry = None;
-                        app.mark_history_updated();
-                    }
-                    let notice = app
-                        .tr(MessageId::ExternalAgentSessionSwitchedBack)
-                        .replace("{model}", &model);
-                    app.add_message(HistoryCell::System { content: notice });
-                }
                 let onboarding_choice = app.onboarding == OnboardingState::Provider
                     && identity.is_some()
-                    && app.onboarding_model_choice.take().as_ref() == identity.as_ref();
+                    && app.onboarding_model_choice.take().is_some();
                 let applied = Box::pin(apply_model_picker_choice(
                     app,
                     engine_handle,
@@ -3443,12 +3378,10 @@ pub(crate) async fn handle_view_events(
                 }
                 refresh_parked_fleet_roster(app, config);
             }
-            ViewEvent::ExternalAgentSelected {
-                agent_id,
-                agent_name,
-            } => {
-                Box::pin(crate::tui::external_agent::switch_to_external_agent(
-                    app, config, agent_id, agent_name,
+            event @ (ViewEvent::ExternalAgentSelected { .. }
+            | ViewEvent::AgentSignInChosen { .. }) => {
+                Box::pin(crate::tui::external_agent::handle_view_event(
+                    terminal, app, config, event,
                 ))
                 .await;
             }
@@ -3466,20 +3399,7 @@ pub(crate) async fn handle_view_events(
                 });
                 refresh_parked_fleet_roster(app, config);
             }
-            ViewEvent::ModelPickerRefresh => {
-                sync_config_provider_from_app(config, app);
-                crate::tui::external_agent::start_external_agent_discovery(app);
-                let refreshed =
-                    tr(app.ui_locale, MessageId::ModelPickerReadinessRefreshed).into_owned();
-                let notice = Some((refreshed.clone(), StatusToastLevel::Info));
-                let refreshed_message = if refresh_open_model_picker(app, config, notice) {
-                    refreshed
-                } else {
-                    tr(app.ui_locale, MessageId::ModelPickerOpenToRefresh).into_owned()
-                };
-                app.show_command_result(refreshed_message, StatusToastLevel::Info);
-                app.needs_redraw = true;
-            }
+            ViewEvent::ModelPickerRefresh => model_list::refresh_from_picker(app, config),
             ViewEvent::ModelPickerToggleFleet {
                 provider,
                 provider_id,
@@ -3535,6 +3455,9 @@ pub(crate) async fn handle_view_events(
                 }
                 app.needs_redraw = true;
             }
+            ViewEvent::ModelPickerProviderRequested { identity } => {
+                show_provider_in_list(app, config, &identity);
+            }
             ViewEvent::ModelPickerNeedsAuth {
                 identity,
                 model,
@@ -3543,10 +3466,7 @@ pub(crate) async fn handle_view_events(
                 app.show_command_result(reason, StatusToastLevel::Warning);
                 if let Some(picker) =
                     crate::tui::provider_picker::ProviderPickerView::new_for_missing_auth(
-                        app.api_provider,
-                        &identity,
-                        config,
-                        None,
+                        &*app, &identity, config, None,
                     )
                 {
                     app.view_stack.push(
@@ -3557,7 +3477,7 @@ pub(crate) async fn handle_view_events(
                 } else {
                     app.show_command_result(
                         format!(
-                            "🔒 {model} needs {} credentials — open /provider to authenticate.",
+                            "🔒 {model} needs {} credentials — run /connect to add them.",
                             identity.key
                         ),
                         StatusToastLevel::Warning,
@@ -3569,11 +3489,12 @@ pub(crate) async fn handle_view_events(
                 apply_status_toast_event(app, message, level);
             }
             ViewEvent::TopbarRoutePickerRequested => {
-                Box::pin(open_provider_picker(app, config, engine_handle)).await;
+                Box::pin(open_provider_entry(app, config, engine_handle)).await;
             }
             ViewEvent::TopbarModelPickerRequested => {
-                if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
-                    crate::tui::external_agent::start_external_agent_discovery(app);
+                if app.view_stack.top_kind() != Some(ModalKind::ModelPicker)
+                    && crate::tui::external_agent::open_model_picker_sources(app)
+                {
                     app.view_stack
                         .push(crate::tui::model_picker::ModelPickerView::new(app, config));
                 }
@@ -3594,7 +3515,11 @@ pub(crate) async fn handle_view_events(
                     selected_provider_id,
                 });
                 if onboarding_provider_picker {
-                    back_from_provider_onboarding(app);
+                    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
+                        back_from_provider_onboarding(app);
+                    }
+                } else {
+                    return_home_after_setup(app);
                 }
             }
             ViewEvent::ProviderPickerApplied { identity } => {
@@ -3620,9 +3545,6 @@ pub(crate) async fn handle_view_events(
                 api_key,
                 base_url,
             } => {
-                config
-                    .verify_provider_identity(&identity)
-                    .map_err(anyhow::Error::msg)?;
                 apply_provider_picker_api_key(
                     app,
                     engine_handle,
@@ -3634,6 +3556,7 @@ pub(crate) async fn handle_view_events(
                 .await;
                 refresh_config_view_if_open(app, "provider");
             }
+            ViewEvent::ProviderPickerKeyPageRequested { url } => open_key_page(app, &url),
             ViewEvent::ProviderPickerSetupConfirmed {
                 identity,
                 api_key,
@@ -3688,29 +3611,16 @@ pub(crate) async fn handle_view_events(
                 refresh_config_view_if_open(app, "provider");
             }
             ViewEvent::ProviderPickerXaiOAuthRequested => {
-                let switched =
-                    run_xai_device_login_from_tui(terminal, app, engine_handle, config).await?;
-                if switched {
-                    continue_provider_model_choice(app, config, ProviderKind::Xai);
-                }
+                run_xai_device_login_from_tui(terminal, app, engine_handle, config).await?;
             }
             ViewEvent::ProviderPickerChatgptOAuthRequested => {
-                let switched =
-                    run_chatgpt_pkce_login_from_tui(terminal, app, engine_handle, config).await?;
-                if switched {
-                    continue_provider_model_choice(app, config, ProviderKind::OpenaiCodex);
-                }
+                run_chatgpt_pkce_login_from_tui(terminal, app, engine_handle, config).await?;
             }
             ViewEvent::ProviderPickerPluginOAuthRequested { provider } => {
                 run_plugin_oauth_from_tui(terminal, app, config, provider, false).await?;
             }
-            ViewEvent::ProviderPickerOrcarouterOAuthRequested => {
-                let switched =
-                    run_orcarouter_pkce_login_from_tui(terminal, app, engine_handle, config)
-                        .await?;
-                if switched {
-                    continue_provider_model_choice(app, config, ProviderKind::Orcarouter);
-                }
+            ViewEvent::ProviderPickerBrowserSignInRequested { attempt } => {
+                browser_sign_in::open_sign_in_page(app, attempt);
             }
             ViewEvent::ProviderPickerExternalConsentConfirmed {
                 provider,
@@ -3718,6 +3628,9 @@ pub(crate) async fn handle_view_events(
                 source,
                 path,
             } => {
+                if crate::tui::external_agent::refuse_while_agent_busy(app) {
+                    continue;
+                }
                 let identity = config
                     .builtin_provider_identity(provider)
                     .map_err(anyhow::Error::msg)?;
@@ -3787,28 +3700,10 @@ pub(crate) async fn handle_view_events(
                 refresh_config_view_if_open(app, "provider");
             }
             ViewEvent::ProviderPickerOpenModels { identity } => {
-                open_model_picker_for_provider(app, config, &identity);
+                open_connected_models(app, config, &identity);
             }
-            ViewEvent::ProviderPickerTestConnection {
-                identity,
-                catalog_view,
-            } => {
-                match config.verify_provider_identity(&identity) {
-                    Ok(()) => {
-                        apply_provider_picker_test_connection(
-                            app,
-                            engine_handle,
-                            config,
-                            identity,
-                            catalog_view,
-                        )
-                        .await
-                    }
-                    Err(error) => {
-                        app.push_status_toast(error, StatusToastLevel::Error, Some(8_000))
-                    }
-                }
-                refresh_config_view_if_open(app, "provider");
+            ViewEvent::ProviderPickerTestConnection { identity } => {
+                connection_test::test_connection(app, engine_handle, config, identity).await;
             }
             ViewEvent::ModeSelected { mode } => {
                 let prior_mode = app.mode;
@@ -3847,6 +3742,7 @@ pub(crate) async fn handle_view_events(
                 }
                 app.needs_redraw = true;
             }
+            ViewEvent::AccountSyncAnswered(yes) => account_sync::answer(app, config, yes),
             ViewEvent::BacktrackConfirm => {
                 let undo = std::mem::take(&mut app.undo_selection);
                 if let Some(depth) = app.backtrack.confirm() {
@@ -3894,16 +3790,44 @@ pub(crate) async fn handle_view_events(
             ViewEvent::ContextMenuSelected { action } => {
                 match apply_context_menu_action(app, action) {
                     ContextMenuOutcome::Done => {}
-                    ContextMenuOutcome::ReadMessage(text) => start_read_aloud(app, config, text),
+                    ContextMenuOutcome::ReadMessage(text) => {
+                        super::read_aloud::start_read_aloud(app, config, text);
+                    }
                     ContextMenuOutcome::Events(events) => {
-                        if handle_view_events_boxed(terminal, app, config, engine_handle, events)
-                            .await?
+                        let direct = match events.as_slice() {
+                            [
+                                ViewEvent::CommandPaletteSelected {
+                                    action:
+                                        crate::tui::views::CommandPaletteAction::ExecuteCommand {
+                                            command,
+                                        },
+                                },
+                            ] => Some(command.clone()),
+                            _ => None,
+                        };
+                        if let Some(command) = direct {
+                            if run_selected_command(terminal, app, engine_handle, config, &command)
+                                .await?
+                            {
+                                return Ok(true);
+                            }
+                        } else if handle_view_events_boxed(
+                            terminal,
+                            app,
+                            config,
+                            engine_handle,
+                            events,
+                        )
+                        .await?
                         {
                             return Ok(true);
                         }
                     }
                     ContextMenuOutcome::OpenInEditor { path, line } => {
                         open_file_in_editor(terminal, app, &path, line);
+                    }
+                    ContextMenuOutcome::ModelPicker => {
+                        crate::tui::external_agent::open_codewhale_model_picker(app, config);
                     }
                 }
             }
@@ -4025,17 +3949,4 @@ pub(super) fn open_agent_transcript(app: &mut App, config: &Config, agent_id: &s
         config.approval_timeout(),
     );
     app.needs_redraw = true;
-}
-
-#[cfg(test)]
-mod read_aloud_tests {
-    use super::read_aloud_chunks;
-
-    #[test]
-    fn read_aloud_chunks_respect_paragraphs_and_unicode_limits() {
-        let chunks: Vec<_> = read_aloud_chunks("First.\n\nSecond sentence.", 10).collect();
-        assert_eq!(chunks, ["First.", "Second", "sentence."]);
-        let chunks: Vec<_> = read_aloud_chunks("鯨鯨鯨鯨鯨", 4).collect();
-        assert_eq!(chunks, ["鯨鯨", "鯨鯨", "鯨"]);
-    }
 }

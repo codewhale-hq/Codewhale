@@ -1246,6 +1246,16 @@ impl Secrets {
         }
     }
 
+    /// Read another Codewhale folder's saved keys without any write capability.
+    #[must_use]
+    pub fn borrowed_file_read_only(codewhale_home: &Path) -> Self {
+        if !codewhale_home.is_absolute() {
+            return Self::read_only_empty_store();
+        }
+        let path = codewhale_home.join("secrets").join("secrets.json");
+        Self::new(Arc::new(ReadOnlyFileKeyringStore::new(path, None)))
+    }
+
     /// Construct the file-backed default backend directly.
     #[must_use]
     pub fn file_backed() -> Self {

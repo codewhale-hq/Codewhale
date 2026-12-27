@@ -4,17 +4,17 @@
  │  Search: type to filter  (22/72)                                           │ 
  │ ────────────────────────────────────────────────────────────────────────── │ 
  │   Display                                                                ┃ │ 
- │ ▸ Theme                              terminal               ‹ ›  changed ┃ │ 
- │   Language                           auto                   ‹ ›          ┃ │ 
- │   Background                         (default)              ✎            ┃ │ 
- │   Whale view                         ○ Off                               ┃ │ 
+ │ ▸ Theme                            terminal                 ‹ ›  changed ┃ │ 
+ │   Language                         Auto-detect              ‹ ›          ┃ │ 
+ │   Background                       (default)                ✎            ┃ │ 
+ │   Whale view                       ○ Off                                 ┃ │ 
  │   Whale name                                                ✎            ┃ │ 
  │   Whale colour                                              ✎            │ │ 
- │   Quiet transcript                   ● On                                │ │ 
- │   Model reasoning in chat            ● On                                │ │ 
- │   Expand reasoning by default        ○ Off                               │ │ 
- │   Reasoning preview lines            2                      ✎            │ │ 
- │   Thinking background highlight      ● On                                │ │ 
+ │   Quiet transcript                 ● On                                  │ │ 
+ │   Model reasoning in chat          ● On                                  │ │ 
+ │   Expand reasoning by default      ○ Off                                 │ │ 
+ │   Reasoning preview lines          2                        ✎            │ │ 
+ │   Thinking background highlight    ● On                                  │ │ 
  │ Color palette used for the terminal interface.                             │ 
  │ Enter or click again: opens choices · Theme: current terminal · saved      │ 
  │ terminal · applies on save                                                 │ 

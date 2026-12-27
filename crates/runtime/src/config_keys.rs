@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use codewhale_config::ConfigToml;
 use codewhale_config::settings_schema::SETTINGS_SCHEMA;
+use codewhale_config::{ConfigToml, FleetConfigToml};
 
 use crate::config::Config;
 use crate::settings::Settings;
@@ -231,6 +231,19 @@ pub fn config_typo_warning(key: &str, value: &toml::Value) -> Option<String> {
     Some(format!(
         "config.toml key `{key}` is ignored; did you mean `{candidate}`?"
     ))
+}
+
+/// Warns about a `[fleet.roles]` table: it still loads, but nothing reads it.
+#[must_use]
+pub fn unread_fleet_roles_warning(fleet: Option<&FleetConfigToml>) -> Option<String> {
+    if fleet?.roles.is_empty() {
+        return None;
+    }
+    Some(
+        "config.toml table `[fleet.roles]` is ignored; define custom roles in `[fleet.profiles]` \
+         and set tools and time limits on the task"
+            .to_string(),
+    )
 }
 
 /// The refusal `config set` gives for a key nothing reads.
@@ -784,6 +797,30 @@ mod tests {
             config_typo_warning("sandbox_mod", &toml::Value::Table(toml::Table::new())).is_none()
         );
         assert!(config_typo_warning("sandbox_mod", &toml::Value::Array(vec![])).is_none());
+    }
+
+    #[test]
+    fn fleet_roles_warn_and_name_the_replacement() {
+        let warning = |raw: &str| {
+            let config: ConfigToml = toml::from_str(raw).expect("config parses");
+            unread_fleet_roles_warning(config.fleet.as_ref())
+        };
+        let found = warning("[fleet.roles.auditor]\ndescription = \"never-print-me\"\n")
+            .expect("a [fleet.roles] entry warns");
+        assert!(
+            found.contains("`[fleet.roles]` is ignored")
+                && found.contains("`[fleet.profiles]`")
+                && !found.contains("never-print-me"),
+            "{found}"
+        );
+        for quiet in [
+            "",
+            "[fleet.roles]\n",
+            "[fleet.exec]\nmax_spawn_depth = 1\n",
+            "[fleet.profiles.auditor]\nrole = \"reviewer\"\n",
+        ] {
+            assert_eq!(warning(quiet), None, "{quiet}");
+        }
     }
 
     #[test]

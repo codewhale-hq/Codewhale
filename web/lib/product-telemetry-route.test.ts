@@ -45,7 +45,10 @@ describe("/api/product-telemetry", () => {
     const post = () =>
       new Request("https://codewhale.net/api/product-telemetry", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          origin: "https://codewhale.net",
+        },
         body: "{}",
       });
 
@@ -61,5 +64,50 @@ describe("/api/product-telemetry", () => {
     });
     expect(enabled.status).toBe(422);
     expect(await enabled.json()).toEqual({ accepted: false, reason: "schema" });
+  });
+
+  it("rejects missing or cross-site origins and non-JSON content types before forwarding", async () => {
+    let forwarded = 0;
+    const deps = {
+      ingestUrl: "https://telemetry.codewhale.net/v1/telemetry",
+      forward: async () => {
+        forwarded += 1;
+        return { ok: true };
+      },
+    };
+    const badOriginHeaders: Record<string, string>[] = [
+      { "content-type": "application/json" },
+      { "content-type": "application/json", origin: "https://evil.example" },
+      { "content-type": "application/json", origin: "https://codewhale.net", "sec-fetch-site": "cross-site" },
+    ];
+    for (const headers of badOriginHeaders) {
+      const req = new Request("https://codewhale.net/api/product-telemetry", {
+        method: "POST",
+        headers,
+        body: "{}",
+      });
+      const res = await handleProductTelemetry(req, deps);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ accepted: false, reason: "forbidden_origin" });
+      expect(req.bodyUsed).toBe(false);
+    }
+
+    const badTypeHeaders: Record<string, string>[] = [
+      { origin: "https://codewhale.net" },
+      { origin: "https://codewhale.net", "content-type": "text/plain" },
+      { origin: "https://codewhale.net", "content-type": "application/jsonp" },
+    ];
+    for (const headers of badTypeHeaders) {
+      const req = new Request("https://codewhale.net/api/product-telemetry", {
+        method: "POST",
+        headers,
+        body: "{}",
+      });
+      const res = await handleProductTelemetry(req, deps);
+      expect(res.status).toBe(415);
+      expect(await res.json()).toEqual({ accepted: false, reason: "unsupported_media_type" });
+      expect(req.bodyUsed).toBe(false);
+    }
+    expect(forwarded).toBe(0);
   });
 });

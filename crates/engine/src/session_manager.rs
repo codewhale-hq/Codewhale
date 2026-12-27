@@ -36,6 +36,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod offline_queue;
+pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
+
 /// Maximum active transcripts to retain separately for exec and interactive modes.
 ///
 /// A transcript that falls out of this window is archived, never unlinked
@@ -951,10 +954,6 @@ const fn default_session_schema_version() -> u32 {
     1
 }
 
-const fn default_queue_schema_version() -> u32 {
-    CURRENT_QUEUE_SCHEMA_VERSION
-}
-
 fn normalize_managed_dir(path: PathBuf) -> std::io::Result<PathBuf> {
     if path.as_os_str().is_empty() {
         return Err(std::io::Error::new(
@@ -1096,34 +1095,6 @@ fn validate_private_regular_file(file: &fs::File, path: &Path) -> io::Result<()>
     Ok(())
 }
 
-/// Persisted queued message for offline/degraded mode.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QueuedSessionMessage {
-    pub display: String,
-    #[serde(default)]
-    pub skill_instruction: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub fleet_coordination: bool,
-    #[serde(default)]
-    pub skill_provenance: Option<codewhale_skills::SkillProvenance>,
-}
-
-/// Persisted queue state for recovery after restart/crash.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OfflineQueueState {
-    #[serde(default = "default_queue_schema_version")]
-    pub schema_version: u32,
-    /// Session ID this queue belongs to. Redundant with the per-session file
-    /// name it is stored under; the UI's restore path still compares it
-    /// against the live session before adopting the messages.
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub messages: Vec<QueuedSessionMessage>,
-    #[serde(default)]
-    pub draft: Option<QueuedSessionMessage>,
-}
-
 /// Result of explicitly repairing a persisted session for process resume.
 ///
 /// Normal snapshot reads must not infer that an unmatched tool call crashed:
@@ -1138,17 +1109,6 @@ pub struct SessionRecovery {
     pub repaired_call_count: usize,
     pub duplicate_result_count: usize,
     pub orphan_result_count: usize,
-}
-
-impl Default for OfflineQueueState {
-    fn default() -> Self {
-        Self {
-            schema_version: CURRENT_QUEUE_SCHEMA_VERSION,
-            session_id: None,
-            messages: Vec::new(),
-            draft: None,
-        }
-    }
 }
 
 /// Durable context-reference metadata attached to a user message.

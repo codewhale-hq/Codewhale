@@ -1,0 +1,39 @@
+{
+  "version": "0.10.6",
+  "schemas": {
+    "read": [
+      "path",
+      "column?",
+      "expected_hash?",
+      "limit?",
+      "max_bytes?",
+      "offset?",
+      "pages?"
+    ],
+    "write": [
+      "content",
+      "path",
+      "dry_run?",
+      "expected_hash?",
+      "line_ending?"
+    ],
+    "edit": [
+      "edits",
+      "path",
+      "dry_run?",
+      "expected_hash?"
+    ],
+    "bash": [
+      "command",
+      "background?",
+      "cwd?",
+      "description?",
+      "justification?",
+      "read_only?",
+      "sandbox_permissions?",
+      "skill_script?",
+      "timeout?",
+      "timeout_s?"
+    ]
+  }
+}

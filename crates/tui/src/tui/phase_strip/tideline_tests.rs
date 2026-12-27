@@ -785,3 +785,94 @@ fn posture_shortcuts_recede_without_changing_count_click_targets() {
         .collect();
     assert_eq!(painted, "2 agents");
 }
+
+#[test]
+fn a_slow_first_reply_says_so_and_then_names_the_way_out() {
+    use crate::tui::model_wait::begin_for_test;
+    let mut app = session_app();
+    app.ui_locale = codewhale_localization::Locale::En;
+    for (waited, clock, hint) in [
+        (2, "working 2s", "Esc to interrupt"),
+        (5, "waiting for the model 5s", "Esc to interrupt"),
+        (
+            12,
+            "waiting for the model 12s",
+            "Esc, then /model to switch",
+        ),
+    ] {
+        app.model_wait = Default::default();
+        begin_for_test(&mut app, Duration::from_secs(waited));
+        let facts = tideline_footer_from_app(&mut app, 120);
+        assert_eq!(facts.turn_clock.expect("live clock").0, clock);
+        assert_eq!(facts.hint.expect("one hint").0, hint);
+    }
+
+    set_uses(&mut app, ESC_INTERRUPT, 2);
+    let uses = app.footer_hint_uses.clone();
+    let facts = tideline_footer_from_app(&mut app, 120);
+    assert_eq!(
+        facts.hint.expect("a long wait still says how to leave").0,
+        "Esc, then /model to switch"
+    );
+    assert_eq!(app.footer_hint_uses, uses);
+
+    app.work_surface.focused = true;
+    assert_ne!(
+        tideline_footer_from_app(&mut app, 120)
+            .hint
+            .map(|(hint, _)| hint)
+            .as_deref(),
+        Some("Esc, then /model to switch")
+    );
+}
+
+#[test]
+fn the_waiting_clock_counts_the_wait_and_not_the_whole_turn() {
+    let mut app = session_app();
+    app.ui_locale = codewhale_localization::Locale::En;
+    crate::tui::model_wait::begin_for_test(&mut app, Duration::from_secs(5));
+    app.turn_started_at = Some(std::time::Instant::now() - Duration::from_secs(45));
+    let facts = tideline_footer_from_app(&mut app, 120);
+    assert_eq!(facts.turn_clock.unwrap().0, "waiting for the model 5s");
+    let facts = tideline_footer_from_app(&mut app, 30);
+    assert_eq!(facts.turn_clock.unwrap().0, "working 45s");
+}
+
+#[test]
+fn real_activity_outranks_waiting_for_the_model() {
+    let mut app = session_app();
+    app.ui_locale = codewhale_localization::Locale::En;
+    crate::tui::model_wait::begin_for_test(&mut app, Duration::from_secs(12));
+    app.agent_progress
+        .insert("agent-a".to_string(), "reading".to_string());
+    let facts = tideline_footer_from_app(&mut app, 160);
+    assert_eq!(facts.turn_clock.unwrap().0, "agents underway 12s");
+    assert_ne!(
+        facts.hint.map(|(hint, _)| hint).as_deref(),
+        Some("Esc, then /model to switch")
+    );
+}
+
+#[test]
+fn the_waiting_clock_stays_whole_on_narrow_rows() {
+    for (width, clock, names_way_out) in [
+        (40u16, "working 12s", false),
+        (60, "waiting for the model 12s", false),
+        (80, "waiting for the model 12s", true),
+        (120, "waiting for the model 12s", true),
+    ] {
+        let mut app = session_app();
+        app.ui_locale = codewhale_localization::Locale::En;
+        app.approval_mode = codewhale_execpolicy::ApprovalMode::Bypass;
+        crate::tui::model_wait::begin_for_test(&mut app, Duration::from_secs(12));
+        let facts = tideline_footer_from_app(&mut app, width);
+        let text = draw(width, 3, &facts.widget(&app.ui_theme, false));
+        assert!(text.contains(clock), "{width}: {text}");
+        assert_eq!(
+            text.contains("Esc, then /model to switch"),
+            names_way_out,
+            "{width}: {text}"
+        );
+        assert_eq!(text.contains("Esc,"), names_way_out, "{width}: {text}");
+    }
+}

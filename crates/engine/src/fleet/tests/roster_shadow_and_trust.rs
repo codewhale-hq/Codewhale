@@ -140,3 +140,122 @@ fn project_scope_profiles_are_skipped_when_the_layer_is_not_trusted() {
         "trusted project profile wins as before"
     );
 }
+
+#[test]
+fn workspace_profiles_need_folder_trust_in_every_roster_loader() {
+    let _env = crate::test_support::lock_test_env();
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path().join("workspace");
+    write_profile(
+        &workspace.join(".codewhale").join("agents"),
+        "builder.toml",
+        "id = \"builder\"\nrole_hint = \"builder\"\nmodel = \"gpt-5.6-luna\"\n",
+    );
+    write_profile(
+        &workspace.join(CLAUDE_AGENT_DIR),
+        "workspace-only.md",
+        "---\nname: workspace-only\ndescription: from the folder\n---\nFolder instructions.\n",
+    );
+    let plugins = codewhale_plugins::PluginRegistry::empty(&workspace);
+    let load = |workspace: &Path| {
+        [
+            (
+                "load",
+                FleetRoster::load(&FleetConfigToml::default(), workspace),
+            ),
+            (
+                "load_with_plugins",
+                FleetRoster::load_with_plugins(&FleetConfigToml::default(), workspace, &plugins),
+            ),
+            (
+                "load_agent_library",
+                FleetRoster::load_agent_library(&FleetConfigToml::default(), workspace, &plugins),
+            ),
+            (
+                "effective",
+                crate::fleet::identity::load_effective_roster(
+                    &FleetConfigToml::default(),
+                    workspace,
+                    None,
+                ),
+            ),
+        ]
+    };
+
+    codewhale_runtime::config::set_workspace_trust(&workspace, false).unwrap();
+    for (loader, roster) in load(&workspace) {
+        assert_ne!(
+            roster.get("builder").expect("builder").origin,
+            ProfileOrigin::Workspace,
+            "{loader} used a profile from an untrusted folder"
+        );
+        assert!(
+            roster.get("workspace-only").is_none(),
+            "{loader} added an agent from an untrusted folder"
+        );
+    }
+    assert!(untrusted_folder_has_agent_profiles(&workspace));
+
+    codewhale_runtime::config::set_workspace_trust(&workspace, true).unwrap();
+    for (loader, roster) in load(&workspace) {
+        assert_eq!(
+            roster.get("builder").expect("builder").origin,
+            ProfileOrigin::Workspace,
+            "{loader} must use a trusted folder's profile"
+        );
+        assert!(
+            roster.get("workspace-only").is_some(),
+            "{loader} lost a trusted folder's agent"
+        );
+    }
+    assert!(!untrusted_folder_has_agent_profiles(&workspace));
+}
+
+#[test]
+fn skipped_profile_notice_ignores_empty_folders_and_the_personal_folder() {
+    let _env = crate::test_support::lock_test_env();
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.join(".codewhale"));
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir_all(empty.join(".codewhale").join("agents")).unwrap();
+    std::fs::write(empty.join(".codewhale/agents/notes.txt"), "notes").unwrap();
+    assert!(!untrusted_folder_has_agent_profiles(&empty));
+
+    write_profile(
+        &home.join(".codewhale").join("agents"),
+        "builder.toml",
+        "id = \"builder\"\n",
+    );
+    assert!(!untrusted_folder_has_agent_profiles(&home));
+    #[cfg(unix)]
+    {
+        let linked_home = tmp.path().join("linked-home");
+        std::os::unix::fs::symlink(&home, &linked_home).unwrap();
+        assert!(!untrusted_folder_has_agent_profiles(&linked_home));
+    }
+
+    let plain_markdown = tmp.path().join("plain-markdown");
+    for dir in [".codewhale/agents", CLAUDE_AGENT_DIR] {
+        write_profile(
+            &plain_markdown.join(dir),
+            "README.md",
+            "# About these agents\n",
+        );
+    }
+    assert!(!untrusted_folder_has_agent_profiles(&plain_markdown));
+    write_profile(
+        &plain_markdown.join(".codewhale/agents"),
+        "helper.md",
+        "---\nname: helper\ndescription: from the folder\n---\nHelp.\n",
+    );
+    assert!(untrusted_folder_has_agent_profiles(&plain_markdown));
+
+    let claude_only = tmp.path().join("claude-only");
+    write_profile(
+        &claude_only.join(CLAUDE_AGENT_DIR),
+        "helper.md",
+        "---\nname: helper\ndescription: from the folder\n---\nHelp.\n",
+    );
+    assert!(untrusted_folder_has_agent_profiles(&claude_only));
+}

@@ -968,9 +968,10 @@ fn is_ci_env() -> bool {
 }
 
 pub fn background_fetch_disabled(auto_refresh: bool) -> bool {
-    if override_path().is_some() {
-        return false;
-    }
+    override_path().is_none() && automatic_checks_off(auto_refresh)
+}
+
+pub fn automatic_checks_off(auto_refresh: bool) -> bool {
     !auto_refresh
         || env_truthy(ENV_DISABLE_FETCH)
         || is_ci_env()

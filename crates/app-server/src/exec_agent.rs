@@ -733,12 +733,12 @@ pub async fn run_exec_agent(
             workspace.clone(),
         ))
     });
-    let exec_allow_shell = codewhale_engine::tools::spec::fleet_exec_shell_enabled(
-        fleet_authority_active,
-        outer_shell_authority,
-        disallowed_tools.as_deref(),
-    ) || (!fleet_authority_active
-        && (auto_approve || execution_config.allow_shell()));
+    let exec_allow_shell = !execution_config.shell_is_managed_off()
+        && (codewhale_engine::tools::spec::fleet_exec_shell_enabled(
+            fleet_authority_active,
+            outer_shell_authority,
+            disallowed_tools.as_deref(),
+        ) || (!fleet_authority_active && execution_config.allow_shell_for_run(auto_approve)));
     let persist_services_enabled = cfg!(unix)
         && !fleet_authority_active
         && exec_allow_shell
@@ -1061,7 +1061,7 @@ pub async fn run_exec_agent(
             reasoning_effort: effective_reasoning_effort,
             reasoning_effort_auto,
             auto_model,
-            allow_shell: auto_approve || execution_config.allow_shell(),
+            allow_shell: execution_config.allow_shell_for_run(auto_approve),
             trust_mode,
             auto_approve,
             translation_enabled: false,
@@ -1905,7 +1905,7 @@ pub async fn run_exec_agent(
                 if output_format == ExecOutputFormat::Text
                     && !json_output
                     && (message.contains("Maximum model steps")
-                        || message.starts_with("Skipped .codewhale/worktrees.toml")) =>
+                        || message.contains("Skipped ")) =>
             {
                 eprintln!("{message}");
             }

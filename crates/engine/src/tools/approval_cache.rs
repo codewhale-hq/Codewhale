@@ -75,7 +75,9 @@ pub(crate) fn deepseek_fetch(name: &str, input: &Value) -> bool {
 }
 
 pub(crate) fn needs_person(name: &str, input: &Value) -> bool {
-    deepseek_fetch(name, input) || computer_use_user_gate(name, input).is_some()
+    matches!(name, "create_goal" | "session_coordination")
+        || deepseek_fetch(name, input)
+        || computer_use_user_gate(name, input).is_some()
 }
 
 /// Build the approval‑cache key for a tool call.
@@ -88,6 +90,7 @@ pub fn build_approval_key(tool_name: &str, input: &serde_json::Value) -> Approva
     let tool_name =
         codewhale_execpolicy::canonical_action::canonical_action_alias(tool_name, input);
     let fingerprint = match tool_name {
+        "create_goal" => format!("goal-confirm:{}", hash_json_value(input)),
         "apply_patch" | "write_file" | "edit_file" | "fim_edit" => {
             format!("file:{tool_name}:{}", hash_json_value(input))
         }
@@ -124,6 +127,7 @@ pub fn build_approval_grouping_key(tool_name: &str, input: &serde_json::Value) -
     let tool_name =
         codewhale_execpolicy::canonical_action::canonical_action_alias(tool_name, input);
     let fingerprint = match tool_name {
+        "create_goal" => format!("goal-confirm:{}", hash_json_value(input)),
         "apply_patch" => {
             let paths_hash = hash_patch_paths(input);
             format!("patch:{paths_hash}")
@@ -185,7 +189,9 @@ pub fn forces_full_access_prompt_for_key(approval_key: &str) -> bool {
         .strip_prefix("agent:")
         .and_then(|rest| rest.split_once(':'))
         .map_or(approval_key, |(_, key)| key);
-    owned_key.starts_with(DEEPSEEK_FETCH_APPROVAL_KEY_PREFIX)
+    owned_key.starts_with("goal-confirm:")
+        || owned_key.starts_with("tool:session_coordination:")
+        || owned_key.starts_with(DEEPSEEK_FETCH_APPROVAL_KEY_PREFIX)
         || approval_key.starts_with("extcall:ext:")
         || approval_key.starts_with(CREATOR_HUMAN_APPROVAL_KEY_PREFIX)
         || approval_key.starts_with(crate::tools::web::consent::CONSENT_APPROVAL_KEY_PREFIX)
@@ -1530,6 +1536,31 @@ mod tests {
             "denials stay exact-call scoped"
         );
     }
+    #[test]
+    fn proposed_goals_need_a_person_and_are_bound_to_objective_and_budget() {
+        let input = json!({"objective": "finish", "token_budget": 10});
+        assert!(needs_person("create_goal", &input));
+        assert!(!needs_person("get_goal", &input));
+        for key in [build_approval_key, build_approval_grouping_key] {
+            let exact = key("create_goal", &input);
+            assert!(forces_full_access_prompt_for_key(&exact.0));
+            assert_ne!(
+                exact,
+                key(
+                    "create_goal",
+                    &json!({"objective":"finish","token_budget":11})
+                )
+            );
+            assert_ne!(
+                exact,
+                key(
+                    "create_goal",
+                    &json!({"objective":"other","token_budget":10})
+                )
+            );
+        }
+    }
+
     #[test]
     fn deepseek_fetch_never_inherits_host_grants() {
         let mut args = json!({"action":"fetch","url":"https://example.com/a"});

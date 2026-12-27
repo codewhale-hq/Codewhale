@@ -535,9 +535,10 @@ such setting.
   (a project's `.codewhale/config.toml` cannot).
 - Plain TOML values only (a date-time is refused), at most 16 KiB serialized
   and 16 levels deep. A table over a limit fails that plugin's activation with
-  the reason, in `/plugin show`; it is never delivered cut short.
-- `/plugin show <name>` lists the configured keys (not the values) and says
-  when the config is refused. Do not put a secret in it: the plugin's code
+  the reason, in `/plugin show <name> details`; it is never delivered cut short.
+- `/plugin show <name> details` lists the configured keys (not the values) and
+  says why a config is refused. `/plugin show <name>` only counts a refused
+  config as a problem. Do not put a secret in it: the plugin's code
   reads every value, and so does any other plugin in the shared process.
 - Codewhale reads `[plugins]` at start, and again at `/plugin reload` (or any
   plugin command that changes plugins). A plugin whose table changed is revoked
@@ -748,8 +749,10 @@ effect a service completes inside that window is not undone.
 
 ## Lifecycle, diagnostics and restarts
 
-Use `/plugin show <name>` for that plugin's owner state, live tool names and
-up to 20 recent retained diagnostic messages. The host retains a bounded 64-entry
+Use `/plugin show <name> details` for that plugin's owner state with any failure
+reason, live tool names and up to 20 recent retained diagnostic messages.
+`/plugin show <name>` has the state and tool names only, and counts a failed or
+faulted plugin as a problem. The host retains a bounded 64-entry
 shared diagnostic ring; this view is not a persistent per-plugin log. Warnings,
 errors, activation/refusal/fault messages and teardown outcomes are attributed
 to the plugin when known. Display text is escaped. `/plugin list` includes

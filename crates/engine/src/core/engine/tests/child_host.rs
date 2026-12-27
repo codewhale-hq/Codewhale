@@ -146,6 +146,8 @@ async fn child_constructor_reuses_captured_manager_services_namespace_and_live_a
             .unwrap()
             .state,
     ));
+    assert!(!engine.scratch_available());
+    assert!(context.scratch_session.is_none());
     assert_eq!(context.owner_agent_id.as_deref(), Some("child-a"));
     assert_eq!(context.state_namespace, "origin-session");
     assert_eq!(context.shell_policy, authority.grant.shell_policy());
@@ -847,6 +849,101 @@ async fn parent_message_to_running_child_reaches_its_next_model_request() {
         carries(&requests[1], DURING),
         "the parent message must reach the child's next model request"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fleet_worker_is_reminded_once_after_ten_quiet_steps_and_other_children_never() {
+    use crate::llm_client::mock::canned;
+    use crate::tools::subagent::FleetBoardMemberState;
+    use crate::tools::subagent::engine::drive_child_actor;
+    for on_board in [true, false] {
+        let dir = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        let mut scripts = Vec::new();
+        for step in 0..12 {
+            std::fs::write(
+                dir.path().join(format!("file{step}.txt")),
+                format!("evidence {step}"),
+            )
+            .unwrap();
+            scripts.push(canned::tool_call_turn(
+                &format!("read-{step}"),
+                "read",
+                &format!(r#"{{"path":"file{step}.txt"}}"#),
+            ));
+        }
+        scripts.push(canned::simple_text_turn("Read every file."));
+        let (_old, _old_handle, captured, _) = fixture(dir.path(), None);
+        let authority = ChildAuthority::capture(
+            captured.runtime.clone().with_fleet_coordination(on_board),
+            FleetRole::Scout,
+            "child-board".into(),
+            "inspect".into(),
+            None,
+        );
+        assert_eq!(authority.agent_action_permitted("post_board"), on_board);
+        let (core, handle, job, mock, input_rx) =
+            actor_fixture_with_input(dir.path(), authority, scripts, 40).await;
+        if on_board {
+            job.authority
+                .runtime
+                .manager
+                .write()
+                .await
+                .fleet_board_set_member_state(
+                    "origin-session",
+                    "core-child",
+                    Some(job.authority.owner_agent_id.clone()),
+                    None,
+                    None,
+                    None,
+                    FleetBoardMemberState::Working,
+                    None,
+                );
+        }
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            drive_child_actor(core, handle.clone(), job.clone(), input_rx),
+        )
+        .await
+        .expect("child settles")
+        .unwrap();
+
+        let requests = mock.captured_requests();
+        assert_eq!(requests.len(), 13);
+        let reminders = |request: &codewhale_models::MessageRequest| {
+            request
+                .messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| {
+                    crate::runtime_handoff::harness_notice_text(message).is_some_and(|notice| {
+                        notice.contains(crate::tools::subagent::board::POST_REMINDER)
+                    })
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>()
+        };
+        if !on_board {
+            assert!(requests.iter().all(|request| reminders(request).is_empty()));
+            continue;
+        }
+        assert!(reminders(&requests[9]).is_empty());
+        let positions = reminders(&requests[10]);
+        assert_eq!(positions.len(), 1);
+        let messages = &requests[10].messages;
+        assert!(
+            messages[positions[0] - 1]
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. })),
+            "the note follows the finished tool results"
+        );
+        assert!(crate::runtime_handoff::is_internal_runtime_handoff(
+            &messages[positions[0]]
+        ));
+        assert_eq!(reminders(&requests[12]), positions);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -3658,4 +3755,89 @@ async fn sub_agents_use_the_session_mcp_configuration() {
     let nested = child.child_tool_context(child.build_tool_context(AppMode::Agent, false));
     assert!(nested.runtime.mcp_read_scope.withholds(&live));
     assert_eq!(nested.runtime.session_mcp_config_path, Some(live));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_tool_scope_rejects_unknown_only_before_dispatch_and_preserves_tool_free_requests() {
+    use crate::llm_client::mock::canned;
+    use crate::tools::subagent::SubAgentStatus;
+
+    for (requested, should_dispatch) in [
+        (vec!["unregistered_widget"], false),
+        (vec!["mcp_missing_*"], false),
+        (vec!["unregistered_widget", "read"], true),
+        (vec![], true),
+    ] {
+        let dir = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        let (_old, _handle, authority, _route) = fixture(
+            dir.path(),
+            Some(requested.iter().map(|name| name.to_string()).collect()),
+        );
+        let (engine, handle, _job, mock) = actor_fixture_from_authority(
+            dir.path(),
+            authority,
+            vec![canned::simple_text_turn("Finished.")],
+            2,
+        )
+        .await;
+        let collect = async {
+            let mut events = handle.rx_event.write().await;
+            while events.recv().await.is_some() {}
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(Box::pin(engine.run_child()), collect)
+        })
+        .await
+        .unwrap();
+        let result = result.unwrap();
+        assert_eq!(
+            mock.call_count(),
+            usize::from(should_dispatch),
+            "{requested:?}"
+        );
+        if should_dispatch {
+            assert_eq!(result.status, SubAgentStatus::Completed);
+            let requests = mock.captured_requests();
+            let tools = requests[0].tools.as_deref().unwrap_or_default();
+            if requested.is_empty() {
+                assert!(tools.is_empty());
+            } else {
+                assert!(tools.iter().any(|tool| tool.name == "read"));
+            }
+        } else {
+            let SubAgentStatus::Failed(reason) = result.status else {
+                panic!("expected a failed child")
+            };
+            assert!(reason.contains("would start with no tools"), "{reason}");
+            assert!(reason.contains(requested[0]), "{reason}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_tool_scope_considers_deferred_dynamic_and_mcp_catalog_entries() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    for (name, rule) in [
+        ("mcp_fixture_echo", "mcp_fixture_*"),
+        ("dynamic_fixture", "dynamic_*"),
+    ] {
+        let (mut engine, _handle, _authority, _route) =
+            fixture(dir.path(), Some(vec![rule.into()]));
+        engine.config.allowed_tools = Some(vec![rule.into()]);
+        let mut tool = api_tool(name);
+        tool.defer_loading = Some(true);
+        let mut surface = test_tool_surface(
+            &engine,
+            crate::tools::ToolRegistry::new(crate::tools::ToolContext::new(dir.path())),
+            Some(vec![tool]),
+            AppMode::Agent,
+        );
+        assert!(surface.catalog.iter().any(|tool| tool.name == name));
+        assert!(engine.child_tool_scope_error(&surface).is_none());
+        surface.catalog.retain(|tool| tool.name != name);
+        surface.catalog.push(api_tool("retrieve_tool_result"));
+        assert!(engine.child_tool_scope_error(&surface).is_some());
+    }
 }

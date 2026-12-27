@@ -92,6 +92,6 @@ experimental `[features] extension_host` flag; start from the tested
 `hello-extension` example and `docs/EXTENSIONS.md` in the Codewhale repository,
 add a `plugin.json` beside the package for Codewhale's own kinds, and never
 change the shared process cwd. A person reviews and turns on a plugin as step 7
-says. `/plugin show <name>` reports owner state, live tools and recent
+says. `/plugin show <name> details` reports owner state, live tools and recent
 attributed diagnostics. Explain the shared-process and current platform sandbox
 limits without claiming isolation.

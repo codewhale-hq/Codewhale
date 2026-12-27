@@ -4,6 +4,7 @@
 > 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 曾补齐 reviewed 元数据的唯一 owner 与退役缓存边界。
 > 2026-11-06 曾补齐运行期间刷新、Runtime API 和模型选择器更新路径。
+> 2026-12-22 补充 codewhale.net 模型列表以及 Models.dev 后备路径。
 
 Codewhale 如何让模型元数据保持最新：哪些部分已经自动更新，哪些要人工维护，
 以及定时目录任务该做什么、不该做什么。
@@ -18,7 +19,8 @@ RFC [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](../rfcs/UNIFIED_PROVIDER_LOGIN.md)。
 | 问题 | 回答 |
 |---|---|
 | 用户想刷新模型，需要一个专门的模型吗？ | **不需要。** |
-| Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新**，大约每小时检查 [Codewhale 网站](https://codewhale.net/api/models/catalog.json)，必要时直接从 [Models.dev](https://models.dev/catalog.json) 读取。 |
+| Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新。** 大约每小时检查一次我们自己的列表 `https://codewhale.net/api/models/catalog.json`；它无法应答时，直接询问 [Models.dev](https://models.dev/catalog.json)。 |
+| 还没有出现在任何列表里的模型能用吗？ | **能。** 对已经设置好的提供商，用 `/model` 输入模型的准确 ID 即可。在列表给出事实之前，Codewhale 采用保守的上限，且不显示价格。 |
 | 离线内置种子会自动刷新吗？ | **会，通过 PR。** `.github/workflows/catalog-refresh.yml` 每天运行，重新生成种子并打开一个 PR，由维护者审阅合并，不会直接推送到 `main`。手工改动仍会被 CI 拒绝（`seed render --check`）。 |
 | 应该让 LLM 重写目录 JSON 吗？ | **不要。** 数据摄取是确定性的公开 JSON。LLM 能*审阅* PR，不能当事实来源。 |
 
@@ -70,7 +72,7 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 
 | 组成部分 | 路径 | 作用 |
 |---|---|---|
-| 实时抓取 + 缓存 | `crates/engine/src/models_dev_live.rs` | 后台刷新、TTL、原子写入、新鲜度状态 |
+| 实时抓取 + 缓存 | `crates/engine/src/models_dev_live.rs` | 来源顺序、后台检查、每个来源各自的缓存、新鲜度状态 |
 | Schema / 解析 | `crates/config/src/models_dev.rs` | 不联网的 Models.dev JSON 结构 |
 | 编译 + 来源 | `crates/config/src/catalog.rs` | 有序来源、独立的价格来源、policy deny、id 归一化 |
 | provider lake 合并 | `crates/engine/src/provider_lake.rs` | 共享目录投影，提供商权威严格限定在路由范围内 |
@@ -83,14 +85,48 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 
 ## 已经自动更新的部分（运行时）
 
-启动时先使用已保存的目录或内置数据，无需等候网络。应用在后台大约每小时检查一次
-Codewhale 网站。打开模型选择器时，如果距上次检查已超过 15 分钟，也会检查更新。
-请求使用各自缓存的 ETag，不携带凭据。
+TUI/运行时启动时（且未被禁用）：
 
-网站无法访问、返回的数据无效或超过 24 小时没有刷新时，应用可以直接请求 Models.dev。
-网站列表在刷新后的六小时内优先，此后采用时间较新的有效副本。下载失败时保留已有模型。
-刷新不会改变当前选择。签名的提供商列表单独验证。在 `[catalog]` 中设置
-`auto_refresh = false` 可停止自动检查。
+1. 若**已保存的列表**存在，先用它预填模型选择器（哪怕已过期）。启动过程
+   不会等待网络。
+2. 如果这台电脑上次检查已超过 **1 小时**，就在后台检查有没有更新的列表；
+   Codewhale 保持打开期间大约每小时检查一次。打开模型选择器时，如果上次检查
+   已超过 **15 分钟**，也会检查。检查失败后，下一次要等 15 分钟；选择器只等 1 分钟。
+3. 先询问 `codewhale.net`（15 秒超时、通用的 Codewhale user-agent，**不带账号、
+   密钥、模型使用情况或安装标识**），并附上已保存副本的 ETag，所以列表没有变化时
+   只需一次很短的 304 应答。如果我们的地址无法访问、返回错误或返回的不是模型列表，
+   或者已超过 24 小时没有刷新，就直接询问 Models.dev。
+4. 成功时：写入该来源自己的缓存文件，并把结果行以 `CatalogSource::ModelsDevLive`
+   发布到 ProviderLake——第 10 层，不带端点指纹。两份列表都只描述模型，所以刷新
+   出来的行，和它取代的第 0 层种子一视同仁，仍然可以被第 12 层和第 15 层修正。
+   `CatalogSource::Live` 保留给提供商自己、按凭据范围返回的 `/models` 应答，
+   位于第 20 层。
+5. 失败时：保留已保存的列表，或退回**内置**种子。列表宕机绝不会让模型选择直接
+   失败，任何列表也不会更改已选、已保存或默认的模型。
+
+只要我们的列表上次刷新（`x-codewhale-models-updated`）不超过 6 小时，就显示我们的
+列表，即使之后又直接抓取过 Models.dev。因此维护者提前加入的模型会在下次检查时出现，
+短暂故障也不会丢掉它们。超过 6 小时则显示较新的那份列表，Models.dev 以抓取时间为准。
+我们自己列表的旧副本永远不会替换较新的副本。
+
+同一台电脑上的多个 Codewhale 窗口共享上次检查的时间（`models-list-check`，
+一个带锁的小文件），所以只有一个窗口发出请求，其他窗口读取它保存的结果。
+每个进程都会给每小时的检查加上最多 10 分钟的随机延迟，避免所有安装同时请求。
+
+App server 还会刷新直接从中转服务和自定义端点读取的模型列表，以及 ChatGPT 的列表。
+这些列表只属于某个账号或地址，因此有自己的刷新时间，也不会取代上面的公共列表。
+它们在启动时以及每 6 小时刷新一次。App server 每 30 分钟重试已过期或因网络错误、
+速率限制而失败的列表，并在 ChatGPT 列表超过 24 小时或上次刷新失败时重新获取；
+如果 ChatGPT 拒绝了登录或访问，或列表中没有任何上下文大小，则等到每 6 小时的刷新再试。
+
+只有当本地服务器是当前使用的提供商时，Codewhale 才会在后台（包括启动时）连接它。
+这适用于 Ollama、vLLM、SGLang 以及这台电脑上的任何自定义端点。打开模型选择器或主动
+刷新时，也会连接您已设置的其他本地服务器。
+
+后台刷新遇到网络错误或速率限制时，仍在有效期内的列表会继续使用。Ollama 是例外：
+它的列表会标记为失败，以便 Codewhale 提示 Ollama 没有运行。在新的 ChatGPT 列表到来
+之前，仍由上一次的列表提供图片支持、上下文大小和思考等级。关闭公共列表自动检查的
+开关，也会停止这些重复检查；启动时的刷新仍会进行。
 
 ### 手动强制刷新
 
@@ -100,10 +136,12 @@ Codewhale 网站。打开模型选择器时，如果距上次检查已超过 15 
 /model refresh
 ```
 
-该命令派发 `AppAction::RefreshModelsDevCatalog`（异步执行，不会阻塞输入框）。
-如果启用了受准入控制的云事实设置，它还会请求一次云刷新；硬禁用和信任密钥检查
-依旧生效。实现位于 `crates/tui/src/commands/groups/core/core.rs` 和
-`crates/engine/src/models_dev_live.rs`。
+无论上次检查结果如何，该命令都会立即检查，然后说明列表已更新、已是最新、无法更新，
+还是检查已关闭。它派发 `AppAction::RefreshModelsDevCatalog`，在后台执行，不会阻塞
+输入框。
+默认还会检查已签名的提供商列表。省略 `[cloud_facts]` 中的 `enabled` 时，只检查提供商注册表。
+设为 `false` 可关闭两个通道，设为 `true` 可同时启用注册表和模型元数据覆盖层。
+签名检查和网络限制仍然生效。
 
 Runtime 客户端沿用现有的精确路由端点：
 
@@ -111,9 +149,9 @@ Runtime 客户端沿用现有的精确路由端点：
 POST /v1/providers/{id}/models/refresh?force_catalog=true
 ```
 
-命名路由还需携带 `model_provider_id`。该请求独立刷新公开 Models.dev 元数据
-以及该提供商的确切模型名单。省略 `force_catalog` 时，公开元数据遵守 TTL；
-设为 `true` 时跳过 TTL 和网络失败退避。并发公开刷新共用一个抓取所有者。
+命名路由还需携带 `model_provider_id`。该请求独立刷新公开的模型列表
+以及该提供商的确切模型名单。省略 `force_catalog` 时，只有上次检查已超过 15 分钟
+且后台检查已开启，才会检查公开列表；设为 `true` 时立即检查。并发公开刷新共用一个抓取所有者。
 `GET /v1/providers` 通过 `catalog_revision` 暴露现有的目录代次，并与刷新回执
 一起通过 `public_catalog` 暴露 `freshness`、
 `fetched_at`、`outcome` 和受限的错误类别。提供商名单刷新失败与公开元数据
@@ -123,7 +161,8 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 过期名单；选择器打开且可见时，每 30 秒检查 Engine 目录代次，仅在变化时
 重新读取模型行，以接收后台刷新结果，避免反复加载整个目录。读取失败时，
 保留该确切路由的旧行并显示重试提示。工作区、账号
-或 Engine 所有者变化后，丢弃原目录数据。
+或 Engine 所有者变化后，丢弃原目录数据。终端里打开的选择器也会自动出现新行，
+高亮仍停留在同一个模型上。
 
 已支持路由上的新模型可以无需更新二进制就出现。提供商或账号的新名单仍决定
 该路由公开哪些 ID；公开元数据不能授予访问权，也不能凭空增加新的提供商协议。
@@ -132,15 +171,21 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 
 | 变量 | 作用 |
 |---|---|
-| `CODEWHALE_MODELS_DEV_URL` | 覆盖基础 URL 或完整的 `*.json` 目录 URL |
+| `CODEWHALE_MODELS_DEV_URL` | 用这个基础 URL 或完整的 `*.json` 目录 URL 代替两个默认地址 |
 | `CODEWHALE_MODELS_DEV_PATH` | 从本地文件加载目录；跳过网络 |
-| `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | 真值 → 永不访问网络（`1` / `true` / `yes` / `on`） |
+| `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | 真值 → 两份列表都永不访问网络（`1` / `true` / `yes` / `on`） |
+
+设置 `[catalog] auto_refresh = false` 或 `DO_NOT_TRACK=1` 会关闭模型列表和提供商注册表的自动网络检查。
+仍可手动运行 `/model refresh`。CI 环境会关闭自动检查和提供商列表下载。
 
 默认值：
 
-- 网站列表和 Models.dev 备用列表分别保存在 `catalog/codewhale-models.json` 和
-  `catalog/models-dev-catalog.json`，各自保留 ETag。
-- 数据超过 24 小时后标为过期。
+- 地址（按顺序）：`https://codewhale.net/api/models/catalog.json`，然后是
+  `https://models.dev/catalog.json`
+- 超过 `24 * 60 * 60` 秒（`DEFAULT_MODELS_DEV_TTL_SECS`）的列表报告为过期，
+  但仍可使用
+- Codewhale `catalog` 状态目录下的文件：`codewhale-models.json`、
+  `models-dev-catalog.json` 和 `models-list-check`
 
 暴露给界面 / 状态标签的新鲜度取值：`bundled` | `live` | `stale` | `failed`。
 
@@ -199,7 +244,7 @@ Models.dev 的新行；离线的新克隆、CI 的封闭运行，以及没有缓
 
 网站部署后，定时任务每四小时从 Models.dev 刷新一次
 `/api/models/catalog.json`，每 15 分钟检查一次主分支的
-`web/data/early-models.json`。只支持 Models.dev 的旧客户端需要更新引擎。
+`web/data/early-models.json`。仅检查 Models.dev 的旧客户端需要更新引擎才能使用网站列表。
 
 网站模型页可按模型名称、模型 ID 和提供商搜索。展开结果即可比较各提供商列出的
 上下文和最大输出限制。页面显示已知提供商及兼容提供商模板中的文本对话模型。

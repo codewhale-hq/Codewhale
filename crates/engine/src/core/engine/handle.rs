@@ -53,6 +53,37 @@ impl std::error::Error for AutoReviewRetryApprovalError {}
 // answer. No active waiter may consume a reply after its caller abandoned it.
 const USER_INPUT_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+fn authority_within(
+    asked: LiveRuntimeAuthority,
+    ceiling: &LiveRuntimeAuthority,
+) -> LiveRuntimeAuthority {
+    let sandbox_reach = |mode: &Option<String>| match mode.as_deref() {
+        Some("read-only") => 0,
+        Some("workspace-write") => 1,
+        Some("external-sandbox") => 2,
+        _ => 3,
+    };
+    let configured_sandbox_mode = if sandbox_reach(&ceiling.configured_sandbox_mode)
+        < sandbox_reach(&asked.configured_sandbox_mode)
+    {
+        ceiling.configured_sandbox_mode.clone()
+    } else {
+        asked.configured_sandbox_mode
+    };
+    LiveRuntimeAuthority {
+        mode: if ceiling.mode == AppMode::Plan {
+            AppMode::Plan
+        } else {
+            asked.mode
+        },
+        allow_shell: asked.allow_shell && ceiling.allow_shell,
+        trust_mode: asked.trust_mode && ceiling.trust_mode,
+        auto_approve: asked.auto_approve && ceiling.auto_approve,
+        approval_mode: asked.approval_mode.capped_at(ceiling.approval_mode),
+        configured_sandbox_mode,
+    }
+}
+
 impl EngineHandle {
     pub fn replace_user_permission_ruleset(&self, ruleset: codewhale_execpolicy::Ruleset) {
         self.exec_policy.clone().set_ruleset(ruleset);
@@ -127,11 +158,26 @@ pub(super) struct RustTurnOrigin {
     pub owner_present: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FleetTurn {
+    pub enabled: bool,
+    pub mission: u64,
+}
+
+impl From<bool> for FleetTurn {
+    fn from(enabled: bool) -> Self {
+        Self {
+            enabled,
+            mission: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct TurnControl {
     pub id: u64,
     pub narrowing: super::host_profile::TurnNarrowing,
-    pub fleet_coordination: bool,
+    pub fleet_coordination: FleetTurn,
     pub origin: Option<RustTurnOrigin>,
     pub cancel: CancellationToken,
     pub reason: Arc<StdMutex<Option<CancelReason>>>,
@@ -179,7 +225,7 @@ impl TurnControls {
             id: self.next_id,
             narrowing: super::host_profile::TurnNarrowing::Inherit,
             origin: None,
-            fleet_coordination: false,
+            fleet_coordination: FleetTurn::default(),
             cancel: CancellationToken::new(),
             reason: Arc::new(StdMutex::new(None)),
         }
@@ -219,7 +265,7 @@ pub(super) struct TurnControlGuard {
     pub controls: Arc<StdMutex<TurnControls>>,
     pub id: u64,
     pub narrowing: super::host_profile::TurnNarrowing,
-    pub fleet_coordination: bool,
+    pub fleet_coordination: FleetTurn,
     pub origin: Option<RustTurnOrigin>,
 }
 
@@ -246,7 +292,7 @@ pub struct SteerInput {
     pub content: String,
     pub images: Vec<ContentBlock>,
     pub(super) person_text: Option<String>,
-    pub(super) fleet_coordination: Option<bool>,
+    pub(super) fleet_coordination: Option<FleetTurn>,
     pub(super) outcome: Option<oneshot::Sender<SteerOutcome>>,
     pub(super) owner_steer: bool,
 }
@@ -274,7 +320,7 @@ pub struct PendingSteer {
     pub content: String,
     pub images: Vec<ContentBlock>,
     person_text: Option<String>,
-    pub(super) fleet_coordination: Option<bool>,
+    pub(super) fleet_coordination: Option<FleetTurn>,
     outcome: Option<oneshot::Sender<SteerOutcome>>,
     owner_steer: bool,
 }
@@ -395,7 +441,7 @@ impl SteerPermit {
         self,
         content: String,
         person_text: Option<String>,
-        fleet_coordination: Option<bool>,
+        fleet_coordination: Option<FleetTurn>,
     ) {
         self.permit.send(SteerInput {
             turn_id: self.turn_id,
@@ -637,14 +683,14 @@ impl EngineHandle {
     /// Bind controls and enqueue under one lock, preserving the same FIFO as
     /// the operation mailbox even when several senders hold reserved slots.
     pub fn send_reserved_op(&self, permit: mpsc::OwnedPermit<Op>, op: Op) {
-        self.send_reserved_chat_op(permit, op, false);
+        self.send_reserved_chat_op(permit, op, FleetTurn::default());
     }
 
     pub fn send_reserved_chat_op(
         &self,
         permit: mpsc::OwnedPermit<Op>,
         op: Op,
-        fleet_coordination: bool,
+        fleet_coordination: FleetTurn,
     ) {
         self.send_reserved_narrowed_op(
             permit,
@@ -666,7 +712,7 @@ impl EngineHandle {
                 run_origin: crate::core::authority::auto_review::RunOrigin::Headless,
                 owner_present: false,
             }),
-            false,
+            FleetTurn::default(),
         );
     }
 
@@ -701,7 +747,7 @@ impl EngineHandle {
                 owner_present,
             }
         };
-        self.send_reserved_narrowed_op(permit, op, narrowing, Some(origin), false);
+        self.send_reserved_narrowed_op(permit, op, narrowing, Some(origin), FleetTurn::default());
     }
 
     fn send_reserved_narrowed_op(
@@ -710,7 +756,7 @@ impl EngineHandle {
         op: Op,
         narrowing: super::host_profile::TurnNarrowing,
         origin: Option<RustTurnOrigin>,
-        fleet_coordination: bool,
+        fleet_coordination: FleetTurn,
     ) {
         let mut controls = self
             .turn_controls
@@ -748,11 +794,48 @@ impl EngineHandle {
         ))
     }
 
+    pub fn publish_mode_change(&self, op: &Op) {
+        if let Some(authority) = Self::change_mode_authority(op) {
+            self.publish_runtime_authority(authority);
+        }
+    }
+
+    pub fn publish_without_raising(&self, op: Op) -> Op {
+        let Some(asked) = Self::change_mode_authority(&op) else {
+            return op;
+        };
+        let held = {
+            let mut state = self
+                .live_runtime_authority
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let held = authority_within(asked, &state.authority);
+            self.record_published_authority(&mut state, held.clone());
+            held
+        };
+        Op::ChangeMode {
+            mode: held.mode,
+            allow_shell: held.allow_shell,
+            trust_mode: held.trust_mode,
+            auto_approve: held.auto_approve,
+            approval_mode: held.approval_mode,
+            configured_sandbox_mode: held.configured_sandbox_mode,
+        }
+    }
+
     fn publish_runtime_authority(&self, authority: LiveRuntimeAuthority) {
         let mut state = self
             .live_runtime_authority
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record_published_authority(&mut state, authority);
+    }
+
+    fn record_published_authority(
+        &self,
+        state: &mut super::LiveRuntimeAuthorityState,
+        authority: LiveRuntimeAuthority,
+    ) {
         let approval_changed = state.authority.approval_mode != authority.approval_mode;
         let mode_changed = state.authority.mode != authority.mode;
         state.revision = state.revision.wrapping_add(1).max(1);

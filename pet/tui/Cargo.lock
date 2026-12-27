@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "codewhale-app-server-protocol"
-version = "0.10.5"
+version = "0.10.6"
 dependencies = [
  "chrono",
  "serde",

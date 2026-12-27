@@ -1967,7 +1967,7 @@ async fn fleet_coordination_steer_updates_live_runtime_flag() {
         &Config::default(),
     );
     let mut pending = handle::PendingSteer::new("Use fleet mode".into(), None);
-    pending.fleet_coordination = Some(true);
+    pending.fleet_coordination = Some(true.into());
     let (text, _, _) = engine.commit_pending_steer_with_intent(pending);
     assert_eq!(text, "Use fleet mode");
     assert!(engine.turn_fleet_coordination);
@@ -1977,7 +1977,7 @@ async fn fleet_coordination_steer_updates_live_runtime_flag() {
             .load(std::sync::atomic::Ordering::Relaxed)
     );
     let mut pending = handle::PendingSteer::new("Turn fleet off".into(), None);
-    pending.fleet_coordination = Some(false);
+    pending.fleet_coordination = Some(false.into());
     let _ = engine.commit_pending_steer_with_intent(pending);
     assert!(!engine.turn_fleet_coordination);
     assert!(
@@ -1985,6 +1985,48 @@ async fn fleet_coordination_steer_updates_live_runtime_flag() {
             .fleet_coordination_live
             .load(std::sync::atomic::Ordering::Relaxed)
     );
+}
+
+#[tokio::test]
+async fn a_steered_fleet_task_starts_its_own_mission_board_once() {
+    use crate::tools::subagent::FleetBoardPostKind;
+
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let session = engine.session.id.clone();
+    for (enabled, mission, kept) in [
+        (true, 7, false),
+        (true, 7, true),
+        (true, 0, true),
+        (false, 9, true),
+        (true, 8, false),
+    ] {
+        engine.subagent_manager.write().await.fleet_board_post(
+            &session,
+            "coordinator".into(),
+            None,
+            vec![],
+            "earlier post".into(),
+            FleetBoardPostKind::Message,
+        );
+        let mut pending = handle::PendingSteer::new("Next".into(), None);
+        pending.fleet_coordination = Some(handle::FleetTurn { enabled, mission });
+        let _ = engine.commit_pending_steer_with_intent(pending);
+        engine.start_queued_fleet_mission().await;
+        let board = engine
+            .subagent_manager
+            .read()
+            .await
+            .fleet_board_snapshot(&session)
+            .unwrap();
+        assert_eq!(!board.posts.is_empty(), kept, "{enabled} {mission}");
+    }
 }
 
 #[tokio::test]
@@ -2140,4 +2182,42 @@ async fn fleet_stall_respects_session_mode_host_queue_and_cancellation() {
     handle.cancel();
     engine.resume_idle_fleet_coordinator(6).await;
     assert_eq!(model.call_count(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fleet_off_turn_members_follow_the_active_conversation_only() {
+    let workspace = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(workspace.path());
+    let config = Config::default().with_legacy_root(Some("fleet-local-fixture".into()), None);
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().into(),
+            session_id: Some("first-session".into()),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            ..Default::default()
+        },
+        &config,
+    );
+    assert!(engine.record_fleet_coordination_context(true));
+    assert!(!engine.turn_fleet_coordination);
+    let runtime = engine.off_turn_subagent_runtime().await.unwrap();
+    assert!(runtime.background_runtime().fleet_coordination_active());
+    assert!(engine.record_fleet_coordination_context(false));
+    assert!(
+        !engine
+            .off_turn_subagent_runtime()
+            .await
+            .unwrap()
+            .fleet_coordination_active()
+    );
+    assert!(engine.record_fleet_coordination_context(true));
+    let _ = engine.install_synced_session_id("other-session".into());
+    assert!(
+        !engine
+            .off_turn_subagent_runtime()
+            .await
+            .unwrap()
+            .fleet_coordination_active()
+    );
 }

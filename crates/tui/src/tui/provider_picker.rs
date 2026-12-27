@@ -4,16 +4,16 @@
 //!
 //! The picker is intentionally a single modal with guided stages (#3875):
 //!
-//! 1. **List** — pick a provider; each row shows the active provider arrow
-//!    and an "API key configured" / "needs API key" hint. Enter on a
-//!    configured provider applies the switch immediately
-//!    ([`ViewEvent::ProviderPickerApplied`]). Enter on an un-configured one
+//! 1. **List** — pick a provider; each row carries
+//!    one short state such as "key saved" or "add a key". Enter on a
+//!    connected provider opens its models. Ctrl+U uses the current model
+//!    ([`ViewEvent::ProviderPickerApplied`]). Enter on an unconfigured one
 //!    transitions the same modal into the key-entry state.
-//! 2. **Key entry** — masked input box pre-filled with the provider's
-//!    canonical env-var name as a hint. Enter submits
-//!    [`ViewEvent::ProviderPickerApiKeySubmitted`] for live validation.
-//!    Failed verification reopens this stage with the provider error and
-//!    never persists the rejected secret.
+//! 2. **Key entry** — masked input box with a link to the provider's page; F1
+//!    adds the env-var name and docs link. Enter submits
+//!    [`ViewEvent::ProviderPickerApiKeySubmitted`] for live validation, which
+//!    this stage shows and Esc cancels. Failed verification stays on this
+//!    stage with the provider error and never persists the rejected secret.
 //! 3. **Model pick** — after a key validates, choose a default model from
 //!    the provider catalog (provider default pre-selected). Enter emits
 //!    [`ViewEvent::ProviderPickerSetupConfirmed`], which the UI handler
@@ -25,20 +25,22 @@
 //! Pressing Esc backs out one stage at a time; from the list it closes the
 //! modal without changes.
 
+mod list_actions;
+mod model_search;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction, Layout, Position, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
 
 use crate::tui::views::{
-    ActionHint, EmptyState, ListDetailLayout, ModalKind, ModalView, SurfaceFrame, ViewAction,
-    ViewEvent, active_modal_accent_color, active_modal_border_color, centered_modal_area,
-    render_modal_footer, render_modal_rule, render_modal_surface, render_panel_scroll_rail,
-    render_rounded_card, render_surface_frame,
+    ActionHint, ModalKind, ModalView, SurfaceFrame, ViewAction, ViewEvent,
+    active_modal_accent_color, centered_modal_area, render_modal_footer, render_modal_surface,
+    render_rounded_card,
 };
 use codewhale_config::ProviderKind;
 use codewhale_config::catalog::CatalogOffering;
@@ -51,7 +53,6 @@ use codewhale_engine::core::ops::ProviderRuntimeStatus;
 use codewhale_engine::model_profile::{
     SupportState, resolved_capability_profile, resolved_capability_profile_for_route,
 };
-use codewhale_engine::models_dev_live::{self, ModelsDevFreshness};
 use codewhale_engine::provider_lake::{
     catalog_model_count_for_provider, catalog_offering_for_model,
     configured_catalog_offering_for_route,
@@ -72,9 +73,20 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+mod browser_sign_in;
+mod connection_check;
+mod details;
+mod key_entry;
+mod list_row;
+mod list_view;
+mod setup_screens;
+
 use codewhale_config::descriptors::defaults::{
     DS4_BASE_URL, DS4_DEFAULT_MODEL, LM_STUDIO_BASE_URL,
 };
+
+mod scope;
+use scope::ActiveProvider;
 
 const DS4_PROVIDER_ID: &str = "ds4";
 const LM_STUDIO_PROVIDER_ID: &str = "lm_studio";
@@ -86,15 +98,13 @@ const PROVIDER_PAGE: usize = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     List,
-    /// Explicit API-key or owned subscription acquisition choice for xAI and Claude.
+    /// Choose an API key or a provider-specific account route.
     SubscriptionAuthChoice,
     /// Official ChatGPT plan sign-in; imported CLI credentials cannot grant
     /// plan permission to this route.
     ChatgptAuthChoice,
-    /// Explicit OrcaRouter acquisition choice. Both entries produce the same
-    /// durable `sk-orca-...` key and are independently usable: a pasted key,
-    /// or OAuth 2.0 + PKCE against the user's OrcaRouter account.
-    OrcarouterAuthChoice,
+    KeySourceChoice,
+    BrowserSignIn,
     KeyEntry,
     /// Explicit disabled/read-only/managed external-credential policy choice.
     ExternalConsentChoice,
@@ -155,13 +165,7 @@ enum ExternalConsentChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubscriptionAuthChoice {
     ApiKey,
-    DeviceOAuth,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OrcarouterAuthChoice {
-    ApiKey,
-    Pkce,
+    Account,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,27 +231,36 @@ pub struct ProviderPickerView {
     rows: Vec<ProviderDashboardRow>,
     selected_idx: usize,
     stage: Stage,
+    list_usage: list_actions::ListUsage,
     view: ProviderListView,
     setup_mode: bool,
     /// First-run/recovery keeps the canonical provider engine but removes
     /// the advanced management hotkeys from the decision surface. They remain
     /// available from `/provider` after onboarding.
     onboarding_mode: bool,
-    local_runtime_detected: bool,
     show_all_providers: bool,
     toggle_row_selected: bool,
     query: String,
     /// Explicit search keeps provider names from invoking legacy letter actions.
     search_mode: bool,
+    search_origin: Option<(usize, bool)>,
     api_key_input: String,
-    validating_key: bool,
+    key_check: Option<key_entry::RunningKeyCheck>,
+    connection_check: Option<key_entry::RunningKeyCheck>,
+    key_page_opened: Option<bool>,
+    setup_screen: setup_screens::SetupScreen,
+    key_page_hitbox: RefCell<Option<Rect>>,
     model_pick_connection_checked: bool,
     /// An error surfaced after a failed key verification, shown inline
     /// in the key-entry stage. Cleared when the user edits the input.
     key_entry_error: Option<String>,
     locale: Locale,
     subscription_auth_choice: SubscriptionAuthChoice,
-    orcarouter_auth_choice: OrcarouterAuthChoice,
+    key_source: browser_sign_in::KeySource,
+    browser_sign_in: Option<browser_sign_in::BrowserSignIn>,
+    key_env_var: Option<String>,
+    key_from_browser: bool,
+    key_has_narrower_scope: bool,
     external_consent_choice: ExternalConsentChoice,
     /// Where Esc returns from the revoke confirmation. Revocation is reachable
     /// both from the list (`x`) and from the policy choice, and "back" has to
@@ -255,12 +268,9 @@ pub struct ProviderPickerView {
     external_revoke_return: Stage,
     /// Validated key held only in memory until the confirm stage persists it.
     pending_api_key: Option<String>,
-    /// Set by the first key press or click. A background discovery (the
-    /// first-run Ollama probe) must not switch provider and close the picker
-    /// under someone who has started choosing or typing a key.
-    interacted: bool,
     /// Catalog models offered during the model-pick stage.
     model_options: Vec<String>,
+    model_search: model_search::ModelSearch,
     model_selected_idx: usize,
     /// Model chosen on the model-pick stage (and shown on confirm).
     selected_model: Option<String>,
@@ -287,10 +297,7 @@ pub struct ProviderPickerView {
     model_row_hitboxes: RefCell<Vec<(Rect, usize)>>,
     consent_row_hitboxes: RefCell<Vec<(Rect, usize)>>,
     choice_row_hitboxes: RefCell<Vec<(Rect, char)>>,
-    detail_action_hitbox: RefCell<Option<Rect>>,
-    catalog_action_hitbox: RefCell<Option<Rect>>,
-    catalog_action_hovered: bool,
-    detail_action_hovered: bool,
+    list_screen: list_view::ListScreen,
     hovered_choice: Option<char>,
     last_choice_mouse_selected: Option<(Stage, char)>,
     /// Pointer hover positions. Advisory only — hover never moves the
@@ -333,6 +340,7 @@ pub struct ProviderDashboardRow {
     /// or "not found". Ported from pi-mono's `AuthResult.source`; a label
     /// only, never secret material.
     pub(crate) credential_source: String,
+    key_place: list_view::KeyPlace,
     credential_state: CredentialState,
     route_identity: Option<ProviderRouteIdentity>,
     route_ok: bool,
@@ -674,7 +682,7 @@ impl ProviderDashboardRow {
                                 })
                                 .flatten()
                         })
-                        .map(|row| row.label.to_string())
+                        .map(|row| row.display_label())
                         .unwrap_or_else(|| format!("{provider_id} (custom)")),
                     kind: configured
                         .and_then(|entry| entry.kind.clone())
@@ -726,6 +734,7 @@ impl ProviderDashboardRow {
                     is_active,
                     has_key: false,
                     credential_source: "not checked (unadmitted route)".into(),
+                    key_place: list_view::KeyPlace::Unknown,
                     credential_state: CredentialState::Legacy,
                     route_identity: None,
                     route_ok: false,
@@ -1083,6 +1092,7 @@ impl ProviderDashboardRow {
             is_active,
             has_key,
             credential_source,
+            key_place: list_view::KeyPlace::of(&credential_resolution.source),
             credential_state,
             route_identity: Some(route_identity),
             route_ok,
@@ -1139,54 +1149,19 @@ impl ProviderDashboardRow {
         if self.is_custom_placeholder() {
             return "needs endpoint".to_string();
         }
-        let auth = match self.auth_status {
-            ProviderAuthStatus::Missing | ProviderAuthStatus::Configured => String::new(),
-            status => format!(" | {}", status.label()),
-        };
-        format!(
-            "{}{auth} | {}{}",
-            self.readiness.label(),
-            self.catalog_label(),
-            self.maturity
-                .tag()
-                .map(|tag| format!(" | {tag}"))
-                .unwrap_or_default()
-        )
-    }
-
-    /// One short state per row. The Details pane beside the list already
-    /// carries the credential, endpoint, protocol, capabilities, reasoning and
-    /// model facts, so repeating them on every row of a forty-provider list
-    /// was pure noise — founder live-test: "the missing key etc etc stuff is
-    /// soooooo busy and it doesn't need to be at all". `compact_hint` keeps
-    /// the full pipe-delimited form for surfaces that have no Details pane.
-    fn list_row_hint(&self, view: ProviderListView) -> String {
-        if self.is_custom_placeholder() {
-            return "needs endpoint".to_string();
+        let mut facts = vec![self.readiness.label().into_owned()];
+        match self.auth_status {
+            ProviderAuthStatus::Missing | ProviderAuthStatus::Configured => {}
+            status => facts.push(status.label().to_string()),
         }
-        match view {
-            // `readiness` already reads as prose ("key saved · not checked",
-            // "needs key"); `auth_status` said the same thing again in
-            // machine spelling ("key:configured", "key:not-set").
-            ProviderListView::Configured => self.readiness.label().to_string(),
-            ProviderListView::Catalog => {
-                // A row you cannot use yet says what it needs, once. The
-                // bundled-model count beside it only repeated itself down a
-                // fifty-row list; the Details pane still carries it.
-                match self.readiness {
-                    ResolvedProviderReadiness::MissingKey => return "needs key".to_string(),
-                    ResolvedProviderReadiness::MissingLogin => return "needs sign-in".to_string(),
-                    _ => {}
-                }
-                let catalog = self.catalog_label();
-                if catalog.is_empty() {
-                    self.readiness.label().to_string()
-                } else {
-                    format!("{} · {catalog}", self.readiness.label())
-                }
-            }
-            ProviderListView::Local => format!("local · {}", self.default_route.logical_model),
+        let catalog = self.catalog_label();
+        if !catalog.is_empty() {
+            facts.push(catalog);
         }
+        if let Some(tag) = self.maturity.tag() {
+            facts.push(tag.to_string());
+        }
+        facts.join(" | ")
     }
 
     fn is_custom_placeholder(&self) -> bool {
@@ -1231,61 +1206,13 @@ impl ProviderDashboardRow {
         }
     }
 
-    fn connection_badge(&self) -> (&'static str, MessageId, Color) {
-        if self.is_active {
-            ("★", MessageId::CtxInspActive, active_modal_accent_color())
-        } else if matches!(
-            self.readiness,
-            ResolvedProviderReadiness::SavedLastCheckFailed { .. }
-                | ResolvedProviderReadiness::InvalidRoute
-        ) {
-            (
-                codewhale_tui_kit::glyphs::AVAILABLE,
-                MessageId::ProviderBadgeCheckFailed,
-                palette::STATUS_ERROR,
-            )
-        } else if matches!(
-            self.readiness,
-            ResolvedProviderReadiness::SavedUnchecked
-                | ResolvedProviderReadiness::ImportedTokenUnchecked
-        ) {
-            (
-                codewhale_tui_kit::glyphs::AVAILABLE,
-                MessageId::ConfigFactSaved,
-                palette::TEXT_MUTED,
-            )
-        } else if matches!(
-            self.readiness,
-            ResolvedProviderReadiness::Ready
-                | ResolvedProviderReadiness::ConnectionCheckedModelUnchecked
-        ) {
-            (
-                codewhale_tui_kit::glyphs::CURRENT,
-                MessageId::ExtensionsStateConnected,
-                palette::STATUS_SUCCESS,
-            )
-        } else if self.is_configured {
-            (
-                codewhale_tui_kit::glyphs::AVAILABLE,
-                MessageId::ProviderTabConfigured,
-                palette::TEXT_MUTED,
-            )
-        } else {
-            (
-                codewhale_tui_kit::glyphs::AVAILABLE,
-                MessageId::ProviderBadgeNotConfigured,
-                palette::STATUS_WARNING,
-            )
-        }
-    }
-
     fn catalog_label(&self) -> String {
         if self.is_custom_placeholder() {
             return String::new();
         }
         match self.catalog_status {
             ProviderCatalogStatus::Bundled => format!("{} models", self.available_model_count),
-            ProviderCatalogStatus::DefaultOnly => "default-only".to_string(),
+            ProviderCatalogStatus::DefaultOnly => String::new(),
             ProviderCatalogStatus::Legacy => "legacy".to_string(),
         }
     }
@@ -1298,6 +1225,7 @@ pub(crate) fn provider_search_aliases(token: &str) -> &'static [&'static str] {
         "gemini" => &["google"],
         "grok" => &["xai"],
         "kimi" => &["moonshot", "kimi"],
+        "vibe" => &["mistral"],
         "glm" | "zai" | "z-ai" => &["zhipu", "zai", "z-ai"],
         "qwen" | "dashscope" => &["alibaba", "dashscope", "qwen"],
         _ => &[],
@@ -1305,8 +1233,8 @@ pub(crate) fn provider_search_aliases(token: &str) -> &'static [&'static str] {
 }
 
 impl ProviderDashboardRow {
-    fn query_match_rank(&self, query: &str, view: ProviderListView) -> Option<u8> {
-        let query = query.trim().to_ascii_lowercase();
+    fn query_match_rank(&self, query: &str, locale: Locale, view: ProviderListView) -> Option<u8> {
+        let query = query.trim().to_lowercase();
         if query.is_empty() {
             return Some(0);
         }
@@ -1315,7 +1243,7 @@ impl ProviderDashboardRow {
             self.provider.as_str().to_ascii_lowercase(),
             self.display_name.to_ascii_lowercase(),
         ];
-        let hint_lower = self.list_row_hint(view).to_ascii_lowercase();
+        let hint_lower = self.list_row_hint(locale, view).to_lowercase();
         let logical_lower = self.default_route.logical_model.to_ascii_lowercase();
         let wire_lower = self.default_route.wire_model.to_ascii_lowercase();
 
@@ -1350,7 +1278,7 @@ impl ProviderDashboardRow {
                     return Some(2);
                 }
             }
-            if hint_lower.contains(token) {
+            if hint_lower.contains(token) || self.earlier_hint_words().contains(token) {
                 return Some(3);
             }
             if logical_lower.starts_with(token) || wire_lower.starts_with(token) {
@@ -1374,8 +1302,8 @@ impl ProviderDashboardRow {
         Some(worst_rank)
     }
 
-    fn matches_query(&self, query: &str, view: ProviderListView) -> bool {
-        self.query_match_rank(query, view).is_some()
+    fn matches_query(&self, query: &str, locale: Locale, view: ProviderListView) -> bool {
+        self.query_match_rank(query, locale, view).is_some()
     }
 }
 
@@ -1547,21 +1475,6 @@ impl ProviderAuthStatus {
             Self::Local => "local",
             Self::Legacy => "legacy",
         }
-    }
-}
-
-/// Compact Models.dev freshness chip for the provider picker chrome (#4139).
-fn catalog_freshness_title_suffix() -> &'static str {
-    catalog_freshness_title_suffix_for(models_dev_live::status().freshness)
-}
-
-fn catalog_freshness_title_suffix_for(freshness: ModelsDevFreshness) -> &'static str {
-    match freshness {
-        ModelsDevFreshness::Stale => " · cached catalog",
-        // A failed optional refresh keeps prior or bundled rows available.
-        // Say what the picker is using instead of implying the catalog broke.
-        ModelsDevFreshness::Failed => " · refresh failed; catalog available",
-        ModelsDevFreshness::Bundled | ModelsDevFreshness::Live => "",
     }
 }
 
@@ -2166,20 +2079,16 @@ impl ProviderPickerView {
             .acquisition
             == CredentialAcquisition::OAuth
     }
-    /// Whether the person has pressed a key or clicked in this picker.
-    pub(crate) fn interacted(&self) -> bool {
-        self.interacted
-    }
 
     #[cfg(test)]
     #[must_use]
-    pub fn new(active: ProviderKind, config: &Config) -> Self {
+    pub fn new(active: impl Into<ActiveProvider>, config: &Config) -> Self {
         Self::new_with_runtime_status(active, config, None)
     }
 
     #[must_use]
     pub fn new_with_runtime_status(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
     ) -> Self {
@@ -2188,7 +2097,7 @@ impl ProviderPickerView {
 
     #[must_use]
     pub fn new_with_runtime_status_and_memory(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
         memory: Option<&crate::tui::app::ProviderPickerMemory>,
@@ -2198,6 +2107,10 @@ impl ProviderPickerView {
         // the runtime, not a historical onboarding shortlist. The active
         // provider is highlighted via `selected_idx` below, so it is never
         // lost in the list.
+        let ActiveProvider {
+            provider: active,
+            nothing_chosen,
+        } = active.into();
         let runtime_status = runtime_status.as_ref();
         let custom_rows = custom_provider_dashboard_rows(active, config, runtime_status);
         // Catalog surface = ProviderKind::ALL (one identity per vendor). Dual
@@ -2256,24 +2169,7 @@ impl ProviderPickerView {
             }
         }
         rows.extend(descriptor_dashboard_rows(active, config, runtime_status));
-        rows.sort_by(|a, b| {
-            b.is_configured
-                .cmp(&a.is_configured)
-                .then_with(|| {
-                    (b.is_configured && b.is_active).cmp(&(a.is_configured && a.is_active))
-                })
-                .then_with(|| {
-                    suggested_provider_rank(&a.provider_id)
-                        .unwrap_or(usize::MAX)
-                        .cmp(&suggested_provider_rank(&b.provider_id).unwrap_or(usize::MAX))
-                })
-                .then_with(|| {
-                    a.display_name
-                        .to_ascii_lowercase()
-                        .cmp(&b.display_name.to_ascii_lowercase())
-                })
-                .then_with(|| a.provider_id.cmp(&b.provider_id))
-        });
+        scope::sort_rows(&mut rows);
         let selected_idx = rows
             .iter()
             .position(|row| row.is_active)
@@ -2282,40 +2178,41 @@ impl ProviderPickerView {
         let show_all_providers = rows.get(selected_idx).is_some_and(|row| {
             !row.is_configured && suggested_provider_rank(&row.provider_id).is_none()
         });
-        let view = if rows.iter().any(|row| {
-            row.is_configured
-                && row.provider.provider().credential_help().acquisition
-                    != CredentialAcquisition::LocalOptional
-        }) {
-            ProviderListView::Configured
-        } else {
-            ProviderListView::Catalog
-        };
+        let view = scope::first_view(&rows);
         let mut picker = Self {
             route_config: config.clone(),
             rows,
             selected_idx,
             stage: Stage::List,
+            list_usage: list_actions::ListUsage::default(),
             view,
             setup_mode: false,
             onboarding_mode: false,
-            local_runtime_detected: true,
             show_all_providers,
             toggle_row_selected: false,
             query: String::new(),
             search_mode: false,
+            search_origin: None,
             api_key_input: String::new(),
-            validating_key: false,
+            key_check: None,
+            connection_check: None,
+            key_page_opened: None,
+            setup_screen: setup_screens::SetupScreen::default(),
+            key_page_hitbox: RefCell::new(None),
             model_pick_connection_checked: false,
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
-            orcarouter_auth_choice: OrcarouterAuthChoice::ApiKey,
+            key_source: browser_sign_in::KeySource::Paste,
+            browser_sign_in: None,
+            key_env_var: None,
+            key_from_browser: false,
+            key_has_narrower_scope: false,
             external_consent_choice: ExternalConsentChoice::Disabled,
             external_revoke_return: Stage::List,
-            interacted: false,
             pending_api_key: None,
             model_options: Vec::new(),
+            model_search: Default::default(),
             model_selected_idx: 0,
             selected_model: None,
             selected_context_window: None,
@@ -2333,10 +2230,7 @@ impl ProviderPickerView {
             model_row_hitboxes: RefCell::new(Vec::new()),
             consent_row_hitboxes: RefCell::new(Vec::new()),
             choice_row_hitboxes: RefCell::new(Vec::new()),
-            detail_action_hitbox: RefCell::new(None),
-            catalog_action_hitbox: RefCell::new(None),
-            catalog_action_hovered: false,
-            detail_action_hovered: false,
+            list_screen: list_view::ListScreen::default(),
             hovered_choice: None,
             last_choice_mouse_selected: None,
             hovered_list_idx: None,
@@ -2345,6 +2239,9 @@ impl ProviderPickerView {
             last_list_mouse_selected: None,
             last_model_mouse_selected: None,
         };
+        if nothing_chosen {
+            picker.unmark_built_in_default();
+        }
         picker.restore_memory(memory);
         picker
     }
@@ -2352,12 +2249,6 @@ impl ProviderPickerView {
     #[must_use]
     pub(crate) fn with_locale(mut self, locale: Locale) -> Self {
         self.locale = locale;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn with_local_runtime_detected(mut self, detected: bool) -> Self {
-        self.local_runtime_detected = detected;
         self
     }
 
@@ -2422,7 +2313,7 @@ impl ProviderPickerView {
     /// targets stay on the list so Enter applies them normally.
     #[must_use]
     pub fn new_for_setup(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         target: Option<codewhale_config::ProviderId>,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
@@ -2434,7 +2325,7 @@ impl ProviderPickerView {
     /// defaults filled in. DS4 uses the existing transport, not a new adapter.
     #[must_use]
     pub fn new_for_ds4_setup(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
     ) -> Self {
@@ -2451,7 +2342,7 @@ impl ProviderPickerView {
     /// reached by picking a row, never by opening straight into it.
     #[must_use]
     pub fn new_for_onboarding(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         target: Option<codewhale_config::ProviderId>,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
@@ -2462,7 +2353,7 @@ impl ProviderPickerView {
     }
 
     fn new_for_setup_inner(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         target: Option<codewhale_config::ProviderId>,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
@@ -2508,7 +2399,18 @@ impl ProviderPickerView {
     /// provider we could not focus or key-enter) so the caller can keep its
     /// honest error instead of opening a dead-end picker.
     pub fn new_for_missing_auth(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
+        target: &codewhale_runtime::config::ProviderIdentity,
+        config: &Config,
+        runtime_status: Option<ProviderRuntimeStatus>,
+    ) -> Option<Self> {
+        let mut picker = Self::new_showing(active, target, config, runtime_status)?;
+        picker.begin_setup();
+        Some(picker)
+    }
+
+    pub fn new_showing(
+        active: impl Into<ActiveProvider>,
         target: &codewhale_runtime::config::ProviderIdentity,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
@@ -2526,7 +2428,6 @@ impl ProviderPickerView {
         {
             picker.show_all_providers = true;
         }
-        picker.begin_setup();
         Some(picker)
     }
 
@@ -2566,15 +2467,10 @@ impl ProviderPickerView {
         }
     }
 
-    #[cfg(test)]
-    fn set_validating_key(&mut self, validating: bool) {
-        self.validating_key = validating;
-    }
-
     fn row_visible(&self, idx: usize) -> bool {
         let query = self.query.trim();
         if !query.is_empty() {
-            return self.rows[idx].matches_query(query, self.view);
+            return self.rows[idx].matches_query(query, self.locale, self.view);
         }
         match self.view {
             ProviderListView::Catalog => {
@@ -2626,48 +2522,59 @@ impl ProviderPickerView {
         self.view = ProviderListView::Local;
         self.query.clear();
         if !self.rows.is_empty() && !self.row_visible(self.selected_idx) {
-            self.selected_idx = self
-                .rows
-                .iter()
-                .position(|row| row.provider == ProviderKind::Ollama)
-                .or_else(|| (0..self.rows.len()).find(|idx| self.row_visible(*idx)))
+            self.selected_idx = (0..self.rows.len())
+                .find(|idx| self.row_visible(*idx))
                 .unwrap_or(0);
         }
     }
 
     fn update_query(&mut self, next: String) {
-        self.toggle_row_selected = false;
+        if self.query.is_empty() && !next.is_empty() {
+            self.search_origin = Some((self.selected_idx, self.toggle_row_selected));
+        }
+        self.last_list_mouse_selected = None;
+        self.hovered_list_idx = None;
+        self.list_row_hitboxes.borrow_mut().clear();
+        self.toggle_row_hitbox.borrow_mut().take();
         self.query = next;
-        let query = self.query.trim();
-        self.selected_idx = if query.is_empty() {
-            (0..self.rows.len())
-                .find(|idx| self.row_visible(*idx))
-                .unwrap_or(0)
-        } else {
-            (0..self.rows.len())
-                .filter(|idx| self.row_visible(*idx))
-                .min_by_key(|idx| {
-                    (
-                        self.rows[*idx]
-                            .query_match_rank(query, self.view)
-                            .unwrap_or(u8::MAX),
-                        *idx,
-                    )
-                })
-                .unwrap_or(0)
-        };
+        if self.query.is_empty()
+            && let Some((index, toggle)) = self.search_origin.take()
+        {
+            self.selected_idx = index;
+            self.toggle_row_selected = toggle;
+            return;
+        }
+        self.toggle_row_selected = false;
+        self.selected_idx = self.visible_indices().first().copied().unwrap_or(0);
+    }
+
+    fn visible_indices(&self) -> Vec<usize> {
+        if self.query.trim().is_empty() {
+            return (0..self.rows.len())
+                .filter(|&idx| self.row_visible(idx))
+                .collect();
+        }
+        let mut matches: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, row)| {
+                row.query_match_rank(&self.query, self.locale, self.view)
+                    .map(|rank| (rank, idx))
+            })
+            .collect();
+        matches.sort_unstable();
+        matches.into_iter().map(|(_, idx)| idx).collect()
     }
 
     fn move_selection(&mut self, step: i64) {
-        let visible: Vec<usize> = (0..self.rows.len())
-            .filter(|idx| self.row_visible(*idx))
-            .collect();
-        let has_toggle = self.hidden_catalog_provider_count() > 0;
+        let visible = self.visible_indices();
+        let has_toggle = self.last_row().is_some();
         let slots = visible.len() + usize::from(has_toggle);
         if slots == 0 {
             return;
         }
-        let current = if self.toggle_row_selected && has_toggle {
+        let current = if self.on_last_row() {
             visible.len()
         } else {
             visible
@@ -2704,15 +2611,13 @@ impl ProviderPickerView {
     }
 
     fn move_selection_clamped(&mut self, step: i64) {
-        let visible: Vec<usize> = (0..self.rows.len())
-            .filter(|idx| self.row_visible(*idx))
-            .collect();
-        let has_toggle = self.hidden_catalog_provider_count() > 0;
+        let visible = self.visible_indices();
+        let has_toggle = self.last_row().is_some();
         let slots = visible.len() + usize::from(has_toggle);
         if slots == 0 {
             return;
         }
-        let current = if self.toggle_row_selected && has_toggle {
+        let current = if self.on_last_row() {
             visible.len()
         } else {
             visible
@@ -2731,21 +2636,18 @@ impl ProviderPickerView {
 
     fn select_first_visible(&mut self) {
         self.toggle_row_selected = false;
-        if let Some(index) = (0..self.rows.len()).find(|&index| self.row_visible(index)) {
+        if let Some(&index) = self.visible_indices().first() {
             self.selected_idx = index;
         }
     }
 
     fn select_last_visible(&mut self) {
-        if self.hidden_catalog_provider_count() > 0 {
+        if self.last_row().is_some() {
             self.toggle_row_selected = true;
             return;
         }
         self.toggle_row_selected = false;
-        if let Some(index) = (0..self.rows.len())
-            .rev()
-            .find(|&index| self.row_visible(index))
-        {
+        if let Some(&index) = self.visible_indices().last() {
             self.selected_idx = index;
         }
     }
@@ -2793,6 +2695,15 @@ impl ProviderPickerView {
         )
     }
 
+    fn selected_route_allows_setup(&self) -> bool {
+        self.selected_route_is_valid()
+            || (self.selected_provider() == ProviderKind::OpencodeGo
+                && (!self.selected_has_key() || self.selected_credential_rejected())
+                && self
+                    .selected_identity()
+                    .is_some_and(|id| !self.route_config.provider_uses_custom_endpoint(&id)))
+    }
+
     fn selected_route_is_valid(&self) -> bool {
         self.rows[self.selected_idx].route_ok
     }
@@ -2812,7 +2723,11 @@ impl ProviderPickerView {
 
     fn enter_key_entry(&mut self) {
         self.stage = Stage::KeyEntry;
-        self.api_key_input.clear();
+        self.forget_key_draft();
+        self.browser_sign_in = None;
+        self.key_check = None;
+        self.key_page_opened = None;
+        self.setup_screen.more_help = false;
         self.key_entry_error = None;
         self.pending_api_key = None;
         self.pending_base_url = None;
@@ -2825,12 +2740,15 @@ impl ProviderPickerView {
     /// than one endpoint choose the route first so the key is validated
     /// against the endpoint it will actually be saved for (#4526).
     fn begin_setup(&mut self) {
-        if self.selected_provider() == ProviderKind::Xai {
+        if matches!(
+            self.selected_provider(),
+            ProviderKind::Xai | ProviderKind::Mistral
+        ) {
             self.enter_subscription_auth_choice();
         } else if self.selected_provider() == ProviderKind::OpenaiCodex {
             self.enter_chatgpt_auth_choice();
-        } else if self.selected_provider() == ProviderKind::Orcarouter {
-            self.enter_orcarouter_auth_choice();
+        } else if self.browser_sign_in_spec().is_some() {
+            self.enter_key_source_choice();
         } else if self.stepfun_billing_route_applies() {
             self.enter_stepfun_billing_route();
         } else {
@@ -2853,25 +2771,10 @@ impl ProviderPickerView {
         self.pending_api_key = None;
     }
 
-    fn enter_orcarouter_auth_choice(&mut self) {
-        self.orcarouter_auth_choice = OrcarouterAuthChoice::ApiKey;
-        self.stage = Stage::OrcarouterAuthChoice;
-        self.api_key_input.clear();
-        self.key_entry_error = None;
-        self.pending_api_key = None;
-    }
-
-    fn move_orcarouter_auth_choice(&mut self) {
-        self.orcarouter_auth_choice = match self.orcarouter_auth_choice {
-            OrcarouterAuthChoice::ApiKey => OrcarouterAuthChoice::Pkce,
-            OrcarouterAuthChoice::Pkce => OrcarouterAuthChoice::ApiKey,
-        };
-    }
-
     fn move_subscription_auth_choice(&mut self) {
         self.subscription_auth_choice = match self.subscription_auth_choice {
-            SubscriptionAuthChoice::ApiKey => SubscriptionAuthChoice::DeviceOAuth,
-            SubscriptionAuthChoice::DeviceOAuth => SubscriptionAuthChoice::ApiKey,
+            SubscriptionAuthChoice::ApiKey => SubscriptionAuthChoice::Account,
+            SubscriptionAuthChoice::Account => SubscriptionAuthChoice::ApiKey,
         };
     }
 
@@ -2946,37 +2849,11 @@ impl ProviderPickerView {
         })
     }
 
-    /// Open the picker already focused on `target` in its key-entry stage
-    /// with a validation error message - the verify-then-persist handoff
-    /// (#3875): when a submitted key fails live validation, drop the user
-    /// back on that provider's key prompt with the provider's actual error
-    /// instead of dead-ending with a status toast.
-    #[must_use]
-    pub fn new_for_key_entry_with_error(
-        active: ProviderKind,
-        target: &codewhale_runtime::config::ProviderIdentity,
-        config: &Config,
-        runtime_status: Option<ProviderRuntimeStatus>,
-        error: String,
-    ) -> Option<Self> {
-        config.verify_provider_identity(target).ok()?;
-        let mut picker = Self::new_with_runtime_status(active, config, runtime_status);
-        let idx = picker
-            .rows
-            .iter()
-            .position(|row| row.identity.as_ref() == Some(target))?;
-        picker.selected_idx = idx;
-        picker.view = ProviderListView::Catalog;
-        picker.stage = Stage::KeyEntry;
-        picker.key_entry_error = Some(error);
-        Some(picker)
-    }
-
     /// Open the guided flow on the model-pick stage after a key has been
     /// live-validated (#3875). The key stays in memory only until confirm.
     #[must_use]
     pub fn new_for_model_pick_after_validation(
-        active: ProviderKind,
+        active: impl Into<ActiveProvider>,
         target: &codewhale_runtime::config::ProviderIdentity,
         config: &Config,
         runtime_status: Option<ProviderRuntimeStatus>,
@@ -3010,6 +2887,7 @@ impl ProviderPickerView {
         verified: Option<&std::collections::BTreeSet<String>>,
         connection_checked: bool,
     ) {
+        self.reset_model_search();
         self.model_pick_connection_checked = connection_checked;
         if let Some(listed) = verified {
             self.model_options.retain(|model| listed.contains(model));
@@ -3031,6 +2909,7 @@ impl ProviderPickerView {
     }
 
     fn enter_model_pick(&mut self) {
+        self.reset_model_search();
         self.model_pick_connection_checked = false;
         self.stage = Stage::ModelPick;
         self.selected_context_window = None;
@@ -3124,17 +3003,6 @@ impl ProviderPickerView {
         self.build_setup_confirmed_event()
             .map(ViewAction::EmitAndClose)
             .unwrap_or(ViewAction::None)
-    }
-
-    fn move_model_selection(&mut self, delta: isize) {
-        let len = self.model_options.len();
-        if len == 0 {
-            return;
-        }
-        let current = self.model_selected_idx as isize;
-        let next = (current + delta).rem_euclid(len as isize) as usize;
-        self.model_selected_idx = next;
-        self.selected_model = self.model_options.get(next).cloned();
     }
 
     fn build_setup_confirmed_event(&self) -> Option<ViewEvent> {
@@ -3274,1270 +3142,14 @@ impl ProviderPickerView {
         provider.provider().env_vars().join(" / ")
     }
 
-    fn env_var_for_selected_row(&self) -> String {
-        let row = &self.rows[self.selected_idx];
-        if row.provider == ProviderKind::Custom {
-            return row
-                .messages
-                .iter()
-                .find_map(|message| {
-                    message
-                        .strip_prefix("missing ")
-                        .and_then(|rest| rest.split_once(" for custom provider"))
-                        .map(|(env_name, _)| env_name.to_string())
-                })
-                .unwrap_or_else(|| format!("[providers.{}] api_key", row.provider_id));
-        }
-        Self::env_var_for(row.provider)
-    }
-
     /// Rows visible under the current `view` filter (#3830), as
     /// `(original_index, row)` pairs so callers can still compare against
     /// `self.selected_idx`.
     fn filtered_rows(&self) -> Vec<(usize, &ProviderDashboardRow)> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| self.row_visible(*idx))
+        self.visible_indices()
+            .into_iter()
+            .map(|idx| (idx, &self.rows[idx]))
             .collect()
-    }
-
-    fn visible_start(selected_pos: usize, total: usize, visible_rows: usize) -> usize {
-        if visible_rows == 0 {
-            return 0;
-        }
-        let max_start = total.saturating_sub(visible_rows);
-        selected_pos
-            .saturating_add(1)
-            .saturating_sub(visible_rows)
-            .min(max_start)
-    }
-
-    fn render_list(&self, area: Rect, buf: &mut Buffer) {
-        let enter_action = if self.rows[self.selected_idx].is_custom_placeholder() {
-            self.tr(MessageId::PickerActionCustom)
-        } else if !self.selected_route_is_valid() {
-            self.tr(MessageId::PickerActionUnavailable)
-        } else if self.selected_has_key() && !self.selected_credential_rejected() {
-            self.tr(MessageId::PickerActionApply)
-        } else {
-            self.tr(MessageId::PickerActionSetKey)
-        };
-        let filtered = self.filtered_rows();
-        let filtering = !self.query.trim().is_empty();
-        let match_count_label = format!("({} of {})", filtered.len(), self.rows.len());
-        let title = if self.onboarding_mode {
-            if self.search_mode || !self.query.is_empty() {
-                if filtering {
-                    format!(
-                        " {} · {}: {} {} ",
-                        self.tr(MessageId::OnboardProviderTitle),
-                        self.tr(MessageId::SessionsActionSearch),
-                        self.query,
-                        match_count_label
-                    )
-                } else {
-                    format!(
-                        " {} · {}: {} ",
-                        self.tr(MessageId::OnboardProviderTitle),
-                        self.tr(MessageId::SessionsActionSearch),
-                        self.query
-                    )
-                }
-            } else {
-                format!(" {} ", self.tr(MessageId::OnboardProviderTitle))
-            }
-        } else if self.search_mode || !self.query.is_empty() {
-            if filtering {
-                format!(
-                    "{}: {} {}",
-                    self.tr(MessageId::SessionsActionSearch),
-                    self.query,
-                    match_count_label
-                )
-            } else {
-                format!(
-                    "{}: {}",
-                    self.tr(MessageId::SessionsActionSearch),
-                    self.query
-                )
-            }
-        } else {
-            match (self.setup_mode, self.view) {
-                (true, ProviderListView::Configured) => {
-                    format!(" Provider setup{} ", catalog_freshness_title_suffix())
-                }
-                (true, ProviderListView::Catalog) => {
-                    format!(" Provider setup · all{} ", catalog_freshness_title_suffix())
-                }
-                (true, ProviderListView::Local) => " Local models · no cloud key ".to_string(),
-                (false, ProviderListView::Configured) => {
-                    format!(" Provider{} ", catalog_freshness_title_suffix())
-                }
-                (false, ProviderListView::Catalog) => {
-                    format!(" Provider · all{} ", catalog_freshness_title_suffix())
-                }
-                (false, ProviderListView::Local) => " Provider · local only ".to_string(),
-            }
-        };
-        let view_action = match self.view {
-            ProviderListView::Configured => self.tr(MessageId::PickerActionBrowseAll),
-            ProviderListView::Catalog => self.tr(MessageId::PickerActionConfigured),
-            ProviderListView::Local => self.tr(MessageId::PickerActionBrowseAll),
-        };
-        let accent = active_modal_accent_color();
-        let action_style = if self.catalog_action_hovered {
-            menu_style::hovered_row_style().fg(accent)
-        } else {
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::UNDERLINED)
-        };
-        let inner = if self.onboarding_mode {
-            let mut frame = SurfaceFrame::new(title.trim());
-            let setup = self.tr(MessageId::ProviderSetupPill);
-            if unicode_width::UnicodeWidthStr::width(title.trim())
-                + unicode_width::UnicodeWidthStr::width(setup.as_ref())
-                + 10
-                <= usize::from(area.width)
-            {
-                frame = frame.right_pill(setup, Style::default().fg(palette::TEXT_MUTED));
-            }
-            let (inner, _) = render_rounded_card(area, buf, frame);
-            inner
-        } else {
-            let mut frame = SurfaceFrame::new(title.trim());
-            if area.width >= 28 && area.height > 0 {
-                frame = frame.right_pill(view_action.clone(), action_style);
-            }
-            let (inner, pill_hitbox) = render_surface_frame(area, buf, frame);
-            *self.catalog_action_hitbox.borrow_mut() = pill_hitbox;
-            inner
-        };
-        let search_active = self.search_mode || !self.query.trim().is_empty();
-        let content = if self.onboarding_mode {
-            let mut hints = vec![
-                ActionHint::new("↑↓", self.tr(MessageId::PickerActionMove)),
-                ActionHint::new("type", self.tr(MessageId::SessionsActionSearch)),
-                ActionHint::new(
-                    "Enter",
-                    if self.toggle_row_selected {
-                        Cow::Borrowed("show all")
-                    } else {
-                        enter_action
-                    },
-                ),
-            ];
-            if self.hidden_catalog_provider_count() > 0 {
-                hints.push(ActionHint::new(
-                    "Tab",
-                    self.tr(MessageId::PickerActionBrowseAll),
-                ));
-            }
-            hints.extend([
-                ActionHint::new("Ctrl+O", self.tr(MessageId::OnboardProviderOffline)),
-                ActionHint::new(
-                    "Esc",
-                    if !self.query.is_empty() {
-                        self.tr(MessageId::PickerActionClear)
-                    } else {
-                        self.tr(MessageId::OnboardActionBack)
-                    },
-                ),
-            ]);
-            render_modal_footer(inner, buf, &hints)
-        } else if search_active {
-            render_modal_footer(
-                inner,
-                buf,
-                &[
-                    ActionHint::new(
-                        "Esc",
-                        format!(
-                            "{} / {}",
-                            self.tr(MessageId::PickerActionClear),
-                            self.tr(MessageId::PickerActionCancel)
-                        ),
-                    ),
-                    ActionHint::new("↑↓", self.tr(MessageId::PickerActionMove)),
-                    ActionHint::new("Enter", enter_action),
-                ],
-            )
-        } else if inner.height < 16 {
-            render_modal_footer(
-                inner,
-                buf,
-                &[
-                    ActionHint::new("↑↓", self.tr(MessageId::PickerActionMove)),
-                    ActionHint::new("Enter", enter_action),
-                    ActionHint::new("R", self.tr(MessageId::PickerActionEditKey)),
-                    ActionHint::new("M", self.tr(MessageId::PickerActionModels)),
-                    ActionHint::new("/", self.tr(MessageId::SessionsActionSearch)),
-                    ActionHint::new("Esc", self.tr(MessageId::PickerActionCancel)),
-                ],
-            )
-        } else {
-            render_modal_footer(
-                inner,
-                buf,
-                &[
-                    ActionHint::new("↑↓", self.tr(MessageId::PickerActionMove)),
-                    ActionHint::new("/", self.tr(MessageId::SessionsActionSearch)),
-                    ActionHint::new("Enter", enter_action),
-                    ActionHint::new("A", view_action),
-                    ActionHint::new("R", self.tr(MessageId::PickerActionEditKey)),
-                    ActionHint::new("M", self.tr(MessageId::PickerActionModels)),
-                    ActionHint::new("C-t", self.tr(MessageId::PickerActionTestConnection)),
-                    ActionHint::new(
-                        "E",
-                        self.tr(if self.selected_provider() == ProviderKind::OpenaiCodex {
-                            MessageId::ChatgptAuthChoicePkceOption
-                        } else {
-                            MessageId::ProviderExternalActionChoices
-                        }),
-                    ),
-                    ActionHint::new("X", self.tr(MessageId::ProviderExternalActionRevoke)),
-                    ActionHint::new("Esc", self.tr(MessageId::PickerActionCancel)),
-                ],
-            )
-        };
-
-        let show_top_bar = if self.onboarding_mode {
-            content.height >= 8
-        } else {
-            content.height >= 10
-        };
-        let show_top_rule = show_top_bar
-            && if self.onboarding_mode {
-                content.height >= 11
-            } else {
-                content.height >= 13
-            };
-        let content = if show_top_bar {
-            let bar_rows = 1 + u16::from(show_top_rule);
-            let split = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(bar_rows), Constraint::Min(1)])
-                .split(content);
-            let bar = Rect {
-                height: 1,
-                ..split[0]
-            };
-            let ascii = crate::tui::color_compat::ascii_safe_enabled();
-            let caret = if ascii { "_" } else { "▏" };
-            let mut spans = if self.onboarding_mode {
-                Vec::new()
-            } else {
-                let tab_style = |active: bool| {
-                    if active {
-                        Style::default().fg(accent).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(palette::TEXT_DIM)
-                    }
-                };
-                let dot = if ascii { " / " } else { " · " };
-                vec![
-                    Span::styled(
-                        self.tr(MessageId::ProviderTabConfigured),
-                        tab_style(self.view == ProviderListView::Configured),
-                    ),
-                    Span::styled(dot, Style::default().fg(palette::TEXT_DIM)),
-                    Span::styled(
-                        self.tr(MessageId::ProviderTabAll),
-                        tab_style(self.view == ProviderListView::Catalog),
-                    ),
-                    Span::styled(dot, Style::default().fg(palette::TEXT_DIM)),
-                    Span::styled(
-                        self.tr(MessageId::ProviderTabLocal),
-                        tab_style(self.view == ProviderListView::Local),
-                    ),
-                    Span::styled("   ", Style::default()),
-                ]
-            };
-            if search_active {
-                spans.push(Span::styled(
-                    self.tr(MessageId::HelpFilterPrefix),
-                    Style::default().fg(accent).bold(),
-                ));
-                spans.push(Span::styled(
-                    self.query.clone(),
-                    Style::default().fg(palette::TEXT_PRIMARY).bold(),
-                ));
-                spans.push(Span::styled(caret, Style::default().fg(accent)));
-                spans.push(Span::styled(
-                    format!("  {match_count_label}"),
-                    Style::default().fg(palette::TEXT_MUTED),
-                ));
-            } else if self.onboarding_mode {
-                spans.push(Span::styled("/ ", Style::default().fg(accent)));
-                spans.push(Span::styled(
-                    "Type to filter providers...",
-                    Style::default().fg(palette::TEXT_DIM),
-                ));
-            } else {
-                spans.push(Span::styled(
-                    self.tr(MessageId::ProviderShownCount)
-                        .replace("{count}", &filtered.len().to_string()),
-                    Style::default().fg(palette::TEXT_DIM),
-                ));
-            }
-            Paragraph::new(Line::from(spans)).render(bar, buf);
-            if show_top_rule {
-                render_modal_rule(
-                    Rect {
-                        y: split[0].y.saturating_add(1),
-                        height: 1,
-                        ..split[0]
-                    },
-                    buf,
-                );
-            }
-            split[1]
-        } else {
-            content
-        };
-
-        if filtered.is_empty() {
-            if search_active {
-                EmptyState::new(
-                    self.tr(MessageId::ProviderNoMatchesTitle),
-                    self.tr(MessageId::ProviderNoMatchesHint),
-                )
-                .primary_action("Esc", self.tr(MessageId::PickerActionClearSearch))
-                .render(content, buf);
-            } else {
-                EmptyState::new(
-                    self.tr(MessageId::ProviderNoConfiguredTitle),
-                    self.tr(MessageId::ProviderNoConfiguredHint),
-                )
-                .primary_action("A", self.tr(MessageId::PickerActionBrowseAll))
-                .secondary_action("C", self.tr(MessageId::PickerActionCustom))
-                .render(content, buf);
-            }
-            return;
-        }
-
-        let mut layout = if self.onboarding_mode {
-            ListDetailLayout {
-                list: content,
-                detail: Rect::new(content.x, content.y, 0, 0),
-                stacked: false,
-            }
-        } else {
-            let mut panes = ListDetailLayout::split(content, 34);
-            if !panes.stacked {
-                let extra = (content.width / 2)
-                    .saturating_sub(panes.list.width)
-                    .min(panes.detail.width.saturating_sub(42));
-                panes.list.width += extra;
-                panes.detail.x += extra;
-                panes.detail.width -= extra;
-            }
-            panes
-        };
-
-        enum DisplayRow<'a> {
-            Header(Cow<'static, str>),
-            Provider(usize, &'a ProviderDashboardRow),
-            ShowAllToggle(usize),
-        }
-
-        let hidden_count = self.hidden_catalog_provider_count();
-        let show_sections =
-            !search_active && self.view == ProviderListView::Catalog && layout.list.height >= 8;
-        let row_group = |row: &ProviderDashboardRow| -> u8 {
-            if row.is_configured {
-                0
-            } else if suggested_provider_rank(&row.provider_id).is_some() {
-                1
-            } else {
-                2
-            }
-        };
-        let mut display: Vec<DisplayRow<'_>> = Vec::with_capacity(filtered.len() + 4);
-        let mut current_group: Option<u8> = None;
-        for &(idx, row) in &filtered {
-            let group = row_group(row);
-            if show_sections && current_group != Some(group) {
-                current_group = Some(group);
-                let heading = match group {
-                    0 => self.tr(MessageId::ProviderTabConfigured),
-                    1 => Cow::Borrowed("Suggested"),
-                    _ => self.tr(MessageId::ProviderSectionAvailable),
-                };
-                display.push(DisplayRow::Header(heading));
-            }
-            display.push(DisplayRow::Provider(idx, row));
-        }
-        if hidden_count > 0 {
-            display.push(DisplayRow::ShowAllToggle(hidden_count));
-        }
-        if layout.stacked && display.len() < usize::from(layout.list.height) {
-            layout.list.height = display.len() as u16;
-            let detail_y = layout.list.bottom().saturating_add(1).min(content.bottom());
-            layout.detail.y = detail_y;
-            layout.detail.height = content.bottom().saturating_sub(detail_y);
-        }
-
-        let selected_display_pos = if self.toggle_row_selected && hidden_count > 0 {
-            display.len().saturating_sub(1)
-        } else {
-            display
-                .iter()
-                .position(
-                    |item| matches!(item, DisplayRow::Provider(idx, _) if *idx == self.selected_idx),
-                )
-                .unwrap_or(0)
-        };
-        let visible_rows = usize::from(layout.list.height);
-        let mut visible_start =
-            Self::visible_start(selected_display_pos, display.len(), visible_rows);
-        if visible_start > 0
-            && selected_display_pos == visible_start
-            && matches!(display.get(visible_start - 1), Some(DisplayRow::Header(_)))
-        {
-            visible_start -= 1;
-        }
-        let list_area = render_panel_scroll_rail(
-            layout.list,
-            buf,
-            display.len(),
-            visible_start,
-            visible_rows,
-            true,
-        );
-        self.list_row_hitboxes.borrow_mut().clear();
-        *self.toggle_row_hitbox.borrow_mut() = None;
-        let name_column = filtered
-            .iter()
-            .map(|(_, row)| codewhale_tui_kit::ui_text::text_display_width(&row.display_name))
-            .max()
-            .unwrap_or(0);
-        let mut lines: Vec<Line> = Vec::with_capacity(visible_rows);
-        for item in display.iter().skip(visible_start).take(visible_rows) {
-            match item {
-                DisplayRow::Header(heading) => {
-                    lines.push(Line::from(Span::styled(
-                        format!("  {heading}"),
-                        Style::default().fg(palette::TEXT_MUTED).bold(),
-                    )));
-                }
-                DisplayRow::ShowAllToggle(more) => {
-                    let is_selected = self.toggle_row_selected;
-                    let arrow = codewhale_tui_kit::glyphs::selection_marker(is_selected);
-                    let ascii = crate::tui::color_compat::ascii_safe_enabled();
-                    let chevron = if ascii { "+" } else { "▸" };
-                    let label = format!("Show all {} providers ({more} more)", self.rows.len());
-                    let label_style = if is_selected {
-                        menu_style::selected_row_style_with_fg(accent)
-                    } else {
-                        Style::default().fg(accent)
-                    };
-                    let spacer_style = if is_selected {
-                        menu_style::selected_row_bg_style()
-                    } else {
-                        Style::default()
-                    };
-                    let mut line = Line::from(vec![
-                        Span::styled(" ", spacer_style),
-                        Span::styled(arrow, label_style),
-                        Span::styled(" ", spacer_style),
-                        Span::styled(format!("{chevron} {label}"), label_style),
-                    ]);
-                    let row_y = list_area.y.saturating_add(lines.len() as u16);
-                    let row_rect = Rect::new(list_area.x, row_y, list_area.width, 1);
-                    if is_selected {
-                        line.style = menu_style::selected_row_bg_style();
-                        buf.set_style(row_rect, menu_style::selected_row_bg_style());
-                    }
-                    *self.toggle_row_hitbox.borrow_mut() = Some(row_rect);
-                    lines.push(line);
-                }
-                DisplayRow::Provider(idx, row) => {
-                    let is_selected = !self.toggle_row_selected && *idx == self.selected_idx;
-                    let arrow = codewhale_tui_kit::glyphs::selection_marker(is_selected);
-                    let (badge_glyph, _, badge_color) = row.connection_badge();
-                    let spacer_style = if is_selected {
-                        menu_style::selected_row_bg_style()
-                    } else {
-                        Style::default()
-                    };
-                    let is_hovered = self.hovered_list_idx == Some(*idx);
-                    let label_style = if is_selected {
-                        menu_style::selected_row_style_with_fg(palette::SELECTION_TEXT)
-                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                    } else if is_hovered {
-                        menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
-                    } else {
-                        Style::default().fg(palette::TEXT_PRIMARY)
-                    };
-                    let glyph_style = if is_selected {
-                        menu_style::selected_row_style_with_fg(badge_color)
-                    } else if is_hovered {
-                        menu_style::hovered_row_style().fg(badge_color)
-                    } else {
-                        Style::default().fg(badge_color)
-                    };
-                    let arrow_style = if is_selected {
-                        menu_style::selected_row_style_with_fg(accent)
-                    } else if is_hovered {
-                        menu_style::hovered_row_style().fg(palette::TEXT_DIM)
-                    } else {
-                        Style::default().fg(palette::TEXT_DIM)
-                    };
-                    let has_usable_auth = matches!(
-                        row.credential_state,
-                        CredentialState::Saved
-                            | CredentialState::ImportedToken
-                            | CredentialState::NoAuth
-                            | CredentialState::Local
-                            | CredentialState::Legacy
-                    );
-                    let hint_style = if is_selected {
-                        menu_style::selected_row_style_with_fg(if has_usable_auth {
-                            palette::SELECTION_TEXT
-                        } else {
-                            palette::STATUS_WARNING
-                        })
-                    } else if is_hovered {
-                        menu_style::hovered_row_style().fg(if has_usable_auth {
-                            palette::TEXT_MUTED
-                        } else {
-                            palette::STATUS_WARNING
-                        })
-                    } else if has_usable_auth {
-                        Style::default().fg(palette::TEXT_MUTED)
-                    } else {
-                        Style::default().fg(palette::STATUS_WARNING)
-                    };
-                    let full_hint = if self.view == ProviderListView::Catalog
-                        && !self.onboarding_mode
-                        && !is_selected
-                        && !is_hovered
-                        && !row.is_active
-                        && matches!(row.readiness, ResolvedProviderReadiness::MissingKey)
-                    {
-                        String::new()
-                    } else {
-                        row.list_row_hint(self.view)
-                    };
-                    let unpadded_prefix = format!(" {arrow} {badge_glyph} {}  ", row.display_name);
-                    let spare = usize::from(list_area.width).saturating_sub(
-                        codewhale_tui_kit::ui_text::text_display_width(&unpadded_prefix)
-                            + codewhale_tui_kit::ui_text::text_display_width(&full_hint),
-                    );
-                    let name_pad = " ".repeat(
-                        name_column
-                            .saturating_sub(codewhale_tui_kit::ui_text::text_display_width(
-                                &row.display_name,
-                            ))
-                            .min(spare),
-                    );
-                    let prefix = format!(" {arrow} {badge_glyph} {}{name_pad}  ", row.display_name);
-                    let hint = codewhale_tui_kit::ui_text::semantic_truncate_between_affixes(
-                        &prefix,
-                        &full_hint,
-                        "",
-                        usize::from(list_area.width),
-                    );
-                    let mut line = Line::from(vec![
-                        Span::styled(" ", spacer_style),
-                        Span::styled(arrow, arrow_style),
-                        Span::styled(" ", spacer_style),
-                        Span::styled(badge_glyph, glyph_style),
-                        Span::styled(" ", spacer_style),
-                        Span::styled(row.display_name.as_str(), label_style),
-                        Span::styled(name_pad, spacer_style),
-                        Span::styled("  ", spacer_style),
-                        Span::styled(hint, hint_style),
-                    ]);
-                    if is_hovered && !is_selected {
-                        line.style = menu_style::hovered_row_style();
-                    }
-                    if is_selected {
-                        line.style = menu_style::selected_row_bg_style();
-                        let target_width = usize::from(list_area.width);
-                        let line_width = line.width();
-                        if line_width < target_width {
-                            line.spans.push(Span::styled(
-                                " ".repeat(target_width - line_width),
-                                menu_style::selected_row_bg_style(),
-                            ));
-                        }
-                    }
-                    let row_y = list_area.y.saturating_add(lines.len() as u16);
-                    let row_rect = Rect::new(list_area.x, row_y, list_area.width, 1);
-                    if is_selected {
-                        buf.set_style(row_rect, menu_style::selected_row_bg_style());
-                    } else if is_hovered {
-                        buf.set_style(row_rect, menu_style::hovered_row_style());
-                    }
-                    self.list_row_hitboxes.borrow_mut().push((row_rect, *idx));
-                    lines.push(line);
-                }
-            }
-        }
-        Paragraph::new(lines).render(list_area, buf);
-        if !self.onboarding_mode {
-            if !layout.stacked && layout.detail.x > layout.list.right() {
-                let div_x = layout.list.right();
-                let div_sym = if crate::tui::color_compat::ascii_safe_enabled() {
-                    "|"
-                } else {
-                    "│"
-                };
-                let div_style = Style::default().fg(active_modal_border_color());
-                for y in content.top()..content.bottom() {
-                    buf[(div_x, y)].set_symbol(div_sym).set_style(div_style);
-                }
-            }
-            self.render_provider_detail(layout.detail, buf, &self.rows[self.selected_idx]);
-        }
-    }
-
-    fn render_provider_detail(&self, area: Rect, buf: &mut Buffer, row: &ProviderDashboardRow) {
-        *self.detail_action_hitbox.borrow_mut() = None;
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let accent = active_modal_accent_color();
-        let action_label = format!(
-            "{} {}",
-            crate::tui::shell_key_routing::tool_details_chord(),
-            self.tr(MessageId::CtxMenuOpenDetails)
-        );
-        let action_width =
-            (unicode_width::UnicodeWidthStr::width(action_label.as_str()) as u16).min(area.width);
-        let action = Rect::new(
-            area.right().saturating_sub(action_width),
-            area.y,
-            action_width,
-            1,
-        );
-        *self.detail_action_hitbox.borrow_mut() = Some(action);
-        let action_style = if self.detail_action_hovered {
-            menu_style::hovered_row_style().fg(accent)
-        } else {
-            Style::default()
-                .fg(accent)
-                .add_modifier(Modifier::UNDERLINED)
-        };
-        Paragraph::new(action_label)
-            .style(action_style)
-            .render(action, buf);
-        let title_width = area.width.saturating_sub(action_width + 1);
-        let (badge_glyph, badge_word, badge_color) = row.connection_badge();
-        let badge_word = self.tr(badge_word);
-        let category = self.tr(row.category_label());
-        let name_budget = usize::from(title_width);
-        let mut header_spans = vec![Span::styled(
-            codewhale_tui_kit::ui_text::semantic_truncate(&row.display_name, name_budget),
-            Style::default().fg(palette::TEXT_PRIMARY).bold(),
-        )];
-        let name_used = codewhale_tui_kit::ui_text::text_display_width(&row.display_name);
-        let badge_text = format!("  {badge_glyph} {badge_word}");
-        if name_used + codewhale_tui_kit::ui_text::text_display_width(&badge_text) <= name_budget {
-            header_spans.push(Span::styled(badge_text, Style::default().fg(badge_color)));
-            let cat_text = format!(" · {category}");
-            if name_used
-                + codewhale_tui_kit::ui_text::text_display_width(&format!(
-                    "  {badge_glyph} {badge_word}"
-                ))
-                + codewhale_tui_kit::ui_text::text_display_width(&cat_text)
-                <= name_budget
-            {
-                header_spans.push(Span::styled(
-                    cat_text,
-                    Style::default().fg(palette::TEXT_DIM),
-                ));
-            }
-        }
-        Paragraph::new(Line::from(header_spans))
-            .render(Rect::new(area.x, area.y, title_width, 1), buf);
-        if area.height >= 4 {
-            render_modal_rule(
-                Rect::new(area.x, area.y.saturating_add(1), area.width, 1),
-                buf,
-            );
-        }
-        let inner = Rect::new(
-            area.x,
-            area.y.saturating_add(2),
-            area.width,
-            area.height.saturating_sub(2),
-        );
-        Paragraph::new(self.provider_detail_lines(row, inner.width, false))
-            .wrap(Wrap { trim: true })
-            .render(inner, buf);
-    }
-
-    fn open_provider_details(&self) -> ViewAction {
-        if self.toggle_row_selected || !self.row_visible(self.selected_idx) {
-            return ViewAction::None;
-        }
-        let row = &self.rows[self.selected_idx];
-        let content = self
-            .provider_detail_lines(row, u16::MAX, true)
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        ViewAction::Emit(ViewEvent::OpenTextPager {
-            title: format!(
-                "{} · {}",
-                row.display_name,
-                self.tr(MessageId::CtxMenuOpenDetails)
-            ),
-            content,
-        })
-    }
-
-    fn provider_detail_lines(
-        &self,
-        row: &ProviderDashboardRow,
-        width: u16,
-        full: bool,
-    ) -> Vec<Line<'static>> {
-        if row.is_custom_placeholder() {
-            return vec![
-                Line::from(Span::styled(
-                    row.detail_state_line(),
-                    Style::default().fg(palette::TEXT_MUTED),
-                )),
-                Line::from(Span::styled(
-                    "OpenAI-compatible endpoint · press Enter to configure",
-                    Style::default().fg(palette::TEXT_PRIMARY),
-                )),
-            ];
-        }
-        let route = if row.default_route.logical_model == row.default_route.wire_model {
-            row.default_route.logical_model.clone()
-        } else {
-            format!(
-                "{} -> {}",
-                row.default_route.logical_model, row.default_route.wire_model
-            )
-        };
-        let mut lines = vec![
-            Line::from(Span::styled(
-                // The maturity tag used to ride the list row's pipe dump. The
-                // row is short now, so the fact lives here, with the rest of
-                // the provider's detail.
-                row.detail_state_line(),
-                Style::default().fg(if row.credential_state == CredentialState::MissingKey {
-                    palette::STATUS_WARNING
-                } else {
-                    palette::TEXT_MUTED
-                }),
-            )),
-            Line::from(Span::styled(
-                // Whether this model is the provider's default, one the
-                // operator saved, or a custom id. It used to ride the list
-                // row's pipe dump; the row is short now and this is where the
-                // route's own facts live.
-                // "Route" is internal vocabulary (§19); the person picks a
-                // model (#6566).
-                format!("Model: {route} · {}", row.model_origin.label()),
-                Style::default().fg(palette::TEXT_PRIMARY),
-            )),
-            Line::from(Span::styled(
-                format!("Endpoint: {}", row.base_url),
-                Style::default().fg(palette::TEXT_MUTED),
-            )),
-        ];
-        // Keep a resolved credential's origin visible. An absent credential
-        // is already named by readiness; its search details remain in the pager.
-        if full || row.credential_source != "not found" {
-            lines.insert(
-                1,
-                Line::from(Span::styled(
-                    format!("Credential: {}", row.credential_source),
-                    Style::default().fg(palette::TEXT_MUTED),
-                )),
-            );
-        }
-        // Protocol/capability details explain a route, but must not crowd out
-        // its model choices and prices. Credential warnings and consent stay
-        // ahead of the model inventory; technical diagnostics follow it.
-        let diagnostics = vec![
-            Line::from(Span::styled(
-                format!("Protocol: {}", row.supported_protocols.join("+")),
-                Style::default().fg(palette::TEXT_MUTED),
-            )),
-            Line::from(Span::styled(
-                format!("Capabilities: {}", row.capabilities.label()),
-                Style::default().fg(palette::TEXT_MUTED),
-            )),
-            Line::from(Span::styled(
-                format!("Reasoning: {}", row.reasoning.label()),
-                Style::default().fg(palette::TEXT_MUTED),
-            )),
-        ];
-        if let Some(concurrency) = row.request_concurrency.label() {
-            lines.push(Line::from(Span::styled(
-                concurrency,
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-        }
-        for message in row.messages.iter().take(if full { usize::MAX } else { 2 }) {
-            let message = if full {
-                message.clone()
-            } else {
-                codewhale_tui_kit::ui_text::semantic_truncate(
-                    message,
-                    usize::from(width.saturating_sub(2)),
-                )
-            };
-            lines.push(Line::from(vec![
-                Span::styled("! ", Style::default().fg(palette::STATUS_WARNING)),
-                Span::styled(message, Style::default().fg(palette::TEXT_PRIMARY)),
-            ]));
-        }
-        // #5772: the external block exists only for a persisted consent record
-        // (see the row constructor), and it names the owning CLI without the
-        // file path. The exact path is disclosed solely inside the explicit
-        // reuse confirmation; a dormant candidate must never leak HOME-derived
-        // locations into ordinary browsing.
-        if let Some(status) = row.external_credential_status.as_ref() {
-            let state = if status.route_state == "active" {
-                self.tr(MessageId::CtxInspActive)
-            } else {
-                self.tr(MessageId::ProviderExternalDormant)
-            };
-            let scope = self
-                .tr(MessageId::ProviderExternalDetailScope)
-                .replace("{access}", status.access.as_str())
-                .replace("{provider}", &status.provider)
-                .replace("{source}", status.source.as_str())
-                .replace("{version}", &status.consent_version.to_string())
-                .replace("{state}", &state);
-            lines.push(Line::from(Span::styled(
-                scope,
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-            let owner = self
-                .tr(MessageId::ProviderExternalOwnerOnly)
-                .replace("{owner}", status.owner);
-            let mut owner_spans = vec![Span::styled(
-                owner,
-                Style::default().fg(palette::TEXT_MUTED),
-            )];
-            if status.ambient_path_changed {
-                let warning = self
-                    .tr(MessageId::ProviderExternalPinnedPathChanged)
-                    .replace("{owner}", status.owner);
-                owner_spans.push(Span::styled(
-                    " | ",
-                    Style::default().fg(palette::TEXT_MUTED),
-                ));
-                owner_spans.push(Span::styled(
-                    warning,
-                    Style::default().fg(palette::STATUS_WARNING),
-                ));
-            }
-            lines.push(Line::from(owner_spans));
-            let semantics = match status.access {
-                codewhale_config::ExternalCredentialAccess::Disabled => {
-                    self.tr(MessageId::ProviderExternalDisabledDetail)
-                }
-                codewhale_config::ExternalCredentialAccess::ReadOnly => {
-                    self.tr(MessageId::ProviderExternalReadOnlySemantics)
-                }
-                codewhale_config::ExternalCredentialAccess::Managed => {
-                    self.tr(MessageId::ProviderExternalManagedDetail)
-                }
-            };
-            lines.push(Line::from(Span::styled(
-                semantics,
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-            let revoke = self
-                .tr(MessageId::ProviderExternalRevoke)
-                .replace("{revoke}", &status.revoke_command);
-            lines.push(Line::from(Span::styled(
-                revoke,
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-        }
-        // Slice D two-pane picker: the selected provider's models live
-        // beside (wide) or under (narrow) the provider strip, each with its
-        // own $/mtok in/out from the catalog. Credential and consent facts
-        // lead; model choices come before low-level route diagnostics.
-        // Display-only — choosing a model happens in the model picker (`M`)
-        // or the guided setup flow.
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "Models · price in/out",
-            Style::default()
-                .fg(palette::TEXT_PRIMARY)
-                .add_modifier(Modifier::BOLD),
-        )));
-        let pane_models = provider_pane_models(&self.route_config, row, 8);
-        let name_budget = usize::from(width).saturating_sub(22).max(8);
-        for (model, price, is_default) in &pane_models {
-            let name = codewhale_tui_kit::ui_text::truncate_line_to_width(model, name_budget);
-            let mut spans = vec![
-                Span::styled("  ", Style::default()),
-                Span::styled(name, Style::default().fg(palette::TEXT_PRIMARY)),
-                Span::styled(
-                    format!("  {price}"),
-                    Style::default().fg(palette::TEXT_MUTED),
-                ),
-            ];
-            if *is_default {
-                spans.push(Span::styled(
-                    "  (default)",
-                    Style::default().fg(palette::WHALE_ACTION),
-                ));
-            }
-            lines.push(Line::from(spans));
-        }
-        let total_models = codewhale_engine::provider_lake::configured_catalog_models_for_route(
-            &self.route_config,
-            row.provider,
-            &row.provider_id,
-            &row.base_url,
-        )
-        .len();
-        if total_models > pane_models.len() {
-            lines.push(Line::from(Span::styled(
-                format!("  +{} more · M for all", total_models - pane_models.len()),
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-        }
-        if full {
-            lines.push(Line::from(""));
-            lines.extend(diagnostics);
-        }
-        lines
-    }
-
-    fn render_subscription_auth_choice(&self, area: Rect, buf: &mut Buffer) {
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new(self.tr(MessageId::XaiAuthChoiceTitle))
-                .right_pill("Auth", Style::default().fg(palette::TEXT_MUTED)),
-        );
-        let mut hints = vec![
-            ActionHint::new("↑↓/1-2", self.tr(MessageId::ProviderExternalActionChoose)),
-            ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-        ];
-        if self.selected_provider() == ProviderKind::Xai {
-            hints.push(ActionHint::new(
-                "E",
-                self.tr(MessageId::ProviderExternalActionReuseGrok),
-            ));
-        }
-        hints.push(ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)));
-        let content = render_modal_footer(inner, buf, &hints);
-        self.render_setup_choices(
-            content,
-            buf,
-            vec![Line::from(self.tr(MessageId::XaiAuthChoiceIntro))],
-            [
-                self.tr(MessageId::XaiAuthChoiceApiKeyOption).into_owned(),
-                self.tr(MessageId::XaiAuthChoiceDeviceOAuthOption)
-                    .into_owned(),
-            ],
-            usize::from(self.subscription_auth_choice == SubscriptionAuthChoice::DeviceOAuth),
-        );
-    }
-
-    fn render_chatgpt_auth_choice(&self, area: Rect, buf: &mut Buffer) {
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new(self.tr(MessageId::ChatgptAuthChoiceTitle))
-                .right_pill("Auth", Style::default().fg(palette::TEXT_MUTED)),
-        );
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-            ],
-        );
-        self.render_setup_choices(
-            content,
-            buf,
-            vec![Line::from(self.tr(MessageId::ChatgptAuthChoiceIntro))],
-            [self.tr(MessageId::ChatgptAuthChoicePkceOption).into_owned()],
-            0,
-        );
-    }
-
-    fn render_orcarouter_auth_choice(&self, area: Rect, buf: &mut Buffer) {
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new(self.tr(MessageId::OrcarouterAuthChoiceTitle))
-                .right_pill("Auth", Style::default().fg(palette::TEXT_MUTED)),
-        );
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("↑↓/1-2", self.tr(MessageId::ProviderExternalActionChoose)),
-                ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-            ],
-        );
-        self.render_setup_choices(
-            content,
-            buf,
-            vec![Line::from(self.tr(MessageId::OrcarouterAuthChoiceIntro))],
-            [
-                self.tr(MessageId::OrcarouterAuthChoiceApiKeyOption)
-                    .into_owned(),
-                self.tr(MessageId::OrcarouterAuthChoicePkceOption)
-                    .into_owned(),
-            ],
-            usize::from(self.orcarouter_auth_choice == OrcarouterAuthChoice::Pkce),
-        );
-    }
-
-    fn render_key_entry(&self, area: Rect, buf: &mut Buffer) {
-        if let Some(provider) = self.selected_plugin_provider() {
-            let (inner, _) = render_rounded_card(
-                area,
-                buf,
-                SurfaceFrame::new(provider)
-                    .right_pill("OAuth", Style::default().fg(palette::TEXT_MUTED)),
-            );
-            Paragraph::new(self.tr(MessageId::PluginOAuthBrowser).into_owned())
-                .wrap(Wrap { trim: true })
-                .render(inner, buf);
-            return;
-        }
-        let row = &self.rows[self.selected_idx];
-        let codex_oauth = row.provider == ProviderKind::OpenaiCodex;
-        let oauth_provider = codex_oauth;
-        let saved_credential = !oauth_provider && row.has_key;
-        let title = if oauth_provider {
-            format!("OAuth login · {}", row.display_name)
-        } else {
-            format!("API key · {}", row.display_name)
-        };
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new(title).right_pill(
-                if oauth_provider {
-                    "OAuth"
-                } else {
-                    "Step 1/2 · Credentials"
-                },
-                Style::default().fg(palette::TEXT_MUTED),
-            ),
-        );
-
-        let content = if codex_oauth {
-            render_modal_footer(
-                inner,
-                buf,
-                &[
-                    ActionHint::new("Enter", self.tr(MessageId::ChatgptAuthChoicePkceOption)),
-                    ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-                ],
-            )
-        } else if saved_credential && self.api_key_input.trim().is_empty() {
-            render_modal_footer(
-                inner,
-                buf,
-                &[
-                    ActionHint::new("Type/paste", "replace the key"),
-                    ActionHint::new("Esc", "keep current key"),
-                ],
-            )
-        } else {
-            render_modal_footer(
-                inner,
-                buf,
-                &[
-                    ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-                    ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-                ],
-            )
-        };
-
-        let masked = mask_key(&self.api_key_input);
-        let accent = active_modal_accent_color();
-        let ascii = crate::tui::color_compat::ascii_safe_enabled();
-        let caret = if ascii { "_" } else { "▏" };
-        let is_placeholder = !codex_oauth && masked.is_empty();
-        let display = if codex_oauth {
-            self.tr(MessageId::ChatgptAuthChoicePkceOption).into_owned()
-        } else if masked.is_empty() && saved_credential {
-            "A key is already set up".to_string()
-        } else if masked.is_empty() {
-            "(paste key here)".to_string()
-        } else {
-            masked
-        };
-        let mut input_spans = vec![
-            Span::styled(
-                if oauth_provider { " Auth: " } else { " Key:  " },
-                Style::default().fg(accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                display,
-                if is_placeholder {
-                    Style::default().fg(palette::TEXT_MUTED)
-                } else {
-                    Style::default()
-                        .fg(palette::TEXT_PRIMARY)
-                        .add_modifier(Modifier::BOLD)
-                },
-            ),
-        ];
-        if !oauth_provider {
-            input_spans.push(Span::styled(caret, Style::default().fg(accent)));
-        }
-        let key_line =
-            Line::from(input_spans).style(Style::default().bg(palette::SURFACE_ELEVATED));
-        let reopen_command = if self.setup_mode {
-            "/setup provider"
-        } else {
-            "/provider"
-        };
-        let mut hint_lines = if codex_oauth {
-            vec![Line::from(Span::styled(
-                self.tr(MessageId::ChatgptAuthChoiceIntro),
-                Style::default().fg(palette::TEXT_MUTED),
-            ))]
-        } else if saved_credential && self.api_key_input.trim().is_empty() {
-            vec![Line::from(Span::styled(
-                "This terminal can use the stored credential. Type or paste only to replace it; Esc keeps it unchanged.",
-                Style::default().fg(palette::TEXT_MUTED),
-            ))]
-        } else if saved_credential {
-            vec![Line::from(Span::styled(
-                "The replacement is validated before it replaces the stored credential.",
-                Style::default().fg(palette::TEXT_MUTED),
-            ))]
-        } else {
-            vec![
-                Line::from(Span::styled(
-                    "Saved to Codewhale secret store; config keeps metadata only.",
-                    Style::default().fg(palette::TEXT_MUTED),
-                )),
-                Line::from(Span::styled(
-                    format!(
-                        "Or set the {} environment variable and re-open {reopen_command}.",
-                        self.env_var_for_selected_row(),
-                    ),
-                    Style::default().fg(palette::TEXT_MUTED),
-                )),
-            ]
-        };
-        if !oauth_provider && saved_credential {
-            hint_lines.push(Line::from(Span::styled(
-                "Saved to Codewhale secret store; config keeps metadata only.",
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-        }
-        if self.validating_key {
-            let spinner = if ascii { "*" } else { "◐" };
-            hint_lines.insert(
-                0,
-                Line::from(vec![
-                    Span::styled(
-                        format!("{spinner} "),
-                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("Validating key with {}...", row.display_name),
-                        Style::default().fg(accent),
-                    ),
-                ]),
-            );
-        }
-        if !oauth_provider {
-            if row.provider == ProviderKind::Moonshot
-                && codewhale_runtime::config::moonshot_base_url_is_exact_kimi_code(&row.base_url)
-            {
-                hint_lines.extend([
-                    Line::from(Span::styled(
-                        self.tr(MessageId::KimiCodePlanApiKeyHint).replace(
-                            "{console}",
-                            codewhale_config::descriptors::defaults::KIMI_CODE_MEMBERSHIP_PLAN_CONSOLE_URL,
-                        ),
-                        Style::default().fg(palette::TEXT_MUTED),
-                    )),
-                    Line::from(Span::styled(
-                        self.tr(MessageId::KimiCodePlanRouteHint).replace(
-                            "{route}",
-                            "api.kimi.com/coding/v1 | api.kimi.ai/coding/v1",
-                        ),
-                        Style::default().fg(palette::TEXT_MUTED),
-                    )),
-                    Line::from(Span::styled(
-                        self.tr(MessageId::KimiCodePlanNoImportHint),
-                        Style::default().fg(palette::TEXT_MUTED),
-                    )),
-                ]);
-            } else {
-                let help = row.provider.provider().credential_help();
-                hint_lines.push(Line::from(Span::styled(
-                    help.credential_url.map_or_else(
-                        || format!("Credentials: {}", help.guidance),
-                        |url| format!("Credentials: {url}"),
-                    ),
-                    Style::default().fg(palette::TEXT_MUTED),
-                )));
-                if let Some(url) = help.docs_url {
-                    hint_lines.push(Line::from(Span::styled(
-                        format!("Docs: {url}"),
-                        Style::default().fg(palette::TEXT_MUTED),
-                    )));
-                }
-            }
-        };
-
-        if let Some(ref error) = self.key_entry_error {
-            hint_lines.insert(
-                0,
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", codewhale_tui_kit::glyphs::FAILED),
-                        Style::default()
-                            .fg(palette::STATUS_ERROR)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(error.clone(), Style::default().fg(palette::STATUS_ERROR)),
-                ]),
-            );
-        }
-
-        let hint = Paragraph::new(hint_lines).wrap(Wrap { trim: true });
-        let hint_height = u16::try_from(hint.line_count(content.width.max(1)))
-            .unwrap_or(u16::MAX)
-            .clamp(1, 6);
-        let layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Length(hint_height),
-                Constraint::Min(0),
-            ])
-            .split(content);
-
-        if layout[0].height > 0 {
-            let input_row = Rect {
-                height: 1,
-                ..layout[0]
-            };
-            buf.set_style(input_row, Style::default().bg(palette::SURFACE_ELEVATED));
-            Paragraph::new(key_line).render(input_row, buf);
-        }
-        hint.render(layout[1], buf);
     }
 
     fn render_external_consent_choice(&self, area: Rect, buf: &mut Buffer) {
@@ -4741,273 +3353,6 @@ impl ProviderPickerView {
         .render(content, buf);
     }
 
-    fn render_model_pick(&self, area: Rect, buf: &mut Buffer) {
-        let provider_name = self.rows[self.selected_idx].display_name.clone();
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new(format!("Default model · {provider_name}"))
-                .right_pill("Step 2/2 · Model", Style::default().fg(palette::TEXT_MUTED)),
-        );
-
-        if self.model_options.is_empty() {
-            self.model_row_hitboxes.borrow_mut().clear();
-            let content = render_modal_footer(
-                inner,
-                buf,
-                &[ActionHint::new("Esc", self.tr(MessageId::SetupActionBack))],
-            );
-            Paragraph::new(self.tr(MessageId::ProviderNoModelsRetry))
-                .wrap(Wrap { trim: true })
-                .render(content, buf);
-            return;
-        }
-        let enter_label = if self.selected_kimi_code_k3() {
-            self.tr(MessageId::SetupActionContinue)
-        } else {
-            Cow::Borrowed("save & switch")
-        };
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("↑↓", "move"),
-                ActionHint::new("Enter", enter_label),
-                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-            ],
-        );
-
-        let header = Paragraph::new(Line::from(Span::styled(
-            self.tr(if self.model_pick_connection_checked {
-                MessageId::ProviderConnectionCheckedPickModel
-            } else {
-                MessageId::ProviderCustomFormModel
-            }),
-            Style::default().fg(palette::TEXT_MUTED),
-        )));
-        let layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(1)])
-            .split(content);
-        header.render(layout[0], buf);
-
-        let visible_rows = usize::from(layout[1].height);
-        let visible_start = Self::visible_start(
-            self.model_selected_idx,
-            self.model_options.len(),
-            visible_rows,
-        );
-        let list_area = render_panel_scroll_rail(
-            layout[1],
-            buf,
-            self.model_options.len(),
-            visible_start,
-            visible_rows,
-            true,
-        );
-        self.model_row_hitboxes.borrow_mut().clear();
-        let mut lines: Vec<Line> = Vec::with_capacity(visible_rows);
-        for (idx, model) in self
-            .model_options
-            .iter()
-            .enumerate()
-            .skip(visible_start)
-            .take(visible_rows)
-        {
-            let is_selected = idx == self.model_selected_idx;
-            let is_hovered = self.hovered_model_idx == Some(idx);
-            let arrow = codewhale_tui_kit::glyphs::selection_marker(is_selected);
-            let label_style = if is_selected {
-                menu_style::selected_row_style_with_fg(palette::SELECTION_TEXT)
-            } else if is_hovered {
-                menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
-            } else {
-                Style::default().fg(palette::TEXT_PRIMARY)
-            };
-            let is_default = self.rows[self.selected_idx]
-                .default_route
-                .logical_model
-                .eq_ignore_ascii_case(model);
-            let price = configured_model_cost_label(
-                &self.route_config,
-                &self.rows[self.selected_idx],
-                model,
-            );
-            let mut spans = vec![
-                Span::styled(format!(" {arrow} {model}"), label_style),
-                Span::styled(
-                    format!("  {price}"),
-                    if is_selected {
-                        menu_style::selected_row_bg_style().fg(palette::SELECTION_TEXT)
-                    } else {
-                        Style::default().fg(palette::TEXT_MUTED)
-                    },
-                ),
-            ];
-            if is_default {
-                spans.push(Span::styled(
-                    format!("  {} (default)", codewhale_tui_kit::glyphs::CURRENT),
-                    if is_selected {
-                        menu_style::selected_row_style_with_fg(active_modal_accent_color())
-                    } else {
-                        Style::default().fg(active_modal_accent_color())
-                    },
-                ));
-            }
-            let mut line = Line::from(spans);
-            let row_y = list_area.y.saturating_add(lines.len() as u16);
-            let row_rect = Rect::new(list_area.x, row_y, list_area.width, 1);
-            if is_selected {
-                line.style = menu_style::selected_row_bg_style();
-                buf.set_style(row_rect, menu_style::selected_row_bg_style());
-            } else if is_hovered {
-                line.style = menu_style::hovered_row_style();
-                buf.set_style(row_rect, menu_style::hovered_row_style());
-            }
-            self.model_row_hitboxes.borrow_mut().push((row_rect, idx));
-            lines.push(line);
-        }
-        if lines.is_empty() {
-            lines.push(Line::from(Span::styled(
-                self.tr(MessageId::ProviderNoCatalogModels),
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
-        }
-        Paragraph::new(lines).render(list_area, buf);
-    }
-
-    fn render_plan_tier(&self, area: Rect, buf: &mut Buffer) {
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new("Kimi Code plan tier")
-                .right_pill("Plan tier", Style::default().fg(palette::TEXT_MUTED)),
-        );
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("↑↓", "choose"),
-                ActionHint::new("Enter", "save & switch"),
-                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-            ],
-        );
-        self.render_setup_choices(
-            content,
-            buf,
-            vec![
-                Line::from("Kimi Code plan limits determine the context window used for k3."),
-                Line::from(
-                    "Choose the tier you actually have; the safe floor is selected by default.",
-                ),
-            ],
-            [
-                "262K context (safe default)".into(),
-                "1M context (only with an eligible plan)".into(),
-            ],
-            usize::from(self.kimi_code_plan_tier == KimiCodePlanTier::OneMillion),
-        );
-    }
-
-    fn render_stepfun_billing_route(&self, area: Rect, buf: &mut Buffer) {
-        let (inner, _) = render_rounded_card(
-            area,
-            buf,
-            SurfaceFrame::new(self.tr(MessageId::StepfunBillingRouteTitle))
-                .right_pill("Billing", Style::default().fg(palette::TEXT_MUTED)),
-        );
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("↑↓", "choose"),
-                ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-            ],
-        );
-        self.render_setup_choices(
-            content,
-            buf,
-            vec![Line::from(self.tr(MessageId::StepfunBillingRouteIntro))],
-            [
-                format!(
-                    "{} — {}",
-                    self.tr(MessageId::StepfunBillingRoutePaygOption),
-                    StepfunBillingRoute::PayAsYouGo.base_url()
-                ),
-                format!(
-                    "{} — {}",
-                    self.tr(MessageId::StepfunBillingRoutePlanOption),
-                    StepfunBillingRoute::StepPlan.base_url()
-                ),
-            ],
-            usize::from(self.stepfun_billing_route == StepfunBillingRoute::StepPlan),
-        );
-    }
-
-    /// One geometry for one- or two-choice setup screens. Pointer hitboxes
-    /// cover only painted rows, including wrapped labels; no auth or billing
-    /// action lives here. Small terminals give options room before prose.
-    fn render_setup_choices<const N: usize>(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        intro: Vec<Line<'static>>,
-        labels: [String; N],
-        selected: usize,
-    ) {
-        self.choice_row_hitboxes.borrow_mut().clear();
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let choices: Vec<_> = labels
-            .into_iter()
-            .enumerate()
-            .map(|(idx, label)| {
-                let key = if idx == 0 { '1' } else { '2' };
-                let style = if selected == idx {
-                    menu_style::selected_row_style()
-                } else if self.hovered_choice == Some(key) {
-                    menu_style::hovered_row_style().fg(palette::TEXT_PRIMARY)
-                } else {
-                    Style::default().fg(palette::TEXT_PRIMARY)
-                };
-                Paragraph::new(format!(
-                    "{} {key}. {label}",
-                    codewhale_tui_kit::glyphs::selection_marker(selected == idx)
-                ))
-                .style(style)
-                .wrap(Wrap { trim: false })
-            })
-            .collect();
-        let needed = choices
-            .iter()
-            .map(|p| p.line_count(area.width) as u16)
-            .sum::<u16>();
-        let intro = Paragraph::new(intro)
-            .style(Style::default().fg(palette::TEXT_MUTED))
-            .wrap(Wrap { trim: false });
-        let intro_height =
-            (intro.line_count(area.width) as u16).min(area.height.saturating_sub(needed));
-        intro.render(Rect::new(area.x, area.y, area.width, intro_height), buf);
-        let mut y = area.y + intro_height;
-        for (idx, choice) in choices.into_iter().enumerate() {
-            let remaining = area.bottom().saturating_sub(y);
-            let reserve = u16::from(idx + 1 < N && remaining > 1);
-            let height =
-                (choice.line_count(area.width) as u16).min(remaining.saturating_sub(reserve));
-            if height == 0 {
-                continue;
-            }
-            let row = Rect::new(area.x, y, area.width, height);
-            choice.render(row, buf);
-            self.choice_row_hitboxes
-                .borrow_mut()
-                .push((row, if idx == 0 { '1' } else { '2' }));
-            y += height;
-        }
-    }
-
     fn render_custom_form(&self, area: Rect, buf: &mut Buffer) {
         let (inner, _) = render_rounded_card(
             area,
@@ -5163,53 +3508,11 @@ impl ProviderPickerView {
             .find_map(|(rect, slot)| rect.contains(pos).then_some(*slot))
     }
 
-    /// Enter on the list stage, shared by keyboard and double-click so both
-    /// paths apply, set up, or route to the custom form identically.
-    fn activate_selected_row(&mut self) -> ViewAction {
-        if !self.row_visible(self.selected_idx) {
-            return ViewAction::None;
-        }
-        if let Some(provider) = self.selected_plugin_provider() {
-            return if self.selected_has_key() && !self.selected_credential_rejected() {
-                ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels {
-                    identity: self.selected_identity().expect("admitted plugin provider"),
-                })
-            } else {
-                ViewAction::EmitAndClose(ViewEvent::ProviderPickerPluginOAuthRequested { provider })
-            };
-        }
-        let provider = self.selected_provider();
-        if provider == ProviderKind::Custom && !self.rows[self.selected_idx].is_configured {
-            // A bundled-descriptor row already knows the host; only the blank
-            // `Custom` placeholder starts from an empty form.
-            match provider_descriptor(&self.rows[self.selected_idx].provider_id) {
-                Some(descriptor) => self.enter_descriptor_form(descriptor),
-                None => self.enter_custom_form(),
-            }
-            ViewAction::None
-        } else if self.selected_identity().is_none() {
-            ViewAction::None
-        } else if provider == ProviderKind::OpenaiCodex && !self.selected_has_key() {
-            self.enter_chatgpt_auth_choice();
-            ViewAction::None
-        } else if !self.selected_route_is_valid() {
-            ViewAction::None
-        } else if self.selected_has_key() && !self.selected_credential_rejected() {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied {
-                identity: self.selected_identity().expect("checked admitted row"),
-            })
-        } else {
-            // #5772: plain activation never inspects or adopts an external
-            // CLI credential. Reuse starts only from the explicit `e` action,
-            // which discloses the exact path and requires its own
-            // confirmation.
-            self.begin_setup();
-            ViewAction::None
-        }
-    }
-
     fn advance_from_model_pick(&mut self) -> ViewAction {
-        if self.model_options.is_empty() {
+        if !self
+            .matching_model_indices()
+            .contains(&self.model_selected_idx)
+        {
             return ViewAction::None;
         }
         self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
@@ -5223,25 +3526,13 @@ impl ProviderPickerView {
         }
     }
 
-    fn click_list_row(&mut self, mouse: MouseEvent) -> ViewAction {
-        let Some(idx) = self.list_hit_at(mouse) else {
-            return ViewAction::None;
-        };
-        self.toggle_row_selected = false;
-        let activate = self.last_list_mouse_selected == Some(idx) && self.selected_idx == idx;
-        self.selected_idx = idx;
-        self.last_list_mouse_selected = Some(idx);
-        if activate {
-            self.activate_selected_row()
-        } else {
-            ViewAction::None
-        }
-    }
-
     fn click_model_row(&mut self, mouse: MouseEvent) -> ViewAction {
         let Some(idx) = self.model_hit_at(mouse) else {
             return ViewAction::None;
         };
+        if !self.matching_model_indices().contains(&idx) {
+            return ViewAction::None;
+        }
         let advance = self.last_model_mouse_selected == Some(idx) && self.model_selected_idx == idx;
         self.model_selected_idx = idx.min(self.model_options.len().saturating_sub(1));
         self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
@@ -5267,83 +3558,25 @@ impl ProviderPickerView {
     }
 }
 
-fn mask_key(input: &str) -> String {
-    let trimmed = input.trim();
-    let len = trimmed.chars().count();
-    if len == 0 {
-        return String::new();
-    }
-    if len <= 4 {
-        return "*".repeat(len);
-    }
-    let visible: String = trimmed
-        .chars()
-        .rev()
-        .take(4)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("{}{}", "*".repeat(len - 4), visible)
-}
-
-impl ModalView for ProviderPickerView {
-    fn kind(&self) -> ModalKind {
-        ModalKind::ProviderPicker
+impl ProviderPickerView {
+    fn picker_key(&mut self, key: KeyEvent) -> ViewAction {
+        self.picker_key_from(key, false)
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    fn handle_paste(&mut self, text: &str) -> bool {
-        match self.stage {
-            Stage::KeyEntry => {
-                if self.key_entry_is_oauth_locked() {
-                    return true;
-                }
-                let sanitized: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-                if !sanitized.is_empty() {
-                    self.api_key_input.push_str(&sanitized);
-                    self.key_entry_error = None;
-                }
-                true
-            }
-            Stage::CustomForm => {
-                let sanitized = text
-                    .trim_end_matches(['\r', '\n'])
-                    .replace("\r\n", "\n")
-                    .replace(char::is_control, " ");
-                self.custom_form_field_mut().push_str(sanitized.trim());
-                true
-            }
-            Stage::List if self.onboarding_mode || self.search_mode || !self.query.is_empty() => {
-                let sanitized = text
-                    .trim_end_matches(['\r', '\n'])
-                    .replace("\r\n", "\n")
-                    .replace(char::is_control, " ");
-                if !sanitized.is_empty() {
-                    self.update_query(format!("{}{}", self.query, sanitized));
-                }
-                true
-            }
-            Stage::List
-            | Stage::SubscriptionAuthChoice
-            | Stage::ChatgptAuthChoice
-            | Stage::OrcarouterAuthChoice
-            | Stage::ExternalConsentChoice
-            | Stage::ExternalConsentConfirm
-            | Stage::ExternalConsentRevokeConfirm
-            | Stage::ModelPick
-            | Stage::PlanTier
-            | Stage::StepfunBillingRoute => false,
-        }
-    }
-
-    fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
-        self.interacted = true;
+    fn picker_key_from(&mut self, key: KeyEvent, from_menu: bool) -> ViewAction {
         self.last_choice_mouse_selected = None;
         self.hovered_choice = None;
+        if let Some(action) = self.connection_check_key(key) {
+            return action;
+        }
+        if let Some(action) = self.list_overlay_key(key) {
+            return action;
+        }
+        let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
+        let shortcut = !self.onboarding_mode
+            && (from_menu || (!self.search_mode && self.query.is_empty()))
+            && bare
+            && matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase() || key.modifiers == KeyModifiers::SHIFT);
         if self.stage == Stage::List
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
         {
@@ -5352,7 +3585,7 @@ impl ModalView for ProviderPickerView {
                     self.search_mode = true;
                     return ViewAction::None;
                 }
-                KeyCode::Char(ch) if self.search_mode => {
+                KeyCode::Char(ch) if self.search_mode && !from_menu => {
                     let mut query = self.query.clone();
                     query.push(ch);
                     self.update_query(query);
@@ -5378,10 +3611,7 @@ impl ModalView for ProviderPickerView {
                         .get(self.selected_idx)
                         .map(|row| row.provider_id.clone()),
                 }),
-                // One movement vocabulary (#6290): `list_nav` classifies the
-                // keys; this surface owns only what a motion means for its
-                // rows. A surface with a live filter uses the typing-safe key
-                // set — no letter aliases to eat the query.
+                // Use typing-safe list navigation while filtering (#6290).
                 KeyCode::Up
                 | KeyCode::Down
                 | KeyCode::PageUp
@@ -5401,21 +3631,23 @@ impl ModalView for ProviderPickerView {
                     self.toggle_show_all_providers();
                     ViewAction::None
                 }
-                KeyCode::Char(' ') if key.modifiers.is_empty() && self.toggle_row_selected => {
-                    self.toggle_show_all_providers();
+                KeyCode::Char(' ') if key.modifiers.is_empty() && self.on_last_row() => {
+                    self.open_last_row();
                     ViewAction::None
                 }
-                KeyCode::Enter if self.toggle_row_selected => {
-                    self.toggle_show_all_providers();
+                KeyCode::Enter if self.on_last_row() => {
+                    self.open_last_row();
                     ViewAction::None
                 }
                 KeyCode::Enter => self.activate_selected_row(),
+                KeyCode::Char('u' | 'U')
+                    if key.modifiers == KeyModifiers::CONTROL && self.can_apply_directly() =>
+                {
+                    self.apply_directly()
+                }
                 KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && !self.toggle_row_selected
-                        && self.query.is_empty()
+                    if shortcut
+                        && !self.on_last_row()
                         && c.eq_ignore_ascii_case(&'x')
                         && self.row_visible(self.selected_idx)
                         && self.rows[self.selected_idx].credential_state
@@ -5426,12 +3658,9 @@ impl ModalView for ProviderPickerView {
                     ViewAction::None
                 }
                 KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && !self.toggle_row_selected
+                    if shortcut
+                        && !self.on_last_row()
                         && c.eq_ignore_ascii_case(&'e')
-                        && self.query.is_empty()
                         && self.row_visible(self.selected_idx)
                         && provider_supports_external_consent(self.selected_provider()) =>
                 {
@@ -5443,87 +3672,48 @@ impl ModalView for ProviderPickerView {
                     ViewAction::None
                 }
                 KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && !self.toggle_row_selected
+                    if shortcut
+                        && !self.on_last_row()
                         && c.eq_ignore_ascii_case(&'r')
-                        && self.query.is_empty()
                         && self.row_visible(self.selected_idx) =>
                 {
                     self.begin_setup();
                     ViewAction::None
                 }
-                KeyCode::Char(c)
-                    if (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && self.query.is_empty()
-                        && c.eq_ignore_ascii_case(&'a') =>
-                {
+                KeyCode::Char(c) if shortcut && c.eq_ignore_ascii_case(&'a') => {
                     self.toggle_view();
                     ViewAction::None
                 }
-                KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && self.query.is_empty()
-                        && c.eq_ignore_ascii_case(&'l') =>
-                {
+                KeyCode::Char(c) if shortcut && c.eq_ignore_ascii_case(&'l') => {
                     self.show_local_routes();
                     ViewAction::None
                 }
-                KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && self.query.is_empty()
-                        && c.eq_ignore_ascii_case(&'i') =>
-                {
+                KeyCode::Char(c) if shortcut && c.eq_ignore_ascii_case(&'i') => {
                     self.enter_lm_studio_form();
                     ViewAction::None
                 }
-                KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && self.query.is_empty()
-                        && c.eq_ignore_ascii_case(&'c') =>
-                {
+                KeyCode::Char(c) if shortcut && c.eq_ignore_ascii_case(&'c') => {
                     self.enter_custom_form();
                     ViewAction::None
                 }
-                KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && self.query.is_empty()
-                        && c.eq_ignore_ascii_case(&'d') =>
-                {
+                KeyCode::Char(c) if shortcut && c.eq_ignore_ascii_case(&'d') => {
                     self.enter_ds4_form();
                     ViewAction::None
                 }
                 KeyCode::Char(c)
                     if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !self.toggle_row_selected
+                        && !self.on_last_row()
                         && c.eq_ignore_ascii_case(&'t')
                         && self.row_visible(self.selected_idx) =>
                 {
                     let Some(identity) = self.selected_identity() else {
                         return ViewAction::None;
                     };
-                    ViewAction::EmitAndClose(ViewEvent::ProviderPickerTestConnection {
-                        identity,
-                        catalog_view: self.view == ProviderListView::Catalog,
-                    })
+                    self.begin_connection_check(identity)
                 }
                 KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && !self.toggle_row_selected
-                        && self.query.is_empty()
+                    if shortcut
+                        && !self.on_last_row()
                         && c.eq_ignore_ascii_case(&'m')
                         && self.row_visible(self.selected_idx) =>
                 {
@@ -5533,11 +3723,8 @@ impl ModalView for ProviderPickerView {
                     ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity })
                 }
                 KeyCode::Char(c)
-                    if key.modifiers.is_empty()
-                        && !self.onboarding_mode
-                        && !self.search_mode
-                        && self.toggle_row_selected
-                        && self.query.is_empty()
+                    if shortcut
+                        && self.on_last_row()
                         && matches!(c.to_ascii_lowercase(), 'r' | 'e' | 'x' | 'm') =>
                 {
                     ViewAction::None
@@ -5575,7 +3762,7 @@ impl ModalView for ProviderPickerView {
                     ViewAction::None
                 }
                 KeyCode::Char('2') => {
-                    self.subscription_auth_choice = SubscriptionAuthChoice::DeviceOAuth;
+                    self.subscription_auth_choice = SubscriptionAuthChoice::Account;
                     ViewAction::None
                 }
                 KeyCode::Char(c)
@@ -5591,7 +3778,16 @@ impl ModalView for ProviderPickerView {
                         self.enter_key_entry();
                         ViewAction::None
                     }
-                    SubscriptionAuthChoice::DeviceOAuth => {
+                    SubscriptionAuthChoice::Account
+                        if self.selected_provider() == ProviderKind::Mistral =>
+                    {
+                        ViewAction::EmitAndClose(ViewEvent::ExternalAgentSelected {
+                            agent_id: "mistral-vibe".into(),
+                            agent_name: "Mistral Vibe".into(),
+                            new_session: true,
+                        })
+                    }
+                    SubscriptionAuthChoice::Account => {
                         ViewAction::EmitAndClose(ViewEvent::ProviderPickerXaiOAuthRequested)
                     }
                 },
@@ -5610,137 +3806,15 @@ impl ModalView for ProviderPickerView {
                 }
                 _ => ViewAction::None,
             },
-            Stage::OrcarouterAuthChoice => match key.code {
-                KeyCode::Esc => {
-                    self.stage = Stage::List;
-                    ViewAction::None
-                }
-                KeyCode::Up | KeyCode::Down => {
-                    self.move_orcarouter_auth_choice();
-                    ViewAction::None
-                }
-                KeyCode::Char('1') => {
-                    self.orcarouter_auth_choice = OrcarouterAuthChoice::ApiKey;
-                    ViewAction::None
-                }
-                KeyCode::Char('2') => {
-                    self.orcarouter_auth_choice = OrcarouterAuthChoice::Pkce;
-                    ViewAction::None
-                }
-                KeyCode::Enter => match self.orcarouter_auth_choice {
-                    OrcarouterAuthChoice::ApiKey => {
-                        self.enter_key_entry();
-                        ViewAction::None
-                    }
-                    OrcarouterAuthChoice::Pkce => {
-                        ViewAction::EmitAndClose(ViewEvent::ProviderPickerOrcarouterOAuthRequested)
-                    }
-                },
-                _ => ViewAction::None,
-            },
-            Stage::KeyEntry => match key.code {
-                KeyCode::Esc => {
-                    // Back to the route choice when one was made, so Esc undoes
-                    // one wizard step instead of discarding the whole flow.
-                    self.stage = if self.selected_provider() == ProviderKind::Xai {
-                        Stage::SubscriptionAuthChoice
-                    } else if self.selected_provider() == ProviderKind::OpenaiCodex {
-                        Stage::ChatgptAuthChoice
-                    } else if self.selected_provider() == ProviderKind::Orcarouter {
-                        Stage::OrcarouterAuthChoice
-                    } else if self.pending_base_url.is_some() {
-                        Stage::StepfunBillingRoute
-                    } else {
-                        Stage::List
-                    };
-                    self.api_key_input.clear();
-                    self.validating_key = false;
-                    self.key_entry_error = None;
-                    self.pending_api_key = None;
-                    self.model_options.clear();
-                    self.model_selected_idx = 0;
-                    self.selected_model = None;
-                    ViewAction::None
-                }
-                KeyCode::Backspace => {
-                    if !self.key_entry_is_oauth_locked() {
-                        self.api_key_input.pop();
-                        self.key_entry_error = None;
-                    }
-                    ViewAction::None
-                }
-                KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if !self.key_entry_is_oauth_locked() {
-                        self.api_key_input.pop();
-                        self.key_entry_error = None;
-                    }
-                    ViewAction::None
-                }
-                KeyCode::Enter => {
-                    if let Some(provider) = self.selected_plugin_provider() {
-                        return ViewAction::EmitAndClose(
-                            ViewEvent::ProviderPickerPluginOAuthRequested { provider },
-                        );
-                    }
-                    if self.selected_provider() == ProviderKind::OpenaiCodex {
-                        return ViewAction::EmitAndClose(
-                            ViewEvent::ProviderPickerChatgptOAuthRequested,
-                        );
-                    }
-                    let key = self.api_key_input.trim().to_string();
-                    if key.is_empty() {
-                        // Stay in key-entry; the user can press Esc to abort.
-                        return ViewAction::None;
-                    }
-                    if self.selected_provider() == ProviderKind::Orcarouter {
-                        // Shape-check through the OrcaRouter credential seam, so
-                        // a mistyped or non-OrcaRouter key fails in the form
-                        // instead of after a save. The PKCE adapter feeds this
-                        // same `OrcaCredential` type from the browser flow.
-                        if let Err(error) =
-                            codewhale_runtime::oauth::OrcaCredential::from_api_key(&key)
-                        {
-                            self.key_entry_error = Some(error.to_string());
-                            return ViewAction::None;
-                        }
-                    }
-                    let Some(identity) = self.selected_identity() else {
-                        return ViewAction::None;
-                    };
-                    self.validating_key = true;
-                    ViewAction::EmitAndClose(ViewEvent::ProviderPickerApiKeySubmitted {
-                        identity,
-                        api_key: key,
-                        base_url: self.pending_base_url.clone(),
-                    })
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.intersects(
-                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                    ) =>
-                {
-                    if self.key_entry_is_oauth_locked() {
-                        return ViewAction::None;
-                    }
-                    // Reject ASCII whitespace so a stray space/tab doesn't slip
-                    // into a credential; bracketed paste happens via the input
-                    // path that already trims on submit.
-                    if !c.is_whitespace() {
-                        self.api_key_input.push(c);
-                        self.key_entry_error = None;
-                    }
-                    ViewAction::None
-                }
-                _ => ViewAction::None,
-            },
+            Stage::KeySourceChoice => self.handle_key_source_key(key),
+            Stage::BrowserSignIn => self.handle_browser_sign_in_key(key),
+            Stage::KeyEntry => self.handle_key_entry_key(key),
             Stage::ExternalConsentChoice => match key.code {
                 KeyCode::Esc => {
                     self.stage = if self.selected_provider() == ProviderKind::Xai {
                         Stage::SubscriptionAuthChoice
                     } else if self.selected_provider() == ProviderKind::OpenaiCodex {
                         Stage::ChatgptAuthChoice
-                    } else if self.selected_provider() == ProviderKind::Orcarouter {
-                        Stage::OrcarouterAuthChoice
                     } else {
                         Stage::KeyEntry
                     };
@@ -5806,30 +3880,7 @@ impl ModalView for ProviderPickerView {
                 }
                 _ => ViewAction::None,
             },
-            Stage::ModelPick => match key.code {
-                KeyCode::Esc => {
-                    // Back to key entry with the validated key pre-filled so the
-                    // user can retype without losing progress.
-                    self.stage = Stage::KeyEntry;
-                    if let Some(pending) = self.pending_api_key.clone() {
-                        self.api_key_input = pending;
-                    }
-                    self.key_entry_error = None;
-                    ViewAction::None
-                }
-                KeyCode::Up => {
-                    self.move_model_selection(-1);
-                    ViewAction::None
-                }
-                KeyCode::Down => {
-                    self.move_model_selection(1);
-                    ViewAction::None
-                }
-                // Keyboard and double-click share `advance_from_model_pick`
-                // (Slice D) so both paths behave identically.
-                KeyCode::Enter => self.advance_from_model_pick(),
-                _ => ViewAction::None,
-            },
+            Stage::ModelPick => self.model_pick_key(key),
             Stage::StepfunBillingRoute => match key.code {
                 KeyCode::Esc => {
                     self.stage = Stage::List;
@@ -5922,43 +3973,13 @@ impl ModalView for ProviderPickerView {
         }
     }
 
-    fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
-        if matches!(mouse.kind, MouseEventKind::Down(_)) {
-            self.interacted = true;
+    fn picker_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
+        if let Some(action) = self.connection_check_mouse(mouse) {
+            return action;
         }
-        let over_catalog = matches!(self.stage, Stage::List)
-            && self
-                .catalog_action_hitbox
-                .borrow()
-                .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()));
-        if mouse.kind == MouseEventKind::Moved {
-            self.catalog_action_hovered = over_catalog;
+        if let Some(action) = self.list_overlay_mouse(mouse) {
+            return action;
         }
-        if over_catalog && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            // A catalog view is unfiltered; retaining the search would make
-            // this visible action appear to do nothing.
-            if self.search_mode || !self.query.is_empty() {
-                self.search_mode = false;
-                self.update_query(String::new());
-            }
-            self.toggle_view();
-            self.catalog_action_hovered = false;
-            self.last_list_mouse_selected = None;
-            return ViewAction::None;
-        }
-        if matches!(self.stage, Stage::List) {
-            let over_details = self
-                .detail_action_hitbox
-                .borrow()
-                .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()));
-            if matches!(mouse.kind, MouseEventKind::Moved) {
-                self.detail_action_hovered = over_details;
-            }
-            if over_details && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                return self.open_provider_details();
-            }
-        }
-
         match self.stage {
             Stage::List => match mouse.kind {
                 MouseEventKind::ScrollUp => {
@@ -5978,7 +3999,7 @@ impl ModalView for ProviderPickerView {
                         .borrow()
                         .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()))
                     {
-                        self.toggle_show_all_providers();
+                        self.open_last_row();
                         return ViewAction::None;
                     }
                     return self.click_list_row(mouse);
@@ -6014,7 +4035,7 @@ impl ModalView for ProviderPickerView {
             Stage::PlanTier
             | Stage::StepfunBillingRoute
             | Stage::SubscriptionAuthChoice
-            | Stage::OrcarouterAuthChoice
+            | Stage::KeySourceChoice
             | Stage::ChatgptAuthChoice => {
                 let hit = self
                     .choice_row_hitboxes
@@ -6044,58 +4065,144 @@ impl ModalView for ProviderPickerView {
                     _ => {}
                 }
             }
-            Stage::KeyEntry
-            | Stage::ExternalConsentConfirm
+            Stage::KeyEntry => {
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                    return self.click_key_page(mouse);
+                }
+            }
+            Stage::BrowserSignIn => {
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                    return self.click_sign_in_link(mouse);
+                }
+            }
+            Stage::ExternalConsentConfirm
             | Stage::ExternalConsentRevokeConfirm
             | Stage::CustomForm => {}
         }
         ViewAction::None
     }
+}
+
+impl ModalView for ProviderPickerView {
+    fn kind(&self) -> ModalKind {
+        ModalKind::ProviderPicker
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn tick(&mut self) -> ViewAction {
+        self.poll_browser_sign_in()
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        match self.stage {
+            Stage::KeyEntry => {
+                if self.key_check.is_some() || self.key_entry_is_oauth_locked() {
+                    return true;
+                }
+                let sanitized: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                if !sanitized.is_empty() {
+                    self.add_to_key_draft(&sanitized);
+                }
+                true
+            }
+            Stage::KeySourceChoice => {
+                self.paste_on_key_source(text);
+                true
+            }
+            Stage::BrowserSignIn => {
+                self.paste_on_browser_sign_in(text);
+                true
+            }
+            Stage::CustomForm => {
+                let sanitized = text
+                    .trim_end_matches(['\r', '\n'])
+                    .replace("\r\n", "\n")
+                    .replace(char::is_control, " ");
+                self.custom_form_field_mut().push_str(sanitized.trim());
+                true
+            }
+            Stage::ModelPick => {
+                self.paste_model_query(text);
+                true
+            }
+            Stage::List => {
+                if self.connection_check.is_some() {
+                    return true;
+                }
+                self.close_key_list();
+                let sanitized = text
+                    .trim_end_matches(['\r', '\n'])
+                    .replace("\r\n", "\n")
+                    .replace(char::is_control, " ");
+                if !sanitized.is_empty() {
+                    self.update_query(format!("{}{}", self.query, sanitized));
+                }
+                true
+            }
+            Stage::SubscriptionAuthChoice
+            | Stage::ChatgptAuthChoice
+            | Stage::ExternalConsentChoice
+            | Stage::ExternalConsentConfirm
+            | Stage::ExternalConsentRevokeConfirm
+            | Stage::PlanTier
+            | Stage::StepfunBillingRoute => false,
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        let action = self.picker_key(key);
+        self.list_usage.observe_close(action)
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
+        let action = self.picker_mouse(mouse);
+        self.list_usage.observe_close(action)
+    }
+
+    fn occupied_region(&self, area: Rect) -> Rect {
+        match self.setup_window() {
+            Some(window) => window.region(area),
+            None if self.stage == Stage::List => self.everyday_region(area),
+            None => area,
+        }
+    }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        self.model_row_hitboxes.borrow_mut().clear();
         self.choice_row_hitboxes.borrow_mut().clear();
         self.list_row_hitboxes.borrow_mut().clear();
         *self.toggle_row_hitbox.borrow_mut() = None;
-        *self.catalog_action_hitbox.borrow_mut() = None;
-        *self.detail_action_hitbox.borrow_mut() = None;
-        if matches!(self.stage, Stage::List) && !self.onboarding_mode {
-            self.render_list(area, buf);
+        self.list_screen.forget_hits();
+        *self.key_page_hitbox.borrow_mut() = None;
+        if let Some(window) = self.setup_window() {
+            self.render_setup_window(&window, area, buf);
             return;
         }
         let preferred_height = match self.stage {
-            Stage::List => (self.rows.len() as u16).saturating_add(2),
-            Stage::SubscriptionAuthChoice => 12,
-            Stage::ChatgptAuthChoice => 13,
-            Stage::OrcarouterAuthChoice => 13,
-            Stage::KeyEntry => 15,
-            Stage::ExternalConsentChoice => 12,
             Stage::ExternalConsentConfirm => 20,
-            Stage::ExternalConsentRevokeConfirm => 12,
-            Stage::ModelPick => 12,
-            Stage::PlanTier => 10,
-            Stage::StepfunBillingRoute => 11,
             Stage::CustomForm if self.custom_provider_descriptor.is_some() => 17,
-            Stage::CustomForm => 12,
+            Stage::ExternalConsentChoice
+            | Stage::ExternalConsentRevokeConfirm
+            | Stage::CustomForm => 12,
+            _ => {
+                self.render_list(area, buf);
+                return;
+            }
         };
         let popup_area = centered_modal_area(area, 120, preferred_height, 64, 8);
 
         render_modal_surface(area, popup_area, buf);
 
         match self.stage {
-            Stage::List => self.render_list(popup_area, buf),
-            Stage::SubscriptionAuthChoice => self.render_subscription_auth_choice(popup_area, buf),
-            Stage::ChatgptAuthChoice => self.render_chatgpt_auth_choice(popup_area, buf),
-            Stage::OrcarouterAuthChoice => self.render_orcarouter_auth_choice(popup_area, buf),
-            Stage::KeyEntry => self.render_key_entry(popup_area, buf),
             Stage::ExternalConsentChoice => self.render_external_consent_choice(popup_area, buf),
             Stage::ExternalConsentConfirm => self.render_external_consent_confirm(popup_area, buf),
             Stage::ExternalConsentRevokeConfirm => {
                 self.render_external_consent_revoke_confirm(popup_area, buf)
             }
-            Stage::ModelPick => self.render_model_pick(popup_area, buf),
-            Stage::PlanTier => self.render_plan_tier(popup_area, buf),
-            Stage::StepfunBillingRoute => self.render_stepfun_billing_route(popup_area, buf),
-            Stage::CustomForm => self.render_custom_form(popup_area, buf),
+            _ => self.render_custom_form(popup_area, buf),
         }
     }
 }
@@ -6157,10 +4264,9 @@ fn descriptor_dashboard_rows(
         .collect()
 }
 
-/// Credential console, docs and guidance a bundled descriptor carries, in the
-/// same `Credentials:` / `Docs:` shape the built-in key-entry stage uses. A
-/// descriptor without a console falls back to its guidance on the
-/// `Credentials:` line, exactly as a built-in provider without one does.
+/// Credential console, docs and guidance a bundled descriptor carries, as
+/// `Credentials:` / `Docs:` lines on the custom form. A descriptor without a
+/// console falls back to its guidance on the `Credentials:` line.
 fn descriptor_help_lines(descriptor: &ProviderDescriptor) -> Vec<Line<'static>> {
     let muted = Style::default().fg(palette::TEXT_MUTED);
     let mut lines = vec![Line::from("")];
@@ -6302,15 +4408,14 @@ mod tests {
         for (width, height) in [(40, 12), (60, 16), (80, 24), (100, 32), (140, 40)] {
             let overview = render_text(&picker, width, height);
             assert!(!overview.contains(&message));
-            let hit = picker
-                .detail_action_hitbox
-                .borrow()
-                .expect("visible details action");
             let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) =
                 picker.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT))
             else {
                 panic!("the shared details shortcut must open the existing pager")
             };
+            picker.handle_key(key(KeyCode::Char('?')));
+            render_text(&picker, width, height);
+            let hit = picker.list_screen.hit_for_key(0).expect("details key");
             assert!(content.contains(&message));
             assert!(content.contains("third diagnostic"));
             assert!(content.contains("Protocol:"));
@@ -6428,12 +4533,63 @@ mod tests {
             .join("\n")
     }
 
+    fn details(picker: &ProviderPickerView) -> String {
+        let ViewAction::Emit(ViewEvent::OpenTextPager { content, .. }) =
+            picker.open_provider_details()
+        else {
+            panic!("provider details must stay one key away")
+        };
+        content
+    }
+
+    fn words(picker: &ProviderPickerView, width: u16, height: u16) -> String {
+        render_text(picker, width, height)
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[test]
-    fn failed_live_catalog_refresh_names_the_working_fallback() {
-        assert_eq!(
-            catalog_freshness_title_suffix_for(ModelsDevFreshness::Failed),
-            " · refresh failed; catalog available"
-        );
+    fn picker_usage_counts_one_activation_across_redraws_and_setup() {
+        let _env = crate::test_support::lock_test_env();
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &Config::default());
+        move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
+        render_text(&picker, 100, 36);
+        render_text(&picker, 100, 36);
+        assert_eq!(picker.list_usage.selection, None);
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.list_usage.selection, Some(true));
+        picker.stage = Stage::List;
+        render_text(&picker, 100, 36);
+        picker.handle_key(key(KeyCode::Enter));
+        picker.stage = Stage::List;
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.list_usage.selection, Some(true));
+    }
+
+    #[test]
+    fn picker_usage_ignores_hidden_lists_and_counts_a_visible_dismissal() {
+        let _env = crate::test_support::lock_test_env();
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &Config::default());
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.list_usage.selection, None);
+        render_text(&picker, 100, 36);
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.list_usage.selection, Some(false));
+    }
+
+    #[test]
+    fn picker_usage_counts_shortcut_closure_without_row_activation() {
+        let _env = crate::test_support::lock_test_env();
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &Config::default());
+        move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
+        render_text(&picker, 100, 36);
+        picker.handle_key(key(KeyCode::Char('E')));
+        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+        assert_eq!(picker.list_usage.selection, None);
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.list_usage.selection, Some(false));
     }
 
     #[test]
@@ -6724,8 +4880,8 @@ api_key = "fixture-moonshot-key"
     }
 
     /// #6616: a bundled descriptor's credential console, docs link and
-    /// guidance reach the user on the form that sets it up, in the same
-    /// `Credentials:` / `Docs:` shape the built-in key-entry stage uses.
+    /// guidance reach the user on the form that sets it up, as
+    /// `Credentials:` / `Docs:` lines.
     /// A hand-entered custom host carries none of them.
     #[test]
     fn descriptor_form_shows_the_hosts_credential_docs_and_guidance() {
@@ -6829,8 +4985,8 @@ api_key = "fixture-moonshot-key"
         assert_eq!(row.display_name, "Custom (OpenAI-compatible)");
         assert!(row.is_custom_placeholder());
         assert_eq!(
-            row.list_row_hint(ProviderListView::Catalog),
-            "needs endpoint"
+            row.list_row_hint(Locale::En, ProviderListView::Catalog),
+            "add your own"
         );
     }
 
@@ -6886,12 +5042,12 @@ api_key = "fixture-moonshot-key"
         let fresh_row = &fresh.rows[fresh_idx];
         assert!(fresh_row.is_custom_placeholder());
         assert_eq!(
-            fresh_row.list_row_hint(ProviderListView::Configured),
-            "needs endpoint"
+            fresh_row.list_row_hint(Locale::En, ProviderListView::Configured),
+            "add your own"
         );
         assert_eq!(
-            fresh_row.list_row_hint(ProviderListView::Catalog),
-            "needs endpoint"
+            fresh_row.list_row_hint(Locale::En, ProviderListView::Catalog),
+            "add your own"
         );
         assert!(fresh_row.catalog_label().is_empty());
         assert_eq!(fresh_row.detail_state_line(), "needs endpoint");
@@ -6899,10 +5055,7 @@ api_key = "fixture-moonshot-key"
         assert!(!fresh_row.detail_facts().contains("unresolved"));
 
         let fresh_rendered = render_text(&fresh, 120, 24);
-        assert!(
-            fresh_rendered.contains("needs endpoint"),
-            "{fresh_rendered}"
-        );
+        assert!(fresh_rendered.contains("Add your own"), "{fresh_rendered}");
         assert!(!fresh_rendered.contains("legacy"), "{fresh_rendered}");
         assert!(!fresh_rendered.contains("unadmitted"), "{fresh_rendered}");
         assert!(!fresh_rendered.contains("unresolved"), "{fresh_rendered}");
@@ -6943,8 +5096,8 @@ api_key = "fixture-moonshot-key"
             .expect("saved named custom route");
         assert!(!saved_row.is_custom_placeholder());
         assert_eq!(
-            saved_row.list_row_hint(ProviderListView::Configured),
-            "key saved · not checked"
+            saved_row.list_row_hint(Locale::En, ProviderListView::Configured),
+            "key saved"
         );
         assert!(!saved_row.detail_state_line().contains("legacy"));
         let saved_rendered = render_text(&saved_picker, 120, 24);
@@ -6964,20 +5117,12 @@ api_key = "fixture-moonshot-key"
             remaining_slot.messages
         );
         assert_eq!(
-            remaining_slot.list_row_hint(ProviderListView::Configured),
-            "needs endpoint"
+            remaining_slot.list_row_hint(Locale::En, ProviderListView::Configured),
+            "add your own"
         );
         assert_eq!(remaining_slot.detail_state_line(), "needs endpoint");
         let slot_detail_text = saved_picker
-            .provider_detail_lines(&remaining_slot, 80, false)
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
+            .provider_detail_lines(&remaining_slot)
             .join("\n");
         assert!(
             slot_detail_text.contains("needs endpoint"),
@@ -7211,6 +5356,10 @@ api_key = "fixture-moonshot-key"
         assert_eq!(picker.view, view);
         // Modified commands retain their own meaning in explicit search.
         let _ = picker.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+        assert!(picker.connection_check.is_some());
+        picker.handle_key(key(KeyCode::Esc));
+        assert!(picker.connection_check.is_none());
+        assert!(picker.search_mode);
         assert_eq!(picker.query, "Anthropic");
         assert!(matches!(
             picker.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT)),
@@ -7229,7 +5378,7 @@ api_key = "fixture-moonshot-key"
         picker.handle_key(key(KeyCode::Esc));
         assert!(!picker.search_mode);
         assert!(picker.query.is_empty());
-        picker.handle_key(key(KeyCode::Char('a')));
+        picker.handle_key(key(KeyCode::Char('A')));
         assert_ne!(picker.view, view);
         picker.handle_key(key(KeyCode::Char('/')));
         picker.handle_key(key(KeyCode::Esc));
@@ -7255,9 +5404,9 @@ api_key = "fixture-moonshot-key"
             let mut keyboard = ProviderPickerView::new(ProviderKind::Deepseek, &config);
             render_text(&picker, width, height);
             let hit = picker
-                .catalog_action_hitbox
-                .borrow()
-                .expect("catalog action");
+                .list_screen
+                .hit_for_view(ProviderListView::Catalog)
+                .expect("all providers choice");
             assert!(hit.right() <= width && hit.y < height);
             assert!(matches!(
                 picker.handle_mouse(MouseEvent {
@@ -7268,16 +5417,21 @@ api_key = "fixture-moonshot-key"
                 }),
                 ViewAction::None
             ));
-            keyboard.handle_key(key(KeyCode::Char('a')));
+            keyboard.handle_key(key(KeyCode::Char('A')));
             assert_eq!(picker.view, keyboard.view);
             assert_eq!(picker.selected_idx, keyboard.selected_idx);
             // No matches must not retain clickable provider rows from the
-            // previous frame; the catalog control remains a separate action.
+            // previous frame.
             picker.update_query("definitely-no-provider-matches-this".into());
             render_text(&picker, width, height);
             assert!(picker.list_row_hitboxes.borrow().is_empty());
             render_text(&picker, 0, 0);
-            assert!(picker.catalog_action_hitbox.borrow().is_none());
+            assert!(
+                picker
+                    .list_screen
+                    .hit_for_view(ProviderListView::Catalog)
+                    .is_none()
+            );
         }
     }
 
@@ -7288,7 +5442,7 @@ api_key = "fixture-moonshot-key"
         let configured_count = picker.filtered_rows().len();
         assert_eq!(picker.view, ProviderListView::Configured);
 
-        let action = picker.handle_key(key(KeyCode::Char('a')));
+        let action = picker.handle_key(key(KeyCode::Char('A')));
         assert!(matches!(action, ViewAction::None));
         assert_eq!(picker.view, ProviderListView::Catalog);
         assert_eq!(picker.filtered_rows().len(), picker.rows.len());
@@ -7314,7 +5468,9 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::NvidiaNim);
         picker.handle_key(key(KeyCode::Enter));
 
-        let rendered = render_text(&picker, 120, 20);
+        assert!(!words(&picker, 120, 20).contains("NVIDIA_API_KEY"));
+        picker.handle_key(key(KeyCode::F(1)));
+        let rendered = words(&picker, 120, 20);
 
         assert!(rendered.contains("NVIDIA_API_KEY / NVIDIA_NIM_API_KEY"));
         assert!(rendered.contains("https://build.nvidia.com/settings/api-keys"));
@@ -7327,10 +5483,10 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Zai);
         picker.handle_key(key(KeyCode::Enter));
 
-        // Reproduce the width from the dogfood screenshot: the old renderer
-        // allocated one row per logical line, so the long env-var sentence
-        // clipped and displaced the credentials URL.
-        let rendered = render_text(&picker, 100, 20);
+        picker.handle_key(key(KeyCode::F(1)));
+        // The width of the dogfood screenshot, where the long sentence was cut
+        // and pushed the credentials URL off the screen.
+        let rendered = words(&picker, 100, 20);
 
         for name in [
             "ZAI_API_KEY",
@@ -7340,11 +5496,8 @@ api_key = "fixture-moonshot-key"
         ] {
             assert!(rendered.contains(name), "missing {name}:\n{rendered}");
         }
-        assert!(rendered.contains("re-open /provider."), "{rendered}");
-        assert!(
-            rendered.contains("Credentials: https://z.ai/model-api"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("open /connect again."), "{rendered}");
+        assert!(rendered.contains("https://z.ai/model-api"), "{rendered}");
     }
 
     #[test]
@@ -7357,7 +5510,7 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 120, 20);
 
         assert!(rendered.contains("https://platform.kimi.ai/console/api-keys"));
-        assert!(rendered.contains("paste key here"));
+        assert!(rendered.contains("Paste your key here"));
         assert!(!rendered.contains("OAuth"));
         assert!(!rendered.contains("device login"));
     }
@@ -7389,7 +5542,7 @@ api_key = "fixture-moonshot-key"
         assert_eq!(picker.selected_provider(), ProviderKind::Moonshot);
         picker.handle_key(key(KeyCode::Enter));
 
-        let rendered = render_text(&picker, 120, 24);
+        let rendered = words(&picker, 120, 24);
 
         assert!(rendered.contains("https://www.kimi.com/code/console"));
         // Both membership hosts are listed with the locale-neutral `|`
@@ -7525,7 +5678,7 @@ api_key = "fixture-moonshot-key"
         let _codex_legacy_key = crate::test_support::EnvVarGuard::remove("CODEX_ACCESS_TOKEN");
         let config = Config::default();
 
-        let hosted = ProviderPickerView::new_for_setup(
+        let mut hosted = ProviderPickerView::new_for_setup(
             ProviderKind::Openai,
             Some(ProviderKind::Deepseek.as_str().into()),
             &config,
@@ -7533,13 +5686,14 @@ api_key = "fixture-moonshot-key"
         );
         assert_eq!(hosted.stage, Stage::KeyEntry);
         assert_eq!(hosted.selected_provider(), ProviderKind::Deepseek);
-        let hosted_text = render_text(&hosted, 120, 20);
+        hosted.handle_key(key(KeyCode::F(1)));
+        let hosted_text = words(&hosted, 120, 20);
         assert!(hosted_text.contains("DEEPSEEK_API_KEY"), "{hosted_text}");
         assert!(
-            hosted_text.contains("Credentials: https://platform.deepseek.com/api_keys"),
+            hosted_text.contains("https://platform.deepseek.com/api_keys"),
             "{hosted_text}"
         );
-        assert!(!hosted_text.contains("OAuth login"), "{hosted_text}");
+        assert!(!hosted_text.contains("OAuth"), "{hosted_text}");
 
         let codex = ProviderPickerView::new_for_setup(
             ProviderKind::Deepseek,
@@ -7549,13 +5703,13 @@ api_key = "fixture-moonshot-key"
         );
         assert_eq!(codex.stage, Stage::ChatgptAuthChoice);
         assert_eq!(codex.selected_provider(), ProviderKind::OpenaiCodex);
-        let codex_text = render_text(&codex, 120, 20);
+        let codex_text = words(&codex, 120, 20);
         assert!(codex_text.contains("Sign in with ChatGPT"), "{codex_text}");
         assert!(codex_text.contains("subscription"), "{codex_text}");
         assert!(codex_text.contains("openai"), "{codex_text}");
         assert!(codex_text.contains("API-key"), "{codex_text}");
         assert!(!codex_text.contains("Import Codex CLI"), "{codex_text}");
-        assert!(!codex_text.contains("(paste key here)"), "{codex_text}");
+        assert!(!codex_text.contains("Paste your key here"), "{codex_text}");
 
         let local = ProviderPickerView::new_for_setup(
             ProviderKind::Deepseek,
@@ -7591,7 +5745,7 @@ api_key = "fixture-moonshot-key"
             __cw_config_init_8_value.providers = __cw_config_init_8_1;
             __cw_config_init_8_value
         };
-        let custom_picker =
+        let mut custom_picker =
             ProviderPickerView::new_for_setup(ProviderKind::Custom, None, &custom_config, None);
         let custom_row = &custom_picker.rows[custom_picker.selected_idx];
         assert_eq!(custom_row.provider, ProviderKind::Custom);
@@ -7604,8 +5758,10 @@ api_key = "fixture-moonshot-key"
             "custom setup row should name its configured auth env var: {:?}",
             custom_row.messages
         );
-        let custom_text = render_text(&custom_picker, 120, 20);
+        custom_picker.handle_key(key(KeyCode::F(1)));
+        let custom_text = words(&custom_picker, 120, 20);
         assert!(custom_text.contains("my_thing"), "{custom_text}");
+        let custom_text = details(&custom_picker);
         assert!(custom_text.contains("EXAMPLE_API_KEY"), "{custom_text}");
         assert!(!custom_text.contains("Credentials:"), "{custom_text}");
     }
@@ -7745,7 +5901,10 @@ api_key = "fixture-moonshot-key"
         );
         let mut inactive = configured_row.clone();
         inactive.is_active = false;
-        assert_eq!(inactive.connection_badge().1, MessageId::ConfigFactSaved);
+        assert_eq!(
+            inactive.list_row_hint(Locale::En, ProviderListView::Catalog),
+            "key saved"
+        );
 
         let mut invalid = configured;
         invalid
@@ -8088,11 +6247,11 @@ api_key = "fixture-moonshot-key"
         });
         let row = ProviderDashboardRow::from_config(ProviderKind::Zai, ProviderKind::Zai, &config);
         let view = ProviderListView::Catalog;
-        assert!(row.matches_query("glm-5.2", view));
-        assert!(row.matches_query("GLM", view));
-        assert!(row.matches_query("zhipu", view));
-        assert!(!row.matches_query("5.2", view));
-        assert!(!row.matches_query("anthropic", view));
+        assert!(row.matches_query("glm-5.2", Locale::En, view));
+        assert!(row.matches_query("GLM", Locale::En, view));
+        assert!(row.matches_query("zhipu", Locale::En, view));
+        assert!(!row.matches_query("5.2", Locale::En, view));
+        assert!(!row.matches_query("anthropic", Locale::En, view));
     }
 
     #[test]
@@ -8117,7 +6276,7 @@ api_key = "fixture-moonshot-key"
                     row.display_name.clone(),
                     row.provider_id.clone(),
                     row.provider.as_str().to_string(),
-                    row.list_row_hint(picker.view),
+                    row.list_row_hint(Locale::En, picker.view).into_owned(),
                 ]
                 .iter()
                 .any(|field| field.to_ascii_lowercase().contains("open")),
@@ -8721,7 +6880,7 @@ api_key = "fixture-moonshot-key"
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
 
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('c'))),
+            picker.handle_key(key(KeyCode::Char('C'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::CustomForm);
@@ -8758,38 +6917,37 @@ api_key = "fixture-moonshot-key"
         }
     }
 
-    /// Slice D two-pane picker at narrow widths: the provider strip stays on
-    /// top and the priced models pane renders under it (stacked layout).
-    /// Ollama carries no auth notes, so the pane fits the short detail area;
-    /// note-heavy rows degrade by clipping, as detail panes always have.
     #[test]
-    fn narrow_list_stage_stacks_models_pane_under_provider_strip() {
+    fn model_prices_live_in_the_details_and_not_on_the_list() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Ollama);
-        let rendered = render_text(&picker, 80, 52);
-        assert!(rendered.contains("Models · price in/out"), "{rendered}");
-        assert!(rendered.contains("(default)"), "{rendered}");
-        assert!(rendered.contains("local"), "{rendered}");
-        assert!(!rendered.contains("cost:"), "{rendered}");
+        for (width, height) in [(80, 52), (124, 24)] {
+            let rendered = render_text(&picker, width, height);
+            for moved in ["price in/out", "Credential:", "Endpoint:", "cost:"] {
+                assert!(!rendered.contains(moved), "{moved}: {rendered}");
+            }
+        }
+        let content = details(&picker);
+        assert!(content.contains("Models · price in/out"), "{content}");
+        assert!(content.contains("(default)"), "{content}");
+        assert!(content.contains("local"), "{content}");
+        assert!(content.contains("Endpoint: "), "{content}");
+        assert!(content.contains("Credential: "), "{content}");
+        assert!(!content.contains("cost:"), "{content}");
     }
 
     #[test]
     fn t_emits_test_connection_for_the_selected_row() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
-        let expected_catalog = picker.view == ProviderListView::Catalog;
         let action = picker.handle_key(ctrl(KeyCode::Char('t')));
         match action {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerTestConnection {
-                identity,
-                catalog_view,
-            }) => {
+            ViewAction::Emit(ViewEvent::ProviderPickerTestConnection { identity }) => {
                 let provider = identity.provider;
                 let provider_id = identity.persisted_id();
                 assert_eq!(provider, picker.selected_provider());
                 assert_eq!(provider_id, picker.selected_provider_id().as_deref());
-                assert_eq!(catalog_view, expected_catalog);
             }
             other => panic!("expected test-connection event, got {other:?}"),
         }
@@ -8802,15 +6960,11 @@ api_key = "fixture-moonshot-key"
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         assert_eq!(picker.view, ProviderListView::Configured);
-        match picker.handle_key(ctrl(KeyCode::Char('t'))) {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerTestConnection {
-                catalog_view,
-                ..
-            }) => {
-                assert!(!catalog_view);
-            }
-            other => panic!("expected test-connection event, got {other:?}"),
-        }
+        assert!(matches!(
+            picker.handle_key(ctrl(KeyCode::Char('t'))),
+            ViewAction::Emit(ViewEvent::ProviderPickerTestConnection { .. })
+        ));
+        assert_eq!(picker.view, ProviderListView::Configured);
     }
 
     #[test]
@@ -8850,7 +7004,7 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 100, 28);
         assert!(!rendered.contains("I LM Studio"), "{rendered}");
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('i'))),
+            picker.handle_key(key(KeyCode::Char('I'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::CustomForm);
@@ -8936,13 +7090,13 @@ api_key = "fixture-moonshot-key"
         let action = picker.handle_key(key(KeyCode::Enter));
 
         match action {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity }) => {
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
                 let provider = identity.provider;
                 let provider_id = identity.persisted_id();
                 assert_eq!(provider, ProviderKind::Custom);
                 assert_eq!(provider_id, Some("local_acme"));
             }
-            other => panic!("expected named custom provider apply, got {other:?}"),
+            other => panic!("expected named custom provider models, got {other:?}"),
         }
     }
 
@@ -8971,7 +7125,7 @@ api_key = "fixture-moonshot-key"
         };
         let mut picker = ProviderPickerView::new(ProviderKind::Custom, &config);
 
-        let action = picker.handle_key(key(KeyCode::Char('m')));
+        let action = picker.handle_key(key(KeyCode::Char('M')));
 
         match action {
             ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
@@ -9222,22 +7376,20 @@ api_key = "fixture-moonshot-key"
 
         let rendered = render_text(&picker, 124, 24);
 
-        assert!(rendered.contains("key saved"));
+        assert!(rendered.contains("In use"), "{rendered}");
+        assert!(
+            rendered.contains("Your key is saved on this computer."),
+            "{rendered}"
+        );
         assert!(!rendered.contains("key:configured"));
         assert!(!rendered.contains("auth:configured"));
-        assert!(rendered.contains("Model: custom-model"));
-        let ViewAction::Emit(ViewEvent::OpenTextPager { content, .. }) =
-            picker.open_provider_details()
-        else {
-            panic!("protocol details must remain accessible")
-        };
+        let content = details(&picker);
+        assert!(content.contains("Default model: custom-model"), "{content}");
         assert!(content.contains("Protocol: chat"));
-        assert!(rendered.contains(picker.tr(MessageId::CtxMenuOpenDetails).as_ref()));
-        // Slice D: provider detail carries no cost; the models pane does.
         assert!(!rendered.contains("cost:"));
         assert!(!rendered.contains("Usage:"));
-        assert!(rendered.contains("Models · price in/out"));
-        assert!(rendered.contains("Endpoint: http://localhost:9000/v1"));
+        assert!(content.contains("Models · price in/out"));
+        assert!(content.contains("Endpoint: http://localhost:9000/v1"));
     }
 
     #[test]
@@ -9249,13 +7401,13 @@ api_key = "fixture-moonshot-key"
         assert!(picker.selected_has_key());
         let action = picker.handle_key(key(KeyCode::Enter));
         match action {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity }) => {
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
                 let provider = identity.provider;
                 let provider_id = identity.persisted_id();
                 assert_eq!(provider, ProviderKind::Ollama);
                 assert_eq!(provider_id, Some(provider.as_str()));
             }
-            other => panic!("expected ProviderPickerApplied, got {other:?}"),
+            other => panic!("expected ProviderPickerOpenModels, got {other:?}"),
         }
     }
 
@@ -9265,9 +7417,9 @@ api_key = "fixture-moonshot-key"
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Openrouter);
 
-        let action = picker.handle_key(key(KeyCode::Char('m')));
+        let action = picker.handle_key(key(KeyCode::Char('M')));
 
-        // #3083: `m` jumps to the model picker scoped to the highlighted
+        // #3083: `M` jumps to the model picker scoped to the highlighted
         // provider rather than acting as a type-ahead seek.
         match action {
             ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
@@ -9281,11 +7433,10 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn pressing_uppercase_m_also_opens_models() {
+    fn pressing_uppercase_m_opens_models_on_current_provider() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
 
-        // Case-insensitive like the `R` edit-key affordance: a bare `M` works.
         let action = picker.handle_key(key(KeyCode::Char('M')));
 
         match action {
@@ -9364,9 +7515,9 @@ api_key = "fixture-moonshot-key"
             picker.row_visible(picker.selected_idx),
             "End must skip rows the filter hides"
         );
-        let last_visible = (0..picker.rows.len())
-            .rev()
-            .find(|&index| picker.row_visible(index))
+        let last_visible = *picker
+            .visible_indices()
+            .last()
             .expect("a filter matching something");
         assert_eq!(picker.selected_idx, last_visible);
 
@@ -9376,7 +7527,7 @@ api_key = "fixture-moonshot-key"
         collapsed.handle_key(key(KeyCode::End));
         assert!(collapsed.toggle_row_selected);
         assert!(matches!(
-            collapsed.handle_key(key(KeyCode::Char('r'))),
+            collapsed.handle_key(key(KeyCode::Char('R'))),
             ViewAction::None
         ));
         assert_eq!(collapsed.stage, Stage::List);
@@ -9385,8 +7536,9 @@ api_key = "fixture-moonshot-key"
             ViewAction::None
         ));
         picker.handle_key(key(KeyCode::Home));
-        let first_visible = (0..picker.rows.len())
-            .find(|&index| picker.row_visible(index))
+        let first_visible = *picker
+            .visible_indices()
+            .first()
             .expect("a filter matching something");
         assert_eq!(picker.selected_idx, first_visible);
     }
@@ -9400,11 +7552,13 @@ api_key = "fixture-moonshot-key"
         assert_eq!(picker.selected_provider(), ProviderKind::Openrouter);
         let action = picker.handle_key(key(KeyCode::Enter));
         assert!(matches!(action, ViewAction::None));
+        assert_eq!(picker.stage, Stage::KeySourceChoice);
+        picker.handle_key(key(KeyCode::Enter));
         assert_eq!(picker.stage, Stage::KeyEntry);
     }
 
     #[test]
-    fn enter_with_existing_key_emits_apply_and_closes() {
+    fn enter_with_existing_key_opens_models() {
         let config =
             Config::default().with_legacy_root(Some("existing-deepseek-key".to_string()), None);
         let mut picker = ProviderPickerView::new(ProviderKind::NvidiaNim, &config);
@@ -9412,13 +7566,13 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Deepseek);
         let action = picker.handle_key(key(KeyCode::Enter));
         match action {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity }) => {
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
                 let provider = identity.provider;
                 let provider_id = identity.persisted_id();
                 assert_eq!(provider, ProviderKind::Deepseek);
                 assert_eq!(provider_id, Some(provider.as_str()));
             }
-            other => panic!("expected ProviderPickerApplied, got {other:?}"),
+            other => panic!("expected ProviderPickerOpenModels, got {other:?}"),
         }
     }
 
@@ -9560,7 +7714,7 @@ api_key = "fixture-moonshot-key"
                 "provider = \"openai\"\ndefault_text_model = \"fixture-model\"\n\
                  [providers.openai]\n{key}\nbase_url = \"http://127.0.0.1:4880/v1\"\n"
             );
-            with_first_run_config(&document, |mut app, _config| {
+            with_first_run_config(&document, |app, _config| {
                 assert_eq!(app.api_provider, ProviderKind::Openai);
                 assert_eq!(app.model, "fixture-model");
                 assert_eq!(app.active_route_base_url, "http://127.0.0.1:4880/v1");
@@ -9569,7 +7723,6 @@ api_key = "fixture-moonshot-key"
                     crate::tui::app::OnboardingState::TrustDirectory
                 );
                 assert!(!app.onboarding_needs_api_key);
-                assert!(!app.should_adopt_live_local_ollama());
 
                 let runtime = tokio::runtime::Runtime::new().unwrap();
                 runtime
@@ -9609,15 +7762,12 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn first_run_unconfigured_route_keeps_picker_and_local_discovery() {
-        with_first_run_config("", |mut app, config| {
+    fn first_run_unconfigured_route_keeps_picker_with_local_providers() {
+        with_first_run_config("", |app, config| {
             assert_eq!(app.onboarding, crate::tui::app::OnboardingState::None);
             assert!(!app.onboarding_recovers_configured_route());
-            assert!(app.should_adopt_live_local_ollama());
-            assert!(!app.local_runtime_detected);
             let mut picker =
-                ProviderPickerView::new_for_onboarding(app.api_provider, None, &config, None)
-                    .with_local_runtime_detected(app.local_runtime_detected);
+                ProviderPickerView::new_for_onboarding(app.api_provider, None, &config, None);
             assert_eq!(picker.stage, Stage::List);
             assert_eq!(picker.selected_provider(), ProviderKind::Deepseek);
             for (query, provider) in [
@@ -9704,8 +7854,7 @@ api_key = "fixture-moonshot-key"
         let _lock = crate::test_support::lock_test_env();
         let config = Config::default();
         let picker =
-            ProviderPickerView::new_for_onboarding(ProviderKind::Deepseek, None, &config, None)
-                .with_local_runtime_detected(false);
+            ProviderPickerView::new_for_onboarding(ProviderKind::Deepseek, None, &config, None);
 
         // First-run setup opens on the full catalog with the active provider
         // (DeepSeek) selected — hosted APIs are visible immediately, not
@@ -9732,10 +7881,7 @@ api_key = "fixture-moonshot-key"
         );
 
         let rendered = render_text(&picker, 40, 12);
-        assert!(
-            rendered.contains(codewhale_tui_kit::glyphs::SELECTION),
-            "{rendered}"
-        );
+        assert!(rendered.contains('▌'), "{rendered}");
         for (idx, line) in rendered.lines().enumerate() {
             assert!(
                 codewhale_tui_kit::ui_text::text_display_width(line) <= 40,
@@ -9752,7 +7898,7 @@ api_key = "fixture-moonshot-key"
         assert_eq!(picker.view, ProviderListView::Catalog);
 
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('l'))),
+            picker.handle_key(key(KeyCode::Char('L'))),
             ViewAction::None
         ));
         assert_eq!(picker.view, ProviderListView::Local);
@@ -9761,6 +7907,30 @@ api_key = "fixture-moonshot-key"
             row.provider.provider().credential_help().acquisition
                 == codewhale_config::provider::CredentialAcquisition::LocalOptional
         }));
+    }
+
+    #[test]
+    fn go_setup_does_not_allow_switching_to_an_unverified_route() {
+        let _lock = crate::test_support::lock_test_env();
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &Config::default());
+        move_to_provider(&mut picker, ProviderKind::OpencodeGo);
+        let row = &mut picker.rows[picker.selected_idx];
+        row.credential_state = CredentialState::Saved;
+        row.route_ok = true;
+        assert!(picker.can_apply_directly());
+        picker.rows[picker.selected_idx].route_ok = false;
+        assert!(!picker.can_apply_directly());
+        assert!(!picker.selected_route_allows_setup());
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::None
+        ));
+        assert_eq!(picker.stage, Stage::List);
+        picker.rows[picker.selected_idx].credential_state = CredentialState::MissingKey;
+        assert!(picker.selected_route_allows_setup());
+        assert!(!picker.can_apply_directly());
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.stage, Stage::KeyEntry);
     }
 
     #[test]
@@ -9786,6 +7956,11 @@ api_key = "fixture-moonshot-key"
             .collect::<Vec<_>>();
         let config = Config::default();
 
+        let go = config
+            .resolve_provider_selection_identity(ProviderKind::OpencodeGo.as_str())
+            .unwrap();
+        codewhale_engine::provider_catalog_live::inventory_scope(&config, &go).unwrap();
+
         // Every provider the catalog actually lists. Hidden dual-wire/plan
         // variants share their vendor primary's row and credential metadata,
         // so `ProviderKind::all()` cannot be driven through the visible list.
@@ -9803,8 +7978,18 @@ api_key = "fixture-moonshot-key"
             assert_eq!(picker.selected_provider(), provider, "{provider:?}");
             assert_eq!(picker.stage, Stage::List, "{provider:?}");
 
+            if provider == ProviderKind::OpencodeGo {
+                assert!(!picker.can_apply_directly());
+                assert!(picker.selected_route_allows_setup());
+            }
             let action = picker.handle_key(key(KeyCode::Enter));
             match provider.provider().credential_help().acquisition {
+                CredentialAcquisition::ApiKey if provider == ProviderKind::Mistral => {
+                    assert!(matches!(action, ViewAction::None));
+                    assert_eq!(picker.stage, Stage::SubscriptionAuthChoice);
+                    picker.handle_key(key(KeyCode::Enter));
+                    assert_eq!(picker.stage, Stage::KeyEntry);
+                }
                 CredentialAcquisition::ApiKey => {
                     assert!(matches!(action, ViewAction::None), "{provider:?}");
                     assert!(
@@ -9814,17 +7999,15 @@ api_key = "fixture-moonshot-key"
                     );
                 }
                 CredentialAcquisition::ApiKeyOrOAuth => {
-                    assert!(matches!(
-                        provider,
-                        ProviderKind::Xai | ProviderKind::Orcarouter
-                    ));
+                    let shared = codewhale_runtime::oauth::key_sign_in_spec(provider).is_some();
+                    assert_ne!(shared, provider == ProviderKind::Xai, "{provider:?}");
                     assert!(matches!(action, ViewAction::None), "{provider:?}");
                     let choices = render_text(&picker, 80, 24);
                     assert!(choices.contains("API key"), "{choices}");
-                    let oauth_label = match provider {
-                        ProviderKind::Xai => "device OAuth",
-                        ProviderKind::Orcarouter => "PKCE",
-                        _ => unreachable!(),
+                    let oauth_label = if shared {
+                        "Sign in with your browser"
+                    } else {
+                        "device OAuth"
                     };
                     assert!(choices.contains(oauth_label), "{choices}");
 
@@ -9843,26 +8026,7 @@ api_key = "fixture-moonshot-key"
                         picker.handle_key(key(KeyCode::Char(ch)));
                     }
                     assert!(picker.handle_paste("otter-key"));
-                    if provider == ProviderKind::Orcarouter {
-                        // Reject a key from another provider without emitting a
-                        // save/validation event, then accept the owned key shape.
-                        assert!(matches!(
-                            picker.handle_key(key(KeyCode::Enter)),
-                            ViewAction::None
-                        ));
-                        assert_eq!(picker.stage, Stage::KeyEntry);
-                        assert!(picker.key_entry_error.is_some());
-                        for _ in 0..picker.api_key_input.chars().count() {
-                            picker.handle_key(key(KeyCode::Backspace));
-                        }
-                        assert!(picker.api_key_input.is_empty());
-                        assert!(picker.handle_paste("sk-orca-violet-otter-key"));
-                    }
-                    let key_text = if provider == ProviderKind::Orcarouter {
-                        "sk-orca-violet-otter-key"
-                    } else {
-                        "violet-otter-key"
-                    };
+                    let key_text = "violet-otter-key";
                     assert_eq!(picker.api_key_input, key_text);
                     for (width, height) in [(80, 24), (120, 32)] {
                         let rendered = render_text(&picker, width, height);
@@ -9871,7 +8035,7 @@ api_key = "fixture-moonshot-key"
                     }
                     assert!(matches!(
                         picker.handle_key(key(KeyCode::Enter)),
-                        ViewAction::EmitAndClose(ViewEvent::ProviderPickerApiKeySubmitted {
+                        ViewAction::Emit(ViewEvent::ProviderPickerApiKeySubmitted {
                             identity,
                             api_key,
                             base_url: None,
@@ -9895,18 +8059,19 @@ api_key = "fixture-moonshot-key"
                         ViewAction::None
                     ));
                     let action = oauth.handle_key(key(KeyCode::Enter));
-                    match provider {
-                        ProviderKind::Xai => assert!(matches!(
+                    if shared {
+                        assert!(matches!(
+                            action,
+                            ViewAction::Emit(
+                                ViewEvent::ProviderPickerBrowserSignInRequested { .. }
+                            )
+                        ));
+                        assert_eq!(oauth.stage, Stage::BrowserSignIn);
+                    } else {
+                        assert!(matches!(
                             action,
                             ViewAction::EmitAndClose(ViewEvent::ProviderPickerXaiOAuthRequested)
-                        )),
-                        ProviderKind::Orcarouter => assert!(matches!(
-                            action,
-                            ViewAction::EmitAndClose(
-                                ViewEvent::ProviderPickerOrcarouterOAuthRequested
-                            )
-                        )),
-                        _ => unreachable!(),
+                        ));
                     }
                 }
                 CredentialAcquisition::LocalOptional => assert!(matches!(
@@ -9967,6 +8132,7 @@ api_key = "fixture-moonshot-key"
             None,
         )
         .expect("OpenRouter key editor");
+        picker.handle_key(key(KeyCode::Enter));
 
         let ctrl_v = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert!(matches!(picker.handle_key(ctrl_v), ViewAction::None));
@@ -9996,6 +8162,8 @@ api_key = "fixture-moonshot-key"
             picker.handle_key(key(KeyCode::Esc)),
             ViewAction::None
         ));
+        assert_eq!(picker.stage, Stage::KeySourceChoice);
+        picker.handle_key(key(KeyCode::Esc));
         assert_eq!(picker.stage, Stage::List);
         assert!(picker.api_key_input.is_empty());
         assert_eq!(
@@ -10044,30 +8212,32 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn setup_catalog_uses_setup_title() {
+    fn setup_opens_the_full_list_with_suggestions() {
         let config = Config::default();
         let picker = ProviderPickerView::new_for_setup(ProviderKind::Deepseek, None, &config, None);
 
         let rendered = render_text(&picker, 96, 20);
 
-        assert!(rendered.contains("Provider setup"));
+        assert!(rendered.contains("Providers"), "{rendered}");
+        assert!(rendered.contains("Suggested"), "{rendered}");
     }
 
     #[test]
-    fn setup_catalog_key_entry_uses_setup_reopen_hint() {
+    fn setup_catalog_key_entry_uses_connect_reopen_hint() {
         let config = Config::default();
-        let picker = ProviderPickerView::new_for_setup(
+        let mut picker = ProviderPickerView::new_for_setup(
             ProviderKind::Deepseek,
             Some(ProviderKind::Anthropic.as_str().into()),
             &config,
             None,
         );
 
-        let rendered = render_text(&picker, 96, 20);
+        picker.handle_key(key(KeyCode::F(1)));
+        let rendered = words(&picker, 96, 20);
 
         assert!(rendered.contains("API key"));
-        assert!(rendered.contains("/setup provider"));
-        assert!(!rendered.contains("re-open /provider."));
+        assert!(rendered.contains("open /connect again."));
+        assert!(!rendered.contains("/setup provider"));
     }
 
     #[test]
@@ -10077,10 +8247,11 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Anthropic);
         picker.handle_key(key(KeyCode::Enter));
 
-        let rendered = render_text(&picker, 96, 20);
+        picker.handle_key(key(KeyCode::F(1)));
+        let rendered = words(&picker, 96, 20);
 
         assert!(rendered.contains("API key"));
-        assert!(rendered.contains("re-open /provider."));
+        assert!(rendered.contains("open /connect again."));
         assert!(!rendered.contains("/setup provider"));
     }
 
@@ -10174,16 +8345,16 @@ api_key = "fixture-moonshot-key"
         );
         assert!(picker.model_options.iter().any(|model| model == "first"));
         picker.select_verified_model(Some("requested"), None, false);
-        assert!(!render_text(&picker, 90, 16).contains("The provider accepted the key"));
+        assert!(!render_text(&picker, 90, 16).contains("OpenRouter accepted your key"));
         assert_eq!(picker.selected_model.as_deref(), Some("requested"));
         let live = std::collections::BTreeSet::from(["first".to_owned()]);
         picker.select_verified_model(Some("requested"), Some(&live), true);
-        assert!(render_text(&picker, 90, 16).contains("The provider accepted the key"));
+        assert!(render_text(&picker, 90, 16).contains("OpenRouter accepted your key"));
         assert_eq!(picker.model_options, ["first"]);
         assert_eq!(picker.selected_model.as_deref(), Some("first"));
         picker.select_verified_model(Some("requested"), Some(&Default::default()), true);
         assert!(matches!(picker.advance_from_model_pick(), ViewAction::None));
-        let screen = render_text(&picker, 80, 20);
+        let screen = words(&picker, 80, 20);
         assert!(
             screen.contains("No models are available") && screen.contains("Esc"),
             "{screen}"
@@ -10333,7 +8504,7 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Stepfun);
 
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('r'))),
+            picker.handle_key(key(KeyCode::Char('R'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::StepfunBillingRoute);
@@ -10384,7 +8555,7 @@ api_key = "fixture-moonshot-key"
         let config = stepfun_config(None);
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Stepfun);
-        picker.handle_key(key(KeyCode::Char('r')));
+        picker.handle_key(key(KeyCode::Char('R')));
         picker.handle_key(key(KeyCode::Char('2')));
         picker.handle_key(key(KeyCode::Enter));
         for c in "step-plan-key".chars() {
@@ -10392,7 +8563,7 @@ api_key = "fixture-moonshot-key"
         }
 
         match picker.handle_key(key(KeyCode::Enter)) {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApiKeySubmitted {
+            ViewAction::Emit(ViewEvent::ProviderPickerApiKeySubmitted {
                 identity,
                 api_key,
                 base_url,
@@ -10458,7 +8629,7 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Stepfun);
         assert_eq!(picker.rows[picker.selected_idx].base_url, custom);
 
-        picker.handle_key(key(KeyCode::Char('r')));
+        picker.handle_key(key(KeyCode::Char('R')));
         assert_eq!(picker.stage, Stage::KeyEntry);
         assert_eq!(picker.pending_base_url, None);
         assert_eq!(picker.rows[picker.selected_idx].base_url, custom);
@@ -10467,9 +8638,9 @@ api_key = "fixture-moonshot-key"
             picker.handle_key(key(KeyCode::Char(c)));
         }
         match picker.handle_key(key(KeyCode::Enter)) {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApiKeySubmitted {
-                base_url, ..
-            }) => assert_eq!(base_url, None, "custom endpoint must not be rewritten"),
+            ViewAction::Emit(ViewEvent::ProviderPickerApiKeySubmitted { base_url, .. }) => {
+                assert_eq!(base_url, None, "custom endpoint must not be rewritten")
+            }
             other => panic!("expected ProviderPickerApiKeySubmitted, got {other:?}"),
         }
     }
@@ -10483,7 +8654,7 @@ api_key = "fixture-moonshot-key"
         ));
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Stepfun);
-        picker.handle_key(key(KeyCode::Char('r')));
+        picker.handle_key(key(KeyCode::Char('R')));
 
         assert_eq!(picker.stage, Stage::StepfunBillingRoute);
         assert_eq!(picker.stepfun_billing_route, StepfunBillingRoute::StepPlan);
@@ -10602,19 +8773,6 @@ api_key = "fixture-moonshot-key"
         }
     }
 
-    /// Slice D: the list stage pairs the provider strip with a models pane —
-    /// no provider-level cost, per-model $/mtok beside it.
-    #[test]
-    fn list_stage_pairs_provider_strip_with_priced_models_pane() {
-        let config = Config::default();
-        let picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
-        let rendered = render_text(&picker, 124, 24);
-        assert!(rendered.contains("Models · price in/out"), "{rendered}");
-        assert!(rendered.contains("(default)"), "{rendered}");
-        assert!(!rendered.contains("cost:"), "{rendered}");
-        assert!(!rendered.contains("Usage:"), "{rendered}");
-    }
-
     /// Slice D: provider-strip rows are clickable and hover visibly without
     /// disturbing the keyboard selection.
     #[test]
@@ -10665,7 +8823,6 @@ api_key = "fixture-moonshot-key"
             modifiers: KeyModifiers::NONE,
         });
         // Single click selects; a second click activates like Enter.
-        // (Ollama needs no key, so activation applies immediately.)
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: ollama_hit.x,
@@ -10675,7 +8832,7 @@ api_key = "fixture-moonshot-key"
         assert!(matches!(picker.handle_mouse(click), ViewAction::None));
         assert_eq!(picker.selected_idx, ollama_idx);
         match picker.handle_mouse(click) {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity, .. }) => {
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity, .. }) => {
                 let provider = identity.provider;
                 assert_eq!(provider, ProviderKind::Ollama);
             }
@@ -10733,7 +8890,7 @@ api_key = "fixture-moonshot-key"
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Xai);
-        picker.handle_key(key(KeyCode::Char('e')));
+        picker.handle_key(key(KeyCode::Char('E')));
         assert_eq!(picker.stage, Stage::ExternalConsentChoice);
         let rendered = render_text(&picker, 100, 24);
         assert!(rendered.contains("Gate 1 of 2"), "{rendered}");
@@ -10768,8 +8925,9 @@ api_key = "fixture-moonshot-key"
             None,
         )
         .expect("OpenRouter has a picker row");
+        key_entry.enter_key_entry();
         key_entry.api_key_input = "sk-validated-key".to_string();
-        key_entry.set_validating_key(true);
+        key_entry.key_check = Some(key_entry::RunningKeyCheck::begin());
         let model_pick = ProviderPickerView::new_for_model_pick_after_validation(
             ProviderKind::Deepseek,
             &(config).test_identity_for_kind(ProviderKind::Openrouter),
@@ -10783,16 +8941,16 @@ api_key = "fixture-moonshot-key"
         for (w, h) in [(80u16, 24u16), (120u16, 32u16)] {
             let key_text = render_text(&key_entry, w, h);
             assert!(
-                key_text.contains("Step 1/2"),
+                key_text.contains("Step 1 of 2"),
                 "{w}x{h} key entry missing 2-step badge:\n{key_text}"
             );
             assert!(
-                key_text.contains("Codewhale secret store"),
+                key_text.contains("will be stored on this computer"),
                 "{w}x{h} key entry missing storage destination:\n{key_text}"
             );
             assert!(
-                key_text.contains("Validating key with OpenRouter"),
-                "{w}x{h} key entry missing inline validating state:\n{key_text}"
+                key_text.contains("Checking your key with OpenRouter"),
+                "{w}x{h} key entry missing the running check:\n{key_text}"
             );
             assert!(
                 !key_text.contains("sk-validated-key"),
@@ -10807,16 +8965,16 @@ api_key = "fixture-moonshot-key"
 
             let model_text = render_text(&model_pick, w, h);
             assert!(
-                model_text.contains("Default model") || model_text.contains("default model"),
+                model_text.contains("Pick a model"),
                 "{w}x{h} model pick missing title:\n{model_text}"
             );
             assert!(
-                model_text.contains("Step 2/2"),
+                model_text.contains("Step 2 of 2"),
                 "{w}x{h} model pick missing 2-step badge:\n{model_text}"
             );
             assert!(
-                model_text.contains("save & switch") || model_text.contains("Enter"),
-                "{w}x{h} model pick missing save affordance:\n{model_text}"
+                model_text.contains("Enter use this model"),
+                "{w}x{h} model pick missing its Enter action:\n{model_text}"
             );
             assert!(
                 !model_text.contains("sk-validated-key"),
@@ -10861,9 +9019,14 @@ api_key = "fixture-moonshot-key"
         assert!(picker.query.is_empty());
         assert_eq!(picker.stage, Stage::List);
 
-        picker.handle_key(key(KeyCode::Char('i')));
+        picker.handle_key(key(KeyCode::Char('I')));
         assert_eq!(picker.stage, Stage::List);
-        assert_eq!(picker.query, "i");
+        assert_eq!(picker.query, "I");
+        let uppercase = picker.visible_indices();
+        assert!(!uppercase.is_empty());
+        picker.handle_key(key(KeyCode::Backspace));
+        picker.handle_key(key(KeyCode::Char('i')));
+        assert_eq!(picker.visible_indices(), uppercase);
     }
 
     #[test]
@@ -10891,10 +9054,12 @@ api_key = "fixture-moonshot-key"
         );
 
         let collapsed_render = render_text(&picker, 80, 24);
-        assert!(
-            collapsed_render.contains(&format!("Show all {} providers", picker.rows.len())),
-            "collapsed catalog must render Show all toggle:\n{collapsed_render}"
-        );
+        for words in ["Show all providers".to_string(), format!("{hidden} more")] {
+            assert!(
+                collapsed_render.contains(&words),
+                "collapsed catalog must show its toggle:\n{collapsed_render}"
+            );
+        }
 
         picker.handle_key(key(KeyCode::End));
         assert!(picker.toggle_row_selected);
@@ -10939,7 +9104,7 @@ api_key = "fixture-moonshot-key"
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::XiaomiMimo);
 
-        let action = picker.handle_key(key(KeyCode::Char('r')));
+        let action = picker.handle_key(key(KeyCode::Char('R')));
 
         assert!(matches!(action, ViewAction::None));
         assert_eq!(picker.stage, Stage::KeyEntry);
@@ -10984,7 +9149,10 @@ api_key = "fixture-moonshot-key"
         ] {
             let mut picker = ProviderPickerView::new(provider, &config);
             move_to_provider(&mut picker, provider);
-            picker.handle_key(key(KeyCode::Char('r')));
+            picker.handle_key(key(KeyCode::Char('R')));
+            if picker.stage == Stage::KeySourceChoice {
+                picker.handle_key(key(KeyCode::Enter));
+            }
 
             let rendered = render_text(&picker, 100, 20);
 
@@ -10992,10 +9160,12 @@ api_key = "fixture-moonshot-key"
                 rendered.contains("A key is already set up"),
                 "{provider:?}:\n{rendered}"
             );
-            assert!(rendered.contains("stored credential"), "{rendered}");
-            assert!(rendered.contains("replace the key"), "{rendered}");
-            assert!(rendered.contains("keep current key"), "{rendered}");
-            assert!(!rendered.contains("paste key here"), "{rendered}");
+            assert!(
+                rendered.contains("Paste a new key to replace it"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("keep the current key"), "{rendered}");
+            assert!(!rendered.contains("Paste your key here"), "{rendered}");
             assert!(!rendered.contains(secret), "{rendered}");
         }
     }
@@ -11012,7 +9182,7 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn configured_provider_footer_mentions_edit_key() {
+    fn the_hint_line_offers_to_change_a_saved_key() {
         let config =
             Config::default().with_legacy_root(Some("existing-deepseek-key".to_string()), None);
         let picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
@@ -11020,8 +9190,9 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 80, 14);
 
         assert!(rendered.contains("Enter"), "rendered: {rendered}");
-        assert!(rendered.contains("apply"));
-        assert!(rendered.contains("edit key"));
+        assert!(rendered.contains("Enter models"), "{rendered}");
+        assert!(rendered.contains("Ctrl+U use"), "{rendered}");
+        assert!(rendered.contains("R change key"), "{rendered}");
     }
 
     #[test]
@@ -11037,7 +9208,7 @@ api_key = "fixture-moonshot-key"
         }
         let action = picker.handle_key(key(KeyCode::Enter));
         match action {
-            ViewAction::EmitAndClose(ViewEvent::ProviderPickerApiKeySubmitted {
+            ViewAction::Emit(ViewEvent::ProviderPickerApiKeySubmitted {
                 identity,
                 api_key,
                 base_url,
@@ -11078,7 +9249,7 @@ api_key = "fixture-moonshot-key"
         assert!(rendered.contains("billing"), "{rendered}");
         assert!(!rendered.contains("Import Codex CLI"), "{rendered}");
         assert!(!rendered.contains("save & switch"));
-        assert!(!rendered.contains("(paste key here)"));
+        assert!(!rendered.contains("Paste your key here"));
         assert!(!rendered.contains("Credentials:"));
 
         assert!(!picker.handle_paste("codex-token"));
@@ -11166,7 +9337,7 @@ api_key = "fixture-moonshot-key"
         picker.rows[picker.selected_idx].credential_state = CredentialState::ExternalConsent;
         picker.rows[picker.selected_idx].route_ok = false;
         assert!(!picker.selected_has_key());
-        picker.handle_key(key(KeyCode::Char('e')));
+        picker.handle_key(key(KeyCode::Char('E')));
         assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
         let rendered = render_text(&picker, 100, 24);
         assert_eq!(picker.choice_row_hitboxes.borrow().len(), 1);
@@ -11262,6 +9433,37 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
+    fn mistral_account_uses_vibe_without_starting_xai_oauth_or_saving_a_key() {
+        let _env = crate::test_support::lock_test_env();
+        let _key = crate::test_support::EnvVarGuard::remove("MISTRAL_API_KEY");
+        let mut picker = ProviderPickerView::new_for_setup(
+            ProviderKind::Deepseek,
+            Some("mistral".into()),
+            &Config::default(),
+            None,
+        );
+        let rendered = words(&picker, 96, 20);
+        assert!(rendered.contains("Mistral API key"), "{rendered}");
+        assert!(
+            rendered.contains("Mistral Vibe · New session"),
+            "{rendered}"
+        );
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.stage, Stage::KeyEntry);
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.stage, Stage::SubscriptionAuthChoice);
+        picker.handle_key(key(KeyCode::Char('2')));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ExternalAgentSelected {
+                agent_id,
+                new_session: true,
+                ..
+            }) if agent_id == "mistral-vibe"
+        ));
+    }
+
+    #[test]
     fn subscription_auth_choice_keeps_api_key_device_oauth_and_external_reuse_distinct() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new_for_missing_auth(
@@ -11273,7 +9475,7 @@ api_key = "fixture-moonshot-key"
         .expect("xAI has a picker row");
         assert_eq!(picker.stage, Stage::SubscriptionAuthChoice);
 
-        let rendered = render_text(&picker, 96, 20);
+        let rendered = words(&picker, 96, 20);
         assert!(rendered.contains("xAI API key"));
         assert!(rendered.contains("Native device OAuth"));
         assert!(rendered.contains("Codewhale-owned storage"));
@@ -11291,7 +9493,7 @@ api_key = "fixture-moonshot-key"
         )
         .expect("xAI has a picker row");
         assert!(matches!(
-            external.handle_key(key(KeyCode::Char('e'))),
+            external.handle_key(key(KeyCode::Char('E'))),
             ViewAction::None
         ));
         assert_eq!(external.stage, Stage::ExternalConsentChoice);
@@ -11432,6 +9634,16 @@ api_key = "fixture-moonshot-key"
             &(config).test_identity_for_kind(ProviderKind::Xai)
         ));
 
+        let xai = config.test_identity_for_kind(ProviderKind::Xai);
+        let shown =
+            ProviderPickerView::new_showing(ProviderKind::Deepseek, &xai, &config, None).unwrap();
+        assert_eq!(shown.stage, Stage::List);
+        assert_eq!(shown.selected_provider(), ProviderKind::Xai);
+        assert!(shown.row_visible(shown.selected_idx));
+        let screen = render_text(&shown, 80, 24);
+        assert!(screen.contains("Another app's sign-in"), "{screen}");
+        assert!(screen.contains("Enter models"), "{screen}");
+
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         for provider in [ProviderKind::OpenaiCodex, ProviderKind::Xai] {
             let index = picker
@@ -11455,7 +9667,17 @@ api_key = "fixture-moonshot-key"
             );
             assert!(!row.readiness.can_attempt());
             picker.selected_idx = index;
-            let visible = render_text(&picker, 140, 32);
+            let visible = format!("{}\n{}", render_text(&picker, 140, 32), details(&picker));
+            let (hint, said) = if provider == ProviderKind::OpenaiCodex {
+                ("sign in", "needs")
+            } else {
+                ("another app's sign-in", "Uses a sign-in from another app.")
+            };
+            assert_eq!(
+                row.list_row_hint(Locale::En, ProviderListView::Configured),
+                hint
+            );
+            assert!(visible.contains(said), "{visible}");
             assert!(visible.contains("External: access=read_only"), "{visible}");
             // #5772: the row names the owning CLI but never the file path —
             // the exact path is disclosed only inside the explicit reuse
@@ -11488,14 +9710,14 @@ api_key = "fixture-moonshot-key"
                     "selecting {provider:?} should activate the consented route before checking it"
                 );
                 assert!(
-                    matches!(picker.handle_key(key(KeyCode::Enter)), ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity: selected, .. }) if selected.provider == provider)
+                    matches!(picker.handle_key(key(KeyCode::Enter)), ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity: selected, .. }) if selected.provider == provider)
                 );
             }
         }
         // #5772: revocation requires its own confirmation and clears only
         // Codewhale-owned consent state.
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('x'))),
+            picker.handle_key(key(KeyCode::Char('X'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::ExternalConsentRevokeConfirm);
@@ -11516,7 +9738,7 @@ api_key = "fixture-moonshot-key"
         // means the step the user actually came from (#5772).
         assert_eq!(picker.stage, Stage::List);
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('x'))),
+            picker.handle_key(key(KeyCode::Char('X'))),
             ViewAction::None
         ));
         assert!(matches!(
@@ -11733,7 +9955,7 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
 
         assert!(matches!(
-            picker.handle_key(key(KeyCode::Char('x'))),
+            picker.handle_key(key(KeyCode::Char('X'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::ExternalConsentRevokeConfirm);
@@ -11872,7 +10094,7 @@ api_key = "fixture-moonshot-key"
     fn key_entry_esc_returns_to_list_without_emitting() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
-        move_to_provider(&mut picker, ProviderKind::Openrouter);
+        move_to_provider(&mut picker, ProviderKind::Novita);
         picker.handle_key(key(KeyCode::Enter));
         assert_eq!(picker.stage, Stage::KeyEntry);
         picker.handle_key(key(KeyCode::Char('a')));
@@ -11897,7 +10119,7 @@ api_key = "fixture-moonshot-key"
     fn key_entry_strips_whitespace_chars() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
-        move_to_provider(&mut picker, ProviderKind::Openrouter);
+        move_to_provider(&mut picker, ProviderKind::Novita);
         picker.handle_key(key(KeyCode::Enter));
         assert_eq!(picker.stage, Stage::KeyEntry);
         for c in "abc def".chars() {
@@ -11914,8 +10136,12 @@ api_key = "fixture-moonshot-key"
 
         let rendered = render_text(&picker, 80, 12);
 
-        assert!(rendered.contains("Ollama"));
-        assert!(!rendered.contains("★ DeepSeek"));
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.contains('▌') && line.contains("Ollama")),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -11930,23 +10156,33 @@ api_key = "fixture-moonshot-key"
 
         let rendered = render_text(&picker, 80, 12);
 
-        assert!(rendered.contains("★ Ollama"));
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.contains('▌') && line.contains("Ollama")),
+            "{rendered}"
+        );
     }
 
     #[test]
-    fn provider_detail_badge_and_category_use_the_selected_locale() {
+    fn list_state_and_details_use_the_selected_locale() {
         let config = Config::default();
         let mut picker =
             ProviderPickerView::new(ProviderKind::Deepseek, &config).with_locale(Locale::ZhHans);
         picker.toggle_view();
 
-        let rendered = render_text(&picker, 140, 26);
-        let compact = rendered.split_whitespace().collect::<String>();
-        assert!(compact.contains("活动中·直连"), "{rendered}");
+        let compact = |text: String| text.split_whitespace().collect::<String>();
+        let rendered = compact(render_text(&picker, 140, 26));
+        let state = compact(picker.tr(MessageId::ProviderRowAddKey).into_owned());
+        assert!(rendered.contains(&state), "{rendered}");
+        let content = compact(details(&picker));
+        assert!(content.contains("直连"), "{content}");
     }
 
     #[test]
-    fn tall_catalog_render_shows_selected_provider_details() {
+    fn the_full_catalog_says_what_the_highlighted_provider_needs() {
+        let _lock = crate::test_support::lock_test_env();
+        let _key = crate::test_support::EnvVarGuard::remove("DEEPSEEK_API_KEY");
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         // "All providers" means the full catalog (#3830), not just configured.
@@ -11954,9 +10190,9 @@ api_key = "fixture-moonshot-key"
 
         let rendered = render_text(&picker, 80, 23);
 
-        assert!(rendered.contains("★ DeepSeek"));
-        assert!(rendered.contains(picker.tr(MessageId::CtxMenuOpenDetails).as_ref()));
-        assert!(rendered.contains("Model:"));
+        assert!(rendered.contains("DeepSeek needs a key."), "{rendered}");
+        assert!(rendered.contains("Suggested"), "{rendered}");
+        assert!(details(&picker).contains("Default model:"));
     }
 
     /// The four terminal sizes the v0.8.66 modal blocker (#3732) requires every
@@ -12000,24 +10236,15 @@ api_key = "fixture-moonshot-key"
             let text = rows.join("\n");
 
             // Footer keeps every action (it wraps instead of clipping).
-            for label in ["move", "search", "edit key", "models", "cancel"] {
+            for label in ["Enter", "models", "? more keys", "Esc back"] {
                 assert!(text.contains(label), "{w}x{h}: missing '{label}' hint");
             }
-            // The Enter action label is dynamic (apply vs set key); one shows.
+            let window = stack.top_occupied_region(area).expect("open window");
             assert!(
-                text.contains("apply") || text.contains("set key"),
-                "{w}x{h}: missing Enter action label"
-            );
-            // Composited frame is fully opaque: no sentinel survives and the
-            // center cell carries the modal ink background.
-            assert!(
-                !text.contains(SENTINEL),
+                window
+                    .positions()
+                    .all(|position| buf[position].symbol() != SENTINEL),
                 "{w}x{h}: background bleed-through into modal surface"
-            );
-            assert_eq!(
-                buf[(w / 2, h / 2)].bg,
-                palette::WHALE_BG,
-                "{w}x{h}: modal interior must be opaque"
             );
             // No row exceeds the frame width (no horizontal overflow).
             for (y, row) in rows.iter().enumerate() {
@@ -12030,7 +10257,7 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn selected_provider_row_uses_strong_highlight() {
+    fn the_selected_provider_has_a_marker_and_a_continuous_band() {
         let config = Config::default();
         let picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         let area = Rect::new(0, 0, 80, 20);
@@ -12038,21 +10265,22 @@ api_key = "fixture-moonshot-key"
 
         picker.render(area, &mut buf);
 
-        let highlighted_cells = area
-            .positions()
-            .filter(|position| {
-                let cell = &buf[*position];
-                cell.bg == palette::SELECTION_BG
-            })
+        let selected = picker
+            .list_row_hitboxes
+            .borrow()
+            .iter()
+            .find_map(|(rect, idx)| (*idx == picker.selected_idx).then_some(*rect))
+            .expect("selected row");
+        assert_eq!(buf[(selected.x, selected.y)].symbol(), "▌");
+        let ground = buf[(selected.x - 1, selected.y)].bg;
+        let band = (selected.x..selected.right())
+            .filter(|x| buf[(*x, selected.y)].bg != ground)
             .count();
-        assert!(
-            highlighted_cells >= 32,
-            "selected provider row should use a visible continuous highlight"
-        );
+        assert!(band >= 32, "{band} highlighted cells");
     }
 
     #[test]
-    fn search_footer_shows_two_stage_esc_as_a_single_hint() {
+    fn escape_clears_a_search_before_it_leaves() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         picker.query = "deep".to_string();
@@ -12065,13 +10293,18 @@ api_key = "fixture-moonshot-key"
             .positions()
             .map(|position| buf[position].symbol())
             .collect::<String>();
-        // The key appears once, with both stages spelled out in its label.
         assert_eq!(
             text.matches(" Esc ").count(),
             1,
             "search footer must not duplicate the Esc key: {text}"
         );
-        assert!(text.contains("clear / cancel"), "{text}");
+        assert!(text.contains("Esc clear search"), "{text}");
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Esc)),
+            ViewAction::None
+        ));
+        assert!(picker.query.is_empty());
+        assert!(render_text(&picker, 100, 24).contains("Esc back"));
     }
 
     #[test]
@@ -12079,7 +10312,7 @@ api_key = "fixture-moonshot-key"
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         // Browse full catalog and move highlight.
-        picker.handle_key(key(KeyCode::Char('a')));
+        picker.handle_key(key(KeyCode::Char('A')));
         picker.handle_key(key(KeyCode::Down));
         let remembered_id = picker.rows[picker.selected_idx].provider_id.clone();
         let action = picker.handle_key(key(KeyCode::Esc));
@@ -12120,7 +10353,7 @@ api_key = "fixture-moonshot-key"
         let view = ProviderListView::Catalog;
 
         for row in &picker.rows {
-            assert_eq!(row.query_match_rank("", view), Some(0));
+            assert_eq!(row.query_match_rank("", Locale::En, view), Some(0));
         }
 
         let cases: &[(&str, ProviderKind)] = &[
@@ -12131,6 +10364,8 @@ api_key = "fixture-moonshot-key"
             ("gemini", ProviderKind::Google),
             ("grok", ProviderKind::Xai),
             ("kimi", ProviderKind::Moonshot),
+            ("vibe", ProviderKind::Mistral),
+            ("mistral vibe", ProviderKind::Mistral),
             ("glm", ProviderKind::Zai),
             ("zai", ProviderKind::Zai),
             ("qwen", ProviderKind::ModelstudioTokenPlan),
@@ -12143,7 +10378,7 @@ api_key = "fixture-moonshot-key"
                 .find(|row| row.provider == expected_provider)
                 .expect("expected provider row");
             assert!(
-                matched.matches_query(query, view),
+                matched.matches_query(query, Locale::En, view),
                 "query `{query}` must match {expected_provider:?}"
             );
         }
@@ -12153,23 +10388,22 @@ api_key = "fixture-moonshot-key"
             .iter()
             .find(|row| row.provider == ProviderKind::ModelstudioTokenPlan)
             .expect("modelstudio row");
-        assert!(modelstudio.matches_query("qwen studio", view));
-        assert!(!modelstudio.matches_query("qwen nonexistent", view));
+        assert!(modelstudio.matches_query("qwen studio", Locale::En, view));
+        assert!(!modelstudio.matches_query("qwen nonexistent", Locale::En, view));
 
         let anthropic = picker
             .rows
             .iter()
             .find(|row| row.provider == ProviderKind::Anthropic)
             .expect("anthropic row");
-        assert!(anthropic.matches_query("claude anthropic", view));
-        assert!(!anthropic.matches_query("claude grok", view));
+        assert!(anthropic.matches_query("claude anthropic", Locale::En, view));
+        assert!(!anthropic.matches_query("claude grok", Locale::En, view));
     }
 
     #[test]
     fn provider_search_header_shows_live_match_count() {
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
-        let total = picker.rows.len();
         picker.update_query("grok".to_string());
         let matched = picker.filtered_rows().len();
         assert!(matched >= 1);
@@ -12181,7 +10415,7 @@ api_key = "fixture-moonshot-key"
             .positions()
             .map(|position| buf[position].symbol())
             .collect::<String>();
-        let expected_count = format!("({matched} of {total})");
+        let expected_count = format!("{matched} found");
         assert!(
             text.contains(&expected_count),
             "expected `{expected_count}` in rendered search header: {text}"
@@ -12199,6 +10433,217 @@ api_key = "fixture-moonshot-key"
         picker.search_mode = true;
         assert!(picker.handle_paste("anthropic\r\n"));
         assert_eq!(picker.query, "anthropic");
+    }
+
+    fn everyday_picker_with_saved_key() -> ProviderPickerView {
+        let config =
+            Config::default().with_legacy_root(Some("existing-deepseek-key".to_string()), None);
+        ProviderPickerView::new(ProviderKind::Deepseek, &config)
+    }
+
+    #[test]
+    fn letter_shortcuts_work_with_shift_in_every_view() {
+        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
+            for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+                let mut picker = everyday_picker_with_saved_key();
+                if view == ProviderListView::Catalog {
+                    picker.toggle_view();
+                }
+                let code = 'M';
+                let action = picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
+                assert!(
+                    !matches!(action, ViewAction::None) || picker.stage == Stage::ModelPick,
+                    "M must open the models in {view:?}: {action:?}"
+                );
+                assert!(picker.query.is_empty(), "{}", picker.query);
+
+                let mut picker = everyday_picker_with_saved_key();
+                if view == ProviderListView::Catalog {
+                    picker.toggle_view();
+                }
+                let code = 'R';
+                picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
+                assert_eq!(picker.stage, Stage::KeyEntry, "R in {view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_listed_provider_key_does_what_pressing_it_in_the_list_does() {
+        let _lock = crate::test_support::lock_test_env();
+        let state = |picker: &ProviderPickerView, action: ViewAction| {
+            format!(
+                "{action:?} {:?} {:?} {:?} {} {}",
+                picker.stage,
+                picker.view,
+                picker.selected_idx,
+                picker.search_mode,
+                picker.show_all_providers
+            )
+        };
+        let fresh = |view| {
+            let mut picker = everyday_picker_with_saved_key();
+            if view == ProviderListView::Catalog {
+                picker.toggle_view();
+            }
+            picker
+        };
+        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
+            let count = fresh(view).list_key_rows().len();
+            assert!(count >= 9, "{count}");
+            for index in 0..count {
+                let mut direct = fresh(view);
+                let pressed = direct.list_key_rows()[index].key;
+                let action = direct.handle_key(pressed);
+                let expected = state(&direct, action);
+                let untouched = fresh(view);
+                assert_ne!(
+                    expected,
+                    state(&untouched, ViewAction::None),
+                    "{pressed:?} is listed in {view:?} and does nothing"
+                );
+                let mut listed = fresh(view);
+                listed.handle_key(key(KeyCode::Char('?')));
+                for _ in 0..index {
+                    listed.handle_key(key(KeyCode::Down));
+                }
+                let action = listed.handle_key(key(KeyCode::Enter));
+                assert_eq!(state(&listed, action), expected, "{pressed:?} in {view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_tab_fits_at_60_columns_in_every_language() {
+        for &locale in Locale::shipped() {
+            let mut picker = everyday_picker_with_saved_key();
+            picker.locale = locale;
+            let screen = render_text(&picker, 60, 20).replace(' ', "");
+            for id in [
+                MessageId::ProviderTabConnected,
+                MessageId::ProviderTabAll,
+                MessageId::ProviderTabLocal,
+            ] {
+                let tab = tr(locale, id).replace(' ', "");
+                assert!(screen.contains(&tab), "{locale:?} {tab}: {screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn pasting_into_a_search_closes_the_key_list() {
+        let mut picker = everyday_picker_with_saved_key();
+        picker.handle_key(key(KeyCode::Char('/')));
+        picker.handle_key(key(KeyCode::Char('d')));
+        picker.handle_key(key(KeyCode::Char('？')));
+        let open = render_text(&picker, 80, 24);
+        assert!(open.contains("Ctrl+T"), "{open}");
+        assert!(picker.handle_paste("eep"));
+        let closed = render_text(&picker, 80, 24);
+        assert!(!closed.contains("Ctrl+T"), "{closed}");
+        assert_eq!(picker.query, "deep");
+    }
+
+    #[test]
+    fn the_key_list_is_clickable_and_escape_returns_to_the_providers() {
+        let mut picker = everyday_picker_with_saved_key();
+        render_text(&picker, 80, 24);
+        picker.handle_key(key(KeyCode::Char('?')));
+        let screen = render_text(&picker, 80, 24);
+        for shown in ["Alt+V", "Ctrl+T", "M ", "R ", "A ", "L ", "C "] {
+            let shown = crate::tui::shell_key_routing::display_chord(shown);
+            assert!(screen.contains(shown.as_ref()), "{shown}: {screen}");
+        }
+        let models = picker
+            .list_key_rows()
+            .iter()
+            .position(|row| row.key.code == KeyCode::Char('M'))
+            .unwrap();
+        let hit = picker.list_screen.hit_for_key(models).expect("models key");
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.x,
+            row: hit.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(!render_text(&picker, 80, 24).contains("Ctrl+T"));
+
+        let mut picker = everyday_picker_with_saved_key();
+        picker.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Esc)),
+            ViewAction::None
+        ));
+        assert!(render_text(&picker, 80, 24).contains("? more keys"));
+    }
+
+    #[test]
+    fn connect_another_provider_opens_the_full_list_by_key_and_by_mouse() {
+        let mut picker = everyday_picker_with_saved_key();
+        let screen = render_text(&picker, 80, 24);
+        assert!(screen.contains("Connect another provider"), "{screen}");
+        picker.handle_key(key(KeyCode::End));
+        assert!(picker.on_last_row());
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.view, ProviderListView::Catalog);
+        assert_eq!(picker.stage, Stage::List);
+
+        let mut picker = everyday_picker_with_saved_key();
+        render_text(&picker, 80, 24);
+        let hit = (*picker.toggle_row_hitbox.borrow()).expect("clickable row");
+        for _ in 0..2 {
+            picker.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: hit.x,
+                row: hit.y,
+                modifiers: KeyModifiers::NONE,
+            });
+            if picker.view == ProviderListView::Catalog {
+                break;
+            }
+        }
+        assert_eq!(picker.view, ProviderListView::Catalog);
+    }
+
+    #[test]
+    fn an_unchecked_key_is_never_called_ready_or_accepted() {
+        let mut picker = everyday_picker_with_saved_key();
+        let idx = picker.selected_idx;
+        for (readiness, said) in [
+            (
+                ResolvedProviderReadiness::SavedUnchecked,
+                "The connection has not been checked yet.",
+            ),
+            (
+                ResolvedProviderReadiness::LocalUnchecked,
+                "The connection has not been checked yet.",
+            ),
+            (
+                ResolvedProviderReadiness::ConnectionCheckedModelUnchecked,
+                "the model has not been tried yet",
+            ),
+        ] {
+            picker.rows[idx].readiness = readiness.clone();
+            let screen = words(&picker, 100, 30);
+            assert!(screen.contains(said), "{readiness:?}: {screen}");
+            for claim in ["ready", "accepted", "works", "worked"] {
+                assert!(
+                    !screen.to_lowercase().contains(claim),
+                    "{claim} for {readiness:?}: {screen}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_everyday_list_shows_at_least_ten_providers_in_a_small_terminal() {
+        let mut picker = everyday_picker_with_saved_key();
+        picker.toggle_view();
+        for (width, height, least) in [(60, 20, 6), (80, 24, 10), (120, 36, 18)] {
+            render_text(&picker, width, height);
+            let shown = picker.list_row_hitboxes.borrow().len();
+            assert!(shown >= least, "{shown} providers at {width}x{height}");
+        }
     }
 
     #[test]
@@ -12263,6 +10708,85 @@ api_key = "fixture-moonshot-key"
         assert!(
             cols.iter().all(|&col| col == cols[0]),
             "custom provider form values drifted under zh-Hans labels: {cols:?}"
+        );
+    }
+    #[test]
+    fn provider_names_filter_without_triggering_shortcuts() {
+        for word in [
+            "claude",
+            "deepseek",
+            "anthropic",
+            "mistral",
+            "local",
+            "codex",
+            "xai",
+            "replicate",
+            "individual",
+        ] {
+            let mut picker = everyday_picker_with_saved_key();
+            for ch in word.chars() {
+                assert!(matches!(
+                    picker.handle_key(key(KeyCode::Char(ch))),
+                    ViewAction::None
+                ));
+            }
+            assert_eq!(picker.stage, Stage::List);
+            assert_eq!(picker.query, word);
+        }
+        let mut picker = everyday_picker_with_saved_key();
+        picker.handle_key(key(KeyCode::Char('/')));
+        for ch in "MISTRAL".chars() {
+            picker.handle_key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(picker.query, "MISTRAL");
+    }
+
+    #[test]
+    fn filtered_provider_opens_models_or_switches_directly() {
+        let mut picker = everyday_picker_with_saved_key();
+        let original = picker.selected_idx;
+        picker.handle_paste("OPEN");
+        assert_eq!(picker.visible_indices().first(), Some(&picker.selected_idx));
+        picker.handle_key(key(KeyCode::End));
+        assert_eq!(picker.visible_indices().last(), Some(&picker.selected_idx));
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.selected_idx, original);
+        picker.handle_paste("DeepSeek");
+        assert!(
+            matches!(picker.handle_key(key(KeyCode::Enter)),ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels {identity}) if identity.provider==ProviderKind::Deepseek)
+        );
+        let mut picker = everyday_picker_with_saved_key();
+        picker.handle_paste("DeepSeek");
+        assert!(
+            matches!(picker.handle_key(ctrl(KeyCode::Char('u'))),ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied {identity}) if identity.provider==ProviderKind::Deepseek)
+        );
+    }
+
+    #[test]
+    fn model_search_preserves_pending_credentials_and_confirms_only_visible_models() {
+        let mut picker = everyday_picker_with_saved_key();
+        picker.stage = Stage::ModelPick;
+        picker.pending_api_key = Some("unsaved-test-key".into());
+        picker.model_options = vec!["alpha".into(), "coder-large".into(), "CODER-small".into()];
+        picker.select_verified_model(Some("alpha"), None, true);
+        picker.handle_paste("coder");
+        assert_eq!(picker.selected_model.as_deref(), Some("coder-large"));
+        picker.handle_key(key(KeyCode::End));
+        assert_eq!(picker.selected_model.as_deref(), Some("CODER-small"));
+        picker.handle_key(key(KeyCode::Char('z')));
+        assert!(picker.selected_model.is_none());
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::None
+        ));
+        assert!(!render_text(&picker, 100, 24).contains("unsaved-test-key"));
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.stage, Stage::ModelPick);
+        assert_eq!(picker.selected_model.as_deref(), Some("alpha"));
+        assert_eq!(picker.pending_api_key.as_deref(), Some("unsaved-test-key"));
+        picker.handle_paste("small coder");
+        assert!(
+            matches!(picker.handle_key(key(KeyCode::Enter)),ViewAction::EmitAndClose(ViewEvent::ProviderPickerSetupConfirmed {api_key,model,..}) if api_key=="unsaved-test-key" && model=="CODER-small")
         );
     }
 }

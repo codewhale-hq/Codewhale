@@ -248,6 +248,7 @@ pub struct UserInputView {
     option_hitboxes: RefCell<Vec<Rect>>,
     answerable_since: Cell<Option<Instant>>,
     last_key_at: Cell<Option<Instant>>,
+    guarded: bool,
 }
 
 #[cfg(test)]
@@ -306,7 +307,22 @@ impl UserInputView {
             option_hitboxes: RefCell::new(Vec::new()),
             answerable_since: Cell::new(None),
             last_key_at: Cell::new(None),
+            guarded: false,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn guarded(mut self) -> Self {
+        self.guarded = true;
+        self
+    }
+
+    fn typed_before_it_was_read(&self, key: KeyEvent) -> bool {
+        if !self.guarded || !matches!(key.code, KeyCode::Enter | KeyCode::Char(_)) {
+            return false;
+        }
+        let now = Instant::now();
+        !self.purge_answer_armed(now, self.last_key_at.replace(Some(now)))
     }
 
     fn current_question(&self) -> &UserInputQuestion {
@@ -481,6 +497,18 @@ impl UserInputView {
 
     /// Content-line range that must stay on screen: the highlighted option,
     /// or the typed custom-response row while editing it.
+    fn sheet_lines(&self, width: u16) -> usize {
+        let width = usize::from(
+            modal_block("")
+                .inner(Rect::new(0, 0, width, 9))
+                .width
+                .max(1),
+        );
+        let question = [Line::from(self.current_question().question.clone())];
+        let (.., rows, _, _) = PagerRows::line_range(&question, width, 0, 0);
+        self.content_line_count() + rows.saturating_sub(1)
+    }
+
     fn focused_line_range(&self) -> (usize, usize) {
         if self.mode == InputMode::OtherInput {
             let start = self.content_line_count().saturating_sub(4);
@@ -733,6 +761,12 @@ impl ModalView for UserInputView {
         {
             return action;
         }
+        if self.typed_before_it_was_read(key) {
+            return ViewAction::Emit(ViewEvent::StatusToast {
+                message: tr(self.locale, MessageId::ApprovalEnterIgnored).into_owned(),
+                level: crate::tui::app::StatusToastLevel::Info,
+            });
+        }
         if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
             let stride = self.page_rows.get().saturating_sub(1).max(1);
             let offset = self.scroll_offset.get();
@@ -981,7 +1015,7 @@ impl ModalView for UserInputView {
             }
         }
 
-        let popup_area = sheet_rect(area, self.content_line_count());
+        let popup_area = sheet_rect(area, self.sheet_lines(area.width));
         let inner_h = popup_area.height.saturating_sub(4) as usize;
         let width = modal_block(&header).inner(popup_area).width.max(1);
         let (start, end) = self.focused_line_range();
@@ -1039,7 +1073,7 @@ impl ModalView for UserInputView {
     fn occupied_region(&self, area: Rect) -> Rect {
         // Bottom sheet plus the one-cell drop shadow `render_modal_surface`
         // draws at +1/+1. Transcript above the sheet stays undimmed.
-        let popup = sheet_rect(area, self.content_line_count());
+        let popup = sheet_rect(area, self.sheet_lines(area.width));
         Rect {
             x: popup.x,
             y: popup.y,

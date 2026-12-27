@@ -4,8 +4,10 @@ export const ROW_LIMIT = 10_001;
 
 const DATASET = "codewhale_telemetry";
 
-export function tableName(source: SqlRunner["source"]): string {
-  return source === "binding" ? `events.analyticsEngine."${DATASET}"` : DATASET;
+export const HEALTH_DATASET = "codewhale_telemetry_health";
+
+export function tableName(source: SqlRunner["source"], dataset: string = DATASET): string {
+  return source === "binding" ? `events.analyticsEngine."${dataset}"` : dataset;
 }
 
 export function createRunner(env: Env, fetchImpl: typeof fetch = fetch): SqlRunner | null {

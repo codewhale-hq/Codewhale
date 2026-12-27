@@ -197,11 +197,11 @@ pub struct FleetSetupSnapshot {
     /// file lives and the route it pins, so reopening a saved profile from
     /// `/fleet` starts from what is on disk instead of the wizard defaults.
     roster_details: Vec<RosterMemberDetail>,
-    /// Whether project-scope profiles are enabled for this launch
-    /// (`--no-project-config` disables them). When false, "This project" is
-    /// offered disabled with that reason instead of writing a file nothing
-    /// will load.
-    project_profiles_enabled: bool,
+    /// Why project-scope profiles would not load here
+    /// (`--no-project-config`, or an untrusted folder). When set, "This
+    /// project" is offered disabled with that reason instead of writing a
+    /// file nothing will load.
+    project_profiles_blocked: Option<MessageId>,
     /// Resolved personal profile directory (`$CODEWHALE_HOME/agents`), or the
     /// reason it could not be resolved. Captured once at snapshot time so the
     /// wizard never re-reads the environment while painting and tests can
@@ -332,8 +332,9 @@ impl FleetSetupSnapshot {
             ),
             roster_members,
             roster_details,
-            project_profiles_enabled:
-                codewhale_engine::fleet::roster::project_agent_profiles_enabled(),
+            project_profiles_blocked: crate::agent_profiles::project_destination_block(
+                &app.workspace,
+            ),
             personal_profile_dir: codewhale_engine::fleet::profile::personal_agent_profile_dir()
                 .map_err(|err| format!("{err:#}")),
             available_models: cross_provider_model_routes(config, identity, &app.provider_health),
@@ -989,6 +990,15 @@ impl FleetSetupView {
         ) {
             return Err("The selected team changed. Reopen Fleet before saving.".into());
         }
+        if !self.scope_decided || !self.selected_destination_available() {
+            return Err("Choose an available save destination first.".into());
+        }
+        if self.profile_scope == FleetProfileScope::Project
+            && let Some(refusal) =
+                crate::agent_profiles::project_save_refusal(&app.workspace, app.ui_locale)
+        {
+            return Err(refusal);
+        }
         let roster = codewhale_engine::fleet::identity::load_effective_roster(
             &config.fleet_config(),
             &app.workspace,
@@ -1002,14 +1012,6 @@ impl FleetSetupView {
             return Err(
                 "This role changed while you were choosing. Reopen Fleet before saving.".into(),
             );
-        }
-        if !self.scope_decided || !self.selected_destination_available() {
-            return Err("Choose an available save destination first.".into());
-        }
-        if self.profile_scope == FleetProfileScope::Project
-            && !codewhale_engine::fleet::roster::project_agent_profiles_enabled()
-        {
-            return Err("Project profiles are disabled for this launch.".into());
         }
         if let Some(provider) = assignment.provider.as_deref()
             && let Some(reason) = crate::commands::fleet_provider_rejection(app, config, provider)
@@ -1741,7 +1743,7 @@ impl FleetSetupView {
                 &self.snapshot.workspace,
                 &self.snapshot.personal_profile_dir,
                 file,
-                self.snapshot.project_profiles_enabled,
+                self.snapshot.project_profiles_blocked,
                 self.snapshot.locale,
             )
         });
@@ -3094,7 +3096,7 @@ fn destination_status(
     workspace: &Path,
     personal_dir: &Result<PathBuf, String>,
     file_name: &str,
-    project_profiles_enabled: bool,
+    project_profiles_blocked: Option<MessageId>,
     locale: codewhale_localization::Locale,
 ) -> DestinationStatus {
     let dir: Result<PathBuf, String> = match scope {
@@ -3110,20 +3112,14 @@ fn destination_status(
             Some(tr(locale, MessageId::FleetDestReasonHomeUnavailable).replace("{error}", &err)),
         ),
     };
-    if unavailable_reason.is_none() {
-        match scope {
-            FleetProfileScope::Project => {
-                if !project_profiles_enabled {
-                    unavailable_reason =
-                        Some(tr(locale, MessageId::FleetDestReasonNoProjectConfig).into_owned());
-                } else if !workspace.is_dir() {
-                    unavailable_reason = Some(
-                        tr(locale, MessageId::FleetDestReasonWorkspaceMissing)
-                            .replace("{path}", &workspace.display().to_string()),
-                    );
-                }
-            }
-            FleetProfileScope::Personal => {}
+    if unavailable_reason.is_none() && scope == FleetProfileScope::Project {
+        if let Some(reason) = project_profiles_blocked {
+            unavailable_reason = Some(tr(locale, reason).into_owned());
+        } else if !workspace.is_dir() {
+            unavailable_reason = Some(
+                tr(locale, MessageId::FleetDestReasonWorkspaceMissing)
+                    .replace("{path}", &workspace.display().to_string()),
+            );
         }
     }
     if unavailable_reason.is_none()
@@ -3182,6 +3178,7 @@ mod tests {
     use crate::tui::views::ViewStack;
     use crossterm::event::KeyModifiers;
     use unicode_width::UnicodeWidthStr;
+    mod folder_trust;
 
     const BLOCKER_SIZES: [(u16, u16); 5] = [(80, 24), (89, 50), (100, 30), (120, 32), (160, 40)];
 
@@ -3189,6 +3186,7 @@ mod tests {
     fn role_assignment_preserves_profile_fields_and_rejects_stale_source() {
         let _env = crate::test_support::lock_test_env();
         let workspace = tempfile::tempdir().unwrap();
+        crate::test_support::trust_workspace(workspace.path());
         let directory = workspace
             .path()
             .join(codewhale_engine::fleet::profile::WORKSPACE_AGENT_PROFILE_DIR);
@@ -3292,6 +3290,7 @@ approval_required = true
     fn builtin_role_assignment_requires_destination_and_rejects_new_override() {
         let _env = crate::test_support::lock_test_env();
         let workspace = tempfile::tempdir().unwrap();
+        crate::test_support::trust_workspace(workspace.path());
         let config = Config::default();
         let app = App::new(
             crate::tui::test_support::test_tui_options(workspace.path()),
@@ -3335,7 +3334,7 @@ approval_required = true
                 .map(|member| (member.id.to_lowercase(), member.origin.to_string()))
                 .collect(),
             roster_details: Vec::new(),
-            project_profiles_enabled: true,
+            project_profiles_blocked: None,
             personal_profile_dir: Ok(test_personal_dir()),
             available_models: vec![
                 (
@@ -3671,7 +3670,7 @@ approval_required = true
     fn project_destination_is_disabled_with_a_reason_and_never_falls_back() {
         let temp = tempfile::tempdir().expect("temp workspace");
         let mut view = FleetSetupView::from_snapshot(FleetSetupSnapshot {
-            project_profiles_enabled: false,
+            project_profiles_blocked: Some(MessageId::FleetDestReasonNoProjectConfig),
             ..workspace_snapshot(temp.path())
         });
         view.handle_key(key(KeyCode::Enter));
@@ -4535,7 +4534,7 @@ approval_required = true
             temp.path(),
             &personal,
             "reviewer.toml",
-            true,
+            None,
             codewhale_localization::Locale::En,
         );
         assert_eq!(
@@ -4554,7 +4553,7 @@ approval_required = true
             temp.path(),
             &personal,
             "reviewer.toml",
-            true,
+            None,
             codewhale_localization::Locale::En,
         );
         assert!(
@@ -4567,7 +4566,7 @@ approval_required = true
             temp.path(),
             &personal,
             "reviewer.toml",
-            false,
+            Some(MessageId::FleetDestReasonNoProjectConfig),
             codewhale_localization::Locale::En,
         );
         assert!(
@@ -4583,7 +4582,7 @@ approval_required = true
             &temp.path().join("does-not-exist"),
             &personal,
             "reviewer.toml",
-            true,
+            None,
             codewhale_localization::Locale::En,
         );
         assert!(missing.unavailable_reason.is_some(), "{missing:?}");

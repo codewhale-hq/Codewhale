@@ -258,7 +258,7 @@ fn run_exec(
     )
     .unwrap();
     let mut command = Command::new(crate::binary::codewhale());
-    command.env_clear();
+    command.env_clear().env("CODEWHALE_TELEMETRY", "0");
     for key in [
         "PATH",
         "PATHEXT",

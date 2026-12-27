@@ -55,6 +55,7 @@ pub struct RouteUsageIndex {
     /// Routes already counted by [`Self::record`] in this live session, so
     /// switching A → B → A counts A once.
     live: HashSet<RouteKey>,
+    answered: HashSet<String>,
 }
 
 /// Shared between the startup builder thread and the UI.
@@ -67,6 +68,15 @@ impl RouteUsageIndex {
         let cutoff = now - Duration::days(WINDOW_DAYS);
         let mut index = Self::default();
         for session in sessions {
+            let receipts: Vec<_> = session
+                .cost
+                .route_receipts
+                .iter()
+                .filter_map(|receipt| parse_route_receipt(receipt))
+                .collect();
+            index
+                .answered
+                .extend(receipts.iter().map(|(identity, _)| identity.clone()));
             if session.archived || session.updated_at < cutoff {
                 continue;
             }
@@ -78,11 +88,7 @@ impl RouteUsageIndex {
                 .filter(|id| !id.is_empty())
                 .unwrap_or(session.model_provider.trim());
             routes.insert((identity.to_string(), session.model.trim().to_string()));
-            for receipt in &session.cost.route_receipts {
-                if let Some(route) = parse_route_receipt(receipt) {
-                    routes.insert(route);
-                }
-            }
+            routes.extend(receipts);
             // One session counts once per route, however many receipts or
             // spellings name it.
             let mut seen = BTreeSet::new();
@@ -128,6 +134,7 @@ impl RouteUsageIndex {
     /// Fold a freshly built index into this one, keeping in-session records
     /// made while the builder was still reading.
     pub fn merge(&mut self, other: Self) {
+        self.answered.extend(other.answered);
         for usage in other.entries.into_values() {
             self.add(
                 &usage.identity,
@@ -179,6 +186,10 @@ impl RouteUsageIndex {
         self.entries
             .values()
             .any(|usage| usage.identity == identity && usage.last_used >= cutoff)
+    }
+
+    pub fn has_answered(&self, identity: &str) -> bool {
+        self.answered.contains(identity)
     }
 }
 
@@ -352,6 +363,15 @@ mod tests {
         ] {
             metadata.cost.route_receipts.insert(receipt.to_string());
         }
+        let mut archived = metadata.clone();
+        archived.archived = true;
+        let past = RouteUsageIndex::from_sessions(&[archived], now);
+        assert!(past.has_answered("deepseek"));
+        assert!(past.ranked(now).is_empty());
+        let unanswered = session("deepseek", None, "deepseek-flash", 0, now);
+        let unanswered = RouteUsageIndex::from_sessions(&[unanswered], now);
+        assert!(!unanswered.has_answered("deepseek"));
+
         let index = RouteUsageIndex::from_sessions(&[metadata], now);
         let sessions = |identity: &str, model: &str| {
             index

@@ -1,15 +1,17 @@
 use super::*;
-use crate::models_dev_live::spawn_background_refresh_if_enabled;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
-use codewhale_runtime::active_workshop::install_active_workshop;
+
 mod agent_mail;
+pub(super) mod ask_ceiling;
 pub mod child_outcome;
 mod delegated_worker;
 pub(super) mod external_agent;
 pub mod history;
+mod managed_policy;
 mod native_fleet;
 mod permission_rules;
 mod refused_turn;
+mod session_coordination;
 mod session_cost;
 #[cfg(test)]
 mod session_key_admission;
@@ -25,6 +27,8 @@ pub(super) use agent_mail::agent_mail_workspace_id;
 pub(super) use agent_mail::{
     agent_mail_looks_like_raw_transcript, agent_mail_token_is_credential, sanitize_agent_mail_text,
 };
+pub use managed_policy::ManagedPolicyRefusal;
+use managed_policy::{HeldNote, requested_policy, saved_policy};
 pub use permission_rules::{
     PermissionRuleView, PermissionRulesListing, PermissionRulesUnavailable, StalePermissionToken,
     StandingGrantView, StandingGrantsListing, StandingRuleIneligible,
@@ -1687,6 +1691,10 @@ pub struct StartTurnRequest {
     pub model_provider_id: Option<String>,
     #[serde(skip)]
     pub user_command: Option<Result<crate::command_catalog::ExpandedUserCommand, String>>,
+    #[serde(skip)]
+    pub ask_ceiling: bool,
+    #[serde(skip)]
+    pub shared_control: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -3146,6 +3154,7 @@ pub(super) struct ActiveThreads {
     pub(super) shell_managers: HashMap<String, SharedShellManager>,
     pub(super) external: HashMap<String, external_agent::ExternalThreadState>,
     pub(super) pending_model_switches: HashMap<String, PendingModelSwitch>,
+    pub(super) remote_holds: HashMap<String, ask_ceiling::RemoteHold>,
 }
 
 struct ExternalModelUpdateGuard {
@@ -3736,6 +3745,7 @@ pub struct RuntimeThreadManager {
     pub(super) pending_dynamic_tools:
         Arc<parking_lot::Mutex<HashMap<String, PendingDynamicToolEntry>>>,
     pending_commands: Arc<parking_lot::Mutex<HashMap<(String, String), CancellationToken>>>,
+    announced_policies: Arc<parking_lot::Mutex<HashMap<String, HeldNote>>>,
     pub(super) recovery_receipts:
         Arc<parking_lot::Mutex<HashMap<String, Vec<RecoveredTurnReceipt>>>>,
     pub(super) notices: Arc<parking_lot::Mutex<HashMap<String, Vec<ActiveNotice>>>>,
@@ -3775,15 +3785,11 @@ impl RuntimeThreadManager {
     }
 
     pub fn reset_whole_store_scan_file_reads(&self) {
-        self.store
-            .turn_dir_files_read
-            .store(0, std::sync::atomic::Ordering::SeqCst);
-        self.store
-            .item_dir_files_read
-            .store(0, std::sync::atomic::Ordering::SeqCst);
-        self.store
-            .turn_record_files_read
-            .store(0, std::sync::atomic::Ordering::SeqCst);
+        use std::sync::atomic::Ordering::SeqCst;
+
+        self.store.turn_dir_files_read.store(0, SeqCst);
+        self.store.item_dir_files_read.store(0, SeqCst);
+        self.store.turn_record_files_read.store(0, SeqCst);
     }
 
     pub fn whole_store_scan_file_reads(&self) -> (u64, u64) {
@@ -3849,6 +3855,15 @@ pub enum ExternalApprovalDecision {
     Deny { remember: bool },
 }
 
+impl ExternalApprovalDecision {
+    const fn once(self) -> bool {
+        matches!(
+            self,
+            Self::Allow { remember: false } | Self::Deny { remember: false }
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalResponder {
@@ -3857,6 +3872,8 @@ pub enum ApprovalResponder {
     Web,
     Tui,
     Acp,
+    #[serde(skip_deserializing)]
+    LinkedDevice,
 }
 
 impl ApprovalResponder {
@@ -4430,9 +4447,13 @@ impl RuntimeThreadManager {
         // byte limits are active. Rejected reloads leave the prior limits in
         // place.
         new_config.retain_compatible_session_keys();
-        let workshop_activation = install_active_workshop(new_config.workshop.as_ref());
+        let workshop_activation = codewhale_runtime::active_workshop::install_active_workshop(
+            new_config.workshop.as_ref(),
+        );
         codewhale_runtime::config::initialize_cloud_facts(&new_config);
-        spawn_background_refresh_if_enabled(new_config.catalog_auto_refresh_enabled());
+        crate::models_dev_live::spawn_background_refresh_if_enabled(
+            new_config.catalog_auto_refresh_enabled(),
+        );
         crate::provider_catalog_live::maybe_load_persisted_cache_for_config(&new_config);
         let workflow_table = new_config.workflow_config();
         {
@@ -4801,6 +4822,7 @@ impl RuntimeThreadManager {
             pending_user_inputs: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             pending_dynamic_tools: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             pending_commands: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            announced_policies: Arc::default(),
             recovery_receipts: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             notices: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             recovery_flush: Arc::new(Mutex::new(())),
@@ -5337,7 +5359,7 @@ impl RuntimeThreadManager {
         let Some(entry) = pending.get(approval_id) else {
             return Ok(None);
         };
-        self.refuse_approval_answer(entry, responder)?;
+        self.refuse_approval_answer(entry, decision, responder)?;
         match entry.proposed {
             Some(previous) if previous != decision => Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -5373,30 +5395,6 @@ impl RuntimeThreadManager {
                     && entry.request.tool_call_id.as_deref() == Some(call_id)
             })
             .map(|(id, entry)| (id.clone(), entry.request.approval_kind))
-    }
-
-    fn refuse_approval_answer(
-        &self,
-        entry: &PendingApprovalEntry,
-        responder: Option<ApprovalResponder>,
-    ) -> Result<()> {
-        if entry.owner_only
-            && !(self.owner_surface_attached
-                && responder.is_some_and(ApprovalResponder::is_owner_surface))
-        {
-            return Err(ApprovalOwnerRequired.into());
-        }
-        if matches!(
-            entry.standing_rules,
-            Some(permission_rules::StandingRuleState::Claimed)
-        ) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "approval is being answered with a standing rule",
-            )
-            .into());
-        }
-        Ok(())
     }
 
     pub(super) fn user_input_settlement(&self, thread_id: &str) -> RuntimeUserInputSettlement {
@@ -5724,7 +5722,7 @@ impl RuntimeThreadManager {
             {
                 return Err(ApprovalBindingMismatch.into());
             }
-            self.refuse_approval_answer(entry, responder)?;
+            self.refuse_approval_answer(entry, decision, responder)?;
             if let Some(previous) = entry.proposed {
                 if previous != decision {
                     return Err(io::Error::new(
@@ -6361,12 +6359,10 @@ impl RuntimeThreadManager {
             .with_context(|| format!("Thread not found: {thread_id}"))?;
         require_thread_workspace(&thread, expected_workspace)?;
         anyhow::ensure!(!thread.archived, "thread {thread_id} is archived");
-        let policy = RuntimePolicyProjection::from_persisted(
-            &thread.mode,
-            thread.permission_posture.as_deref(),
-            thread.auto_approve,
-        );
-        if policy.permission != codewhale_execpolicy::ApprovalMode::Auto {
+        let held = self
+            .hold_policy(saved_policy(&thread), thread.allow_shell, false)
+            .await?;
+        if held.policy.permission != codewhale_execpolicy::ApprovalMode::Auto {
             return Err(crate::core::engine::AutoReviewRetryApprovalError::NotInAutoReview.into());
         }
         let engine = {
@@ -6645,31 +6641,13 @@ impl RuntimeThreadManager {
         expected_goal: codewhale_protocol::ThreadGoal,
     ) -> Result<TurnRecord> {
         let req = StartTurnRequest {
-            account_model_owner: None,
-            profile_constitution: None,
-            expected_workspace: None,
-            max_output_tokens: None,
             prompt,
-            images: Vec::new(),
-            operation_key: None,
             input_summary: Some(if continuation_index == 0 {
                 "goal kickoff".to_string()
             } else {
                 format!("goal continuation pass #{continuation_index}")
             }),
-            model: None,
-            reasoning_effort: None,
-            allowed_tools: None,
-            mode: None,
-            permission_posture: None,
-            allow_shell: None,
-            trust_mode: None,
-            auto_approve: None,
-            dynamic_tools: Vec::new(),
-            environment_id: None,
-            model_provider: None,
-            model_provider_id: None,
-            user_command: None,
+            ..Default::default()
         };
         self.start_turn_with_source(
             thread_id,
@@ -7273,6 +7251,7 @@ impl RuntimeThreadManager {
         let pending_user_inputs = self.pending_user_inputs.clone();
         let pending_dynamic_tools = self.pending_dynamic_tools.clone();
         let pending_commands = self.pending_commands.clone();
+        let announced_policies = self.announced_policies.clone();
         let recovery_receipts = self.recovery_receipts.clone();
         let notices = self.notices.clone();
         let recovery_flush = self.recovery_flush.clone();
@@ -7339,6 +7318,7 @@ impl RuntimeThreadManager {
                 pending_user_inputs: pending_user_inputs.clone(),
                 pending_dynamic_tools: pending_dynamic_tools.clone(),
                 pending_commands: pending_commands.clone(),
+                announced_policies: announced_policies.clone(),
                 recovery_receipts: recovery_receipts.clone(),
                 notices: notices.clone(),
                 recovery_flush: recovery_flush.clone(),
@@ -8241,7 +8221,11 @@ impl RuntimeThreadManager {
             return Ok(());
         };
         item.status = status;
-        item.summary = summarize_text(item.detail.as_deref().unwrap_or_default(), SUMMARY_LIMIT);
+        use TurnItemKind::{CommandExecution, FileChange, ToolCall};
+        if !matches!(item.kind, ToolCall | CommandExecution | FileChange) {
+            item.summary =
+                summarize_text(item.detail.as_deref().unwrap_or_default(), SUMMARY_LIMIT);
+        }
         item.ended_at = Some(Utc::now());
         self.save_streaming_item(&item).await?;
         self.emit_event(
@@ -8582,6 +8566,7 @@ impl RuntimeThreadManager {
             agent_preset,
             pull_request: None,
             session_role,
+            automatic_turns_ask: false,
         };
         let route_selection = req.route_selection;
         if let Some(operation_key) = req.operation_key {
@@ -13966,11 +13951,9 @@ impl RuntimeThreadManager {
             allow_shell: Some(false),
             trust_mode: Some(false),
             auto_approve: Some(false),
-            dynamic_tools: Vec::new(),
-            environment_id: None,
             model_provider: req.model_provider,
             model_provider_id: req.model_provider_id,
-            user_command: None,
+            ..StartTurnRequest::default()
         };
         self.start_turn_with_source(
             thread_id,
@@ -14792,6 +14775,7 @@ impl RuntimeThreadManager {
         if direct_message && matches!(input_source, RuntimeTurnInputSource::ExternalUser) {
             delegated_worker::keep_worker_route(&mut req, &thread);
         }
+        let held_to_ask = self.hold_to_ask(&thread, &input_source, &mut req).await?;
         let assignment = self.native_assignment(&thread).await?;
         if let Some(binding) = assignment.clone() {
             let workspace = self.workspace.clone();
@@ -14810,7 +14794,7 @@ impl RuntimeThreadManager {
         }
         if thread.executor.is_some() {
             anyhow::ensure!(!narrowing.is_acp(), "an ACP frontend turn cannot run in a session with another agent");
-            return self.start_external_turn(thread, req, &input_source, reserved_turn_id, prompt).await;
+            return self.start_external_turn(thread, req, &input_source, reserved_turn_id, prompt, held_to_ask).await;
         }
         let input_metadata = input_source.item_metadata(&self.store.owner_id, &thread, &prompt);
         let expected_workspace = req.expected_workspace.clone();
@@ -14825,24 +14809,8 @@ impl RuntimeThreadManager {
             .map(parse_runtime_reasoning_effort)
             .transpose()
             .with_context(|| format!("Thread {thread_id} has invalid reasoning_effort"))?;
-        let policy =
-            if req.mode.is_some() || req.permission_posture.is_some() || req.auto_approve.is_some()
-            {
-                runtime_policy_with_overrides(
-                    &thread,
-                    req.mode.as_deref(),
-                    req.permission_posture.as_deref(),
-                    req.auto_approve,
-                )?
-            } else {
-                RuntimePolicyProjection::from_persisted(
-                    &thread.mode,
-                    thread.permission_posture.as_deref(),
-                    thread.auto_approve,
-                )
-            };
+        let policy = requested_policy(&thread, &req)?;
         let (policy, may_shell, may_trust) = self.capped_turn(&thread, direct_message, policy);
-        let mode = policy.mode;
         let mut cfg_snapshot = self.config.read().clone();
         for path in &thread.add_dirs {
             if !cfg_snapshot.extra_trusted_paths.iter().any(|trusted| trusted == path) {
@@ -14920,7 +14888,6 @@ impl RuntimeThreadManager {
             && may_shell
             && assignment.as_ref().is_none_or(|binding| binding.runtime.authority.shell != crate::tools::spec::ToolShellAuthority::None);
         let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode) && may_trust;
-        let auto_approve = policy.auto_approve();
         let mut allowed_tools = req
             .allowed_tools
             .clone()
@@ -15027,6 +14994,11 @@ impl RuntimeThreadManager {
                 return Ok((original_turn, true));
             }
         }
+        let held = self.hold_policy(policy, allow_shell, false).await?;
+        held.check_unattended(thread.origin, policy)?;
+        let (policy, allow_shell) = (held.policy, held.allow_shell);
+        let trust_mode = held.trust_mode(trust_mode);
+        let (mode, auto_approve) = (policy.mode, policy.auto_approve());
         if let Some(command_tools) = take_user_command(&mut req, &mut prompt)? {
             allowed_tools = Some(narrow_to_command_tools(command_tools, allowed_tools));
         }
@@ -15206,7 +15178,7 @@ impl RuntimeThreadManager {
                 None,
             )
         };
-        let route = if client_preflight_required || turn_provider.is_some() || req.account_model_owner.is_some() {
+        let mut route = if client_preflight_required || turn_provider.is_some() || req.account_model_owner.is_some() {
             route
                 .preflight_async()
                 .await
@@ -15214,7 +15186,8 @@ impl RuntimeThreadManager {
         } else {
             route
         };
-        let configured_sandbox_mode = route.config.sandbox_mode.clone();
+        let configured_sandbox_mode = held.sandbox_mode(route.config.sandbox_mode.take());
+        route.config.sandbox_mode.clone_from(&configured_sandbox_mode);
         let provider = route.identity.provider;
         let provider_identity = route.identity.clone();
         let model = route.model.clone();
@@ -15574,6 +15547,7 @@ source_usage_records: Default::default(),
                     current_thread.title = first_prompt_title;
                 }
                 current_thread.latest_turn_id = Some(turn_id.clone());
+                current_thread.automatic_turns_ask |= held_to_ask.ask;
                 current_thread.updated_at = now;
                 self.store.save_thread(&current_thread)?;
                 if let Some(operation) = operation.as_ref()
@@ -15640,6 +15614,7 @@ source_usage_records: Default::default(),
                 settlement.disarm();
             }
             touch_lru(&mut active.lru, thread_id);
+            active.record_ask_ceiling(thread_id, held_to_ask);
             self.spawn_claimed_turn_monitor(
                 turn.clone(),
                 Some(user_item),
@@ -15655,6 +15630,7 @@ source_usage_records: Default::default(),
             .await
             .map_err(|_| anyhow!("Turn lifecycle task ended before acknowledgement"))?
             .map_err(anyhow::Error::msg)?;
+        self.announce_held_policy(&turn, &held).await;
         Ok((turn, false))
         })
         .await
@@ -15956,6 +15932,9 @@ source_usage_records: Default::default(),
                 "A session with another agent keeps its own history; compaction is unavailable.",
             ));
         }
+        let held = self
+            .hold_policy(saved_policy(&thread), thread.allow_shell, false)
+            .await?;
         let engine = self.ensure_engine_loaded(&thread).await?;
 
         let client_preflight_required = {
@@ -15977,7 +15956,7 @@ source_usage_records: Default::default(),
         } else {
             route
         };
-        let configured_sandbox_mode = route.config.sandbox_mode.clone();
+        let configured_sandbox_mode = held.sandbox_mode(route.config.sandbox_mode.clone());
         let route_provider = route.identity.provider;
         let route_identity = route.identity.clone();
         let route_model = route.model.clone();
@@ -15998,12 +15977,8 @@ source_usage_records: Default::default(),
         let compaction_id = runtime_record_id("compact");
         compaction.runtime_cost_owner = Some(turn_id.clone());
         // The same projection the turn record receipts, computed once: the
-        // compaction runs under the thread's persisted policy.
-        let projection = RuntimePolicyProjection::from_persisted(
-            &thread.mode,
-            thread.permission_posture.as_deref(),
-            thread.auto_approve,
-        );
+        // compaction runs under the policy the session is allowed.
+        let policy = held.policy;
         let turn = TurnRecord {
             imported_history: false,
             source_usage_origin_turn_id: None,
@@ -16030,8 +16005,8 @@ source_usage_records: Default::default(),
             usage: None,
             routing_settlement: false,
             effective_route_usage: None,
-            permission_posture: Some(projection.permission_wire().to_string()),
-            mode: Some(projection.mode.as_setting().to_string()),
+            permission_posture: Some(policy.permission_wire().to_string()),
+            mode: Some(policy.mode.as_setting().to_string()),
             effective_provider: Some(route_identity.persisted_kind().to_string()),
             effective_provider_id: route_identity
                 .persisted_id()
@@ -16117,15 +16092,10 @@ source_usage_records: Default::default(),
             }
 
             self.register_runtime_usage_sink(&turn_id);
-            let policy = RuntimePolicyProjection::from_persisted(
-                &current_thread.mode,
-                current_thread.permission_posture.as_deref(),
-                current_thread.auto_approve,
-            );
             engine.publish_turn_authority(
                 policy.mode,
-                current_thread.allow_shell,
-                current_thread.trust_mode,
+                held.allow_shell,
+                held.trust_mode(current_thread.trust_mode),
                 policy.auto_approve(),
                 policy.permission,
                 configured_sandbox_mode,
@@ -16314,7 +16284,11 @@ source_usage_records: Default::default(),
             let route_identity = route.identity;
             let route_model = route.model;
             let route_limits = known_route_limits(route.candidate.limits());
-            let cfg = route.config;
+            let held = self
+                .hold_policy(saved_policy(&thread), thread.allow_shell, false)
+                .await?;
+            let mut cfg = route.config;
+            cfg.sandbox_mode = held.sandbox_mode(cfg.sandbox_mode.take());
             let isolated_chat = cfg.runtime_chat_isolated;
 
             // Resolve the provider-route-aware auto-compaction default unless the
@@ -16447,8 +16421,8 @@ source_usage_records: Default::default(),
                         .unwrap_or(codewhale_execpolicy::ApprovalMode::Never)
                 }),
                 plugin_registry: thread_plugin_registry.clone(),
-                allow_shell: thread.allow_shell,
-                trust_mode: thread.trust_mode,
+                allow_shell: held.allow_shell,
+                trust_mode: held.trust_mode(thread.trust_mode),
                 mcp_config_path: cfg.mcp_config_path(),
                 mcp_auth_context: if isolated_chat || self.host_profile.is_acp() {
                     self.manager_cfg.mcp_auth_context.clone()
@@ -16567,16 +16541,11 @@ source_usage_records: Default::default(),
                     task_data_dir: Some(self.manager_cfg.task_data_dir.clone()),
                     active_task_id: thread.task_id.clone(),
                     active_thread_id: Some(thread.id.clone()),
-                    dynamic_tool_executor: if isolated_chat {
-                        None
-                    } else {
-                        Some(Arc::new(self.clone()))
-                    },
                     shell_manager: Some(shell_manager),
                     persist_services_enabled: assignment.is_none(),
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     media_originals_dir: codewhale_runtime::media_originals::default_store_dir(),
-                    ..Default::default()
+                    ..session_coordination::services(self, &thread, isolated_chat)
                 },
                 subagent_model_overrides: if isolated_chat {
                     HashMap::new()
@@ -16721,12 +16690,7 @@ source_usage_records: Default::default(),
                         system_prompt: sys_prompt,
                         model: route_model.clone(),
                         workspace: thread.workspace.clone(),
-                        mode: RuntimePolicyProjection::from_persisted(
-                            &thread.mode,
-                            thread.permission_posture.as_deref(),
-                            thread.auto_approve,
-                        )
-                        .mode,
+                        mode: held.policy.mode,
                         agent_preset: thread.agent_preset.clone(),
                         session_role: thread.session_role.clone(),
                     })
@@ -17291,34 +17255,34 @@ source_usage_records: Default::default(),
         .context("shell policy inspection worker failed")?
     }
 
-    /// The sandbox policy an API-created job inherits — the same posture
-    /// projection a turn applies to its shell calls, so a client terminal
+    /// The sandbox policy an API-created job inherits — the same allowed
+    /// posture a turn applies to its shell calls, so a client terminal
     /// cannot run looser than the thread's own tools would.
     pub async fn thread_job_sandbox_policy(
         &self,
         thread: &ThreadRecord,
-    ) -> codewhale_sandbox::SandboxPolicy {
-        let policy = RuntimePolicyProjection::from_persisted(
-            &thread.mode,
-            thread.permission_posture.as_deref(),
-            thread.auto_approve,
-        );
-        let (policy, may_shell, may_trust) = self.capped_turn(thread, true, policy);
+    ) -> Result<codewhale_sandbox::SandboxPolicy> {
+        let (policy, may_shell, may_trust) = self.capped_turn(thread, true, saved_policy(thread));
+        let allow_shell = thread.allow_shell && may_shell;
+        let held = self.hold_policy(policy, allow_shell, false).await?;
+        if allow_shell && !held.allow_shell {
+            bail!("shell commands are restricted by managed configuration");
+        }
         let authority = crate::core::authority::TurnAuthority::from_effective_fields(
-            policy.mode,
-            thread.allow_shell && may_shell,
-            thread.trust_mode && may_trust,
-            policy.auto_approve(),
-            policy.permission,
+            held.policy.mode,
+            held.allow_shell,
+            held.trust_mode(thread.trust_mode && may_trust),
+            held.policy.auto_approve(),
+            held.policy.permission,
         );
         let config = self.read_config();
-        authority.sandbox_policy(
+        Ok(authority.sandbox_policy(
             &thread.workspace,
-            config.sandbox_mode.as_deref(),
+            held.sandbox_mode(config.sandbox_mode.clone()).as_deref(),
             crate::core::authority::SandboxNetworkAccess::from_config(
                 config.sandbox_network_access,
             ),
-        )
+        ))
     }
 
     pub(super) fn restore_thread_messages(&self, thread: &ThreadRecord) -> Result<Vec<Message>> {
@@ -19565,7 +19529,9 @@ source_usage_records: Default::default(),
                             approval_mode: ApprovalMode::Suggest,
                         });
                     let auto_approve = authority.auto_approve;
-                    let trust_mode = authority.trust_mode;
+                    let trust_mode = authority.trust_mode
+                        && auto_approve
+                        && self.unsandboxed_retry_is_allowed().await;
                     match Self::approval_decision(auto_approve, trust_mode, true) {
                         RuntimeApprovalDecision::RetryWithFullAccess => {
                             let _ = engine
@@ -19982,26 +19948,23 @@ source_usage_records: Default::default(),
                     snapshot
                         .validate_stall_state()
                         .map_err(anyhow::Error::msg)?;
-                    if let Some(goal_id) = admitted_goal_id.as_deref() {
+                    // A model-created goal is stored only when it was admitted
+                    // with none, or with one that is now complete. A concurrent
+                    // PUT/DELETE is the newer revision and wins.
+                    let adopted = self.store.adopt_goal_from_snapshot(
+                        &thread_id,
+                        admitted_goal_id.as_deref(),
+                        &snapshot,
+                    )?;
+                    if adopted.is_some() {
+                        admitted_goal_id = adopted;
+                    } else if let Some(goal_id) = admitted_goal_id.as_deref() {
                         // Persist an acknowledged review before awaiting another
                         // event, so restart midway through a turn retains it.
                         self.store
                             .update_goal_if_revision(&thread_id, goal_id, None, |goal| {
                                 merge_engine_goal_progress(goal, &snapshot);
                             })?;
-                    } else if snapshot.is_active() {
-                        // The turn was admitted with no host goal, but the
-                        // model created one through create_goal. Persist it
-                        // only when the store still has none — a concurrent
-                        // PUT/DELETE is the newer revision and wins — and
-                        // adopt the revision only when we actually created it,
-                        // so settlement and later checkpoints stay fenced.
-                        if let Some(goal_id) = self
-                            .store
-                            .create_goal_from_snapshot_if_absent(&thread_id, &snapshot)?
-                        {
-                            admitted_goal_id = Some(goal_id);
-                        }
                     }
                     {
                         let mut active = self.active.lock().await;
@@ -20041,8 +20004,9 @@ source_usage_records: Default::default(),
                     let updated_thread = {
                         let _thread_mutation = self.store.thread_mutation.lock();
                         let mut thread = self.store.load_thread(&thread_id)?;
-                        if thread.permission_posture.as_deref() != Some(posture)
-                            || (posture != "full_access" && thread.auto_approve)
+                        if saved_policy(&thread).permission == ApprovalMode::Auto
+                            && (thread.permission_posture.as_deref() != Some(posture)
+                                || (posture != "full_access" && thread.auto_approve))
                         {
                             thread.permission_posture = Some(posture.to_string());
                             if posture != "full_access" {
@@ -20765,13 +20729,7 @@ source_usage_records: Default::default(),
     }
 
     pub async fn active_turn_id(&self, thread_id: &str) -> Option<String> {
-        let active = self.active.lock().await;
-        active
-            .engines
-            .get(thread_id)?
-            .active_turn
-            .as_ref()
-            .map(|turn| turn.turn_id.clone())
+        self.active.lock().await.active_turn_id(thread_id)
     }
 
     pub(super) fn approval_decision(

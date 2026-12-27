@@ -83,10 +83,7 @@ impl CodexModelRoster {
     }
 
     #[must_use]
-    pub fn fresh_image_input(&self, id: &str) -> Option<bool> {
-        if self.freshness != CodexModelCacheFreshness::Fresh {
-            return None;
-        }
+    pub fn image_input(&self, id: &str) -> Option<bool> {
         self.models
             .iter()
             .find(|model| model.id == id)
@@ -378,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn image_support_requires_fresh_and_exact_model_evidence() {
+    fn image_support_survives_an_old_roster_and_requires_the_exact_model() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("roster.json");
         let now = Utc::now();
@@ -388,14 +385,14 @@ mod tests {
         text.image_input = Some(false);
         save(&path, now, vec![vision, text, model("unspecified")]);
         let fresh = load_snapshot(&path, now);
-        assert_eq!(fresh.fresh_image_input("vision"), Some(true));
-        assert_eq!(fresh.fresh_image_input("text"), Some(false));
-        assert_eq!(fresh.fresh_image_input("unspecified"), None);
-        assert_eq!(fresh.fresh_image_input("VISION"), None);
+        assert_eq!(fresh.image_input("vision"), Some(true));
+        assert_eq!(fresh.image_input("text"), Some(false));
+        assert_eq!(fresh.image_input("unspecified"), None);
+        assert_eq!(fresh.image_input("VISION"), None);
         let stale = load_snapshot(&path, now + Duration::hours(25));
         assert_eq!(stale.freshness, CodexModelCacheFreshness::Stale);
-        assert_eq!(stale.fresh_image_input("vision"), None);
-        assert_eq!(stale.fresh_image_input("text"), None);
+        assert_eq!(stale.image_input("vision"), Some(true));
+        assert_eq!(stale.image_input("text"), Some(false));
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub fn workspace_is_user_home(workspace: &Path) -> bool {
     codewhale_paths::user_home().is_some_and(|home| same_directory(&home, workspace))
 }
 
-fn same_directory(left: &Path, right: &Path) -> bool {
+pub fn same_directory(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
     }

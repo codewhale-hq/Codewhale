@@ -100,6 +100,7 @@ impl TranscriptBlockKind {
             HistoryCell::Error { .. }
             | HistoryCell::Automation(_)
             | HistoryCell::ApprovalReceipt(_)
+            | HistoryCell::Notice(_)
             | HistoryCell::ArchivedContext { .. } => Self::Notice,
         }
     }

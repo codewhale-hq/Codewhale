@@ -96,9 +96,6 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
             )
         })
         .collect::<Vec<_>>();
-    let durable_background_completed = newly_finished_tasks
-        .iter()
-        .any(|task| task.outcome == FinishedOutcome::Done);
     app.background_finished.extend(newly_finished_tasks);
     let mut lifecycle_changed = false;
     if let (Some(work), Some(session_id)) = (
@@ -180,7 +177,7 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
     // Report whether anything visible changed so the idle tick can skip the
     // redraw: an unconditional 2.5 s repaint kept the app from ever going
     // quiescent (#3757).
-    let refresh = fold_task_panel(
+    fold_task_panel(
         app,
         entries,
         namespace_changed
@@ -188,16 +185,7 @@ pub(super) async fn refresh_active_task_panel(app: &mut App) -> LiveRefresh {
             || lifecycle_changed
             || shell_background_completed
             || output_changed,
-    );
-    let tip_shown = (durable_background_completed || shell_background_completed)
-        && app.maybe_show_behavioral_tip(
-            crate::tui::behavioral_tips::BehavioralTip::BackgroundJobReceipt,
-        );
-    if tip_shown {
-        LiveRefresh::Changed
-    } else {
-        refresh
-    }
+    )
 }
 
 pub(super) fn refresh_shell_previews(app: &mut App, jobs: &[ShellJobSnapshot]) -> bool {

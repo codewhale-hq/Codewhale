@@ -17,6 +17,8 @@ import { INSTALL_GUIDE } from "./install-guide.generated";
 import { getChrome } from "./i18n/dictionaries";
 import { footerProjectLinks } from "./i18n/links";
 import { TERMINAL_SCREENSHOT } from "./media-manifest";
+import toolFacts from "../data/tool-schemas.generated.json";
+import { toolRowsFor } from "./content/tools";
 import { PRODUCT_COPY } from "./content/product";
 
 const root = new URL("../../", import.meta.url);
@@ -67,6 +69,7 @@ type PublicSurfaceMatrix = {
   toolSurface: {
     defaultActive: string[];
     schemas: Record<string, string[]>;
+    schemaDefaults: Record<string, Record<string, unknown>>;
     deferred: Record<string, string[]>;
     compatibility: {
       legacyAliases: string;
@@ -408,7 +411,7 @@ done
     expect(matrix.control.permissionDial).toEqual(["Ask", "Accept Edits", "Plan", "Auto-Review", "Full Access"]);
     expect(app).toContain("ApprovalMode::AcceptEdits => (AppMode::Plan, ApprovalMode::AcceptEdits)");
     expect(matrix.control.defaultPermissionPosture).toBe("Accept Edits");
-    expect(init).toMatch(/explicit_approval_mode\s*\.or\(saved_permission_posture\)/);
+    expect(init).toMatch(/explicit_approval_mode\s*\.or\(saved_permission_posture\.filter\(\|_\| !approval_policy_locked\)\)/);
     expect(init).toMatch(/unwrap_or\(if approval_policy_locked \{\s*ApprovalMode::Suggest\s*\} else \{\s*ApprovalMode::AcceptEdits/);
     expect(matrix.control.retiredModeAliases).toEqual({ Operate: "Work" });
     expect(appModes).toContain("Self::is_retired_operate_alias(other) => Some(Self::Agent)");
@@ -441,12 +444,25 @@ done
     const nativeNames = [...nativeCore![1].matchAll(/"([^"\n]+)"/g)].map((match) => match[1]);
     expect(nativeNames.length).toBeGreaterThan(0);
     expect(matrix.toolSurface.defaultActive).toEqual(nativeNames);
-    expect(matrix.toolSurface.schemas).toEqual({
-      read: ["path", "offset?", "limit?", "max_bytes?", "pages?"],
-      write: ["path", "content"],
-      edit: ["path", "edits"],
-      bash: ["command", "timeout?"],
-    });
+    const { schemas, schemaDefaults } = matrix.toolSurface;
+    const measured = [...nativeNames, "execute_tools", "tool_search", "get_goal", "update_goal", "task_shell_wait"];
+    expect(Object.keys(schemas).sort()).toEqual(measured.sort());
+    for (const [name, fields] of Object.entries(schemas)) {
+      const inputs = fields.map((field) => {
+        const key = field.replace(/\?$/, "");
+        const value = schemaDefaults[name]?.[key];
+        return "`" + field + (value === undefined ? "" : " = " + JSON.stringify(value)) + "`";
+      });
+      expect(toolDoc, name).toContain(`| \`${name}\` | ${inputs.join(", ") || "none"} |`);
+    }
+    const version = matrix.sourceCandidate.version;
+    expect(toolFacts.version).toBe(version);
+    const { body } = toolRowsFor({ release: { version, tag: "v" + version }, baseline: null });
+    for (const name of ["read", "write", "edit", "bash"]) {
+      const detail = body.find((row) => row.name === name)?.detail;
+      const inputs = schemas[name].join(" · ");
+      expect(detail, name).toEqual({ en: inputs, zh: inputs });
+    }
     expect(matrix.toolSurface.deferred).toEqual({ Web: ["search", "fetch", "wait"] });
     expect(matrix.toolSurface.compatibility).toEqual({
       legacyAliases: "hidden-exact",

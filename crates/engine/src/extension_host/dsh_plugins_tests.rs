@@ -3935,11 +3935,10 @@ async fn cancellation_half_done_removal_missing_identity_and_oversized_bundle() 
     let mut f = PluginsFixture::new();
     let src = write_skill_bundle(&f.config.workspace, "edge-src", "edge-plug", "1.0.0");
     let big_src = write_skill_bundle(&f.config.workspace, "big-src", "big-plug", "1.0.0");
-    fs::write(
-        big_src.join("payload.bin"),
-        vec![b'x'; (codewhale_plugins::install::DEFAULT_MAX_SIZE_BYTES as usize) + 1024],
-    )
-    .unwrap();
+    fs::File::create(big_src.join("payload.bin"))
+        .unwrap()
+        .set_len(codewhale_plugins::install::DEFAULT_MAX_SIZE_BYTES + 1024)
+        .unwrap();
 
     f.reload_registry();
     f.posture.switch_for_tests(ApprovalMode::Bypass);

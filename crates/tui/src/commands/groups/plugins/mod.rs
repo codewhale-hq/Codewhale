@@ -11,9 +11,9 @@
 //! install/update/uninstall/enable/disable/revoke). Two seams live next
 //! door:
 //!
-//! * [`render`] — every string the user reads: bundle detail, the
-//!   capability review body, diagnostics, and the escaping that keeps
-//!   manifest-controlled text from forging review output.
+//! * [`render`] — the technical text: bundle detail, the capability review
+//!   body, diagnostics, and the escaping that keeps manifest-controlled text
+//!   from forging review output.
 //! * [`legacy`] — the separate `[tools].plugin_dir` executable inventory,
 //!   which shares no trust state with declarative bundles.
 //!
@@ -48,6 +48,9 @@ pub(crate) mod legacy;
 pub(crate) mod marketplace;
 #[cfg(test)]
 mod marketplace_tests;
+pub(crate) mod overview;
+#[cfg(test)]
+mod overview_tests;
 pub(crate) mod render;
 
 #[cfg(test)]
@@ -176,7 +179,7 @@ pub(super) fn plugins(
             tab: crate::tui::views::extensions::ExtensionsTab::Plugins,
         }),
         ["list"] | ["status"] => list_bundles_and_legacy_tools(presentation, plugin),
-        ["status", selector] => show_bundle(presentation, plugin, selector),
+        ["status", selector] => show_bundle(presentation, plugin, selector, false),
         ["restage"] => CommandResult::error("Usage: /plugin restage <name>"),
         ["restage", selector] => mutate_bundle(presentation, plugin, selector, Mutation::Restage),
         ["help"] => CommandResult::message(format!(
@@ -195,7 +198,8 @@ pub(super) fn plugins(
             kimi_import::usage(presentation),
             dsh_import::USAGE
         )),
-        ["show", selector] => show_bundle(presentation, plugin, selector),
+        ["show", selector] => show_bundle(presentation, plugin, selector, false),
+        ["show", selector, "details"] => show_bundle(presentation, plugin, selector, true),
         ["suggest"] | ["recommend"] => CommandResult::error("Usage: /plugin suggest <task>"),
         ["suggest", task @ ..] | ["recommend", task @ ..] => {
             suggest_bundles(presentation, plugin, &task.join(" "))
@@ -233,7 +237,7 @@ pub(super) fn plugins(
         ["create", ..] => create_plugin(lifecycle, create_draft_from_arg(arg.unwrap_or_default())),
         [selector] => {
             if plugin.detail(selector).is_ok() {
-                show_bundle(presentation, plugin, selector)
+                show_bundle(presentation, plugin, selector, false)
             } else {
                 // Preserve `/plugin <script-tool>` compatibility while making
                 // its distinct execution model explicit in the output.
@@ -588,6 +592,7 @@ fn show_bundle(
     presentation: &mut dyn CommandPresentationContext,
     plugin: &dyn CommandPluginContext,
     selector: &str,
+    technical: bool,
 ) -> CommandResult {
     let detail = match plugin.detail(selector) {
         Ok(detail) => detail,
@@ -599,33 +604,58 @@ fn show_bundle(
             );
         }
     };
-    let mut output =
-        render::render_bundle_detail(presentation, &detail, true, ReviewTextContext::Prose);
-    if let Some(report) = codewhale_engine::extension_host::owner_report(&detail.id) {
-        append_host_owner_report(presentation, &mut output, &report);
-    }
-    // What the user configured for the plugin is data its code will read, so
-    // it is part of what `/plugin show` puts in front of them (keys only: a
-    // value can be anything, including something they would rather not echo).
-    if let Some(summary) = codewhale_engine::extension_host::plugin_config_summary(&detail.name) {
-        append_plugin_config_summary(&mut output, &detail.name, &summary);
+    let context = ReviewTextContext::Prose;
+    let mut output = if technical {
+        let mut details = render::render_bundle_detail(presentation, &detail, true, context);
+        append_live_plugin_state(presentation, &mut details, &detail, context);
+        details
+    } else {
+        let about = plugin.about(selector);
+        overview::render_live_overview(presentation, &detail, about.as_ref(), context)
+    };
+    if !technical {
+        let name = escape_review_text(&detail.name, ReviewTextContext::Plain);
+        let hint = overview::line(
+            presentation,
+            "cmd_plugin_page_details_hint",
+            &[("name", &name)],
+        );
+        let _ = write!(output, "\n\n{hint}");
     }
     CommandResult::message(output)
 }
 
-/// The `[plugins."<name>".config]` line of `/plugin show`: the configured
+fn append_live_plugin_state(
+    presentation: &dyn CommandPresentationContext,
+    output: &mut String,
+    detail: &PluginDetail,
+    context: ReviewTextContext,
+) {
+    if let Some(report) = codewhale_engine::extension_host::owner_report(&detail.id) {
+        append_host_owner_report(presentation, output, &report, context, true);
+    }
+    // What the user configured for the plugin is data its code will read, so
+    // it is part of what the technical details put in front of them (keys only: a
+    // value can be anything, including something they would rather not echo).
+    if let Some(summary) = codewhale_engine::extension_host::plugin_config_summary(&detail.name) {
+        append_plugin_config_summary(output, &detail.name, &summary, context);
+    }
+}
+
+/// The `[plugins."<name>".config]` line of the technical details: the configured
 /// keys, never the values, or why the config is refused. Every part is escaped.
 fn append_plugin_config_summary(
     output: &mut String,
     plugin_name: &str,
     summary: &Result<Vec<String>, String>,
+    context: ReviewTextContext,
 ) {
-    let name = escape_review_text(plugin_name, ReviewTextContext::Prose);
+    let name = escape_review_text(plugin_name, context);
     match summary {
         Ok(keys) => {
             let keys = keys
                 .iter()
-                .map(|key| escape_review_text(key, ReviewTextContext::Prose))
+                .map(|key| escape_review_text(key, context))
                 .collect::<Vec<_>>()
                 .join(", ");
             let _ = write!(
@@ -637,7 +667,7 @@ fn append_plugin_config_summary(
             let _ = write!(
                 output,
                 "\n  config from [plugins.\"{name}\".config] is refused: {}",
-                escape_review_text(reason, ReviewTextContext::Prose)
+                escape_review_text(reason, context)
             );
         }
     }
@@ -647,18 +677,23 @@ fn append_host_owner_report(
     presentation: &dyn CommandPresentationContext,
     output: &mut String,
     report: &codewhale_engine::extension_host::OwnerReport,
+    context: ReviewTextContext,
+    technical: bool,
 ) {
     use codewhale_engine::extension_host::registry::OwnerState;
 
     let (state_key, reason) = match &report.state {
         Some(OwnerState::Activating) => ("cmd_plugin_owner_activating", None),
         Some(OwnerState::Active) => ("cmd_plugin_owner_active", None),
+        Some(OwnerState::Failed(_) | OwnerState::Faulted(_)) if !technical => {
+            ("cmd_plugin_page_host_failed", None)
+        }
         Some(OwnerState::Failed(reason)) => ("cmd_plugin_owner_failed", Some(reason)),
         Some(OwnerState::Faulted(reason)) => ("cmd_plugin_owner_faulted", Some(reason)),
         Some(OwnerState::Revoked) => ("cmd_plugin_owner_revoked", None),
         None => ("cmd_plugin_owner_inactive", None),
     };
-    let reason = reason.map(|value| escape_review_text(value, ReviewTextContext::Prose));
+    let reason = reason.map(|value| escape_review_text(value, context));
     let replacements = reason
         .as_deref()
         .map(|value| vec![("reason", value)])
@@ -669,7 +704,7 @@ fn append_host_owner_report(
     let tools = report
         .tools
         .iter()
-        .map(|name| escape_review_text(name, ReviewTextContext::Prose))
+        .map(|name| escape_review_text(name, context))
         .collect::<Vec<_>>();
     let tool_names = if tools.is_empty() {
         "—".to_string()
@@ -689,12 +724,10 @@ fn append_host_owner_report(
             )
             .unwrap_or_default(),
     );
-    for line in &report.diagnostics {
-        let _ = write!(
-            output,
-            "\n  · {}",
-            escape_review_text(line, ReviewTextContext::Prose)
-        );
+    if technical {
+        for line in &report.diagnostics {
+            let _ = write!(output, "\n  · {}", escape_review_text(line, context));
+        }
     }
 }
 
@@ -781,8 +814,17 @@ fn review_bundle(
     };
     let mut output =
         render::render_bundle_detail(presentation, &detail, true, ReviewTextContext::Prose);
-    let content =
+    let details =
         render::render_bundle_detail(presentation, &detail, true, ReviewTextContext::Plain);
+    let about = plugin.about(selector);
+    let content = overview::render_bundle_overview(
+        presentation,
+        &detail,
+        about.as_ref(),
+        None,
+        false,
+        ReviewTextContext::Plain,
+    );
     let command = format!("/plugin trust {} {}", detail.name, review_token(&detail));
     let _ = writeln!(output, "\n{command}");
     CommandResult::with_message_and_action(
@@ -790,6 +832,7 @@ fn review_bundle(
         AppAction::OpenCommandReview {
             title: escape_review_text(&detail.name, ReviewTextContext::Plain),
             content,
+            details: Some(details),
             command,
         },
     )
@@ -1097,7 +1140,8 @@ fn mutate_bundle(
         let needs_review = plugin
             .detail(selector)
             .map(|detail| !detail.trusted)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || plugin.enable_needs_review(selector);
         if needs_review {
             // Enabling is the natural entry point. Open the exact capability
             // review instead of leaving the user at an opaque denial.

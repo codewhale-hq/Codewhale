@@ -29,7 +29,9 @@ Codewhale uses the first source that exists:
 
 1. `<workspace>/.codewhale/roles/<id>.md`: a project role.
 2. `<workspace>/.codewhale/agents/<id>.toml`: a project agent profile. Starting
-   with `--no-project-config` leaves this source out, as it does for Fleet.
+   with `--no-project-config` leaves this source out. Unlike sub-agents and
+   Fleet, which use a folder's agent profiles only once you trust the folder, a
+   role can read one in a folder you have not trusted.
 3. `$CODEWHALE_HOME/roles/<id>.md`: a personal role.
 4. `$CODEWHALE_HOME/agents/<id>.toml`: a personal agent profile.
 
@@ -47,9 +49,10 @@ Rules:
 - A project role must be a regular file inside the workspace. Links are refused
   at every level, so a repository cannot point a role at a file elsewhere.
   Personal role files may be links.
-- A project role is repository content, like `AGENTS.md`. It loads whether or
-  not you have trusted the workspace, but only when you name it, and it comes
-  before a personal role with the same id. `/role` shows which file was used.
+- A project role, from either project source, is repository content, like
+  `AGENTS.md`. It loads whether or not you have trusted the workspace, but only
+  when you name it, and it comes before a personal role with the same id.
+  `/role` shows which file was used.
 - A file that exists but cannot be read or parsed is refused. Codewhale does
   not fall back to the next source.
 - The resolved role is saved with the conversation. Editing the file later does

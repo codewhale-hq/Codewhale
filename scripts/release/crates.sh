@@ -57,7 +57,10 @@ release_crates=(
   codewhale-tui-kit
   codewhale-engine
   codewhale-tui-persistence
+  codewhale-tui-clipboard
   codewhale-app-server
+  codewhale-tui-support
+  codewhale-integrations
   codewhale-tui
   codewhale-cli
 )

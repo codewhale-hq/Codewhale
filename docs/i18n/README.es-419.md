@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -57,7 +57,7 @@ En la aplicación de escritorio, elige la carpeta en la que quieres trabajar, el
 En la terminal:
 
 1. Haz commit o guarda con `git stash` tu trabajo y ejecuta `codewhale` desde la raíz de un repositorio git.
-2. Ejecuta `/provider` (o presiona `F3`) para elegir un proveedor, pegar una clave API y seleccionar un modelo. DeepSeek es el valor predeterminado; si no hay una clave configurada y responde un servidor Ollama local, Codewhale ofrece sus modelos en tu primer mensaje.
+2. Ejecuta `/connect` para iniciar sesión en Codewhale, usar una cuenta o clave API que ya tienes, o usar un modelo en esta computadora. Cámbialo después con `/provider` o `F3`.
 3. Dale una tarea:
 
 ```text
@@ -101,7 +101,7 @@ La telemetría agregada está activada por defecto (versión, SO, duración y re
 codewhale config set telemetry false
 ```
 
-Al iniciar, Codewhale también comprueba nuevas versiones en GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` para omitir) y actualiza el catálogo público de modelos `models.dev` cada 24 horas (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` o `[catalog] auto_refresh = false` para omitir; desactivado automáticamente en CI y con `DO_NOT_TRACK`). Detalles: [orden de autorización](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) y [telemetría](../TELEMETRY.md).
+Al iniciar, Codewhale también comprueba nuevas versiones en GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` para omitir) y, aproximadamente cada hora, busca modelos nuevos en `codewhale.net`, o en `models.dev` cuando aquel no puede responder (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` o `[catalog] auto_refresh = false` para omitir; desactivado automáticamente en CI y con `DO_NOT_TRACK`). Detalles: [orden de autorización](../AUTHORIZATION_ORDER.md), [sandboxing](../SANDBOX.md) y [telemetría](../TELEMETRY.md).
 
 ## Documentación
 

@@ -263,13 +263,12 @@ function placeData(matrix, codewords) {
     return bit;
   };
 
-  // Two-module-wide columns, right to left, alternating up/down. The vertical
-  // timing column (6) is skipped by shifting the whole pair left by one, which
-  // is why the guard is `<= 6` rather than `=== 6`: once the pair straddles the
-  // timing column every subsequent column is offset.
+  // Two-module-wide columns, right to left, alternating up/down. Stepping left
+  // by one when `col === 6` skips the vertical timing column once and keeps
+  // every subsequent `col -= 2` pair aligned on (5,4), (3,2), (1,0).
   let upward = true;
   for (let col = size - 1; col > 0; col -= 2) {
-    if (col <= 6) col -= 1;
+    if (col === 6) col -= 1;
     for (let i = 0; i < size; i++) {
       const row = upward ? size - 1 - i : i;
       for (const c of [col, col - 1]) {
@@ -442,11 +441,11 @@ export function encodeQr(text) {
   let best = null;
   for (let maskId = 0; maskId < 8; maskId++) {
     const masked = applyMask(matrix.modules, matrix.reserved, maskId);
+    placeFormat({ size: matrix.size, modules: masked }, maskId);
+    placeVersion({ size: matrix.size, modules: masked }, version);
     const score = penalty(masked);
     if (!best || score < best.score) best = { score, masked, maskId };
   }
-  placeFormat({ size: matrix.size, modules: best.masked }, best.maskId);
-  placeVersion({ size: matrix.size, modules: best.masked }, version);
   return best.masked;
 }
 
@@ -478,18 +477,15 @@ export function renderQrToText(text, options = {}) {
   for (let r = 0; r < totalRows; r += 2) {
     let line = "";
     for (let c = 0; c < padded; c++) {
-      const top = dark(r, c);
-      const bottom = dark(r + 1, c);
+      const top = dark(r, c) !== invert;
+      const bottom = dark(r + 1, c) !== invert;
       // Half-block glyphs: each text cell covers two module rows.
       if (top && bottom) line += "\u2588";      // █
       else if (top) line += "\u2580";           // ▀
       else if (bottom) line += "\u2584";        // ▄
       else line += " ";
     }
-    // Dark modules must be dark ink; when the terminal draws light-on-dark this
-    // is already correct, but allow the caller to flip for dark-on-light.
-    lines.push(invert ? line.replace(/[\u2580\u2584\u2588 ]/g, (ch) =>
-      ch === " " ? "\u2588" : " ") : line);
+    lines.push(line);
   }
   return lines.join("\n");
 }

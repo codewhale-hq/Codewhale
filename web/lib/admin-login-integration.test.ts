@@ -23,11 +23,12 @@ const kv = {
 const sessionKv = kv as unknown as NonNullable<Parameters<typeof createSession>[0]>;
 
 function request(token = FIXTURE_TOKEN, ip = "192.0.2.1") {
-  return new Request("https://admin.example.test/api/admin/login?locale=en", {
+  return new Request("https://codewhale.net/api/admin/login?locale=en", {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       "CF-Connecting-IP": ip,
+      Origin: "https://codewhale.net",
     },
     body: new URLSearchParams({ token }),
   });
@@ -53,7 +54,7 @@ describe("admin login with real credential and session helpers", () => {
   it("issues a cookie for a stored session that the real validator accepts", async () => {
     const response = await POST(request());
     expect(response.status).toBe(303);
-    expect(response.headers.get("Location")).toBe("https://admin.example.test/en/admin");
+    expect(response.headers.get("Location")).toBe("https://codewhale.net/en/admin");
     const sid = response.cookies.get("mt_sid")?.value;
     expect(sid).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(sessions.size).toBe(1);
@@ -81,7 +82,7 @@ describe("admin login with real credential and session helpers", () => {
   it("rejects a wrong credential without creating a session", async () => {
     const response = await POST(request("wrong-local-fixture"));
     expect(response.status).toBe(303);
-    expect(response.headers.get("Location")).toBe("https://admin.example.test/en/admin?err=1");
+    expect(response.headers.get("Location")).toBe("https://codewhale.net/en/admin?err=1");
     expect(response.headers.get("Set-Cookie")).toBeNull();
     expect(safeEqual).toHaveBeenCalledExactlyOnceWith("wrong-local-fixture", FIXTURE_TOKEN);
     expect(createSession).not.toHaveBeenCalled();

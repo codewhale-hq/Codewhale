@@ -1,5 +1,6 @@
 use chrono::Utc;
 use codewhale_config::ProviderKind;
+use codewhale_config::catalog::CatalogRefreshError;
 use codewhale_runtime::codex_model_roster::{
     CatalogSnapshot, CodexModelCacheFreshness, CodexModelMetadata, CodexModelRoster,
     MAX_MODEL_CACHE_BYTES, cached_roster_for, invalidate_roster_cache, load_snapshot,
@@ -54,9 +55,43 @@ fn prepare_chatgpt_refresh(
         .scope_to_provider_identity(&identity)
         .map_err(|_| "chatgpt_plan_permission_required")?;
     let path = snapshot_path(&selected).ok_or("chatgpt_plan_permission_required")?;
-    let client = crate::client::CodewhaleClient::for_catalog_refresh(&selected)
-        .map_err(|_| "chatgpt_plan_credentials_unavailable")?;
+    let client =
+        crate::client::CodewhaleClient::for_catalog_refresh(&selected).map_err(|error| {
+            if snapshot_path(&selected).as_ref() == Some(&path) {
+                record_sign_in_failure(&selected, &identity, &error)
+            } else {
+                "provider_identity_changed"
+            }
+        })?;
     Ok((path, client, selected))
+}
+
+fn record_sign_in_failure(
+    config: &Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+    error: &anyhow::Error,
+) -> &'static str {
+    tracing::warn!(
+        target: "codex_model_cache",
+        error = %format!("{error:#}"),
+        "ChatGPT sign-in could not be used to refresh the model list"
+    );
+    let (reason, code) = if codewhale_runtime::oauth::oauth_failure_is_temporary(error) {
+        (CatalogRefreshError::Network, "chatgpt_sign_in_unreachable")
+    } else {
+        (
+            CatalogRefreshError::Unauthorized,
+            "chatgpt_plan_credentials_unavailable",
+        )
+    };
+    if let Ok(ticket) = crate::provider_catalog_live::begin_scoped_refresh(
+        config,
+        identity,
+        &config.base_url_for_route(identity),
+    ) {
+        crate::provider_catalog_live::record_inventory_error(&ticket, Some(reason));
+    }
+    code
 }
 
 /// Fetch through the existing provider client. A registration change during
@@ -106,10 +141,10 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
             );
             "chatgpt_models_timeout"
         })?
-        .map_err(|_| {
+        .map_err(|error| {
             crate::provider_catalog_live::record_inventory_error(
                 &refresh_ticket,
-                Some(codewhale_config::catalog::CatalogRefreshError::Network),
+                Some(list_failure(&error)),
             );
             "chatgpt_models_unavailable"
         })?;
@@ -202,6 +237,30 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
     result
 }
 
+fn last_refresh_error(config: &Config) -> Option<CatalogRefreshError> {
+    let identity = config
+        .builtin_provider_identity(ProviderKind::OpenaiCodex)
+        .ok()?;
+    let (_, generation) = crate::provider_catalog_live::inventory_scope(config, &identity).ok()?;
+    crate::provider_catalog_live::inventory_error(&identity, generation)
+}
+
+fn list_failure(error: &anyhow::Error) -> CatalogRefreshError {
+    use crate::llm_client::LlmError;
+    match error.downcast_ref::<LlmError>() {
+        Some(LlmError::AuthenticationError(_)) => CatalogRefreshError::Unauthorized,
+        Some(LlmError::AuthorizationError(_)) => CatalogRefreshError::Forbidden,
+        _ => CatalogRefreshError::Network,
+    }
+}
+
+fn retry_due(error: Option<CatalogRefreshError>, freshness: CodexModelCacheFreshness) -> bool {
+    match error {
+        Some(reason) => crate::provider_lake::catalog_failure_is_temporary(reason),
+        None => freshness != CodexModelCacheFreshness::Fresh,
+    }
+}
+
 fn roster_needs_refresh(roster: &CodexModelRoster) -> bool {
     roster.freshness != CodexModelCacheFreshness::Fresh
         || (!roster.models.is_empty()
@@ -212,16 +271,28 @@ fn roster_needs_refresh(roster: &CodexModelRoster) -> bool {
 }
 
 pub fn spawn_refresh_if_stale(config: &Config) {
+    spawn_refresh_when(config, |config| {
+        last_refresh_error(config).is_some() || roster_needs_refresh(&model_roster_for(config))
+    });
+}
+
+pub fn spawn_refresh_retry(config: &Config) {
+    spawn_refresh_when(config, |config| {
+        retry_due(
+            last_refresh_error(config),
+            model_roster_for(config).freshness,
+        )
+    });
+}
+
+fn spawn_refresh_when(config: &Config, due: fn(&Config) -> bool) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
     let config = config.clone();
     handle.spawn(async move {
         let probe = config.clone();
-        let Ok(needs_refresh) =
-            tokio::task::spawn_blocking(move || roster_needs_refresh(&model_roster_for(&probe)))
-                .await
-        else {
+        let Ok(needs_refresh) = tokio::task::spawn_blocking(move || due(&probe)).await else {
             return;
         };
         if !needs_refresh {
@@ -246,6 +317,24 @@ pub fn spawn_refresh_if_stale(config: &Config) {
 mod tests {
     use super::*;
     use codewhale_runtime::codex_model_roster::install_test_chatgpt_roster;
+
+    #[test]
+    fn a_rejected_sign_in_is_not_retried_between_sweeps() {
+        use crate::llm_client::LlmError;
+        use CodexModelCacheFreshness::{Fresh, Stale};
+        for (status, retried) in [(401, false), (403, false), (503, true)] {
+            let error = anyhow::Error::new(LlmError::from_http_response(status, "refused"));
+            assert_eq!(
+                retry_due(Some(list_failure(&error)), Stale),
+                retried,
+                "{status}"
+            );
+        }
+        assert!(!retry_due(Some(CatalogRefreshError::Unauthorized), Stale));
+        assert!(retry_due(Some(CatalogRefreshError::Network), Fresh));
+        assert!(retry_due(None, Stale));
+        assert!(!retry_due(None, Fresh));
+    }
 
     #[test]
     fn own_roster_follows_selected_registration_and_disappears_after_sign_out() {
@@ -364,5 +453,47 @@ mod tests {
         )
         .unwrap();
         assert!(!roster_needs_refresh(&model_roster_for(&account_b)));
+    }
+
+    #[test]
+    fn a_failed_sign_in_marks_the_model_list_failed_and_names_the_kind_of_failure() {
+        use anyhow::Context as _;
+        use codewhale_config::catalog::CatalogRefreshError;
+        let _env = crate::test_support::lock_test_env();
+        let directory = tempfile::tempdir().unwrap();
+        let directory_path = directory.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &directory_path);
+        let mut config = Config::default();
+        codewhale_runtime::oauth::install_test_chatgpt_registration_for(
+            &mut config,
+            "account-a",
+            "oaiapp_workspace_a",
+        )
+        .unwrap();
+        let identity = config.test_identity_for_kind(ProviderKind::OpenaiCodex);
+        let recorded = || {
+            let (_, generation) =
+                crate::provider_catalog_live::inventory_scope(&config, &identity).unwrap();
+            crate::provider_catalog_live::inventory_error(&identity, generation)
+        };
+        assert_eq!(recorded(), None);
+        assert_eq!(
+            record_sign_in_failure(&config, &identity, &anyhow::anyhow!("sign in again")),
+            "chatgpt_plan_credentials_unavailable"
+        );
+        assert_eq!(recorded(), Some(CatalogRefreshError::Unauthorized));
+        let unreachable = Err::<(), _>(
+            codewhale_release::tls::reqwest_client()
+                .get("http://[")
+                .build()
+                .unwrap_err(),
+        )
+        .context("OAuth token request failed")
+        .unwrap_err();
+        assert_eq!(
+            record_sign_in_failure(&config, &identity, &unreachable),
+            "chatgpt_sign_in_unreachable"
+        );
+        assert_eq!(recorded(), Some(CatalogRefreshError::Network));
     }
 }

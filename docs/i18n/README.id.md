@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:32048d6057da -->
 <div align="center">
 
 <picture>
@@ -59,7 +59,7 @@ Di aplikasi desktop, pilih folder tempat Anda ingin bekerja, pilih Trust folder 
 Di terminal:
 
 1. Commit atau stash pekerjaan Anda, lalu jalankan `codewhale` dari root repositori git.
-2. Jalankan `/provider` (atau tekan `F3`) untuk memilih penyedia, menempelkan kunci API, dan memilih model. DeepSeek adalah bawaan; jika tidak ada kunci yang diatur dan server Ollama lokal merespons, Codewhale menawarkan model lokalnya pada pesan pertama Anda.
+2. Jalankan `/connect` untuk masuk ke Codewhale, memakai akun atau kunci API yang sudah Anda miliki, atau memakai model di komputer ini. Ubah nanti dengan `/provider` atau `F3`.
 3. Berikan tugas:
 
 ```text
@@ -103,7 +103,7 @@ Telemetri agregat aktif secara bawaan (versi, OS, durasi/hasil sesi, ID penyedia
 codewhale config set telemetry false
 ```
 
-Saat mulai, Codewhale juga memeriksa rilis baru di GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` untuk melewati) dan menyegarkan katalog model publik `models.dev` setiap 24 jam (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` atau `[catalog] auto_refresh = false` untuk melewati; dinonaktifkan otomatis di CI dan saat `DO_NOT_TRACK` aktif). Detail: [urutan otorisasi](../AUTHORIZATION_ORDER.md), [sandbox](../SANDBOX.md), dan [telemetri](../TELEMETRY.md).
+Saat mulai, Codewhale juga memeriksa rilis baru di GitHub (`CODEWHALE_NO_UPDATE_CHECK=1` untuk melewati) dan kira-kira setiap jam memeriksa model baru di `codewhale.net`, atau di `models.dev` bila yang pertama tidak dapat menjawab (`CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` atau `[catalog] auto_refresh = false` untuk melewati; dinonaktifkan otomatis di CI dan saat `DO_NOT_TRACK` aktif). Detail: [urutan otorisasi](../AUTHORIZATION_ORDER.md), [sandbox](../SANDBOX.md), dan [telemetri](../TELEMETRY.md).
 
 ## Dokumentasi
 

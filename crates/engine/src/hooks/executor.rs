@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
-use codewhale_runtime::process_tree::ProcessTree;
+use codewhale_runtime::process_tree::{ProcessTree, spawn_contained_std};
 
 /// Core-only caller receipt. Not exported as an environment value or accepted from JS.
 #[derive(Debug, Clone)]
@@ -1171,16 +1171,15 @@ fn kill_and_reap_immediate_child(child: &mut Child, timeout: Duration) -> bool {
 /// user-visible "hook could not answer" receipt, and on Windows a raw spawn
 /// error echoes the whole command line back. The detail is logged instead.
 fn spawn_hook_child(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
-    codewhale_runtime::process_tree::spawn_contained_std(command).map_err(|error| {
+    let child = spawn_contained_std(command).map_err(|error| {
         tracing::warn!(target: "hooks", %error, "failed to start contained hook process");
         std::io::Error::new(error.kind(), "failed to contain hook process tree")
-    })
+    })?;
+    codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Hooks);
+    Ok(child)
 }
 
 /// A spawn failure rendered without the command, the path, or the OS message.
-///
-/// The error kind is the useful, non-identifying part (`NotFound`,
-/// `PermissionDenied`, …); everything else is logged, not surfaced.
 fn spawn_failure_message(error: &std::io::Error) -> String {
     format!("hook process could not be started ({:?})", error.kind())
 }

@@ -270,6 +270,16 @@ impl ToolSpec for ApplyPatchTool {
         let normalized = normalize_apply_patch_input(&input)?;
         let create_if_missing = optional_bool(&input, "create_if_missing", false)?;
         let preflight = preflight_apply_patch_plan(&input, normalized)?;
+        let touched = preflight.summary.touched_files.clone();
+        let resolver = context.clone();
+        let paths = patch_blocking(move || {
+            touched
+                .iter()
+                .map(|path| resolver.resolve_path(path))
+                .collect()
+        })
+        .await?;
+        let guards = super::git_writer::acquire(context, paths, "patch").await?;
         verify_patch_expected_hash(&input, &preflight.summary, context).await?;
 
         if let NormalizedApplyPatchInput::Replacement {
@@ -284,7 +294,7 @@ impl ToolSpec for ApplyPatchTool {
             })
             .await?;
             normalize_pending_rust(&mut pending).await;
-            let pending = apply_pending_writes_blocking(pending).await?;
+            let pending = apply_pending_writes_blocking(pending, guards.clone()).await?;
             for entry in pending.iter().filter(|p| p.content.is_some()) {
                 context.note_file_read(&entry.path);
             }
@@ -336,7 +346,7 @@ impl ToolSpec for ApplyPatchTool {
         .await?;
         stats.header_path_mismatch = preflight.summary.header_path_mismatch.clone();
         normalize_pending_rust(&mut pending).await;
-        let pending = apply_pending_writes_blocking(pending).await?;
+        let pending = apply_pending_writes_blocking(pending, guards.clone()).await?;
         for entry in pending.iter().filter(|p| p.content.is_some()) {
             context.note_file_read(&entry.path);
         }
@@ -833,8 +843,13 @@ async fn patch_blocking<T: Send + 'static>(
 /// the result's diagnostics and metadata.
 async fn apply_pending_writes_blocking(
     pending: Vec<PendingWrite>,
+    guards: super::git_writer::Guards,
 ) -> Result<Vec<PendingWrite>, ToolError> {
-    patch_blocking(move || apply_pending_writes(&pending).map(|()| pending)).await
+    patch_blocking(move || {
+        let _guards = guards;
+        apply_pending_writes(&pending).map(|()| pending)
+    })
+    .await
 }
 
 fn apply_pending_writes(pending: &[PendingWrite]) -> Result<(), ToolError> {
@@ -938,9 +953,6 @@ fn read_optional_verified_file_content(
     else {
         return Ok(None);
     };
-    if let Some((context, raw_path)) = require_fresh {
-        context.require_fresh_read_before_write(&plan.file_path, raw_path)?;
-    }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|e| {
         ToolError::execution_failed(format!(
@@ -949,6 +961,9 @@ fn read_optional_verified_file_content(
             e
         ))
     })?;
+    if let Some((context, raw_path)) = require_fresh {
+        context.require_fresh_read_for(&plan.file_path, raw_path, "write", Some(&bytes))?;
+    }
     let content = String::from_utf8(bytes).map_err(|e| {
         ToolError::execution_failed(format!(
             "Failed to read {}: {}",

@@ -55,6 +55,12 @@ pub struct ConfigToml {
     /// explanation. It would also be a `ValueAfterTable` serialization hazard
     /// against the scalars that follow.
     pub telemetry_endpoint: Option<String>,
+    /// Which cohort this machine's usage counts are reported under.
+    ///
+    /// The only recognised value is `internal`, which a staff machine sets so
+    /// its own use is never counted as a customer's. Read from the user's own
+    /// config file only, like `telemetry`.
+    pub telemetry_cohort: Option<String>,
     pub approval_policy: Option<String>,
     pub sandbox_mode: Option<String>,
     /// Native tool catalog controls shared with `codewhale-tui`.

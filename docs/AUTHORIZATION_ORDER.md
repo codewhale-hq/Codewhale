@@ -12,6 +12,10 @@ model-requested tool path. Entrypoints that use only part of that path, such as
 the core runtime's direct tool API, keep the relative order of the layers they
 do use.
 
+With `exec_policy` enabled in `[features]`, the shell checks commands against
+the configured execution policy before running them. A deny rule blocks the
+command. An allow rule leaves the session's sandbox restrictions in place.
+
 ## Model tool-call pipeline
 
 The interactive engine evaluates a model-requested tool call in this order:
@@ -113,7 +117,9 @@ two should not be interpreted independently.
   consent/script cards, repository-law holds that require a person, and forced
   creator prompts) open the normal approval card unless a hard block
   (`hidden_unicode` or a configured `auto_review.block` rule) applies; on
-  runtime threads, only the owner's surface may answer that card. Held plugin
+  runtime threads, only the owner's surface may answer that card, or a linked
+  device signed in to the owner's account (deny, or allow once while remote
+  approvals are on). Held plugin
   calls in Auto-Review (both interactive and headless) route through the
   Auto-Review reviewer with their host-minted plugin identity and never clear via
   routine tiers or allow rules, while independent forced prompts on them still

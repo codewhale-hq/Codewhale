@@ -36,11 +36,20 @@
 //! ```
 
 pub mod backend;
+mod git_guard;
+#[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
+mod host_sockets;
 pub mod opensandbox;
 pub mod policy;
 pub mod process_hardening;
 pub mod read_guard;
 pub mod shell_dispatcher;
+#[cfg(any(
+    test,
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+mod workspace_rules;
 
 #[cfg(target_os = "macos")]
 pub mod seatbelt;
@@ -50,6 +59,8 @@ pub mod bwrap;
 
 #[cfg(target_os = "windows")]
 pub mod windows;
+
+pub use git_guard::GitProtection;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -84,6 +95,10 @@ pub struct CommandSpec {
 
     /// Working directory for the command.
     pub cwd: PathBuf,
+
+    pub workspace_root: Option<PathBuf>,
+
+    pub session_root: Option<PathBuf>,
 
     /// Additional environment variables to set.
     pub env: HashMap<String, String>,
@@ -146,6 +161,8 @@ impl CommandSpec {
             program,
             args,
             cwd,
+            workspace_root: None,
+            session_root: None,
             env,
             timeout,
             sandbox_policy: SandboxPolicy::default(),
@@ -161,6 +178,8 @@ impl CommandSpec {
             program: program.to_string(),
             args,
             cwd,
+            workspace_root: None,
+            session_root: None,
             env: HashMap::new(),
             timeout,
             sandbox_policy: SandboxPolicy::default(),
@@ -173,6 +192,16 @@ impl CommandSpec {
     /// Set the sandbox policy for this command.
     pub fn with_policy(mut self, policy: SandboxPolicy) -> Self {
         self.sandbox_policy = policy;
+        self
+    }
+
+    pub fn with_workspace_root(mut self, workspace: PathBuf) -> Self {
+        self.workspace_root = Some(workspace);
+        self
+    }
+
+    pub fn with_session_root(mut self, session: PathBuf) -> Self {
+        self.session_root = Some(session);
         self
     }
 
@@ -331,20 +360,92 @@ pub struct ExecEnv {
     pub scratch: Option<ScratchDir>,
 }
 
+/// What a sandboxed command leaves for Codewhale to clean up or check once it
+/// has ended. Dropping it does both.
 #[derive(Debug)]
-pub struct ScratchDir(Option<tempfile::TempDir>);
+pub struct ScratchDir {
+    dir: Option<tempfile::TempDir>,
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    git: Option<git_guard::GitWatch>,
+}
 
 impl ScratchDir {
     pub fn path(&self) -> &std::path::Path {
-        self.0
+        self.dir
             .as_ref()
             .map_or_else(|| std::path::Path::new(""), tempfile::TempDir::path)
+    }
+
+    #[cfg(any(all(test, unix), target_os = "macos"))]
+    fn temporary(dir: tempfile::TempDir) -> Self {
+        Self {
+            dir: Some(dir),
+            #[cfg(any(
+                target_os = "macos",
+                all(target_os = "linux", not(target_env = "ohos"))
+            ))]
+            git: None,
+        }
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    fn watching(spec: &CommandSpec, roots: &[policy::WritableRoot]) -> Option<Self> {
+        let SandboxPolicy::WorkspaceWrite { writable_roots, .. } = &spec.sandbox_policy else {
+            return None;
+        };
+        let mut workspaces = writable_roots.clone();
+        workspaces.push(spec.cwd.clone());
+        git_guard::GitWatch::start(roots, &workspaces).map(|git| Self {
+            dir: None,
+            git: Some(git),
+        })
+    }
+
+    /// Check a program that keeps running, such as a terminal. Returns what
+    /// was not returned before.
+    pub fn check(&mut self) -> Vec<String> {
+        #[cfg(any(
+            target_os = "macos",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))]
+        if let Some(git) = self.git.as_mut() {
+            return git.check();
+        }
+        Vec::new()
+    }
+
+    /// Check what the ended command did to Git metadata. Each returned
+    /// sentence is one thing the person should know.
+    pub fn finish(&mut self) -> Vec<String> {
+        #[cfg(any(
+            target_os = "macos",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))]
+        if let Some(git) = self.git.take() {
+            return git.finish();
+        }
+        Vec::new()
     }
 }
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        let Some(dir) = self.0.take() else {
+        #[cfg(any(
+            target_os = "macos",
+            all(target_os = "linux", not(target_env = "ohos"))
+        ))]
+        if let Some(git) = self.git.take() {
+            for notice in git.abandon() {
+                tracing::warn!("{notice}");
+            }
+        }
+        let Some(dir) = self.dir.take() else {
             return;
         };
         let path = dir.path().to_path_buf();
@@ -447,7 +548,7 @@ fn read_only_scratch(spec: &CommandSpec) -> Option<(ScratchDir, std::path::PathB
                     .canonicalize()
                     .unwrap_or_else(|_| dir.path().to_path_buf());
                 if outside_cwd(&canonical) {
-                    return Some((ScratchDir(Some(dir)), canonical));
+                    return Some((ScratchDir::temporary(dir), canonical));
                 }
             }
             Err(error) => {
@@ -1142,10 +1243,10 @@ impl SandboxManager {
             SandboxType::None => Self::prepare_unsandboxed(spec),
 
             #[cfg(target_os = "macos")]
-            SandboxType::MacosSeatbelt => self.prepare_seatbelt(spec),
+            SandboxType::MacosSeatbelt => self.prepare_seatbelt(spec)?,
 
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-            SandboxType::LinuxBubblewrap => self.prepare_bwrap(spec, None),
+            SandboxType::LinuxBubblewrap => self.prepare_bwrap(spec, None)?,
 
             #[cfg(target_os = "windows")]
             SandboxType::Windows => Self::prepare_windows(spec),
@@ -1196,7 +1297,7 @@ impl SandboxManager {
                     "this host runs tool commands as another user, and the sandbox cannot start through its launcher, so nothing was run: {error}"
                 )
             })?;
-            let mut env = self.prepare_bwrap(spec, Some(&identity));
+            let mut env = self.prepare_bwrap(spec, Some(&identity))?;
             let mut command = self.tool_launcher.clone().unwrap_or_default();
             command.append(&mut env.command);
             env.command = command;
@@ -1208,15 +1309,19 @@ impl SandboxManager {
         }
     }
 
+    fn refusal_command(reason: &str) -> Vec<String> {
+        vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "printf 'codewhale: %s\\n' \"$1\" >&2; exit 126".to_string(),
+            "codewhale-refusal".to_string(),
+            reason.to_string(),
+        ]
+    }
+
     fn prepare_refusal(spec: &CommandSpec, reason: &str) -> ExecEnv {
         ExecEnv {
-            command: vec![
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                "printf 'codewhale: %s\\n' \"$1\" >&2; exit 126".to_string(),
-                "codewhale-refusal".to_string(),
-                reason.to_string(),
-            ],
+            command: Self::refusal_command(reason),
             cwd: spec.cwd.clone(),
             env: HashMap::new(),
             timeout: spec.timeout,
@@ -1244,7 +1349,7 @@ impl SandboxManager {
 
     /// Prepare a Seatbelt-sandboxed execution environment (macOS).
     #[cfg(target_os = "macos")]
-    fn prepare_seatbelt(&self, spec: &CommandSpec) -> ExecEnv {
+    fn prepare_seatbelt(&self, spec: &CommandSpec) -> Result<ExecEnv, String> {
         // Build the original command
         let mut original_command = vec![spec.program.clone()];
         original_command.extend(spec.args.clone());
@@ -1267,13 +1372,14 @@ impl SandboxManager {
                 &self.denied_read_subpaths,
             )
         } else {
-            seatbelt::create_seatbelt_args(
+            seatbelt::create_seatbelt_args_with_rules(
                 original_command,
                 &spec.sandbox_policy,
                 &spec.cwd,
+                &workspace_rules::RuleRoots::of(spec),
                 &self.denied_read_subpaths,
                 scratch_path.as_deref(),
-            )
+            )?
         };
 
         // Prepend sandbox-exec to the command
@@ -1288,15 +1394,15 @@ impl SandboxManager {
             insert_private_tmp_env(&mut env, path);
         }
 
-        ExecEnv {
+        Ok(ExecEnv {
             command,
             cwd: spec.cwd.clone(),
             env,
             timeout: spec.timeout,
             sandbox_type: SandboxType::MacosSeatbelt,
             policy: spec.sandbox_policy.clone(),
-            scratch,
-        }
+            scratch: scratch.or_else(|| ScratchDir::watching(spec, &[])),
+        })
     }
 
     /// Prepare a bubblewrap-sandboxed execution environment (Linux).
@@ -1310,20 +1416,21 @@ impl SandboxManager {
     /// host `/tmp` and `TMPDIR` over it unless it excludes them, except under
     /// a tool launcher, where `/tmp` stays private. User-configured
     /// extensions (extra read-only roots, writable device nodes) apply after
-    /// the defaults.
+    /// the defaults. `/run` and the desktop's runtime directory start empty.
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     fn prepare_bwrap(
         &self,
         spec: &CommandSpec,
         launch_identity: Option<&bwrap::LaunchIdentity>,
-    ) -> ExecEnv {
+    ) -> Result<ExecEnv, String> {
+        let scope = bwrap::HostScope::of(spec)?;
         let writable_roots = if self.readable_paths.is_some() {
             vec![policy::WritableRoot::new(spec.cwd.clone())]
         } else {
             if matches!(spec.sandbox_policy, SandboxPolicy::WorkspaceWrite { .. }) {
                 let _ = std::fs::create_dir(spec.cwd.join(".codewhale"));
             }
-            match (&spec.sandbox_policy, launch_identity) {
+            let effective = match (&spec.sandbox_policy, launch_identity) {
                 (
                     SandboxPolicy::WorkspaceWrite {
                         writable_roots,
@@ -1336,10 +1443,11 @@ impl SandboxManager {
                     network_access: *network_access,
                     exclude_tmpdir: true,
                     exclude_slash_tmp: true,
-                }
-                .get_writable_roots(&spec.cwd),
-                _ => spec.sandbox_policy.get_writable_roots(&spec.cwd),
-            }
+                },
+                (unchanged, _) => unchanged.clone(),
+            };
+            effective.create_missing_git_logs(&spec.cwd);
+            git_guard::settled_roots(|| effective.get_writable_roots(&spec.cwd))?
         };
         let denied_read_exceptions: &[PathBuf] = if launch_identity.is_some() {
             &[]
@@ -1357,7 +1465,8 @@ impl SandboxManager {
             denied_read_exceptions,
             self.readable_paths.as_deref(),
             launch_identity,
-        );
+            scope,
+        )?;
 
         let mut env = spec.env.clone();
         env.insert("CODEWHALE_SANDBOX".to_string(), "bwrap".to_string());
@@ -1366,15 +1475,15 @@ impl SandboxManager {
             insert_private_tmp_env(&mut env, std::path::Path::new("/tmp"));
         }
 
-        ExecEnv {
+        Ok(ExecEnv {
             command,
             cwd: spec.cwd.clone(),
             env,
             timeout: spec.timeout,
             sandbox_type: SandboxType::LinuxBubblewrap,
             policy: spec.sandbox_policy.clone(),
-            scratch: None,
-        }
+            scratch: ScratchDir::watching(spec, &writable_roots),
+        })
     }
 
     /// Prepare a Windows helper execution environment.
@@ -1501,6 +1610,72 @@ impl SandboxManager {
 mod tests {
     use super::*;
 
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    #[test]
+    fn workspace_rules_apply_when_a_command_starts_in_a_subfolder() {
+        let _guard = codewhale_runtime::test_support::lock_test_env();
+        let temp = tempfile::tempdir_in("/var/tmp").expect("tempdir");
+        let workspace = temp.path().canonicalize().expect("canonical");
+        for folder in [".codewhale", "keys", "part/src"] {
+            std::fs::create_dir_all(workspace.join(folder)).expect("folder");
+        }
+        let settings = workspace.join(".codewhale/sandbox.toml");
+        std::fs::write(&settings, "deny = [\"keys/*\"]\n").expect("settings");
+        std::fs::write(workspace.join(".env"), "hidden-env\n").expect("env file");
+        std::fs::write(workspace.join("keys/one"), "hidden-key\n").expect("key");
+        std::fs::write(workspace.join("readme"), "shown\n").expect("readme");
+
+        #[cfg(target_os = "macos")]
+        let kind = SandboxType::MacosSeatbelt;
+        #[cfg(not(target_os = "macos"))]
+        let kind = SandboxType::LinuxBubblewrap;
+        let manager = SandboxManager {
+            forced_sandbox: Some(kind),
+            ..SandboxManager::default()
+        };
+        let mut specs = Vec::new();
+        for policy in [SandboxPolicy::read_only(), SandboxPolicy::default()] {
+            let spec = CommandSpec::program(
+                "/bin/sh",
+                vec![
+                    "-c".to_string(),
+                    "cat ../../.env ../../keys/one ../../readme".to_string(),
+                ],
+                workspace.join("part/src"),
+                Duration::from_secs(15),
+            )
+            .with_policy(policy);
+            specs.push(spec.clone().with_workspace_root(workspace.clone()));
+            specs.push(spec);
+        }
+
+        if get_platform_sandbox_with_bwrap_preference(true).is_some() {
+            for spec in &specs {
+                let env = manager.try_prepare(spec).expect("prepared");
+                let output = std::process::Command::new(env.program())
+                    .args(env.args())
+                    .current_dir(&env.cwd)
+                    .envs(&env.env)
+                    .output()
+                    .expect("run");
+                let shown = String::from_utf8_lossy(&output.stdout);
+                assert!(shown.contains("shown"), "{output:?}");
+                assert!(!shown.contains("hidden"), "{output:?}");
+            }
+        }
+
+        std::fs::write(&settings, "deny = keys\n").expect("unusable settings");
+        for spec in &specs {
+            let reason = manager.try_prepare(spec).expect_err("unusable settings");
+            assert!(reason.contains("nothing was run"), "{reason}");
+            assert!(reason.contains("deny"), "{reason}");
+            assert_eq!(manager.prepare(spec).command.last(), Some(&reason));
+        }
+    }
+
     /// The extension host's deny-list form, platform-neutral so it runs on
     /// every host: an exception and a writable root inside a masked
     /// directory are bound again, a missing exception and the masked
@@ -1588,6 +1763,8 @@ mod tests {
             program: "/bin/zsh".to_string(),
             args: vec!["-c".to_string(), "echo hello".to_string()],
             cwd: PathBuf::from("/tmp"),
+            workspace_root: None,
+            session_root: None,
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             sandbox_policy: SandboxPolicy::default(),
@@ -2016,6 +2193,29 @@ mod tests {
 
     #[test]
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn prepared_commands_start_with_empty_host_service_folders() {
+        let temp = tempfile::tempdir_in("/var/tmp").expect("tempdir");
+        let manager = SandboxManager {
+            forced_sandbox: Some(SandboxType::LinuxBubblewrap),
+            ..SandboxManager::default()
+        };
+        for policy in [SandboxPolicy::read_only(), SandboxPolicy::default()] {
+            let spec =
+                CommandSpec::shell("true", temp.path().to_path_buf(), Duration::from_secs(5))
+                    .with_policy(policy);
+            let command = manager.try_prepare(&spec).expect("prepared").command;
+            let everything = command
+                .windows(3)
+                .position(|args| args == ["--ro-bind", "/", "/"]);
+            let services = command
+                .windows(2)
+                .position(|args| args == ["--tmpfs", "/run"]);
+            assert!(everything.is_some() && services > everything, "{command:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     fn bwrap_workspace_policy_maps_additional_roots_and_network_access() {
         let dir = tempfile::tempdir().expect("tempdir");
         let workspace = dir.path().join("workspace");
@@ -2345,7 +2545,7 @@ mod tests {
         std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o555))
             .expect("chmod 0555");
 
-        let scratch = ScratchDir(Some(dir));
+        let scratch = ScratchDir::temporary(dir);
         assert_eq!(scratch.path(), path.as_path());
         drop(scratch);
         assert!(!path.exists(), "{} leaked after drop", path.display());

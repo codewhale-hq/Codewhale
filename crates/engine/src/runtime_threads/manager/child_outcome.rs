@@ -681,27 +681,47 @@ impl RuntimeThreadManager {
         thread_id: &str,
         pull_request: crate::runtime_threads::ThreadPullRequestRef,
     ) -> Result<ThreadRecord> {
+        self.change_thread_pull_request(thread_id, pull_request, false)
+            .await?
+            .context("Unable to attach pull request")
+    }
+
+    pub async fn change_thread_pull_request(
+        &self,
+        thread_id: &str,
+        pull_request: crate::runtime_threads::ThreadPullRequestRef,
+        detach: bool,
+    ) -> Result<Option<ThreadRecord>> {
         let store = self.store.clone();
         let selected = thread_id.to_string();
-        let thread = tokio::task::spawn_blocking(move || -> Result<ThreadRecord> {
-            let _thread_mutation = store.thread_mutation.lock();
-            let mut thread = store
-                .load_thread(&selected)
-                .with_context(|| format!("Thread not found: {selected}"))?;
-            if thread.pull_request.as_ref().is_some_and(|current| {
-                current.url == pull_request.url
-                    && current.state == pull_request.state
-                    && current.head_sha == pull_request.head_sha
-            }) {
-                return Ok(thread);
-            }
-            thread.pull_request = Some(pull_request);
-            thread.updated_at = Utc::now();
-            store.save_thread(&thread)?;
-            Ok(thread)
-        })
-        .await
-        .context("thread pull request update failed")??;
+        let (thread, changed) =
+            tokio::task::spawn_blocking(move || -> Result<(Option<ThreadRecord>, bool)> {
+                let _thread_mutation = store.thread_mutation.lock();
+                let mut thread = store
+                    .load_thread(&selected)
+                    .with_context(|| format!("Thread not found: {selected}"))?;
+                let matches = thread.pull_request.as_ref().is_some_and(|current| {
+                    current.url == pull_request.url
+                        && current.state == pull_request.state
+                        && current.head_sha == pull_request.head_sha
+                });
+                if detach && thread.pull_request.is_some() && !matches {
+                    return Ok((None, false));
+                }
+                if (detach && thread.pull_request.is_none()) || (!detach && matches) {
+                    return Ok((Some(thread), false));
+                }
+                thread.pull_request = (!detach).then_some(pull_request);
+                thread.updated_at = Utc::now();
+                store.save_thread(&thread)?;
+                Ok((Some(thread), true))
+            })
+            .await
+            .context("thread pull request update failed")??;
+        if !changed {
+            return Ok(thread);
+        }
+        let thread = thread.context("Missing updated thread")?;
         self.emit_event(
             &thread.id,
             None,
@@ -710,6 +730,6 @@ impl RuntimeThreadManager {
             json!({ "thread": thread.clone(), "changes": { "pull_request": thread.pull_request } }),
         )
         .await?;
-        Ok(thread)
+        Ok(Some(thread))
     }
 }

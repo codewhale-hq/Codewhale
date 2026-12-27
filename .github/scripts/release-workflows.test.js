@@ -102,6 +102,15 @@ for (const name of ["Run tests", "Run native containment tests", "Run doctests"]
 }
 assert.match(ciSuite, /RUST_MIN_STACK: '16777216'/);
 
+for (const [workflow, job] of [[ci, "extension-host-runtimes"], [ci, "scoped-test"], [ciSuite, "shard"], [artifacts, "build"]]) {
+  const versions = [...jobBlock(workflow, job).matchAll(/^ +bun-version: (.+)$/gm)].map((match) => match[1]);
+  assert.deepEqual(
+    versions,
+    ["${{ runner.os == 'macOS' && runner.arch == 'ARM64' && '1.4.1' || '1.4.0' }}"],
+    `${job} must use the same Apple silicon compiler fix during qualification and staging`,
+  );
+}
+
 const receiptScript = read("scripts/ci/compiled-host-native-receipt.py");
 const receiptNames = [
   receiptScript.match(/^COMPILED = "([^"]+)"$/m)[1],

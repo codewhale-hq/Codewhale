@@ -19,10 +19,46 @@ pub struct RunnerDefinition<'a> {
     pub capabilities: &'a [&'a str],
 }
 
+const DENIED: &str = "Remote control needs the signed-in device that approved this folder. Check sign-in and run /rc again.";
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct RunnerStartRefused {
+    pub status: u16,
+    pub code: Option<String>,
+}
+
+impl RunnerStartRefused {
+    fn read(response: &CloudResponse) -> Self {
+        let body = serde_json::from_slice::<Value>(&response.body).unwrap_or_default();
+        Self {
+            status: response.status,
+            code: body
+                .get("code")
+                .or_else(|| body.pointer("/details/code"))
+                .and_then(Value::as_str)
+                .and_then(safe_error_code),
+        }
+    }
+}
+
+impl std::fmt::Display for RunnerStartRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(DENIED)
+    }
+}
+
+impl std::error::Error for RunnerStartRefused {}
+
 fn denied() -> anyhow::Error {
-    anyhow!(
-        "Remote control needs the signed-in device that approved this folder. Check sign-in and run /rc again."
-    )
+    anyhow!(DENIED)
+}
+
+fn outward(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<RunnerStartRefused>() {
+        error
+    } else {
+        denied()
+    }
 }
 
 impl RunnerAccount {
@@ -100,7 +136,7 @@ impl RunnerAccount {
             return Err(denied());
         }
         self.start_with(&client.client(), runner, || client.fresh_auth(None))
-            .map_err(|_| denied())
+            .map_err(outward)
     }
 
     fn start_with<T: CloudTransport>(
@@ -140,8 +176,11 @@ impl RunnerAccount {
                 "runner": runner,
             }))?),
         })?;
-        if response.status != 200 || current()? != revision {
+        if current()? != revision {
             return Err(denied());
+        }
+        if response.status != 200 {
+            return Err(RunnerStartRefused::read(&response).into());
         }
         let value: Value = serde_json::from_slice(&response.body)?;
         if value["deviceEnrollmentId"].as_str() != Some(parent.enrollment_id.as_str()) {
@@ -179,6 +218,18 @@ mod tests {
                 body: serde_json::to_vec(
                     &json!({"deviceEnrollmentId": self.parent, "deviceCode":"private-code"}),
                 )?,
+                retry_after: None,
+            })
+        }
+    }
+
+    struct Refusing(u16, &'static str);
+
+    impl CloudTransport for Refusing {
+        fn execute(&self, _: CloudRequest) -> Result<CloudResponse> {
+            Ok(CloudResponse {
+                status: self.0,
+                body: self.1.as_bytes().to_vec(),
                 retry_after: None,
             })
         }
@@ -291,6 +342,57 @@ mod tests {
                     }
                 })
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn runner_start_keeps_the_refusal_code_and_no_other_server_text() -> Result<()> {
+        let unsupported = "runner_runtime_identity_unsupported";
+        for (status, body, code) in [
+            (
+                422,
+                r#"{"code":"runner_runtime_identity_unsupported","message":"private detail"}"#,
+                Some(unsupported),
+            ),
+            (
+                422,
+                r#"{"details":{"code":"runner_runtime_identity_unsupported"}}"#,
+                Some(unsupported),
+            ),
+            (403, r#"{"code":"private detail"}"#, None),
+            (502, "<html>private detail</html>", None),
+        ] {
+            let store = store()?;
+            let transport = Refusing(status, body);
+            let client = CloudClient {
+                transport: &transport,
+                account_store: store.clone(),
+            };
+            let (owner, _) = client
+                .connector_slot("selected", DEFAULT_API_BASE)?
+                .unwrap();
+            let scope = RunnerAccount {
+                profile: "selected".into(),
+                parent: Some(owner),
+            };
+            let device = scope.runner_device_id().unwrap();
+            let error = scope
+                .start_with(&client, definition(&device), || {
+                    let snapshot = store.snapshot()?;
+                    let bundle = snapshot.load()?.unwrap().bundle;
+                    Ok(Some(AccountAuthLease { bundle, snapshot }))
+                })
+                .map_err(outward)
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<RunnerStartRefused>(),
+                Some(&RunnerStartRefused {
+                    status,
+                    code: code.map(str::to_owned),
+                })
+            );
+            assert!(!format!("{error:#}").contains("private detail"));
         }
         Ok(())
     }

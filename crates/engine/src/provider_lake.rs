@@ -22,6 +22,7 @@ use codewhale_config::catalog::{
 use codewhale_config::route::{ProviderModelOffering, RouteResolver, bundled_offerings};
 
 use crate::codex_model_cache;
+pub use crate::local_ollama::{refresh_local_ollama_catalog, refresh_unverified_local_context};
 use crate::provider_readiness::provider_is_configured_for_active;
 use codewhale_config::ProviderKind;
 use codewhale_runtime::config::{
@@ -639,11 +640,14 @@ fn compute_merged_snapshot() -> SharedSnapshot {
     {
         for row in &provider_snapshot.offerings {
             let mut row = row.clone();
-            if matches!(owner, LivePartitionOwner::BuiltIn(_))
-                && let Some(lower) =
-                    lower_rows.get(&(row.provider.clone(), row.wire_model_id.clone()))
-            {
-                row.complete_from(lower, None);
+            if matches!(owner, LivePartitionOwner::BuiltIn(_)) {
+                let lower = lower_rows.get(&(row.provider.clone(), row.wire_model_id.clone()));
+                if ProviderKind::parse(&row.provider) == Some(ProviderKind::OpencodeZen) {
+                    adopt_zen_wire(&mut row, lower.map(Arc::as_ref));
+                }
+                if let Some(lower) = lower {
+                    row.complete_from(lower, None);
+                }
             }
             merged.insert(
                 (row.provider.clone(), row.wire_model_id.clone()),
@@ -652,6 +656,22 @@ fn compute_merged_snapshot() -> SharedSnapshot {
         }
     }
     apply_provider_model_cutlines_shared(merged.into_values().collect())
+}
+
+fn adopt_zen_wire(row: &mut CatalogOffering, lower: Option<&CatalogOffering>) {
+    let curated = bundled_offerings().into_iter().find(|offering| {
+        ProviderKind::parse(offering.provider.as_str()) == Some(ProviderKind::OpencodeZen)
+            && offering.wire_model_id.as_str() == row.wire_model_id
+    });
+    if let Some(curated) = curated {
+        row.endpoint_key = curated.endpoint_key;
+        row.default_for_provider = curated.default_for_provider;
+    } else {
+        row.endpoint_key = lower.map_or_else(
+            || "unproven".to_string(),
+            |known| known.endpoint_key.clone(),
+        );
+    }
 }
 
 fn apply_cloud_facts_for_provider(
@@ -1135,6 +1155,10 @@ pub fn runtime_catalog_resolver_for_identity(
         };
         route_offerings.retain(|_, offering| offering.provider.as_str() != transport_provider);
         for mut row in selected_rows {
+            if provider == ProviderKind::OpencodeZen {
+                let key = (row.provider.clone(), row.wire_model_id.clone());
+                adopt_zen_wire(&mut row, lower_rows.get(&key));
+            }
             let typed_go = provider == ProviderKind::OpencodeGo && row.model_type.is_some();
             if !typed_go
                 && let Some(lower) =
@@ -1813,14 +1837,20 @@ fn codex_roster_receipt(
     identity: &ProviderIdentity,
     roster: &codewhale_runtime::codex_model_roster::CodexModelRoster,
 ) -> CatalogUpdateReceipt {
-    let fresh =
-        roster.freshness == codewhale_runtime::codex_model_roster::CodexModelCacheFreshness::Fresh;
+    use codewhale_runtime::codex_model_roster::CodexModelCacheFreshness;
+    let fresh = roster.freshness == CodexModelCacheFreshness::Fresh;
     CatalogUpdateReceipt {
         provider: identity.key.to_string(),
         source: roster.source,
         outcome: "cached",
         status: if fresh {
             CatalogStatus::Fresh
+        } else if roster.freshness == CodexModelCacheFreshness::Stale {
+            CatalogStatus::Stale {
+                age_secs: roster.fetched_at.map_or(0, |fetched| {
+                    u64::try_from((chrono::Utc::now() - fetched).num_seconds()).unwrap_or(0)
+                }),
+            }
         } else {
             CatalogStatus::Unknown
         },
@@ -1832,7 +1862,9 @@ fn codex_roster_receipt(
             .and_then(|timestamp| u64::try_from(timestamp.timestamp()).ok()),
         base_url_fingerprint: None,
         model_count: roster.models.len(),
-        error: if !fresh {
+        error: if roster.freshness == CodexModelCacheFreshness::Stale {
+            None
+        } else if !fresh {
             Some("chatgpt_catalog_unavailable")
         } else if !roster.observation_persisted {
             Some("chatgpt_catalog_not_persisted")
@@ -1853,301 +1885,6 @@ pub fn live_catalog_unavailable(config: &Config, identity: &ProviderIdentity) ->
         && config
             .auth_mode_for_provider(identity)
             .is_some_and(|mode| mode.eq_ignore_ascii_case("oauth"))
-}
-
-pub async fn update_provider_catalog(
-    config: &Config,
-    identity: &ProviderIdentity,
-) -> CatalogUpdateReceipt {
-    if config.verify_provider_identity(identity).is_err() {
-        let mut receipt = cached_receipt(config, identity);
-        receipt.outcome = "skipped";
-        receipt.error = Some("provider_identity_changed");
-        return receipt;
-    }
-    let Ok((_, observation_generation)) =
-        crate::provider_catalog_live::inventory_scope(config, identity)
-    else {
-        let mut receipt = cached_receipt(config, identity);
-        receipt.outcome = "failed";
-        receipt.error = receipt.error.or(Some("inventory_scope_unavailable"));
-        return receipt;
-    };
-    if identity.provider == ProviderKind::OpenaiCodex {
-        let mut route_config = config.clone();
-        if route_config.scope_to_provider_identity(identity).is_err() {
-            let mut receipt = cached_receipt(config, identity);
-            receipt.outcome = "skipped";
-            receipt.error = Some("provider_identity_changed");
-            return receipt;
-        }
-        return match codex_model_cache::update_from_chatgpt(&route_config).await {
-            Ok(roster) => {
-                let mut receipt = codex_roster_receipt(identity, &roster);
-                receipt.outcome = "updated";
-                receipt
-            }
-            Err(error) => {
-                let mut receipt = codex_receipt(&route_config, identity);
-                receipt.outcome = "failed";
-                receipt.error = Some(error);
-                receipt
-            }
-        };
-    }
-    let Some(_refresh) = crate::provider_catalog_live::try_inventory_refresh(identity) else {
-        let mut receipt = cached_receipt(config, identity);
-        receipt.outcome = "skipped";
-        receipt.error = Some("refresh_pending");
-        return receipt;
-    };
-    let mut route_config = config.clone();
-    if route_config.scope_to_provider_identity(identity).is_err() {
-        let mut receipt = cached_receipt(config, identity);
-        receipt.outcome = "skipped";
-        receipt.error = Some("provider_identity_changed");
-        return receipt;
-    }
-    let base_url = route_config.active_route_base_url();
-    let fingerprint = base_url_fingerprint(&base_url);
-    let mut receipt = cached_receipt(&route_config, identity);
-    if crate::client::model_listing_unavailable(identity.provider, &base_url) {
-        receipt.outcome = "skipped";
-        receipt.error = Some("provider_model_listing_unavailable");
-        return receipt;
-    }
-    if identity.provider == ProviderKind::Antigravity {
-        receipt.outcome = "skipped";
-        receipt.error = Some("provider_retired");
-        return receipt;
-    }
-    if codewhale_runtime::config::explicit_cli_api_key_override().is_some()
-        && config.active_provider_identity().ok().as_ref() != Some(identity)
-    {
-        receipt.outcome = "skipped";
-        receipt.error = Some("cli_key_is_scoped_to_active_provider");
-        return receipt;
-    }
-    if live_catalog_unavailable(&route_config, identity) {
-        receipt.outcome = "skipped";
-        receipt.error = Some("oauth_catalog_unavailable");
-        return receipt;
-    }
-    let account_owner = route_config.account_model_access.read().clone();
-    let prepared =
-        crate::client::CodewhaleClient::prepare_catalog_route(&route_config, identity).await;
-    let credential = prepared
-        .as_ref()
-        .ok()
-        .and_then(|config| config.active_route_api_key_read_only().ok());
-    let client =
-        prepared.and_then(|config| crate::client::CodewhaleClient::for_catalog_refresh(&config));
-    let client = match client {
-        Ok(client) => client,
-        Err(_) => {
-            receipt.outcome = "skipped";
-            receipt.error = Some("credentials_or_route_unavailable");
-            return receipt;
-        }
-    };
-    if receipt.error.is_some() {
-        receipt.outcome = "failed";
-        return receipt;
-    }
-    let Some(ticket) = crate::provider_catalog_live::begin_inventory_refresh(
-        identity,
-        &base_url,
-        observation_generation,
-    ) else {
-        receipt.outcome = "skipped";
-        receipt.error = Some("refresh_superseded");
-        return receipt;
-    };
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        client.fetch_catalog_delta(),
-    )
-    .await
-    .unwrap_or(Err(codewhale_config::catalog::CatalogRefreshError::Network));
-    // Resolve from the original route, not the materialized client clone: the
-    // shared session or secure credential may have changed during the request.
-    if route_config.active_route_api_key_read_only().ok() != credential {
-        receipt.outcome = "skipped";
-        receipt.error = Some("refresh_credentials_changed");
-        return receipt;
-    }
-    let owner = |access: &codewhale_runtime::config::AccountModelAccess| {
-        (
-            access.session_id.clone(),
-            access.profile.clone(),
-            access.credential.expose_secret().to_string(),
-        )
-    };
-    let account_unchanged = {
-        let access = route_config.account_model_access.read();
-        access.as_ref().map(owner) == account_owner.as_ref().map(owner)
-    };
-    if !account_unchanged {
-        receipt.outcome = "skipped";
-        receipt.error = Some("refresh_credentials_changed");
-        return receipt;
-    }
-    match result {
-        Ok(mut delta) => {
-            if delta.base_url_fingerprint != fingerprint {
-                receipt.outcome = "failed";
-                receipt.error = Some("catalog_endpoint_mismatch");
-                return receipt;
-            }
-            delta.provider = identity.key.to_string();
-            match crate::provider_catalog_live::record_success_if_current(&ticket, delta) {
-                None => {
-                    receipt.outcome = "skipped";
-                    receipt.error = Some("refresh_superseded");
-                    return receipt;
-                }
-                Some(CatalogStatus::Fresh) => receipt.outcome = "updated",
-                Some(CatalogStatus::Failed { reason }) => {
-                    receipt.outcome = "failed";
-                    receipt.error = Some(reason.label());
-                }
-                Some(_) => {
-                    receipt.outcome = "failed";
-                    receipt.error = Some("cache_write_failed");
-                }
-            }
-        }
-        Err(reason) => {
-            crate::provider_catalog_live::record_failure_if_current(
-                &ticket,
-                identity.key.as_str(),
-                &fingerprint,
-                reason,
-            );
-            receipt.outcome = "failed";
-            receipt.error = Some(reason.label());
-        }
-    }
-    let outcome = receipt.outcome;
-    let failure = receipt.error;
-    receipt = cached_receipt(&route_config, identity);
-    receipt.outcome = outcome;
-    if outcome == "failed" {
-        receipt.error = failure.or(receipt.error);
-    }
-    receipt
-}
-
-pub async fn refresh_local_ollama_catalog(config: &Config, identity: &ProviderIdentity) {
-    #[cfg(any(
-        test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
-    ))]
-    let _ = (config, identity);
-    #[cfg(not(any(
-        test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
-    )))]
-    {
-        if identity.provider != ProviderKind::Ollama {
-            return;
-        }
-        static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let queued_at = codewhale_config::catalog::now_unix();
-        let refresh_guard = REFRESH_LOCK.lock().await;
-        let handle = tokio::runtime::Handle::current();
-        let config = config.clone();
-        let identity = identity.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _refresh_guard = refresh_guard;
-            let now = codewhale_config::catalog::now_unix();
-            let base_url = config.base_url_for_route(&identity);
-            let recent = crate::provider_catalog_live::with_cached_entry_for_route(
-                identity.provider,
-                identity.key.as_str(),
-                &base_url,
-                |entry| {
-                    entry.is_fresh(now)
-                        && matches!(
-                            entry.status,
-                            codewhale_config::catalog::CatalogStatus::Fresh
-                        )
-                        && entry.fetched_at >= queued_at
-                        && entry.fetched_at <= now
-                        && entry.offerings.iter().any(|row| row.default_for_provider)
-                },
-            )
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-            if recent
-                && runtime_catalog_resolver_for_identity(
-                    identity.provider,
-                    Some(identity.key.as_str()),
-                    &base_url,
-                    codewhale_config::catalog::CatalogStatus::Fresh,
-                )
-                .endpoint_catalog_authoritative
-            {
-                return;
-            }
-            handle.block_on(update_provider_catalog(&config, &identity));
-        })
-        .await;
-    }
-}
-
-pub async fn refresh_unverified_local_context(
-    config: &Config,
-    identity: &ProviderIdentity,
-    model: &str,
-) {
-    if identity.provider != ProviderKind::Ollama {
-        return;
-    }
-    let base_url = config.base_url_for_route(identity);
-    let known = || {
-        let provider = identity.provider;
-        let key = identity.key.as_str().to_string();
-        let base_url = base_url.clone();
-        let model = model.to_string();
-        async move {
-            tokio::task::spawn_blocking(move || {
-                catalog_offering_for_route(provider, &key, &base_url, &model)
-                    .and_then(|row| row.limit)
-                    .and_then(|limit| limit.context)
-                    .is_some()
-            })
-            .await
-            .unwrap_or(false)
-        }
-    };
-    let refresh = || {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            refresh_local_ollama_catalog(config, identity),
-        )
-    };
-    if known().await {
-        return;
-    }
-    let _ = refresh().await;
-    #[cfg(not(any(
-        test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
-    )))]
-    if !known().await
-        && crate::client::ollama_catalog::load_model(
-            &crate::client::ollama_catalog::ollama_native_origin(&base_url),
-            model,
-        )
-        .await
-    {
-        let _ = refresh().await;
-    }
 }
 
 pub async fn refresh_account_catalog_before_first_request(config: &Config) -> bool {
@@ -2203,7 +1940,12 @@ pub async fn refresh_account_catalog_before_first_request(config: &Config) -> bo
 }
 
 mod list_models;
+pub(crate) mod refresh;
 pub use list_models::run_models;
+pub(crate) use refresh::catalog_failure_is_temporary;
+pub use refresh::{
+    catalog_retry_due, update_provider_catalog, update_provider_catalog_in_background,
+};
 
 fn format_epoch_freshness(epoch_secs: u64, now_secs: u64) -> String {
     let utc = i64::try_from(epoch_secs)
@@ -2580,7 +2322,7 @@ pub fn provider_capability_with_wire(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codewhale_config::catalog::CatalogSource;
+    use codewhale_config::catalog::{CatalogRefreshError, CatalogSource};
     use codewhale_config::descriptors::defaults::{
         DEFAULT_TOGETHER_FLASH_MODEL, DEFAULT_TOGETHER_MODEL,
     };
@@ -2888,6 +2630,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_background_outage_keeps_a_current_model_list_usable() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        crate::provider_catalog_live::reset_cache_for_test();
+        let _cli_key = crate::test_support::EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+        let server = wiremock::MockServer::start().await;
+        let config = catalog_test_config(&server.uri(), &server.uri());
+        let identity = config.resolve_provider_identity("catalog-first").unwrap();
+        catalog_mock(
+            &server,
+            "first-route-test-key",
+            200,
+            serde_json::json!({"data":[{"id":"current-model"}]}),
+        )
+        .await;
+        assert_eq!(
+            update_provider_catalog(&config, &identity).await.outcome,
+            "updated"
+        );
+        for (status, outcome, expected) in [
+            (429, "failed", CatalogStatus::Fresh),
+            (
+                401,
+                "failed",
+                CatalogStatus::Failed {
+                    reason: CatalogRefreshError::Unauthorized,
+                },
+            ),
+        ] {
+            server.reset().await;
+            catalog_mock(
+                &server,
+                "first-route-test-key",
+                status,
+                serde_json::json!({"error":"no"}),
+            )
+            .await;
+            let receipt = update_provider_catalog_in_background(&config, &identity).await;
+            assert_eq!(receipt.outcome, outcome);
+            assert_eq!(receipt.status, expected, "{status}");
+            assert!(!catalog_retry_due(&config, &identity));
+        }
+        server.reset().await;
+        catalog_mock(
+            &server,
+            "first-route-test-key",
+            429,
+            serde_json::json!({"error":"no"}),
+        )
+        .await;
+        let receipt = update_provider_catalog(&config, &identity).await;
+        assert_eq!(
+            receipt.status,
+            CatalogStatus::Failed {
+                reason: CatalogRefreshError::RateLimited
+            }
+        );
+        assert!(catalog_retry_due(&config, &identity));
+    }
+
+    #[tokio::test]
     async fn chatgpt_catalog_refresh_rejects_unregistered_legacy_credentials() {
         let _env = crate::test_support::lock_test_env();
         let _token = crate::test_support::EnvVarGuard::set("CODEX_ACCESS_TOKEN", "legacy-token");
@@ -2922,6 +2726,19 @@ mod tests {
         assert_eq!(receipt.error, Some("chatgpt_catalog_not_persisted"));
         assert_eq!(receipt.fetched_at, None);
         assert!(receipt.observed_at.is_some());
+        let receipt = codex_roster_receipt(
+            &identity,
+            &codewhale_runtime::codex_model_roster::CodexModelRoster {
+                freshness: codewhale_runtime::codex_model_roster::CodexModelCacheFreshness::Stale,
+                fetched_at: Some(chrono::Utc::now() - chrono::Duration::hours(48)),
+                observation_persisted: true,
+                ..roster
+            },
+        );
+        assert!(
+            matches!(receipt.status, CatalogStatus::Stale { age_secs } if age_secs >= 48 * 3600)
+        );
+        assert_eq!(receipt.error, None);
     }
 
     #[tokio::test]
@@ -5153,6 +4970,57 @@ mod tests {
         }
 
         clear_live_snapshot();
+    }
+
+    #[test]
+    fn opencode_zen_roster_keeps_each_model_on_the_wire_it_speaks() {
+        use codewhale_config::catalog::ProviderCatalogDelta;
+        use codewhale_config::route::{LogicalModelRef, RequestProtocol, RouteError, RouteRequest};
+
+        let _env = cloud_facts_test_env();
+        let provider = ProviderKind::OpencodeZen;
+        let base = provider.provider().default_base_url();
+        let row = |id: &str| CatalogOffering {
+            provider: provider.as_str().to_string(),
+            ..roster_row(base, id)
+        };
+        crate::provider_catalog_live::record_success(ProviderCatalogDelta {
+            provider: provider.as_str().to_string(),
+            base_url_fingerprint: base_url_fingerprint(base),
+            fetched_at: codewhale_config::catalog::now_unix(),
+            offerings: ["claude-opus-5", "gpt-5.6-sol", "not-in-any-catalog"]
+                .map(row)
+                .to_vec(),
+        });
+
+        let runtime =
+            runtime_catalog_resolver_for_identity(provider, None, base, CatalogStatus::Fresh);
+        assert!(runtime.endpoint_catalog_authoritative);
+        let resolve = |model: &str| {
+            runtime.resolver.resolve(&RouteRequest {
+                explicit_provider: Some(provider),
+                model_selector: Some(LogicalModelRef::from(model)),
+                saved_provider_model: None,
+                base_url_override: None,
+                limit_overrides: Vec::new(),
+                wire_override: None,
+                responses_profile_override: None,
+            })
+        };
+        assert_eq!(
+            resolve("claude-opus-5").expect("listed").protocol(),
+            RequestProtocol::AnthropicMessages
+        );
+        assert_eq!(
+            resolve("gpt-5.6-sol").expect("listed").protocol(),
+            RequestProtocol::Responses
+        );
+        match resolve("not-in-any-catalog") {
+            Err(RouteError::UnsupportedModelProtocol { endpoint_key, .. }) => {
+                assert_eq!(endpoint_key, "unproven");
+            }
+            other => panic!("an unknown wire must not be guessed, got {other:?}"),
+        }
     }
 
     #[test]

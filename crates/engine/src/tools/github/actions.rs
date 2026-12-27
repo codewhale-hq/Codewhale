@@ -25,11 +25,7 @@ impl GithubTool {
         ensure_github_repo(context)?;
         let number = required_u64(input, "number")?;
         let include_comments = optional_bool(input, "include_comments", true)?;
-        let fields = if include_comments {
-            "number,title,state,author,labels,assignees,milestone,body,comments,url,createdAt,updatedAt"
-        } else {
-            "number,title,state,author,labels,assignees,milestone,body,url,createdAt,updatedAt"
-        };
+        let fields = super::issue_fields(include_comments);
         let number_s = number.to_string();
         let raw = run_gh_json(context, &["issue", "view", &number_s, "--json", fields]).await?;
         let shaped = shape_large_text(context, raw, "issue_body", BODY_ARTIFACT_THRESHOLD)?;
@@ -55,16 +51,15 @@ impl GithubTool {
         let number_s = number.to_string();
         let raw = run_gh_json(
             context,
-            &[
-                "pr",
-                "view",
-                &number_s,
-                "--json",
-                "number,title,state,author,body,comments,reviews,reviewDecision,statusCheckRollup,baseRefName,headRefName,headRefOid,baseRefOid,files,url,createdAt,updatedAt",
-            ],
+            &["pr", "view", &number_s, "--json", super::PR_FIELDS],
         )
         .await?;
-        let mut shaped = shape_large_text(context, raw, "pr_body", BODY_ARTIFACT_THRESHOLD)?;
+        let mut shaped = shape_large_text(
+            context,
+            super::pr_status(raw),
+            "pr_body",
+            BODY_ARTIFACT_THRESHOLD,
+        )?;
         if optional_bool(input, "include_diff", false)? {
             let diff = run_gh_text(context, &["pr", "diff", &number_s, "--patch"]).await?;
             let diff_ref =

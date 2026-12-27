@@ -100,6 +100,10 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub account_session: bool,
     #[serde(default)]
+    pub thread_remote_control: bool,
+    #[serde(default)]
+    pub computer_remote_control: bool,
+    #[serde(default)]
     pub account_model_owner: bool,
     #[serde(default)]
     pub session_provider_keys: bool,
@@ -583,6 +587,8 @@ mod tests {
             turn_output_token_limit: false,
             profile_constitution: false,
             account_session: true,
+            thread_remote_control: true,
+            computer_remote_control: true,
             account_model_owner: false,
             session_provider_keys: false,
             threads: true,

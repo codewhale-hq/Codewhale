@@ -1,7 +1,8 @@
 # Settings picker framework
 
-Shared settings-picker infrastructure for the underwater TUI lives in
-`crates/tui/src/tui/settings_picker/`.
+Shared settings-picker infrastructure for the underwater TUI is exposed through
+`crates/tui/src/tui/settings_picker/`. That module owns the layout; options and
+the controller live in `crates/tui-support/src/settings_picker/`.
 
 ## What it owns
 

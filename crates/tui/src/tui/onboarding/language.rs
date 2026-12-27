@@ -48,6 +48,14 @@ pub const LANGUAGE_OPTIONS: &[(char, &str, &str, &str)] = &[
     ('g', "uk", "Українська", "(Ukrainian)"),
 ];
 
+pub fn native_name(tag: &str) -> String {
+    LANGUAGE_OPTIONS
+        .iter()
+        .find(|(_, option, _, _)| *option == tag)
+        .map_or(tag, |(_, _, name, _)| *name)
+        .to_string()
+}
+
 /// Two columns keep every shipped locale visible at 80x24; below this width
 /// the list falls back to one column and the English annotations return.
 const TWO_COLUMN_MIN_WIDTH: usize = 56;

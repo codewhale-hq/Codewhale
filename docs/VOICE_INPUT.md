@@ -54,11 +54,13 @@ The hotbar action `voice.toggle` runs `/voice`.
 
 ### Dictate
 
-Run `/voice` and speak. The status line shows `Recording... speak now · pause to
-finish`. Recording stops after one second of silence or after 10 seconds,
-whichever comes first. No key stops it early. The words are not shown while you
-talk: the text appears in the composer after the recording has been
-transcribed, and you can edit it before you send.
+Run `/voice` and speak. The status line shows `Recording... speak now · groq ·
+pause to finish`. The middle part says where the recording goes: `local-whisper`
+stays on this machine, and anything else (`groq`, `deepseek`, `xiaomi-mimo` or
+your provider's name) receives the audio. Recording stops after one second of
+silence or after 10 seconds, whichever comes first. No key stops it early. The
+words are not shown while you talk: the text appears in the composer after the
+recording has been transcribed, and you can edit it before you send.
 
 Each `/voice` is one recording. Run it again for the next sentence.
 
@@ -91,12 +93,31 @@ not change your chat provider:
 2. An explicit `[voice].asr` selection, if set.
 3. Local whisper.cpp, when an installed `whisper-cli`, `whisper.cpp` or
    `whisper-cpp` and a model file are both available. The audio stays on your
-   machine. Use `models/ggml-tiny.bin` under the Codewhale home, or set
+   machine. The program must be in a system location; being on `PATH` is not
+   enough. On macOS and Linux use a folder such as `/usr/bin`, `/usr/local/bin`
+   or Homebrew's `bin`. On Windows use `%LOCALAPPDATA%\Microsoft\WinGet\Links`,
+   `%USERPROFILE%\scoop\shims` or `%ProgramData%\chocolatey\bin`. Use
+   `models/ggml-tiny.bin` under the Codewhale home, or set
    `CODEWHALE_WHISPER_MODEL` or `[voice].asr_model` to an absolute path.
 4. Groq, when `GROQ_API_KEY` is set (defaults to `whisper-large-v3-turbo`).
-5. Authenticated active Xiaomi MiMo, then DeepSeek, then Xiaomi MiMo on
-   its official route. Without a usable selection, setup reports the missing
-   local Whisper dependency. No model is installed or downloaded automatically.
+5. Your chat provider, when it runs on this machine or uses a custom endpoint.
+   The recording goes to that endpoint with `mimo-v2.5-asr`, or the model in
+   `[voice].asr_model`. A DeepSeek provider, or an endpoint at
+   `api.deepseek.com`, uses DeepSeek speech recognition instead. The recording
+   is not sent to any other service.
+6. Otherwise, authenticated active Xiaomi MiMo, then DeepSeek, then Xiaomi
+   MiMo on its official route. These use your saved key even when that provider
+   is not your chat provider. Without a usable selection, setup reports the
+   missing local Whisper dependency. No model is installed or downloaded
+   automatically.
+
+Steps 4 to 6 are skipped when a `whisper`, `faster-whisper`, `whisper-cli`,
+`whisper.cpp` or `whisper-cpp` program is on your `PATH` but step 3 cannot run:
+there is no model file, the program is `whisper` or `faster-whisper` (Codewhale
+runs only whisper.cpp), or whisper.cpp is outside the system locations.
+Codewhale then stops and says what is missing. It does not upload the recording,
+and it does not run the program to find out. To use a cloud backend anyway, name
+it in `CODEWHALE_ASR_MODEL` or `[voice].asr`.
 
 `CODEWHALE_ASR_MODEL` accepts:
 
@@ -104,9 +125,10 @@ not change your chat provider:
 | --- | --- |
 | `local-whisper` | Local whisper.cpp. The binary and model must already be installed. |
 | `groq` | Groq. Needs `GROQ_API_KEY`. |
-| `deepseek` | DeepSeek Tools speech recognition requires an active DeepSeek route and its key. |
+| `deepseek` | DeepSeek Tools speech recognition. Needs a DeepSeek key; your chat provider can be a different one. |
 | `mimo` | The active provider's endpoint with `mimo-v2.5-asr`. |
 
+`auto` or an empty value is the same as not setting it.
 An unknown backend or an incompatible override stops dictation before upload.
 DeepSeek [speech recognition](https://api-docs.deepseek.com/guides/asr/) accepts
 a complete recording after capture ends. The limit is 8 MiB and 120 seconds
@@ -145,6 +167,7 @@ uploads through the Runtime API is not affected; see
 | --- | --- |
 | `Voice: no recording tool found. Install sox, arecord, or rec.` | No recorder on `PATH`, or the microphone is disabled. |
 | `Voice: no API key configured for the active provider` | The backend that would run needs a key you have not set. Set the key, or choose another backend with `CODEWHALE_ASR_MODEL`. |
+| `local whisper is missing: ...` | Local Whisper was selected, or a Whisper program is on your `PATH`, but whisper.cpp or its model cannot be used. Add them, or name a cloud backend with `CODEWHALE_ASR_MODEL` or `[voice].asr`. |
 | `Voice: no speech detected, recording too short` | The recorder heard nothing above the speech threshold. |
 | `Voice: transcription request failed` | The backend returned an error; the reason follows the message. |
 | `Voice: nothing to send` | The transcript was empty, or you said "send it" with an empty composer. |

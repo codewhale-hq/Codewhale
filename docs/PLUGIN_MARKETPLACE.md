@@ -12,12 +12,15 @@ execute a plugin.
 ```text
 /plugin marketplace list
 /plugin marketplace show codewhale
+/plugin marketplace preview codewhale whalewiki
 /plugin marketplace install codewhale whalewiki
 /plugin show whalewiki
 /plugin trust whalewiki
 ```
 
-The last command prints a review. Run its exact confirmation command containing
+`preview` shows what the plugin says it does, who made it and where it comes
+from, then asks before it installs anything. The Marketplace list opens the same
+page. The last command prints a review. Run its exact confirmation command containing
 both full hashes, then `/plugin enable whalewiki`. Review the manifest and
 capabilities before trust and enablement. Installation
 uses the existing size-limited, traversal-safe installer and starts disabled

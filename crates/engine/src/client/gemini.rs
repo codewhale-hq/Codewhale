@@ -580,7 +580,7 @@ pub fn gemini_generate_content_url(base_url: &str, model: &str) -> String {
 }
 
 impl CodewhaleClient {
-    async fn open_gemini_stream_response(
+    pub(super) async fn open_gemini_stream_response(
         &self,
         url: &str,
         body: &Value,

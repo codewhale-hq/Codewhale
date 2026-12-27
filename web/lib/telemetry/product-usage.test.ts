@@ -220,9 +220,9 @@ describe("install id", () => {
 describe("same-origin forwarder", () => {
   const envelope = buildEnvelope({ counters: { ...emptyCounters(), page_view: 1 }, installId: UUID, appVersion: "0.9.12", surface: "website", now: NOW });
   const post = (body: unknown) =>
-    new Request("http://localhost/api/product-telemetry", {
+    new Request("https://codewhale.net/api/product-telemetry", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "https://codewhale.net" },
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
 
@@ -278,9 +278,13 @@ describe("same-origin forwarder", () => {
       },
       cancel() { cancelled = true; },
     });
-    const request = new Request("http://localhost/api/product-telemetry", {
+    const request = new Request("https://codewhale.net/api/product-telemetry", {
       method: "POST", body, duplex: "half",
-      headers: length === undefined ? {} : { "content-length": length },
+      headers: {
+        "content-type": "application/json",
+        origin: "https://codewhale.net",
+        ...(length === undefined ? {} : { "content-length": length }),
+      },
     } as RequestInit);
     const response = await handleProductTelemetry(request, {
       ingestUrl: CANONICAL_INGEST_URL,
@@ -311,8 +315,11 @@ describe("same-origin forwarder", () => {
       controller.close();
     } });
     let forwarded = 0;
-    const response = await handleProductTelemetry(new Request("http://localhost/api/product-telemetry", {
-      method: "POST", body, duplex: "half",
+    const response = await handleProductTelemetry(new Request("https://codewhale.net/api/product-telemetry", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://codewhale.net" },
+      body,
+      duplex: "half",
     } as RequestInit), {
       ingestUrl: CANONICAL_INGEST_URL,
       forward: async (_url, value) => { forwarded += 1; expect(JSON.parse(value)).toEqual(envelope); return { ok: true }; },
@@ -327,9 +334,13 @@ describe("same-origin forwarder", () => {
       else { controller.enqueue(new Uint8Array([0xff])); controller.close(); }
     } });
     let forwarded = 0;
-    const response = await handleProductTelemetry(new Request("http://localhost/api/product-telemetry", {
+    const response = await handleProductTelemetry(new Request("https://codewhale.net/api/product-telemetry", {
       method: "POST", body, duplex: "half",
-      headers: kind === "invalid_length" ? { "content-length": "no" } : {},
+      headers: {
+        "content-type": "application/json",
+        origin: "https://codewhale.net",
+        ...(kind === "invalid_length" ? { "content-length": "no" } : {}),
+      },
     } as RequestInit), {
       ingestUrl: CANONICAL_INGEST_URL,
       forward: async () => { forwarded += 1; return { ok: true }; },
@@ -512,9 +523,9 @@ describe("forwarder and browser privacy signals", () => {
         controller.close();
       },
     }, { highWaterMark: 0 });
-    const request = new Request("http://localhost/api/product-telemetry", {
+    const request = new Request("https://codewhale.net/api/product-telemetry", {
       method: "POST",
-      headers: { "content-type": "application/json", [header]: "1" },
+      headers: { "content-type": "application/json", origin: "https://codewhale.net", [header]: "1" },
       body,
       duplex: "half",
     } as RequestInit);
@@ -536,9 +547,9 @@ describe("forwarder and browser privacy signals", () => {
     for (const headers of [{} as Record<string, string>, { "sec-gpc": "0", dnt: "0" }]) {
       let forwarded = 0;
       const response = await handleProductTelemetry(
-        new Request("http://localhost/api/product-telemetry", {
+        new Request("https://codewhale.net/api/product-telemetry", {
           method: "POST",
-          headers: { "content-type": "application/json", ...headers },
+          headers: { "content-type": "application/json", origin: "https://codewhale.net", ...headers },
           body: JSON.stringify(envelope),
         }),
         { ingestUrl: CANONICAL_INGEST_URL, forward: async () => ((forwarded += 1), { ok: true }) },

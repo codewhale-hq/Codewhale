@@ -35,6 +35,8 @@ fn extension_owner_report_escapes_every_plugin_controlled_field() {
             tools: vec!["[tool](https://example.invalid)".into()],
             diagnostics: vec!["\n# approved\u{202e}".into()],
         },
+        ReviewTextContext::Prose,
+        true,
     );
     assert!(output.contains("Plugin host:"));
     for value in [
@@ -55,6 +57,8 @@ fn extension_owner_report_escapes_every_plugin_controlled_field() {
             tools: vec![],
             diagnostics: vec![],
         },
+        ReviewTextContext::Prose,
+        true,
     );
     assert_eq!(
         localized,
@@ -69,6 +73,7 @@ fn plugin_config_summary_lists_keys_never_values_and_escapes_them() {
         &mut output,
         "greeter",
         &Ok(vec!["greeting".to_string(), "\u{1b}[31mkey".to_string()]),
+        ReviewTextContext::Prose,
     );
     assert!(output.contains("[plugins.\"greeter\".config]"), "{output}");
     assert!(output.contains("values not shown"));
@@ -84,6 +89,7 @@ fn plugin_config_summary_lists_keys_never_values_and_escapes_them() {
         &mut refused,
         "greeter",
         &Err("config is 20000 bytes\n# approved".to_string()),
+        ReviewTextContext::Prose,
     );
     assert!(refused.contains("is refused: "), "{refused}");
     assert!(!refused.contains("\n# approved"), "{refused}");
@@ -418,7 +424,7 @@ fn mixed_bundle_review_and_enable_keep_supported_components_active() {
     assert!(list.contains("commands=1"), "{list}");
     assert!(list.contains("hooks=1"), "{list}");
 
-    let show = plugins_with_kimi_home_override(&mut app, Some("show mixed"), None)
+    let show = plugins_with_kimi_home_override(&mut app, Some("show mixed details"), None)
         .message
         .unwrap();
     assert!(show.contains("Compatibility: partial"), "{show}");
@@ -449,7 +455,7 @@ fn mixed_bundle_review_and_enable_keep_supported_components_active() {
         "partial"
     );
 
-    let show = plugins_with_kimi_home_override(&mut app, Some("show mixed"), None)
+    let show = plugins_with_kimi_home_override(&mut app, Some("show mixed details"), None)
         .message
         .unwrap();
     assert!(show.contains("State: active"), "{show}");
@@ -1266,8 +1272,10 @@ fn headless_review_is_the_terminal_review_and_a_terminal_asks_once() {
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
     write_mcp_review_bundle(root.path());
     let (mut app, _temp) = create_test_app(root.path());
-    let Some(AppAction::OpenCommandReview { content, .. }) =
-        plugins_with_kimi_home_override(&mut app, Some("trust review-mcp"), None).action
+    let Some(AppAction::OpenCommandReview {
+        details: Some(content),
+        ..
+    }) = plugins_with_kimi_home_override(&mut app, Some("trust review-mcp"), None).action
     else {
         panic!("trust opens a confirmation control");
     };
@@ -1665,8 +1673,10 @@ fn headless_show_prints_review_without_prompting_or_trusting() {
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
     write_mcp_review_bundle(root.path());
     let (mut app, _temp) = create_test_app(root.path());
-    let Some(AppAction::OpenCommandReview { content, .. }) =
-        plugins_with_kimi_home_override(&mut app, Some("trust review-mcp"), None).action
+    let Some(AppAction::OpenCommandReview {
+        details: Some(content),
+        ..
+    }) = plugins_with_kimi_home_override(&mut app, Some("trust review-mcp"), None).action
     else {
         panic!("trust opens a confirmation control");
     };
@@ -2022,8 +2032,8 @@ fn plugin_create_starts_a_creator_conversation_with_the_idea_as_a_draft() {
     use codewhale_engine::core::ops::{Op, SessionSnapshotSource};
     use ratatui::{buffer::Buffer, layout::Rect};
 
-    let _available = CreatorAvailabilityGuard::set(None);
     let _home = crate::test_support::SealedHome::new();
+    let _available = CreatorAvailabilityGuard::set(None);
     let root = TempDir::new().unwrap();
     let (mut app, _temp) = create_test_app(root.path());
     app.current_session_id = Some("old-session".to_string());
@@ -2193,8 +2203,8 @@ fn plugin_create_without_an_idea_starts_creator_with_an_empty_composer() {
         .enable_all()
         .build()
         .unwrap();
-    let _available = CreatorAvailabilityGuard::set(None);
     let _home = crate::test_support::SealedHome::new();
+    let _available = CreatorAvailabilityGuard::set(None);
     let root = TempDir::new().unwrap();
 
     for cmd in ["/plugin create", "/plugin create   \t\r\n"] {
@@ -2272,8 +2282,8 @@ fn plugin_create_says_why_when_creator_is_unavailable_and_changes_nothing() {
 fn plugin_create_is_blocked_like_new_while_messages_are_queued() {
     use codewhale_engine::conversation_modes::CreatorAvailabilityGuard;
 
-    let _available = CreatorAvailabilityGuard::set(None);
     let _home = crate::test_support::SealedHome::new();
+    let _available = CreatorAvailabilityGuard::set(None);
     let root = TempDir::new().unwrap();
     let (mut app, _temp) = create_test_app(root.path());
     app.current_session_id = Some("old-session".to_string());
@@ -2336,10 +2346,7 @@ fn plugin_named_create_is_still_shown_by_plugin_show() {
     assert!(shown.action.is_none());
     let shown_msg = shown.message.unwrap();
     assert!(shown_msg.contains("create"), "{shown_msg}");
-    assert!(
-        shown_msg.contains("Qualified skills: [create:hello]"),
-        "{shown_msg}"
-    );
+    assert!(shown_msg.contains("Skills: create:hello"), "{shown_msg}");
     assert_eq!(app.conversation_mode, None);
 
     let tool =
@@ -2415,8 +2422,8 @@ fn a_failed_fresh_session_drops_the_draft_and_restores_the_earlier_input() {
     use codewhale_engine::conversation_modes::CreatorAvailabilityGuard;
     use codewhale_engine::core::ops::{Op, SessionSnapshotSource};
 
-    let _available = CreatorAvailabilityGuard::set(None);
     let _home = crate::test_support::SealedHome::new();
+    let _available = CreatorAvailabilityGuard::set(None);
     let root = TempDir::new().unwrap();
     let (mut app, _temp) = create_test_app(root.path());
     app.current_session_id = Some("old-session".to_string());
@@ -2535,7 +2542,7 @@ fn plugin_show_lists_added_commands_and_profiles() {
     .unwrap();
 
     let (mut app, _temp) = create_test_app(root.path());
-    let show = plugins_with_kimi_home_override(&mut app, Some("show toolkit"), None)
+    let show = plugins_with_kimi_home_override(&mut app, Some("show toolkit details"), None)
         .message
         .expect("show output");
     assert!(show.contains("Commands: [/deploy, /ship\\-it]"), "{show}");
@@ -2731,9 +2738,10 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
     let reloaded = plugins_with_kimi_home_override(&mut app, Some("reload"), None);
     assert!(!reloaded.is_error, "{:?}", reloaded.message);
 
-    let show_before = plugins_with_kimi_home_override(&mut app, Some("show agentsvc"), None)
-        .message
-        .unwrap();
+    let show_before =
+        plugins_with_kimi_home_override(&mut app, Some("show agentsvc details"), None)
+            .message
+            .unwrap();
     assert!(show_before.contains("Trust: not reviewed"), "{show_before}");
     assert!(
         show_before.contains("Approval: approved by the agent in Full Access (approved "),
@@ -2826,9 +2834,10 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
         "{list}"
     );
 
-    let show_withheld = plugins_with_kimi_home_override(&mut app, Some("show agentsvc"), None)
-        .message
-        .unwrap();
+    let show_withheld =
+        plugins_with_kimi_home_override(&mut app, Some("show agentsvc details"), None)
+            .message
+            .unwrap();
     assert!(
         show_withheld.contains(
             "workspace (Workspace files and commands): off for now: `peer-plain` is turned on and its review does not include it"
@@ -2842,15 +2851,16 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
         "{show_withheld}"
     );
 
-    let show_other = plugins_with_kimi_home_override(&mut app, Some("show otherproj"), None)
-        .message
-        .unwrap();
+    let show_other =
+        plugins_with_kimi_home_override(&mut app, Some("show otherproj details"), None)
+            .message
+            .unwrap();
     assert!(
         show_other.contains("Reach: on only in otherproject"),
         "{show_other}"
     );
 
-    let show_pre = plugins_with_kimi_home_override(&mut app, Some("show preplug"), None)
+    let show_pre = plugins_with_kimi_home_override(&mut app, Some("show preplug details"), None)
         .message
         .unwrap();
     assert!(
@@ -2866,7 +2876,7 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
     let reviewed =
         plugins_with_kimi_home_override(&mut app, Some(&format!("trust agentsvc {token}")), None);
     assert!(!reviewed.is_error, "{:?}", reviewed.message);
-    let show_after = plugins_with_kimi_home_override(&mut app, Some("show agentsvc"), None)
+    let show_after = plugins_with_kimi_home_override(&mut app, Some("show agentsvc details"), None)
         .message
         .unwrap();
     assert!(show_after.contains("Trust: trusted"), "{show_after}");
@@ -2924,7 +2934,7 @@ fn command_line_trust_never_reads_as_reviewed_by_you() {
     );
     assert!(!list.contains("reviewed by you"), "{list}");
 
-    let show = plugins_with_kimi_home_override(&mut app, Some("show cmdplug"), None)
+    let show = plugins_with_kimi_home_override(&mut app, Some("show cmdplug details"), None)
         .message
         .unwrap();
     assert!(show.contains("Trust: not reviewed"), "{show}");
@@ -2995,7 +3005,7 @@ fn an_agent_approved_plugin_a_person_turned_on_still_reads_not_reviewed() {
     assert!(list.contains("turned on by you"), "{list}");
     assert!(!list.contains("approved by you"), "{list}");
 
-    let show = plugins_with_kimi_home_override(&mut app, Some("show hybridplug"), None)
+    let show = plugins_with_kimi_home_override(&mut app, Some("show hybridplug details"), None)
         .message
         .unwrap();
     assert!(show.contains("Trust: not reviewed"), "{show}");
@@ -3070,7 +3080,7 @@ fn the_approval_date_is_never_shown_as_the_turned_on_date() {
     let reloaded = plugins_with_kimi_home_override(&mut app, Some("reload"), None);
     assert!(!reloaded.is_error, "{:?}", reloaded.message);
 
-    let show = plugins_with_kimi_home_override(&mut app, Some("show datedplug"), None)
+    let show = plugins_with_kimi_home_override(&mut app, Some("show datedplug details"), None)
         .message
         .unwrap();
     let approval_line = show
@@ -3251,9 +3261,30 @@ fn a_manifest_cannot_forge_an_approver_line() {
         "{list}"
     );
 
-    let show = plugins_with_kimi_home_override(&mut app, Some(&format!("show {forged_id}")), None)
-        .message
-        .unwrap();
+    let overview =
+        plugins_with_kimi_home_override(&mut app, Some(&format!("show {forged_id}")), None)
+            .message
+            .unwrap();
+    assert!(!overview.contains('\x1b'), "{overview}");
+    assert!(!overview.contains('\u{202e}'), "{overview}");
+    assert!(overview.contains("\\u{a}"), "{overview}");
+    assert!(
+        !overview
+            .lines()
+            .any(|line| line.trim_start().starts_with("approved by you")),
+        "{overview}"
+    );
+    assert!(
+        overview.lines().any(|line| line
+            .trim_start()
+            .starts_with("approved by the agent in Full Access")),
+        "{overview}"
+    );
+
+    let show =
+        plugins_with_kimi_home_override(&mut app, Some(&format!("show {forged_id} details")), None)
+            .message
+            .unwrap();
     assert!(!show.contains('\x1b'), "{show}");
     assert!(!show.contains('\u{202e}'), "{show}");
     assert!(show.contains("\\u{a}"), "{show}");

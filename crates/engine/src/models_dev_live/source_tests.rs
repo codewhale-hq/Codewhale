@@ -846,3 +846,52 @@ fn public_rows_do_not_set_a_default_or_supply_connection_details() {
         hint.api.is_none() && hint.headers.is_none() && hint.body.is_none() && hint.shape.is_none()
     );
 }
+
+#[test]
+fn a_model_the_app_never_heard_of_is_usable_with_no_invented_facts() {
+    let _lock = lock_test_env();
+    let _live = lock_live_snapshot();
+    clear_live_snapshot();
+    for (provider, model) in [
+        (ProviderKind::Anthropic, "claude-fixture-99"),
+        (ProviderKind::Openai, "gpt-fixture-99"),
+        (ProviderKind::Openrouter, "fixture-lab/fixture-99"),
+        (ProviderKind::Deepseek, "deepseek-fixture-99"),
+    ] {
+        let route = crate::route_runtime::resolve_route_candidate_with_context_metadata(
+            provider,
+            Some(model),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("{model}: {err}"));
+
+        assert_eq!(route.candidate.provider_kind(), provider);
+        assert_eq!(route.candidate.wire_model_id().as_str(), model);
+        assert!(route.context_window.tokens > 0, "{model}");
+        assert_eq!(
+            route.context_window.source,
+            crate::route_runtime::ContextWindowSource::Fallback,
+            "{model}"
+        );
+        let usage = codewhale_models::Usage {
+            input_tokens: 1_000,
+            output_tokens: 1_000,
+            ..Default::default()
+        };
+        assert!(
+            crate::pricing::calculate_turn_cost_estimate_for_route_at(
+                provider,
+                model,
+                None,
+                &usage,
+                chrono::Utc::now(),
+            )
+            .is_none(),
+            "{model} must not be priced"
+        );
+    }
+}

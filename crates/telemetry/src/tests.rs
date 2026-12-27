@@ -1398,6 +1398,48 @@ fn stale_consent_cannot_clear_a_newer_opt_out_but_fresh_reenable_can() {
 }
 
 #[test]
+fn a_managed_file_that_turns_reporting_off_blocks_arming_and_flushing_and_erases_nothing() {
+    let home = temp_home();
+    let root = root_of(&home);
+    let config_path = home.path().join("config.toml");
+    let setup_path = home.path().join("setup_state.json");
+    let managed_path = home.path().join("managed.toml");
+    buffer::ensure_dir(&root).expect("create telemetry root");
+    envelope::read_or_create_install_id(&root).expect("seed install id");
+    let named = format!("managed_config_path = {managed_path:?}\n");
+    let permitted = || {
+        permission_still_enabled_in_home(Some(&config_path), &setup_path, Some(home.path()), &root)
+    };
+    let decision = || re_decide_with_setup_path(Some(&config_path), &setup_path, Surface::Exec);
+
+    std::fs::write(&config_path, &named).expect("write config");
+    for (managed, enabled) in [
+        ("telemetry = true\n", true),
+        ("approval_policy = \"on-request\"\n", true),
+        ("telemetry = false\n", false),
+        ("telemetry = \"false\"\n", false),
+    ] {
+        std::fs::write(&managed_path, managed).expect("write managed config");
+        assert_eq!(permitted(), enabled, "{managed}");
+        assert_eq!(decision().is_enabled(), enabled, "{managed}");
+    }
+    assert!(matches!(decision(), TelemetryDecision::ForcedOff));
+    std::fs::remove_file(&managed_path).expect("remove managed config");
+    assert!(
+        !permitted(),
+        "a named managed file that is missing stays off"
+    );
+    assert!(matches!(decision(), TelemetryDecision::ForcedOff));
+    assert!(buffer::install_id_path(&root).exists());
+    assert!(!buffer::tombstone_present(&root));
+
+    std::fs::write(&managed_path, "telemetry = true\n").expect("write managed config");
+    std::fs::write(&config_path, format!("telemetry = false\n{named}")).expect("write config");
+    assert!(!permitted(), "a managed yes does not undo a personal no");
+    assert!(matches!(decision(), TelemetryDecision::OptedOut));
+}
+
+#[test]
 fn completed_wipe_blocks_identity_and_state_recreation() {
     let home = temp_home();
     let root = root_of(&home);

@@ -384,7 +384,7 @@ fn status_optional_drift_notice_catalog_metrics_and_output_keep_order() {
     assert!(text.contains("[snapshots] max_workspace_gb"));
     assert!(text.contains("100.0% used"));
     assert!(!text.contains("Window override:"));
-    assert!(text.contains("models.dev refresh failed · 8 offerings · fetched 1h ago (offline)"));
+    assert!(text.contains("model list refresh failed · 8 offerings · fetched 1h ago (offline)"));
     assert!(text.contains("1 turn · 2 steps"));
     assert!(text.contains("2 KB"));
     assert!(text.find("Fleet:").unwrap() < text.find("Context window:").unwrap());
@@ -401,13 +401,13 @@ fn status_window_source_row_follows_the_locale() {
     let english = report(view.clone());
     assert!(
         english.contains(
-            "Catalog: models.dev live · 9070 offerings · fetched 2m ago · Cloud facts: off"
+            "Catalog: model list live · 9070 offerings · fetched 2m ago · Cloud facts: off"
         ),
         "{english}"
     );
     let chinese = report_in(view, &mut ZhHans);
     assert!(
-        chinese.contains("目录: models.dev 实时 · 9070 个可用模型 · 2 分钟前获取 · 云端事实: 关闭"),
+        chinese.contains("目录: 模型列表：实时 · 9070 个可用模型 · 2 分钟前获取 · 云端事实: 关闭"),
         "{chinese}"
     );
 }

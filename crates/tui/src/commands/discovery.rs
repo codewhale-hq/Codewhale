@@ -214,7 +214,7 @@ mod tests {
         ));
         assert!(!user_command_shadows_builtin_alias("?", &users));
         let aliases = unshadowed_builtin_aliases(help_builtin(), &users);
-        assert_eq!(aliases, vec!["?", "bangzhu", "帮助"]);
+        assert_eq!(aliases, vec!["?", "tips", "try", "bangzhu", "帮助"]);
     }
 
     #[test]

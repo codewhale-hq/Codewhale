@@ -745,82 +745,94 @@ fn mirror_saved_key_markers(
 #[derive(Clone, Default)]
 pub(super) struct ProviderConnect(
     Arc<parking_lot::Mutex<Option<ConnectAttempt>>>,
-    Arc<ClaudeOrgAvailability>,
+    Arc<parking_lot::Mutex<ClaudeOrgAvailability>>,
 );
 
 #[derive(Default)]
 pub(super) struct ClaudeOrgAvailability {
-    cached: parking_lot::Mutex<Option<(bool, Instant)>>,
-    refreshing: std::sync::atomic::AtomicBool,
+    generation: u64,
+    available: Option<bool>,
+    checked_at: Option<Instant>,
 }
 
 const CLAUDE_ORG_AVAILABILITY_TTL: Duration = Duration::from_secs(600);
 
 impl ProviderConnect {
     pub(super) fn claude_org_available(&self) -> bool {
-        self.1.cached.lock().is_some_and(|(available, _)| available)
+        self.1.lock().available.unwrap_or(false)
     }
 
-    fn record_claude_org_availability(&self, available: Option<bool>) {
-        *self.1.cached.lock() = available.map(|available| (available, Instant::now()));
+    fn record_claude_org_availability(&self, generation: u64, available: bool) -> bool {
+        let mut cache = self.1.lock();
+        if cache.generation != generation {
+            return false;
+        }
+        cache.available = Some(available);
+        cache.checked_at = Some(Instant::now());
+        true
+    }
+
+    fn record_claude_org_error(
+        &self,
+        generation: u64,
+        kind: codewhale_account_cli::ClaudeOrgErrorKind,
+    ) {
+        if matches!(
+            kind,
+            codewhale_account_cli::ClaudeOrgErrorKind::Disabled
+                | codewhale_account_cli::ClaudeOrgErrorKind::NotSignedIn
+        ) {
+            self.record_claude_org_availability(generation, false);
+        }
     }
 
     pub(super) fn forget_claude_org_availability(&self) {
-        self.record_claude_org_availability(None);
+        let mut cache = self.1.lock();
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.available = None;
+        cache.checked_at = None;
     }
-}
 
-struct AvailabilityRefresh(Arc<ClaudeOrgAvailability>);
-
-impl Drop for AvailabilityRefresh {
-    fn drop(&mut self) {
-        self.0
-            .refreshing
-            .store(false, std::sync::atomic::Ordering::Release);
+    fn begin_claude_org_refresh(&self) -> Option<u64> {
+        let mut cache = self.1.lock();
+        if cache
+            .checked_at
+            .is_some_and(|at| at.elapsed() < CLAUDE_ORG_AVAILABILITY_TTL)
+        {
+            return None;
+        }
+        cache.checked_at = Some(Instant::now());
+        Some(cache.generation)
     }
 }
 
 pub(super) fn refresh_claude_org_availability_if_stale(state: &RuntimeApiState) {
-    let availability = &state.provider_connect.1;
-    let fresh = availability
-        .cached
-        .lock()
-        .is_some_and(|(_, at)| at.elapsed() < CLAUDE_ORG_AVAILABILITY_TTL);
-    if fresh
-        || availability
-            .refreshing
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-    {
+    let Some(generation) = state.provider_connect.begin_claude_org_refresh() else {
         return;
-    }
+    };
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     let state = state.clone();
-    let refresh = AvailabilityRefresh(Arc::clone(availability));
     drop(tokio::task::spawn_blocking(move || {
-        let _refresh = refresh;
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
         let observed = super::account::client(&state)
             .ok()
             .map(|client| client.claude_org_link_status());
-        let connect = &state.provider_connect;
         match observed {
-            Some(Ok(link)) => connect.record_claude_org_availability(Some(link.available)),
-            None => connect.record_claude_org_availability(Some(false)),
-            Some(Err(error))
-                if matches!(
-                    error.kind,
-                    codewhale_account_cli::ClaudeOrgErrorKind::Disabled
-                        | codewhale_account_cli::ClaudeOrgErrorKind::NotSignedIn
-                ) =>
-            {
-                connect.record_claude_org_availability(Some(false));
+            Some(Ok(link)) => {
+                state
+                    .provider_connect
+                    .record_claude_org_availability(generation, link.available);
             }
-            Some(Err(_)) => {
-                let previous = connect.claude_org_available();
-                connect.record_claude_org_availability(Some(previous));
+            None => {
+                state
+                    .provider_connect
+                    .record_claude_org_availability(generation, false);
             }
+            Some(Err(error)) => state
+                .provider_connect
+                .record_claude_org_error(generation, error.kind),
         }
     }));
 }
@@ -1006,6 +1018,7 @@ async fn start_claude_org_connect(
     id: &str,
 ) -> Result<Json<Value>, ApiError> {
     let identity = claude_org_connect_target(state, id)?;
+    let generation = state.provider_connect.1.lock().generation;
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     let account_state = state.clone();
@@ -1034,17 +1047,20 @@ async fn start_claude_org_connect(
     .map_err(|_| ApiError::internal("Claude organization connect could not start."))?;
     let authorize_url = match started {
         Ok(url) => {
-            state
+            if !state
                 .provider_connect
-                .record_claude_org_availability(Some(true));
+                .record_claude_org_availability(generation, true)
+            {
+                return Err(ApiError::conflict(
+                    "The Codewhale account changed; try again",
+                ));
+            }
             url
         }
         Err(error) => {
-            if error.kind == codewhale_account_cli::ClaudeOrgErrorKind::Disabled {
-                state
-                    .provider_connect
-                    .record_claude_org_availability(Some(false));
-            }
+            state
+                .provider_connect
+                .record_claude_org_error(generation, error.kind);
             return Err(claude_org_start_error(error));
         }
     };
@@ -1069,6 +1085,7 @@ async fn start_claude_org_connect(
             let finished = run_claude_org_connect(
                 &worker_state,
                 &identity,
+                generation,
                 started_at,
                 deadline,
                 &worker_status,
@@ -1088,12 +1105,16 @@ async fn start_claude_org_connect(
 fn run_claude_org_connect(
     state: &RuntimeApiState,
     identity: &codewhale_runtime::config::ProviderIdentity,
+    generation: u64,
     started_at: chrono::DateTime<chrono::Utc>,
     deadline: Instant,
     status: &parking_lot::Mutex<ConnectStatus>,
     sleep: &dyn Fn(Duration),
 ) -> ConnectStatus {
-    let cancelled = || *status.lock() == ConnectStatus::Cancelled;
+    let cancelled = || {
+        *status.lock() == ConnectStatus::Cancelled
+            || state.provider_connect.1.lock().generation != generation
+    };
     let Ok(client) = super::account::client(state) else {
         return ConnectStatus::Failed("unavailable");
     };
@@ -1106,13 +1127,16 @@ fn run_claude_org_connect(
             Ok(link) if !link.available => {
                 state
                     .provider_connect
-                    .record_claude_org_availability(Some(false));
+                    .record_claude_org_availability(generation, false);
                 return ConnectStatus::Failed("claude_billing_disabled");
             }
             Ok(link) if link.linked => {
-                state
+                if !state
                     .provider_connect
-                    .record_claude_org_availability(Some(true));
+                    .record_claude_org_availability(generation, true)
+                {
+                    return ConnectStatus::Cancelled;
+                }
                 break;
             }
             Ok(link) if link.failure_since(started_at).is_some() => {
@@ -1134,11 +1158,9 @@ fn run_claude_org_connect(
                 tolerated_error = true;
             }
             Err(error) => {
-                if error.kind == codewhale_account_cli::ClaudeOrgErrorKind::Disabled {
-                    state
-                        .provider_connect
-                        .record_claude_org_availability(Some(false));
-                }
+                state
+                    .provider_connect
+                    .record_claude_org_error(generation, error.kind);
                 return ConnectStatus::Failed(claude_org_reason(error.kind));
             }
         }
@@ -1162,7 +1184,10 @@ fn run_claude_org_connect(
         *current = ConnectStatus::Exchanging;
     }
     let _credential_change = state.provider_switches.blocking_lock();
-    if !is_current_connect_attempt(state, status) || *status.lock() != ConnectStatus::Exchanging {
+    if !is_current_connect_attempt(state, status)
+        || *status.lock() != ConnectStatus::Exchanging
+        || state.provider_connect.1.lock().generation != generation
+    {
         return ConnectStatus::Cancelled;
     }
     {
@@ -1576,6 +1601,31 @@ fn provider_key_identity(
     Ok(identity)
 }
 
+pub(super) fn disconnect_chatgpt(
+    config: &parking_lot::RwLock<codewhale_runtime::config::Config>,
+    config_path: Option<&std::path::Path>,
+) -> Result<Option<bool>, ApiError> {
+    let confirmed =
+        codewhale_runtime::oauth::sign_out_of_chatgpt(config_path).map_err(|error| {
+            ApiError::internal(format!("ChatGPT could not be disconnected: {error}"))
+        })?;
+    config
+        .write()
+        .clear_codewhale_owned_chatgpt_oauth()
+        .map_err(|error| {
+            ApiError::conflict(format!("{error}{}", unconfirmed_sign_out(confirmed)))
+        })?;
+    Ok(confirmed)
+}
+
+fn unconfirmed_sign_out(confirmed: Option<bool>) -> &'static str {
+    if confirmed == Some(false) {
+        ". ChatGPT is signed out on this computer but did not confirm it; end the session in ChatGPT Settings"
+    } else {
+        ""
+    }
+}
+
 /// `DELETE /v1/providers/{id}/key` — remove a Codewhale-owned credential.
 ///
 /// Shares `PUT`'s credential-ownership checks: reporting "cleared" for a
@@ -1587,6 +1637,7 @@ pub(super) async fn clear_provider_key(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     tokio::task::spawn_blocking(move || {
@@ -1627,20 +1678,25 @@ pub(super) async fn clear_provider_key(
                 "backend": "memory",
             })));
         }
-        let kind = identity.provider;
-
         let secrets = codewhale_runtime::config::credential_secret_store().ok_or_else(|| {
             ApiError::internal("no credential store is available in this environment")
         })?;
 
+        let kind = identity.provider;
+        let remote_revoked = (kind == ProviderKind::OpenaiCodex)
+            .then(|| disconnect_chatgpt(&state.config, state.config_path.as_deref()))
+            .transpose()?
+            .flatten();
+        let unconfirmed = unconfirmed_sign_out(remote_revoked);
+
         let store_path = state.config_path.clone();
         let outcome = {
             let mut store = ConfigStore::load(store_path).map_err(|error| {
-                ApiError::internal(format!("config store unavailable: {error}"))
+                ApiError::internal(format!("config store unavailable: {error}{unconfirmed}"))
             })?;
             let mut credential_store =
                 codewhale_config::credentials::credential_metadata_store(&store)
-                    .map_err(|error| ApiError::internal(format!("credential store: {error}")))?;
+                    .map_err(|error| ApiError::internal(format!("credential store: {error}{unconfirmed}")))?;
             let target = credential_store.as_mut().unwrap_or(&mut store);
             let slot = codewhale_config::credentials::provider_slot(kind);
             codewhale_runtime::credentials::store::with_provider_write_lock(slot, || {
@@ -1649,7 +1705,7 @@ pub(super) async fn clear_provider_key(
             .map_err(|error| {
                 // Clear errors name slots and paths only; no key material can
                 // reach this message because none was read.
-                ApiError::internal(format!("credential clear failed: {error}"))
+                ApiError::internal(format!("credential clear failed: {error}{unconfirmed}"))
             })
         }?;
 
@@ -1662,15 +1718,22 @@ pub(super) async fn clear_provider_key(
             let mut config = state.config.write();
             config
                 .verify_provider_identity(&identity)
-                .map_err(ApiError::conflict)?;
+                .map_err(|error| ApiError::conflict(format!("{error}{unconfirmed}")))?;
             let entry = config
                 .provider_config_for_mut(&identity)
-                .map_err(|error| ApiError::conflict(error.to_string()))?;
+                .map_err(|error| ApiError::conflict(format!("{error}{unconfirmed}")))?;
             entry.api_key = None;
             if kind == ProviderKind::Xai {
                 entry.auth_mode = None;
                 entry.external_credentials = None;
                 entry.oauth_credential_generation = None;
+            }
+        }
+
+        if kind == ProviderKind::OpenaiCodex {
+            let signed_out = state.config.read().clone();
+            if let Err(error) = runtime.block_on(state.runtime_threads.reload_config(signed_out)) {
+                tracing::warn!(target: "codewhale::oauth", %error, "open chats keep their settings until the next reload");
             }
         }
 
@@ -1683,16 +1746,20 @@ pub(super) async fn clear_provider_key(
 
         if let Some(error) = outcome.secret_store_error {
             return Err(ApiError::internal(format!(
-                "the config entry was cleared, but the secret store refused to delete {}: {error}",
+                "the config entry was cleared, but the secret store refused to delete {}: {error}{unconfirmed}",
                 outcome.slot
             )));
         }
 
-        Ok(Json(json!({
+        let mut response = json!({
             "provider": identity.key,
             "cleared": true,
             "credentialState": credential_state,
-        })))
+        });
+        if let Some(revoked) = remote_revoked {
+            response["remoteRevoked"] = json!(revoked);
+        }
+        Ok(Json(response))
     })
     .await
     .map_err(|_| ApiError::internal("credential clear task failed"))?
@@ -1753,6 +1820,40 @@ pub(super) async fn check_provider_key(
 mod tests {
     use super::*;
     use codewhale_runtime::config::Config;
+
+    #[test]
+    fn claude_org_availability_ignores_refreshes_from_previous_accounts() {
+        use codewhale_account_cli::ClaudeOrgErrorKind;
+        let connect = ProviderConnect::default();
+        let old = connect.begin_claude_org_refresh().unwrap();
+        connect.forget_claude_org_availability();
+        let current = connect.begin_claude_org_refresh().unwrap();
+        assert!(!connect.record_claude_org_availability(old, true));
+        assert!(!connect.claude_org_available());
+        assert!(connect.record_claude_org_availability(current, true));
+        connect.record_claude_org_error(old, ClaudeOrgErrorKind::Disabled);
+        assert!(connect.claude_org_available());
+        assert!(connect.begin_claude_org_refresh().is_none());
+    }
+
+    #[test]
+    fn claude_org_availability_keeps_the_last_answer_and_waits_after_a_transient_error() {
+        use codewhale_account_cli::ClaudeOrgErrorKind;
+        let connect = ProviderConnect::default();
+        connect.1.lock().available = Some(true);
+        let generation = connect.begin_claude_org_refresh().unwrap();
+        connect.record_claude_org_error(generation, ClaudeOrgErrorKind::Unavailable);
+        assert!(connect.claude_org_available());
+        assert!(connect.begin_claude_org_refresh().is_none());
+        for kind in [
+            ClaudeOrgErrorKind::Disabled,
+            ClaudeOrgErrorKind::NotSignedIn,
+        ] {
+            connect.1.lock().available = Some(true);
+            connect.record_claude_org_error(generation, kind);
+            assert!(!connect.claude_org_available());
+        }
+    }
 
     fn saved_account_session(session_id: &str) -> codewhale_secrets::account::AccountSessionStore {
         let store = codewhale_secrets::account::AccountSessionStore::new(

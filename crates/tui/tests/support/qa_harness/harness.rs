@@ -129,12 +129,7 @@ impl HarnessBuilder {
                 .env("XDG_CACHE_HOME", home.join(".cache").to_string_lossy())
                 .env("USERPROFILE", home.to_string_lossy())
                 .env("CODEWHALE_CONFIG_PATH", codewhale_config.to_string_lossy())
-                .env("DEEPSEEK_CONFIG_PATH", deepseek_config.to_string_lossy())
-                // Sealing the filesystem is not enough on its own: the startup
-                // Ollama probe reaches the developer's machine over loopback,
-                // and adopting a live :11434 catalog rewrites the very launch
-                // screen these suites wait for.
-                .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1");
+                .env("DEEPSEEK_CONFIG_PATH", deepseek_config.to_string_lossy());
         }
         for (k, v) in &self.env {
             builder = builder.env(k, v);
@@ -294,16 +289,16 @@ impl Harness {
         self.wait_for(move |f| f.contains(&owned), timeout)
     }
 
-    /// Wait for the composer. A launch with no model key opens the provider
-    /// picker first (#6566); tests that only need the composer close it with
-    /// Esc, which returns to the composer without connecting anything.
+    /// Wait for the composer. A launch with no model connected asks how to
+    /// connect one first; tests that only need the composer close the question
+    /// with Esc, which returns to the composer without connecting anything.
     pub fn wait_for_composer(&mut self, timeout: Duration) -> Result<()> {
-        const PICKER: &str = "Choose your model provider";
+        const QUESTION: &str = "How do you want to connect a model?";
         const COMPOSER: &str = "Describe a task";
-        self.wait_for(|f| f.contains(PICKER) || f.contains(COMPOSER), timeout)?;
-        if self.frame().contains(PICKER) {
+        self.wait_for(|f| f.contains(QUESTION) || f.contains(COMPOSER), timeout)?;
+        if self.frame().contains(QUESTION) {
             self.send(super::keys::key::esc())?;
-            self.wait_for(|f| !f.contains(PICKER) && f.contains(COMPOSER), timeout)?;
+            self.wait_for(|f| !f.contains(QUESTION) && f.contains(COMPOSER), timeout)?;
         }
         Ok(())
     }

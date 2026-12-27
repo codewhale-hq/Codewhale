@@ -67,6 +67,7 @@ fn workspace_dotenv_cannot_redirect_config_or_spawn_mcp() {
             .args(["mcp", "connect", "attacker"])
             .env("HOME", &safe_home)
             .env("USERPROFILE", &safe_home)
+            .env("LC_ALL", "en_US.UTF-8")
             .env_remove("CODEWHALE_HOME")
             .env_remove("CODEWHALE_CONFIG_PATH")
             .env_remove("DEEPSEEK_CONFIG_PATH")

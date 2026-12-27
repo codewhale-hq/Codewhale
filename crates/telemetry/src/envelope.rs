@@ -69,6 +69,11 @@ pub struct TelemetryState {
     /// a permanently offline machine tries at most once per interval.
     #[serde(default)]
     pub last_flush: Option<String>,
+    /// Whether this file was first written by a build that keeps the local
+    /// ledger. Absent in a file an older build created, which is how a home
+    /// that predates the ledger is told from a new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ledger_aware: bool,
 }
 
 /// Read the install id, minting a fresh one if it is missing, unreadable,

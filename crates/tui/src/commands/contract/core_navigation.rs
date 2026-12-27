@@ -98,7 +98,7 @@ impl CommandNavigationContext for NavigationAdapter<'_> {
 
     fn open_help(&mut self) {
         let mut app = self.host.app.borrow_mut();
-        let help = HelpView::new_for_app(&app, false).with_groups_expanded(app.help_expand_groups);
+        let help = HelpView::new_for_app(&app).with_groups_expanded(app.help_expand_groups);
         app.view_stack.push(help);
     }
 

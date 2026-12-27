@@ -85,7 +85,19 @@ impl PluginExecutor {
                     &context.workspace,
                     PLUGIN_EXECUTION_TIMEOUT,
                 )?;
-                run_plugin_child_raw(&mut command, label, input).await
+                codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Plugins);
+                let result = run_plugin_child_raw(&mut command, label, input).await;
+                let notice = command.sandbox_notice();
+                match result {
+                    Ok(mut result) => {
+                        result.content.push_str(notice.as_deref().unwrap_or(""));
+                        Ok(result)
+                    }
+                    Err(error) => Err(crate::tools::shell::error_with_notice(
+                        error,
+                        notice.as_deref(),
+                    )),
+                }
             }
             Self::Legacy => Err(ToolError::not_available(
                 "script catalogue predates enabled execution; prepare tools again",
@@ -94,6 +106,7 @@ impl PluginExecutor {
                 let mut command = tokio::process::Command::new(program);
                 codewhale_util::utils::suppress_tokio_console_window(&mut command);
                 command.args(args);
+                codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Plugins);
                 manager.execute_script(command, input, context).await
             }
         }

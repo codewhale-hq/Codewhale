@@ -219,7 +219,7 @@ lifecycle_mutation = true
 - **已识别但未生效**的声明（`lsp`、`native`、非空的
   `capabilities.filesystem_roots`，或 `capabilities.lifecycle_mutation = true`）
   会像其他组件一样解析、校验（位于包内、存在、无链接）。它会计入清单，
-  参与能力回执的哈希计算，在审查界面和 `/plugin show` 里显示为未生效，并且永不执行
+  参与能力回执的哈希计算，在审查界面和 `/plugin show <name> details` 里显示为未生效，并且永不执行
   （对 `native` 而言，仅限于插件宿主开关处于关闭状态时）。
   经过审查、受信任且适用的混合插件包仍可启用：受支持的声明式组件照常生效，
   未生效的组件面仍旧标为未生效。
@@ -259,11 +259,13 @@ lifecycle_mutation = true
 /plugin list
 /plugin validate example
 /plugin show example
+/plugin show example details
 /plugin enable example
 ```
 
-第一次 `enable` 会打开审查界面，显示来源、组件清单、申请的权限、脱敏后的 MCP 端点、
-完整的内容哈希和能力哈希，以及未生效的声明。它还会打印一条确认命令（需逐字执行）：
+第一次 `enable` 会打开两页的审查界面。第一页用平实的话说明插件包做什么、添加什么、
+能访问的全部内容。第二页显示来源、组件清单、申请的权限、脱敏后的 MCP 端点、
+完整的内容哈希和能力哈希，以及未生效的声明。在任一页确认，执行的都是同一条命令：
 
 ```text
 /plugin trust example <full-content-sha256>.<full-capability-sha256>
@@ -380,6 +382,7 @@ LSP 适配器和 MCP 订阅适配器；除实验性的 `extension_host` 开关�
 /plugin marketplace list                # catalogs + candidates + diagnostics
 /plugin marketplace show <name>          # one catalog in detail
 /plugin marketplace remove <name>        # forget a catalog (plugins unaffected)
+/plugin marketplace preview <catalog> <candidate>
 /plugin marketplace install <catalog> <candidate>
 ```
 

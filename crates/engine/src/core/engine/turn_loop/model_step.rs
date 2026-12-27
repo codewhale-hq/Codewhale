@@ -89,6 +89,14 @@ impl Engine {
         // instant (connection setup included), and time-to-first-token is
         // the gap to the first content-bearing stream event.
         let request_dispatched_at = Instant::now();
+        turn.first_dispatch.get_or_insert(request_dispatched_at);
+        super::super::turn_telemetry::note_offered_tools(
+            stream_request
+                .tools
+                .iter()
+                .flatten()
+                .map(|tool| tool.name.as_str()),
+        );
         let awaiting_detail = format!(
             "{} / {}",
             self.api_provider_identity
@@ -209,6 +217,7 @@ impl Engine {
                             client.create_message_stream(stream_request.clone()).await
                         }
                     });
+                let opening = crate::client::attempt_telemetry::observe(opening);
                 tokio::pin!(opening);
                 tokio::select! {
                     biased;
@@ -217,7 +226,10 @@ impl Engine {
                         opening_steer = Some(pending);
                         None
                     },
-                    result = &mut opening => Some(result),
+                    (result, failure) = &mut opening => {
+                        turn.request_failure = failure;
+                        Some(result)
+                    },
                 }
             }
         };
@@ -457,6 +469,22 @@ impl Engine {
                 let display_message = self.decorate_auth_error_message(
                     initial_stream_error_user_message(&self.config.locale_tag, &e),
                 );
+                let display_message = if self.child_host.is_none()
+                    && self.rlm_host.is_none()
+                    && stream_request
+                        .tools
+                        .as_ref()
+                        .is_some_and(|tools| !tools.is_empty())
+                {
+                    crate::llm_client::tool_support::lead_with_next_step(
+                        display_message,
+                        &e,
+                        &stream_request.model,
+                        codewhale_localization::resolve_locale(&self.config.locale_tag),
+                    )
+                } else {
+                    display_message
+                };
                 // Classified from the error's types across its whole
                 // context chain, before `e` moves into the envelope: an
                 // adapter's outer context must not hide a connect error,
@@ -474,8 +502,65 @@ impl Engine {
                             Some(LlmError::ServerError { status, .. }) => Some(*status),
                             _ => None,
                         });
+                let upstream_refusal =
+                    e.chain()
+                        .find_map(|cause| match cause.downcast_ref::<LlmError>() {
+                            Some(LlmError::ServerError {
+                                status,
+                                retry_after,
+                                retry_refused,
+                                ..
+                            }) if (500..=599).contains(status) => {
+                                Some((*status, *retry_after, *retry_refused))
+                            }
+                            _ => None,
+                        });
                 let mut envelope =
                     crate::llm_error_envelope::envelope_for_llm_error(e, message.clone());
+                if let Some((status, retry_after, retry_refused)) = upstream_refusal
+                    && self.rlm_host.is_none()
+                    && self.child_host.is_none()
+                    && !self.cancel_token.is_cancelled()
+                {
+                    let policy = self.api_config.retry_policy();
+                    let budget =
+                        std::time::Duration::from_secs(policy.rate_limit.recovery_budget_secs);
+                    let wait_too_long = retry_after.is_some_and(|wait| wait > budget);
+                    if !retry_refused
+                        && !wait_too_long
+                        && let Some(attempt) = progress.stream_server_error_retry_budget.authorize()
+                    {
+                        let limit = progress.stream_server_error_retry_budget.limit();
+                        let delay = crate::llm_client::RetryConfig::from(policy)
+                            .delay_for_attempt(attempt.saturating_sub(1))
+                            .min(budget)
+                            .max(retry_after.unwrap_or_default());
+                        turn.stop_diagnostics.stream_resumes =
+                            turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry attempt: stream-server-error {attempt}/{limit}; upstream answered {status}; waiting {:.1}s before sending the request again",
+                                delay.as_secs_f64()
+                            ))
+                            .await;
+                        codewhale_runtime::logging::warn(format!(
+                            "Stream request rejected by upstream {status} (attempt {attempt}/{limit}); retrying request: {message}"
+                        ));
+                        return tokio::select! {
+                            biased;
+                            () = self.cancel_token.cancelled() => PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)),
+                            () = crate::llm_client::rate_limit::wait(delay) => PhaseResult::Retry,
+                        };
+                    }
+                    let spent = progress.stream_server_error_retry_budget.spent();
+                    if spent > 0 {
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry exhaustion: stream-server-error stopped after {spent} retries"
+                            ))
+                            .await;
+                    }
+                }
                 if self.rlm_host.is_none()
                     && open_transport_failure
                     && !self.cancel_token.is_cancelled()
@@ -607,6 +692,7 @@ impl Engine {
             pending_steers,
             stream_start,
             first_token_at,
+            first_visible_at,
             request_dispatched_at,
             stream_error,
             deferred_unknown_outcome_error,
@@ -618,6 +704,12 @@ impl Engine {
                 request_receipt,
             )
             .await;
+        self.session.total_usage.record_spend(accounting.as_ref());
+        if turn.first_output.is_none() {
+            turn.first_output = first_visible_at
+                .zip(turn.first_dispatch)
+                .map(|(at, start)| at.saturating_duration_since(start));
+        }
         self.turn_heartbeat.enter(
             super::turn_heartbeat::TurnPhase::Preparing,
             None,
@@ -915,6 +1007,18 @@ impl Engine {
                 let _ = self
                     .send_retry_status(format!(
                         "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
+                    ))
+                    .await;
+            }
+            // Reset per successful step, like its siblings: one gateway blip per
+            // step must not exhaust a whole turn's budget before later steps get
+            // their share.
+            let server_error_retries = progress.stream_server_error_retry_budget.spent();
+            if server_error_retries > 0 {
+                progress.stream_server_error_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-server-error recovered after {server_error_retries} retries"
                     ))
                     .await;
             }

@@ -90,6 +90,17 @@ pub(super) async fn status_receipt(state: RuntimeApiState) -> Result<Value, ApiE
         .map_err(|_| ApiError::internal("Codewhale account operation failed"))?
 }
 
+pub(super) fn signed_in_account(state: &RuntimeApiState) -> Option<String> {
+    let status = client(state).ok()?.status().ok()?.account;
+    matches!(
+        status.state,
+        codewhale_secrets::account::AccountSessionState::Authenticated
+            | codewhale_secrets::account::AccountSessionState::OfflineCached
+    )
+    .then_some(status.account_id)
+    .flatten()
+}
+
 async fn status(State(state): State<RuntimeApiState>) -> Result<Response, ApiError> {
     Ok(Json(status_receipt(state).await?).into_response())
 }
@@ -169,6 +180,7 @@ async fn import(
                 ApiError::conflict("The Codewhale account changed; try again")
                     .with_code("account_import_superseded")
             })?;
+        state.provider_connect.forget_claude_org_availability();
         let stored = committed
             .load()
             .map_err(|_| ApiError::internal("The account connection could not be confirmed"))?
@@ -187,7 +199,6 @@ async fn import(
             import_allowed: false,
         });
         status["committedRevision"] = json!(revision);
-        state.provider_connect.forget_claude_org_availability();
         Ok(status)
     })
     .await
@@ -203,13 +214,13 @@ async fn claim(
             .claim_if_unchanged(&request.expected_revision)
             .map_err(|_| ApiError::internal("The account connection could not be started"))?
             .ok_or_else(|| ApiError::conflict("The Codewhale account changed; try again"))?;
+        state.provider_connect.forget_claude_org_availability();
         let status = read_status(&client)?;
         if status["revision"].as_str() != Some(claimed.fingerprint().as_str()) {
             return Err(ApiError::conflict(
                 "The Codewhale account changed; try again",
             ));
         }
-        state.provider_connect.forget_claude_org_availability();
         Ok(status)
     })
     .await

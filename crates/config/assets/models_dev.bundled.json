@@ -6142,10 +6142,10 @@
             "cache_read": 0.021
           }
         },
-        "meta/muse-ember-1.1:free": {
-          "id": "meta/muse-ember-1.1:free",
+        "meta/muse-ember-1.1": {
+          "id": "meta/muse-ember-1.1",
           "canonical_model_id": "meta/muse-ember-1.1",
-          "name": "Muse Ember 1.1 (free)",
+          "name": "Muse Ember 1.1",
           "description": "Open Llama multimodal model for image understanding and text reasoning",
           "family": "muse-ember",
           "release_date": "2026-12-08",
@@ -6186,8 +6186,9 @@
             "output": 524288
           },
           "cost": {
-            "input": 0,
-            "output": 0
+            "input": 0.07,
+            "output": 0.35,
+            "cache_read": 0.002
           }
         },
         "deepseek/deepseek-v4.1-flash-1214": {

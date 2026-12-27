@@ -1165,9 +1165,9 @@ fn saved_file_value(path: &std::path::Path) -> serde_json::Value {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn new_creator_starts_a_creator_session_and_saves_agent_preset() {
+    let _home = SealedHome::new();
     let _available = codewhale_engine::conversation_modes::CreatorAvailabilityGuard::set(None);
     let tmpdir = TempDir::new().unwrap();
-    let _home = SealedHome::new();
     let mut app = create_test_app_with_tmpdir(&tmpdir);
     app.current_session_id = Some("old-session".to_string());
     app.capture_session_fixture_source();
@@ -1207,9 +1207,9 @@ async fn new_creator_starts_a_creator_session_and_saves_agent_preset() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn new_without_argument_starts_standard_from_a_creator_session() {
+    let _home = SealedHome::new();
     let _available = codewhale_engine::conversation_modes::CreatorAvailabilityGuard::set(None);
     let tmpdir = TempDir::new().unwrap();
-    let _home = SealedHome::new();
     let mut app = create_test_app_with_tmpdir(&tmpdir);
     app.current_session_id = Some("old-session".to_string());
     app.capture_session_fixture_source();
@@ -1240,9 +1240,9 @@ async fn new_without_argument_starts_standard_from_a_creator_session() {
 #[test]
 #[allow(clippy::await_holding_lock)]
 fn new_with_an_unknown_mode_is_refused_with_the_mode_list_and_changes_nothing() {
+    let _home = SealedHome::new();
     let _available = codewhale_engine::conversation_modes::CreatorAvailabilityGuard::set(None);
     let tmpdir = TempDir::new().unwrap();
-    let _home = SealedHome::new();
     let mut app = create_test_app_with_tmpdir(&tmpdir);
     app.current_session_id = Some("old-session".to_string());
     app.capture_session_fixture_source();

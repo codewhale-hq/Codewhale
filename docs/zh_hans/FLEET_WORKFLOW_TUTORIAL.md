@@ -45,7 +45,9 @@ codewhale fleet init
 **Personal** → `$CODEWHALE_HOME/agents/<role>.toml`，跨仓库可用，但同 id 的
 项目配置仍是优先级更高的覆盖项），然后审阅确切的文件、权限/工具/路由设置，
 并保存。保存控件会写明它的效果（"Save to this project" /
-"Save as Personal profile"），替换已有文件时，一定会再确认一次。fleet 任务规范
+"Save as Personal profile"），替换已有文件时，一定会再确认一次。
+**This project** 需要受信任的文件夹（`/trust on --save`）；放在未受信任文件夹里的
+配置不会加载。fleet 任务规范
 可以用 `worker.agent_profile` 或更短的 `worker.profile` 别名引用任一解析出的
 配置。
 
@@ -75,9 +77,8 @@ codewhale fleet init
       "worker": {
         "role": "reviewer",
         "tools": [
-          "rg",
-          "sed",
-          "git"
+          "read",
+          "grep_files"
         ]
       },
       "workspace": {
@@ -110,12 +111,12 @@ codewhale fleet init
       "id": "draft-gap-note",
       "name": "Draft gap note",
       "objective": "Draft a short local note for any missing tutorial steps.",
-      "instructions": "Write a concise Markdown note with the missing fleet + Workflow tutorial steps. Do not edit public docs unless explicitly asked.",
+      "instructions": "Read docs/FLEET.md and write the missing Fleet and Workflow tutorial steps to fleet-gap-note.md only.",
       "worker": {
         "role": "builder",
         "tools": [
-          "rg",
-          "sed"
+          "read",
+          "write"
         ]
       },
       "workspace": {
@@ -123,7 +124,7 @@ codewhale fleet init
           "docs/FLEET.md"
         ],
         "writable_paths": [
-          ".codewhale/fleet"
+          "fleet-gap-note.md"
         ],
         "environment": {
           "allowlist": []
@@ -150,9 +151,9 @@ codewhale fleet init
 | --- | --- |
 | `id`, `name` | 稳定的任务标识与显示名。 |
 | `objective`, `instructions` | worker 的目标和确切的操作指令。 |
-| `worker.role` | 内置或自定义的角色意图，例如 `reviewer`、`builder`、`read-only` 或 `smoke-runner`。 |
+| `worker.role` | 内置角色（如 `reviewer`、`builder`、`read-only` 或 `smoke-runner`），或 `[fleet.profiles]` 中成员的角色。 |
 | `worker.profile` / `worker.agent_profile` | 已保存的 fleet 名册配置，从项目 `.codewhale/agents/`、个人 `$CODEWHALE_HOME/agents/` 或 `[fleet.profiles]` 解析。 |
-| `worker.tools` | 期望该任务里的 worker 使用哪些工具。 |
+| `worker.tools` | 本地 worker 可用的 Codewhale 工具名称，如 `read` 和 `grep_files`。程序名（如 `rg`）匹配不到工具。运行时仍会检查权限。 |
 | `worker.model` | 首选的显式模型固定项。提供商/模型的校验仍由路由解析负责。 |
 | `worker.model_class`, `worker.loadout` | 面向旧任务规范的兼容路由提示；新规范请优先用 `worker.profile` 加已保存配置里的路由固定项。 |
 | `workspace.required_files` | 任务启动前必须存在的文件。 |

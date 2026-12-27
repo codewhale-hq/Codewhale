@@ -162,6 +162,37 @@ fn bundled_agent_teams_embedded_client_closure_matches_conversion_hashes() {
 }
 
 #[test]
+fn bundled_agent_teams_panel_says_running_only_for_a_live_team() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping the Agent Teams panel check because node is unavailable");
+        return;
+    }
+    let client = AGENT_TEAMS_FILES
+        .iter()
+        .find_map(|(path, bytes)| (*path == "lib/client.js").then_some(*bytes))
+        .expect("embedded panel");
+    let temp = tempfile::tempdir().unwrap();
+    let bundle = temp.path().join("client.js");
+    let harness = temp.path().join("panel.test.js");
+    fs::write(&bundle, client).unwrap();
+    fs::write(&harness, include_str!("agent_teams_panel.test.js")).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&harness)
+        .arg(&bundle)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn bundled_agent_teams_requires_a_fresh_native_review_and_honors_revocation() {
     use crate::host_services::{PersonVia, PluginApprover, ReviewApproval};
     let _policy = crate::activation::TestPolicyGuard::extension_host(true);

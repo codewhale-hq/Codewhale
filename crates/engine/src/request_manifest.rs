@@ -105,6 +105,13 @@ impl<T> Availability<T> {
         })
     }
 
+    pub fn unavailable_with_translated(reason: UnavailableReason, detail: String) -> Self {
+        Self::Unavailable(Unavailable {
+            reason,
+            detail: Some(detail),
+        })
+    }
+
     pub fn map<U>(self, transform: impl FnOnce(T) -> U) -> Availability<U> {
         match self {
             Self::Exact(value) => Availability::Exact(transform(value)),
