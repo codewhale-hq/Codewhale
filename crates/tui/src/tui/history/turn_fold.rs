@@ -313,6 +313,7 @@ pub fn turn_fold_changes_in(fold: &TurnFold, locale: Locale, ascii_safe: bool) -
     })
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn turn_fold_diff(fold: &TurnFold, cells: impl Fn(usize) -> Option<HistoryCell>) -> String {
     turn_fold_diff_with_external_paths(fold, cells, false)
