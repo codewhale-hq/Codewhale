@@ -281,20 +281,26 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 /// Strip control bytes and redact anything that must not reach a
 /// lock-screen-capable surface.
 ///
-/// Redaction runs per line so a credential cannot be hidden by wrapping,
-/// then the lines are joined into one bounded field.
+/// Structured payloads and credentials are redacted before line splitting so
+/// multi-line JSON, PEM blocks, and wrapped headers cannot slip through; path
+/// redaction then runs per line before joining into one bounded field.
 #[must_use]
 pub fn sanitize_field(text: &str) -> String {
     // Strip whole escape sequences *before* `sanitize_stream_chunk`, which
     // drops the ESC byte but leaves the parameter tail behind — good
     // enough for a terminal that will never re-interpret it, wrong for a
     // notification banner that would render a literal `[31m`.
-    codewhale_sanitize::sanitize::sanitize_text(&strip_escape_sequences(text))
+    let stripped = codewhale_sanitize::sanitize::sanitize_stream_chunk(
+        &strip_escape_sequences(text)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n"),
+    );
+    let structured = redact_structured(&stripped);
+    let redacted = redact_credentials(&structured);
+    codewhale_sanitize::sanitize::sanitize_text(&redacted)
         .lines()
         .map(|line| {
-            let redacted = redact_structured(line.trim());
-            let redacted = redact_credentials(&redacted);
-            let redacted = redact_absolute_paths(&redacted);
+            let redacted = redact_absolute_paths(line.trim());
             // Collapse whitespace runs so a bounded field cannot be
             // padded out with invisible filler.
             redacted.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -339,31 +345,282 @@ fn strip_escape_sequences(text: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy)]
+enum ArrayState {
+    ExpectValueOrClose,
+    ExpectValue,
+    ExpectCommaOrClose,
+    Invalid,
+}
+
+struct DelimFrame {
+    open_pos: usize,
+    close_byte: u8,
+    has_key_colon: bool,
+    has_quoted_or_obj: bool,
+    array_state: ArrayState,
+}
+
+fn scan_json_primitive(bytes: &[u8], start: usize) -> Option<usize> {
+    let rest = &bytes[start..];
+    let len = if rest.starts_with(b"true") {
+        4
+    } else if rest.starts_with(b"false") {
+        5
+    } else if rest.starts_with(b"null") {
+        4
+    } else if rest
+        .first()
+        .is_some_and(|b| *b == b'-' || b.is_ascii_digit())
+    {
+        let mut idx = 1;
+        while idx < rest.len()
+            && matches!(rest[idx], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+        {
+            idx += 1;
+        }
+        idx
+    } else if !rest.is_empty()
+        && (b"true".starts_with(rest) || b"false".starts_with(rest) || b"null".starts_with(rest))
+    {
+        return Some(bytes.len());
+    } else {
+        return None;
+    };
+    let end = start + len;
+    if end == bytes.len() || bytes[end].is_ascii_whitespace() || matches!(bytes[end], b',' | b']') {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn record_structured_span(spans: &mut Vec<(usize, usize)>, start: usize, end: usize) {
+    while spans
+        .last()
+        .is_some_and(|&(prev_start, _)| prev_start >= start)
+    {
+        spans.pop();
+    }
+    spans.push((start, end));
+}
+
 /// Replace structured tool input/output (JSON objects and arrays) with a
 /// placeholder. Raw tool arguments are the single most likely place for a
 /// credential or a private path to appear verbatim.
 fn redact_structured(text: &str) -> String {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
-    let res = regex_cache(
-        &PATTERNS,
-        [
-            // A JSON-ish object: braces containing a `"key":` pair.
-            r#"\{[^{}]*"[^"]*"\s*:[^{}]*\}"#,
-            // A JSON-ish array of objects or quoted strings.
-            r#"\[\s*(?:\{[^\[\]]*\}|"[^"]*"(?:\s*,\s*"[^"]*")*)\s*\]"#,
-        ],
-    );
-    let mut out = text.to_string();
-    for re in res {
-        out = re.replace_all(&out, HIDDEN_DETAILS).into_owned();
+    let bytes = text.as_bytes();
+    let mut frames: Vec<DelimFrame> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut open_braces: usize = 0;
+    let mut open_brackets: usize = 0;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let can_parse_string = frames.last().is_some_and(|top| {
+            top.close_byte == b'}'
+                || matches!(
+                    top.array_state,
+                    ArrayState::ExpectValueOrClose | ArrayState::ExpectValue
+                )
+        });
+        if can_parse_string && b == b'"' {
+            let mut j = i + 1;
+            let mut escaped = false;
+            let mut closed = false;
+            while j < bytes.len() {
+                if bytes[j] == b'\n' {
+                    break;
+                }
+                if escaped {
+                    escaped = false;
+                } else if bytes[j] == b'\\' {
+                    escaped = true;
+                } else if bytes[j] == b'"' {
+                    closed = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !closed {
+                if let Some(top) = frames.last_mut()
+                    && top.close_byte == b']'
+                {
+                    if matches!(
+                        top.array_state,
+                        ArrayState::ExpectValueOrClose | ArrayState::ExpectValue
+                    ) && j >= bytes.len()
+                    {
+                        top.has_quoted_or_obj = true;
+                    } else {
+                        top.array_state = ArrayState::Invalid;
+                    }
+                }
+                i = j;
+                continue;
+            }
+            if let Some(top) = frames.last_mut()
+                && top.close_byte == b']'
+            {
+                match top.array_state {
+                    ArrayState::ExpectValueOrClose | ArrayState::ExpectValue => {
+                        top.has_quoted_or_obj = true;
+                        top.array_state = ArrayState::ExpectCommaOrClose;
+                    }
+                    ArrayState::ExpectCommaOrClose | ArrayState::Invalid => {
+                        top.array_state = ArrayState::Invalid;
+                    }
+                }
+            }
+            let mut k = j + 1;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < bytes.len()
+                && bytes[k] == b':'
+                && let Some(top) = frames.last_mut()
+                && top.close_byte == b'}'
+            {
+                top.has_key_colon = true;
+            }
+            i = j + 1;
+            continue;
+        }
+
+        if b == b'{' || b == b'[' {
+            if let Some(top) = frames.last_mut()
+                && top.close_byte == b']'
+            {
+                match top.array_state {
+                    ArrayState::ExpectValueOrClose | ArrayState::ExpectValue => {
+                        top.array_state = ArrayState::ExpectCommaOrClose;
+                    }
+                    ArrayState::ExpectCommaOrClose | ArrayState::Invalid => {
+                        top.array_state = ArrayState::Invalid;
+                    }
+                }
+            }
+            if b == b'{' {
+                open_braces += 1;
+            } else {
+                open_brackets += 1;
+            }
+            frames.push(DelimFrame {
+                open_pos: i,
+                close_byte: if b == b'{' { b'}' } else { b']' },
+                has_key_colon: false,
+                has_quoted_or_obj: false,
+                array_state: if b == b'[' {
+                    ArrayState::ExpectValueOrClose
+                } else {
+                    ArrayState::Invalid
+                },
+            });
+            i += 1;
+            continue;
+        }
+
+        if b == b'}' || b == b']' {
+            let has_match = if b == b'}' {
+                open_braces > 0
+            } else {
+                open_brackets > 0
+            };
+            if has_match && let Some(pos) = frames.iter().rposition(|frame| frame.close_byte == b) {
+                for dropped in &frames[pos..] {
+                    if dropped.close_byte == b'}' {
+                        open_braces -= 1;
+                    } else {
+                        open_brackets -= 1;
+                    }
+                }
+                for dropped in &frames[pos + 1..] {
+                    let inner_structured = if dropped.close_byte == b'}' {
+                        dropped.has_key_colon
+                    } else {
+                        !matches!(dropped.array_state, ArrayState::Invalid)
+                            && dropped.has_quoted_or_obj
+                    };
+                    if inner_structured {
+                        record_structured_span(&mut spans, dropped.open_pos, i);
+                        break;
+                    }
+                }
+                let frame = frames.swap_remove(pos);
+                frames.truncate(pos);
+                let structured = if frame.close_byte == b'}' {
+                    frame.has_key_colon
+                } else {
+                    matches!(frame.array_state, ArrayState::ExpectCommaOrClose)
+                        && frame.has_quoted_or_obj
+                };
+                if structured {
+                    record_structured_span(&mut spans, frame.open_pos, i + 1);
+                    if let Some(parent) = frames.last_mut()
+                        && parent.close_byte == b']'
+                    {
+                        parent.has_quoted_or_obj = true;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        if let Some(top) = frames.last_mut()
+            && top.close_byte == b']'
+            && !b.is_ascii_whitespace()
+        {
+            if b == b',' {
+                top.array_state = match top.array_state {
+                    ArrayState::ExpectCommaOrClose => ArrayState::ExpectValue,
+                    _ => ArrayState::Invalid,
+                };
+                i += 1;
+                continue;
+            }
+            if matches!(
+                top.array_state,
+                ArrayState::ExpectValueOrClose | ArrayState::ExpectValue
+            ) && let Some(next_i) = scan_json_primitive(bytes, i)
+            {
+                top.array_state = ArrayState::ExpectCommaOrClose;
+                i = next_i;
+                continue;
+            }
+            top.array_state = ArrayState::Invalid;
+        }
+
+        i += 1;
     }
-    // A field that is *entirely* a structured blob (possibly nested, so
-    // the brace-matching patterns above may not have fired) is dropped
-    // whole rather than partially rewritten.
-    let trimmed = out.trim();
-    if (trimmed.starts_with('{') || trimmed.starts_with('[')) && trimmed.contains('"') {
-        return HIDDEN_DETAILS.to_string();
+
+    let trimmed_start = text.len() - text.trim_start().len();
+    for frame in &frames {
+        let structured_open = if frame.close_byte == b'}' {
+            frame.has_key_colon
+                || (frame.open_pos == trimmed_start && text[frame.open_pos..].contains('"'))
+        } else {
+            !matches!(frame.array_state, ArrayState::Invalid) && frame.has_quoted_or_obj
+        };
+        if structured_open {
+            record_structured_span(&mut spans, frame.open_pos, bytes.len());
+            break;
+        }
     }
+
+    if spans.is_empty() {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end) in spans {
+        out.push_str(&text[cursor..start]);
+        out.push_str(HIDDEN_DETAILS);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
     out
 }
 
@@ -377,7 +634,8 @@ fn redact_credentials(text: &str) -> String {
     let res = regex_cache(
         &PATTERNS,
         [
-            // PEM private key headers.
+            // PEM private key blocks and bare headers.
+            r"(?s)-----BEGIN[A-Z ]*PRIVATE KEY-----.*?-----END[A-Z ]*PRIVATE KEY-----",
             r"-----BEGIN[A-Z ]*PRIVATE KEY-----",
             // Provider-prefixed keys: OpenAI/Anthropic/DeepSeek style
             // `sk-…`, GitHub `ghp_/gho_/ghu_/ghs_/ghr_`, AWS `AKIA…`,
@@ -389,8 +647,8 @@ fn redact_credentials(text: &str) -> String {
             r"\bAIza[0-9A-Za-z_\-]{20,}",
             // `Bearer <token>` / `Basic <token>` authorization values.
             r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9_\-\.=+/]{8,}",
-            // `NAME=value` / `name: value` where the name says secret.
-            r"(?i)\b[A-Za-z0-9_\-]*(?:api[_\-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_\-]*\s*[:=]\s*\S+",
+            // `NAME=value` / `name: value` / `"name": "value"` where the name says secret.
+            r#"(?i)(?:["'](?:[A-Za-z0-9_\-]*[_\-])?(?:(?:api[_\-]?key|secret|password|passwd|credential)(?:[_\-][A-Za-z0-9_\-]*)?|token(?:[_\-](?:value|secret|key))?)["']|\b[A-Za-z0-9_\-]*(?:api[_\-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_\-]*)[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\S+)"#,
             // Long opaque blobs with no word structure.
             r"\b[A-Za-z0-9_\-]{40,}\b",
         ],
@@ -703,5 +961,123 @@ mod tests {
         let payload = NotificationPayload::turn_complete("Turn complete")
             .with_preview(Some("see https://example.com/docs/page"));
         assert_eq!(payload.preview(), Some("see https://example.com/docs/page"));
+    }
+
+    #[test]
+    fn multiline_and_nested_json_and_quoted_secrets_are_redacted() {
+        let pretty = concat!(
+            "called tool\n",
+            "{\n",
+            "  \"command\": \"curl -u admin:hunter2secret https://x\",\n",
+            "  \"nested\": { \"token\": \"short-secret\", \"note\": \"echo } hi\" }\n",
+            "}\n",
+            "then finished",
+        );
+        let payload =
+            NotificationPayload::turn_complete("Turn complete").with_preview(Some(pretty));
+        let preview = payload.preview().expect("preview");
+        assert_eq!(preview, "called tool [details hidden] then finished");
+
+        let whole_pretty =
+            "{\n  \"password\": \"my-secret-value\",\n  \"path\": \"/Users/jane/a.txt\"\n}";
+        assert_eq!(
+            NotificationPayload::model_notify("Ran tool", Some(whole_pretty)).body(),
+            HIDDEN_DETAILS
+        );
+
+        let nested_inline = r#"ran {"outer":{"inner":"x"},"command":"cat /etc/shadow"} done"#;
+        assert_eq!(
+            NotificationPayload::model_notify("Ran tool", Some(nested_inline)).body(),
+            "ran [details hidden] done"
+        );
+
+        let brace_in_string = r#"ran {"command":"echo } secret"} done"#;
+        assert_eq!(
+            NotificationPayload::model_notify("Ran tool", Some(brace_in_string)).body(),
+            "ran [details hidden] done"
+        );
+
+        let multiline_array = "args:\n[\n  \"secret-arg-1\",\n  \"secret-arg-2\"\n]\nok";
+        assert_eq!(
+            NotificationPayload::model_notify("Ran tool", Some(multiline_array)).body(),
+            "args: [details hidden] ok"
+        );
+
+        let truncated = "{\n  \"password\": \"hunter2secret\"";
+        assert_eq!(
+            NotificationPayload::model_notify("Ran tool", Some(truncated)).body(),
+            HIDDEN_DETAILS
+        );
+
+        for secret_line in [
+            r#""password": "hunter2secret""#,
+            r#"'api_key': 'my-api-secret'"#,
+            r#"password="my secret with spaces""#,
+            r#""client_secret": "two words secret""#,
+        ] {
+            let body = NotificationPayload::model_notify("Heads up", Some(secret_line)).body();
+            assert!(body.contains(REDACTED), "{secret_line:?} -> {body:?}");
+            for leak in ["hunter2secret", "my-api-secret", "with spaces", "two words"] {
+                assert!(!body.contains(leak), "leaked {leak:?} in {body:?}");
+            }
+        }
+
+        assert_eq!(
+            sanitize_field("ran {\n  \"command\": \"echo private words\""),
+            "ran [details hidden]"
+        );
+        assert_eq!(sanitize_field("[1, \"private words\""), HIDDEN_DETAILS);
+        assert_eq!(
+            sanitize_field("note [draft \"]\n{\"command\":\"echo private words\"}"),
+            "note [draft \"] [details hidden]"
+        );
+        assert_eq!(
+            sanitize_field("Result: \"password\"=\"violet river stone\" done"),
+            "Result: [redacted] done"
+        );
+        assert_eq!(
+            sanitize_field("{topic}\nwrote \"hello\""),
+            "{topic} wrote \"hello\""
+        );
+        assert_eq!(
+            sanitize_field("Budget: \"max_tokens\": 8192"),
+            "Budget: \"max_tokens\": 8192"
+        );
+        assert_eq!(
+            sanitize_field("Budget: \"token_budget\": 8192"),
+            "Budget: \"token_budget\": 8192"
+        );
+        let multiline_bearer = sanitize_field("Bearer\nm4genta998");
+        assert!(
+            !multiline_bearer.contains("m4genta998"),
+            "{multiline_bearer}"
+        );
+        let pem = sanitize_field(
+            "-----BEGIN PRIVATE KEY-----\nQUJDREVGR0hJSktMTU5PUA==\n-----END PRIVATE KEY-----",
+        );
+        assert!(!pem.contains("QUJDREVGR0hJSktMTU5PUA=="), "{pem}");
+        assert_eq!(
+            sanitize_field("note [1 \"] {\"command\":\"echo private words\"}"),
+            "note [1 \"] [details hidden]"
+        );
+        assert_eq!(
+            sanitize_field("ran [1, \"private words\", tru"),
+            "ran [details hidden]"
+        );
+        assert_eq!(
+            sanitize_field("[draft {\"command\":\"echo private words\"]"),
+            "[draft [details hidden]]"
+        );
+
+        assert_eq!(
+            sanitize_field("[info] said \"hello\" about {topic} and [1, 2]"),
+            "[info] said \"hello\" about {topic} and [1, 2]"
+        );
+        assert_eq!(
+            sanitize_field("{\"a\": \"b\"}\nwrote \"hello\""),
+            "[details hidden] wrote \"hello\""
+        );
+        let mismatched = format!("{}{}", "{".repeat(10_000), "]".repeat(10_000));
+        assert_eq!(sanitize_field(&mismatched), mismatched);
     }
 }
