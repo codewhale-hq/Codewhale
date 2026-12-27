@@ -123,6 +123,8 @@
       "bash",
       "agent",
       "todo_write",
+      "task_shell_wait",
+      "retrieve_tool_result",
       "create_goal",
       "present",
       "load_skill"
@@ -239,6 +241,23 @@
         "max_bytes?",
         "offset?",
         "pages?"
+      ],
+      "retrieve_tool_result": [
+        "ref",
+        "context_lines?",
+        "end_line?",
+        "expected_sha256?",
+        "generation?",
+        "jsonpath?",
+        "length?",
+        "line_count?",
+        "lines?",
+        "max_bytes?",
+        "max_matches?",
+        "mode?",
+        "offset?",
+        "query?",
+        "start_line?"
       ],
       "task_shell_wait": [
         "cancel?",

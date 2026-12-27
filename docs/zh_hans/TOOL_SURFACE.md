@@ -23,7 +23,7 @@
 
 ## 默认激活契约
 
-新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
+新回合开始时带有十四个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
 `execute_tools`；在没有预加载 `execute_tools` 的表面上（`code_mode = false`、
 只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
 worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
@@ -37,17 +37,23 @@ worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄
 7. `bash`
 8. `agent`
 9. `todo_write`
-10. `create_goal`
-11. `present`
-12. `load_skill`
-13. `execute_tools`（代码模式）或 `tool_search`（合成）
+10. `task_shell_wait`
+11. `retrieve_tool_result`
+12. `create_goal`
+13. `present`
+14. `load_skill`
+15. `execute_tools`（代码模式）或 `tool_search`（合成）
 
-这十二个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
+这十四个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
 `default_active_contract_keeps_discovery_and_core_tools_eager` 固定住。
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
-Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shell_wait`
-在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
+Plan 不向模型提供 shell 工具。`get_goal` 和 `update_goal`
+在已有目标时按需激活。`task_shell_wait` 与 `retrieve_tool_result`
+在 Standard 和 Full 表面上（该模式注册它们时）从一开始就预加载，因此首次命令转入后台或结果首次被截短时，
+都不会在会话中途新增工具、挪动已缓存的工具前缀；Compact 表面会延迟这两者，
+显式的工具名单只在其列出时（或列在 `[tools].always_load` 时）才会公开
+`retrieve_tool_result`。仅凭路由大小不得改变这套核心词汇。
 `workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
 表面上搜索）；它们不再是预加载名称。
@@ -68,6 +74,7 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `get_goal` | 无 | 读取当前生效的目标及其进度。 |
 | `update_goal` | 终态状态 | 把目标标记为完成或受阻。 |
 | `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或门禁证据时使用。 |
+| `retrieve_tool_result` | `ref`、`context_lines?`、`end_line?`、`expected_sha256?`、`generation?`、`jsonpath?`、`length?`、`line_count?`、`lines?`、`max_bytes?`、`max_matches?`、`mode?`、`offset?`、`query?`、`start_line?` | 在严格的会话归属与有界范围内检查保留的工具证据。接受 artifact id、经过校验的会话相对路径，或具备归属证明的旧版 call/SHA 引用；无归属的旧全局证据会 fail closed。模式：metadata、summary、head、tail、lines、query、json、bytes。超过 2 KiB 的行会拆分为带编号的分段。json 会解析证据（包括 MCP 文本块内的 JSON 文本），并把 `jsonpath` 选择结果裁剪成不超过 max_bytes 的合法 JSON。bytes 返回有界 base64 切片，用于精确恢复文本或二进制内容。 |
 | `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
 | `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 Python 程序（代码模式）。 |

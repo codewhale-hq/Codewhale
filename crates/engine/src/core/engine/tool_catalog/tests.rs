@@ -132,6 +132,8 @@ fn first_turn_surface_is_stable_across_plan_work_and_operate() {
             "bash",
             "agent",
             "todo_write",
+            "task_shell_wait",
+            "retrieve_tool_result",
             "create_goal",
             "present",
             "load_skill"
@@ -148,6 +150,8 @@ fn first_turn_surface_is_stable_across_plan_work_and_operate() {
         "load_skill",
         "present",
         "read",
+        "retrieve_tool_result",
+        "task_shell_wait",
         "todo_write",
         "tool_search",
         "write",
@@ -172,6 +176,7 @@ fn first_turn_surface_is_stable_across_plan_work_and_operate() {
             "get_goal",
             "update_goal",
             "task_shell_wait",
+            "retrieve_tool_result",
             "present",
             "Git",
             "Run",
@@ -493,6 +498,8 @@ fn compact_surface_budget_defers_secondary_eager_tools_and_keeps_core_loop_eager
             "present",
             "list_dir",
             "file_search",
+            "task_shell_wait",
+            "retrieve_tool_result",
         ]
         .into_iter()
         .map(tool)
@@ -513,7 +520,14 @@ fn compact_surface_budget_defers_secondary_eager_tools_and_keeps_core_loop_eager
             "{name} should stay eager in Compact"
         );
     }
-    for name in ["create_goal", "present", "list_dir", "file_search"] {
+    for name in [
+        "create_goal",
+        "present",
+        "list_dir",
+        "file_search",
+        "task_shell_wait",
+        "retrieve_tool_result",
+    ] {
         assert_eq!(
             catalog
                 .iter()
@@ -1054,9 +1068,19 @@ fn activate_result_dependencies_skips_when_already_active_or_eager() {
 }
 
 #[test]
-fn task_shell_wait_defers_by_default_and_auto_activates_on_background_shell_job() {
+fn task_shell_wait_is_eager_by_default_and_auto_activates_when_compact_defers_it() {
+    let mut standard = vec![tool("bash"), tool("task_shell_wait")];
+    apply_native_tool_deferral(&mut standard, &HashSet::new());
+    assert_eq!(standard[0].defer_loading, Some(false));
+    assert_eq!(standard[1].defer_loading, Some(false));
+
     let mut catalog = vec![tool("bash"), tool("task_shell_wait")];
     apply_native_tool_deferral(&mut catalog, &HashSet::new());
+    super::apply_tool_surface_budget(
+        &mut catalog,
+        crate::model_profile::ToolSurfaceBudget::Compact,
+        &HashSet::new(),
+    );
     assert_eq!(catalog[0].defer_loading, Some(false));
     assert_eq!(catalog[1].defer_loading, Some(true));
 
@@ -1099,6 +1123,191 @@ fn task_shell_wait_defers_by_default_and_auto_activates_on_background_shell_job(
     .expect("exec_shell running task activates task_shell_wait");
     assert!(activated_exec);
     assert!(active_exec.contains("task_shell_wait"));
+}
+
+#[test]
+fn named_tool_allowlist_keeps_retrieval_deferred_unless_listed() {
+    let catalog = build_model_tool_catalog_with_surface(
+        ["read", "bash", "task_shell_wait", "retrieve_tool_result"]
+            .into_iter()
+            .map(tool)
+            .collect(),
+        Vec::new(),
+        AppMode::Agent,
+        &HashSet::new(),
+        crate::model_profile::ToolSurfaceBudget::Standard,
+    );
+    let policy = super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog.clone()),
+        AppMode::Agent,
+        &HashSet::new(),
+        false,
+        Some(vec!["read".to_string()]),
+        None,
+        None,
+        ToolMode::Direct,
+    );
+    let active = policy.active.expect("tools field");
+    assert_eq!(
+        active
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["read"]
+    );
+    assert!(
+        policy
+            .catalog
+            .iter()
+            .any(|tool| tool.name == "retrieve_tool_result" && tool.defer_loading == Some(true))
+    );
+
+    let named = super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog),
+        AppMode::Agent,
+        &HashSet::new(),
+        false,
+        Some(vec!["read".to_string(), "retrieve_tool_result".to_string()]),
+        None,
+        None,
+        ToolMode::Direct,
+    );
+    assert!(
+        named
+            .active
+            .expect("tools field")
+            .iter()
+            .any(|tool| tool.name == "retrieve_tool_result")
+    );
+}
+
+#[test]
+fn standard_surface_keeps_the_tool_list_after_background_shell_and_shortened_result() {
+    let mut catalog = vec![
+        tool("bash"),
+        tool("task_shell_wait"),
+        tool("retrieve_tool_result"),
+    ];
+    apply_native_tool_deferral(&mut catalog, &HashSet::new());
+    let mut active = initial_active_tools(&catalog);
+    let before =
+        serde_json::to_string(&super::active_tools_for_step(&catalog, &active)).expect("prefix");
+    let mut cache = ToolActivationCache::default();
+    let background = crate::tools::spec::ToolResult::success("Background task started")
+        .with_metadata(json!({"status": "Running", "backgrounded": true, "task_id": "shell_1"}));
+    assert!(
+        !super::activate_result_dependencies(
+            &catalog,
+            &mut active,
+            &mut cache,
+            &background,
+            &mut |_| panic!("eager task_shell_wait must not be measured or added"),
+        )
+        .expect("background shell is a no-op")
+    );
+    let shortened = crate::tools::spec::ToolResult::success("preview")
+        .with_metadata(json!({"evidence_available": true}));
+    assert!(
+        !super::activate_result_dependencies(
+            &catalog,
+            &mut active,
+            &mut cache,
+            &shortened,
+            &mut |_| panic!("eager retrieve_tool_result must not be measured or added"),
+        )
+        .expect("shortened result is a no-op")
+    );
+    assert_eq!(
+        serde_json::to_string(&super::active_tools_for_step(&catalog, &active)).expect("prefix"),
+        before
+    );
+}
+
+#[test]
+fn deferred_tool_baseline_is_measured_once_per_route_and_catalog() {
+    struct CountingMeasureClient {
+        calls: std::sync::atomic::AtomicUsize,
+        baseline_calls: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl crate::core::model_client::ModelClient for CountingMeasureClient {
+        fn provider_name(&self) -> &str {
+            "count-measure-7912"
+        }
+        fn model(&self) -> &str {
+            "count-measure-model-7912"
+        }
+        fn measure_outbound_tools(
+            &self,
+            request: codewhale_models::MessageRequest,
+        ) -> anyhow::Result<Option<crate::llm_client::ToolWireMeasurement>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let count = request.tools.as_ref().map_or(0, Vec::len);
+            if count == 1 {
+                self.baseline_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(Some(crate::llm_client::ToolWireMeasurement {
+                tool_schema_bytes: count * 100,
+                tool_schema_sha256: format!("{count}"),
+                tool_count: count,
+                omitted_tool_names: Vec::new(),
+                omitted_tool_count: 0,
+            }))
+        }
+        async fn create_message(
+            &self,
+            _request: codewhale_models::MessageRequest,
+        ) -> anyhow::Result<codewhale_models::MessageResponse> {
+            anyhow::bail!("measurement only")
+        }
+        async fn create_message_stream(
+            &self,
+            _request: codewhale_models::MessageRequest,
+        ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
+            anyhow::bail!("measurement only")
+        }
+        async fn health_check(&self) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+    }
+    let client = CountingMeasureClient {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        baseline_calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let mut deferred = tool("deferred_tool");
+    deferred.defer_loading = Some(true);
+    let catalog = vec![tool("read"), deferred];
+    let names = vec!["deferred_tool".to_string()];
+    let first = super::measure_deferred_tools(
+        &client,
+        "count-measure-model-7912",
+        None,
+        false,
+        &catalog,
+        &names,
+    )
+    .expect("first measurement");
+    let second = super::measure_deferred_tools(
+        &client,
+        "count-measure-model-7912",
+        None,
+        false,
+        &catalog,
+        &names,
+    )
+    .expect("second measurement");
+    assert_eq!(first.schema_bytes, Some(100));
+    assert_eq!(second.schema_bytes, Some(100));
+    assert_eq!(
+        client
+            .baseline_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(client.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
 #[test]

@@ -46,7 +46,9 @@ const TOOL_SEARCH_MAX_RESULTS_LIMIT: usize = 8;
 pub const DEFAULT_ACTIVE_NATIVE_TOOLS: &[&str] = &[
     // Core work controls are eager; specialized tools stay searchable.
     "read", "write", "edit", "list_dir", "file_search", "grep_files", "bash", "agent", "todo_write",
-    // Starting a goal stays eager; follow-up goal and background-shell controls auto-activate on demand.
+    "task_shell_wait",
+    "retrieve_tool_result",
+    // Starting a goal stays eager; follow-up goal controls auto-activate on demand.
     "create_goal",
     "present",
     // The prompt core tells the model to discover skills through
@@ -255,7 +257,12 @@ pub(super) fn apply_tool_surface_budget(
         }
         if matches!(
             tool.name.as_str(),
-            "create_goal" | "present" | "list_dir" | "file_search"
+            "create_goal"
+                | "present"
+                | "list_dir"
+                | "file_search"
+                | "task_shell_wait"
+                | "retrieve_tool_result"
         ) {
             tool.defer_loading = Some(true);
         }
@@ -903,6 +910,17 @@ impl ToolSurfacePolicy {
                 }
             }
         }
+        if allowed_tools
+            .as_deref()
+            .is_some_and(|rules| !tool_matches_any_rule(rules, TOOL_RESULT_RETRIEVAL_NAME))
+            && !always_load_matches(always_load, TOOL_RESULT_RETRIEVAL_NAME)
+        {
+            for tool in &mut catalog {
+                if tool.name == TOOL_RESULT_RETRIEVAL_NAME {
+                    tool.defer_loading = Some(true);
+                }
+            }
+        }
         settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
         active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
@@ -1075,6 +1093,12 @@ pub fn default_tool_choice(strict_tool_mode: bool) -> Value {
     }
 }
 
+const DEFERRED_TOOL_BASELINE_CACHE_ENTRIES: usize = 4;
+type DeferredToolBaselineEntry = (String, Option<crate::llm_client::ToolWireMeasurement>);
+static DEFERRED_TOOL_BASELINES: std::sync::OnceLock<
+    std::sync::Mutex<Vec<DeferredToolBaselineEntry>>,
+> = std::sync::OnceLock::new();
+
 pub fn measure_deferred_tools(
     client: &dyn crate::core::model_client::ModelClient,
     model: &str,
@@ -1088,6 +1112,11 @@ pub fn measure_deferred_tools(
         .filter(|tool| !tool.defer_loading.unwrap_or(false))
         .map(|tool| tool.name.clone())
         .collect::<HashSet<_>>();
+    let server_tool_error = || {
+        ToolError::not_available(
+            "Unable to measure the provider tool surface; toolbox admission was not changed",
+        )
+    };
     let prepare = |active: &HashSet<String>| {
         let tools = active_tools_for_request(catalog, active, strict_tool_mode);
         let tool_choice = tools
@@ -1105,22 +1134,50 @@ pub fn measure_deferred_tools(
             },
         )
     };
-    let baseline = client
-        .measure_outbound_tools(prepare(&eager))
-        .map_err(|_| {
-            ToolError::not_available(
-                "Unable to measure the provider tool surface; toolbox admission was not changed",
-            )
-        })?;
+    let baseline_tools = active_tools_for_request(catalog, &eager, strict_tool_mode);
+    let baseline_digest = codewhale_runtime::hashing::sha256_hex(
+        &serde_json::to_vec(&baseline_tools).unwrap_or_default(),
+    );
+    let baseline_key = format!(
+        "{:p}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        client as *const dyn crate::core::model_client::ModelClient as *const (),
+        client.provider_name(),
+        client.billing_base_url().unwrap_or(""),
+        client.effective_max_output_tokens(model),
+        model,
+        reasoning_effort.unwrap_or(""),
+        strict_tool_mode,
+        baseline_digest
+    );
+    let baseline = {
+        let cache = DEFERRED_TOOL_BASELINES.get_or_init(Default::default);
+        let cached = cache.lock().ok().and_then(|entries| {
+            entries
+                .iter()
+                .find(|(key, _)| key == &baseline_key)
+                .map(|(_, value)| value.clone())
+        });
+        match cached {
+            Some(measured) => measured,
+            None => {
+                let measured = client
+                    .measure_outbound_tools(prepare(&eager))
+                    .map_err(|_| server_tool_error())?;
+                if let Ok(mut entries) = cache.lock() {
+                    if entries.len() >= DEFERRED_TOOL_BASELINE_CACHE_ENTRIES {
+                        entries.remove(0);
+                    }
+                    entries.push((baseline_key, measured.clone()));
+                }
+                measured
+            }
+        }
+    };
     let mut active = eager;
     active.extend(names.iter().cloned());
     let measured = client
         .measure_outbound_tools(prepare(&active))
-        .map_err(|_| {
-            ToolError::not_available(
-                "Unable to measure the provider tool surface; toolbox admission was not changed",
-            )
-        })?;
+        .map_err(|_| server_tool_error())?;
     Ok(crate::core::session::ToolActivationMeasurement {
         schema_bytes: baseline
             .as_ref()

@@ -316,10 +316,10 @@ pub fn extract_board_mentions(body: &str) -> Vec<String> {
     mentions
 }
 
-pub(crate) fn worker_board_section(handle: &str) -> String {
+pub(crate) fn worker_board_section() -> String {
     format!(
         "\n\n## Shared Fleet Board\n\
-         You share a board with the coordinator and the other workers. Your handle on it is `@{handle}`. Using it is part of your assignment:\n\
+         You share a board with the coordinator and the other workers. Your handle on it is the worker name in your task assignment. Using it is part of your assignment:\n\
          - Before you start, call `agent` with `action=\"read_board\"` and `include_status: true` to see the plan, peer findings, and who is working on what. If the last post returned is below `head_seq`, read on with `since` set to its `seq`.\n\
          - Then post one line with `action=\"post_board\"` and `body`: what you will do and which files you will work on.\n\
          - Post another line whenever you learn something, make a decision, or get blocked. Name a peer with `@<name>`, or use `@all`.\n\
@@ -981,8 +981,8 @@ mod tests {
 
     #[test]
     fn fleet_workers_are_told_when_to_use_the_board_with_actions_they_may_call() {
-        let section = worker_board_section("scout-1");
-        assert!(section.contains("`@scout-1`"));
+        let section = worker_board_section();
+        assert!(section.contains("worker name in your task assignment"));
         let position = |needle: &str| {
             section
                 .find(needle)

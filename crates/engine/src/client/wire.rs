@@ -11,6 +11,9 @@ use codewhale_models::{ContentBlock, MessageRequest, ServerToolUsage, SystemProm
 use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
+/// Maximum `cache_control` breakpoints accepted by a request on the marker routes.
+pub(crate) const MAX_CACHE_BREAKPOINTS: usize = 4;
+
 pub fn saturating_u32(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }

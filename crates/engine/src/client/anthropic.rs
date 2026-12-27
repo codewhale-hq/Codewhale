@@ -436,7 +436,7 @@ impl CodewhaleClient {
             }
         }
 
-        apply_anthropic_cache_breakpoints(&mut body);
+        apply_anthropic_cache_breakpoints(&mut body, is_native_anthropic_base_url(&self.base_url));
         Ok((body, omitted_tool_names))
     }
 
