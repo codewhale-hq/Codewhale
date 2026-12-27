@@ -846,7 +846,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "Inspect and reset overrides in Settings. The CLI makes a schema and finds TOML errors. Saving drops retired tip counts."
+summary = "Schema-driven Settings with opt-in real inline diff paths. Invalid config fails early; saving drops retired tip counts."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -884,7 +884,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "15 locales cover Home, Help and tool activity. Simplified Chinese includes MCP sign-in and sign-out messages."
+summary = "15 locales cover Home, Help, tool activity and external-path settings. Simplified Chinese includes MCP sign-in/out."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

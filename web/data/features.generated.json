@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "8ca61502a6a766be23464c3b8c64f910fd770237b89c7a70d05bb4c25d6ef643"
+    "sha256": "bd8f71eecb698add3e54603fabd6546bcc636f1338e671543aa3562e48105b63"
   },
   "features": [
     {
@@ -1120,7 +1120,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "Inspect and reset overrides in Settings. The CLI makes a schema and finds TOML errors. Saving drops retired tip counts.",
+      "summary": "Schema-driven Settings with opt-in real inline diff paths. Invalid config fails early; saving drops retired tip counts.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1173,7 +1173,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "15 locales cover Home, Help and tool activity. Simplified Chinese includes MCP sign-in and sign-out messages.",
+      "summary": "15 locales cover Home, Help, tool activity and external-path settings. Simplified Chinese includes MCP sign-in/out.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

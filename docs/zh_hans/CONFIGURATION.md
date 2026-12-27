@@ -1294,6 +1294,7 @@ codewhale 还把用户偏好存储在：
 - `pin_last_prompt`(on/off，默认 on)：在最后一条用户提示滚出后，把它固定在对话记录视口顶部。
 - `show_tool_details`(on/off)
 - `inline_diffs`(`full`、`summary` 或 `off`；默认 `full`)：控制成功的结构化文件变更的内联呈现。`full` 显示有界的红/绿 diff 和语义统计，`summary` 只保留统计，`off` 保持平静的变更文件结果。三种都保留所选 File 回执的 Alt/Option+V 详情中的确切已应用变更。失败和取消从不渲染成功 diff。用 `/config inline_diffs <mode> --save` 保存选择。
+- `inline_diff_external_paths`（on/off，默认 off）：开启后，工作区外成功的文件变更会在内联 diff 头、重命名头和变更文件摘要中显示真实路径，而不是 `<external file>`。存储的回执、共享视图、Work 界面、权限、审批检查、路径遍历防护和 `[redaction] model_bound` 保持不变，Alt/Option+V 确切详情的行为也不变。开启后，主目录的绝对路径和相邻项目名称可能出现在对话记录以及任何复制它的内容中。用 `/config inline_diff_external_paths true --save` 保存选择。
 - `locale`(`auto`、`en`、`ja`、`zh-Hans`、`zh-Hant`、`pt-BR`、`es-419`、`vi`、`ko`；默认 `auto`):UI chrome 区域设置。`auto` 检查 `LC_ALL`、`LC_MESSAGES`，然后 `LANG`；不支持的区域设置选择解析为英语。每个随附的语言包都持有完整的 `en.json` 对等，所以没有字符串回退到英语。运行时还在系统提示中把解析出的区域设置作为 V4 推理和回复的回退自然语言暴露，当最新用户消息有歧义时。清晰用户语言仍优先；中文回合应产生中文 `reasoning_content` 和中文最终回复，即使解析出的区域设置是英语。
 - `background_color`(`#RRGGBB`、`RRGGBB` 或 `default`)：可选的主 TUI 背景色，应用于根、头部、对话记录和底部表面，同时保留面板对比。
 - `cost_currency`(`usd`、`cny`；默认 `usd`)：底部栏、上下文面板、`/cost`、`/tokens` 和长回合通知摘要使用的货币。别名 `rmb` 和 `yuan` 规范化为 `cny`。

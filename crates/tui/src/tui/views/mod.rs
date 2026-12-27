@@ -3216,6 +3216,13 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting(),
             },
             ConfigRow {
+                key: "inline_diff_external_paths".to_string(),
+                value: settings.inline_diff_external_paths.to_string(),
+                editable: true,
+                scope: ConfigScope::Saved,
+                facts: ConfigRowFacts::saved_setting().effective(app.inline_diff_external_paths.to_string()),
+            },
+            ConfigRow {
                 key: "status_indicator".to_string(),
                 value: settings.status_indicator.clone(),
                 editable: true,

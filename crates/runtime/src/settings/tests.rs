@@ -685,6 +685,28 @@ fn inline_diffs_default_full_and_persist_exactly_one_mode() {
 }
 
 #[test]
+fn inline_diff_external_paths_defaults_off_and_persists() {
+    let mut settings = Settings::default();
+    assert!(!settings.inline_diff_external_paths);
+
+    settings
+        .set("inline_diff_external_paths", "true")
+        .expect("valid external paths opt-in");
+    assert!(settings.inline_diff_external_paths);
+    let restored: Settings =
+        toml::from_str(&toml::to_string(&settings).expect("serialize settings"))
+            .expect("restore settings");
+    assert!(restored.inline_diff_external_paths);
+
+    settings
+        .set("external_paths", "false")
+        .expect("alias accepts false");
+    assert!(!settings.inline_diff_external_paths);
+    assert!(settings.set("inline_diff_external_paths", "maybe").is_err());
+    assert!(!settings.inline_diff_external_paths);
+}
+
+#[test]
 fn thinking_highlight_is_independently_configurable_and_persisted() {
     let mut settings = Settings::default();
     assert!(settings.thinking_highlight);
@@ -3183,6 +3205,14 @@ fn set_marks_session_provenance_for_every_spelling() {
         (&["pin_last_prompt", "pin_prompt"], "true"),
         (&["show_tool_details", "tool_details"], "true"),
         (&["inline_diffs", "inline_diff", "diffs"], "off"),
+        (
+            &[
+                "inline_diff_external_paths",
+                "inline_diff_external",
+                "external_paths",
+            ],
+            "true",
+        ),
         (&["locale", "language"], "en"),
         (&["theme", "ui_theme"], "terminal"),
         (&["background_color", "background", "bg"], "#1a1b26"),
