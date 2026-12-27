@@ -1,10 +1,11 @@
 # 模型目录刷新
 
 > 英文原文：[CATALOG_REFRESH.md](../CATALOG_REFRESH.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > 2026-10-06 曾补齐 reviewed 元数据的唯一 owner 与退役缓存边界。
 > 2026-11-06 曾补齐运行期间刷新、Runtime API 和模型选择器更新路径。
 > 2026-12-22 补充 codewhale.net 模型列表以及 Models.dev 后备路径。
+> 2026-12-27 补充二进制内置公共模型目录快照及其刷新脚本。
 
 Codewhale 如何让模型元数据保持最新：哪些部分已经自动更新，哪些要人工维护，
 以及定时目录任务该做什么、不该做什么。
@@ -21,6 +22,7 @@ RFC [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](../rfcs/UNIFIED_PROVIDER_LOGIN.md)。
 | 用户想刷新模型，需要一个专门的模型吗？ | **不需要。** |
 | Codewhale 会自动更新公开的模型目录吗？ | **会，在运行时更新。** 大约每小时检查一次我们自己的列表 `https://codewhale.net/api/models/catalog.json`；它无法应答时，直接询问 [Models.dev](https://models.dev/catalog.json)。 |
 | 还没有出现在任何列表里的模型能用吗？ | **能。** 对已经设置好的提供商，用 `/model` 输入模型的准确 ID 即可。在列表给出事实之前，Codewhale 采用保守的上限，且不显示价格。 |
+| 二进制里带完整的公共模型列表吗？ | **带，作为带日期的快照。** 压缩后的公共目录与 ETag、抓取时间一起编译进二进制。更新的已保存或下载列表优先；没有有效已保存列表（或已保存列表更旧）时，内置副本无需等待网络就会填充选择器，并标记为 `bundled`，绝不标记为 `live`。 |
 | 离线内置种子会自动刷新吗？ | **会，通过 PR。** `.github/workflows/catalog-refresh.yml` 每天运行，重新生成种子并打开一个 PR，由维护者审阅合并，不会直接推送到 `main`。手工改动仍会被 CI 拒绝（`seed render --check`）。 |
 | 应该让 LLM 重写目录 JSON 吗？ | **不要。** 数据摄取是确定性的公开 JSON。LLM 能*审阅* PR，不能当事实来源。 |
 
@@ -166,6 +168,35 @@ POST /v1/providers/{id}/models/refresh?force_catalog=true
 
 已支持路由上的新模型可以无需更新二进制就出现。提供商或账号的新名单仍决定
 该路由公开哪些 ID；公开元数据不能授予访问权，也不能凭空增加新的提供商协议。
+
+### 内置公共模型目录
+
+`crates/engine/src/models_dev_live/builtin_catalog.json.xz` 是
+`https://codewhale.net/api/models/catalog.json` 的压缩副本，与
+`builtin_catalog.meta.json`（来源 URL、ETag、抓取时间、网站刷新时间、压缩/解压大小与
+SHA-256）一起编译进 Engine。首次离线启动无需等待网络即可得到完整公共模型列表。
+精简的离线种子仍是第 0 层后备，提供商名单、账号事实与覆盖项保持原有权威。
+
+发布构建前刷新：
+
+```bash
+python3 scripts/refresh-public-catalog.py
+# 只校验并打印，不写文件
+python3 scripts/refresh-public-catalog.py --dry-run
+# 离线 / 确定性夹具运行
+python3 scripts/refresh-public-catalog.py --input catalog.json --dry-run \
+  --etag '"fixture"' --fetched-at 2026-12-27T20:00:00Z \
+  --updated-at 2026-12-27T17:45:40Z
+```
+
+脚本使用与 `models_dev_live.rs` 中 `check_public_catalog` 相同的最低数量校验
+（至少 200 个有可用文本目录项的提供商、5,000 个文本目录项与 400 个基础模型，
+且键必须等于对应的 `id`），拒绝不完整列表；随后原子写入 xz 资产（preset 9、
+CRC64）与排序后的元数据。构建过程只读取已提交资产，不访问网络。
+
+启动时（`maybe_load_persisted_cache`），不早于内置副本的有效已保存列表优先；
+缺失、损坏或更旧的已保存列表回退到内置副本。后台检查仍会用更新的下载列表替换它，
+并按原方式写入对应来源的缓存。
 
 ### 环境变量开关（测试 / dogfood / 离线）
 
