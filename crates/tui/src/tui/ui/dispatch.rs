@@ -356,7 +356,9 @@ pub(crate) fn activate_fleet(app: &mut App, new_task: bool) {
         }
         app.fleet_board.mark_pending_starts_fleet(starts_fleet);
     }
-    crate::commands::contract::persist_fleet_coordination_mode(app, true);
+    if !app.fleet_coordination_mode {
+        crate::commands::contract::persist_fleet_coordination_mode(app, true);
+    }
     refresh_fleet_board_view(app);
     app.show_command_result(
         app.tr(MessageId::FleetCoordinationEnabled).into_owned(),
@@ -2109,7 +2111,9 @@ pub(crate) fn attempt_steer_with_queue_fallback(
     };
     if message.fleet_coordination
         && message.fleet_mission.is_some()
-        && (app.sending_mission.is_some()
+        && (app
+            .sending_mission
+            .is_some_and(|mission| app.fleet_board.mission() != mission)
             || app
                 .preparing_steers
                 .iter()
@@ -2806,7 +2810,7 @@ mod fleet_mission_tests {
     }
 
     #[tokio::test]
-    async fn only_one_mission_can_steer_into_a_turn_even_before_the_first_is_accepted() {
+    async fn a_second_mission_waits_while_the_first_steer_is_preparing_or_unacknowledged() {
         let mut app = app();
         app.is_loading = true;
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
@@ -2855,6 +2859,51 @@ mod fleet_mission_tests {
         let (mut deferred, _) = take_next_queued_message(&mut app).unwrap();
         renew_passed_mission(&mut app, &mut deferred);
         assert!(deferred.fleet_mission > Some(started));
+    }
+
+    #[tokio::test]
+    async fn empty_enter_steers_each_queued_fleet_task_once_the_previous_mission_starts() {
+        let mut app = app();
+        let mut engine = codewhale_engine::core::engine::mock_engine_handle();
+        let config = Config::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        app.dispatch_completion_tx = Some(tx);
+        activate_fleet(&mut app, true);
+        let first = build_queued_message(&mut app, "first".into());
+        app.sending_mission = first.fleet_mission;
+        app.is_loading = true;
+        for text in ["second", "third"] {
+            activate_fleet(&mut app, true);
+            let task = build_queued_message(&mut app, text.into());
+            app.queue_message(task);
+        }
+
+        for (seq, text) in [(1, "second"), (2, "third")] {
+            let running = app.sending_mission.unwrap();
+            let waiting = app.queued_messages[0].fleet_mission.unwrap();
+            assert!(waiting > running);
+            send_next_queued_message_now(&mut app, &config, &engine.handle)
+                .await
+                .unwrap();
+            assert!(app.preparing_steers.is_empty());
+            assert_eq!(app.queued_messages[0].fleet_mission, Some(waiting));
+            assert!(engine.rx_steer.try_recv().is_err());
+
+            app.fleet_board.start_mission(seq, running, 0);
+            send_next_queued_message_now(&mut app, &config, &engine.handle)
+                .await
+                .unwrap();
+            assert_eq!(app.preparing_steers.len(), 1);
+            let settle = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+                .await
+                .expect("steer timed out")
+                .expect("mailbox closed");
+            settle(&mut app, &engine.handle, &config).unwrap();
+            assert_eq!(engine.rx_steer.try_recv().unwrap().to_string(), text);
+            assert_eq!(app.sending_mission, Some(waiting));
+        }
+        assert!(app.queued_messages.is_empty());
+        assert!(engine.rx_steer.try_recv().is_err());
     }
 
     #[test]

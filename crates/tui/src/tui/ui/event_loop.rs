@@ -7266,12 +7266,12 @@ pub(crate) async fn run_event_loop(
                 .or_else(|| {
                     composer_submit_chord(key, app.composer_multiline_mode && !app.input.is_empty())
                 });
-            if matches!(portable_submit_chord, Some(ComposerSubmitChord::Enter))
-                && matches!(
-                    app.decide_composer_submit(ComposerSubmitChord::Enter),
+            if portable_submit_chord.is_some_and(|chord| {
+                matches!(
+                    app.decide_composer_submit(chord),
                     ComposerSubmitAction::SendQueuedNow
                 )
-            {
+            }) {
                 let _ = send_next_queued_message_now(app, config, &engine_handle).await?;
                 continue;
             }
