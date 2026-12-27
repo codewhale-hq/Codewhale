@@ -526,7 +526,7 @@ owner = "crates/engine/src/tools/workflow"
 [[feature]]
 id = "goals"
 name = "Goals"
-summary = "/goal keeps one objective across turns. You confirm any goal proposed by the agent before it starts."
+summary = "/goal keeps one objective across turns. You confirm a goal; opt-in gates can require input or verify completion."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md#goal-loop-goal"
