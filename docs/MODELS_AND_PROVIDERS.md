@@ -66,6 +66,22 @@ lists:
 
 ---
 
+### Search the merged list
+
+`codewhale models --search "hy4.1 flash"` searches every provider's models by
+id, name or family. Every word must match. Add `--provider <id>` to keep one
+provider and `--json` for `id`, `provider`, `model`, `name`, `price`,
+`context_window`, `max_output_tokens`, `tool_support`, `routable` and
+`route_status`. The model-facing
+[`codewhale_info`](TOOL_SURFACE.md#looking-up-this-install-codewhale_info) tool
+returns the same rows. `routable` means that the provider is configured with a
+credential present and the route resolves. It does not test the key.
+
+Without `--search`, `codewhale models --json` lists one provider and adds
+`price`, `context_window`, `max_output_tokens` and `tool_support` to each row.
+A fact that the list does not state is `null`. Prices are the listed rates, not
+what a subscription charges.
+
 ## 2. Per-provider model naming rules (`models` block)
 
 Every row in `providers[]`, `descriptors[]` and `legacy_tui` inside

@@ -20,6 +20,7 @@ pub mod canonical_action_test_support;
 mod canonical_action_tests;
 pub mod cargo_failure_summary;
 pub mod codemode;
+pub mod codewhale_info;
 pub mod context_archive;
 mod credential_paths;
 pub mod dev_server_readiness;

@@ -122,6 +122,30 @@ ordinary approval behavior but does not bypass hard safety or repository law.
 `tasks`, `Git`, `Run`, `Web`, `remember`, and other specialized capabilities
 are searchable rather than first-turn ceremony.
 
+### Looking up this install (`codewhale_info`)
+
+`codewhale_info` is a deferred, read-only tool for questions about Codewhale
+itself. It works in every mode, Plan and read-only children included, and its
+calls are recorded like any other tool call. Use it instead of reading
+`config.toml` or engine source.
+
+| `action` | Answer |
+|---|---|
+| `overview` | Version and build, session provider, model, mode and permissions, the selected Fleet, where the model list came from and when, and counts. |
+| `providers` | Every provider this build knows, whether it is configured, whether a credential is present and where it was found. |
+| `models` | Rows of the merged model list that match `query`, `provider` or both: exact `provider/model` id, name, price, context, output limit, tool support, and whether this session can route to it. `served_by` names every provider with a match. Page with `limit` (default 25, at most 100) and `offset`. |
+| `agent_routes` | The session route, selected Fleet routes, role pins and saved profiles that `agent` accepts, and how to run a child on another provider. |
+| `docs` | Documentation pages for a topic, with `https://codewhale.net/` links, from an index built into the binary. |
+
+It never returns a credential value, a base URL or a file's contents.
+"Routable" means that the provider is configured, a credential is present and
+the route resolves. No request is sent to prove that the key works. A custom
+provider that is absent from the model list appears with its configured models.
+
+When no downloaded model list has been saved yet, the first lookup runs the
+same public list check that Codewhale runs at startup, under the same
+[opt-outs](CATALOG_REFRESH.md), and otherwise uses the bundled list.
+
 On the TUI's default (calm) shell card the Bash description is the headline,
 shown as written apart from stripped terminal escapes, collapsed whitespace and
 a length bound, and the command sits on its own `$` row directly under it in

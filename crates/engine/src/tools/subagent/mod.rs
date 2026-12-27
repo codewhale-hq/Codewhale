@@ -14922,7 +14922,7 @@ impl ToolSpec for AgentTool {
                 },
                 "model": {
                     "type": "string",
-                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no selected models, current-provider overrides remain available."
+                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no selected models, it must be on the session provider."
                 },
                 "model_strength": {
                     "type": "string",
@@ -14940,7 +14940,7 @@ impl ToolSpec for AgentTool {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Working directory for this child. With worktree=true it becomes the worktree root; otherwise the child's workspace. Pass it when the parent directory holds several checkouts and the spawn names no single repository."
+                    "description": "Working directory for this child, inside the parent workspace or a managed worktree of its repository. With worktree=true it becomes the worktree root. Pass it when the parent directory holds several checkouts and the spawn names no single repository."
                 },
                 "write_roots": {
                     "type": "array",
@@ -15279,7 +15279,7 @@ impl ToolSpec for AgentTool {
                     "model_total_count": selected_models.as_ref().map_or(0, Vec::len),
                     "model_load_error": selected_models.err().map(|error| error.to_string()),
                     "model_help": if no_fleet_models {
-                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or any provider/model this session can route. Manual role and saved profile pins remain exact."
+                        "No Fleet models are selected, so there are no model rows: an unpinned role accepts models on the session provider only. For another provider, pass a saved profile, or ask the user to run /fleet add <provider> <model> and then pass provider/model. Manual role and saved profile pins remain exact."
                     } else {
                         "Choose an exact model selector with an unpinned type. The session model is allowed for unpinned roles. Model rows describe the selected route independently of role pins. Manual role and saved profile pins remain exact."
                     },
@@ -21221,7 +21221,7 @@ fn apply_spawn_profile(
     let role = crate::fleet::worker_runtime::roster_member_agent_type(member);
     if request.agent_type_explicit && request.agent_type != role {
         return Err(ToolError::invalid_input(format!(
-            "profile '{}' implies type {}; conflicting explicit type '{}'",
+            "profile '{}' implies type {}; conflicting explicit type '{}'. Omit type when you pass profile.",
             member.id,
             role.as_str(),
             request.agent_type.as_str(),
@@ -21438,7 +21438,7 @@ fn resolve_spawn_role(request: &mut SpawnRequest) -> Result<(), ToolError> {
     };
     if request.agent_type_explicit && request.agent_type != role {
         return Err(ToolError::invalid_input(format!(
-            "profile '{}' implies type {}; conflicting explicit type '{}'",
+            "profile '{}' implies type {}; conflicting explicit type '{}'. Omit type when you pass profile.",
             profile_id,
             role.as_str(),
             request.agent_type.as_str()
@@ -22687,8 +22687,13 @@ pub fn normalize_requested_subagent_model(
             } else {
                 format!(" (accepted: {})", valid_names.join(", "))
             };
+            let next_step = if field == "model" {
+                ". A task model must be on the session provider. To use another provider, pass a saved profile through `profile`, or ask the user to run /fleet add <provider> <model> and then pass provider/model. codewhale_info action=agent_routes lists what this session accepts"
+            } else {
+                ""
+            };
             ToolError::invalid_input(format!(
-                "Invalid {field} '{trimmed}' for provider {}{valid_hint}",
+                "Invalid {field} '{trimmed}' for provider {}{next_step}{valid_hint}",
                 provider_name_for_error(provider)
             ))
         })?;

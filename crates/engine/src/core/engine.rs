@@ -9425,6 +9425,7 @@ impl Engine {
                 };
             context.acp_host = self.is_acp_turn().then_some(authority.mode);
             context.third_party_search = self.refreshed_third_party_search();
+            context.install_session = Some(route.install_session(authority.mode));
             context.refresh_live_posture();
             return context;
         }
@@ -9528,6 +9529,7 @@ impl Engine {
         ctx.search_base_url = self.config.search_base_url.clone();
         ctx.third_party_search = self.refreshed_third_party_search();
         ctx.route_capabilities = route.capabilities;
+        ctx.install_session = Some(route.install_session(authority.mode));
         if route.capabilities.server_side_web_search.is_supported()
             && self.config.search_native != Some(false)
         {
@@ -12905,6 +12907,17 @@ pub struct TurnRouteContext {
 }
 
 impl TurnRouteContext {
+    fn install_session(&self, mode: AppMode) -> Arc<crate::tools::codewhale_info::InstallSession> {
+        Arc::new(crate::tools::codewhale_info::InstallSession {
+            config: (*self.api_config).clone(),
+            route: Some(crate::tools::codewhale_info::SessionRoute {
+                model: self.model.clone(),
+                auto_model: self.auto_model,
+                mode,
+            }),
+        })
+    }
+
     fn context_window(&self) -> Option<crate::route_runtime::ContextWindowResolution> {
         self.client
             .as_ref()

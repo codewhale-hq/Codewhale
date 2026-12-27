@@ -768,6 +768,7 @@ pub struct ToolExecutionState {
     pub browser_tool: Option<String>,
     pub child_activation: Option<Arc<crate::tools::subagent::ChildActivationRequest>>,
     pub strict_workspace_confinement: bool,
+    pub install_session: Option<Arc<super::codewhale_info::InstallSession>>,
 }
 
 impl std::ops::Deref for ToolContext {
@@ -870,6 +871,7 @@ impl ToolContext {
                 browser_tool: None,
                 child_activation: None,
                 strict_workspace_confinement: false,
+                install_session: None,
             }),
         }
     }

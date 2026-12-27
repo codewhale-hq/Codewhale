@@ -1002,6 +1002,7 @@ pub const RESERVED_TOOL_NAMES: &[&str] = &[
     "Git",
     "diagnostics",
     "tui_help",
+    "codewhale_info",
     "pandoc_convert",
     "image_ocr",
     "read_media",
@@ -1368,6 +1369,11 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(TuiHelpTool))
     }
 
+    #[must_use]
+    pub fn with_codewhale_info_tool(self) -> Self {
+        self.with_tool(Arc::new(super::codewhale_info::CodewhaleInfoTool))
+    }
+
     /// Include the `pandoc_convert` tool only when the `pandoc`
     /// binary is present on this host. Same probe-then-decide
     /// pattern v0.8.31 introduced for Python — when pandoc is
@@ -1731,6 +1737,7 @@ impl ToolRegistryBuilder {
             .with_git_tools()
             .with_git_history_tools()
             .with_tui_help_tool()
+            .with_codewhale_info_tool()
             .with_lsp_tool()
             .with_skill_tools()
             .with_test_runner_tool()

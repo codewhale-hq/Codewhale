@@ -123,7 +123,7 @@ the inventory.
 
 ## System starter skills
 
-A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Find optional workflow, Office, consumer, and Cordis packs in the [Codewhale plugin marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills). User and trusted project skills with the same name take precedence.
+A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to look up providers, models, agent routes, commands and settings, `forget` to manage memory, and `review` to review changes. Find optional workflow, Office, consumer, and Cordis packs in the [Codewhale plugin marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills). User and trusted project skills with the same name take precedence.
 
 The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
 The maintainer and release-operator skills have been retired.
@@ -231,7 +231,7 @@ write does not give that old binary the new identity semantics.
 
 ### Starter names and aliases
 
-`create-skill` selects `skill-creator`. `code-review` selects `review`. Invoke `help` explicitly for directions to commands and settings. Optional packs declare their own names and aliases.
+`create-skill` selects `skill-creator`. `code-review` selects `review`. `help` is listed to the model, so a question about Codewhale itself can load it. It routes to the `codewhale_info` tool, `codewhale auth list`, `codewhale doctor --json`, `/fleet models` and the website index, and tells the model never to read `config.toml` or credential files to find providers. To keep it out of the listing, add `help` to `[skills.bundled] explicit_only`. Optional packs declare their own names and aliases.
 
 ### Catalog fixture matrix (provider-free)
 

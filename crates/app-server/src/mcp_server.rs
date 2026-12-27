@@ -27,6 +27,7 @@ use codewhale_config::AppMode;
 use codewhale_engine::core::authority::{
     SandboxNetworkAccess, sandbox_policy_for_turn, shell_policy_for_mode,
 };
+use codewhale_engine::tools::codewhale_info::InstallSession;
 use codewhale_engine::tools::shell::new_shared_shell_manager;
 use codewhale_engine::tools::spec::{ToolError, ToolResult};
 use codewhale_engine::tools::{ToolContext, ToolRegistryBuilder};
@@ -156,7 +157,7 @@ fn is_shell_tool_name(internal: &str) -> bool {
 }
 
 #[derive(Clone)]
-struct McpServerSandboxConfig {
+struct McpServerHostConfig {
     sandbox_mode: Option<String>,
     sandbox_network_access: Option<bool>,
     prefer_bwrap: bool,
@@ -164,9 +165,10 @@ struct McpServerSandboxConfig {
     bwrap_extensions: BwrapMountExtensions,
     read_denylist: ReadDenylist,
     sandbox_backend: Option<Arc<dyn SandboxBackend>>,
+    install_session: Option<Arc<InstallSession>>,
 }
 
-impl Default for McpServerSandboxConfig {
+impl Default for McpServerHostConfig {
     fn default() -> Self {
         let config = codewhale_runtime::config::Config::default();
         Self {
@@ -180,11 +182,12 @@ impl Default for McpServerSandboxConfig {
             },
             read_denylist: ReadDenylist::from_config(&config),
             sandbox_backend: None,
+            install_session: None,
         }
     }
 }
 
-impl McpServerSandboxConfig {
+impl McpServerHostConfig {
     fn from_config(config: &codewhale_runtime::config::Config) -> Result<Self> {
         let sandbox_backend = create_backend(config)?.map(Arc::from);
         Ok(Self {
@@ -198,6 +201,10 @@ impl McpServerSandboxConfig {
             },
             read_denylist: ReadDenylist::from_config(config),
             sandbox_backend,
+            install_session: Some(Arc::new(InstallSession {
+                config: config.clone(),
+                route: None,
+            })),
         })
     }
 }
@@ -217,7 +224,7 @@ pub async fn run_mcp_server(
     let mut settings = tokio::task::spawn_blocking(McpServerSettings::load)
         .await
         .context("MCP server settings task failed")??;
-    let sandbox = McpServerSandboxConfig::from_config(config)?;
+    let sandbox = McpServerHostConfig::from_config(config)?;
     set_active_read_denylist(sandbox.read_denylist.clone());
     if sandbox.tool_launcher.is_some() {
         for name in settings.refuse_shell_tools() {
@@ -266,7 +273,7 @@ impl McpServer {
         settings: McpServerSettings,
         skills_dir: PathBuf,
         skills_config: std::sync::Arc<codewhale_runtime::config::SkillsConfig>,
-        sandbox: McpServerSandboxConfig,
+        sandbox: McpServerHostConfig,
     ) -> Result<Self> {
         let mut exposed_tools = build_exposed_tools(&settings.expose_tools);
         if sandbox.tool_launcher.is_some() {
@@ -278,7 +285,8 @@ impl McpServer {
             .collect();
         let mut builder = ToolRegistryBuilder::new()
             .with_file_tools()
-            .with_search_tools();
+            .with_search_tools()
+            .with_codewhale_info_tool();
         if internal_names.contains("apply_patch") {
             builder = builder.with_patch_tools();
         }
@@ -322,6 +330,7 @@ impl McpServer {
         if let Some(backend) = sandbox.sandbox_backend {
             context = context.with_sandbox_backend(backend);
         }
+        context.install_session = sandbox.install_session;
         let registry = builder.build(context);
         let mut tools = Vec::new();
         let mut seen = HashSet::new();
@@ -666,7 +675,11 @@ fn default_config_path() -> Option<PathBuf> {
 /// Read-only by default: writing or executing tools must be named in the
 /// operator's config and allowed with `require_approval = false`.
 fn default_expose_tools() -> Vec<String> {
-    vec!["file_read".to_string(), "search".to_string()]
+    vec![
+        "file_read".to_string(),
+        "search".to_string(),
+        "codewhale_info".to_string(),
+    ]
 }
 
 fn build_exposed_tools(names: &[String]) -> Vec<ExposedTool> {
@@ -726,13 +739,13 @@ mod tests {
     }
 
     fn test_server(workspace: PathBuf, settings: McpServerSettings) -> McpServer {
-        test_server_with_sandbox(workspace, settings, McpServerSandboxConfig::default())
+        test_server_with_sandbox(workspace, settings, McpServerHostConfig::default())
     }
 
     fn test_server_with_sandbox(
         workspace: PathBuf,
         settings: McpServerSettings,
-        sandbox: McpServerSandboxConfig,
+        sandbox: McpServerHostConfig,
     ) -> McpServer {
         let skills_dir = workspace.join(".fixture-skills");
         McpServer::new(
@@ -1010,7 +1023,7 @@ mod tests {
                 scan_codewhale_only: Some(true),
                 ..Default::default()
             }),
-            McpServerSandboxConfig::default(),
+            McpServerHostConfig::default(),
         )
         .unwrap();
         let mut pipe = Pipe::new(server);
@@ -1076,7 +1089,10 @@ mod tests {
 
     #[test]
     fn default_settings_expose_only_read_only_tools() {
-        assert_eq!(default_expose_tools(), vec!["file_read", "search"]);
+        assert_eq!(
+            default_expose_tools(),
+            vec!["file_read", "search", "codewhale_info"]
+        );
         let server = test_server(
             PathBuf::from("."),
             McpServerSettings {
@@ -1085,7 +1101,7 @@ mod tests {
             },
         );
         let names: Vec<&str> = server.tools.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names, vec!["file_read", "search"]);
+        assert_eq!(names, vec!["file_read", "search", "codewhale_info"]);
         assert!(
             server
                 .tools
@@ -1116,7 +1132,7 @@ mod tests {
     fn tool_launcher_blocks_shell_tools_even_in_direct_constructor() {
         let mut config = codewhale_runtime::config::Config::default();
         config.tool_launcher = Some(vec!["/usr/bin/sudo".into(), "-n".into()]);
-        let sandbox = McpServerSandboxConfig::from_config(&config).expect("sandbox config");
+        let sandbox = McpServerHostConfig::from_config(&config).expect("sandbox config");
         let server = test_server_with_sandbox(
             PathBuf::from("."),
             McpServerSettings {
@@ -1149,7 +1165,7 @@ mod tests {
         config.sandbox_mode = Some("read-only".into());
         config.prefer_bwrap = Some(true);
         config.sandbox_backend = Some("unsupported-test-backend".into());
-        let sandbox = McpServerSandboxConfig::from_config(&config).expect("sandbox config");
+        let sandbox = McpServerHostConfig::from_config(&config).expect("sandbox config");
         let server = test_server_with_sandbox(
             workspace.path().to_path_buf(),
             McpServerSettings {
@@ -1200,7 +1216,7 @@ mod tests {
         std::fs::write(&allowed, "PUBLIC_ALLOWED_VALUE").unwrap();
         let mut config = codewhale_runtime::config::Config::default();
         config.sandbox_denied_read_paths = vec![denied.clone()];
-        let sandbox = McpServerSandboxConfig::from_config(&config).expect("sandbox config");
+        let sandbox = McpServerHostConfig::from_config(&config).expect("sandbox config");
         let denylist = sandbox.read_denylist.clone();
         codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
             let rt = tokio::runtime::Builder::new_current_thread()

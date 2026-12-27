@@ -667,7 +667,14 @@ to external servers.
 `mcp.json` tells a client which servers to launch or contact. The native
 `codewhale serve --mcp` process separately reads `[server]` from the retained
 legacy path `~/.deepseek/mcp_server.toml`. By default it exposes only
-`file_read` and `search`. Writing files or running commands requires naming
+the read-only `file_read`, `search` and
+[`codewhale_info`](TOOL_SURFACE.md#looking-up-this-install-codewhale_info).
+Another agent can call `codewhale_info` to find out which providers and models
+this install can use. It reports whether each provider has a credential, never
+its value. There is no session behind this server, so `overview` returns
+`session: null` and routes are described from the saved configuration. A server
+file with its own `expose_tools` list must add `codewhale_info` to serve it, and
+a list without it withholds the tool. Writing files or running commands requires naming
 those tools in `expose_tools` and explicitly setting `require_approval = false`
 in that server file. This stdio server has no interactive approval channel;
 with approval required, writing/executing tools are withheld and refused.

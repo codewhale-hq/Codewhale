@@ -9362,6 +9362,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "bash",
+        "codewhale_info",
         "context_archive_search",
         "file_search",
         "get_goal",
@@ -9387,6 +9388,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Git",
         "Web",
         "agent",
+        "codewhale_info",
         "context_archive_search",
         "file_search",
         "get_goal",
@@ -9415,6 +9417,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "automation",
+        "codewhale_info",
         "context_archive_search",
         "file_search",
         "get_goal",
@@ -9448,6 +9451,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "apply_patch",
         "automation",
         "bash",
+        "codewhale_info",
         "context_archive_search",
         "edit",
         "file_search",
@@ -9480,7 +9484,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "terminal_send",
         "terminal_wait",
         "todo_write",
-        // `tts` is a hidden compat alias for `speech` since #5941.
         "tui_help",
         "validate_data",
         "web.run",
@@ -10900,6 +10903,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             "Web",
             "agent",
             "bash",
+            "codewhale_info",
             "context_archive_search",
             "file_search",
             "get_goal",
@@ -10924,9 +10928,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         .into_iter()
         .map(str::to_string)
         .collect::<std::collections::HashSet<_>>();
-        if crate::tools::image_ocr::ocr_available() {
-            expected.insert("image_ocr".to_string());
-        }
+        expected.extend(crate::tools::image_ocr::ocr_available().then(|| "image_ocr".to_string()));
         assert_eq!(names, expected, "{role:?} complete visible surface drifted");
 
         let bash = tools.iter().find(|tool| tool.name == "bash").unwrap();

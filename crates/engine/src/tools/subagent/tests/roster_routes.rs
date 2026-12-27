@@ -1463,3 +1463,69 @@ async fn profile_restrictions_bind_the_started_child() {
         assert!(error.to_string().contains("read"), "{error}");
     }
 }
+
+#[tokio::test]
+async fn agent_text_states_the_provider_rule_the_spawn_enforces() {
+    let _env = crate::test_support::lock_test_env();
+    let home = tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let root = tempdir().unwrap();
+    let (client, calls, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let config = codewhale_runtime::config::Config::default()
+        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 8);
+    let context = ToolContext::new(root.path());
+    let runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4-pro".into(),
+        context.clone(),
+        false,
+        None,
+        manager.clone(),
+    )
+    .with_api_config(config);
+    let tool = AgentTool::new(manager, runtime);
+    let roster = tool
+        .execute(json!({"action": "roster"}), &context)
+        .await
+        .unwrap();
+    let roster: Value = serde_json::from_str(&roster.content).unwrap();
+    let help = roster["model_help"].as_str().unwrap();
+    assert!(
+        help.contains("models on the session provider only"),
+        "{help}"
+    );
+
+    let error = tool
+        .execute(
+            json!({"action": "start", "prompt": "Read one file.", "type": "explore",
+                "model": "openrouter/tencent/hy4.1-flash"}),
+            &context,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "must be on the session provider",
+        "`profile`",
+        "/fleet add <provider> <model>",
+        "codewhale_info",
+    ] {
+        assert!(error.contains(part), "missing {part}: {error}");
+    }
+
+    let error = tool
+        .execute(
+            json!({"action": "start", "prompt": "Read one file.", "type": "implement",
+                "profile": "explore"}),
+            &context,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Omit type when you pass profile."),
+        "{error}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

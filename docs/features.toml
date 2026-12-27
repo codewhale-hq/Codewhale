@@ -409,6 +409,26 @@ docs = "docs/CONFIGURATION.md#auto-model-routing-auto-autorouter"
 owner = "crates/engine/src/model_routing.rs"
 
 [[feature]]
+id = "install-info"
+name = "Install lookup"
+summary = "Models can look up providers, models, prices, agent routes and docs with codewhale_info instead of reading config."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "unreleased"
+docs = "docs/TOOL_SURFACE.md#looking-up-this-install-codewhale_info"
+owner = "crates/engine/src/install_info.rs"
+
+[[feature]]
+id = "model-search"
+name = "Model search"
+summary = "Run codewhale models --search to find who serves a model, its price and limits, and whether you can route to it."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/MODELS_AND_PROVIDERS.md#search-the-merged-list"
+owner = "crates/engine/src/provider_lake/list_models.rs"
+
+[[feature]]
 id = "model-catalog-refresh"
 name = "Model catalog refresh"
 summary = "The model picker keeps your selection while Codewhale checks for new models and verifies signed provider updates."
