@@ -2403,6 +2403,33 @@ pub struct AutoReviewConfig {
     pub environment: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AutoReviewRuleConfig {
+    pub id: Option<String>,
+    #[serde(default, alias = "toolName", alias = "tool_name")]
+    pub tool: Option<String>,
+    #[serde(default, alias = "actionKind", alias = "action_kind")]
+    pub action_kind: Option<String>,
+    #[serde(default, alias = "textContains")]
+    pub(crate) text_contains: Option<String>,
+    pub reason: Option<String>,
+}
+
+impl AutoReviewConfig {
+    fn validate(&self) -> Result<()> {
+        if let Some(reviewer_model) = self.reviewer_model.as_deref() {
+            validate_auto_review_reviewer_model(reviewer_model)?;
+        }
+        if let Some(decision) = &self.decision {
+            decision.validate()?;
+        }
+        validate_auto_review_rules("allow", &self.allow)?;
+        validate_auto_review_rules("block", &self.block)?;
+        validate_auto_review_environment(&self.environment)?;
+        Ok(())
+    }
+}
+
 mod auto_review_decision;
 pub use auto_review_decision::{
     AutoReviewDecisionConfig, DEFAULT_AUTO_REVIEW_DECISION_MIN_CONFIDENCE,
