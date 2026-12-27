@@ -2365,15 +2365,24 @@ impl PendingAuthorityWatch {
         // blocking pool while the 50ms revocation cadence is unchanged.
         let source = Arc::new(source);
         let handle = tokio::spawn(async move {
+            let mut state_cache = codewhale_plugins::registry::PluginStateReadCache::default();
             loop {
                 let source = Arc::clone(&source);
+                let mut cache = std::mem::take(&mut state_cache);
                 let check = tokio::task::spawn_blocking(move || {
-                    codewhale_plugins::registry::verify_plugin_state_authority(&source.authority)
+                    let res = codewhale_plugins::registry::verify_plugin_state_authority_cached(
+                        &source.authority,
+                        &mut cache,
+                    );
+                    (res, cache)
                 })
                 .await;
                 let reason = match check {
-                    Ok(Err(reason)) => Some(reason),
-                    Ok(Ok(())) => None,
+                    Ok((Err(reason), _)) => Some(reason),
+                    Ok((Ok(()), returned_cache)) => {
+                        state_cache = returned_cache;
+                        None
+                    }
                     Err(_) => {
                         Some("plugin authority check failed to run; failing closed".to_string())
                     }
