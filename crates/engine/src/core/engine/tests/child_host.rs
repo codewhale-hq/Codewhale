@@ -2061,6 +2061,7 @@ async fn child_gate_observation_is_owned_once_and_full_channel_respects_original
             decision: ToolGateVerdict::Denied,
             risk: Some("high".into()),
             reviewer_model: Some("claude-sonnet-5-5".into()),
+            reviewer_evidence: None,
             reason: "actual reviewer held the call".into(),
             rule: Some("guardian".into()),
             receipt_id: Some("child-receipt".into()),

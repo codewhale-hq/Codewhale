@@ -28872,6 +28872,7 @@ async fn runtime_threads_syncs_child_auto_review_blocks_without_retry_grant() ->
             decision: crate::core::events::ToolGateVerdict::Denied,
             risk: Some("high".to_string()),
             reviewer_model: Some("mock".to_string()),
+            reviewer_evidence: None,
             reason: "unexpected network script".to_string(),
             rule: Some("subagent-return".to_string()),
             receipt_id: None,

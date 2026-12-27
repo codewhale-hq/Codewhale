@@ -2916,6 +2916,19 @@ deferred follow-up.
   model for guardian reviews on your active provider route; when unset,
   Codewhale selects a capable catalog model on that provider route (or falls
   back to the active session model) without crossing providers or accounts.
+  `[auto_review.decision]` (table, optional; user and managed config only)
+  switches the guardian to a System One decision API on its own route. It
+  requires `provider` (`"openrouter"` or `"typesafe"` for a compatible
+  endpoint) and `model`; optional `base_url` overrides the endpoint,
+  `api_key_env` names an environment variable holding its own API key,
+  `min_confidence` (default 0.75) is the answer confidence floor, and
+  `timeout_secs` (default 90, max 300) bounds the single request. The text
+  reviewer stays the default. The review document is sent as `state` with
+  typed `decision`, `risk_level`, `uncertain`, and `outside_request` questions;
+  missing, malformed, abstained, low-confidence, or failed answers fail closed
+  as review failures, and uncertainty or high or critical risk requires manual
+  review. Audit events and receipts then also carry `confidence`, `usage`, and
+  `provider_cost_usd`.
   `auto_review.environment` (array of strings, optional; user and managed config
   only) lists trusted environment context lines (such as trusted remotes,
   accounts, hosts, or buckets) passed in the guardian's `environment` field to
@@ -2949,6 +2962,15 @@ deferred follow-up.
     "trusted git remote: github.com/org/repo",
     "trusted staging API: https://staging.example.internal",
   ]
+
+  # Opt-in decision-model guardian; replaces reviewer_model when present.
+  # [auto_review.decision]
+  # provider = "typesafe"          # openrouter | typesafe (compatible endpoint)
+  # model = "jev-latest"
+  # base_url = "https://api.typesafe.ai/v1"
+  # api_key_env = "AUTO_REVIEW_DECISION_KEY"
+  # min_confidence = 0.75
+  # timeout_secs = 90
 
   [[auto_review.allow]]
   id = "read-only-inspection"
@@ -2999,7 +3021,10 @@ deferred follow-up.
   pinned Codex, Kimi, and DeepSeek source boundaries are linked from
   [Permission Posture](MODES.md#permission-posture). Reviewer outcomes emit
   `tool.auto_review` audit events with `gate = "guardian"` and `reviewer_model`,
-  and transcript receipts show the resolved reviewer model.
+  and transcript receipts show the resolved reviewer model. A decision-model
+  guardian adds `reviewer_kind = "decision"`, `confidence`, `usage`, and
+  `provider_cost_usd` to the audit event and shows its confidence and usage in
+  the receipt.
 
   Auto-review decisions emit `tool.auto_review` audit events with
   `gate = "deterministic"` when tool

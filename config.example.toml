@@ -146,6 +146,21 @@ allow_shell = true
 approval_policy = "on-request" # on-request | untrusted | never
 sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-access | external-sandbox
 
+# ─────────────────────────────────────────────────────────────────────────────────
+# Auto-Review
+# ─────────────────────────────────────────────────────────────────────────────────
+# [auto_review]
+# reviewer_model = "claude-sonnet-4-6" # optional; stays on your active provider route
+# environment = ["trusted git remote: github.com/org/repo"]
+# Opt-in System One decision-model guardian; replaces the text reviewer when set.
+# [auto_review.decision]
+# provider = "typesafe"          # openrouter | typesafe (compatible endpoint)
+# model = "jev-latest"
+# base_url = "https://api.typesafe.ai/v1"
+# api_key_env = "AUTO_REVIEW_DECISION_KEY"
+# min_confidence = 0.75
+# timeout_secs = 90
+
 # Whether a workspace-write sandbox also lets shell commands reach the
 # network. Default false: being allowed to edit this repository is not a
 # reason to be allowed to open outbound connections, so `curl`, package

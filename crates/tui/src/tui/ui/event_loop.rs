@@ -5410,6 +5410,7 @@ pub(crate) async fn run_event_loop(
                         decision,
                         risk,
                         reviewer_model,
+                        reviewer_evidence,
                         reason,
                         rule,
                         receipt_id,
@@ -5430,6 +5431,7 @@ pub(crate) async fn run_event_loop(
                                 receipt_id.as_deref(),
                                 call_digest.as_deref(),
                                 action_summary.as_deref(),
+                                reviewer_evidence.as_ref(),
                             );
                         audit["session_id"] = serde_json::json!(app.current_session_id);
                         tokio::task::spawn_blocking(move || {
@@ -5500,6 +5502,7 @@ pub(crate) async fn run_event_loop(
                             decision,
                             risk.as_deref(),
                             reviewer_model.as_deref(),
+                            reviewer_evidence.as_ref(),
                             &reason,
                             receipt_hint_id,
                         );

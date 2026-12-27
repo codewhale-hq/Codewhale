@@ -1475,8 +1475,9 @@ impl Engine {
         )>,
     > {
         use crate::core::authority::auto_review::AutoReviewOutcomeEffect;
-        let reviewer_model = super::reviewer::resolve_reviewer_model(
+        let reviewer_model = super::reviewer::resolve_guardian_model(
             self.config.auto_review_policy.reviewer_model.as_deref(),
+            self.api_config.auto_review_decision(),
             client,
         );
         let context_text =
@@ -1547,6 +1548,7 @@ impl Engine {
                             decision: crate::core::events::ToolGateVerdict::Unavailable,
                             risk: None,
                             reviewer_model: Some(reviewer_model),
+                            reviewer_evidence: None,
                             reason: crate::core::events::bounded_gate_reason(reason),
                             rule: Some("guardian-unavailable".to_string()),
                             receipt_id: recorded.receipt_id,
@@ -1570,7 +1572,6 @@ impl Engine {
             .child_host
             .as_ref()
             .map(|child| child.authority.clone());
-        let review_route = client.effective_route_envelope(&reviewer_model, chrono::Utc::now());
         let origin = if let Some(child) = child_accounting.as_ref() {
             child.usage_origin()
         } else {
@@ -1588,24 +1589,23 @@ impl Engine {
         let observation = source.observation();
         let wire = observation.wire_observations.clone();
         let started = Instant::now();
-        let review = crate::llm_client::observe_request_retries(
+        let review = super::reviewer::consult_reviewer_with_model_and_retry(
+            client,
+            self.config.auto_review_policy.reviewer_model.as_deref(),
+            &self.api_config,
+            &context_text,
+            &self.cancel_token,
+            person_approved_retry,
             Some(observation),
-            super::reviewer::consult_reviewer_with_model_and_retry(
-                client,
-                self.config.auto_review_policy.reviewer_model.as_deref(),
-                &context_text,
-                &self.cancel_token,
-                person_approved_retry,
-            ),
         )
         .await;
         let wire = wire.drain();
         let empty = Usage::default();
         let usage = review.usage.as_ref().unwrap_or(&empty);
         let has_response = review.usage.is_some();
-        let coverage = wire.usage_coverage(usage_has_reported_data(usage), has_response);
+        let coverage = wire.usage_coverage(usage_has_reported_data(usage), review.usage_complete);
         let record = source.prepare_record(
-            &review_route,
+            &review.usage_route,
             usage,
             coverage,
             if has_response {
@@ -1733,6 +1733,19 @@ impl Engine {
                 (None, AutoReviewOutcomeEffect::Continue)
             }
         };
+        let mut audit = json!({
+            "event": "tool.auto_review",
+            "gate": "guardian",
+            "tool_id": tool_id,
+            "rule_id": soft_rule,
+            "reviewer_model": review.reviewer_model.as_str(),
+            "decision": decision,
+            "attempts": attempts,
+            "fallback": fallback_audit,
+            "risk": risk,
+        });
+        review.extend_audit(&mut audit);
+        let reviewer_evidence = review.reviewer_evidence();
         let result = if fallback_prompt_kind.is_some() {
             Ok(review
                 .outcome
@@ -1745,19 +1758,9 @@ impl Engine {
                 Some(soft_rule.unwrap_or("guardian")),
             )
         };
-        emit_tool_audit(json!({
-            "event": "tool.auto_review",
-            "gate": "guardian",
-            "tool_id": tool_id,
-            "rule_id": soft_rule,
-            "reviewer_model": review.reviewer_model.as_str(),
-            "decision": decision,
-            "attempts": attempts,
-            "fallback": fallback_audit,
-            "risk": risk,
-            "reason": result.as_ref().map_or_else(|error| error.to_string(), Clone::clone),
-        }))
-        .await;
+        let reason = super::reviewer::audit_reason(&result);
+        audit["reason"] = json!(reason);
+        emit_tool_audit(audit).await;
         if let Some((verdict, reason, rule, receipt_id, call_digest, action_summary)) = receipt {
             let _ = self
                 .send_event(Event::ToolGateDecision {
@@ -1767,6 +1770,7 @@ impl Engine {
                     gate: crate::core::events::ToolGate::AutoReviewGuardian,
                     decision: verdict,
                     risk: risk.map(str::to_string),
+                    reviewer_evidence,
                     reviewer_model: Some(review.reviewer_model),
                     reason: crate::core::events::bounded_gate_reason(&reason),
                     rule,
@@ -3200,6 +3204,7 @@ impl Engine {
                                         decision: crate::core::events::ToolGateVerdict::Denied,
                                         risk: None,
                                         reviewer_model: None,
+                                        reviewer_evidence: None,
                                         reason: crate::core::events::bounded_gate_reason(&reason),
                                         rule: rule.clone(),
                                         receipt_id: recorded.receipt_id,
