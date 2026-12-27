@@ -2736,14 +2736,18 @@ impl ProviderPickerView {
         self.selected_model = None;
     }
 
+    fn offers_subscription_choice(&self) -> bool {
+        matches!(
+            self.selected_provider(),
+            ProviderKind::Xai | ProviderKind::Mistral
+        )
+    }
+
     /// Start guided setup for the selected row. Providers that bill on more
     /// than one endpoint choose the route first so the key is validated
     /// against the endpoint it will actually be saved for (#4526).
     fn begin_setup(&mut self) {
-        if matches!(
-            self.selected_provider(),
-            ProviderKind::Xai | ProviderKind::Mistral
-        ) {
+        if self.offers_subscription_choice() {
             self.enter_subscription_auth_choice();
         } else if self.selected_provider() == ProviderKind::OpenaiCodex {
             self.enter_chatgpt_auth_choice();
@@ -9430,6 +9434,24 @@ api_key = "fixture-moonshot-key"
         assert!(compact.contains("外部凭据访问"), "{choices}");
         assert!(compact.contains("禁用（默认）"), "{choices}");
         assert!(compact.contains("托管（不可用）"), "{choices}");
+    }
+
+    #[test]
+    fn onboarding_vibe_search_shows_both_options_before_enter() {
+        let mut picker = ProviderPickerView::new_for_onboarding(
+            ProviderKind::Deepseek,
+            None,
+            &Config::default(),
+            None,
+        );
+        for ch in "vibe".chars() {
+            picker.handle_key(key(KeyCode::Char(ch)));
+        }
+        let rendered = render_text(&picker, 74, 22);
+        assert!(rendered.contains("Mistral Vibe / add a key"), "{rendered}");
+        assert!(rendered.contains("Enter choose"), "{rendered}");
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.stage, Stage::SubscriptionAuthChoice);
     }
 
     #[test]

@@ -399,7 +399,7 @@ pub(super) fn fire_runtime_tool_completion_hooks(
 /// an attachment's `<image path=…>` tags — and everything the engine injects
 /// in its place — compaction checkpoints, runtime-owned control messages —
 /// contributes nothing, because no reconstruction can reproduce it.
-pub(super) fn projected_user_text(message: &Message) -> Option<String> {
+pub fn projected_user_text(message: &Message) -> Option<String> {
     if message.role.as_str() != "user" {
         return None;
     }

@@ -4087,20 +4087,22 @@ fn bounded_session_snapshot_envelope(seq: u64, messages: &[Message]) -> Value {
 }
 
 fn project_session_message(message: &Message) -> Option<(String, String)> {
-    let role = match message.role.as_str() {
-        "user" => "user",
-        "assistant" => "assistant",
+    let role = message.role.as_str();
+    let text = match role {
+        "user" if !codewhale_engine::runtime_handoff::is_internal_runtime_handoff(message) => {
+            codewhale_engine::runtime_threads::manager::projected_user_text(message)?
+        }
+        "assistant" => message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => return None,
     };
-    let text = message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     if text.trim().is_empty() {
         return None;
     }
@@ -7588,6 +7590,49 @@ mod tests {
         let bodies = responder.bodies.lock().unwrap();
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0], bodies[1]);
+    }
+
+    #[test]
+    fn remote_snapshot_sends_the_prompt_without_private_runtime_context() {
+        use codewhale_models::turn_classify::{
+            COMPACTION_CHECKPOINT_PROVENANCE, COMPACTION_SUMMARY_MARKER,
+        };
+
+        let pair = |body: &str, metadata: &str| {
+            let mut message = text_message("user", body);
+            message
+                .content
+                .extend(text_message("user", metadata).content);
+            message
+        };
+        let runtime = "<turn_meta>\nInput provenance: runtime (non-authoritative)\n</turn_meta>";
+        let messages = [
+            pair(
+                &format!("{COMPACTION_SUMMARY_MARKER}\nprivate summary"),
+                COMPACTION_CHECKPOINT_PROVENANCE,
+            ),
+            pair(
+                "hello",
+                "<turn_meta>\nCurrent workspace: /private/temp\n</turn_meta>",
+            ),
+            pair(
+                "<codewhale:runtime_event kind=\"project_instructions\" visibility=\"internal\">\nprivate instructions\n</codewhale:runtime_event>",
+                runtime,
+            ),
+            pair(
+                "<codewhale:runtime_event kind=\"skills_context\" visibility=\"internal\">\nprivate skills\n</codewhale:runtime_event>",
+                runtime,
+            ),
+            text_message("assistant", "hi"),
+        ];
+        let snapshot = bounded_session_snapshot_envelope(1, &messages);
+        assert_eq!(
+            snapshot["payload"]["messages"],
+            json!([
+                {"role": "user", "text": "hello"},
+                {"role": "assistant", "text": "hi"},
+            ])
+        );
     }
 
     #[test]

@@ -176,6 +176,8 @@ impl ProviderPickerView {
             MessageId::PickerActionModels
         } else if self.selected_credential_rejected() {
             MessageId::ProviderActionChangeKey
+        } else if self.offers_subscription_choice() {
+            MessageId::ProviderExternalActionChoose
         } else if row.readiness == ResolvedProviderReadiness::MissingLogin {
             MessageId::ProviderRowSignIn
         } else {

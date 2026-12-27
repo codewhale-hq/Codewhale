@@ -83,6 +83,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Changed
 
+- Help now shows how to switch providers, open Agent View, choose a role and find Remote Control. The provider picker shows Mistral Vibe alongside key setup.
 - Live Fleet views read only new activity instead of the whole log on every update, so long-running Fleets need less work to follow. Thanks [@toarchkumar](https://github.com/toarchkumar) ([#7901](https://github.com/codewhale-hq/Codewhale/issues/7901), [#7995](https://github.com/codewhale-hq/Codewhale/pull/7995)).
 - Codewhale now warns that `[fleet.roles]` in the config file has no effect. The unused role presets behind it are gone, including from the `codewhale-config` Rust crate. Thanks [@drdixit](https://github.com/drdixit) ([#7926](https://github.com/codewhale-hq/Codewhale/issues/7926), [#7993](https://github.com/codewhale-hq/Codewhale/pull/7993)).
 - Remote Control sends a running reply to your other devices faster. Codewhale used to upload at most one update every quarter second; it now sends the next one as soon as the server accepts the last, joins small pieces of text that are waiting, and reads only new activity from the conversation log. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7899](https://github.com/codewhale-hq/Codewhale/issues/7899), [#7950](https://github.com/codewhale-hq/Codewhale/pull/7950)).
@@ -172,6 +173,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Fixed
 
+- Remote Control now leaves internal project instructions, skill lists and turn metadata out of shared conversation snapshots.
 - Saving a web search preference now makes clear that profile and managed restrictions still apply.
 - Settings shows that usage reporting is off when `CODEWHALE_TELEMETRY` or `DO_NOT_TRACK` turns it off. Before, the row could say On while nothing was sent.
 - Setting values such as **Accept Edits** are no longer cut short in narrower Settings windows, and the language choices show each language's own name.

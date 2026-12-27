@@ -22,6 +22,12 @@ impl ProviderDashboardRow {
             ));
         }
         let id = match self.readiness {
+            ResolvedProviderReadiness::MissingKey if self.provider == ProviderKind::Mistral => {
+                return Cow::Owned(format!(
+                    "Mistral Vibe / {}",
+                    tr(locale, MessageId::ProviderRowAddKey)
+                ));
+            }
             ResolvedProviderReadiness::MissingKey => MessageId::ProviderRowAddKey,
             ResolvedProviderReadiness::MissingLogin => MessageId::ProviderRowSignIn,
             ResolvedProviderReadiness::ExternalConsentPendingSelection

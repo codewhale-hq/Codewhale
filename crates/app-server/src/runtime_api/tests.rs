@@ -17396,6 +17396,9 @@ async fn switch_provider_with_explicit_model_arg_persists_model() -> Result<()> 
         r#"provider = "deepseek"
 default_text_model = "deepseek-v4-pro"
 
+[cloud_facts]
+enabled = false
+
 [providers.volcengine]
 api_key = "ark-test"
 base_url = "https://ark.cn-beijing.volces.com/api/plan/v3"

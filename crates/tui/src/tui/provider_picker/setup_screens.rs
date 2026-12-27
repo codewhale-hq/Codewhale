@@ -307,6 +307,8 @@ impl ProviderPickerView {
             MessageId::PickerActionUnavailable
         } else if self.selected_has_key() && !self.selected_credential_rejected() {
             MessageId::PickerActionApply
+        } else if self.offers_subscription_choice() {
+            MessageId::ProviderExternalActionChoose
         } else {
             MessageId::PickerActionSetKey
         };
