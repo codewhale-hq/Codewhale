@@ -24,11 +24,8 @@ Runtime API lives in `crates/app-server` and the task manager in
 app and the VS Code extension live outside this repository. The arrow from the
 engine to the session log follows the "model-visible means logged" contract
 rather than a traced write path.
-- `crates/tui` is being split into crates sized as agent work partitions:
-  contracts, utilities, services, providers, runtime, leaf feature crates,
-  TUI views and hosts, in the order `docs/design/TUI_DECONSTRUCTION.md`
-  records. The TUI stays the only crate that writes to the terminal. Until a
-  module has moved, its path under `crates/tui/src` is still where it lives.
+- `crates/tui` owns terminal rendering. See [runtime and terminal
+  boundaries](design/TUI_DECONSTRUCTION.md) before moving code between crates.
 - The LSP subsystem (`crates/lsp/src/`) is fully wired into the engine's
   post-tool-execution path (`core/engine/lsp_hooks.rs`), providing inline
   diagnostics after `File` write, edit, and patch actions.
@@ -180,13 +177,9 @@ The complete list, generated from the manifests, is in
 - **`crates/paths`** - User-scoped runtime path authority (`CODEWHALE_HOME`
   and platform home resolution).
 - **`crates/protocol`** - Request/response framing and protocol types.
-- **`crates/runtime`** - `codewhale-runtime`, the headless runtime being
-  split out of `crates/tui` (`docs/design/TUI_DECONSTRUCTION.md`). Today it
-  holds the leaf modules that moved first (retry status, safe labels, sleep
-  guard, session tree, ...) and `host_terminal`, the one port through which
-  runtime code asks the terminal UI for a terminal effect. It never depends on
-  the TUI, `ratatui` or `crossterm`; `scripts/check-command-crate-boundaries.py`
-  enforces that and ratchets the runtime -> UI references still in `crates/tui`.
+- **`crates/runtime`** - Headless runtime services. `host_terminal` is the
+  port for requesting terminal effects. The [boundary check](../scripts/check-command-crate-boundaries.py)
+  keeps terminal UI dependencies out of the runtime.
 - **`crates/sandbox`** - Command sandbox policy, platform wrapper preparation,
   read denial, process hardening and the shared shell dispatcher. Runtime
   config and terminal ports remain dependencies; this crate never owns a

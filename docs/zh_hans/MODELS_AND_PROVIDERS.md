@@ -21,7 +21,7 @@
 
 ## 1. 当前内置数据的存放位置
 
-在 Platform 数据库切换（[第 6 节](#6-已规划尚未发布)）完成之前，Engine 仓库中签入的资产文件是离线与构建时的权威来源：
+Engine 仓库中签入的资产文件是离线与构建时的权威来源：
 
 | 资产 / 脚本 | 作用 | 编译 / 校验方式 |
 | --- | --- | --- |
@@ -208,14 +208,3 @@
 ### 何时需要修改 Rust 代码
 
 只有当提供商引入独立的线协议、认证机制（例如 OAuth PKCE 或设备码登录）或提供商专属计费/分时段计算规则时，才应编写 Rust 代码——并且应以描述符或目录字段为依据驱动行为，而不是在多个 crate 中散落提供商名称匹配分支。
-
----
-
-## 6. 已规划，尚未发布
-
-Engine 侧的单一解析器、统一已配置模型选择链、路由派生事实和签名 `registry.json` 拉取客户端均已入库。使 Platform 数据库成为唯一上游维护源头的跨仓库切换目前仍处于**规划阶段**（在当前检出版本中尚未部署或默认启用）：
-
-- **Platform 注册表数据库（`CW-8249`）：** 在 Codewhale Platform 上建立带审核准入与来源回执的数据库注册表，导入 Engine 的目录资产并确定性导出 `registry.json`（`codewhale.registry.v1`），同时将账号级可用性与计费覆盖数据隔离在公共导出之外。
-- **签名发布与快照同步（`CW-8253`）：** 负责验证并提供 `registry` 通道的官网中继（`web/app/api/facts/v1/[channel]/route.ts`）与发布脚本（`web/scripts/facts-publish.mjs`）已入库；激活公共通道记录、founder 签名以及通过 PR 定时同步更新 Engine 内置快照的任务，仍需等待签名密钥托管与部署授权。
-- **Platform 消费方迁移：** 将 Platform API（`/v1/models`）与网页/账号界面迁移至读取同一注册表，并删除各自手工维护的模型与能力列表。Engine 已经支持读取账号 `/v1/models` 中的 `codewhale.pricing` 价格（`CW-8254`）。
-- **Engine 资产切换（`CW-8255`）：** 在 Models.dev 接入迁移至 Platform 之后，由 Engine 在构建/启动时直接加载打包的 `registry.json` 导出文件，并退役拆分的 Engine 种子文件（`models_dev.bundled.json`、`catalog_corrections.json`、`scripts/catalog/catalog_models_dev.py`）与 `.github/workflows/catalog-refresh.yml`。

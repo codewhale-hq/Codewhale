@@ -23,7 +23,7 @@ Read the repository guidance first.
   hitboxes, visible focus, keyboard/mouse parity, and confirmation for
   destructive actions.
 - User-visible prose uses `tr(locale, MessageId::...)`. Commands, key names, and
-  glyphs are composed in code. Follow `locales/AGENTS.md` for string changes.
+  glyphs are composed in code. Follow [the locale guide](../localization/locales/AGENTS.md) for string changes.
 
 ## Runtime API has a consumer outside this repo
 

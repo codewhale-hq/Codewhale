@@ -1,12 +1,8 @@
 # Public website design
 
-The GPUI app is the product client. The website shares its Shannon Sans,
-interface inks, control geometry and quiet navigation, applied to warm paper
-by default and deep navy when the reader chooses dark. Blue marks actions,
-selection and keyboard focus. This supersedes
-the earlier serif “Tidal Folio” palette and typography description in this file.
-The source already made that visual transition; this document now names its
-actual authority.
+The website uses Shannon Sans on warm paper by default and deep navy in dark
+mode. Blue marks actions, selection and keyboard focus. Shared colors, geometry
+and motion come from the versioned design tokens below.
 
 ## Source and updates
 
@@ -24,8 +20,7 @@ same command with `--check` to reject drift. A source digest identifies the
 snapshot. Builds require no sibling checkout or network lookup for tokens.
 
 The terminal's Whale, Blue Stage and Shoreline presets remain owned by
-`crates/palette/src/rgb.rs`. They are distinct themes; their copied GPUI
-constants no longer supply the website's colors.
+`crates/palette/src/rgb.rs`.
 
 ## Theme and components
 

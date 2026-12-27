@@ -4,9 +4,10 @@
 > 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 补齐本地解释器权限与后端限制；现有 MCP 有界发现段落已核对。
 
-本文描述当前面向模型的工具（tool）契约。产生它的 v0.9.1 切换记录在
-`docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 中；工作区版本请从 `Cargo.toml` 读取，
-不要从本文这一处读。注册表（registry）仍比首回合（turn）目录更大，
+本页描述**候选源码**。查看已发布版本时，请使用[发布记录](../public-surface-facts.json)
+中的标签读取对应版本的本文件。源码版本见 [Cargo.toml](../../Cargo.toml)。
+
+注册表（registry）比首回合（turn）目录更大，
 这样已保存的对话记录可以重放，不常见的能力也能按需加载。
 模型对每种常见操作应当只学一个规范名称。
 
@@ -16,7 +17,6 @@
 - `crates/engine/src/tools/registry.rs` 注册规范工具与隐藏别名。
 - `crates/engine/src/tools/{file,file_tool,shell}.rs` 掌管小型前台原语的行为与 schema；
   其余原生工具仍可被搜索。
-- `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 记录了 v0.9.1 切换及其回执（receipt）。
 
 `speech` 工具可在标准 MiniMax 路由上合成音频。设置 `[features].speech_host = true`
 可在内置宿主（bundled host）中完成其选项与格式准备；引擎负责发送请求并写入音频文件。

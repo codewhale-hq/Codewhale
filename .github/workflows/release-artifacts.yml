@@ -807,7 +807,7 @@ jobs:
         with:
           name: codewhale-release-assets
           path: release-assets
-      - name: Verify 38-asset bridge inventory and checksum manifests (single binary)
+      - name: Verify release inventory and checksum manifests
         run: node scripts/release/assemble-release-assets.js --verify release-assets
       - name: Test release inventory contracts
         run: |
@@ -823,11 +823,15 @@ jobs:
       - name: Record non-public candidate identity
         shell: bash
         run: |
+          shopt -s nullglob
+          files=(release-assets/*)
+          shims=(release-assets/codew-*)
+          aliases=(release-assets/codewhale-tui-*)
           {
             echo "### Release artifact candidate"
             echo ""
             echo "- Source: \`${{ github.sha }}\`"
             echo "- Version metadata: \`${{ inputs.version }}\`"
-            echo "- Inventory: 8 targets / 38 files (single binary; 8 legacy alias assets)"
+            echo "- Inventory: ${#shims[@]} targets / ${#files[@]} files (including ${#aliases[@]} legacy aliases)"
             echo "- Publication: none (Actions artifact \`codewhale-release-assets\` only)"
           } >> "${GITHUB_STEP_SUMMARY}"

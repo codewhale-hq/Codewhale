@@ -41,9 +41,7 @@ resolution:
 
 ## 1. Where bundled data lives today
 
-Until the Platform database cutover ([Section 6](#6-planned-not-shipped-yet))
-completes, the Engine repository's checked-in assets are the offline and
-build-time authority:
+The Engine builds from these checked-in assets and uses them offline.
 
 | Asset / script | Role | Compiled / checked by |
 | --- | --- | --- |
@@ -473,33 +471,3 @@ authentication mechanism (such as OAuth PKCE or device-code sign-in), or
 provider-specific billing/time-of-day calculation — and key that behavior off a
 descriptor or catalog field rather than scattering provider-name matches across
 crates.
-
----
-
-## 6. Planned, not shipped yet
-
-The Engine-side single resolver, unified configured-model chain, route-derived
-facts and signed `registry.json` pull client are in tree. The cross-repository
-cutover making the Platform database the sole upstream authoring home remains
-**planned** (not deployed or active by default in this checkout):
-
-- **Platform registry database (`CW-8249`):** database registry tables on the
-  Codewhale Platform with reviewed admission and source receipts, importing the
-  Engine's catalog assets and exporting deterministic `registry.json`
-  (`codewhale.registry.v1`), while keeping account-scoped availability and
-  billing overlays outside the public export.
-- **Signed publication and snapshot sync (`CW-8253`):** the website relay
-  (`web/app/api/facts/v1/[channel]/route.ts`, serving `registry`) and publisher (`web/scripts/facts-publish.mjs`)
-  that verify and serve the `registry` channel are in tree; activating the
-  public channel row, founder signing, and a scheduled sync job that updates the
-  Engine's bundled snapshot via pull request remain gated on signing-key custody
-  and deployment authorization.
-- **Platform consumer migration:** migrating Platform API (`/v1/models`) and
-  web/account surfaces to read the same registry and deleting their separate
-  hand-edited model and capability lists. The Engine already reads account
-  `/v1/models` `codewhale.pricing` prices (`CW-8254`).
-- **Engine asset cutover (`CW-8255`):** loading the bundled `registry.json`
-  export directly at Engine build/startup and retiring the split Engine seed
-  files (`models_dev.bundled.json`, `catalog_corrections.json`,
-  `scripts/catalog/catalog_models_dev.py`) and `.github/workflows/catalog-refresh.yml`
-  once Models.dev moves behind Platform intake.

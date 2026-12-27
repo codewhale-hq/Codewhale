@@ -6,7 +6,7 @@ Resolves #1097 — FreeBSD install via `cargo` today, native `pkg` port planned.
 
 FreeBSD has no prebuilt GitHub Release asset. The npm wrapper intentionally fails with
 `Unsupported platform: freebsd` and points to the Cargo path. Build from source with
-Rust 1.89 or newer (the workspace `rust-version`):
+a Rust toolchain meeting the selected release’s [`rust-version`](../../Cargo.toml).
 
 ```bash
 pkg install -y rust pkgconf git  # or: pkg install -y lang/rust devel/pkgconf devel/git
@@ -55,7 +55,7 @@ and report the `codewhale doctor` JSON in #1097.
 
 ```bash
 # on a FreeBSD 14.1 amd64 host or VM
-rustc --version  # >= 1.89
+rustc --version
 cargo install --path crates/cli --locked
 codewhale --version
 codewhale exec --auto "run pwd"

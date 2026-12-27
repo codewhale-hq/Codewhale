@@ -1651,9 +1651,11 @@ router at `https://router.huggingface.co/v1`. Configure auth with
 with `HUGGINGFACE_BASE_URL` first, or `HF_BASE_URL` as a fallback; configure the
 model with `HUGGINGFACE_MODEL` first, or `HF_MODEL` as a fallback.
 
-This route does not imply Hub browsing, model-card metadata, dataset access,
-Jobs, uploads, or export. Those remain explicit Model Lab work items so
-provider auth and artifact movement stay separate.
+The route sends inference requests. Its credentials do not authorize Hub
+browsing, dataset access, Jobs, uploads or exports in Codewhale. Choose the
+provider explicitly. Keep local traces, datasets and checkpoints private
+unless you choose an export destination. Before sharing an evaluation,
+remove secrets and record its model, route, tool policy and inputs.
 
 ### When a Local Model Prints Tool JSON
 

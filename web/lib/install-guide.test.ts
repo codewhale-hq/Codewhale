@@ -9,10 +9,12 @@ describe("canonical installation guide", () => {
     const chineseSource = readFileSync(new URL("../../docs/zh_hans/INSTALL.md", import.meta.url), "utf8");
     expect(readFileSync(new URL("./install-guide.generated.ts", import.meta.url), "utf8"))
       .toBe(renderInstallGuideModule(source, chineseSource));
-    expect(INSTALL_GUIDE.chunks.map((chunk) => chunk.text).join("\n"))
-      .toContain("0.10.0");
-    expect(CHINESE_INSTALL_GUIDE.chunks.map((chunk) => chunk.text).join("\n"))
-      .toContain("使用当前源码参与测试与贡献");
+    for (const guide of [INSTALL_GUIDE, CHINESE_INSTALL_GUIDE]) {
+      const text = guide.chunks.map((chunk) => chunk.text).join("\n");
+      expect(guide.anchors).toContain("roll-back-to-a-previous-release");
+      expect(text).toContain("codewhale update --rollback");
+      expect(text).toMatch(/\/docs\/install-report\/[^/]+\/RECEIPTS\.md/);
+    }
     expect(CHINESE_INSTALL_GUIDE.sourceHash).not.toBe(INSTALL_GUIDE.sourceHash);
   });
 

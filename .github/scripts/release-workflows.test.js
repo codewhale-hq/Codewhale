@@ -11,6 +11,9 @@ const {
   allAssetNames,
   allReleaseAssetNames,
   BUNDLE_ASSET_NAMES,
+  BUNDLE_CHECKSUM_MANIFEST,
+  CHECKSUM_MANIFEST,
+  WINDOWS_INSTALLER_ASSET,
   LEGACY_TUI_BRIDGE_ASSET_NAMES,
 } = require(path.join(repoRoot, "npm", "codewhale", "scripts", "artifacts"));
 
@@ -45,7 +48,6 @@ const cnbSync = read(".github/workflows/sync-cnb.yml");
 const bundles = read("scripts/release/create-release-bundles.sh");
 const archiveInstaller = read("scripts/release/install.sh");
 const cliDispatcher = read("crates/cli/src/lib.rs");
-const runbook = read("docs/RELEASE_RUNBOOK.md");
 
 function jobBlock(source, job) {
   const match = source.match(new RegExp(`^  ${job}:\\n([\\s\\S]*?)(?=^  \\S|(?![\\s\\S]))`, "m"));
@@ -512,9 +514,9 @@ const builtAssetNames = [
   ...valuesForKey(artifacts, "shim_artifact"),
   ...valuesForKey(artifacts, "compat_tui_artifact"),
 ];
-assert.equal(builtAssetNames.length, 24);
+assert.equal(new Set(builtAssetNames).size, builtAssetNames.length, "duplicate binary in release matrix");
 assert.deepEqual(
-  [...new Set(builtAssetNames)].sort(),
+  builtAssetNames.slice().sort(),
   [
     ...allAssetNames().filter((name) => name !== "codewhale.bat"),
     ...LEGACY_TUI_BRIDGE_ASSET_NAMES,
@@ -678,7 +680,17 @@ const parityRustCache = [...parity[1].matchAll(/uses: Swatinem\/rust-cache@[\s\S
 assert.equal(parityRustCache.length, 1, "parity must pin exactly one rust-cache");
 assert.doesNotMatch(parityRustCache[0], /github\.(event|ref|sha)|inputs\./);
 
-assert.equal(allReleaseAssetNames().length, 38);
+const releaseInventory = allReleaseAssetNames();
+assert.deepEqual(
+  releaseInventory.slice().sort(),
+  [
+    ...builtAssetNames, "codewhale.bat", ...bundleInvocations, WINDOWS_INSTALLER_ASSET,
+    BUNDLE_CHECKSUM_MANIFEST, CHECKSUM_MANIFEST,
+    ...require(path.join(repoRoot, "npm/codewhale/scripts/compiled-hosts")).assets(),
+  ].sort(),
+  "the release inventory must cover the built binaries, archives, installer and manifests",
+);
+assert.equal(new Set(releaseInventory).size, releaseInventory.length);
 assert.match(release, /^  artifacts:\n/m);
 assert.match(release, /uses: \.\/\.github\/workflows\/release-artifacts\.yml/);
 assert.doesNotMatch(release, /^  (build|bundle|windows-installer):/m);
@@ -868,14 +880,6 @@ assert.doesNotMatch(
   /\bcargo\s+build\b|^FROM\s+rust:/m,
   "release container assembly must reuse the already-verified release binaries",
 );
-
-assert.match(runbook, /release[- ]candidate/i);
-assert.match(runbook, /expected_sha/);
-assert.match(runbook, /38/);
-assert.match(runbook, /does not create a tag/i);
-assert.match(runbook, /explicit.*approval/i);
-assert.match(runbook, /last[- ]useful[- ]log/i, "runbook must document the last-useful-log rule (#5496)");
-assert.match(runbook, /404 logs/i, "runbook must document the 404-log cancellation rule (#5496)");
 
 const cnbRustGates = cnb.match(
   /\.rust_workspace_gates_stage: &rust_workspace_gates_stage([\s\S]*?)\n\.linux_rust_gates:/,
@@ -1644,5 +1648,5 @@ assert.match(
 );
 
 console.log(
-  "Workflow contracts OK: 6-target/12-asset single-runtime nightly and exact-head 8-target/38-asset release candidate.",
+  `Workflow contracts OK: nightly and release candidate with ${releaseInventory.length} release assets.`,
 );

@@ -310,7 +310,6 @@
     "sources": [
       "docs/TOOL_SURFACE.md",
       "scripts/measure-runtime-contract.py",
-      "docs/RUNTIME_SIMPLIFICATION_DESIGN.md",
       "crates/engine/src/core/engine/tool_catalog.rs",
       "crates/engine/src/tools/registry.rs",
       "crates/runtime/src/config/subagent_limits.rs"

@@ -161,7 +161,7 @@ file that the TypeScript plugin host runs, and `/plugin validate` rejects
 any other entry. Its tools always use `Required` approval, never a plugin's
 read-only hint. Full Access, Bypass, or an exact session grant for the
 reviewed build can satisfy that gate without a prompt
-([design](design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25)).
+([tool rules](EXTENSIONS.md#tool-rules)).
 For a tested typed example, lifecycle rules and per-plugin diagnostics, read
 [Writing a plugin tool](EXTENSIONS.md). `.mts` supports Node's erasable
 types without a separate compiler; syntax needing transformation is not supported.
@@ -388,8 +388,7 @@ authored Native entry or a generated reviewed composition. Tools, commands,
 prompt sections, skills, hooks and owner-local storage use Codewhale's existing
 consumers and approval rules. This is a supported compatibility subset; a
 successful import is not evidence that every upstream DSH service is available.
-See [EXTENSIONS.md](EXTENSIONS.md) and
-[design/TS_EXTENSION_HOST.md](design/TS_EXTENSION_HOST.md).
+See [host services](EXTENSIONS.md#host-services).
 
 ### Local Node MCP servers
 

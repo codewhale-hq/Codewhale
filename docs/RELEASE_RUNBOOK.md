@@ -133,9 +133,10 @@ release is announced.
 
 After adding a published crate, or changing `LICENSE`, `THIRD_PARTY_NOTICES.md` or `docs/THIRD_PARTY_NOTICES.md`, run `scripts/release/sync-package-notices.sh` and commit the refreshed package files. CI runs it with `--check`. Cargo and npm archive checks compare their contents with these sources.
 
-`publish-crates.sh` requires Cargo 1.90 or newer for multi-package verification;
-this release-tool requirement is separate from the workspace's Rust 1.89 MSRV.
-Use a release toolchain meeting that requirement.
+Use the [pinned toolchain](../rust-toolchain.toml) for publication.
+The [workspace manifest](../Cargo.toml) sets the minimum supported Rust
+version. [publish-crates.sh](../scripts/release/publish-crates.sh) also checks
+Cargo's support for multi-package verification.
 
 Run the package preflight once for the clean frozen candidate and retain its
 SHA/result:
@@ -316,14 +317,10 @@ release-candidate run with a green Parity job exists for the exact tag SHA
 validated. A missing receipt stops publication; do not move the tag to conceal
 it or use a different SHA's green run.
 It invokes the same reusable artifact workflow as the
-public release, building all eight targets (including Android arm64, native
-Windows arm64 and native HarmonyOS arm64), staging `codewhale` and `codew`
-(single binary), building the NSIS installer and ten platform archives, and
-validating the authoritative
-38-file inventory from `npm/codewhale/scripts/artifacts.js` (30 current
-artifacts and manifests plus eight compatibility-only `codewhale-tui-*`
-filenames containing the same compiled `codewhale` bytes for v0.9.4 update
-clients). The HarmonyOS leg is the one target whose bytes are post-processed:
+public release. The [artifact manifest](../npm/codewhale/scripts/artifacts.js)
+defines the complete inventory, including the installer, platform archives
+and compatibility filenames for older updaters. The workflow validates the
+assembled files against that inventory. The HarmonyOS leg is the one target whose bytes are post-processed:
 the binary is self-signed before staging, because a device refuses to execute
 an unsigned ELF. It then installs
 the packed npm wrapper against those assembled local assets and exercises its
@@ -397,17 +394,9 @@ on npm and every `codewhale-*` crate at `X.Y.Z` on crates.io, except
 npm packaging-only release, run with `--allow-npm-binary-mismatch` and keep the
 release notes explicit that no new Rust binary version shipped.
 
-## Historical Branch and Checkout Inventory
-
-No new agent release/integration branch is part of this process. Inspect active
-branches and checkouts with `git branch -a`, `git worktree list`, and
-`git status` before cleanup. Removal of any branch or checkout needs explicit
-Hunter approval for the named targets. Preserve unique commits, dirty/untracked
-work, and contributor credit before an approved cleanup. Cleanup does not block
-a release once its canonical source is reconciled.
-
-Report canonical path, branch, SHA, upstream state and unresolved work at
-handoff. Keep backups as recovery artifacts, not alternate development lanes.
+Branch and worktree cleanup is separate from release qualification. Preserve
+unique commits and local changes. Removing a named checkout or branch requires
+Hunter's explicit approval.
 
 ## Rust Crates Release
 
@@ -539,23 +528,21 @@ real upload still builds that crate with the token present.
 
 ## GitHub Release Assets
 
-`.github/workflows/release.yml` builds and stages these artifacts:
+The [artifact workflow](../.github/workflows/release-artifacts.yml) builds
+the target matrix. The [release inventory](../npm/codewhale/scripts/artifacts.js)
+defines the filenames, including any compiled hosts selected by the catalog.
+Check the flat staging directory before upload.
 
-- one `codewhale-*` runtime binary for Linux x64/arm64, Android arm64, macOS
-  x64/arm64, and Windows x64/arm64
-- byte-identical `codew-*` command assets copied from that runtime
-- byte-identical `codewhale-tui-*` compatibility filenames so installed v0.9.4
-  clients can discover and complete the one-runtime upgrade; current installers
-  never expose those filenames as a third command
-- `codewhale.bat` for the Windows npm/GitHub x64 launcher, and the same
-  filename inside Windows zip archives and the NSIS install (those copies
-  launch `codewhale.exe` and prefer Windows Terminal)
-- platform `.tar.gz` / `.zip` archives and `CodeWhaleSetup.exe`
+```bash
+node scripts/release/assemble-release-assets.js --verify release-assets
+```
 
-The release job also uploads `codewhale-artifacts-sha256.txt` and
-`codewhale-bundles-sha256.txt`. The npm installer and release verification
-script depend on those manifests. The authoritative release asset list lives in
-`npm/codewhale/scripts/artifacts.js`.
+Each runtime ships with a byte-identical `codew-*` asset. Older updaters
+also need `codewhale-tui-*` filenames. Installers expose only `codewhale` and
+`codew`. Keep the Windows x64 launcher `codewhale.bat`, the launchers inside
+the Windows archives and NSIS installer, platform archives, `CodeWhaleSetup.exe`
+and both checksum manifests. The directory check validates the inventory
+and checksums. The tag workflow separately enforces signing for publication.
 
 Before any Cargo or npm publish, prove that the public GitHub Release assets
 belong to the tag commit you are publishing:

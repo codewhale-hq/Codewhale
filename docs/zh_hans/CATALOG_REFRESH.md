@@ -6,13 +6,8 @@
 > 2026-11-06 曾补齐运行期间刷新、Runtime API 和模型选择器更新路径。
 > 2026-12-22 补充 codewhale.net 模型列表以及 Models.dev 后备路径。
 
-Codewhale 如何让模型元数据保持最新：哪些部分已经自动更新，哪些要人工维护，
-以及定时目录任务该做什么、不该做什么。
-
-相关文档：[`MODELS_AND_PROVIDERS.md`](../MODELS_AND_PROVIDERS.md)（模型 ID 解析、各提供商 `models` 命名规则与签名 `registry.json` 更新的唯一 owner 文档）、[`PROVIDERS.md`](./PROVIDERS.md)、
-RFC [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](../rfcs/UNIFIED_PROVIDER_LOGIN.md)。
-
----
+[模型与提供商](MODELS_AND_PROVIDERS.md)介绍模型 ID、提供商描述符和签名注册表更新。
+凭据和端点见[提供商路由](PROVIDERS.md)。
 
 ## 简短回答
 
@@ -435,15 +430,7 @@ Codewhale 的 Anthropic 路由在推理时仍**基于 API 密钥**（`ANTHROPIC_
 
 ---
 
-## 议题 / 设计锚点
-
-- 实时 Models.dev 层：#4187
-- 内置种子降级（不再与实时数据争夺权威）：#4188
-- 目录自动化脚本（校验 / 试运行）：#4117
-- 生成的离线种子与运行时修正：#6396
-- 更细的元数据清单与漂移列表：`codewhale-ops` 仓库
-
-### 已退役的无范围元数据读取器
+## 缓存兼容性
 
 旧 models crate 缓存读取器及其独立内置资产、TUI 专用模型注册表已经退役。
 已有旧缓存文件保留，但不作为提供商或公开标签权威导入。`config::catalog` 拥有
@@ -455,28 +442,3 @@ Codewhale 的 Anthropic 路由在推理时仍**基于 API 密钥**（`ANTHROPIC_
 直连/会员路由限制保持不同。未知能力及名称后缀推断的预算明确未验证。
 网站模型日期表示源码支持日期，旧已证实日期保留在同一 reviewed owner 中；
 它们不声明厂商发布日期或当前 API 可用性。
-
-## PR 7368 固定种子恢复
-
-这次发布恢复只使用提交 `f252419bd33b8fb2bb6e1c0f00519082d61fee6a`、Git blob
-`7ccbc152c4f080da9cb6541a1df06948fcecc274` 里的 lock 字节，配合当前种子 spec
-与修正。现有的 `seed render` 推导会重新生成内置资产；PR 里较旧的修正和生成
-的网页事实不会拷贝过来。Neon 的厂商审核、来源回执、参考价格与提供商列表保持
-不变，其他所有路由也一样。
-
-lock 记录的是 `https://models.dev/catalog.json`，抓取于
-`2026-11-20T05:19:54Z`，上游 SHA-256 为
-`d178146b38f5687ea10d945730a7b714c890ba85a09b45fed7a6e74c9ecea9a0`。
-相对于携带的 11 月 18 日 lock，仅有的行变更是下列 OpenRouter 参考成本
-（美元/百万 token）：
-
-| 模型 | 输入 | 输出 | 缓存读取 |
-|---|---:|---:|---:|
-| `deepseek/deepseek-v4-pro` | 0.9（不变） | 1.5（不变） | 0.25 → 0.2 |
-| `z-ai/glm-5.2` | 0.007 → 0.62 | 6.8 → 2.42 | 0.006 → 0.14 |
-
-证据限制：这些值由确切的固定 Git blob 支撑，而不是靠它更晚的时间戳。该提交
-没有内嵌签名。完整的上游响应字节已无法重新哈希，因此记录的上游 SHA-256 是
-保留的来源信息，不是新验证过的负载摘要。这两行变动价格在这里都没有得到
-签名目录或提供商原始响应的独立支撑。这次本地恢复不对当前端点/账号计费作出
-任何声明，也不执行推理或付费调用。

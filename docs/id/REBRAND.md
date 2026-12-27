@@ -1,47 +1,23 @@
-# Rebrand: DeepSeek TUI → Codewhale
+# Beralih dari DeepSeek TUI ke Codewhale
 
-Mulai dari versi **v0.8.41**, proyek ini dirilis dengan nama baru: `codewhale`.
+[English](../REBRAND.md)
 
-Dokumen ini menjelaskan apa saja yang berubah, apa yang tetap sama, dan cara melakukan migrasi. Seluruh integrasi penyedia (provider) DeepSeek tidak mengalami perubahan — hanya nama merek CLI / TUI lokal yang diperbarui.
+Gunakan perintah `codewhale`. DeepSeek tetap tersedia sebagai penyedia
+model. Pertahankan `DEEPSEEK_API_KEY` dan konfigurasi penyedia Anda.
 
----
+1. Tutup sesi lain. Cadangkan `~/.deepseek/` dan `~/.codewhale/` bila ada.
+   Periksa apakah `CODEWHALE_HOME` sudah diatur.
+2. Ikuti [panduan instalasi](INSTALL.md). Nama paketnya `codewhale` di npm
+   dan `codewhale-cli` di Cargo.
+3. Jalankan `codewhale --version` dan `codewhale doctor --installs` untuk
+   memeriksa lokasi setiap salinan sebelum menghapus instalasi lama.
+4. Ganti `deepseek` atau `deepseek-tui` di skrip dengan `codewhale`.
+   Beberapa paket juga menyediakan
+   `codew`. Berkas `codewhale-tui-*` hanya untuk pembaruan klien lama.
 
-## Ringkasan Migrasi
-
-```bash
-# 1. Hapus instalasi paket atau biner lama.
-npm uninstall -g deepseek-tui      # atau:
-cargo uninstall deepseek-tui-cli 2>/dev/null || true
-cargo uninstall deepseek-tui 2>/dev/null || true
-
-# 2. Pasang dengan nama baru.
-npm install -g codewhale            # atau:
-cargo install codewhale-cli --locked
-
-# 3. Jalankan perintah baru.
-codewhale doctor
-codewhale
-```
-
-Berkas dan direktori Anda yang ada seperti `~/.deepseek/config.toml`, `~/.deepseek/sessions/`, `~/.deepseek/skills/`, `~/.deepseek/tasks/`, dan `~/.deepseek/mcp.json` **tidak akan dihapus**. Instalasi baru Codewhale mengutamakan `~/.codewhale/`, sementara direktori lama `~/.deepseek/` tetap dibaca sebagai fallback selama masa transisi. Variabel lingkungan `DEEPSEEK_*` tetap berfungsi sebagaimana mestinya.
-
----
-
-## Apa Saja yang Berubah Nama
-
-| Komponen | Sebelum | Sesudah |
-|---|---|---|
-| Perintah Terpasang | `deepseek` / `deepseek-tui` | `codewhale` / `codew` |
-| Paket Wrapper npm | `deepseek-tui` | `codewhale` |
-| Crate Crates.io | `deepseek-tui-cli` / `deepseek-tui` | `codewhale-cli` / `codewhale-tui` |
-| Aset Rilis | `deepseek-<platform>` / `deepseek-tui-<platform>` | `codewhale-<platform>` / `codew-<platform>`; `codewhale-tui-<platform>` hanya nama kompatibilitas |
-| Manifest Checksum | `deepseek-artifacts-sha256.txt` | `codewhale-artifacts-sha256.txt` |
-
----
-
-## Apa yang TIDAK Berubah
-
-Semua hal yang berkaitan dengan API penyedia DeepSeek tetap berjalan persis seperti sebelumnya:
-- **Variabel Lingkungan**: `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`, `DEEPSEEK_PROVIDER`, `DEEPSEEK_PROFILE`, dll. tetap didukung sepenuhnya.
-- **`DEEPSEEK_YOLO`**: kini usang, tetapi masih dibaca sebagai alias dari `CODEWHALE_YOLO` selama 0.9.x agar skrip lama tetap berjalan (jika keduanya diisi, `CODEWHALE_YOLO` yang menang). Dihapus di 0.10 (#5443); gunakan `CODEWHALE_YOLO` untuk skrip baru.
-- **Konfigurasi Penyedia**: Pengaturan rute `[providers.deepseek]` pada `config.toml` tetap valid.
+Jika sesi hilang, jalankan `codewhale doctor`. Setelah mencadangkan data,
+jalankan `codewhale sessions`. Direktori sesi lama dapat dipindahkan bila
+direktori baru belum ada. Jika keduanya ada, entri yang belum ada disalin
+dengan melewati `checkpoints`, berkas dan subdirektori yang sudah ada. `CODEWHALE_HOME` yang diatur secara eksplisit
+menonaktifkan pencarian di direktori lama bawaan. Lihat
+[aturan lokasi data](../LEGACY_PATHS.md).

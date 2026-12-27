@@ -2,16 +2,9 @@
 
 > 阅读简体中文版：[zh_hans/CATALOG_REFRESH.md](zh_hans/CATALOG_REFRESH.md)。
 
-How Codewhale keeps model metadata current — what already auto-updates, what
-is hand-maintained, and what a scheduled catalog job should (and should not) do.
-
-Related docs: [`MODELS_AND_PROVIDERS.md`](./MODELS_AND_PROVIDERS.md) (single
-owner for model-ID resolution, per-provider `models` naming rules, signed
-`registry.json` updates, and the planned Platform registry cutover),
-[`PROVIDERS.md`](./PROVIDERS.md), RFC
-[`rfcs/UNIFIED_PROVIDER_LOGIN.md`](./rfcs/UNIFIED_PROVIDER_LOGIN.md).
-
----
+The [model and provider guide](MODELS_AND_PROVIDERS.md) explains model IDs,
+provider descriptors and signed registry updates. See [provider routes](PROVIDERS.md)
+for credentials and endpoints.
 
 ## Short answer
 
@@ -578,15 +571,7 @@ subscription OAuth or Claude Code identity headers.
 
 ---
 
-## Issue / design anchors
-
-- Live Models.dev layer: #4187
-- Bundled seed demoted (not competing truth): #4188
-- Catalog automation script (validate / dry-run): #4117
-- Generated offline seed and runtime corrections: #6396
-- Deeper metadata inventory and drift list: the `codewhale-ops` repo
-
-### Retired unscoped metadata reader
+## Cache compatibility
 
 The former models crate cache reader and its separate bundled asset, and the
 TUI-only model registry, are retired. Existing installed legacy cache files are
@@ -603,32 +588,3 @@ remains distinct from direct/membership route limits. Unknown capabilities and
 name-suffix budgets remain explicitly unverified. Website model dates describe
 source support, with the prior proven dates retained in the same reviewed owner;
 they do not assert a provider release date or current API availability.
-
-## PR 7368 pinned seed recovery
-
-The release recovery uses only the lock bytes in commit
-`f252419bd33b8fb2bb6e1c0f00519082d61fee6a`, Git blob
-`7ccbc152c4f080da9cb6541a1df06948fcecc274`, with the current seed spec and
-corrections. The existing `seed render` derivation regenerates the bundled
-asset; the PR's older corrections and generated web facts are not copied.
-Neon's vendor review, source receipt, reference prices and provider listing
-remain intact, as do all other routes.
-
-The lock records `https://models.dev/catalog.json`, fetched at
-`2026-11-20T05:19:54Z`, and upstream SHA-256
-`d178146b38f5687ea10d945730a7b714c890ba85a09b45fed7a6e74c9ecea9a0`.
-Relative to the carried 18 November lock, the only row changes are these
-OpenRouter reference costs (USD per million tokens):
-
-| Model | Input | Output | Cache read |
-|---|---:|---:|---:|
-| `deepseek/deepseek-v4-pro` | 0.9 (unchanged) | 1.5 (unchanged) | 0.25 → 0.2 |
-| `z-ai/glm-5.2` | 0.007 → 0.62 | 6.8 → 2.42 | 0.006 → 0.14 |
-
-Evidence limit: these values are substantiated by the exact pinned Git blob,
-not by its later timestamp. That commit has no embedded signature. The full
-upstream response bytes were not available for rehashing, so the recorded
-upstream SHA-256 is retained provenance, not a newly verified payload digest.
-Neither changed price row is independently substantiated here by a signed
-catalog or provider-origin response. This local recovery makes no claim about
-current endpoint/account billing and performs no inference or paid calls.

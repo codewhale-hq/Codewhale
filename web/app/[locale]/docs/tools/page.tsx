@@ -57,8 +57,8 @@ export default async function ToolsPage({ params }: { params: Promise<{ locale: 
       <section id="compatibility" className="scroll-mt-32">
         <h2 className="font-display text-2xl mb-1">{t(TOOLS_COPY.compatibilityTitle)}</h2>
         <p className="text-ink-soft mt-3 leading-relaxed">{t(TOOLS_COPY.compatibility)}</p>
-        <Link href="https://github.com/codewhale-hq/Codewhale/blob/main/docs/RUNTIME_SIMPLIFICATION_DESIGN.md" className="inline-block mt-3 text-xs text-indigo hover:underline">
-          docs/RUNTIME_SIMPLIFICATION_DESIGN.md →
+        <Link href={referenceUrl + "#compatibility-names"} className="inline-block mt-3 text-xs text-indigo hover:underline">
+          docs/TOOL_SURFACE.md →
         </Link>
       </section>
     </section>

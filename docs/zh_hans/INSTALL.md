@@ -1,7 +1,7 @@
 # 安装 Codewhale
 
 > 英文原文：[INSTALL.md](../INSTALL.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。下文 v0.10.0 安装记录与附录的原始测试范围保留，不能当作后续发布安装回执。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。下文 v0.10.0 安装记录仅反映当时的测试范围。
 
 Codewhale 是一个开源编码智能体，可在桌面应用或终端应用中使用。你交给它一个任务，比如"修复失败的测试"或"加一个 CLI 参数"，它会读取你的仓库、编辑文件并运行命令。终端应用默认使用 **Accept Edits**（接受编辑）权限姿态。它在这种姿态下会立即应用仓库内的文件编辑并给你看 diff，但每条 shell 命令之前仍会询问。所以请先提交你在意的改动，或用 `git stash` 保存它们。**Ask** 模式在每次编辑之前也会询问：桌面应用里用 Permissions 控件选择，终端里用 `Shift+Tab` 拨盘或 `/config` 选择。Codewhale 支持多家模型提供商。终端应用默认使用 **DeepSeek**；桌面应用会让你选择提供商。
 
@@ -62,14 +62,19 @@ cargo build --release --locked -p codewhale-cli
 target/release/codewhale --version
 ```
 
-构建前置条件见下文 Cargo 章节；使用仓库固定的 Rust 1.100.0，最低声明版本
-为 1.89。首次构建可能耗时较长。Windows 的可执行文件为
+使用 rustup 选择[仓库固定的工具链](../../rust-toolchain.toml)。
+当前检出版本所需的最低编译器版本见 [Cargo.toml](../../Cargo.toml) 中的
+`workspace.package.rust-version`。首次构建可能耗时较长。Windows 的可执行文件为
 `target/release/codewhale.exe`，并需要 MSVC 工具链。开发构建不等于已签名发布包。
 
 中国大陆网络可参阅 [CNB 镜像、下载与验证](CNB_MIRROR.md)。npm 的
 `--registry=https://registry.npmmirror.com` 只改变 npm 包来源；包装器仍需要
 从独立的 GitHub、有效的 CNB 发布或完整的 HTTPS 资产镜像下载二进制。
 腾讯轻量应用服务器自建路径见 [Lighthouse 中文/英文引导](../../scripts/tencent-lighthouse/README.md)。
+
+`codewhale remote-setup` 会生成含运行时令牌的部署包。请妥善保管部署包，
+按照其中的 `RUNBOOK.md` 手动配置主机。当前不支持 `--apply`。
+
 如果早期版本安装了 Lighthouse 或 `codewhale remote-setup` 的运行时服务，请重新安装其单元并更换
 `CODEWHALE_RUNTIME_TOKEN`：旧单元把令牌放在命令行中，升级二进制不会修改它们。步骤见该引导。
 
@@ -125,7 +130,7 @@ Codewhale 会写出文件、给你看 diff，然后询问 **APPROVAL: bash pytho
 11. [终端说明（Ghostty 及其他）](#11-终端说明)
 12. [卸载，以及 Codewhale 留下了什么](#12-卸载)
 13. [故障排查](#13-故障排查)
-14. [附录：其他平台（本版未重测）](#附录其他平台本版未重测)
+14. [其他平台](#其他平台)
 
 ---
 
@@ -258,8 +263,8 @@ command -v codewhale codew
 ```bash
 # Choose the directory (must be absolute; created if missing)
 curl -fsSL https://codewhale.net/install.sh | CODEWHALE_INSTALL_DIR="$HOME/.local/codewhale/bin" sh
-# Install a specific release
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 sh
+# 将 X.Y.Z 替换为已发布的版本号
+curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=vX.Y.Z sh
 # Show help
 curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ```
@@ -382,11 +387,9 @@ command -v codewhale codew     # ~/.npm-global/bin/codewhale, ~/.npm-global/bin/
 
 ### 说明
 
-* npm 会隐藏下载进度。加上 `--foreground-scripts` 可以看到（`codewhale: selected GitHub Releases for v0.10.0 … done.`）。所选来源也会写入 `$(npm prefix -g)/lib/node_modules/codewhale/bin/downloads/codewhale.source`。
-* 该包在磁盘上占用 157 MB。
-* 在 macOS 26.1（Apple silicon，Homebrew 的 Node 25）上，安装到用户自有的 prefix（`npm install -g --prefix <dir> codewhale`）用了 3 秒，并链接了 `codewhale` 和 `codew`，两者都是 `codewhale 0.10.0 (1be1a703b975)`。
+* 加上 `--foreground-scripts` 可以看到下载进度。在 Unix 上可查看 `$(npm prefix -g)/lib/node_modules/codewhale/bin/downloads/codewhale.source` 确认下载来源。
 * **升级：** `npm install -g codewhale@latest`。`codewhale update` 会拒绝处理 npm 安装：它会打印可用的更新命令，以 `Not updated: use the command above.` 结束并以 1 退出（对这类安装，`codewhale uninstall` 同样以 `Not removed: use the command above.` 结束并以 1 退出）。
-* **指定版本：** `npm install -g codewhale@0.9.13`。
+* **指定版本：** `npm install -g codewhale@X.Y.Z`，请将 X.Y.Z 替换为已发布的版本号。
 * **卸载：** `npm uninstall -g codewhale`。它只删除程序本身，不删除你的数据（见 §12）。
 
 ---
@@ -401,13 +404,13 @@ command -v codewhale codew     # ~/.npm-global/bin/codewhale, ~/.npm-global/bin/
 
 ```bash
 sudo apt-get install -y build-essential pkg-config libdbus-1-dev git
-# Rust via rustup (the distro's cargo is too old for this edition-2024 workspace)
+# Rust via rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
-rustc --version            # the workspace declares rust-version = 1.89
+rustc --version
 ```
 
-（注释含义：发行版自带的 cargo 太旧，无法构建这个 edition-2024 的 workspace；workspace 声明的 rust-version 为 1.89。）
+发行版自带的 Cargo 可能太旧，无法构建这个使用 Rust 2024 版的工作区。
 
 `libdbus-1-dev` **是必需的**。没有它，构建会在大约一分钟后失败：
 
@@ -425,36 +428,20 @@ cargo install codewhale-cli --locked
 codewhale --version
 ```
 
-测试结果：用当前 stable Rust（1.98.1）**可行**。
-* 在 4 vCPU、15 GB 内存的机器上用了 **25 分 31 秒**，向 `~/.cargo/registry` 拉取了约 470 MB。
-* 它安装一个 122 MB 的文件 `~/.cargo/bin/codewhale`。这是普通的 glibc 链接二进制，运行时需要 `libdbus-1`。
-* `codewhale --version` 打印 `codewhale 0.10.0`，不带 commit 哈希。
-* 无头模式和 TUI 冒烟测试通过。
-
-> **v0.10.0 声明的"Rust 1.88+"是错的，工作区现在声明 1.89（CI 的 MSRV 任务所构建的版本）。** 用 1.88.0 时，安装会在几秒内失败：
-> `rustc 1.88.0 is not supported by the following package: serde-saphyr@1.3.0 requires rustc 1.89`。
-> 请使用当前 stable（`rustup update stable`）。
+指定版本可添加 `--version X.Y.Z`。如果该软件包需要更新的编译器，
+请运行 `rustup update stable` 后用 `cargo +stable install codewhale-cli --locked` 安装。
 
 ### 5b. 从 git 检出构建
 
 ```bash
-git clone --depth 1 --branch v0.10.0 https://github.com/codewhale-hq/Codewhale.git
+git clone --depth 1 https://github.com/codewhale-hq/Codewhale.git
 cd Codewhale
 cargo install --path crates/cli --locked      # installs ~/.cargo/bin/codewhale
 ```
 
-需要知道的事（实际观察到的）：
-
-* 仓库里有 `rust-toolchain.toml`（`channel = "1.100.0"`）。使用 rustup 时，如果本机没有 Rust 1.100.0，在检出目录里运行的第一条 `cargo` 命令，无论你的默认工具链是什么，都会**悄悄下载 Rust 1.100.0**（约 250 MB）。
-* workspace 把所有编译器警告都当作错误。声明的最低版本是 Rust 1.89，CI 的 MSRV 任务会检查它；但发布二进制和仓库自身的检查使用 1.100.0。不使用 rustup 时，请使用 1.89 或更新的 rustc。
-* workspace 的 release profile 使用 thin LTO。在 4 vCPU / 15 GB 的虚拟机上，仅 `codewhale-tui` 这一个 crate 就编译了一个多小时，内存峰值 6–8 GB。请准备 16 GB 或更多内存，并预期这是迄今最慢的安装路径。`target/` 增长超过了 1.2 GB。
-
-测试结果：用 Rust 1.98.1（测量时仓库选定的版本）**可行**。
-* `Finished release profile … in 83m 12s`。其间大部分时间有一个 Nix 构建在争抢 CPU 和内存，所以请把它当作上限。
-* `target/` 最终达到 **3.1 GB**。之后用 `cargo clean` 删除。
-* 该二进制报告 `codewhale 0.10.0 (dev)`，`exec` 可用。
-* Cargo 会打印 `warning: default toolchain implicitly overridden with 1.100.0-x86_64-unknown-linux-gnu by rustup toolchain file`，这是无害的。
-* **Cargo 构建不提供 `codew`。**
+使用 rustup 时，第一次调用 Cargo 会按需下载仓库固定的工具链。
+构建特定标签时，以该标签的配置文件为准。本地发布构建可能耗时较长，并占用较多内存。
+内存有限时请参阅[构建设置](BUILD_PERFORMANCE.md)。
 
 **升级：** 重新运行同样的 `cargo install … --force`（对 crates.io 可以加 `--version X.Y.Z`）。`codewhale update` 会拒绝处理 Cargo 安装。**卸载：** `cargo uninstall codewhale-cli`，然后见 §12。
 
@@ -462,7 +449,7 @@ cargo install --path crates/cli --locked      # installs ~/.cargo/bin/codewhale
 
 ## 6. Linux 上的 Homebrew 与 Nix
 
-### Linux 上的 Homebrew：可行，但不是旧文档给的那条命令
+### Linux 上的 Homebrew
 
 前置条件：Homebrew 本身。它的安装器需要**一次** sudo，用来创建 `/home/linuxbrew/.linuxbrew`。没有 sudo 权限时，它会停在 `Insufficient permissions to install Homebrew to "/home/linuxbrew/.linuxbrew"`。请管理员运行 `sudo mkdir -p /home/linuxbrew/.linuxbrew && sudo chown $USER /home/linuxbrew/.linuxbrew`，然后重新运行安装器。之后，按它的 "Next steps" 提示，把 `eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv bash)"` 加入 `~/.bashrc`。
 
@@ -481,7 +468,7 @@ Run `brew trust --formula hmbown/deepseek-tui/codewhale` or `brew trust hmbown/d
 
 先运行 `brew trust hmbown/deepseek-tui`，或者使用上面的完整名称。
 
-用 Homebrew 7.0.6 对照 v0.10.0 的 tap formula 测试过：安装用了 73 秒。tap formula 跟踪最新发布并下载官方发布二进制，所以不需要编译。它**同时**提供 `codewhale` 和 `codew`。`Hmbown/deepseek-tui` 这个 tap 的 formula 还依赖 `node`，在 Linux 上拉了 31 个 bottle（约 560 MB）。这个 `node` 依赖只属于该 tap formula。核心 TUI 没有 Node 也能运行；JS 执行工具在 PATH 上有 Node 时会使用它。
+该 tap 安装发布的二进制文件，提供 `codewhale` 和 `codew`。运行 `brew info Hmbown/deepseek-tui/codewhale` 查看当前依赖。核心 TUI 无需 Node 即可运行，JS 执行工具会使用 PATH 中的 Node。
 
 * **升级：** `brew upgrade codewhale`。（`codewhale update` 会拒绝，并建议迁移。）
 * **卸载：** `brew uninstall codewhale && brew untap Hmbown/deepseek-tui`。这也会自动移除该 tap 的 node 依赖以及它拉进来的其他东西。Homebrew 的下载缓存（`~/.cache/Homebrew`，约 330 MB）会保留，直到运行 `brew cleanup --prune=all`。
@@ -498,13 +485,7 @@ nix run github:codewhale-hq/Codewhale -- --version
 
 （注释含义：flakes 仍是实验特性，测试环境一次性启用了它；一次性替代写法在该虚拟机上未测试。）
 
-Nix 2.35 安装正常；单用户模式需要先由 root 创建一次 `/nix`。flakes 解析成功。我在停止之前了解到：
-
-* **没有二进制缓存**，所以这是对 **main 分支**的完整源码构建，而不是 v0.10.0 发布版。该二进制报告 `codewhale 0.10.0 (dev)`。
-* 构建步骤在 4 核上用了 30 分钟。之后这个包会运行它的**测试套件**（`doCheck`），以测试模式重新编译 workspace。这花了超过 70 分钟，单个 rustc 进程占用超过 8 GB 内存，我在 105 分钟时停止了。因此 `nix run` 跑完、`nix build` 以及 `nix profile install/remove` 都**（该虚拟机上未测试：构建没能在时间预算内完成；该虚拟机的代理服务器还需要 `--override-input fenix …` 这个变通办法）**。
-* Nix 只提供 `codewhale`，没有 `codew`（它只构建 `codewhale-cli` 包）。
-
-除非你本来就用 Nix，否则请改用 §2。
+未固定版本的 flake 跟踪默认分支。缓存未命中时，请为完整源码构建和测试预留时间。[Nix 包](../../packaging/nix/package.nix) 构建 `codewhale-cli`。最初的安装测试在检查阶段停止，未验证完整的 Nix 安装流程。
 
 ---
 
@@ -514,20 +495,10 @@ Nix 2.35 安装正常；单用户模式需要先由 root 创建一次 `/nix`。f
 
 ```bash
 codewhale update --check
-#   Current binary: /home/you/.local/bin/codewhale
-#   Current version: v0.9.13
-#   Latest stable release: v0.10.0
-#   Update available. Run `/home/you/.local/bin/codewhale update` to install v0.10.0.
 codewhale update
-#   Downloading codewhale-linux-x64...
-#   SHA256 checksum verified against codewhale-artifacts-sha256.txt from GitHub Releases.
-#   ✅ Successfully updated to v0.10.0!
-#   Updated binaries:
-#     - /home/you/.local/bin/codewhale (codewhale-linux-x64)
-#     - /home/you/.local/bin/codew (codewhale-linux-x64)
 ```
 
-它会把 `codewhale` **和** `codew` 一起更新。如果 `codew` 与 `codewhale` 不是同一个 Codewhale 构建，旧的 `codew` 会移到恢复文件夹并被替换，更新不会因此拒绝。没有回执的旧安装会得到一份回执（`.codewhale-install.sha256`），之后 `codewhale uninstall` 就能移除它。在测试机上用了 10 秒。再运行一次会得到 `Already up to date; no download needed.`。其他选项：`--beta` 和 `--proxy <URL>`。
+它会把 `codewhale` **和** `codew` 一起更新。如果 `codew` 与 `codewhale` 不是同一个 Codewhale 构建，旧的 `codew` 会移到恢复文件夹并被替换，更新不会因此拒绝。没有回执的旧安装会得到一份回执（`.codewhale-install.sha256`），之后 `codewhale uninstall` 就能移除它。再运行一次会得到 `Already up to date; no download needed.`。其他选项：`--beta` 和 `--proxy <URL>`。
 
 不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `<version> (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
 
@@ -566,35 +537,29 @@ mode = "off"   # auto | notify | off
 
 <a id="roll-back-to-a-previous-release"></a>
 
-### 回滚（例如回到 v0.9.13）
+### 回滚
 
-每次更新（无论自动还是手动）都会把被替换的版本保留在 `~/.codewhale/updates/previous/`。要退回一个版本：
+直接安装的二进制文件在更新时会把上一版保存在 `~/.codewhale/updates/previous/`。
+先运行 `codewhale doctor`。只有诊断结果提供以下命令时才能回滚。
+如果无法确认版本与迁移后的工作区状态兼容，回滚会被阻止。
 
 ```bash
 codewhale update --rollback
-#   Rolled back to v0.10.4. v0.10.5 will not be installed automatically again; the next newer release will.
 ```
 
-再运行一次可换回较新的版本。`codewhale update` 从不降级，`CODEWHALE_VERSION=0.9.13 codewhale update` 也只会说 "Already up to date"。要退回不止一个版本，请用安装器安装你想要的版本。它会把当前的 `codewhale` 和 `codew` 移到 `~/.codewhale/recovery/<UTC 时间戳>/`，安装失败时再放回原处：
+常规更新不会降级。要查看旧版本号，请将 X.Y.Z 替换为已发布的版本号。
+以下命令使用独立的二进制文件和状态目录，保留原来的 PATH。请勿用旧版本打开
+已迁移的工作区。通过包管理器安装的副本请使用原包管理器切换版本。
 
 ```bash
-dir="$(dirname "$(command -v codewhale)")"
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
-hash -r; codewhale --version
+(
+  trial="$(mktemp -d)" || exit 1
+  export CODEWHALE_HOME="$trial/state" CODEWHALE_NO_MODIFY_PATH=1
+  curl -fsSL https://codewhale.net/install.sh | \
+    CODEWHALE_VERSION=vX.Y.Z CODEWHALE_INSTALL_DIR="$trial/bin" sh
+  "$trial/bin/codewhale" --version
+)
 ```
-
-`dir` 是 PATH 实际选中的安装目录。最后一行会打印 `codewhale 0.9.13 (a0b81f619b66)`。安装器打印的撤销命令（`doctor --restore`）需要 0.10.3 或更高版本；在更早的版本中，请运行 `codewhale update` 回到最新版。只对通过安装器、手动下载或压缩包安装的副本使用它，绝不要用于 npm、Cargo 或 Homebrew 的目录。
-
-或者让两个版本并存，把旧版本放在 PATH 最前面：
-
-```bash
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$HOME/.local/codewhale-0.9.13" sh
-export PATH="$HOME/.local/codewhale-0.9.13:$PATH"; hash -r
-```
-
-原地回滚之后要回到最新版，运行 `codewhale update`。（已测试：0.9.13 → 0.10.0。）
-
-npm：`npm install -g codewhale@0.9.13`。Cargo：`cargo install codewhale-cli --version 0.9.13 --locked --force` **（该虚拟机上未测试：只构建过 0.10.0）**。
 
 <a id="clean-up-old-copies"></a>
 
@@ -659,7 +624,7 @@ printf '%s\n' "$KEY" | codewhale auth set --provider deepseek --api-key-stdin   
 ```
 文件型存储的这条消息会打印解析出的密钥存储路径；显式设置 `CODEWHALE_HOME` 会改变这个位置。
 
-在 Linux 上，密钥以**明文**存放在 `~/.codewhale/secrets/secrets.json` 中，权限为 0600，不在操作系统的钥匙串（keyring）里。请注意，在 v0.10.0 中，`auth set` 还会往你的配置里写入 `default_text_model = "deepseek-v4-pro"`，把你从默认的 `deepseek-flash` 切换到更贵的 Pro 模型。可以在 TUI 里用 `/model` 改回去，或者编辑 `~/.codewhale/config.toml`。
+在 Linux 上，密钥以**明文**存放在 `~/.codewhale/secrets/secrets.json` 中，权限为 0600，不在操作系统的钥匙串（keyring）里。可在 TUI 中用 `/model` 查看或更改当前模型。
 
 **在 TUI 里。** 输入 `/connect deepseek`，粘贴密钥（会被遮蔽），选择模型并确认。这同样会写入密钥存储，并保持使用 `deepseek-flash`。
 
@@ -719,13 +684,7 @@ codewhale completion fish > ~/.config/fish/completions/codewhale.fish
 
 每个脚本都同时注册 `codewhale` 和 `codew`。`codewhale completions` 是别名。之后请打开一个新的 shell。升级后请重新生成。
 
-v0.10.0 中它们的表现（交互式测试）：
-
-* **bash：** 完全可用（`codewhale comp<Tab>`、`codew auth <Tab><Tab>`）。
-* **fish：** 子命令能补全并带说明，但 `codewhale completion <Tab>` 提供的是文件，而不是 shell 名称。
-* **zsh：** 只有第一个词能补全。在子命令之后（`codewhale auth <Tab>`），zsh 会错误地再次列出顶层命令（macOS 的 zsh 5.9 上同样如此，会给出全部 126 个顶层条目）。
-
-PowerShell 和 Elvish 的脚本也会生成，**（该虚拟机上未测试：未安装这些 shell）**。
+在新的 shell 里输入 `codewhale auth <Tab>` 测试补全。也可以生成 PowerShell 和 Elvish 脚本。
 
 ---
 
@@ -897,7 +856,7 @@ codewhale auth clear --provider deepseek
 哪里都没有密钥。按打印出的步骤操作，或见 §8。
 
 **TUI 显示了你的消息，却始终不回答。**
-没有密钥（v0.10.0 不会提示）。按 F3 → DeepSeek → Enter → 粘贴密钥。
+请用 `/provider` 检查提供商和密钥，然后重试。
 
 **`error: Responses API request failed … Authentication Fails, Your api key: ****dead is invalid`。**
 密钥错误或已被吊销。运行 `codewhale auth status --provider deepseek` 查看*究竟*用的是哪个来源。请记住，配置文件和密钥存储优先于环境变量。用 `codewhale auth set --provider deepseek` 修复，或者用 `codewhale auth clear --provider deepseek` 回退到环境变量。在 TUI 里，无效的密钥会把你带到"Choose your model provider"界面，并把 DeepSeek 标为 `last check failed (authentication)`。
@@ -938,23 +897,17 @@ reqwest 在创建客户端时读取 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`
 **`error: No saved sessions found for workspace …`（来自 `exec --continue`）。**
 此工作区尚无已保存的会话。新建的仅作答纯文本和 `--json` exec 运行只有在开始压缩对话时才会保存；使用 `--output-format stream-json` 可确保保存。TUI 会话和向模型提供工具的 exec 运行会在所有输出格式下保存。
 
-**zsh 补全在第一个词之后给出错误的建议。**
-v0.10.0 的已知 bug。bash 和 fish 没问题。
-
 **获取帮助：** `codewhale doctor --json` 会生成一个不含密钥的诊断包。
 
 ---
 
-## 附录：其他平台（本版未重测）
+<a id="附录其他平台本版未重测"></a>
 
-下面各节原样沿用自本页的上一版。它们**没有**在上文的 v0.10.0 安装测试中重新运行（不在范围内：Windows、macOS、Android/Termux、FreeBSD、中国大陆镜像），仅 [macOS 说明](#macos-说明)中提到的 macOS 路径除外。通过检查已发布的 v0.10.0 资源，发现下列内容与之矛盾（[详情](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/DOC_DEFECTS.md)，D15 和 D16）：
-
-* v0.10.0 同时发布了 `codewhale-windows-x64.zip`（附带一个把文件复制到 `%USERPROFILE%\bin` 的 `install.bat`）和 `codewhale-windows-x64-portable.zip`；下面各节只提到了前者。
-* 独立的 `codewhale.bat` 启动器只能在 x64 exe 旁边工作。
+## 其他平台
 
 ### 支持平台与发布资源
 
-[最新稳定版](https://github.com/codewhale-hq/Codewhale/releases/latest)发布了 Linux x64/arm64、macOS x64/arm64、Windows x64/arm64 和 Android arm64 的资源；带 OpenHarmony 构建任务的版本还会发布原生 HarmonyOS/OpenHarmony arm64 压缩包。资源存在不等于平台已通过验收。下表描述的是当前源码树的平台与次要打包支持；`latest` 安装仍然选择已发布的版本。Android/Termux 为预览状态，等待真机 QA。Linux ARM64 自 v0.8.8 起可用。Linux RISC-V 预编译暂时暂停，因为锁定的 `rquickjs-sys` 依赖没有提供 `riscv64gc-unknown-linux-gnu` 绑定。
+可下载的文件以[最新稳定版](https://github.com/codewhale-hq/Codewhale/releases/latest)为准。下表说明[源码中的资源清单](../../npm/codewhale/scripts/artifacts.js)。发布压缩包并不代表已通过真机验收。Android/Termux 仍为预览状态，有待真机测试。Linux RISC-V 预编译暂时暂停，因为锁定的 `rquickjs-sys` 依赖没有提供 `riscv64gc-unknown-linux-gnu` 绑定。
 
 | 平台 | 架构 | GitHub 发布资源 | npm install | `cargo install` |
 | ------------ | ------------ | ----------------------------------------------------- | :---------: | :-------------: |
@@ -1246,7 +1199,7 @@ codewhale --version
 codewhale doctor
 ```
 
-`rquickjs` 的 FreeBSD 绑定在构建时通过 `bindgen` 生成（见 `1582ba965`/`5eb0385e8`）。目前还没有单独的 `pkg install codewhale` 端口；原生端口作为 #1097 的后续工作，记录在 `packaging/freebsd/` 之下，欢迎贡献。请在 release 分支上用 `cargo check --target x86_64-unknown-freebsd -p codewhale-cli --locked` 验证。8×1 发布矩阵仍为 8 个目标：Linux musl x64/arm64、Android arm64、macOS x64/arm64、Windows x64/arm64、OpenHarmony arm64。FreeBSD 是源码构建目标，不是预编译资源。
+FreeBSD 需要从源码构建。构建时由 `bindgen` 生成 `rquickjs` 绑定。参阅 [FreeBSD 打包说明](../../packaging/freebsd/README.md)，在发布分支上运行 `cargo check --target x86_64-unknown-freebsd -p codewhale-cli --locked` 验证。
 
 #### 从 x64 交叉编译到 ARM64 Linux
 
@@ -1286,7 +1239,7 @@ cargo build --release --target aarch64-unknown-linux-gnu -p codewhale-cli   # si
 **前置条件（Windows）**
 
 1. 安装 Visual Studio 2022 Build Tools——选择 **"使用 C++ 的桌面开发（Desktop development with C++）"** 工作负载。
-2. 安装 [Rust](https://rustup.rs) 1.89+（如果从中国大陆下载，参见上文[中国大陆/镜像友好安装](#中国大陆镜像友好安装)）。
+2. 用 [rustup](https://rustup.rs) 安装 Rust（如果从中国大陆下载，参见上文[中国大陆/镜像友好安装](#中国大陆镜像友好安装)）。
 3. 安装 [Git for Windows](https://git-scm.com/download/win)（提供 `git` 和 `git-bash` 终端）。
 
 **推荐的终端**：Windows Terminal、`git-bash` 或 PowerShell。`cmd.exe` 可用，但缓冲区较小，PATH 行为也有限。

@@ -155,7 +155,7 @@ cat <<EOF
 Base server setup complete.
 
 Next:
-1. Install Rust 1.89+ for ${CODEWHALE_USER}; rustup is the usual path.
+1. Install the Rust toolchain from rust-toolchain.toml for ${CODEWHALE_USER} with rustup.
 2. Build/install the unified binary:
    sudo -iu ${CODEWHALE_USER}
    cd ${WHALEBRO_ROOT}/codewhale

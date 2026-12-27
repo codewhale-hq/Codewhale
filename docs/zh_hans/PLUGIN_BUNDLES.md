@@ -213,7 +213,7 @@ lifecycle_mutation = true
   都会报错，并阻止激活。它的工具始终使用 `Required` 审批；Full Access（完全访问）、
   Bypass，或针对该已审查构建的精确会话授权，都可以满足这一要求而不再弹出审批。
   切换该开关会使每个插件都需要重新审查。详见
-  [设计文档](../design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25)。
+  [工具规则](EXTENSIONS.md#工具规则)。
   [插件作者指南](../EXTENSIONS.md)包含经过测试的类型化示例、诊断流程，
   以及 Node 可擦除 TypeScript 语法的限制。
 - **已识别但未生效**的声明（`lsp`、`native`、非空的

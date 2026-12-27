@@ -4,10 +4,9 @@
 
 This page describes the **source candidate**. For the published release,
 follow the tag in [the release record](public-surface-facts.json) and read
-this file at that tag. The v0.9.1
-cutover that produced it is recorded in `docs/RUNTIME_SIMPLIFICATION_DESIGN.md`;
-read the workspace version from `Cargo.toml`, not from this line. The registry
-remains larger than the first-turn catalog so
+this file at that tag. See [Cargo.toml](../Cargo.toml) for the source version.
+
+The registry remains larger than the first-turn catalog so
 saved transcripts can replay and uncommon capabilities can be loaded on demand.
 The model should learn one canonical name for each common operation.
 
@@ -20,7 +19,6 @@ Implementation sources:
 - `crates/engine/src/tools/registry.rs` registers canonical tools and hidden aliases.
 - `crates/engine/src/tools/{file,file_tool,shell}.rs` own the file and shell
   primitive behavior and schemas; the other native tools remain searchable.
-- `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` records the v0.9.1 cutover and receipt.
 
 The `speech` tool can synthesize audio on the standard MiniMax route. Set
 `[features].speech_host = true` to run its option and format preparation in

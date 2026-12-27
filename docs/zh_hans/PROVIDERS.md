@@ -927,7 +927,7 @@ MiniMax M3 的价格按输入长度与服务档位两个维度分档。Codewhale
 
 随附的 Hugging Face 路由指向 `https://router.huggingface.co/v1` 的 OpenAI 兼容 Inference Providers 路由器。先用 `HUGGINGFACE_API_KEY` 配置认证，或回退到 `HF_TOKEN`。先用 `HUGGINGFACE_BASE_URL` 配置端点，或回退到 `HF_BASE_URL`；先用 `HUGGINGFACE_MODEL` 配置模型，或回退到 `HF_MODEL`。
 
-此路由不意味着 Hub 浏览、模型卡元数据、数据集访问、Jobs、上传或导出。那些仍然是显式的 Model Lab 工作项，以便提供商认证和产物移动保持分离。
+此路由用于推理请求。在 Codewhale 中，推理凭据不授予浏览 Hub、访问数据集、运行 Jobs、上传或导出的权限。请明确选择提供商。在你选择导出目标之前，请将跟踪记录、数据集和检查点保存在本地。分享评测前，请移除密钥，并记录模型、路由、工具策略和输入。
 
 ### 当本地模型输出工具 JSON 时
 

@@ -42,7 +42,6 @@ EXCLUDED_VERSION_FILES = frozenset(
         "CHANGELOG.md",
         "docs/CHANGELOG_ARCHIVE.md",
         "docs/CONTRIBUTORS.md",
-        "docs/REBRAND.md",
         "docs/public-surface-facts.json",
     }
 )

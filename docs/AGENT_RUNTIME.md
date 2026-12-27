@@ -244,44 +244,6 @@ Codewhale should converge with Claude Code on **shape**, not on branding:
 The litmus test for any new agent surface: *does it launch and observe the one
 runtime, or does it invent a second one?* Only the former is allowed.
 
-## Historical note: what remained after v0.9.0
-
-Archived roadmap snapshot — live state is the issue tracker, not this list.
-Refreshed 2026-08-17 from a full audit of the older 0.9-era documents. Those
-plans are evidence, not a second source of truth. v0.9.0 consolidated the
-underwater shell, message-first Operate, permission postures, the wired
-Workflow engine and durable run journal, Lane CLI/runtime, setup with
-`operate_ready`, constitution rebalance, and ProviderLake/Models.dev. The
-remaining work belongs to later releases:
-
-1. **Rebrand completion** — the `deepseek`/`deepseek-tui` binary shims and
-   shim release assets have been removed; the remaining obligation is the
-   Homebrew `codewhale` formula rollout (`docs/REBRAND.md`).
-2. **Operate as a value stream** — a control-board surface over the underwater
-   shell (WIP, queue age, bottleneck); phase history (#4039); Workrooms Phase 2
-   (#3209/#3210) as the inbox substrate;
-   receipt reconciliation.
-3. **Flow control** — real WIP limits and visible queues (#4015, #4016),
-   reconciled with the shipped 16-concurrent/1k-run access model (#4292).
-4. **fleet identity and Runtime/Workflow convergence residuals** — live
-   tmux/verifier-gate dogfood closing #4175/#4177/#4178/#4179; fleet consuming
-   canonical AgentProfiles and selecting members while Runtime owns execution;
-   Conductor/topology (#4010, #4012) as stretch.
-5. **TTC design implementation** (design doc in `codewhale-ops`) — approved and now unblocked after v0.9.0.
-6. **HarnessProfile completion** — the status/UX display lane
-   (`docs/rfcs/HARNESS_PROFILE_CUTLINE.md`).
-7. **File decomposition, landed** — the v0.9.0-era offenders were split out:
-   `main.rs` is now a thin stub and `ui.rs` has been decomposed into focused
-   modules under `crates/tui/src/tui/` (~3.9k lines today; the
-   `docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` figures are the 0.9.0-era snapshot).
-   The remaining work is the "thin TUI over core" north star tracked in
-   `docs/design/POST_0_9_1_SEAMS.md`.
-
-Explicitly deferred by their own documents: external workflow memory (boundary
-only), automatic harness evolution, hosted workrooms, `constitution_modules`
-(needs sign-off), permission profiles (#3211, needs design), and plan-ceiling
-probing (needs a product decision).
-
 ## Public launch contract for an external harness (#4641)
 
 An external evaluation harness (for example a future Verifiers v1 built-in

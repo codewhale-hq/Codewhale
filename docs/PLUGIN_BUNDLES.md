@@ -214,7 +214,7 @@ The accept/reject behavior is deliberately loud, never silent:
   Full Access, Bypass, or an exact session grant for the reviewed build can
   satisfy that gate without a prompt. Toggling the flag
   re-reviews every plugin. See
-  [the design](design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25).
+  [tool rules](EXTENSIONS.md#tool-rules).
   The [plugin author guide](EXTENSIONS.md) includes a tested typed example,
   diagnostic workflow and Node's erasable-TypeScript restrictions.
 - A **recognized-but-inactive** declaration (`lsp`, `native`, a non-empty

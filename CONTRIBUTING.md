@@ -103,7 +103,8 @@ If an issue for planned work is missing one of these, say so on it. That is a bu
 
 ### Prerequisites
 
-- Rust 1.89 or later (edition 2024)
+- Install [rustup](https://rustup.rs) to use the [pinned Rust toolchain](rust-toolchain.toml).
+  [Cargo.toml](Cargo.toml) sets the minimum in `workspace.package.rust-version`.
 - Cargo package manager
 - Git
 
@@ -195,58 +196,19 @@ three allowances above are the only ones CI and the release lane accept.
 
 #### Fast local loop
 
-The full gate above is what CI enforces, but you do not need it for every
-edit. `crates/tui` is a ~500k-line crate, so the loop that stays fast is
-the one that avoids rebuilding it more than necessary (numbers and the
-reasoning are in [`docs/BUILD_PERFORMANCE.md`](docs/BUILD_PERFORMANCE.md)):
+Use `scripts/dev-test.sh --list` to select a package, or pass the source path
+directly. For example, `scripts/dev-test.sh crates/command-contract/src/elapsed.rs`
+runs the relevant crate tests. See [build and test performance](docs/BUILD_PERFORMANCE.md)
+for caching, concurrent worktrees and low-memory builds.
 
-```bash
-# 1. Type-check first (seconds after the first build; no codegen, no link).
-scripts/dev-cargo.sh check -p codewhale-tui
-
-# 2. Run only the tests near your change (one crate, one filter).
-scripts/dev-test.sh tui fleet_setup
-# or: scripts/dev-test.sh crates/command-contract/src/elapsed.rs
-
-# 3. Run a whole crate's unit suite. scripts/dev-test.sh uses nextest when
-#    it is installed (one process per test, all cores busy, slow tests
-#    named; ~100 s here vs ~270 s with libtest).
-cargo install cargo-nextest --locked      # once
-scripts/dev-test.sh tui
-scripts/dev-cargo.sh nextest run --workspace --all-features --locked
-
-# 4. The suite CI runs on Linux (hosted CI runs it as parallel shards):
-cargo test --workspace --all-features --locked
-```
-
-`.config/nextest.toml` already serializes the PTY suite and bounds the
-integration tests that spawn the real binary, so `cargo nextest run` is
-safe to use on the whole workspace (nextest does not run doctests; the
-authoritative `cargo test` gate does). Tests must not depend on running in
-the same process as another test (nextest gives every test its own
-process); if a test needs the rustls crypto provider, install it in that
-test as production does at startup.
-
-On a machine with less than 16 GB of RAM (or when cross-compiling, e.g.
-for OHOS), build one rustc at a time: `CARGO_BUILD_JOBS=1` (or `-j1`), one
-crate at a time, `--lib` for tests, never `--workspace`/`--all-targets`.
-The tui library needs ~6 GB for its own rustc and its unit-test build ~8 GB;
-`cargo test --workspace` runs both at once. Numbers and the full recipe:
-[`docs/BUILD_PERFORMANCE.md`](docs/BUILD_PERFORMANCE.md#low-memory-build-recipe-machines-with--16-gb-cross-builds).
-
-If you work in several worktrees, do **not** share one `CARGO_TARGET_DIR`
-by default: two cargos on the same target flock and serialize. Use
-`scripts/dev-cargo.sh` / `scripts/dev-test.sh`, which give each workspace
-its own Cargo `build-dir` (`{workspace-path-hash}` under
-`${CODEWHALE_CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/codewhale}`).
-`CODEWHALE_DEV_CACHE=local` keeps `./target` if you want that.
-`sccache` wraps rustc only when incremental compilation is already off
-(`CARGO_INCREMENTAL=0` or `CODEWHALE_SCCACHE=1`) and `sccache` is on
-`PATH`; a missing binary is a printed fallback, not an error. Override
-the cache root with `CODEWHALE_CACHE_ROOT` — there is no machine-specific
-default. A single shared `CARGO_TARGET_DIR` remains valid only for
-serialized trunk work. See
-[`docs/BUILD_PERFORMANCE.md`](docs/BUILD_PERFORMANCE.md).
+When changing docs, edit the page that describes the current behavior and link
+to the owning code or workflow. Keep investigation notes and handoffs out of
+the guide. Git history preserves retired plans. Update the [index](docs/README.md),
+paired translations and [website sources](web/lib/docs-map.ts) where applicable.
+Stage any new pages and run `sh scripts/docs/run-checks.sh --strict --orphans`.
+The check reports unlinked pages and fails on broken local targets or headings.
+Regenerate the [crate index](docs/reference/crates.md) with
+`python3 scripts/docs/check-crates-reference.py --write` after a manifest change.
 
 Some checks are platform-bound or intentionally excluded from an ordinary
 change. Choose them for the risk they answer rather than treating every
@@ -463,12 +425,8 @@ Do not point an agent at auth, credentials, sandbox policy, publishing and
 release plumbing, provider policy, telemetry, sponsorship, branding or global
 prompts without a maintainer's agreement on the issue first.
 
-Maintainers write some issues with the
-[Agent task](.github/ISSUE_TEMPLATE/agent-task.yml) form so that an agent with
-no other context can finish them. The form does not apply `agent-ready`: a
-maintainer grants that label during triage, and its absence means an agent must
-not start the issue. Agents and maintainers follow
-[docs/AGENT_ETHOS.md](docs/AGENT_ETHOS.md).
+See the [triage guide](docs/ISSUE_TRIAGE.md#startability) for `agent-ready`
+and [agent ethos](docs/AGENT_ETHOS.md) for how maintainers handle submissions.
 
 ## How maintainers ship
 

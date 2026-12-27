@@ -102,5 +102,5 @@ export const docsWork: DocsWorkDict = {
     },
   ],
   sourceNote:
-    "Source documents: docs/GUIDE.md, docs/MODES.md, docs/TOOL_SURFACE.md, docs/TOOL_LIFECYCLE.md · Update docs-map.ts when changing.",
+    "Source documents: docs/GUIDE.md, docs/MODES.md, docs/TOOL_SURFACE.md · Update docs-map.ts when changing.",
 };

@@ -803,7 +803,7 @@ an explicitly diagnosed unsandboxed exception; every effect still requires
 Rust operation tickets. That exception does not qualify Native plugins or
 the mandatory-host/default-runtime cutover. Planning creates the sibling
 Builtin data directory before masking it for Native launch. Review the
-[current design limits](design/TS_EXTENSION_HOST.md) before enabling
+[host limits](#limits) before enabling
 third-party code.
 
 ## Limits

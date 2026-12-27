@@ -1,10 +1,8 @@
 # Release Checklist
 
-Follow this sequence from the canonical checkout on `main`. Agent-owned
-preparation is built in a short-lived agent worktree and lands as verified
-slices on `main`; it
-needs no release branch, nested clone or preparation PR. Freezing, tagging and
-publication run from the clean canonical `main`. Treat any unchecked required gate as a release blocker.
+Prepare changes using the [maintainer workflow](../CONTRIBUTING.md#how-maintainers-ship).
+Freeze, tag and publish only from a verified, clean canonical `main`.
+An unchecked required gate blocks release.
 
 For deeper context on the underlying tools (preflight scripts, npm smoke,
 publish-crates), see [`RELEASE_RUNBOOK.md`](RELEASE_RUNBOOK.md).
@@ -26,17 +24,10 @@ known limitations and publication approval. These proofs are separate.
       git fetch origin main
       git log --left-right --oneline main...origin/main
       ```
-- [ ] The canonical checkout is on `main`. Recover stranded work only after
-      preserving dirty/untracked files and comparing commits with current
-      `origin/main`. Keep a recoverable backup and unresolved inventory; do not
-      reset away work, stash it indefinitely or create another development lane.
-- [ ] Uncommitted work found in the checkout is yours (founder, 2026-10-22):
-      read it, prove it, and commit it by explicit path. A file changed in the
-      last 15 minutes or held by a live session is mid-edit: ask that writer
-      to commit first. Check status before staging; never `git add -A`.
-      Historical branches/checkouts are inventoried;
-      deleting them requires explicit Hunter approval even if a helper calls
-      their tips safe to delete.
+- [ ] Confirm ownership of local changes before staging any release files.
+      Coordinate with active writers. Preserve unrelated work, including
+      untracked files, and stage only explicit paths. Removing an old branch
+      or checkout requires Hunter's approval and is separate from releasing.
 
 ## 1. CHANGELOG entry exists for the version
 
@@ -83,11 +74,9 @@ known limitations and publication approval. These proofs are separate.
       every `unreleased` row "In source, not yet released" even after the tag
       is published; the tagged baseline does not override it.
       `prepare-release.sh` lists the rows still unstamped.
-- [ ] Drop X.Y.Z from the milestone lists: `PROJECT_RELEASES` in
-      `web/lib/content/project.ts` (the `/contribute` page) and the Releases
-      table in `docs/ROADMAP.md`. Mark the next release in progress. The tag
-      redeploys the website from `main`, so a release left there is published
-      as unfinished.
+- [ ] Review the [contributor page](../web/lib/content/project.ts) before
+      the tag redeploys the website. Remove shipped milestones from
+      `PROJECT_RELEASES` and update the state of any ongoing work.
 
 ## 2. Version pins are in sync
 
@@ -128,10 +117,10 @@ known limitations and publication approval. These proofs are separate.
       exhaustive workspace and platform coverage at that final step. Rerun
       only checks invalidated by a fix. Record actual results and failures in
       commit messages.
-- [ ] Commit verified owned paths directly to `main` and push normally. Resolve
-      push rejection with the other writer while preserving dirty work; never
-      force-push. Reuse valid receipts instead of rebuilding merely to commit
-      or push.
+- [ ] Follow [the landing checks](../AGENTS.md#landing-a-change) for each
+      change. Coordinate a rejected push with the other writer, preserve
+      their changes and recheck the updated candidate. Never force-push.
+
 - [ ] The live milestone, Contribution issues and PR queue no longer contain work intended for this
       version:
       ```
@@ -163,7 +152,7 @@ known limitations and publication approval. These proofs are separate.
 - [ ] `./scripts/release/check-versions.sh --require-dated-release` and
       `python3 scripts/check-contributor-credit.py` pass for the candidate.
 - [ ] `./scripts/release/publish-crates.sh dry-run` passes for the frozen
-      candidate. Cargo 1.90+ verifies every release tarball and its real size
+      candidate. The pinned toolchain verifies every tarball and its real size
       without uploading. CI/RC does not replace this check. Retain the receipt;
       do not repeat it for unchanged source just to commit or push. Publish mode
       necessarily verifies the packages again before uploading.
@@ -197,11 +186,10 @@ known limitations and publication approval. These proofs are separate.
 - [ ] Per-path receipts do not prove that separately reviewed changes work
       together; the full-suite run below is the gate.
 
-- [ ] If the frozen SHA already has a green `Nightly release candidate` run
-      of `release-candidate.yml`, that run is its RC receipt; do not dispatch
-      another.
-- [ ] Dispatch full CI and the build-only release candidate against frozen
-      `main` with the same independent SHA guard:
+- [ ] Confirm successful full CI and release-candidate runs for the frozen
+      `main` commit. A green nightly `release-candidate.yml` run for that
+      commit counts as the candidate. Dispatch only the missing workflows
+      with the same SHA guard.
       ```bash
       candidate_sha="$(git rev-parse HEAD)"
       gh workflow run ci.yml --ref main -f expected_sha="${candidate_sha}"
@@ -224,15 +212,14 @@ known limitations and publication approval. These proofs are separate.
       full `ci.yml` dispatch (for example from its `ci/*` branch), which is
       then its full-CI receipt; a landing CI receipt does not
       replace release-candidate acceptance.
-- [ ] The candidate's Parity job succeeds, and its artifact jobs report all eight
-      targets and the complete 38-file asset inventory, including Android
-      arm64, Windows arm64, native HarmonyOS arm64, `codew`, the NSIS installer,
-      archives, checksum manifests, and eight compatibility-only
-      `codewhale-tui-*` release filenames that are not installed commands. The
-      packed npm wrapper installs against those assets and runs its delegated
-      entrypoints. Keep run URLs and
-      required evidence before the Actions artifacts expire; these are not a
-      public release.
+- [ ] Confirm the candidate passed Parity and built every target in the
+      [workflow matrix](../.github/workflows/release-artifacts.yml).
+      [Assembly verification](../scripts/release/assemble-release-assets.js)
+      must match the [release inventory](../npm/codewhale/scripts/artifacts.js),
+      including `codew`, legacy aliases, archives, Windows installers,
+      any compiled hosts and checksum manifests. Confirm the packed npm
+      wrapper installs against those files and runs its delegated entrypoints.
+      Save run URLs and evidence before the Actions artifacts expire.
 - [ ] Windows static import receipts cover x64/ARM64 CLI, shim and compatibility
       assets, any optional host, and the NSIS setup plus its actual embedded PE
       plugins. Verify the selected architecture profile and its conservative
@@ -379,7 +366,7 @@ authority.
       (codewhale.net/install) shows Codewhale-native commands first (`npm install -g
       codewhale`, `curl .../install.sh | sh`); Homebrew is labeled as legacy
       compatibility; the shell installer uses codewhale-native names as documented
-      in `docs/REBRAND.md#homebrew`.
+      in the [install guide](INSTALL.md#6-homebrew-on-linux-and-nix).
 - [ ] Every release crate has the new version on crates.io (`codewhale-ratatui`
       has its own version); the `crates` job's final step checks this. Partial publication is incomplete.
 - [ ] `ghcr.io/codewhale-hq/codewhale:vX.Y.Z` and `:latest` are updated.
@@ -402,26 +389,18 @@ authority.
       do not prove public delivery. Deployment/customer acceptance remain
       separate gates where required.
 
-## 8. Handoff and tracking
+## 8. Verify the published record
 
-- [ ] Edit the GitHub release notes to expand any CVE-style or attack
-      details within the approved publication scope.
-- [ ] Re-run the GitHub Release body check after any release-workflow rerun;
-      workflows can overwrite notes and accidentally remove contributor credit.
-- [ ] Note any deferred items in the next release's tracking issue.
-- [ ] Close any issues that this release fixed.
-- [ ] Update existing tracking with evidence and follow the current contributor
-      communication rules in [AGENTS.md](../AGENTS.md). Handle the existing
-      `sync-release-record` workflow's
-      metadata proposal after publication: it currently opens a bot PR, not a
-      required preparation branch. Pull requests do not run the test suite, so
-      dispatch `ci.yml` on that branch's head, then fast-forward the same commit
-      to `main` within 24 hours of publication; after that
-      `check:latest-release` fails. Other bot PRs in this repository land the
-      same way. A source record does not prove deployment.
-- [ ] Report canonical path, branch, SHA, upstream state and dirty/stranded
-      work. Historical branch/checkout removal needs explicit cleanup approval
-      and does not block a release whose source is already reconciled.
+- [ ] Verify the GitHub release body and contributor credit after publication
+      and after any rerun. Keep edits within the approved disclosure scope.
+- [ ] Update the existing issue with evidence of the delivered result.
+      [Close only fully delivered issues](ISSUE_TRIAGE.md#closing-an-issue)
+      and track deferred work in the next release.
+- [ ] Inspect the `sync-release-record` proposal from the
+      [release workflow](../.github/workflows/release.yml). Review its metadata,
+      obtain approval and run CI against the proposed commit before landing it.
+      The [freshness check](../web/scripts/sync-latest-release.mjs) allows a
+      short delay for a single missing release. Verify deployment separately.
 
 ---
 

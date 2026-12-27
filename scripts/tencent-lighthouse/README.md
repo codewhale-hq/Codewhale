@@ -15,7 +15,7 @@ Keep the Lighthouse console firewall consistent with this policy.
 If a public SSH endpoint is deliberately required, explicitly pass
 `SSH_ALLOW_ANY_SOURCE=1` instead. Omitting both settings stops the bootstrap.
 The final instructions install the unified CLI, which includes the TUI and
-runtime server, using Rust 1.89 or newer.
+runtime server, using the [pinned toolchain](../../rust-toolchain.toml).
 
 ## Upgrading from an earlier release: reinstall the runtime unit and rotate the token
 
@@ -66,7 +66,7 @@ host that has one:
 OpenSSH 规则。Lighthouse 控制台防火墙也应采用一致的策略。
 
 确实需要公开 SSH 时，必须显式设置 `SSH_ALLOW_ANY_SOURCE=1`。两个设置都未
-提供时，脚本会停止。最后的安装步骤使用 Rust 1.89 或更新版本，安装包含 TUI 和
+提供时，脚本会停止。最后的安装步骤使用[仓库固定的工具链](../../rust-toolchain.toml)，安装包含 TUI 和
 运行时服务的统一 CLI。
 
 ### 从早期版本升级：重新安装运行时单元并更换令牌

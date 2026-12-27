@@ -57,41 +57,27 @@ Check the normal product entry point when the claim concerns visible behavior.
 Record installed, provider and release results only when observed.
 See [build performance](docs/BUILD_PERFORMANCE.md) and [pre-push verification](CONTRIBUTING.md#pre-push-verification).
 
-## Merging under a gate
+## Landing a change
 
-Maintainers run the matching formatting, changelog, budget, and website-fact
-checks (enforced automatically by `.github/workflows/main-landing.yml`), review
-open findings, and verify the required CI on the exact candidate commit. A
-required acceptance record must
-show a pass. Resolve blocking findings before fast-forwarding `main`. If the
-base moves, rebase, recheck what changed and qualify the new head. Preserve
-shared history. Signing, publishing, tags, deployment and destructive cleanup
-require separate authority. See [how contributions land](CONTRIBUTING.md#how-your-contribution-lands).
+Follow [how maintainers ship](CONTRIBUTING.md#how-maintainers-ship). Check the
+current branch, CI and release state directly. Run the [landing checks](.github/workflows/main-landing.yml),
+resolve review findings and verify required CI and acceptance records for the
+exact commit before advancing `main`. A changed base needs fresh verification.
+Preserve shared history. Signing, tags, publishing, deployments and destructive
+cleanup require separate authority.
 
 ## Landing other people's work
 
-Use the [contribution process](CONTRIBUTING.md#how-your-contribution-lands)
-for issues and PRs. Maintainers review the full patch before pushing or
-dispatching it. Use `macos_runner=hosted` for the first run of external code.
-PRs run no test suite. Integrate accepted changes and their regression proof
-in a maintainer wave. Have someone who did not author the wave review it,
-resolve their findings and run Linux, macOS and Windows CI on the exact commit.
+Follow the [contribution process](CONTRIBUTING.md#how-your-contribution-lands)
+and [triage guide](docs/ISSUE_TRIAGE.md#startability). Review the full diff
+before pushing or dispatching it. Use `macos_runner=hosted` for the first run
+of external code. Never run untrusted code with `pull_request_target`.
+Maintainers decide what to accept. Automation must never reject, block, mark
+unapproved or close a contribution.
 
-- Account for each behavior and edge case as kept, adapted or left out. Share
-  adaptations and omissions before landing so the contributor can correct a
-  misunderstanding. Thank them for their specific work and link the landing
-  commit, its scope and its release status when closing.
-- Keep the contributor as author when their diff lands. For an adapted design,
-  reproduction or prototype, use a final-block `Co-authored-by` trailer with
-  the GitHub-linked address in [.github/AUTHOR_MAP](.github/AUTHOR_MAP). Add
-  missing addresses and an `Integrated from #N by @handle` line per person.
-- Use `Closes #N` only for fully delivered issues. For accepted pull requests,
-  merge the PR branch directly onto `main` (preserving its head commit as a
-  merge parent so GitHub marks the PR `MERGED` with native contributor credit)
-  and post a specific thank-you note linking the merge commit; do not cherry-pick
-  and close accepted PRs by hand. Reserve `Integrated from #N by @handle` for
-  issue-based contributions or adapted patches where the original branch cannot
-  be merged as-is. Maintainers decide how contributions are handled. Automation
-  must never close a submission, block or reject a contributor or their work,
-  mark either as unapproved, or execute untrusted PR code via
-  `pull_request_target`.
+Keep an accepted PR's head as a merge parent. For issues and adapted patches,
+record `Integrated from #N by @handle` per person and use the GitHub-linked
+address from [.github/AUTHOR_MAP](.github/AUTHOR_MAP) for authorship or a
+final-block `Co-authored-by` trailer. Reserve `Closes #N` for fully delivered
+issues. Report adaptations and omissions before landing, then thank the
+contributor with the commit and release status.

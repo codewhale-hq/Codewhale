@@ -1,8 +1,7 @@
 //! Codewhale runtime: the headless half of the runtime/TUI split.
 //!
-//! Modules move here from `crates/tui/src` by explicit path, in the order
-//! `docs/design/TUI_DECONSTRUCTION.md` records. The TUI calls them by their
-//! `codewhale_runtime::<module>` paths; there is no alias block.
+//! The TUI uses `codewhale_runtime::<module>` paths directly.
+//! See `docs/design/TUI_DECONSTRUCTION.md` for the boundary checks.
 //!
 //! This crate never depends on the terminal UI: no `codewhale-tui`, ratatui
 //! or crossterm (`scripts/check-command-crate-boundaries.py`).

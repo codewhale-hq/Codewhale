@@ -1,8 +1,5 @@
-//! Declarative auth types for the Route Contract (Phase 1).
-//!
-//! These types describe how a route asks for credentials. They do **not**
-//! implement OAuth adapters. `AuthKind::OAuth` is a declared method only;
-//! `UNIFIED_PROVIDER_LOGIN.md` remains gated.
+//! Route credential declarations. `AuthKind::OAuth` describes a method.
+//! The OAuth adapter lives outside this type.
 
 use serde::{Deserialize, Serialize};
 

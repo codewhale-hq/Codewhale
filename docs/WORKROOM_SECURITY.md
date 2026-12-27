@@ -6,7 +6,7 @@
 
 This document covers the security boundaries of Codewhale Workrooms — the
 durable, addressable containers for threaded agent conversations described
-in [RFC 3209](rfcs/3209-workrooms.md).
+in [the architecture guide](architecture/WORKROOM_ARCHITECTURE.md).
 
 Workrooms do **not** introduce any new network services, cloud dependencies,
 or default-on public sharing. Security responsibility stays with the

@@ -1,6 +1,6 @@
 //! Observer-hook projection: subagent and turn-end hook payload construction,
-//! preview bounding, and completion classification (docs/architecture/TUI_MODULARIZATION.md
-//! slice 4). The executor lives in `codewhale_engine::hooks`; this module builds the
+//! preview bounding, and completion classification.
+//! The executor lives in `codewhale_engine::hooks`; this module builds the
 //! payloads the UI submits and classifies completion results for display.
 
 use super::*;

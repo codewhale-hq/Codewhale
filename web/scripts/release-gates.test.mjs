@@ -5,10 +5,23 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { checkReleaseDocs, RELEASE_DOCS_FORMAT, releaseDocsIndex } from "./release-docs-lib.mjs";
+import { checkReleaseDocs, RELEASE_DOCS_FORMAT, releaseDocsIndex, releaseTopics } from "./release-docs-lib.mjs";
 import { BASELINE_FORMAT, checkReleaseBaseline } from "./release-baseline-lib.mjs";
 
 const release = { tag: "v0.10.3", version: "0.10.3" };
+
+test("reorganizing live guides preserves the sources selected at the release tag", () => {
+  const tagged = `[{ id: "account", slug: "account", repoSource: ["docs/CONFIG.md", "docs/AUTH.md"] }]`;
+  const current = [
+    { id: "account", slug: "account", repoSource: ["docs/ACCOUNT.md"] },
+    { id: "new", slug: "new", repoSource: ["docs/NEW.md"] },
+  ];
+  const [account, added] = releaseTopics(current, tagged);
+  assert.deepEqual(account.repoSource, ["docs/CONFIG.md", "docs/AUTH.md"]);
+  assert.deepEqual(current[0].repoSource, ["docs/ACCOUNT.md"]);
+  assert.deepEqual(added, current[1]);
+  assert.throws(() => releaseTopics(current, "[]"), /empty docs registry/);
+});
 
 function sampleSnapshot(content = "# Stale doc\n") {
   return {
