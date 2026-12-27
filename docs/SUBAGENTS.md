@@ -668,9 +668,12 @@ Bot conversation or a computer lease.
 Cost classes describe current uncached text input/output rates, not the total
 price of a future task. Missing or routing-dependent prices remain unknown;
 subscription/local routes are labelled not money metered. Discovery makes no
-provider request. A route equal to the session's own route reports
-`reachability` as `configured`; every other route reports `unverified` with a
-`reachability_note`.
+provider request and never turns a configured route into a claim of live
+access. A route equal to the session's own route reports `reachability` as
+`configured`; every other route reports `verified_previously` when a cached
+readiness check passed for that exact route, `unavailable` when cached readiness
+cannot currently be attempted, or `configured_unprobed` otherwise. Each row
+carries `readiness`, `verified_access`, and a `reachability_note`.
 
 **Parse-accepted but unadvertised (compat).** Other inputs remain accepted
 for saved transcripts, ACP/MCP clients, fleet execution data, and
