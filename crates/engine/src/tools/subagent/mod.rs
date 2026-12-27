@@ -18938,6 +18938,7 @@ async fn emit_return_review_gate_event(
     decision: crate::core::events::ToolGateVerdict,
     risk: Option<&str>,
     reviewer_model: Option<String>,
+    reviewer_evidence: Option<&crate::core::events::ToolGateReviewerEvidence>,
     reason: &str,
     rule: Option<&str>,
     action_summary: &str,
@@ -18953,6 +18954,7 @@ async fn emit_return_review_gate_event(
         decision,
         risk: risk.map(str::to_string),
         reviewer_model,
+        reviewer_evidence: reviewer_evidence.cloned(),
         reason: crate::core::events::bounded_gate_reason(reason),
         rule: rule.map(str::to_string),
         receipt_id: None,
@@ -18965,15 +18967,12 @@ async fn emit_return_review_gate_event(
 async fn record_return_check_usage(
     runtime: &SubAgentRuntime,
     agent_id: &str,
-    reviewer_model: &str,
-    usage: Option<&Usage>,
+    review: &crate::core::engine::reviewer::ReviewerResult,
 ) {
-    let Some(usage) = usage else {
+    let Some(usage) = review.usage.as_ref() else {
         return;
     };
-    let review_route = runtime
-        .client
-        .effective_route_envelope(reviewer_model, chrono::Utc::now());
+    let review_route = &review.usage_route;
     let origin = runtime.context.accounting_origin.clone();
     #[cfg(any(test, feature = "test-support"))]
     let origin = origin.or_else(|| runtime.accounting_origin.test_session_origin());
@@ -18982,7 +18981,17 @@ async fn record_return_check_usage(
         crate::cost_status::UsageSpendOwner::Auxiliary,
         origin,
     );
-    let record = source.reported(&review_route, usage);
+    let record = if review.usage_complete {
+        source.reported(review_route, usage)
+    } else {
+        source.prepare_record(
+            review_route,
+            usage,
+            crate::llm_client::ProviderUsageCoverage::Incomplete,
+            crate::cost_status::RuntimeUsageMissingReason::SuccessWithoutUsage,
+            &Default::default(),
+        )
+    };
     let accounting = engine::ChildAccountingProjection::capture(runtime, agent_id);
     accounting.publish_auxiliary_usage(&record).await;
 }
@@ -18998,7 +19007,7 @@ async fn apply_auto_review_return_check(
         format_subagent_return_warning_unavailable,
     };
     use crate::core::engine::reviewer::{
-        ReviewerOutcome, consult_subagent_return_reviewer, resolve_reviewer_model,
+        ReviewerOutcome, consult_subagent_return_reviewer, resolve_guardian_model,
     };
     use crate::core::events::ToolGateVerdict;
 
@@ -19032,37 +19041,41 @@ async fn apply_auto_review_return_check(
     );
 
     let configured_model = runtime.auto_review_policy.reviewer_model.as_deref();
+    let decision_config = runtime
+        .api_config
+        .as_deref()
+        .and_then(|config| config.auto_review_decision());
     let return_tool_id = format!("subagent-return:{agent_id}");
     let return_summary = format!("return review ({} actions)", actions.len());
-    let (warning, verdict, verdict_label, risk, reviewer_model, rule, reason, usage) =
+    let (warning, verdict, verdict_label, risk, reviewer_model, reviewer_evidence, rule, reason) =
         match context_result {
             Err(reason) => (
                 format_subagent_return_warning_unavailable(reason),
                 ToolGateVerdict::Unavailable,
                 "unavailable",
                 None,
-                Some(resolve_reviewer_model(configured_model, &runtime.client)),
+                Some(resolve_guardian_model(
+                    configured_model,
+                    decision_config,
+                    &runtime.client,
+                )),
+                None,
                 Some("guardian-unavailable"),
                 reason.to_string(),
-                None,
             ),
             Ok(context_text) => {
                 let review = consult_subagent_return_reviewer(
                     &runtime.client,
                     configured_model,
+                    runtime.api_config.as_deref(),
                     &context_text,
                     &runtime.cancel_token,
                 )
                 .await;
+                record_return_check_usage(runtime, agent_id, &review).await;
+                let reviewer_evidence = review.reviewer_evidence();
                 match review.outcome {
                     ReviewerOutcome::Allow { risk, reason } => {
-                        record_return_check_usage(
-                            runtime,
-                            agent_id,
-                            &review.reviewer_model,
-                            review.usage.as_ref(),
-                        )
-                        .await;
                         emit_return_review_gate_event(
                             runtime,
                             agent_id,
@@ -19070,6 +19083,7 @@ async fn apply_auto_review_return_check(
                             ToolGateVerdict::Allowed,
                             Some(risk.as_str()),
                             Some(review.reviewer_model),
+                            reviewer_evidence.as_ref(),
                             &reason,
                             Some("subagent-return"),
                             &return_summary,
@@ -19083,9 +19097,9 @@ async fn apply_auto_review_return_check(
                         "denied",
                         Some(risk.as_str()),
                         Some(review.reviewer_model),
+                        reviewer_evidence,
                         Some("subagent-return"),
                         reason,
-                        review.usage,
                     ),
                     ReviewerOutcome::TimedOut { reason }
                     | ReviewerOutcome::Failed { reason, .. } => (
@@ -19094,9 +19108,9 @@ async fn apply_auto_review_return_check(
                         "unavailable",
                         None,
                         Some(review.reviewer_model),
+                        reviewer_evidence,
                         Some("guardian-unavailable"),
                         reason,
-                        review.usage,
                     ),
                     ReviewerOutcome::Cancelled => {
                         let reason = "the return review was cancelled".to_string();
@@ -19106,22 +19120,14 @@ async fn apply_auto_review_return_check(
                             "unavailable",
                             None,
                             Some(review.reviewer_model),
+                            reviewer_evidence,
                             Some("guardian-unavailable"),
                             reason,
-                            review.usage,
                         )
                     }
                 }
             }
         };
-
-    record_return_check_usage(
-        runtime,
-        agent_id,
-        reviewer_model.as_deref().unwrap_or(&runtime.model),
-        usage.as_ref(),
-    )
-    .await;
 
     let return_input = serde_json::json!({
         "agent_id": agent_id,
@@ -19148,6 +19154,7 @@ async fn apply_auto_review_return_check(
         verdict,
         risk,
         reviewer_model,
+        reviewer_evidence.as_ref(),
         &reason,
         rule,
         &return_summary,

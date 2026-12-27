@@ -1066,6 +1066,7 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             decision,
             risk,
             reviewer_model,
+            reviewer_evidence,
             reason,
             rule,
             receipt_id,
@@ -1081,6 +1082,13 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             decision: verdict_to_wire(*decision),
             risk: risk.clone(),
             reviewer_model: reviewer_model.clone(),
+            reviewer_evidence: reviewer_evidence.as_ref().map(|evidence| {
+                wire::GateReviewerEvidence {
+                    confidence: evidence.confidence,
+                    usage: evidence.usage.as_ref().map(usage_to_wire),
+                    provider_cost_usd: evidence.provider_cost_usd.clone(),
+                }
+            }),
             reason: reason.clone(),
             rule: rule.clone(),
             receipt_id: receipt_id.clone(),
@@ -1786,6 +1794,7 @@ mod tests {
                 decision: ToolGateVerdict::Unavailable,
                 risk: None,
                 reviewer_model: None,
+                reviewer_evidence: None,
                 reason: "timeout".into(),
                 rule: Some("guardian-unavailable".into()),
                 receipt_id: Some("ar-1".into()),

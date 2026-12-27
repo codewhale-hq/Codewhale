@@ -1446,6 +1446,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `[auto_review]`(表，可选)：工具调用审核策略——确定性底线加模型守卫层。
   - 这一层位于现有权限姿态之上；它可以拦住或阻断工具调用，但不是自动推送、自动合并或托管审查服务。
   - `auto_review.reviewer_model`(字符串，可选，亦可通过 `/config auto_review.reviewer_model <model|default> [--save]` 设置)指定守卫模型，必须留在当前会话的提供商路由内；未设置时会为主要提供商路由自动选择有能力的目录模型或回退到当前会话模型，从不跨越提供商或账号。
+  - `[auto_review.decision]`(表，可选，仅限用户与受管配置)把守卫切换到自己的 System One 决策 API 路由：需要 `provider`（`"openrouter"`，或用 `"typesafe"` 接入兼容端点）和 `model`；可选的 `base_url` 覆盖端点，`api_key_env` 指定存放其专属 API 密钥的环境变量，`min_confidence`（默认 0.75）是答案置信度下限，`timeout_secs`（默认 90，最大 300）限制单次请求。文本审核者仍是默认。审核文档作为 `state` 发送，并附带类型化的 `decision`、`risk_level`、`uncertain` 和 `outside_request` 问题；缺失、格式错误、弃权、低置信度或失败的答案会作为审核失败关闭，不确定或高/严重风险需要人工审核。审计事件与回执还会带上 `confidence`、`usage` 和 `provider_cost_usd`。
   - `auto_review.environment`（字符串数组，可选，仅限用户与受管配置）记录受信任的环境范围说明（例如受信任的仓库远端、账号、主机或存储桶），在守卫审核推送与出站网络请求时作为 `environment` 字段传入上下文；条目不能为空白且不能包含控制字符，项目级 `.codewhale/config.toml` 不能设置或修改 `[auto_review]` 或 `auto_review.environment`（遇到项目级 `[auto_review]` 表会带警告忽略）。
   - 评估顺序为：先检查阻断规则，然后是内置安全底线，再是 Auto-Review 命名软规则（`force-push`、`git-tag`、`deploy-branch`、`git-discard`、`infra-destroy`、`ci-or-pr-bypass`、`print-credentials`、`secret-commit`、`deploy-wrapper`）和受保护指令文件修改，最后才检查允许规则。
   - 在 Ask 与 Accept Edits 中，安全拦阻打开审批，会话授权或 allow 规则都无法应答它；在 Auto-Review 或非交互 `never` 档位中，它作为硬阻断失败关闭。Full Access 跳过内置底线。
@@ -1461,6 +1462,15 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
     "trusted git remote: github.com/org/repo",
     "trusted staging API: https://staging.example.internal",
   ]
+
+  # 可选启用决策模型守护者；存在时替代 reviewer_model。
+  # [auto_review.decision]
+  # provider = "typesafe"          # openrouter | typesafe（兼容端点）
+  # model = "jev-latest"
+  # base_url = "https://api.typesafe.ai/v1"
+  # api_key_env = "AUTO_REVIEW_DECISION_KEY"
+  # min_confidence = 0.75
+  # timeout_secs = 90
 
   [[auto_review.allow]]
   id = "read-only-inspection"
