@@ -501,6 +501,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Security
 
+- The optional Linux system keyring now uses the encrypted Secret Service backend directly. This removes an unused D-Bus dependency covered by RUSTSEC-2026-0724 and keeps existing Codewhale keyring entries accessible.
 - A Runtime started with `--insecure-no-auth` checks the requested address more strictly and no longer lets a caller claim to be the desktop, web or terminal app when it answers approvals or changes saved rules. Reading or changing which models your account may use now needs the Runtime token.
 - If you sign out of Codewhale or switch accounts while it is running, requests billed to a linked Claude organization stop using the previous account's access. A late reply about the old account can no longer change what the new one shows.
 - On Linux, a managed configuration file that sets `tool_launcher` is now refused when the user running Codewhale owns the file or a folder above it, because that user could make it writable again. Keep the file in a root-owned place. A file on a read-only mount still works.
