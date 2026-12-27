@@ -177,7 +177,12 @@ mod tests {
         ]
     }
 
-    fn body(provider: ProviderKind, base_url: &str, model: &str, messages: Vec<Message>) -> Value {
+    fn wire_body(
+        provider: ProviderKind,
+        base_url: &str,
+        model: &str,
+        messages: Vec<Message>,
+    ) -> Value {
         let mut request = request(messages);
         request.model = model.to_string();
         super::super::build_chat_wire_body(&request, provider, base_url, true, None)
@@ -206,7 +211,7 @@ mod tests {
 
     #[test]
     fn openrouter_anthropic_marks_system_and_last_two_user_or_tool_boundaries() {
-        let body = body(
+        let body = wire_body(
             ProviderKind::Openrouter,
             "https://openrouter.ai/api/v1",
             "anthropic/claude-sonnet-4-6",
@@ -256,7 +261,7 @@ mod tests {
         assert!(serialized.contains("file content"));
         assert!(serialized.contains("last"));
 
-        let custom_provider = body(
+        let custom_provider = wire_body(
             ProviderKind::Custom,
             "https://openrouter.ai/api/v1",
             "anthropic/claude-sonnet-4-6",
@@ -289,7 +294,7 @@ mod tests {
                 "anthropic/claude-sonnet-4-6",
             ),
         ] {
-            let body = body(provider, base_url, model, tool_pair());
+            let body = wire_body(provider, base_url, model, tool_pair());
             assert!(
                 !serde_json::to_string(&body)
                     .expect("serialize")

@@ -4833,10 +4833,12 @@ fn auth_list_lines_with_runtime(
         let external_selected = external_oauth_selected(store, provider);
         let runtime = runtime_api_key_for(store, secrets, provider, runtime_overrides);
         let shared_route = || {
-            let identity = store.config.builtin_provider_identity(provider).ok()?;
+            let config =
+                codewhale_runtime::config::Config::load(Some(store.path().to_path_buf()), None)
+                    .ok()?;
+            let identity = config.builtin_provider_identity(provider).ok()?;
             let status = codewhale_engine::provider_readiness::provider_credential_status(
-                &store.config,
-                &identity,
+                &config, &identity,
             );
             status.present.then_some(status.route_label())
         };
@@ -7847,7 +7849,6 @@ fn review_init_provider_secret(provider: &str) -> Option<(&'static str, Option<&
         _ => None,
     }
 }
-
 fn validate_review_model_id(provider: &str, model: &str) -> Result<()> {
     let valid_chars = !model.is_empty()
         && model.len() <= 200
@@ -7868,14 +7869,12 @@ fn validate_review_model_id(provider: &str, model: &str) -> Result<()> {
     }
     Ok(())
 }
-
 fn validate_review_version(version: &str) -> Result<()> {
     match version.strip_prefix('v').map(semver::Version::parse) {
         Some(Ok(tag)) if tag.build.is_empty() => Ok(()),
         _ => bail!("--version must be an exact vX.Y.Z or vX.Y.Z-prerelease release tag."),
     }
 }
-
 fn validate_review_trigger_phrase(phrase: &str) -> Result<()> {
     let Some(rest) = phrase.strip_prefix('@') else {
         bail!("--trigger-phrase must start with `@`.");
@@ -7889,7 +7888,6 @@ fn validate_review_trigger_phrase(phrase: &str) -> Result<()> {
     }
     Ok(())
 }
-
 fn render_review_workflow_yaml(args: &ReviewInitArgs) -> Result<(String, &'static str, String)> {
     let Some((secret, default_model)) = review_init_provider_secret(&args.provider) else {
         bail!(
@@ -8024,7 +8022,6 @@ jobs:
     );
     Ok((yaml, secret, model))
 }
-
 fn ensure_real_dir(path: &Path) -> Result<()> {
     use std::fs;
     match fs::create_dir(path) {

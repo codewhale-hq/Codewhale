@@ -323,7 +323,6 @@ struct BuiltinCatalogMeta {
 }
 
 struct BuiltinCatalog {
-    as_of: u64,
     cache: PersistedModelsDevCache,
     offerings: Vec<CatalogOffering>,
 }
@@ -378,11 +377,7 @@ fn load_builtin_catalog() -> Option<BuiltinCatalog> {
         updated_at: meta.updated_at_unix,
         body,
     };
-    Some(BuiltinCatalog {
-        as_of,
-        cache,
-        offerings,
-    })
+    Some(BuiltinCatalog { cache, offerings })
 }
 
 fn decompress_builtin_catalog(bytes: &[u8], expected_len: Option<usize>) -> Option<String> {

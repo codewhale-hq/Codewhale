@@ -958,6 +958,10 @@ fn save_saved_list(source: &ListSource, body: String, fetched_at: u64, updated_a
     .expect("save");
 }
 
+fn builtin_as_of(builtin: &BuiltinCatalog) -> u64 {
+    builtin.cache.updated_at.unwrap_or(builtin.cache.fetched_at)
+}
+
 #[test]
 fn builtin_public_catalog_is_used_when_no_saved_list_exists() {
     let _env = BuiltinEnv::start();
@@ -971,29 +975,29 @@ fn builtin_public_catalog_is_used_when_no_saved_list_exists() {
             .is_some_and(|etag| !etag.is_empty())
     );
     assert!(builtin.cache.fetched_at > 0);
-    assert_eq!(builtin.cache.updated_at, Some(builtin.as_of));
+    assert_eq!(builtin.cache.updated_at, Some(builtin_as_of(builtin)));
     assert!(builtin.offerings.len() >= MIN_PUBLIC_OFFERINGS);
 
     maybe_load_persisted_cache();
 
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Bundled);
-    assert_ne!(status.provenance, ModelsDevProvenance::Live);
-    assert_eq!(status.provenance.label(), "bundled_snapshot");
-    assert_eq!(status.source_label, CODEWHALE_MODELS_CATALOG_URL);
-    assert_eq!(status.fetched_at, Some(builtin.cache.fetched_at));
-    assert_eq!(status.offering_count, builtin.offerings.len());
-    assert_ne!(status.freshness, ModelsDevFreshness::Live);
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_ne!(current_status.provenance, ModelsDevProvenance::Live);
+    assert_eq!(current_status.provenance.label(), "bundled_snapshot");
+    assert_eq!(current_status.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(builtin.cache.fetched_at));
+    assert_eq!(current_status.offering_count, builtin.offerings.len());
+    assert_ne!(current_status.freshness, ModelsDevFreshness::Live);
     assert_eq!(
-        status.freshness,
-        if within_ttl(builtin.as_of, now_unix()) {
+        current_status.freshness,
+        if within_ttl(builtin_as_of(builtin), now_unix()) {
             ModelsDevFreshness::Bundled
         } else {
             ModelsDevFreshness::Stale
         }
     );
     assert_eq!(
-        status_at(builtin.as_of + DEFAULT_MODELS_DEV_TTL_SECS + 1).freshness,
+        status_at(builtin_as_of(builtin) + DEFAULT_MODELS_DEV_TTL_SECS + 1).freshness,
         ModelsDevFreshness::Stale
     );
     let row = builtin
@@ -1018,11 +1022,11 @@ fn a_newer_saved_list_still_beats_the_builtin_catalog() {
 
     maybe_load_persisted_cache();
 
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Cache);
-    assert_eq!(status.source_label, MODELS_DEV_CATALOG_URL);
-    assert_eq!(status.fetched_at, Some(now));
-    assert_eq!(status.offering_count, 5_000);
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Cache);
+    assert_eq!(current_status.source_label, MODELS_DEV_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(now));
+    assert_eq!(current_status.offering_count, 5_000);
 }
 
 #[test]
@@ -1030,16 +1034,16 @@ fn an_older_saved_list_loses_to_the_builtin_catalog() {
     let _env = BuiltinEnv::start();
     let builtin = builtin_catalog().expect("embedded builtin catalog");
     let source = catalog_sources().remove(1);
-    let older = builtin.as_of.saturating_sub(60 * 60);
+    let older = builtin_as_of(builtin).saturating_sub(60 * 60);
     save_saved_list(&source, complete_catalog_json(), older, None);
 
     maybe_load_persisted_cache();
 
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Bundled);
-    assert_eq!(status.source_label, CODEWHALE_MODELS_CATALOG_URL);
-    assert_eq!(status.fetched_at, Some(builtin.cache.fetched_at));
-    assert_eq!(status.offering_count, builtin.offerings.len());
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(builtin.cache.fetched_at));
+    assert_eq!(current_status.offering_count, builtin.offerings.len());
 }
 
 #[test]
@@ -1052,12 +1056,12 @@ fn a_corrupt_saved_list_falls_back_to_the_builtin_catalog() {
 
     maybe_load_persisted_cache();
 
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Bundled);
-    assert_eq!(status.source_label, CODEWHALE_MODELS_CATALOG_URL);
-    assert_eq!(status.fetched_at, Some(builtin.cache.fetched_at));
-    assert_eq!(status.offering_count, builtin.offerings.len());
-    assert!(status.last_error.is_none());
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(builtin.cache.fetched_at));
+    assert_eq!(current_status.offering_count, builtin.offerings.len());
+    assert!(current_status.last_error.is_none());
 }
 
 #[test]
@@ -1067,19 +1071,19 @@ fn url_override_still_replaces_the_builtin_catalog() {
     let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, mirror);
 
     maybe_load_persisted_cache();
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Bundled);
-    assert_eq!(status.fetched_at, None);
-    assert_eq!(status.offering_count, 0);
-    assert_eq!(status.source_label, "");
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.fetched_at, None);
+    assert_eq!(current_status.offering_count, 0);
+    assert_eq!(current_status.source_label, "");
 
     let source = catalog_sources().remove(0);
     save_saved_list(&source, catalog("fixture-url-override"), 1, None);
     maybe_load_persisted_cache();
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Cache);
-    assert_eq!(status.source_label, mirror);
-    assert_eq!(status.freshness, ModelsDevFreshness::Stale);
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Cache);
+    assert_eq!(current_status.source_label, mirror);
+    assert_eq!(current_status.freshness, ModelsDevFreshness::Stale);
     assert!(shows("fixture-url-override"));
 }
 
@@ -1092,15 +1096,18 @@ async fn path_override_still_reads_the_file_instead_of_the_builtin_catalog() {
     let _path = EnvVarGuard::set(ENV_MODELS_DEV_PATH, &path);
 
     maybe_load_persisted_cache();
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::Bundled);
-    assert_eq!(status.fetched_at, None);
-    assert_eq!(status.offering_count, 0);
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.fetched_at, None);
+    assert_eq!(current_status.offering_count, 0);
 
     refresh(true).await.expect("refresh from path");
-    let status = status();
-    assert_eq!(status.provenance, ModelsDevProvenance::File);
-    assert_eq!(status.source_label, format!("file:{}", path.display()));
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::File);
+    assert_eq!(
+        current_status.source_label,
+        format!("file:{}", path.display())
+    );
     assert!(shows("fixture-path-override"));
 }
 
@@ -1116,7 +1123,7 @@ fn builtin_catalog_metadata_matches_its_compressed_body() {
     assert_eq!(builtin.cache.updated_at, meta.updated_at_unix);
     assert_eq!(builtin.cache.etag, meta.etag);
     assert_eq!(
-        builtin.as_of,
+        builtin_as_of(builtin),
         builtin.cache.updated_at.unwrap_or(builtin.cache.fetched_at)
     );
     assert_eq!(meta.uncompressed_bytes, Some(builtin.cache.body.len()));

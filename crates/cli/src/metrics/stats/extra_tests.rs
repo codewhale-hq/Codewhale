@@ -157,7 +157,8 @@ fn fleet_role_usage_surfaces_unlinked_and_shared_sessions() {
         codewhale_engine::cost_status::UsageSpendOwner::Primary,
     );
     let writer_source = persisted_source(&source, &route, 120, 30);
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector
         .session(
             temp.path(),
@@ -248,7 +249,8 @@ fn fleet_role_usage_selects_highest_valid_revision_once() {
     );
     assert_eq!(source_key(&first), source_key(&second));
 
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector
         .session(
             temp.path(),
@@ -305,7 +307,8 @@ fn fleet_role_usage_excludes_conflicting_sources() {
     assert_eq!(source_key(&first), source_key(&conflicting));
     assert_ne!(first.record, conflicting.record);
 
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector
         .session(
             temp.path(),
@@ -363,7 +366,8 @@ fn audit_compaction_records_trigger_dropped_tokens_cost_and_project_skip() {
             "summarizer_cost_cny": 1.75
         }
     });
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector.audit_compaction(&event).expect("first audit");
     collector.audit_compaction(&event).expect("duplicate audit");
     let report = collector.finish().expect("finish report");
@@ -441,7 +445,8 @@ fn audit_compaction_cost_is_unknown_per_currency_without_authoritative_prices() 
             }
         })
     };
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector
         .audit_compaction(&event("cmp-1", json!(0.125), Value::Null))
         .expect("single currency audit");
@@ -458,7 +463,8 @@ fn audit_compaction_cost_is_unknown_per_currency_without_authoritative_prices() 
         "{line}"
     );
 
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector
         .audit_compaction(&event("cmp-1", json!(0.125), Value::Null))
         .expect("first audit");
@@ -472,7 +478,8 @@ fn audit_compaction_cost_is_unknown_per_currency_without_authoritative_prices() 
         compaction_line(&report.compaction).contains("attributable cost USD 0.375000, CNY unknown")
     );
 
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     collector
         .audit_compaction(&event("cmp-legacy", Value::Null, Value::Null))
         .expect("legacy audit");
@@ -527,7 +534,8 @@ fn compaction_line_and_tool_line_keep_missing_values_unknown() {
 
 #[test]
 fn tool_report_shows_truncated_share_failure_rate_and_top_error_parity() {
-    let mut collector = Collector::new(&MetricsArgs::default());
+    let args = MetricsArgs::default();
+    let mut collector = Collector::new(&args);
     let root = Path::new("runtime");
     collector.turns.insert(
         scoped(root, "turn_1"),

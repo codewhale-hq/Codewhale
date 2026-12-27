@@ -3872,7 +3872,8 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
         .unwrap();
     let client = CodewhaleClient::new(&config).unwrap();
     let candidate = client.resolve_model_route("deepseek-v4pro").unwrap();
-    let route_window = candidate.limits().context_tokens.expect("route window");
+    let route_window = u32::try_from(candidate.limits().context_tokens.expect("route window"))
+        .expect("route window fits u32");
     let route_limits = crate::route_budget::known_route_limits(candidate.limits());
     let expected_threshold =
         crate::route_budget::compaction_threshold_for_route_at_percent_with_window(

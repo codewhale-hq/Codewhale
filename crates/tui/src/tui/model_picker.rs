@@ -3674,19 +3674,32 @@ fn effective_picker_metadata_with_codex(
             && id.eq_ignore_ascii_case(
                 codewhale_config::catalog::reviewed::constants::TOGETHER_INKLING_MODEL,
             ));
+    let card_output = card
+        .as_ref()
+        .and_then(|card| card.max_output)
+        .map(|tokens| tokens.min(u64::from(u32::MAX)) as u32);
+    let canonical_card_limits = (card_context.is_some() || card_output.is_some()).then(|| {
+        codewhale_config::route::RouteLimits {
+            context_tokens: card_context.map(u64::from),
+            output_tokens: card_output.map(u64::from),
+            ..Default::default()
+        }
+    });
+    let canonical_card_limits =
+        codewhale_engine::route_budget::canonical_route_limits(provider, id, canonical_card_limits);
     let context_window = if context_override.is_some() {
         profile.context_window
     } else if provider == ProviderKind::OpenaiCodex {
         codex_metadata.and_then(|metadata| metadata.context_window)
     } else if preserves_unknown_limits {
-        card_context
+        canonical_card_limits
+            .as_ref()
+            .and_then(|limits| limits.context_tokens)
+            .and_then(|tokens| u32::try_from(tokens).ok())
+            .or(card_context)
     } else {
         profile.context_window
     };
-    let card_output = card
-        .as_ref()
-        .and_then(|card| card.max_output)
-        .map(|tokens| tokens.min(u64::from(u32::MAX)) as u32);
     // The Codex cache does not publish a route-owned output ceiling. The
     // profile's current value is inherited from the same-id OpenAI API model,
     // so omitting it is more truthful than claiming that API limit for OAuth.

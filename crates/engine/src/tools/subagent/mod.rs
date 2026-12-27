@@ -17735,6 +17735,7 @@ fn verify_fleet_authority_input(expected: &str, input: &Value) -> Result<()> {
 /// For 0.6.6 we just don't drop the role on the floor: the model sees
 /// "You are operating in the role of `{name}`." as a final line so its
 /// behavior reflects the user's choice.
+#[cfg(test)]
 fn build_subagent_system_prompt(agent_type: &FleetRole, assignment: &SubAgentAssignment) -> String {
     build_subagent_system_prompt_with_contract(agent_type, assignment, true)
 }
@@ -17780,6 +17781,7 @@ fn write_capable_child_needs_verify_contract(agent_type: &FleetRole) -> bool {
     )
 }
 
+#[cfg(test)]
 fn build_subagent_system_prompt_with_memory(
     agent_type: &FleetRole,
     assignment: &SubAgentAssignment,

@@ -1721,7 +1721,7 @@ async fn roster_selected_models_report_capability_and_configured_access_without_
         }))
         .unwrap(),
     );
-    let path = save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
     crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
     let manager = new_shared_subagent_manager(root.path().to_path_buf(), 2);

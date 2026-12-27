@@ -3266,11 +3266,14 @@ mod tests {
         })
     }
 
-    fn gate(
+    fn make_gate(
         options: GoalGateOptions,
         responses: Vec<Result<(String, String), ToolError>>,
     ) -> Option<Arc<GoalGate>> {
-        GoalGate::with_test_responses(GoalGate::from_options(options, None)?, responses)
+        Some(GoalGate::with_test_responses(
+            GoalGate::from_options(options, None)?,
+            responses,
+        ))
     }
 
     fn verdict_response(verdict: &str) -> Result<(String, String), ToolError> {
@@ -3376,7 +3379,7 @@ mod tests {
             ),
         ] {
             let state = active_state();
-            let gate = gate(
+            let gate = make_gate(
                 options.clone(),
                 vec![Ok((response, "verifier-1".to_string()))],
             );
@@ -3409,7 +3412,7 @@ mod tests {
         let blocker_input = json!({"status": "blocked", "blocker": "too complicated"});
 
         let state = active_state();
-        let gate = gate(
+        let gate = make_gate(
             options.clone(),
             vec![Ok((
                 json!({"verdict":"refuted","still_open":[],"gaps":["one command installs the dependency"],"checked":["README.md"]}).to_string(),
@@ -3426,7 +3429,7 @@ mod tests {
         assert_eq!(snapshot.repeated_gap_count, 1);
 
         let state = active_state();
-        let gate = gate(options, vec![verdict_response("upheld")]);
+        let gate = make_gate(options, vec![verdict_response("upheld")]);
         UpdateGoalTool::new(state.clone())
             .with_gate(gate)
             .execute(blocker_input, &ToolContext::new("."))
@@ -3448,7 +3451,7 @@ mod tests {
         };
 
         let clean = active_state();
-        let gate = gate(
+        let gate = make_gate(
             options.clone(),
             vec![verdict_response("upheld"), stage_response("clean", &[])],
         );
@@ -3464,7 +3467,7 @@ mod tests {
         assert_eq!(gate.as_ref().expect("gate").recorded_prompts().len(), 2);
 
         let findings = active_state();
-        let gate = gate(
+        let gate = make_gate(
             options.clone(),
             vec![
                 verdict_response("upheld"),
@@ -3485,7 +3488,7 @@ mod tests {
         );
 
         let unusable = active_state();
-        let gate = gate(
+        let gate = make_gate(
             options,
             vec![
                 verdict_response("upheld"),
@@ -3648,7 +3651,7 @@ mod tests {
         };
         let state = active_state();
         state.lock().expect("goal lock").record_gate_calls(2);
-        let gate = gate(options, Vec::new());
+        let gate = make_gate(options, Vec::new());
         let result = UpdateGoalTool::new(state.clone())
             .with_gate(gate.clone())
             .execute(complete_input(), &ToolContext::new("."))
@@ -3674,7 +3677,7 @@ mod tests {
         let state = active_state();
         let cancel = tokio_util::sync::CancellationToken::new();
         cancel.cancel();
-        let gate = gate(options, Vec::new());
+        let gate = make_gate(options, Vec::new());
         assert!(
             UpdateGoalTool::new(state.clone())
                 .with_gate(gate.clone())
