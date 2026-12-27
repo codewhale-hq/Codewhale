@@ -14289,6 +14289,7 @@ async fn run_mcp_command(
                     .keys()
                     .all(|key| !key.trim().eq_ignore_ascii_case("authorization"));
             codewhale_engine::mcp::mutate_config(&config_path, None, |cfg| {
+                codewhale_engine::mcp::ensure_server_name_available(cfg, &config_path, &name)?;
                 cfg.servers.insert(name.clone(), added_server.clone());
                 Ok(())
             })?;
@@ -14397,12 +14398,7 @@ async fn run_mcp_command(
             args.push("--mcp".to_string());
 
             codewhale_engine::mcp::mutate_config(&config_path, None, |cfg| {
-                if cfg.servers.contains_key(&name) {
-                    bail!(
-                        "MCP server '{name}' already exists in {}. Use `codewhale mcp remove {name}` first, or choose a different --name.",
-                        config_path.display()
-                    );
-                }
+                codewhale_engine::mcp::ensure_server_name_available(cfg, &config_path, &name)?;
                 cfg.servers.insert(
                     name.clone(),
                     McpServerConfig {
@@ -22591,6 +22587,40 @@ fn fleet_build_cli_requires_a_run_and_keeps_snapshot_options() {
 #[cfg(test)]
 mod mcp_add_arg_tests {
     use super::*;
+    #[tokio::test]
+    async fn mcp_add_refuses_existing_name_without_touching_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mcp.json");
+        let initial = r#"{"servers":{"existing":{"command":"original","env":{"TOKEN":"keep"},"headers":{"X-Test":"keep"},"enabled_tools":["read"],"disabled":false,"enabled":false}}}"#;
+        std::fs::write(&path, initial).unwrap();
+
+        let mut config = Config::default();
+        config.mcp_config_path = Some(path.to_string_lossy().to_string());
+
+        let cli = Cli::try_parse_from([
+            "codewhale", "mcp", "add", "existing", "--command", "replacement",
+        ])
+        .expect("mcp add parses");
+        let Some(Commands::Mcp { command }) = cli.command else {
+            panic!("expected mcp command");
+        };
+
+        let err = run_mcp_command(
+            &config,
+            root.path(),
+            command,
+            &codewhale_plugins::PluginRegistry::empty(root.path()),
+        )
+        .await
+        .expect_err("mcp add must refuse an existing name");
+        assert!(format!("{err:#}").contains("already exists"), "got: {err:#}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            initial,
+            "the existing entry must stay byte-identical"
+        );
+    }
+
     #[test]
     fn mcp_add_arg_accepts_hyphen_values() {
         let cli = Cli::try_parse_from([
