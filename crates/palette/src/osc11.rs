@@ -122,7 +122,7 @@ pub fn query_terminal_background(timeout: std::time::Duration) -> Option<(u8, u8
 /// yet reading stdin.
 #[cfg(unix)]
 pub fn query_terminal(query: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
-    query_terminal_inner(query, timeout, false)
+    query_terminal_inner(query, timeout, false).ok()
 }
 
 /// CSI-terminated variant of [`query_terminal`] for the sixel probe
@@ -131,8 +131,15 @@ pub fn query_terminal(query: &[u8], timeout: std::time::Duration) -> Option<Vec<
 /// swallowing input — including the user's own typed-ahead keystrokes —
 /// until its byte cap. Stops after the final byte of a reply that opened
 /// with `ESC [` and keeps the same raw-mode caveat.
-#[cfg(unix)]
 pub fn query_terminal_csi(query: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
+    try_query_terminal_csi(query, timeout).ok()
+}
+
+#[cfg(unix)]
+pub fn try_query_terminal_csi(
+    query: &[u8],
+    timeout: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
     query_terminal_inner(query, timeout, true)
 }
 
@@ -356,7 +363,7 @@ fn query_terminal_inner(
     query: &[u8],
     timeout: std::time::Duration,
     stop_at_csi_final: bool,
-) -> Option<Vec<u8>> {
+) -> std::io::Result<Vec<u8>> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
 
@@ -369,23 +376,23 @@ fn query_terminal_inner(
     // std handles held above for the duration of the call.
     let both_tty = unsafe { libc::isatty(in_fd) == 1 && libc::isatty(out_fd) == 1 };
     if !both_tty {
-        return None;
+        return Err(std::io::ErrorKind::Unsupported.into());
     }
 
     {
         let mut out = stdout.lock();
-        out.write_all(query).ok()?;
-        out.flush().ok()?;
+        out.write_all(query)?;
+        out.flush()?;
     }
 
-    let (answered, reply, carried) = read_terminal_reply(in_fd, query, timeout, stop_at_csi_final);
+    let (result, reply, carried) = read_terminal_reply(in_fd, query, timeout, stop_at_csi_final);
     carry_typed_ahead(&carried);
-    if !answered {
+    if let Err(err) = result {
         // An incomplete control reply is not safe to replay as typing.
         note_consumed_unreplayable(&reply);
-        return None;
+        return Err(err);
     }
-    Some(reply)
+    Ok(reply)
 }
 
 #[cfg(unix)]
@@ -394,57 +401,62 @@ fn read_terminal_reply(
     query: &[u8],
     timeout: std::time::Duration,
     stop_at_csi_final: bool,
-) -> (bool, Vec<u8>, Vec<u8>) {
+) -> (std::io::Result<()>, Vec<u8>, Vec<u8>) {
     use std::time::Instant;
 
     let deadline = Instant::now() + timeout;
     let mut split = ProbeSplit::for_query(query, stop_at_csi_final);
-    let answered = loop {
-        let Some(byte) = read_terminal_byte(in_fd, deadline) else {
-            break false;
+    let result = loop {
+        let byte = match read_terminal_byte(in_fd, deadline) {
+            Ok(byte) => byte,
+            Err(err) => break Err(err),
         };
         match split.feed(byte) {
             ProbeStep::Continue => {}
-            ProbeStep::Done => break true,
-            ProbeStep::Overflow => break false,
+            ProbeStep::Done => break Ok(()),
+            ProbeStep::Overflow => break Err(std::io::ErrorKind::InvalidData.into()),
             ProbeStep::AwaitStringTerminator => {
                 // Consume the `\` of an `ESC \` terminator so it cannot
                 // surface later as a keypress once the event loop owns
                 // stdin. Anything else is the user's next keystroke.
                 let terminator_deadline = Instant::now() + std::time::Duration::from_millis(5);
-                if let Some(byte) = read_terminal_byte(in_fd, terminator_deadline) {
+                if let Ok(byte) = read_terminal_byte(in_fd, terminator_deadline) {
                     split.finish_string_terminator(byte);
                 }
-                break true;
+                break Ok(());
             }
         }
     };
 
     let (reply, carried) = split.finish();
-    (answered, reply, carried)
+    (result, reply, carried)
 }
 
 /// Poll and read the same unbuffered descriptor. `StdinLock` reads ahead into
 /// Rust's shared buffer: polling the tty afterward misses those bytes, and
 /// crossterm's later fd reader cannot recover them either.
 #[cfg(unix)]
-fn read_terminal_byte(fd: std::os::fd::RawFd, deadline: std::time::Instant) -> Option<u8> {
+fn read_terminal_byte(fd: std::os::fd::RawFd, deadline: std::time::Instant) -> std::io::Result<u8> {
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() || !wait_readable(fd, remaining) {
-            return None;
+        if remaining.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
+        wait_readable(fd, remaining)?;
         let mut byte = 0u8;
         // SAFETY: the caller owns the open fd throughout the startup probe;
         // `byte` is writable for exactly the single byte requested. The input
         // pump has not started, so there is no competing reader.
         let count = unsafe { libc::read(fd, std::ptr::addr_of_mut!(byte).cast(), 1) };
         if count == 1 {
-            return Some(byte);
+            return Ok(byte);
         }
-        if count != -1 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-        {
-            return None;
+        if count == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
         }
     }
 }
@@ -453,9 +465,9 @@ fn read_terminal_byte(fd: std::os::fd::RawFd, deadline: std::time::Instant) -> O
 #[path = "osc11_tests.rs"]
 mod tests;
 
-/// Block until `fd` has data or `timeout` elapses. `true` means readable.
+/// Block until `fd` has data or `timeout` elapses.
 #[cfg(unix)]
-fn wait_readable(fd: std::os::fd::RawFd, timeout: std::time::Duration) -> bool {
+fn wait_readable(fd: std::os::fd::RawFd, timeout: std::time::Duration) -> std::io::Result<()> {
     let mut pollfd = libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -467,7 +479,12 @@ fn wait_readable(fd: std::os::fd::RawFd, timeout: std::time::Duration) -> bool {
     // SAFETY: `pollfd` is a live, correctly-initialized single-element array
     // and the count matches.
     let rc = unsafe { libc::poll(std::ptr::addr_of_mut!(pollfd), 1, millis) };
-    rc > 0 && (pollfd.revents & libc::POLLIN) != 0
+    match rc {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => Err(std::io::ErrorKind::TimedOut.into()),
+        _ if pollfd.revents & libc::POLLIN != 0 => Ok(()),
+        _ => Err(std::io::ErrorKind::UnexpectedEof.into()),
+    }
 }
 
 /// Non-Unix platforms have no portable way to read a raw OSC reply back off
@@ -478,8 +495,11 @@ pub fn query_terminal(_query: &[u8], _timeout: std::time::Duration) -> Option<Ve
     None
 }
 
-/// Non-Unix twin of [`query_terminal_csi`]: no console to ask, no evidence.
+/// Non-Unix twin of [`try_query_terminal_csi`]: no console to ask, no evidence.
 #[cfg(not(unix))]
-pub fn query_terminal_csi(_query: &[u8], _timeout: std::time::Duration) -> Option<Vec<u8>> {
-    None
+pub fn try_query_terminal_csi(
+    _query: &[u8],
+    _timeout: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
