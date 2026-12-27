@@ -69,7 +69,7 @@ impl ToolSpec for CodewhaleInfoTool {
                 "action": {
                     "type": "string",
                     "enum": ACTIONS,
-                    "description": "overview: version, session route, Fleet, permissions, model list source and counts. providers: every known provider, configured or not. models: search the model list; also names the providers serving each match and the providers usable now. agent_routes: what agent accepts here and how to use another provider. docs: find a documentation page."
+                    "description": "overview: version, session route, Fleet, permissions, model list source and counts. providers: every known provider, configured or not. models: search the model list; also names the providers serving each match and the providers usable now. agent_routes: what agent accepts here and how to use another provider. docs: stable documentation links for a topic; the full index is https://codewhale.net/llms.txt."
                 },
                 "query": {
                     "type": "string",
@@ -359,14 +359,18 @@ fn agent_routes(
     let task_model = if fleet_error.is_some() {
         "A task `model` is refused until the selected Fleet can be read.".to_string()
     } else if fleet_models.is_empty() {
-        format!("A task `model` must be a model on the session provider ({provider}).")
+        format!(
+            "No Fleet is selected: a task `model` may be the session model or an exact provider/model this install can route with a credential present. A bare model uses the session provider ({provider}). Selecting another credentialed provider can start paid work on that provider."
+        )
     } else {
         "A task `model` must be the session model or a selector in fleet_routes.".to_string()
     };
+    let other_provider = "Pass `model` as an exact `provider/model` for any provider in usable_providers; selecting one can start paid work on that provider. A saved profile that names another provider is passed through `profile` (omit `type`); `/fleet add <provider> <model>` makes it a Fleet route.";
     json!({
         "session_route": {"provider": provider, "model": session.model()},
+        "usable_providers": catalog.usable_provider_ids(),
         "task_model": task_model,
-        "other_provider": "To run a child on another provider, pass a saved profile that names it through `profile` (omit `type`), or ask the user to run `/fleet add <provider> <model>` and then pass that provider/model as `model`.",
+        "other_provider": other_provider,
         "fleet": fleet,
         "fleet_error": fleet_error,
         "fleet_routes": fleet_routes,
@@ -384,7 +388,7 @@ fn docs(query: &str) -> Value {
     json!({
         "query": query,
         "pages": hits,
-        "index": "https://codewhale.net/llms.txt",
+        "index": install_info::DOCS_INDEX_URL,
     })
 }
 

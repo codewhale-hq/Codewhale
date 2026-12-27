@@ -151,7 +151,7 @@ fn both_cli_spellings_expose_the_same_native_read_only_tools() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["file_read", "search"]);
+    assert_eq!(names, ["file_read", "search", "codewhale_info"]);
     assert_eq!(alias[2]["result"], json!({}));
     assert_eq!(alias[3]["error"]["code"], -32602);
     assert!(!fixture.home.join("forbidden.txt").exists());
@@ -178,7 +178,7 @@ fn alias_neither_launches_nor_rewrites_legacy_child_server_definitions() {
         ],
     );
     assert_eq!(responses.len(), 2);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 3);
     assert_eq!(
         fs::read(config).unwrap(),
         before,

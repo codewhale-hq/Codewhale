@@ -1,7 +1,7 @@
 # 工具表面（tool surface）
 
 > 英文原文：[TOOL_SURFACE.md](../TOOL_SURFACE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > 2026-10-06 补齐本地解释器权限与后端限制；现有 MCP 有界发现段落已核对。
 
 本文描述当前面向模型的工具（tool）契约。产生它的 v0.9.1 切换记录在
@@ -91,6 +91,26 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
 而不是首回合的必备仪式。
+
+### 查询此安装（`codewhale_info`）
+
+`codewhale_info` 是延迟加载的只读工具，用于回答关于 Codewhale 本身的问题。它在每种模式下都可用，包括 Plan 和只读子智能体，其调用与其他工具调用一样会被记录。请用它替代读取 `config.toml` 或引擎源。
+
+| `action` | 回答 |
+|---|---|
+| `overview` | 版本与构建、会话提供商、模型、模式与权限、选中的 Fleet、模型列表的来源与时间，以及计数。 |
+| `providers` | 此构建知道的每个提供商、是否已配置、是否存在凭据以及在哪里找到。 |
+| `models` | 合并模型列表中匹配 `query`、`provider` 或两者的行：确切的 `provider/model` id、名称、价格、上下文、输出上限、工具支持和本次会话是否可以路由到它。`served_by` 列出每个有匹配的提供商。使用 `limit`（默认 25，最多 100）和 `offset` 分页。 |
+| `agent_routes` | `agent` 接受的会话路由、选中的 Fleet 路由、可用提供商、角色固定选择和已保存的 profile。 |
+| `docs` | 某个主题的稳定文档链接，使用 `https://codewhale.net/` 链接；完整索引是 `https://codewhale.net/llms.txt`。 |
+
+它绝不返回凭据值、base URL 或文件内容。`codewhale auth list` 和 `codewhale_info` 使用同一套凭据检查。“可路由”表示提供商已配置、存在凭据且路由可以解析。不会发送请求来证明密钥有效。未出现在模型列表中的自定义提供商会连同其已配置模型一起显示。
+
+没有选中 Fleet 时，`agent` 接受会话模型，或此安装凭据存在且可路由的任何确切 `provider/model`；裸模型使用会话提供商，选择另一个有凭据的提供商可能在该提供商上启动付费工作。选中的 Fleet 保留其路由选择，已保存的 profile 和手动角色固定选择保持确切。
+
+文档链接是整理好的稳定 URL；该工具不内置文档摘录或索引。完整已发布索引见 `https://codewhale.net/llms.txt`。
+
+当尚未保存下载的模型列表时，首次查询会按与启动时相同的公开列表检查运行，受同样的[退出选项](CATALOG_REFRESH.md)控制，否则使用内置列表。
 
 在 TUI 默认的（calm）shell 卡片上，Bash 描述是标题，按原文显示（仅去除终端转义序列、合并空白并限制长度），
 命令则在其正下方单独占一行 `$`，在每种状态、每种宽度下都是如此，自动运行也不例外；

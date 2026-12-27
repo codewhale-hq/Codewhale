@@ -648,8 +648,12 @@ When a Pod is selected, the `models` rows list its exact routes in saved order.
 Use a listed `provider/model` selector for a task on an unpinned role; the session
 model remains allowed. Off-list choices fail with the allowed routes, and a bare
 model shared by multiple providers requires an exact selector. Without selected
-models, current-provider overrides and `model_strength` retain their behavior;
-foreign-provider requests fail. These choices do not change child authority.
+models, an unpinned role accepts the session model or any exact `provider/model`
+this install can route with a credential present; a bare model stays on the
+session provider, and selecting another credentialed provider can start paid
+work on that provider. An uncredentialed provider is refused without
+substitution, and `model_strength` retains its behavior. These choices do not
+change child authority.
 
 The `profiles` rows expose saved members from the existing selected Fleet or
 trusted config/personal/workspace/plugin layers, with bounded identities and the

@@ -16,7 +16,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildInstallGuide, installAnchorErrors } from "./install-guide-lib.mjs";
-import { DOCS_INDEX_PATH, readDocTopics, renderDocsIndex } from "./docs-sources-lib.mjs";
+import { readDocTopics } from "./docs-sources-lib.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(__dirname, "..");
@@ -155,12 +155,6 @@ function main() {
     process.exit(1);
   }
   console.log(`[check-docs] OK — install snippets${install.note ? ` (${install.note})` : ""}`);
-
-  if (readFileSync(resolve(REPO_ROOT, DOCS_INDEX_PATH), "utf8") !== renderDocsIndex(WEB_DIR, REPO_ROOT)) {
-    console.error(`[check-docs] FAIL — ${DOCS_INDEX_PATH} is stale; run: node web/scripts/derive-docs-index.mjs`);
-    process.exit(1);
-  }
-  console.log("[check-docs] OK — bundled docs index is current");
 
   console.log("[check-docs] PASS");
 }

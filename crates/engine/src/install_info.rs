@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use codewhale_config::ProviderKind;
 use codewhale_config::catalog::CatalogOffering;
 use codewhale_config::pricing::{Currency, OfferingPricing};
 use codewhale_runtime::config::{Config, ProviderIdentity, provider_is_configured};
-use codewhale_runtime::credentials::CredentialSource;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::models_dev_live::{self, ModelsDevFreshness, ModelsDevProvenance};
 use crate::provider_lake;
@@ -381,7 +380,8 @@ fn provider_info(
     active: Option<&ProviderIdentity>,
     models: usize,
 ) -> ProviderInfo {
-    let credential_present = crate::provider_readiness::has_api_key_for(config, identity);
+    let credential = crate::provider_readiness::provider_credential_status(config, identity);
+    let credential_present = credential.present;
     let configured = provider_is_configured(
         identity.provider,
         active == Some(identity),
@@ -400,9 +400,7 @@ fn provider_info(
         active: active == Some(identity),
         configured,
         credential_present,
-        credential_source: credential_present
-            .then(|| credential_source_label(config, identity))
-            .flatten(),
+        credential_source: credential.source_label(),
         credential_env: if credential_present {
             &[]
         } else {
@@ -410,15 +408,6 @@ fn provider_info(
         },
         usable: configured && credential_present,
         models,
-    }
-}
-
-fn credential_source_label(config: &Config, identity: &ProviderIdentity) -> Option<String> {
-    let source = codewhale_runtime::config::resolve_credential_source(config, identity).source;
-    match source {
-        CredentialSource::Missing { .. } => None,
-        CredentialSource::ExternalGrant { cli, .. } => Some(format!("{cli} credentials")),
-        source => Some(source.label().into_owned()),
     }
 }
 
@@ -507,93 +496,219 @@ pub async fn ensure_model_list(config: &Config) {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct DocPage {
-    slug: String,
-    title: String,
-    description: String,
-    url: String,
-    source: String,
-    sections: Vec<String>,
+pub const DOCS_INDEX_URL: &str = "https://codewhale.net/llms.txt";
+const MAX_DOC_HITS: usize = 5;
+
+struct DocTopic {
+    slug: &'static str,
+    title: &'static str,
+    keywords: &'static str,
+    url: &'static str,
+    source: &'static str,
 }
+
+const DOC_TOPICS: &[DocTopic] = &[
+    DocTopic {
+        slug: "first-time",
+        title: "Use Codewhale for the first time",
+        keywords: "start setup onboarding install guide",
+        url: "https://codewhale.net/en/docs/first-time",
+        source: "docs/GUIDE.md",
+    },
+    DocTopic {
+        slug: "install",
+        title: "Install Codewhale",
+        keywords: "download binary cargo npm update upgrade",
+        url: "https://codewhale.net/en/install",
+        source: "docs/INSTALL.md",
+    },
+    DocTopic {
+        slug: "auth",
+        title: "Connect a provider",
+        keywords: "providers credentials api key login auth sign in",
+        url: "https://codewhale.net/en/docs/auth",
+        source: "docs/PROVIDERS.md",
+    },
+    DocTopic {
+        slug: "providers",
+        title: "Choose a model",
+        keywords: "providers models pricing limits catalog search route",
+        url: "https://codewhale.net/en/models",
+        source: "docs/MODELS_AND_PROVIDERS.md",
+    },
+    DocTopic {
+        slug: "configuration",
+        title: "Change settings",
+        keywords: "config settings toml environment configuration",
+        url: "https://codewhale.net/en/docs/configuration",
+        source: "docs/CONFIGURATION.md",
+    },
+    DocTopic {
+        slug: "modes",
+        title: "Set modes and approvals",
+        keywords: "modes plan work approvals permissions posture",
+        url: "https://codewhale.net/en/docs/modes",
+        source: "docs/MODES.md",
+    },
+    DocTopic {
+        slug: "review",
+        title: "Review what changed",
+        keywords: "review receipts diff changes auto review",
+        url: "https://codewhale.net/en/docs/review",
+        source: "docs/RECEIPTS.md",
+    },
+    DocTopic {
+        slug: "tools",
+        title: "Tools",
+        keywords: "tools surface catalog execute_tools codewhale_info",
+        url: "https://codewhale.net/en/docs/tools",
+        source: "docs/TOOL_SURFACE.md",
+    },
+    DocTopic {
+        slug: "work",
+        title: "Track progress",
+        keywords: "tasks goals todo work progress",
+        url: "https://codewhale.net/en/docs/work",
+        source: "docs/TOOL_SURFACE.md",
+    },
+    DocTopic {
+        slug: "subagents",
+        title: "Run agents in parallel",
+        keywords: "agent subagents delegation child spawn model",
+        url: "https://codewhale.net/en/docs/subagents",
+        source: "docs/SUBAGENTS.md",
+    },
+    DocTopic {
+        slug: "fleet",
+        title: "Run a workflow",
+        keywords: "fleet workflows members profiles roles roster",
+        url: "https://codewhale.net/en/docs/fleet",
+        source: "docs/FLEET.md",
+    },
+    DocTopic {
+        slug: "sandbox",
+        title: "Limit what commands can touch",
+        keywords: "sandbox permissions authorization security",
+        url: "https://codewhale.net/en/docs/sandbox",
+        source: "docs/SANDBOX.md",
+    },
+    DocTopic {
+        slug: "trust",
+        title: "See what leaves your machine",
+        keywords: "trust telemetry privacy data network",
+        url: "https://codewhale.net/en/docs/trust",
+        source: "docs/TELEMETRY.md",
+    },
+    DocTopic {
+        slug: "mcp",
+        title: "Connect tools with MCP",
+        keywords: "mcp server client serve stdio tools servers",
+        url: "https://codewhale.net/en/docs/mcp",
+        source: "docs/MCP.md",
+    },
+    DocTopic {
+        slug: "hooks",
+        title: "Run commands on events",
+        keywords: "hooks events commands automation",
+        url: "https://codewhale.net/en/docs/hooks",
+        source: "docs/HOOKS.md",
+    },
+    DocTopic {
+        slug: "skills",
+        title: "Add skills",
+        keywords: "skills skill help bundled plugin catalog",
+        url: "https://codewhale.net/en/docs/skills",
+        source: "docs/SKILLS.md",
+    },
+    DocTopic {
+        slug: "plugins",
+        title: "Add plugins",
+        keywords: "plugins bundles extensions marketplace",
+        url: "https://codewhale.net/en/plugins",
+        source: "docs/PLUGINS.md",
+    },
+    DocTopic {
+        slug: "runtime-api",
+        title: "Automate with the Runtime API",
+        keywords: "runtime api http server routes automation",
+        url: "https://codewhale.net/en/docs/runtime-api",
+        source: "docs/RUNTIME_API.md",
+    },
+    DocTopic {
+        slug: "web",
+        title: "Open the browser client",
+        keywords: "web browser client local ui",
+        url: "https://codewhale.net/en/docs/web",
+        source: "docs/WEB.md",
+    },
+    DocTopic {
+        slug: "memory",
+        title: "Keep preferences in memory",
+        keywords: "memory notes preferences remember",
+        url: "https://codewhale.net/docs-markdown/memory.md",
+        source: "docs/MEMORY.md",
+    },
+    DocTopic {
+        slug: "troubleshooting",
+        title: "Fix a problem",
+        keywords: "troubleshooting problem error doctor install",
+        url: "https://codewhale.net/en/docs/troubleshooting",
+        source: "docs/INSTALL.md",
+    },
+    DocTopic {
+        slug: "workflow-tutorial",
+        title: "Fleet and Workflow tutorial",
+        keywords: "workflow tutorial fleet task specification launch recovery",
+        url: "https://codewhale.net/en/docs/workflow-tutorial",
+        source: "docs/FLEET_WORKFLOW_TUTORIAL.md",
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct DocHit {
+pub struct DocLink {
     pub title: String,
-    pub description: String,
     pub url: String,
-    pub markdown_url: String,
     pub source: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sections: Vec<String>,
 }
 
-static DOC_PAGES: LazyLock<Vec<DocPage>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("install_info/docs_index.generated.json"))
-        .expect("bundled docs index parses")
-});
-
-const MAX_DOC_HITS: usize = 5;
-const MAX_DOC_SECTIONS: usize = 6;
-
 #[must_use]
-pub fn search_docs(query: &str) -> Vec<DocHit> {
+pub fn search_docs(query: &str) -> Vec<DocLink> {
     let terms = alphanumeric_terms(query);
-    let mut hits: Vec<_> = DOC_PAGES
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<_> = DOC_TOPICS
         .iter()
-        .filter_map(|page| {
-            let title = page.title.to_lowercase();
-            let description = page.description.to_lowercase();
-            let sections: Vec<_> = page
-                .sections
-                .iter()
-                .map(|section| section.to_lowercase())
-                .collect();
+        .filter_map(|topic| {
+            let slug = topic.slug.to_lowercase();
+            let title = topic.title.to_lowercase();
+            let keywords = topic.keywords.to_lowercase();
             let mut matched = 0;
             let mut weight = 0;
             for term in &terms {
-                let term = term.as_str();
-                let score = 8 * usize::from(page.slug.contains(term))
+                let score = 8 * usize::from(slug.contains(term))
                     + 6 * usize::from(title.contains(term))
-                    + 3 * usize::from(description.contains(term))
-                    + sections
-                        .iter()
-                        .filter(|section| section.contains(term))
-                        .count()
-                        .min(3);
+                    + 3 * usize::from(keywords.contains(term));
                 matched += usize::from(score > 0);
                 weight += score;
             }
-            (matched > 0).then(|| {
-                let sections = page
-                    .sections
-                    .iter()
-                    .zip(&sections)
-                    .filter(|(_, section)| terms.iter().any(|term| section.contains(term)))
-                    .map(|(section, _)| section.clone())
-                    .take(MAX_DOC_SECTIONS)
-                    .collect();
-                (
-                    (matched, weight),
-                    DocHit {
-                        title: page.title.clone(),
-                        description: page.description.clone(),
-                        url: page.url.clone(),
-                        markdown_url: format!(
-                            "https://codewhale.net/docs-markdown/{}.md",
-                            page.slug
-                        ),
-                        source: page.source.clone(),
-                        sections,
-                    },
-                )
-            })
+            (matched > 0).then_some((matched, weight, topic))
         })
         .collect();
-    hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    hits.sort_by_key(|(matched, weight, topic)| {
+        (
+            std::cmp::Reverse(*matched),
+            std::cmp::Reverse(*weight),
+            topic.slug,
+        )
+    });
     hits.into_iter()
         .take(MAX_DOC_HITS)
-        .map(|(_, hit)| hit)
+        .map(|(_, _, topic)| DocLink {
+            title: topic.title.to_string(),
+            url: topic.url.to_string(),
+            source: topic.source.to_string(),
+        })
         .collect()
 }
 

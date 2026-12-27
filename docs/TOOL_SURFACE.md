@@ -134,13 +134,24 @@ calls are recorded like any other tool call. Use it instead of reading
 | `overview` | Version and build, session provider, model, mode and permissions, the selected Fleet, where the model list came from and when, and counts. |
 | `providers` | Every provider this build knows, whether it is configured, whether a credential is present and where it was found. |
 | `models` | Rows of the merged model list that match `query`, `provider` or both: exact `provider/model` id, name, price, context, output limit, tool support, and whether this session can route to it. `served_by` names every provider with a match. Page with `limit` (default 25, at most 100) and `offset`. |
-| `agent_routes` | The session route, selected Fleet routes, role pins and saved profiles that `agent` accepts, and how to run a child on another provider. |
-| `docs` | Documentation pages for a topic, with `https://codewhale.net/` links, from an index built into the binary. |
+| `agent_routes` | The session route, selected Fleet routes, usable providers, role pins and saved profiles that `agent` accepts. |
+| `docs` | Stable documentation links for a topic, with `https://codewhale.net/` links; the full index is `https://codewhale.net/llms.txt`. |
 
 It never returns a credential value, a base URL or a file's contents.
+`codewhale auth list` and `codewhale_info` use the same credential check.
 "Routable" means that the provider is configured, a credential is present and
 the route resolves. No request is sent to prove that the key works. A custom
 provider that is absent from the model list appears with its configured models.
+
+With no Fleet selected, `agent` accepts the session model or any exact
+`provider/model` this install can route with a credential present; a bare model
+uses the session provider, and selecting another credentialed provider can
+start paid work on that provider. A selected Fleet keeps its route choices,
+and saved profile and manual role pins remain exact.
+
+Documentation links are curated stable URLs; the tool ships no bundled
+documentation excerpts or index. Follow `https://codewhale.net/llms.txt` for
+the full published index.
 
 When no downloaded model list has been saved yet, the first lookup runs the
 same public list check that Codewhale runs at startup, under the same

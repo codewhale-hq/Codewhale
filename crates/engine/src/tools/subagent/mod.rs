@@ -110,6 +110,7 @@ pub mod mailbox;
 mod naming;
 mod profile_limits;
 mod store;
+mod task_provider;
 #[cfg(test)]
 use store::{
     DurableSubAgentStore, MAX_SUBAGENT_STATE_BYTES, serialize_durable_store, write_json_atomic,
@@ -14922,7 +14923,7 @@ impl ToolSpec for AgentTool {
                 },
                 "model": {
                     "type": "string",
-                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no selected models, it must be on the session provider."
+                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no Fleet selected, an exact provider/model may name any provider this install can route with a credential present; a bare model uses the session provider, and selecting another credentialed provider can start paid work on it."
                 },
                 "model_strength": {
                     "type": "string",
@@ -15279,7 +15280,7 @@ impl ToolSpec for AgentTool {
                     "model_total_count": selected_models.as_ref().map_or(0, Vec::len),
                     "model_load_error": selected_models.err().map(|error| error.to_string()),
                     "model_help": if no_fleet_models {
-                        "No Fleet models are selected, so there are no model rows: an unpinned role accepts models on the session provider only. For another provider, pass a saved profile, or ask the user to run /fleet add <provider> <model> and then pass provider/model. Manual role and saved profile pins remain exact."
+                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or an exact provider/model this install can route with a credential present. A bare model uses the session provider. Selecting another credentialed provider can start paid work on that provider. Manual role and saved profile pins remain exact."
                     } else {
                         "Choose an exact model selector with an unpinned type. The session model is allowed for unpinned roles. Model rows describe the selected route independently of role pins. Manual role and saved profile pins remain exact."
                     },
@@ -21953,6 +21954,8 @@ async fn bind_spawn_model_route(
             )?),
             source: SpawnRouteSource::TaskModel,
         }
+    } else if let Some(selection) = task_provider::bind_qualified_task_provider(runtime, request)? {
+        selection
     } else if !apply_role_pins && let Some(model) = request.model.as_deref() {
         // Model rows disclose the shortlist's exact route, independently of a
         // role. Actual starts and role/profile rows always apply role pins.
@@ -22687,13 +22690,8 @@ pub fn normalize_requested_subagent_model(
             } else {
                 format!(" (accepted: {})", valid_names.join(", "))
             };
-            let next_step = if field == "model" {
-                ". A task model must be on the session provider. To use another provider, pass a saved profile through `profile`, or ask the user to run /fleet add <provider> <model> and then pass provider/model. codewhale_info action=agent_routes lists what this session accepts"
-            } else {
-                ""
-            };
             ToolError::invalid_input(format!(
-                "Invalid {field} '{trimmed}' for provider {}{next_step}{valid_hint}",
+                "Invalid {field} '{trimmed}' for provider {}{valid_hint}",
                 provider_name_for_error(provider)
             ))
         })?;

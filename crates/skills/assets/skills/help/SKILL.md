@@ -24,8 +24,11 @@ From a shell, the same facts come from `codewhale auth list`,
 `codewhale models --search "<text>" --json` and `codewhale doctor --json`.
 The user can run `/fleet models` to see the selected Fleet's models.
 
-To run a child on another provider, pass a saved profile through `profile`, or
-ask the user to run `/fleet add <provider> <model>`.
+With no Fleet selected, `agent` accepts the session model or an exact
+`provider/model` this install can route with a credential present; selecting
+another credentialed provider can start paid work on it. A saved profile
+through `profile` (omit `type`) or `/fleet add <provider> <model>` also routes
+a child.
 
 Never read `config.toml`, the credentials folder or any other secret file to
 find providers. They can hold plaintext keys, and the surfaces above report

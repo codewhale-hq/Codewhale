@@ -76,6 +76,7 @@ provider and `--json` for `id`, `provider`, `model`, `name`, `price`,
 [`codewhale_info`](TOOL_SURFACE.md#looking-up-this-install-codewhale_info) tool
 returns the same rows. `routable` means that the provider is configured with a
 credential present and the route resolves. It does not test the key.
+`codewhale auth list` and `codewhale_info` use the same credential check.
 
 Without `--search`, `codewhale models --json` lists one provider and adds
 `price`, `context_window`, `max_output_tokens` and `tool_support` to each row.

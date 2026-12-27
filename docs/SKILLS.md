@@ -231,7 +231,7 @@ write does not give that old binary the new identity semantics.
 
 ### Starter names and aliases
 
-`create-skill` selects `skill-creator`. `code-review` selects `review`. `help` is listed to the model, so a question about Codewhale itself can load it. It routes to the `codewhale_info` tool, `codewhale auth list`, `codewhale doctor --json`, `/fleet models` and the website index, and tells the model never to read `config.toml` or credential files to find providers. To keep it out of the listing, add `help` to `[skills.bundled] explicit_only`. Optional packs declare their own names and aliases.
+`create-skill` selects `skill-creator`. `code-review` selects `review`. `help` is listed to the model, so a question about Codewhale itself can load it. It routes to the `codewhale_info` tool, `codewhale auth list`, `codewhale doctor --json`, `/fleet models` and the website index (`https://codewhale.net/llms.txt`), and tells the model never to read `config.toml` or credential files to find providers. To keep it out of the listing, add `help` to `[skills.bundled] explicit_only`. Optional packs declare their own names and aliases.
 
 ### Catalog fixture matrix (provider-free)
 

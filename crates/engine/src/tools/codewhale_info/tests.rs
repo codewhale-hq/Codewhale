@@ -202,11 +202,20 @@ async fn overview_and_agent_routes_describe_the_session() {
 
     let routes = fixture.call(json!({"action": "agent_routes"})).await;
     assert_eq!(routes["session_route"]["provider"], "opencode-go");
+    let task_model = routes["task_model"].as_str().unwrap();
+    for part in [
+        "No Fleet is selected",
+        "exact provider/model",
+        "credential present",
+        "paid work",
+    ] {
+        assert!(task_model.contains(part), "missing {part}: {task_model}");
+    }
     assert!(
-        routes["task_model"]
-            .as_str()
+        routes["usable_providers"]
+            .as_array()
             .unwrap()
-            .contains("session provider (opencode-go)")
+            .contains(&json!("opencode-go"))
     );
     assert_eq!(routes["fleet_routes"], json!([]));
 

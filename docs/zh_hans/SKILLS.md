@@ -1,7 +1,7 @@
 # Skills 管理器
 
 > 英文原文：[SKILLS.md](../SKILLS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > 2026-10-06 补齐平铺根目录、冲突优先级与 Codewhale 专用扫描范围。
 
 在终端中，`/skills` 会打开 **Plugins → Skills**。在某个 skill 上按 Enter 会打开专用管理器（也可直接用 `/skills manage` 打开），用于现有 skill 的安装、更新、移除和信任操作。`/skill <name>` 仍然用于激活 skill，显式的检查、远程、同步和建议子命令也仍然可用。
@@ -121,7 +121,7 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 ## 系统预置技能
 
-首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审核改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
+首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找提供商、模型、智能体路由、命令和设置，`forget` 管理记忆、`review` 审核改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
 
 仓库保留了[贡献者引导与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
 
@@ -182,7 +182,7 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 ### 预置技能的名称和别名
 
-`create-skill` 指向 `skill-creator`，`code-review` 指向 `review`。显式调用 `help` 可查找命令和设置。可选技能包自行声明名称和别名。
+`create-skill` 指向 `skill-creator`，`code-review` 指向 `review`。`help` 会列给模型，因此关于 Codewhale 本身的问题可以加载它。它路由到 `codewhale_info` 工具、`codewhale auth list`、`codewhale doctor --json`、`/fleet models` 和网站索引（`https://codewhale.net/llms.txt`），并告知模型绝不要读取 `config.toml` 或凭据文件来查找提供商。若不想让它出现在列表中，把 `help` 加入 `[skills.bundled] explicit_only`。可选技能包自行声明名称和别名。
 
 ### 目录夹具矩阵（无需提供商）
 

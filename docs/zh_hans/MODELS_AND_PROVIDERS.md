@@ -1,7 +1,7 @@
 # 模型与提供商
 
 > 英文原文：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-06。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 
 本文档是 Codewhale 识别提供商与模型的唯一权威说明：内置提供商与模型数据存放在哪里、模型 ID 如何解析、上下文/输出限制与能力及价格如何随解析后的路由生效、签名的 `registry.json` 更新如何验证与应用，以及如何在不编写 Rust 代码的情况下新增模型或 OpenAI 兼容提供商。
 
@@ -37,6 +37,12 @@
 - **桌面端与浏览器客户端：** 通过 Engine 的 Runtime API（`GET /v1/providers`、`GET /v1/providers/{id}/models`）读取提供商、模型、限制与就绪状态，不单独维护模型表。
 
 ---
+
+### 搜索合并列表
+
+`codewhale models --search "hy4.1 flash"` 按 id、名称或系列搜索每个提供商的模型。每个词都必须匹配。添加 `--provider <id>` 只保留一个提供商，添加 `--json` 为每行输出 `id`、`provider`、`model`、`name`、`price`、`context_window`、`max_output_tokens`、`tool_support`、`routable` 和 `route_status`。面向模型的 [`codewhale_info`](TOOL_SURFACE.md) 工具返回相同的行。`routable` 表示提供商已配置、存在凭据且路由可以解析。它不会测试密钥是否有效。`codewhale auth list` 和 `codewhale_info` 使用同一套凭据检查。
+
+不带 `--search` 时，`codewhale models --json` 列出一个提供商，并为每行添加 `price`、`context_window`、`max_output_tokens` 和 `tool_support`。列表未说明的事实为 `null`。价格是标价，不是订阅收费。
 
 ## 2. 按提供商划分的模型命名规则（`models` 块）
 
