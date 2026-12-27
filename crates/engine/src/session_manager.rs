@@ -1894,6 +1894,7 @@ impl SessionGoalState {
             repeated_gap_count: self.repeated_gap_count,
             last_gap_pass: self.last_gap_pass,
             progress: None,
+            ..Default::default()
         }
     }
 }

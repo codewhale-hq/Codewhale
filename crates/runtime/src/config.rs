@@ -844,7 +844,7 @@ pub struct ToolsConfig {
 }
 
 /// Persistent-goal loop controls (`[goal]` table in config.toml, #5052).
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 pub struct GoalConfig {
     /// Optional safety backstop on automatic goal continuation passes.
     /// Goals are unlimited by default; a token budget is telemetry unless
@@ -894,6 +894,41 @@ pub struct GoalConfig {
     /// `false`/`None` keeps the ungated behavior.
     #[serde(default)]
     pub blocked_judge: Option<bool>,
+
+    /// Optional read-only stage after an upheld `complete` judge verdict.
+    /// `false`/`None` completes as soon as the complete judge upholds the claim.
+    #[serde(default)]
+    pub after_verify: Option<bool>,
+    /// `bug_hunt` (default), `security`, or `custom`. Invalid values fail config load.
+    #[serde(default)]
+    pub after_verify_stage: Option<String>,
+    /// Prompt for `after_verify_stage = "custom"`.
+    #[serde(default)]
+    pub after_verify_prompt: Option<String>,
+
+    /// Opt into the `needs_input` status (a concrete question with options).
+    /// `false`/`None` keeps the existing `update_goal` status enum.
+    #[serde(default)]
+    pub needs_input: Option<bool>,
+    /// Opt into the `deferred` status (recorded milestone, goal stays active).
+    #[serde(default)]
+    pub deferred: Option<bool>,
+    /// Opt into the `stalled` status (bounded strategy-switch escalation).
+    #[serde(default)]
+    pub stalled: Option<bool>,
+
+    /// Attempts per gate invocation; default 2 (initial + one strict-JSON re-ask).
+    #[serde(default)]
+    pub max_judge_attempts: Option<u32>,
+    /// Ceiling on judge sub-agent calls across one goal run; default 5.
+    #[serde(default)]
+    pub max_gate_rounds: Option<u32>,
+    /// Backstop seconds for a single judge sub-agent call; default 300.
+    #[serde(default)]
+    pub judge_timeout_seconds: Option<u64>,
+    /// Consecutive `stalled` reports before pausing; default 3.
+    #[serde(default)]
+    pub stalled_max_cycles: Option<u32>,
 }
 
 /// Reasoning-only recovery controls (`[reasoning_only]` table in config.toml).
@@ -4064,6 +4099,13 @@ impl Config {
 
     /// Validate that critical config fields are present.
     pub fn validate(&self) -> Result<()> {
+        if let Err(error) = crate::goal_gates::validate_gate_config(
+            self.goal
+                .as_ref()
+                .unwrap_or(&crate::config::GoalConfig::default()),
+        ) {
+            anyhow::bail!("{error}");
+        }
         if let Some(skills) = &self.skills {
             if skills
                 .listing_max_description_chars
@@ -6931,6 +6973,29 @@ impl Config {
             .as_ref()
             .and_then(|goal| goal.blocked_judge)
             .unwrap_or(false)
+    }
+
+    /// Runtime-owned goal gate policy derived from `[goal]` (#6013). All
+    /// flags default off so an unconfigured run keeps existing behavior.
+    #[must_use]
+    pub fn goal_gate_options(&self) -> crate::goal_gates::GoalGateOptions {
+        let goal = self.goal.as_ref();
+        crate::goal_gates::GoalGateOptions {
+            complete_judge: self.goal_complete_judge(),
+            blocked_judge: self.goal_blocked_judge(),
+            after_verify: goal.and_then(|g| g.after_verify).unwrap_or(false),
+            after_verify_stage: goal
+                .and_then(|g| g.after_verify_stage.clone())
+                .unwrap_or_default(),
+            after_verify_prompt: goal.and_then(|g| g.after_verify_prompt.clone()),
+            needs_input: goal.and_then(|g| g.needs_input).unwrap_or(false),
+            deferred: goal.and_then(|g| g.deferred).unwrap_or(false),
+            stalled: goal.and_then(|g| g.stalled).unwrap_or(false),
+            max_judge_attempts: goal.and_then(|g| g.max_judge_attempts),
+            max_gate_rounds: goal.and_then(|g| g.max_gate_rounds),
+            judge_timeout_seconds: goal.and_then(|g| g.judge_timeout_seconds),
+            stalled_max_cycles: goal.and_then(|g| g.stalled_max_cycles),
+        }
     }
 
     /// Quiet period between successful interactive goal turns (#5508).

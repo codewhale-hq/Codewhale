@@ -1412,6 +1412,19 @@ exponential_base = 2.0
 # Bounds each turn, never the number of continuation passes; explicit
 # per-invocation ceilings (exec --max-turns, worker caps) always win.
 # max_steps = 1000
+# Optional independent judges and goal states (#6013), all off by default.
+# complete_judge = false
+# blocked_judge = false
+# after_verify = false
+# after_verify_stage = "bug_hunt"  # bug_hunt | security | custom
+# after_verify_prompt = ""        # required when after_verify_stage = "custom"
+# needs_input = false             # concrete question + options; hands back
+# deferred = false                # recorded milestone; goal stays active
+# stalled = false                 # bounded strategy-switch escalation
+# max_judge_attempts = 2          # 1..=4
+# max_gate_rounds = 5             # 1..=50
+# judge_timeout_seconds = 300     # 1..=3600
+# stalled_max_cycles = 3          # 1..=10
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Context Compaction
