@@ -4,9 +4,8 @@
 
 This document is the single owner for how Codewhale knows providers and models:
 where bundled provider and model data lives, how model IDs are resolved, how
-limits, capabilities and prices follow the resolved route, how signed
-`registry.json` updates are verified and applied, and how to add a model or an
-OpenAI-compatible provider without writing Rust code.
+limits, capabilities and prices follow the resolved route, and how to add a
+model or an OpenAI-compatible provider without writing Rust code.
 
 Two invariants govern the stack:
 
@@ -191,8 +190,7 @@ It executes these steps in order:
    `models.ids` is `verbatim`, resolution finishes here with exact-match
    offering lookup.
 4. **Look up aliases.** The stripped string is normalized with
-   `normalize_model_lookup_key` and looked up in `models.aliases` (including
-   active verified registry overlay aliases when enabled).
+   `normalize_model_lookup_key` and looked up in `models.aliases`.
 5. **Match offerings and `wire_slugs`.** `configured_offerings` is checked for
    the candidate, then the provider's catalog offerings are searched (exact wire
    or canonical ID first, then unambiguous ASCII case-insensitive match, then
@@ -284,152 +282,22 @@ config overrides) is documented in [Catalog refresh](CATALOG_REFRESH.md#layers-l
 
 ---
 
-## 4. Signed `registry.json` (`codewhale.registry.v1`) updates
+## 4. Signed provider registry (retired)
 
-Codewhale checks the signed provider registry in the background about
-once an hour. Built-in providers and templates can receive display names
-from their exact signed entries. Provider labels do not authorize a new
-endpoint, change a secret slot or replace an explicit selection.
+The signed provider registry (`codewhale.registry.v1`) was removed in #8008.
+The Engine no longer downloads, verifies or applies it, and
+`CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` are gone. A leftover
+`$CODEWHALE_HOME/facts/registry-cache.json` is ignored without reads or
+writes.
 
-Omit `[cloud_facts].enabled` for registry-only updates, set it to `false`
-to disable the registry and other cloud facts, or set it to `true` to enable
-both. `CODEWHALE_CLOUD_FACTS=1|0` overrides the setting.
-`CODEWHALE_DISABLE_CLOUD_FACTS=1` disables both channels.
-
-### Channel, endpoint and cache
-
-- **Envelope and channel:** UTF-8 JSON bytes of `registry.json` are signed inside
-  the standard Ed25519 `facts/v1` envelope (`channel: "registry"`, `envelope: 1`,
-  `alg: "ed25519"`, maximum payload `8 MiB`). See
-  [Signed cloud facts](CLOUD_FACTS.md) for the byte-level signature format and
-  pinned trust table (`crates/config/src/cloud_facts/keys.rs` and
-  `web/lib/cloud-facts/keys.ts`).
-- **Source URL:** defaults to `https://codewhale.net/api/facts/v1/registry` (or
-  `CODEWHALE_CLOUD_FACTS_URL` when it contains `{channel}`), overridable with
-  `CODEWHALE_REGISTRY_URL` or a local signed envelope at
-  `CODEWHALE_REGISTRY_PATH`. Network fetches are suppressed automatically in CI.
-- **Disk cache and rollback floor:** verified envelopes are written atomically to
-  `$CODEWHALE_HOME/facts/registry-cache.json`; the cache is reset when the
-  source changes. No bundled `registry.json` sets an initial floor: the floor is
-  the highest revision this client has cached. Startup
-  loads a verified cached copy without blocking on the network; background
-  refresh and `/model refresh` update it. `envelope.facts_version` must equal
-  `registry.revision` (`>= 1`), `envelope.published_at` must equal
-  `registry.generated_at` (RFC 3339 UTC ending in `Z`, not in the future beyond
-  clock tolerance), `sha256` must match, and `revision` must be greater than or
-  equal to the highest revision previously accepted. Failed or rejected pulls
-  preserve the active copy, and a rejected cache file is cleared while its
-  revision floor is kept. Disabling `[cloud_facts]`, setting
-  `CODEWHALE_DISABLE_CLOUD_FACTS=1`, expiry past `not_after` or an invalid facts
-  source drops the active registry overlay.
-
-### Payload shape (`codewhale.registry.v1`)
-
-A verified `registry.json` document carries:
-
-- `schema`: `"codewhale.registry.v1"`
-- `revision`: monotonic positive integer (`u64 >= 1`)
-- `content_hash`: `"sha256:<64 lowercase hex>"` over canonical key-sorted
-  `{ dialects, engine_compat, models, offerings, providers }`
-- `generated_at`: RFC 3339 UTC timestamp (`...Z`)
-- `providers`: ordered built-in and `origin: "descriptor"` provider rows
-- `models`: canonical model fact rows ordered by `id`
-- `offerings`: provider × wire-ID offerings ordered by `(provider, id)`
-- `dialects`: Responses dialect object matching `responses_dialects.json`
-  (without `schema_version`)
-- `engine_compat`: lossless Engine round-trip projection
-
-When active in `crates/config/src/cloud_facts/overlay.rs`, verified pulled
-models, offerings, built-in `models.aliases` / `wire_slugs` updates and admitted
-pulled providers take precedence over bundled seed rows in `resolve_model`,
-`RouteResolver`, catalog lookups and provider discovery, and the config-crate
-resolvers revert to the seed when `overlay::clear()` runs. The Engine refreshes its catalog snapshot when
-the verified registry changes, expires or is cleared.
-
-### Key roles: `automation` vs `founder`
-
-Pinned keys enforce strict separation between routine model updates and provider
-admission:
-
-- **`automation` key (`KeyRole::Automation`):** accepted on the `registry`
-  channel only when the signed payload carries a valid, non-expired `not_after`
-  within the bounded automation window (`MAX_AUTOMATION_WINDOW_SECS`, at most 7
-  days after `generated_at`). Its scope is enforced at verification
-  (`automation_provider_violation` and `automation_offering_violation` in
-  `crates/config/src/cloud_facts/registry.rs`):
-  - **May change:** `models` (canonical model facts), `offerings`, and a
-    built-in provider row's `models.aliases` and `models.wire_slugs`. On a
-    `strict` provider an alias or wire slug admits the mapped ID without an
-    `accept` match; the host, key and protocol stay the release's.
-  - **Must not change:** every `providers[]` row must name a bundled
-    `provider_descriptors.json` provider or descriptor and carry no
-    `admission.founder_signature` of any value. Any other provider field that is
-    present must equal the bundled value: the frozen trust fields (`kind`,
-    `base_url`, `wire_policy`, `wire`, `auth`, `api_key_env`, `env_vars`,
-    `secret_store_slot`), `default_model` (route and descriptor defaults),
-    `models.ids`, `models.accept`, `models.strip_prefixes`, and every other key
-    such as `label`, `catalog` (`api`/`npm` headers) or `corrections`. An
-    offering may not set `pricing_withheld`, carry `corrections`, or set a
-    provider default (`default` / `default_for_provider` at the top level, in
-    `catalog` or in `transport`).
-  Anything outside that scope rejects the whole envelope
-  (`FactsRejection::OutOfScope`).
-- **`founder` key (`KeyRole::Founder`):** may sign everything above, newly
-  admitted OpenAI-compatible descriptor providers, and the naming-rule, default,
-  header, correction and `pricing_withheld` changes an automation key may not
-  make. Even a founder-signed row that names a built-in provider cannot change
-  its address, auth or wire protocol: `compile_registry` reads only its
-  `models`, `catalog`, `corrections` and `default_model`.
-
-### Pulled provider admission, SSRF and credential isolation
-
-Pulled data can **never** delete a built-in or bundled provider or alter an
-existing provider's `kind`, `base_url`, `auth`, `env_vars`, `secret_store_slot`,
-`config_key` or `wire_policy`. A new provider row in a founder-signed
-`registry.json` is admitted (`admit_registry` in
-`crates/config/src/cloud_facts/registry.rs`) only when every check passes:
-
-1. **Data-only OpenAI-compatible wire:** `kind` is absent and `wire_policy`
-   (and `wire`, when present) is `"openai-compatible"`. Pulled providers use
-   OpenAI-compatible Chat Completions only; Responses `dialects` remain compiled
-   wire behavior in `crates/config`.
-2. **Collision-free slug:** `id` (and every entry in `aliases`) matches
-   `^[a-z][a-z0-9-]{0,47}$` with no trailing `-`, and does not collide (after
-   normalizing `[_.]` to `-`) with any built-in or bundled provider ID, config
-   key, secret slot, catalog ID, `tui_wire_tag`, `legacy_tui`, selector/subagent
-   alias or earlier row in the same payload.
-3. **SSRF-safe public HTTPS endpoint:** `base_url` is at most 512 characters,
-   uses `https://` on a multi-label public domain name with the default port
-   (`443` / omitted) and no userinfo, query or fragment. IP literals,
-   single-label hosts, `localhost`, `*.localhost`, `*.local` and `*.internal`
-   are rejected at admission. That check is static: a public host name that
-   resolves to a private address is not caught when the row is admitted.
-   At request time, the Engine's model client (`http_client_builder_with_auth_mode`
-   in `crates/engine/src/client.rs`) builds a `custom` provider whose
-   `base_url` host equals the host of a provider in the active verified registry
-   on `codewhale_net::guard::public_address_reqwest_client_builder`: ambient
-   proxies are off and every connection resolves the host through
-   `PublicAddressResolver`, which refuses an answer containing a private,
-   loopback, link-local, cloud-metadata or other restricted address
-   (`is_restricted_ip`), including after a DNS rebind. This covers the chat,
-   HTTP/1.1 fallback and `/models` clients of that route. It does not cover a
-   saved custom provider whose registry row is no longer active (expired,
-   disabled or removed), which then uses the ordinary platform client like any
-   user-configured endpoint, or any request that does not go through the Engine
-   model client.
-4. **Strict credential isolation:** `auth.secret_slot` may only be `<id>`, and
-   `auth.env_vars` may only be `["<UPPER_ID>_API_KEY"]` (with `-` replaced by
-   `_`). That variable must not start with `CODEWHALE_` or `DEEPSEEK_`, match
-   any built-in provider's environment variable, or match a product or search
-   credential (`PRODUCT_RESERVED_ENV_VARS`: for example `TAVILY_API_KEY`,
-   `EXA_API_KEY`, `GEMINI_API_KEY`, `OLLAMA_API_KEY`, `ZHIPU_API_KEY`). A
-   pulled provider is inert until the user supplies a key in its own secret slot
-   or derived `<UPPER_ID>_API_KEY`; it never borrows another provider's
-   credentials. Account-scoped availability and billing overlays are never
-   accepted in public registry rows.
-
-A refused row is kept on the admitted registry with its reason
-(`AdmittedRegistry::refused`), and every offering that names it is dropped.
+Providers, their addresses, sign-in and wire formats ship with the release,
+and models come from the public model list or the bundled catalog. The model
+list cannot add a provider, endpoint, sign-in method or route owner. Saved
+`[cloud_facts]` configuration still parses, but its retired
+`channel = "registry"` and the legacy
+`https://codewhale.net/api/facts/v1/registry` URL are rejected rather than
+silently replaced with the opt-in `stable` channel; see
+[Signed cloud facts](CLOUD_FACTS.md).
 
 ---
 
@@ -495,28 +363,8 @@ crates.
 
 ## 6. Planned, not shipped yet
 
-The Engine-side single resolver, unified configured-model chain, route-derived
-facts and signed `registry.json` pull client are in tree. The cross-repository
-cutover making the Platform database the sole upstream authoring home remains
-**planned** (not deployed or active by default in this checkout):
-
-- **Platform registry database (`CW-8249`):** database registry tables on the
-  Codewhale Platform with reviewed admission and source receipts, importing the
-  Engine's catalog assets and exporting deterministic `registry.json`
-  (`codewhale.registry.v1`), while keeping account-scoped availability and
-  billing overlays outside the public export.
-- **Signed publication and snapshot sync (`CW-8253`):** the website relay
-  (`web/app/api/facts/v1/[channel]/route.ts`, serving `registry`) and publisher (`web/scripts/facts-publish.mjs`)
-  that verify and serve the `registry` channel are in tree; activating the
-  public channel row, founder signing, and a scheduled sync job that updates the
-  Engine's bundled snapshot via pull request remain gated on signing-key custody
-  and deployment authorization.
-- **Platform consumer migration:** migrating Platform API (`/v1/models`) and
-  web/account surfaces to read the same registry and deleting their separate
-  hand-edited model and capability lists. The Engine already reads account
-  `/v1/models` `codewhale.pricing` prices (`CW-8254`).
-- **Engine asset cutover (`CW-8255`):** loading the bundled `registry.json`
-  export directly at Engine build/startup and retiring the split Engine seed
-  files (`models_dev.bundled.json`, `catalog_corrections.json`,
-  `scripts/catalog/catalog_models_dev.py`) and `.github/workflows/catalog-refresh.yml`
-  once Models.dev moves behind Platform intake.
+The Platform registry cutover (`CW-8249`, `CW-8253`, `CW-8255`) described a
+signed-provider feed and is retired by #8008. The Engine keeps the single
+resolver, the unified configured-model chain and route-derived facts; models
+continue to come from the public model list and bundled assets, and provider
+routes stay compiled into the release.

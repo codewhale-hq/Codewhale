@@ -11,7 +11,7 @@ Codewhale codebase: provider IDs, config keys, auth paths, base URLs, wire
 dialects, and reasoning controls. How Codewhale stores provider and model data,
 resolves model IDs (policies, stripped prefixes, aliases, wire slugs, and custom
 base URLs), derives context windows, output limits, capabilities, and prices
-from the resolved route, and verifies signed `registry.json` updates is owned in
+from the resolved route is owned in
 one place: [Models and providers](MODELS_AND_PROVIDERS.md).
 
 DeepSeek remains the default provider, but every entry in `ProviderKind::ALL`

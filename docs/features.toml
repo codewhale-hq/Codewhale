@@ -441,7 +441,7 @@ owner = "crates/engine/src/provider_lake/list_models.rs"
 [[feature]]
 id = "model-catalog-refresh"
 name = "Model catalog refresh"
-summary = "The model picker keeps your selection while Codewhale checks for new models and verifies signed provider updates."
+summary = "The model picker keeps your selection while Codewhale checks for new models."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.3"
