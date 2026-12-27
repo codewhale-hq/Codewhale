@@ -127,6 +127,20 @@ Each model line in the text report also shows cache read, cache write and
 reasoning tokens, and the cache hit rate over the sources that report cache
 usage; a figure no source reports reads `unknown`.
 
+Each tool line in the text report also shows the truncated and spooled shares
+over executions whose output shape is known, the failure rate over executions
+with a known outcome, and the most frequent failure category. A tool with no
+recorded output shape, judged outcome or failure category prints `unknown` for
+that figure.
+
+Completed compaction lines report observed triggers, message counts, summarizer
+input and output tokens, attributable summarizer cost, and estimated history
+tokens dropped (the reduction between the audit's estimated input before and
+after). The cost comes from the frozen route pricing of the summary call and
+stays `unknown` for a currency whenever a completed summary is unpriced or its
+price is missing. Older audit records and records without before/after
+estimates keep those fields `unknown`.
+
 Coverage is explicit. A missing quote, usage receipt, tool outcome, output
 shape or recovery link is unknown, not zero. New terminal sessions save an
 explicit success or failure flag on tool results. A missing or invalid flag
@@ -140,17 +154,17 @@ are estimates of retained text, not bytes proven to have been replayed on a
 provider request. A Fleet role's usage and cost come from the saved session
 its worker's receipt links and are shown as `usage from N of M tasks`. Each
 source counts once, as the revision the per-model rows select; a session named
-by two tasks stays with the first task visited. Tasks without a linked session
-add nothing, and a currency without an authoritative price for every source
-prints `unknown`. Latest prepared-request
-components and source-linked compaction economics are unavailable where they
-were not captured. The report does not infer provider invoices or prove
-complete historical coverage.
+by two tasks stays with the first task visited. Tasks without a linked session,
+or whose session adds no countable usage, stay out of the sums and surface as
+inspection gaps. A currency without an authoritative price for every source
+prints `unknown`. Latest prepared-request components and compaction economics
+not captured by the audit remain unavailable. The report does not infer
+provider invoices or prove complete historical coverage.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
-workspace is not yet captured, so native money and model subtotals are
-unavailable for that filter, and Fleet role usage and cost stay unset; mutable
-current metadata is not used to assign a charge. Older receipt projections without reliable workspace scope are also
+workspace is not yet captured, so native money, model subtotals and compaction
+attributable cost are unavailable for that filter, and Fleet role usage and
+cost stay unset; mutable current metadata is not used to assign a charge. Older receipt projections without reliable workspace scope are also
 unavailable under this filter. Without it, those legacy receipt views remain
 separate from native subtotals and may overlap one another.
 
@@ -1450,7 +1464,8 @@ an exact promise about a provider's remaining context.
 Compaction history is available through `codewhale metrics` (or `--json`) and
 `audit.log` in the Codewhale home. Completed passes record their trigger,
 summary/pruning path, message and estimated-token counts, effective threshold,
-and summarizer token usage. Automatic refusals are recorded once per turn with
+summarizer token usage and, when the route's frozen pricing is authoritative,
+summarizer cost in USD and CNY. Automatic refusals are recorded once per turn with
 their reason. These are local diagnostics, not provider invoice totals; earlier
 artifacts are not retroactively counted. A text-mode `exec` that attempts
 compaction saves its owning session at turn completion so its recovery artifacts
