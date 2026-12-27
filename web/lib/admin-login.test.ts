@@ -38,28 +38,46 @@ describe("admin login attempt boundary", () => {
     for (let index = 0; index < 7; index++) {
       const response = await POST(request(`guess-${index}`, `192.0.2.${index}`));
       expect(response.status).toBe(index < 5 ? 303 : 429);
-      if (index >= 5) expect(response.headers.get("Retry-After")).toBe("60");
+      if (index >= 5) {
+        expect(response.headers.get("Retry-After")).toBe("60");
+        expect(response.headers.get("Location")).toBeNull();
+      }
       expect(response.headers.get("Cache-Control")).toBe("no-store");
     }
-    expect(mocks.safeEqual).toHaveBeenCalledTimes(5);
+    expect(mocks.safeEqual).toHaveBeenCalledTimes(7);
     expect(mocks.createSession).not.toHaveBeenCalled();
     expect(mocks.limit.mock.calls.map(([options]) => options.key)).toEqual(Array(7).fill("codewhale-web:admin-login"));
   });
-  it("does not parse or compare credentials after refusal", async () => {
+  it("does not let five external guesses lock out a correct credential", async () => {
+    let attempts = 0;
+    mocks.limit.mockImplementation(async () => ({ success: ++attempts <= 5 }));
+    mocks.safeEqual.mockImplementation(async (submitted: string) => submitted === STRONG_TOKEN);
+    for (let index = 0; index < 5; index++) {
+      expect((await POST(request(`guess-${index}`, `192.0.2.${index}`))).status).toBe(303);
+    }
+    expect((await POST(request("guess-5", "192.0.2.99"))).status).toBe(429);
+    const response = await POST(request(STRONG_TOKEN, "198.51.100.7"));
+    expect(response.status).toBe(303);
+    expect(response.headers.get("Location")).toBe("https://codewhale.net/en/admin");
+    expect(response.headers.get("Set-Cookie")).toContain("mt_sid=session-id");
+    expect(mocks.limit).toHaveBeenCalledTimes(6);
+    expect(mocks.createSession).toHaveBeenCalledOnce();
+  });
+  it("does not create a session after refusal", async () => {
     mocks.limit.mockResolvedValue({ success: false });
-    const req = request(STRONG_TOKEN);
-    const read = vi.spyOn(req, "text");
-    expect((await POST(req)).status).toBe(429);
-    expect(read).not.toHaveBeenCalled();
-    expect(mocks.safeEqual).not.toHaveBeenCalled();
+    expect((await POST(request("wrong"))).status).toBe(429);
+    expect(mocks.safeEqual).toHaveBeenCalledOnce();
     expect(mocks.createSession).not.toHaveBeenCalled();
+    mocks.safeEqual.mockResolvedValue(true);
+    expect((await POST(request(STRONG_TOKEN))).status).toBe(303);
+    expect(mocks.createSession).toHaveBeenCalledOnce();
   });
   it("fails closed if the binding is missing or unavailable", async () => {
     mocks.getAgentEnv.mockResolvedValueOnce({ MAINTAINER_TOKEN: STRONG_TOKEN });
     expect((await POST(request())).status).toBe(503);
     mocks.limit.mockRejectedValue(new Error("binding unavailable"));
     expect((await POST(request())).status).toBe(503);
-    expect(mocks.safeEqual).not.toHaveBeenCalled();
+    expect(mocks.safeEqual).toHaveBeenCalledTimes(2);
     expect(mocks.createSession).not.toHaveBeenCalled();
   });
   it("refuses to run with a configured token below the minimum strength", async () => {
