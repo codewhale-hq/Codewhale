@@ -131,6 +131,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
             api_tool("Run"),
             api_tool("remember"),
             api_tool("tui_help"),
+            api_tool("codewhale_info"),
         ],
         vec![api_tool("list_mcp_resources"), api_tool("mcp_server_write")],
         AppMode::Agent,
@@ -151,6 +152,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("remember"), Some(true));
     assert_eq!(defer_loading("tui_help"), Some(true));
+    assert_eq!(defer_loading("codewhale_info"), Some(true));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }

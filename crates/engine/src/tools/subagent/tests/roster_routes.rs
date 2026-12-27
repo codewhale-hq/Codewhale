@@ -544,6 +544,7 @@ async fn selected_models_reach_exact_provider_and_off_list_refuses_before_admiss
     let _env = crate::test_support::lock_test_env();
     let root = tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
+    let _openai_key = crate::test_support::EnvVarGuard::remove("OPENAI_API_KEY");
     let (client, calls, bodies, _) = delayed_chat_client(Duration::ZERO, "done").await;
     let mut config = <codewhale_runtime::config::Config as Default>::default()
         .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
@@ -668,14 +669,27 @@ async fn selected_models_reach_exact_provider_and_off_list_refuses_before_admiss
         rows["model_total_count"], 0,
         "live removal must not preserve stale choices"
     );
+    let started = tool
+        .execute(
+            json!({"type":"explore", "model":"openrouter/qwen/qwen3.7-plus", "prompt":"Say done."}),
+            &context,
+        )
+        .await
+        .unwrap();
+    let meta = started.metadata.as_ref().unwrap();
+    assert_eq!(meta["child_route"]["provider_id"], "openrouter");
+    let id = meta["agent_id"].as_str().unwrap();
+    if manager.read().await.agents[id].status == SubAgentStatus::Running {
+        manager.write().await.cancel_agent(id).unwrap();
+    }
     let error = tool
         .execute(
-            json!({"type":"explore", "model":"openrouter/qwen/qwen3.7-plus", "prompt":"Inspect."}),
+            json!({"type":"explore", "model":"openai/qwen/qwen3.7-plus", "prompt":"Inspect."}),
             &context,
         )
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("provider DeepSeek"), "{error}");
+    assert!(error.to_string().contains("has no credential"), "{error}");
 }
 
 #[tokio::test]
@@ -1461,5 +1475,116 @@ async fn profile_restrictions_bind_the_started_child() {
             .extend(extra.as_object().unwrap().clone());
         let error = tool.execute(input, &context).await.unwrap_err();
         assert!(error.to_string().contains("read"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn agent_text_states_the_provider_rule_the_spawn_enforces() {
+    let _env = crate::test_support::lock_test_env();
+    let home = tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _openrouter_key = crate::test_support::EnvVarGuard::remove("OPENROUTER_API_KEY");
+    let root = tempdir().unwrap();
+    let (client, calls, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let config = codewhale_runtime::config::Config::default()
+        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 8);
+    let context = ToolContext::new(root.path()).with_state_namespace("provider-rule-consumer");
+    let runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4-pro".into(),
+        context.clone(),
+        false,
+        None,
+        manager.clone(),
+    )
+    .with_api_config(config);
+    let tool = AgentTool::new(manager.clone(), runtime);
+    let roster = tool
+        .execute(json!({"action": "roster"}), &context)
+        .await
+        .unwrap();
+    let roster: Value = serde_json::from_str(&roster.content).unwrap();
+    let help = roster["model_help"].as_str().unwrap();
+    for part in ["exact provider/model", "credential present", "paid work"] {
+        assert!(help.contains(part), "missing {part}: {help}");
+    }
+
+    let error = tool
+        .execute(
+            json!({"action": "start", "prompt": "Read one file.", "type": "explore",
+                "model": "openrouter/tencent/hy4.1-flash"}),
+            &context,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "openrouter",
+        "has no credential",
+        "codewhale auth set --provider openrouter",
+        "codewhale_info action=providers",
+        "paid work",
+    ] {
+        assert!(error.contains(part), "missing {part}: {error}");
+    }
+
+    let error = tool
+        .execute(
+            json!({"action": "start", "prompt": "Read one file.", "type": "implement",
+                "profile": "explore"}),
+            &context,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Omit type when you pass profile."),
+        "{error}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    drop(tool);
+
+    let (client, calls, bodies, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let mut config = codewhale_runtime::config::Config::default()
+        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    let router = config
+        .provider_config_for_mut(&config.test_identity_for_kind(ProviderKind::Openrouter))
+        .unwrap();
+    router.api_key = Some("router-fixture-key".into());
+    router.base_url = Some(client.base_url().into());
+    let runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4-pro".into(),
+        context.clone(),
+        false,
+        None,
+        manager.clone(),
+    )
+    .with_api_config(config);
+    let tool = AgentTool::new(manager.clone(), runtime);
+    let started = tool
+        .execute(
+            json!({"action": "start", "prompt": "Say done.", "type": "explore",
+                "model": "openrouter/qwen/qwen3.7-plus"}),
+            &context,
+        )
+        .await
+        .unwrap();
+    let meta = started.metadata.as_ref().unwrap();
+    assert_eq!(meta["child_route"]["provider_id"], "openrouter");
+    assert_eq!(meta["child_route"]["model_id"], "qwen/qwen3.7-plus");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("credentialed other provider receives the child request");
+    assert_eq!(bodies.lock().unwrap()[0]["model"], "qwen/qwen3.7-plus");
+    let id = meta["agent_id"].as_str().unwrap();
+    let mut guard = manager.write().await;
+    if guard.agents[id].status == SubAgentStatus::Running {
+        guard.cancel_agent(id).unwrap();
     }
 }

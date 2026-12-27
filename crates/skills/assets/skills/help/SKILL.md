@@ -1,51 +1,50 @@
 ---
 name: help
-description: Route a "how do I use Codewhale" question to the installed help, config, and doctor surfaces instead of reciting a manual from memory. Explicit-only.
-invocation: explicit-only
+description: How to use Codewhale itself, including its providers, models, agent routes, commands, settings and docs.
 ---
 
 # Help
 
-## Invocation
-Explicit-only. This skill is a router, not a manual. It is deliberately kept
-out of the ambient model catalogue so it never spends prompt budget, and it
-never restates documentation that the running build already exposes.
+This skill is a router. Look the answer up on the surface that owns it, and
+quote what it says instead of answering from memory of this or another tool.
 
-## When to use
-Load it only when the user explicitly asks how to use Codewhale itself —
-a command, a setting, a keybinding, or where a feature lives.
+## Providers, models and agent routes
+Call the read-only `codewhale_info` tool. It is deferred: load it by name with
+`tools.load` or `tool_search`, or call it from an `execute_tools` program.
 
-## Non-goals
-- Do not paste a manual, a command list, or a settings table into context.
-- Do not answer from memory of another harness; Codewhale's surfaces differ.
-- Do not guess at flags, config keys, or paths. Read them, or say you did not.
+| Question | Call |
+|---|---|
+| Version, session route, Fleet, permissions, model list age | `action: "overview"` |
+| Which providers exist, and which can I use? | `action: "providers"` |
+| Who serves a model, at what price and limits, and can I route to it? | `action: "models"`, `query: "hy4.1 flash"` |
+| Which `model` or `profile` will `agent` accept? | `action: "agent_routes"` |
+| Which page documents this? | `action: "docs"`, `query: "<topic>"` |
 
-## Routing table
-Answer from the surface that owns the fact, in this order:
+From a shell, the same facts come from `codewhale auth list`,
+`codewhale models --search "<text>" --json` and `codewhale doctor --json`.
+The user can run `/fleet models` to see the selected Fleet's models.
 
-1. **Slash commands** — `/help` lists the commands this build registers;
-   `/help <command>` prints that command's usage line. This is the only
-   authoritative command list, because it is generated from the registry.
-2. **Skills** — `/skills` opens the manager, `/skills inspect` prints the
-   discovery mode, searched directories, and source paths. `/skill <name>`
-   activates one. See `docs/SKILLS.md` in a Codewhale checkout.
-3. **Configuration** — `/config` is the live settings surface. Config file
-   keys are documented in `docs/CONFIGURATION.md`; provider/model routing in
-   `docs/PROVIDERS.md`.
-4. **Keybindings** — `docs/KEYBINDINGS.md` in a checkout. There is no
-   keybinding slash command; do not invent one.
-5. **Environment problems** — `codewhale-tui doctor` reports the resolved
-   config path, provider credential presence (never values), and workspace
-   state. Prefer its output over inference.
+With no Fleet selected, `agent` accepts the session model or an exact
+`provider/model` this install can route with a credential present; selecting
+another credentialed provider can start paid work on it. A saved profile
+through `profile` (omit `type`) or `/fleet add <provider> <model>` also routes
+a child.
 
-## Working in a Codewhale checkout
-When the workspace *is* a Codewhale checkout, `docs/` is present on disk and
-the `read` tool (`path: "docs/..."`) is the right tool. Read the single most relevant file and quote
-the specific lines. Outside a checkout, `docs/` is usually absent — in that
-case rely on `/help`, `/config`, and `doctor`, and say plainly that the
-reference docs are not installed locally.
+Never read `config.toml`, the credentials folder or any other secret file to
+find providers. They can hold plaintext keys, and the surfaces above report
+which providers have a credential without showing it.
+
+## Everything else
+1. **Slash commands and keys**: `/help`, `/help <command>`, or the `tui_help`
+   tool.
+2. **Skills**: `/skills`, and `/skills inspect` for the searched folders.
+3. **Settings**: `/config`. Keys are in the configuration page.
+4. **Environment problems**: `codewhale doctor`, or `codewhale doctor --json`.
+5. **Documentation**: `codewhale_info` with `action: "docs"`, or
+   <https://codewhale.net/llms.txt> when you can fetch pages. In a Codewhale
+   checkout, read the one relevant file under `docs/`.
 
 ## Bounds
-- One surface per question. Do not sweep `docs/` looking for context.
-- If a surface disagrees with your recollection, the surface wins.
-- If nothing local answers it, say so and stop; do not invent a flag.
+- Use one surface per question, and stop when it answers.
+- When a surface disagrees with what you remember, the surface is right.
+- Do not guess a flag, key or command. If nothing above answers, say so.

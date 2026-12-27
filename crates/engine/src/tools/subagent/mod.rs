@@ -110,6 +110,7 @@ pub mod mailbox;
 mod naming;
 mod profile_limits;
 mod store;
+mod task_provider;
 #[cfg(test)]
 use store::{
     DurableSubAgentStore, MAX_SUBAGENT_STATE_BYTES, serialize_durable_store, write_json_atomic,
@@ -14922,7 +14923,7 @@ impl ToolSpec for AgentTool {
                 },
                 "model": {
                     "type": "string",
-                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no selected models, current-provider overrides remain available."
+                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no Fleet selected, an exact provider/model may name any provider this install can route with a credential present; a bare model uses the session provider, and selecting another credentialed provider can start paid work on it."
                 },
                 "model_strength": {
                     "type": "string",
@@ -14940,7 +14941,7 @@ impl ToolSpec for AgentTool {
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Working directory for this child. With worktree=true it becomes the worktree root; otherwise the child's workspace. Pass it when the parent directory holds several checkouts and the spawn names no single repository."
+                    "description": "Working directory for this child, inside the parent workspace or a managed worktree of its repository. With worktree=true it becomes the worktree root. Pass it when the parent directory holds several checkouts and the spawn names no single repository."
                 },
                 "write_roots": {
                     "type": "array",
@@ -15279,7 +15280,7 @@ impl ToolSpec for AgentTool {
                     "model_total_count": selected_models.as_ref().map_or(0, Vec::len),
                     "model_load_error": selected_models.err().map(|error| error.to_string()),
                     "model_help": if no_fleet_models {
-                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or any provider/model this session can route. Manual role and saved profile pins remain exact."
+                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or an exact provider/model this install can route with a credential present. A bare model uses the session provider. Selecting another credentialed provider can start paid work on that provider. Manual role and saved profile pins remain exact."
                     } else {
                         "Choose an exact model selector with an unpinned type. The session model is allowed for unpinned roles. Model rows describe the selected route independently of role pins. Manual role and saved profile pins remain exact."
                     },
@@ -21228,7 +21229,7 @@ fn apply_spawn_profile(
     let role = crate::fleet::worker_runtime::roster_member_agent_type(member);
     if request.agent_type_explicit && request.agent_type != role {
         return Err(ToolError::invalid_input(format!(
-            "profile '{}' implies type {}; conflicting explicit type '{}'",
+            "profile '{}' implies type {}; conflicting explicit type '{}'. Omit type when you pass profile.",
             member.id,
             role.as_str(),
             request.agent_type.as_str(),
@@ -21445,7 +21446,7 @@ fn resolve_spawn_role(request: &mut SpawnRequest) -> Result<(), ToolError> {
     };
     if request.agent_type_explicit && request.agent_type != role {
         return Err(ToolError::invalid_input(format!(
-            "profile '{}' implies type {}; conflicting explicit type '{}'",
+            "profile '{}' implies type {}; conflicting explicit type '{}'. Omit type when you pass profile.",
             profile_id,
             role.as_str(),
             request.agent_type.as_str()
@@ -21960,6 +21961,8 @@ async fn bind_spawn_model_route(
             )?),
             source: SpawnRouteSource::TaskModel,
         }
+    } else if let Some(selection) = task_provider::bind_qualified_task_provider(runtime, request)? {
+        selection
     } else if !apply_role_pins && let Some(model) = request.model.as_deref() {
         // Model rows disclose the shortlist's exact route, independently of a
         // role. Actual starts and role/profile rows always apply role pins.

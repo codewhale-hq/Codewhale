@@ -140,6 +140,7 @@ impl Engine {
             .with_git_history_tools()
             .with_read_media_tool()
             .with_skill_tools()
+            .with_codewhale_info_tool()
             .with_validation_tools()
             .with_handle_tools()
             .with_runtime_read_only_task_tools()

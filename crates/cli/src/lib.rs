@@ -4824,6 +4824,14 @@ fn auth_list_lines_with_runtime(
         let env = bound_env || provider_env_set(provider);
         let external_selected = external_oauth_selected(store, provider);
         let runtime = runtime_api_key_for(store, secrets, provider, runtime_overrides);
+        let shared_route = || {
+            let identity = store.config.builtin_provider_identity(provider).ok()?;
+            let status = codewhale_engine::provider_readiness::provider_credential_status(
+                &store.config,
+                &identity,
+            );
+            status.present.then_some(status.route_label())
+        };
         let active = if external_selected {
             "external-consent".to_string()
         } else if let Some(runtime) = runtime {
@@ -4833,7 +4841,7 @@ fn auth_list_lines_with_runtime(
                 Some(RuntimeApiKeySource::Keyring) => "store".to_string(),
                 Some(RuntimeApiKeySource::Env) => "env".to_string(),
                 None if file || keyring == Some(true) || env => "not-sent".to_string(),
-                None => "missing".to_string(),
+                None => shared_route().unwrap_or("missing").to_string(),
             }
         } else if file {
             "config".to_string()
@@ -4844,7 +4852,7 @@ fn auth_list_lines_with_runtime(
         } else if env {
             "env".to_string()
         } else {
-            "missing".to_string()
+            shared_route().unwrap_or("missing").to_string()
         };
         lines.push(format!(
             "{label:<12}  {}     {}      {}   {active}",

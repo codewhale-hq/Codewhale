@@ -385,6 +385,11 @@ fn set_status(next: ModelsDevStatus) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn reset_status_for_test() {
+    set_status(ModelsDevStatus::default());
+}
+
 fn env_truthy(name: &str) -> bool {
     std::env::var(name)
         .map(|v| {

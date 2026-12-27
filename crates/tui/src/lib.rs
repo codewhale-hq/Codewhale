@@ -1758,6 +1758,9 @@ struct ModelsArgs {
     /// Limit listing or refresh to this exact provider identity
     #[arg(long, value_name = "ID")]
     provider: Option<String>,
+    /// Search every provider's models by id or name, with price, limits and routability
+    #[arg(long, value_name = "TEXT", conflicts_with = "update")]
+    search: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -10116,6 +10119,7 @@ async fn run_models(config: &Config, args: ModelsArgs) -> Result<()> {
         config,
         args.update,
         args.provider.as_deref(),
+        args.search.as_deref(),
         args.json,
     )
     .await

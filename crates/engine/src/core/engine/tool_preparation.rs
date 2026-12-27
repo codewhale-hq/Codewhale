@@ -396,6 +396,7 @@ fn registered_resource_claims(
         | "pr_attempt_read"
         | "tasks"
         | "tui_help"
+        | "codewhale_info"
         | "handle_read"
         | "registry_sync"
         | "get_goal"

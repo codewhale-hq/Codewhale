@@ -1,7 +1,7 @@
 # MCP（外部工具服务器）
 
 > 英文原文：[MCP.md](../MCP.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 
 > 本页描述 main 候选版本的行为。最新公开发布的 CLI 见 [GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest)。基本 stdio、HTTP/SSE、直接配置的远程 OAuth 和插件 MCP 已在已发布版本中提供；与 main 候选版本的差异见下文[版本范围](#版本范围)。
 
@@ -446,7 +446,7 @@ PYTHON
 
 ### 客户端配置与服务器配置
 
-`mcp.json` 告诉客户端启动或连接哪些服务器。原生 `codewhale serve --mcp` 则从保留的旧版路径 `~/.deepseek/mcp_server.toml` 读取 `[server]` 配置，默认仅暴露 `file_read` 和 `search`。写入文件或执行命令，需要在 `expose_tools` 中列出对应工具，并显式设置 `require_approval = false`。这个 stdio 服务器没有交互式审批通道；要求审批时，写入和执行工具会被隐藏并拒绝调用。
+`mcp.json` 告诉客户端启动或连接哪些服务器。原生 `codewhale serve --mcp` 则从保留的旧版路径 `~/.deepseek/mcp_server.toml` 读取 `[server]` 配置，默认仅暴露只读的 `file_read`、`search` 和 [`codewhale_info`](TOOL_SURFACE.md)。另一个智能体可以调用 `codewhale_info` 了解此安装可用的提供商和模型。它会报告每个提供商是否有凭据，但绝不返回凭据值。这个服务器背后没有会话，因此 `overview` 返回 `session: null`，路由根据已保存的配置描述。自带 `expose_tools` 列表的服务器文件必须加入 `codewhale_info` 才会提供它，不含它的列表会隐藏该工具。写入文件或执行命令，需要在 `expose_tools` 中列出对应工具，并显式设置 `require_approval = false`。这个 stdio 服务器没有交互式审批通道；要求审批时，写入和执行工具会被隐藏并拒绝调用。
 
 ### 快速设置
 
