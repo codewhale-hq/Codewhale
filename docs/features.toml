@@ -163,7 +163,7 @@ owner = "crates/mcp"
 [[feature]]
 id = "mcp-security-hardening"
 name = "MCP security hardening"
-summary = "Project servers need approval. Codewhale filters unsafe names and metadata and limits OAuth to HTTPS or loopback."
+summary = "Project servers need approval. Unsafe names and duplicate add names are refused; OAuth is limited to HTTPS or loopback."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MCP.md#safety-notes"
