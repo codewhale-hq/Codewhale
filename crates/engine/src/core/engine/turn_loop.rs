@@ -8712,7 +8712,6 @@ fn moonshot_digit_led_wire_recovery_name(tool_name: &str) -> Option<&str> {
         .is_some_and(u8::is_ascii_digit)
         .then_some(unprefixed)
 }
-
 fn tool_execution_record(
     name: &str,
     definition: Option<&Tool>,
@@ -8727,7 +8726,6 @@ fn tool_execution_record(
         answers: None,
     }
 }
-
 fn resolve_tool_definition<'a>(
     tool_name: &mut String,
     tool_catalog: &'a [Tool],
@@ -9012,7 +9010,6 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
          wait for the user to approve or give new instructions."
     ))
 }
-
 fn active_turn_protected_start(
     messages: &[Message],
     anchor: Option<&UnansweredUserMessage>,
@@ -9026,7 +9023,6 @@ fn active_turn_protected_start(
         })
         .map_or(0, |mark| mark.index)
 }
-
 fn parse_prune_context_ops(
     input: &serde_json::Value,
 ) -> Result<Vec<crate::purge::PurgeOp>, ToolError> {

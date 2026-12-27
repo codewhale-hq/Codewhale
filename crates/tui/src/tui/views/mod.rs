@@ -8215,7 +8215,6 @@ fn format_agent_type(locale: Locale, agent_type: &FleetRole) -> Cow<'static, str
     };
     tr(locale, message_id)
 }
-
 fn format_agent_status(
     locale: Locale,
     status: &SubAgentStatus,
@@ -8267,7 +8266,6 @@ fn format_agent_status(
         ),
     }
 }
-
 fn format_subagent_shell(locale: Locale, shell: &str) -> Cow<'static, str> {
     match shell {
         "none" => tr(locale, MessageId::SubagentsShellNone),
@@ -8278,7 +8276,6 @@ fn format_subagent_shell(locale: Locale, shell: &str) -> Cow<'static, str> {
         _ => Cow::Owned(shell.to_string()),
     }
 }
-
 fn truncate_view_text(text: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -8288,7 +8285,6 @@ fn truncate_view_text(text: &str, max_chars: usize) -> String {
         None => text.to_string(),
     }
 }
-
 fn fit_config_column(text: &str, width: usize) -> String {
     codewhale_tui_kit::ui_text::pad_to_display_width(
         &codewhale_tui_kit::ui_text::truncate_line_to_width(text, width),

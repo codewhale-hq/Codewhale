@@ -445,7 +445,7 @@ done
     expect(nativeNames.length).toBeGreaterThan(0);
     expect(matrix.toolSurface.defaultActive).toEqual(nativeNames);
     const { schemas, schemaDefaults } = matrix.toolSurface;
-    const measured = [...nativeNames, "execute_tools", "tool_search", "get_goal", "update_goal", "task_shell_wait"];
+    const measured = [...nativeNames, "execute_tools", "tool_search", "get_goal", "update_goal"];
     expect(Object.keys(schemas).sort()).toEqual(measured.sort());
     for (const [name, fields] of Object.entries(schemas)) {
       const inputs = fields.map((field) => {

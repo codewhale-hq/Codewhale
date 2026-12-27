@@ -5,7 +5,6 @@ use crate::path_io::read_checked_config_file;
 use crate::provider_kind::ProviderKind;
 use crate::provider_toml::CONFIG_FILE_NAME;
 use anyhow::{Result, bail};
-use codewhale_paths::CODEWHALE_APP_DIR;
 use std::fs;
 use std::path::{Path, PathBuf};
 

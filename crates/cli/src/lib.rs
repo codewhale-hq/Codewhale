@@ -2289,9 +2289,6 @@ fn config_store_path_for_dispatch(
     cwd: &Path,
 ) -> Option<PathBuf> {
     if explicit_path.is_none() && project_bundle_scope {
-        // Project config lives at the canonical `.codewhale/config.toml`; a
-        // legacy `.deepseek/config.toml` copy is migrated there first instead
-        // of being updated in place.
         return Some(codewhale_config::migrate_project_legacy_entry(
             cwd,
             codewhale_config::CONFIG_FILE_NAME,
@@ -8044,7 +8041,6 @@ fn ensure_real_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-
 fn write_new_file(path: &Path, contents: &str) -> Result<()> {
     use std::fs::OpenOptions;
     use std::io::Write as _;
@@ -8057,7 +8053,6 @@ fn write_new_file(path: &Path, contents: &str) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
 }
-
 fn execute_review_init(args: &ReviewInitArgs, out: &mut dyn std::io::Write) -> Result<()> {
     let (yaml, secret, model) = render_review_workflow_yaml(args)?;
     if args.print {
@@ -8095,7 +8090,6 @@ fn execute_review_init(args: &ReviewInitArgs, out: &mut dyn std::io::Write) -> R
     )?;
     Ok(())
 }
-
 fn run_review_init_command(raw_args: &[String]) -> Result<()> {
     let mut argv = Vec::with_capacity(raw_args.len() + 1);
     argv.push("codewhale review init".to_string());
@@ -16021,7 +16015,6 @@ verbosity = "concise"
             "CLI startup must not obtain permission from an unreadable privacy record"
         );
     }
-
     #[test]
     fn review_init_preserves_two_job_split_and_writes_optional_guidelines() {
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -16066,7 +16059,6 @@ verbosity = "concise"
             "must refuse to overwrite existing workflow"
         );
     }
-
     #[test]
     fn review_init_print_mode_writes_no_files() {
         let dir = tempfile::TempDir::new().expect("tempdir");

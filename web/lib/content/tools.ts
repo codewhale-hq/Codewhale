@@ -37,6 +37,7 @@ export const TOOLS_COPY = {
     { name: "todo_write", detail: { en: "Replace the task list with content and status entries.", zh: "用包含内容与状态的条目替换任务列表。" } },
     { name: "create_goal · get_goal · update_goal", detail: { en: "Create, inspect and update the active goal.", zh: "创建、查看与更新当前目标。" } },
     { name: "task_shell_wait", detail: { en: "Poll or stop a background shell task by task_id.", zh: "按 task_id 轮询或停止后台 shell 任务。" } },
+    { name: "retrieve_tool_result", detail: { en: "Inspect retained tool evidence by reference with bounds.", zh: "按引用在限定范围内检查保留的工具证据。" } },
     { name: "load_skill", detail: { en: "Load a skill by exact name, or pass query to search the catalogue.", zh: "按确切名称加载技能，或传入 query 搜索技能目录。" } },
     { name: "tool_search", detail: { en: "Discover policy-allowed tools. Each child has its own search and activation cache.", zh: "发现策略允许的工具。每个子 Agent 拥有独立的搜索与激活缓存。" } },
     { name: "workflow", detail: { en: "Plan, run and inspect multi-agent phases with dependencies and completion checks.", zh: "规划、运行并查看带依赖与完成检查的多智能体阶段。" }, until: EAGER_SET_CLAIM },

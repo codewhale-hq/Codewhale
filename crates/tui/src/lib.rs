@@ -22565,7 +22565,6 @@ fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
         );
     }
 }
-
 #[test]
 fn fleet_build_cli_requires_a_run_and_keeps_snapshot_options() {
     assert!(Cli::try_parse_from(["codewhale", "fleet", "build"]).is_err());
