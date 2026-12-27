@@ -28,6 +28,7 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_stream;
+mod fleet_worker_expectation;
 mod goal_token_budget;
 mod headless_catalog;
 #[cfg(any(unix, windows))]
@@ -39,6 +40,7 @@ mod owner_bootstrap;
 mod patch_undo_batch;
 use patch_undo_batch::span_receipt;
 mod plugin_audit;
+mod plugin_expectation;
 mod plugin_index;
 mod plugin_installation;
 mod plugin_ui;
