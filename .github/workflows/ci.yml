@@ -235,6 +235,21 @@ jobs:
         # web client's event/snapshot state machine; it ran nowhere before.
         run: node --test crates/app-server/tests/runtime_web_client.test.mjs
 
+  format:
+    name: Formatting
+    needs: changes
+    if: needs.changes.outputs.scoped != 'true'
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
   plugin-conversion:
     name: Plugin conversion
     needs: changes
@@ -258,7 +273,7 @@ jobs:
 
   integrations:
     name: Integrations
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 15
     runs-on: ubuntu-24.04
@@ -387,7 +402,7 @@ jobs:
 
   safety-gate:
     name: Safety gate
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 30
     runs-on: ubuntu-24.04
@@ -449,7 +464,7 @@ jobs:
 
   lint:
     name: Lint
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     # Measured on 89ee629e with runner headroom: clippy 10 min, runtime-contract
     # budget 16 min, and persistence-backlog still running at the old 45-minute
@@ -653,7 +668,7 @@ jobs:
     # expectation that newer rustc fulfils can be unfulfilled on 1.98 and
     # fail the build there while stable stays green (#6543).
     name: MSRV check (1.98)
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 45
     runs-on: ubuntu-24.04
@@ -712,7 +727,7 @@ jobs:
     # exact revision on one hosted Ubuntu runner. Every other run executes the
     # suite through test-build, test-shard and test-suite below.
     name: Shared-process tests
-    needs: changes
+    needs: [changes, versions, format]
     if: inputs.workspace_test_mode == 'shared-process-twice' && needs.changes.outputs.scoped != 'true'
     # A cold GitHub-hosted runner spent 111 minutes compiling with no cache on
     # 2026-10-04. The limit stays a literal (release-workflows.test.js, #5496);
@@ -885,7 +900,7 @@ jobs:
   # tests plus setup. Hosted macOS is the scarce pool, so it gets three shards.
   test-ubuntu:
     name: Sharded tests (ubuntu-latest)
-    needs: changes
+    needs: [changes, versions, format]
     if: >-
       needs.changes.outputs.scoped != 'true' &&
       inputs.workspace_test_mode != 'shared-process-twice'
@@ -899,7 +914,7 @@ jobs:
 
   test-macos:
     name: Sharded tests (macos-latest)
-    needs: changes
+    needs: [changes, versions, format]
     if: >-
       needs.changes.outputs.scoped != 'true' &&
       inputs.workspace_test_mode != 'shared-process-twice'
@@ -914,7 +929,7 @@ jobs:
 
   test-windows:
     name: Sharded tests (windows-latest)
-    needs: changes
+    needs: [changes, versions, format]
     if: >-
       needs.changes.outputs.scoped != 'true' &&
       inputs.workspace_test_mode != 'shared-process-twice'
@@ -1082,7 +1097,7 @@ jobs:
     # the sharded macOS suite. Every full dispatch (main-landing issues one
     # per push to main) runs it.
     name: macOS budget and eval
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     # Cold hosted builds consumed 73 minutes before eval could start (F run
     # 37497498829). Match Test's compile allowance; RSS/eval limits stay intact.
@@ -1104,7 +1119,7 @@ jobs:
 
   npm-wrapper-smoke:
     name: npm wrapper smoke
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     # A cold Windows compile can take 42 minutes; leave room for cache save
     # after the separately bounded five-minute install/entrypoint smoke test.
@@ -1163,7 +1178,7 @@ jobs:
 
   mobile-smoke:
     name: Mobile runtime smoke
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 30
     runs-on: ubuntu-24.04
@@ -1229,7 +1244,7 @@ jobs:
   # Check documentation builds without warnings
   docs:
     name: Documentation
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 60
     runs-on: ubuntu-24.04
@@ -1262,6 +1277,6 @@ jobs:
 
   ohos:
     name: OpenHarmony
-    needs: changes
+    needs: [changes, versions, format]
     if: needs.changes.outputs.scoped != 'true'
     uses: ./.github/workflows/ohos.yml
