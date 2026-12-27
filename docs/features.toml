@@ -1238,7 +1238,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Read-only usage subtotals, per-model cache, Fleet role usage and execution diagnostics; gaps stay explicit."
+summary = "Read-only usage subtotals, per-model cache, Fleet role usage, compaction cost and tool diagnostics; gaps stay explicit."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"

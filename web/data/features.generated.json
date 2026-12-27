@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "8815e74053f97fe073cb4b407cea0bfabfa45729ceeabd48c9529545b623e863"
+    "sha256": "865cde9bf5724be74b9e2871293c435743cbec30c14f81222b549d9f4de46d01"
   },
   "features": [
     {
@@ -1682,7 +1682,7 @@
     {
       "id": "usage-statistics",
       "name": "Usage statistics",
-      "summary": "Read-only usage subtotals, per-model cache, Fleet role usage and execution diagnostics; gaps stay explicit.",
+      "summary": "Read-only usage subtotals, per-model cache, Fleet role usage, compaction cost and tool diagnostics; gaps stay explicit.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"

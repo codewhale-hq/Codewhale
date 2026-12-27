@@ -158,6 +158,8 @@ pub(super) struct CompactionPass {
     pub threshold_tokens: usize,
     pub configured_threshold_tokens: usize,
     pub usage: Usage,
+    pub cost_usd: Option<f64>,
+    pub cost_cny: Option<f64>,
     pub elapsed_ms: u64,
     pub reported_input_tokens: Option<u64>,
     pub gate_input_tokens: Option<u64>,
@@ -613,6 +615,8 @@ impl Engine {
             threshold_tokens,
             configured_threshold_tokens: threshold_tokens,
             usage: Usage::default(),
+            cost_usd: None,
+            cost_cny: None,
             elapsed_ms: elapsed_millis(audit_started),
             reported_input_tokens,
             gate_input_tokens: None,
@@ -855,6 +859,8 @@ impl Engine {
                     threshold_tokens,
                     configured_threshold_tokens: threshold_tokens,
                     usage: Usage::default(),
+                    cost_usd: None,
+                    cost_cny: None,
                     elapsed_ms: elapsed_millis(audit_started),
                     reported_input_tokens,
                     gate_input_tokens: None,
@@ -909,6 +915,8 @@ impl Engine {
             threshold_tokens,
             configured_threshold_tokens: threshold_tokens,
             usage,
+            cost_usd: None,
+            cost_cny: None,
             elapsed_ms: elapsed_millis(audit_started),
             reported_input_tokens,
             gate_input_tokens: None,
@@ -959,6 +967,7 @@ impl Engine {
             }
             _ => None,
         };
+        let compaction_cost = meter.spend.lock().known_spend_cost();
         self.session.total_usage.add(&compaction_usage);
         self.record_goal_usage_for_turn(&compaction_usage, started);
         self.session
@@ -1003,19 +1012,19 @@ impl Engine {
                     };
                     let mut pass = pass(Some(path), compaction_usage.clone());
                     pass.messages_after = Some(messages_after);
+                    pass.cost_usd = compaction_cost.0;
+                    pass.cost_cny = compaction_cost.1;
                     self.emit_compaction_completed(id.clone(), false, message, pass)
                         .await;
                 } else if self.can_replace_compaction_history(&result) {
                     let message = format!(
                         "Kept the original conversation (~{tokens_before} tokens). The summary would not save space."
                     );
-                    self.emit_compaction_completed(
-                        id.clone(),
-                        false,
-                        message,
-                        pass(Some(path), compaction_usage.clone()),
-                    )
-                    .await;
+                    let mut pass = pass(Some(path), compaction_usage.clone());
+                    pass.cost_usd = compaction_cost.0;
+                    pass.cost_cny = compaction_cost.1;
+                    self.emit_compaction_completed(id.clone(), false, message, pass)
+                        .await;
                 } else {
                     let message = "Making room skipped: the summary came back empty".to_string();
                     self.emit_compaction_failed(
@@ -1164,6 +1173,8 @@ impl Engine {
                         threshold_tokens: prepared.config.token_threshold,
                         configured_threshold_tokens: prepared.config.token_threshold,
                         usage: Usage::default(),
+                        cost_usd: None,
+                        cost_cny: None,
                         elapsed_ms: elapsed_millis(started),
                         reported_input_tokens,
                         gate_input_tokens: billed_input_tokens,
@@ -1282,6 +1293,8 @@ impl Engine {
                     threshold_tokens,
                     configured_threshold_tokens: threshold_tokens,
                     usage,
+                    cost_usd: None,
+                    cost_cny: None,
                     elapsed_ms: elapsed_millis(started),
                     reported_input_tokens,
                     gate_input_tokens: billed_input_tokens,
@@ -1312,6 +1325,7 @@ impl Engine {
             };
             drop(preparing);
             turn.add_usage(&compaction_usage);
+            let compaction_cost = meter.spend.lock().known_spend_cost();
             self.session
                 .total_usage
                 .absorb_compaction_spend(&mut meter.spend.lock());
@@ -1369,6 +1383,8 @@ impl Engine {
                         };
                         let mut pass = pass(Some(path), compaction_usage.clone());
                         pass.messages_after = Some(auto_messages_after);
+                        pass.cost_usd = compaction_cost.0;
+                        pass.cost_cny = compaction_cost.1;
                         self.emit_compaction_completed(compaction_id.clone(), true, status, pass)
                             .await;
                     } else {
@@ -1530,6 +1546,8 @@ impl Engine {
                     threshold_tokens,
                     configured_threshold_tokens: threshold_tokens,
                     usage: Usage::default(),
+                    cost_usd: None,
+                    cost_cny: None,
                     elapsed_ms: elapsed_millis(audit_started),
                     reported_input_tokens,
                     gate_input_tokens: None,
@@ -1581,6 +1599,8 @@ impl Engine {
             threshold_tokens,
             configured_threshold_tokens,
             usage,
+            cost_usd: None,
+            cost_cny: None,
             elapsed_ms: elapsed_millis(started),
             reported_input_tokens,
             gate_input_tokens,
@@ -1635,6 +1655,7 @@ impl Engine {
         };
         drop(preparing);
         turn.add_usage(&compaction_usage);
+        let compaction_cost = meter.spend.lock().known_spend_cost();
         self.session
             .total_usage
             .absorb_compaction_spend(&mut meter.spend.lock());
@@ -1727,6 +1748,8 @@ impl Engine {
             }
             let mut pass = pass(Some(path), compaction_usage.clone());
             pass.messages_after = Some(after_count);
+            pass.cost_usd = compaction_cost.0;
+            pass.cost_cny = compaction_cost.1;
             self.emit_compaction_completed(id.clone(), true, details.clone(), pass)
                 .await;
             let _ = self.send_event(Event::status(details)).await;
@@ -1810,6 +1833,8 @@ fn compaction_audit_details(
         "threshold_tokens": pass.threshold_tokens,
         "configured_threshold_tokens": pass.configured_threshold_tokens,
         "summarizer_usage": &pass.usage,
+        "summarizer_cost_usd": pass.cost_usd,
+        "summarizer_cost_cny": pass.cost_cny,
         "reduction_ratio": reduction_ratio,
         "elapsed_ms": pass.elapsed_ms,
         "reported_input_tokens": pass.reported_input_tokens,

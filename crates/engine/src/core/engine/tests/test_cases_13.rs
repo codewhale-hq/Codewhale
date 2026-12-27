@@ -878,6 +878,8 @@ async fn compaction_completed_reports_complete_post_input_tokens() {
                     output_tokens: 15,
                     ..Default::default()
                 },
+                cost_usd: Some(0.25),
+                cost_cny: Some(1.75),
                 elapsed_ms: 42,
                 reported_input_tokens: Some(8_500),
                 gate_input_tokens: None,
@@ -917,6 +919,8 @@ async fn compaction_completed_reports_complete_post_input_tokens() {
     assert_eq!(details["threshold_tokens"], 8000);
     assert_eq!(details["configured_threshold_tokens"], 8000);
     assert_eq!(details["summarizer_usage"]["input_tokens"], 120);
+    assert_eq!(details["summarizer_cost_usd"], 0.25);
+    assert_eq!(details["summarizer_cost_cny"], 1.75);
     assert_eq!(details["trigger"], "manual");
     assert_eq!(details["path"], "summary");
     assert_eq!(details["outcome"], "success");
