@@ -10422,6 +10422,24 @@ pub fn init_config(path: &Path, force: bool) -> Result<McpWriteStatus> {
     })
 }
 
+/// Refuse `add` when the global config already has this name, so its
+/// hand-written env, headers, tool filters and enabled state are never lost.
+/// Called inside the `mutate_config` closure so the check and the write happen
+/// in one transaction.
+pub fn ensure_server_name_available(
+    cfg: &McpConfig,
+    path: &Path,
+    name: &str,
+) -> Result<()> {
+    if cfg.servers.contains_key(name) {
+        anyhow::bail!(
+            "MCP server '{name}' already exists in {}. Edit its entry in that config file instead of adding it again.",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn add_server_config(
     path: &Path,
     name: String,
@@ -10436,6 +10454,7 @@ pub fn add_server_config(
     validate_mcp_transport(transport.as_deref())?;
     ensure_server_name(&name, false)?;
     mutate_config(path, None, |cfg| {
+        ensure_server_name_available(cfg, path, &name)?;
         cfg.servers.insert(
             name,
             McpServerConfig {
