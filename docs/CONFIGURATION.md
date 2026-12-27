@@ -423,7 +423,12 @@ prefer `AGENTS.md` + `.codewhale/constitution.json` above.
 Default config path:
 
 - `~/.codewhale/config.toml`
-- Legacy fallback: `~/.deepseek/config.toml`
+
+The one-time startup migration moves a legacy `~/.deepseek/config.toml` into
+that canonical path (see [LEGACY_PATHS.md](LEGACY_PATHS.md)). The same migration
+moves legacy `~/.deepseek/mcp_server.toml` (stdio MCP server settings) and
+`~/.deepseek/execpolicy.toml` (shell execpolicy rules) to their canonical homes
+`~/.codewhale/mcp_server.toml` and `~/.codewhale/execpolicy.toml`.
 
 Overrides:
 
@@ -484,10 +489,11 @@ project-level `allow_shell = false` can still tighten the session; project-level
 
 When the TUI starts in a workspace that contains a regular-file
 `<workspace>/.codewhale/config.toml`, the safe values declared in that file are
-merged on top of the global config. Legacy
-`<workspace>/.deepseek/config.toml` files are still read when the Codewhale path
-is absent. Symlinked project config files are rejected. This lets a repo suggest
-a model or tighten local safety posture without touching the user's
+merged on top of the global config. A legacy
+`<workspace>/.deepseek/config.toml` is migrated to the canonical project path
+once before reading; reads never fall back to the legacy file. Symlinked
+project config files are rejected. This lets a repo suggest a model or tighten
+local safety posture without touching the user's
 `~/.codewhale/config.toml`. Pass `--no-project-config` to skip the overlay for
 one launch.
 
@@ -527,8 +533,8 @@ The consolidated `codewhale` runtime uses `~/.codewhale/config.toml` for
 provider and model settings. `codewhale auth set --provider deepseek` saves
 the key in the local secret store (a private file under `~/.codewhale/secrets/`
 by default; the OS keychain is an explicit option), rather than writing it
-into that config file. Legacy `~/.deepseek/config.toml` is migrated on first
-launch when needed. `codewhale --model deepseek-v4-flash` is forwarded to the
+into that config file. A legacy `~/.deepseek/config.toml` is moved into
+`~/.codewhale/` by the first startup migration when needed. `codewhale --model deepseek-v4-flash` is forwarded to the
 TUI as `CODEWHALE_MODEL`. With `--agent`, `--model` names one of that agent's
 own models and leaves your provider settings alone. The dispatcher no longer writes `DEEPSEEK_*` twins;
 a value you set yourself remains a legacy alias when its `CODEWHALE_*`
@@ -688,8 +694,9 @@ For the active provider, the runtime resolves the API key in this exact order
    with no credential; every other route fails with provider-specific setup
    guidance.
 
-Legacy compatibility: `~/.deepseek/config.toml` is migrated into
-`~/.codewhale/config.toml` on first launch, `DEEPSEEK_*` environment
+Legacy compatibility: the startup migration moves a legacy
+`~/.deepseek/` tree into `~/.codewhale/` once and preserves any primary data it
+finds; normal reads use only `~/.codewhale/` afterwards. `DEEPSEEK_*` environment
 variables remain accepted aliases for the `CODEWHALE_*` forms, and
 `DEEPSEEK_SECRET_BACKEND` is the legacy alias for `CODEWHALE_SECRET_BACKEND`.
 
@@ -1765,8 +1772,8 @@ the `CODEWHALE_*` value wins.
 - `CODEWHALE_REQUIREMENTS_PATH`
 - `CODEWHALE_MAX_SUBAGENTS` (clamped to `1..=128`)
 - `CODEWHALE_TASKS_DIR` (runtime task queue/artifact storage, default
-  `~/.codewhale/tasks`, with legacy `~/.deepseek/tasks` fallback when only the
-  legacy directory exists)
+  `~/.codewhale/tasks`; startup migration moves a legacy `~/.deepseek/tasks`
+  directory into the canonical root)
 - `CODEWHALE_RUNTIME_DIR` (override the runtime thread store root). Interactive
   sessions default to `$CODEWHALE_HOME/sessions/<session-id>/runtime` so each
   Codewhale process owns its own store (#5630). The store is single-owner: a
@@ -1783,8 +1790,8 @@ the `CODEWHALE_*` value wins.
   and by TUI startup update checks when `[update].update_uri` is not set, or as
   a fallback when that configured URI cannot be fetched)
 - `CODEWHALE_AUTOMATIONS_DIR` (override the automations storage directory; uses
-  `~/.codewhale/automations` by default, with legacy `~/.deepseek/automations`
-  fallback when only the legacy directory exists)
+  `~/.codewhale/automations` by default; startup migration moves a legacy
+  `~/.deepseek/automations` directory into the canonical root)
 - `NO_ANIMATIONS` (`1|true|yes|on` forces `low_motion = true` and
   `fancy_animations = false` at startup, regardless of the saved
   settings; see [`docs/ACCESSIBILITY.md`](./ACCESSIBILITY.md)).
@@ -1819,9 +1826,10 @@ Rules:
   notice. Missing and empty files are skipped with a notice so a stale entry
   doesn't fail the launch.
 - Only user-owned config, profiles, and managed config may set this array.
-  Project config (`<workspace>/.codewhale/config.toml`, or legacy
-  `<workspace>/.deepseek/config.toml`) ignores `instructions` so a cloned repo
-  cannot choose arbitrary local files to place into the prompt.
+  Project config (`<workspace>/.codewhale/config.toml`; a legacy
+  `<workspace>/.deepseek/config.toml` is migrated there before reading) ignores
+  `instructions` so a cloned repo cannot choose arbitrary local files to place
+  into the prompt.
 
 ### Instruction budget (`[instruction_budget]`, #6526)
 
@@ -1829,8 +1837,8 @@ Standing instruction files are assembled into two independent scopes and
 budgeted in **estimated tokens** — the same conservative estimator `/context`
 uses, never a `bytes/4` shortcut, which underestimates Cyrillic by 30–50%.
 
-- **global** — `~/.codewhale/AGENTS.md` (or the `.agents`/`.deepseek`
-  fallbacks), the global `instructions.md` fallbacks, `~/.claude/CLAUDE.md`
+- **global** — `~/.codewhale/AGENTS.md` (or the `.agents`
+  fallback), the global `instructions.md` fallback, `~/.claude/CLAUDE.md`
   as a last resort when `claude_fallback` is on, and the
   `instructions = [...]` array.
 - **project** — the repository-root → workspace `AGENTS.md` chain, co-read
@@ -2291,8 +2299,10 @@ reserve Ctrl+S for Save, so Ctrl+G is the portable default.
 codewhale also stores user preferences in:
 
 - `~/.codewhale/settings.toml` on new installs
-- `~/.deepseek/settings.toml` or the legacy platform config-dir
-  `deepseek/settings.toml` when an existing settings file is present
+- the legacy platform config-dir `deepseek/settings.toml` when that file is
+  present; it is migrated into the canonical path on first load
+- a legacy `~/.deepseek/settings.toml` is moved by the one-time startup
+  migration; settings loading does not read the legacy root directly
 
 Notable settings include `auto_compact`, which uses a model-aware default-on
 policy for known context windows up to the 1M-token V4 class. Automatic
@@ -2895,8 +2905,7 @@ deferred follow-up.
   user config, profiles, and managed config replace the whole list; project
   overlays cannot change hotbar bindings. Setup or wizard flows that persist
   hotbar bindings write this same schema to the resolved `~/.codewhale/config.toml`
-  path, preserving legacy `~/.deepseek/config.toml` only when that fallback file
-  is already the active config.
+  path.
 
   ```toml
   [[hotbar]]
@@ -3131,9 +3140,9 @@ deferred follow-up.
 - `[verifier].enabled` (bool, default `false`): enables automatic
   claim-of-done verifier preview once that runtime trigger is active. The
   manual `run_verifiers` tool is still available when this is false.
-- `mcp_config_path` (string, optional): defaults to `~/.codewhale/mcp.json`, with
-  legacy `~/.deepseek/mcp.json` fallback when the Codewhale path is absent.
-  Custom paths must be absolute; a relative value falls back to the user-global
+- `mcp_config_path` (string, optional): defaults to `~/.codewhale/mcp.json`;
+  startup migration moves a legacy `~/.deepseek/mcp.json` into the canonical
+  home. Custom paths must be absolute; a relative value falls back to the user-global
   path so changing the launch directory cannot silently change the MCP pool.
   It is visible in `/config` and can be changed from the TUI. The new path is
   used immediately by `/mcp`; run `/mcp reload` to rebuild the model-visible
@@ -3156,9 +3165,9 @@ deferred follow-up.
   - `[snapshots].enabled` (bool, default `true`)
   - `[snapshots].max_age_days` (int, default `7`)
   - snapshots live under
-    `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git`, with legacy
-    `~/.deepseek/snapshots/...` fallback when only the legacy state exists, and
-    never use the workspace's own `.git` directory
+    `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git` (startup
+    migration moves a legacy `~/.deepseek/snapshots` tree into the canonical
+    root), and never use the workspace's own `.git` directory
 - `context.*` (optional):
   - `[context].project_pack` (bool, default `false`): include a deterministic
     project context pack (a large pretty-printed directory listing) in the
@@ -3365,8 +3374,8 @@ HTTP-request backoff schedule independently of stream-level budgets.
 ### Workspace notes
 
 `/note` manages a simple notes file in the current workspace at
-`.codewhale/notes.md` (legacy `.deepseek/notes.md` is the fallback path when
-no `.codewhale/notes.md` exists yet).
+`.codewhale/notes.md`. An existing legacy `.deepseek/notes.md` is copied there
+once on access; new writes never target `.deepseek`.
 Existing `/note <text>` usage still appends a note.
 The management forms are:
 
@@ -4325,8 +4334,12 @@ codewhale supports a policy layering model:
 3. requirements validation (if present)
 
 By default on Unix:
-- managed config: `/etc/deepseek/managed_config.toml`
-- requirements: `/etc/deepseek/requirements.toml`
+- managed config: `/etc/codewhale/managed_config.toml`
+- requirements: `/etc/codewhale/requirements.toml`
+
+On Windows the default directory is `%ProgramData%\Codewhale`. Legacy
+`/etc/deepseek/` files are not read; administrators move them to the canonical
+directory.
 
 Requirements file shape:
 

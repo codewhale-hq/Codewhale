@@ -67,36 +67,25 @@ pub(crate) fn ensure_safe_state_subdir(subdir: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a state subdirectory, preferring the CodeWhale root if
-/// it already exists, otherwise falling back to the legacy root.
+/// Resolve a state subdirectory under the canonical CodeWhale root.
 ///
-/// This is the read-path resolver: it returns the primary path when
-/// migration has occurred or on a fresh install, but keeps reading
-/// from the legacy path for users who haven't migrated yet.
+/// Startup migrates legacy `~/.deepseek` state into the primary root, so read
+/// paths never fall back to the legacy tree.
 pub fn resolve_state_dir(subdir: &str) -> Result<PathBuf> {
     ensure_safe_state_subdir(subdir)?;
-    let explicit_codewhale_home = codewhale_home_is_explicit();
-    let primary = codewhale_home()?.join(subdir);
-    if explicit_codewhale_home || primary.exists() {
-        return Ok(primary);
-    }
-    let legacy = legacy_deepseek_home()?.join(subdir);
-    if legacy.exists() {
-        return Ok(legacy);
-    }
-    // Neither exists — return primary for first-write creation.
-    Ok(primary)
+    Ok(codewhale_home()?.join(subdir))
 }
 
 /// Ensure a state subdirectory exists under the primary CodeWhale root,
 /// creating it if necessary. This is the write-path resolver.
 ///
-/// On the first creation of a real subdirectory (not the root sentinel `"."`),
-/// if a legacy `~/.deepseek/<subdir>` exists but the primary
+/// Normal startups migrate the whole legacy home once
+/// (`migrate_legacy_home_once`). Direct and headless callers that reach a
+/// subdirectory without that startup hook still get on-demand relocation: if a
+/// legacy `~/.deepseek/<subdir>` exists but the primary
 /// `~/.codewhale/<subdir>` does not, the legacy directory is relocated into
 /// the primary location so the user keeps their data and the legacy tree
-/// stops growing (#3240). After migration, [`resolve_state_dir`] finds the
-/// data in the primary location; the read resolver itself is unchanged.
+/// stops growing (#3240).
 pub fn ensure_state_dir(subdir: &str) -> Result<PathBuf> {
     let (dir, migration) = ensure_state_dir_with_migration(subdir)?;
     if let Some(migration) = migration {
@@ -156,8 +145,8 @@ pub fn ensure_state_dir_with_migration(subdir: &str) -> Result<(PathBuf, Option<
             LegacyStateMigration::NotNeeded => None,
             LegacyStateMigration::Migrated(migration) => Some(migration),
             // Creating an empty primary here would make it authoritative and
-            // hide the legacy data for good. Keep using the legacy directory
-            // (the read resolver does the same) and retry on the next call.
+            // hide the legacy data for good. Keep this write on the legacy
+            // directory and retry the migration on the next call.
             LegacyStateMigration::Failed { legacy } => return Ok((legacy, None)),
         }
     };
@@ -179,19 +168,38 @@ pub(crate) enum LegacyStateMigration {
 /// One-time relocation of a legacy `~/.deepseek/<subdir>` state directory into
 /// the primary `~/.codewhale/<subdir>` location (#3240). No-op once the primary
 /// exists, for the root sentinel `"."` (a whole-tree move is owned by the
-/// config-file migration), or when no legacy directory is present.
+/// startup migration in [`crate::legacy_migration`]), when the legacy entry is
+/// missing or linked, or when no legacy directory is present.
 pub(crate) fn migrate_legacy_state_dir(
     primary: &Path,
     subdir: &str,
 ) -> Result<LegacyStateMigration> {
-    if primary.exists() || subdir == "." || subdir.is_empty() {
+    if std::fs::symlink_metadata(primary).is_ok() || subdir == "." || subdir.is_empty() {
         return Ok(LegacyStateMigration::NotNeeded);
     }
     let legacy = match legacy_deepseek_home() {
         Ok(home) => home.join(subdir),
         Err(_) => return Ok(LegacyStateMigration::NotNeeded),
     };
-    if !legacy.exists() {
+    let legacy_metadata = match std::fs::symlink_metadata(&legacy) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LegacyStateMigration::NotNeeded);
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", legacy.display()));
+        }
+    };
+    let legacy_kind = legacy_metadata.file_type();
+    if legacy_kind.is_symlink() {
+        tracing::warn!(
+            target: "config::migration",
+            "Leaving linked legacy state directory {} for manual review",
+            legacy.display()
+        );
+        return Ok(LegacyStateMigration::NotNeeded);
+    }
+    if !legacy_kind.is_dir() {
         return Ok(LegacyStateMigration::NotNeeded);
     }
     // The primary's parent (the ~/.codewhale root) must exist for the rename.
@@ -306,24 +314,23 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
             })?;
         }
     }
+    if let Ok(metadata) = std::fs::symlink_metadata(src) {
+        let _ = std::fs::set_permissions(dst, metadata.permissions());
+    }
     Ok(())
 }
 
-/// Resolve a project-local state subdirectory, preferring `.codewhale/`
-/// when it exists, falling back to `.deepseek/` for legacy projects.
+/// Resolve a project-local state subdirectory under `.codewhale/`.
 ///
-/// Returns `(true, path)` when the primary `.codewhale/` path is used,
-/// `(false, path)` for the legacy fallback. The boolean helps callers
-/// emit a deprecation notice on legacy paths.
+/// Project-local legacy `.deepseek` copies are migrated explicitly with
+/// [`crate::legacy_migration::migrate_project_legacy_entry`]; reads never fall
+/// back to the legacy project directory. The boolean is retained for callers
+/// that historically distinguished primary from fallback paths and is always
+/// `true`.
 pub fn resolve_project_state_dir(workspace: &Path, subdir: &str) -> Result<(bool, PathBuf)> {
     ensure_safe_state_subdir(subdir)?;
     let workspace = normalize_project_workspace(workspace)?;
-    let primary = workspace.join(CODEWHALE_APP_DIR).join(subdir);
-    if primary.exists() {
-        return Ok((true, primary));
-    }
-    let legacy = workspace.join(LEGACY_APP_DIR).join(subdir);
-    Ok((false, legacy))
+    Ok((true, workspace.join(CODEWHALE_APP_DIR).join(subdir)))
 }
 
 pub fn resolve_config_path(explicit: Option<PathBuf>) -> Result<PathBuf> {

@@ -32,8 +32,9 @@ codewhale
 
 你现有的 `~/.deepseek/config.toml`、`~/.deepseek/sessions/`、
 `~/.deepseek/skills/`、`~/.deepseek/tasks/` 和 `~/.deepseek/mcp.json` 不会被删除。
-新版 Codewhale 优先使用 `~/.codewhale/`；迁移期间，旧的 `~/.deepseek/` 状态
-仍会被读取，用作回退。现有的 `DEEPSEEK_*` 环境变量继续有效。
+自 v0.10.6 起，首次正常启动会把旧 `~/.deepseek/` 状态一次性迁移到 `~/.codewhale/`
+并告知你移动了什么；此后的正常读取只使用 `~/.codewhale/`。现有的 `DEEPSEEK_*`
+环境变量继续有效。
 
 ## 改了名字的部分
 
@@ -47,9 +48,10 @@ codewhale
 
 ## 本地状态的变化
 
-新安装会把产品自己的状态写到 `~/.codewhale/` 下。迁移期间，现有的 `~/.deepseek/`
-配置、会话、技能、任务、MCP 配置、记忆和笔记，仍会被读取，用作旧版回退。
-Codewhale 从不自动删除旧目录。
+新安装会把产品自己的状态写到 `~/.codewhale/` 下。自 v0.10.6 起，首次正常启动会
+把旧 `~/.deepseek/` 的配置、会话、任务、MCP 配置和其他状态一次性迁移到
+`~/.codewhale/`，并告知你移动了什么；此后的正常读取只使用 `~/.codewhale/`。
+`skills` 目录保留作为兼容发现。Codewhale 从不自动删除旧目录。
 
 ## 没有改的部分
 
@@ -85,8 +87,9 @@ v0.8.x 版本都提供了**弃用 shim**：
 - 一个 `deepseek-tui` 二进制文件：对 `codewhale-tui` 做同样的事。
 - 旧的 `deepseek-tui` npm 包已弃用，不再接收新版本。请改用 `codewhale` npm 包。
 
-这些二进制 shim 会在 **v0.9.0** 中移除。DeepSeek 提供商支持、模型 ID、
-`DEEPSEEK_*` 环境变量，以及旧的 `~/.deepseek/` 状态回退，都仍然受支持。
+这些二进制 shim 会在 **v0.9.0** 中移除。DeepSeek 提供商支持、模型 ID 和
+`DEEPSEEK_*` 环境变量仍然受支持；旧 `~/.deepseek/` 状态会在启动时一次性迁移到
+`~/.codewhale/`。
 
 ## 实际迁移
 
@@ -162,30 +165,33 @@ tap 的 GitHub 仓库在改名为 `Hmbown/homebrew-codewhale` 之前仍是
 
 改个二进制文件名，不需要从头再来：
 
-- **配置**：首次启动时，如果 `~/.codewhale/config.toml` 还不存在，Codewhale 会把
-  `~/.deepseek/config.toml` 复制过去。它绝不会覆盖较新的 Codewhale 配置。
+- **配置**：首次启动时，如果 `~/.codewhale/config.toml` 还不存在，启动迁移会把
+  `~/.deepseek/config.toml` 移动到那里。它绝不会覆盖较新的 Codewhale 配置。
   你可以用 `codewhale doctor` 查看当前生效的路径。
-- **会话与任务**：受管状态优先从 `~/.codewhale/...` 读取；只有旧目录存在时，
-  才用 `~/.deepseek/...` 作为旧版回退。已保存的会话仍会出现在
-  `codewhale sessions` 和 TUI 的恢复选择器里。
-- **技能**：Codewhale 先发现工作区技能，再发现全局技能；全局技能的范围既有
-  `~/.codewhale/skills`，也有旧的 `~/.deepseek/skills`。已含 `SKILL.md` 的
-  现有技能目录不用重写。
-- **MCP 配置**：默认路径是 `~/.codewhale/mcp.json`。如果该文件不存在，
-  Codewhale 仍会读取旧的 `~/.deepseek/mcp.json`。要使用自定义 MCP 配置文件，
-  请在 `config.toml` 里设置 `mcp_config_path`，或设置 `DEEPSEEK_MCP_CONFIG`。
+- **会话与任务**：启动迁移会把 `~/.deepseek/` 条目移动到 `~/.codewhale/...`；
+  目标已存在时，只复制目录中缺失的条目，不覆盖主目录数据。部分失败会在下次启动
+  时重试。已保存的会话仍会出现在 `codewhale sessions` 和 TUI 的恢复选择器里。
+- **技能**：Codewhale 先发现工作区技能，再发现全局技能；全局范围既有
+  `~/.codewhale/skills`，也有兼容的 `~/.deepseek/skills`（主目录迁移会保留
+  `skills` 目录）。已含 `SKILL.md` 的现有技能目录不用重写。
+- **MCP 配置**：默认路径是 `~/.codewhale/mcp.json`；启动迁移会把
+  `~/.deepseek/mcp.json` 移到这里。`~/.codewhale/mcp_server.toml` 保存 stdio
+  服务器设置，`~/.codewhale/execpolicy.toml` 保存 shell execpolicy 规则；
+  它们的旧文件随同一次迁移移动。要使用自定义 MCP 配置文件，请在
+  `config.toml` 里设置 `mcp_config_path`，或设置 `CODEWHALE_MCP_CONFIG`。
 - **手动安装二进制文件**：把当前的两个命令文件一起放进 `PATH`：`codewhale` 和
   `codew`。Windows 上推荐放在用户本地目录
   `%LOCALAPPDATA%\Programs\CodeWhale\bin`。类 Unix 系统上，任何用户可写的
   `PATH` 目录都可以，只要两个命令都在。不要把仅作兼容用的 `codewhale-tui-*`
   发布文件名装成第三个命令。
 - **指定的工作目录**：在项目目录里运行 `codewhale`，或用特定工作区路径启动它，
-  都不会移动项目文件。Codewhale 先读 `<workspace>/.codewhale/config.toml`，
-  新路径不存在时回退到旧的 `<workspace>/.deepseek/config.toml`。
+  都不会移动项目文件。Codewhale 会在读取前把旧的
+  `<workspace>/.deepseek/config.toml` 一次性迁移到
+  `<workspace>/.codewhale/config.toml`；读取不再回退到旧项目文件。
 
-如果 `~/.codewhale/...` 和 `~/.deepseek/...` 两份都存在，以 Codewhale 路径为准。
-先保留旧目录，直到你确认 `codewhale doctor`、`codewhale sessions` 和你预期的技能
-显示的都是同一份状态。
+如果 `~/.codewhale/...` 和 `~/.deepseek/...` 两份都存在，以 Codewhale 路径为准，
+旧副本保留供检查。先保留旧目录，直到你确认 `codewhale doctor`、
+`codewhale sessions` 和你预期的技能显示的都是同一份状态。
 
 ### 升级后会话看起来不见了
 
@@ -198,15 +204,15 @@ tap 的 GitHub 仓库在改名为 `Hmbown/homebrew-codewhale` 之前仍是
 如果 doctor 列出了可恢复的文件名：
 
 1. 备份两个会话目录（如果存在），并关闭其他 Codewhale 进程。
-2. 运行 `codewhale sessions`。这会调用现有的增量迁移：只补上目标端缺的文件，
+2. 运行 `codewhale sessions`。如果启动迁移尚未完成，它只会补上目标端缺的文件，
    绝不覆盖 `~/.codewhale/sessions/` 下已存在的文件；会跳过 checkpoint 内部文件；
    所有旧文件原样留在原地。
 3. 重新运行 `codewhale doctor`，再用 `codewhale sessions` 确认会话已经出现。
    如果列表里仍有文件名，请保留两份备份，并报告列出的源文件名/目标文件名，
    但不要分享聊天内容。
 
-显式设置 `CODEWHALE_HOME` 会有意隔离该 home，并让环境里的默认
-`~/.deepseek` 回退失效。这种模式下，doctor 不会去检查那个默认的旧 home。
+显式设置 `CODEWHALE_HOME` 会有意隔离该 home，并同时禁用环境里的默认
+`~/.deepseek` 回退与启动迁移。这种模式下，doctor 不会去检查那个默认的旧 home。
 如果想诊断默认 home，又不想动隔离出来的那个 home，请另开一个 shell，
 确保 `CODEWHALE_HOME` 未设置，再运行 `codewhale doctor`。
 
@@ -215,8 +221,8 @@ tap 的 GitHub 仓库在改名为 `Hmbown/homebrew-codewhale` 之前仍是
 Codewhale 是同一个终端编码智能体的新名字：更短，也更贴合终端习惯。它同时指向
 更长期的产品方向——一个面向开源与开放权重编码模型的智能体终端；项目起步时的提供商
 DeepSeek，与其他每个提供商一样仍是一等公民。项目名、命令名、包名、发布资产、
-Docker 镜像和 CNB 镜像都改成了 Codewhale；官方的 DeepSeek 提供商、模型 ID、
-环境变量和 `~/.deepseek/` 配置入口仍是一等公民。
+Docker 镜像和 CNB 镜像都改成了 Codewhale；官方的 DeepSeek 提供商、模型 ID 和环境变量
+仍然保留。
 
 ## 报告改名相关的问题
 

@@ -7,7 +7,6 @@
 //! - `.claude/instructions.md` - Claude-style hidden instructions (compat)
 //! - `CLAUDE.md` - Claude-style instructions (compat)
 //! - `.codewhale/instructions.md` - Hidden instructions file (compat)
-//! - `.deepseek/instructions.md` - Hidden instructions file (legacy)
 //!
 //! Codewhale-specific repo authority/prioritization policy lives separately in
 //! `.codewhale/constitution.json` and is rendered as its own higher-authority
@@ -57,7 +56,6 @@ const PROJECT_CONTEXT_FILES: &[&str] = &[
     ".claude/instructions.md",
     "CLAUDE.md",
     ".codewhale/instructions.md",
-    ".deepseek/instructions.md",
 ];
 
 /// A foreign agent's instruction format. These are read only when the user
@@ -256,11 +254,7 @@ fn context_files_for(imports: &ForeignInstructionImports) -> Vec<&'static str> {
     // never outrank .codewhale/instructions.md the way the old flat list let
     // it. Only an enabled import adds a foreign candidate here; the source
     // listing adds the opt-in `claude_fallback` candidates itself.
-    let mut files: Vec<&'static str> = vec![
-        "AGENTS.md",
-        ".codewhale/instructions.md",
-        ".deepseek/instructions.md",
-    ];
+    let mut files: Vec<&'static str> = vec!["AGENTS.md", ".codewhale/instructions.md"];
     for format in ForeignInstructionFormat::ALL {
         if imports.is_enabled(*format) {
             files.extend(format.context_files());
@@ -370,20 +364,16 @@ const WHALE_IGNORED_WARNING: &str = "WHALE.md is ignored; move project instructi
 /// User-level project instructions loaded as a fallback when the workspace and
 /// its parents do not define project context. Any global AGENTS.md takes
 /// priority over a global instructions.md (#3012). Within each file name,
-/// `.codewhale/` takes priority over vendor-neutral `.agents/`, which takes
-/// priority over legacy `.deepseek/`. Global `WHALE.md` files are ignored and
-/// reported as migration-only diagnostics.
+/// `.codewhale/` takes priority over vendor-neutral `.agents/`. Global
+/// `WHALE.md` files are ignored and reported as migration-only diagnostics.
 const GLOBAL_AGENTS_RELATIVE_PATH: &[&str] = &[".codewhale", "AGENTS.md"];
 const GLOBAL_AGENTS_VENDOR_NEUTRAL_PATH: &[&str] = &[".agents", "AGENTS.md"];
-const GLOBAL_AGENTS_LEGACY_PATH: &[&str] = &[".deepseek", "AGENTS.md"];
 const GLOBAL_WHALE_RELATIVE_PATH: &[&str] = &[".codewhale", "WHALE.md"];
 const GLOBAL_WHALE_VENDOR_NEUTRAL_PATH: &[&str] = &[".agents", "WHALE.md"];
-const GLOBAL_WHALE_LEGACY_PATH: &[&str] = &[".deepseek", "WHALE.md"];
 /// Global `instructions.md` (#3012): auto-loaded as a fallback context layer,
 /// ranked below AGENTS.md, mirroring the project-level precedence.
 const GLOBAL_INSTRUCTIONS_RELATIVE_PATH: &[&str] = &[".codewhale", "instructions.md"];
 const GLOBAL_INSTRUCTIONS_VENDOR_NEUTRAL_PATH: &[&str] = &[".agents", "instructions.md"];
-const GLOBAL_INSTRUCTIONS_LEGACY_PATH: &[&str] = &[".deepseek", "instructions.md"];
 
 /// Maximum number of rule files loaded per rules directory.
 ///
@@ -839,6 +829,7 @@ pub fn load_project_context_with_imports(
     imports: &ForeignInstructionImports,
 ) -> ProjectContext {
     let mut ctx = ProjectContext::empty(workspace.to_path_buf());
+    let _ = codewhale_config::migrate_project_legacy_entry(workspace, "instructions.md");
     let label_root = find_git_root(workspace);
     let mut loaded: Vec<PathBuf> = Vec::new();
     let dir = {
@@ -896,8 +887,8 @@ struct DirLoadContext<'a> {
 /// Resolve one directory's instruction files.
 ///
 /// Selection follows OpenCode's model with codewhale's own sources preserved:
-/// `AGENTS.md` wins; codewhale's `.codewhale/instructions.md` (and the legacy
-/// `.deepseek/` spelling) sit next; `CLAUDE.md` is co-read when the `claude`
+/// `AGENTS.md` wins; codewhale's `.codewhale/instructions.md` sits next;
+/// `CLAUDE.md` is co-read when the `claude`
 /// import is enabled and is read as a fallback only when `claude_fallback` is
 /// opted in. A candidate that
 /// exists but cannot be used counts as **absent**, so the next candidate is
@@ -912,7 +903,6 @@ fn load_dir_instructions(dir: &Path, scope: &mut DirLoadContext<'_>) -> DirInstr
             ".codewhale/instructions.md",
             InstructionOrigin::Instructions,
         ),
-        (".deepseek/instructions.md", InstructionOrigin::Instructions),
     ];
     if scope.imports.is_enabled(ForeignInstructionFormat::Claude) {
         chain.push((".claude/instructions.md", InstructionOrigin::Claude));
@@ -1137,6 +1127,7 @@ pub fn load_project_context_with_settings(
     settings: &InstructionSettings,
 ) -> ProjectContext {
     let workspace = canonicalize_workspace_or_keep(workspace);
+    let _ = codewhale_config::migrate_project_legacy_entry(&workspace, "instructions.md");
     let pre = crate::project_context_cache::compute_cache_key_with_settings(&workspace, settings);
     if let Some(ctx) = crate::project_context_cache::lookup(&pre) {
         return ctx;
@@ -1430,23 +1421,17 @@ pub fn project_context_cache_candidate_paths(
     paths
 }
 
-fn global_context_relative_paths() -> [&'static [&'static str]; 6] {
+fn global_context_relative_paths() -> [&'static [&'static str]; 4] {
     [
         GLOBAL_AGENTS_RELATIVE_PATH,
         GLOBAL_AGENTS_VENDOR_NEUTRAL_PATH,
-        GLOBAL_AGENTS_LEGACY_PATH,
         GLOBAL_INSTRUCTIONS_RELATIVE_PATH,
         GLOBAL_INSTRUCTIONS_VENDOR_NEUTRAL_PATH,
-        GLOBAL_INSTRUCTIONS_LEGACY_PATH,
     ]
 }
 
-fn legacy_global_whale_relative_paths() -> [&'static [&'static str]; 3] {
-    [
-        GLOBAL_WHALE_RELATIVE_PATH,
-        GLOBAL_WHALE_VENDOR_NEUTRAL_PATH,
-        GLOBAL_WHALE_LEGACY_PATH,
-    ]
+fn legacy_global_whale_relative_paths() -> [&'static [&'static str]; 2] {
+    [GLOBAL_WHALE_RELATIVE_PATH, GLOBAL_WHALE_VENDOR_NEUTRAL_PATH]
 }
 
 fn join_relative_components(base: &Path, relative: &[&str]) -> PathBuf {
@@ -1583,11 +1568,9 @@ fn load_global_agents_context(
     // Priority order (AGENTS.md preferred; instructions.md next, #3012):
     // 1. ~/.codewhale/AGENTS.md       (canonical)
     // 2. ~/.agents/AGENTS.md          (vendor-neutral fallback)
-    // 3. ~/.deepseek/AGENTS.md        (legacy fallback)
-    // 4. ~/.codewhale/instructions.md (canonical)
-    // 5. ~/.agents/instructions.md    (vendor-neutral fallback)
-    // 6. ~/.deepseek/instructions.md  (legacy fallback)
-    // 7. ~/.claude/CLAUDE.md          (last resort, `claude_fallback` only)
+    // 3. ~/.codewhale/instructions.md (canonical)
+    // 4. ~/.agents/instructions.md    (vendor-neutral fallback)
+    // 5. ~/.claude/CLAUDE.md          (last resort, `claude_fallback` only)
     //
     // A candidate that exists but cannot be used counts as absent and the
     // next one is tried. Global WHALE.md files are ignored and reported as
@@ -1598,7 +1581,7 @@ fn load_global_agents_context(
     let mut chosen: Option<(PathBuf, String, InstructionOrigin)> = None;
 
     for (index, candidate) in global_context_relative_paths().iter().enumerate() {
-        let origin = if index < 3 {
+        let origin = if index < 2 {
             InstructionOrigin::Agents
         } else {
             InstructionOrigin::Instructions
@@ -2656,6 +2639,12 @@ mod tests {
                 .unwrap()
                 .contains("Hidden instructions")
         );
+        assert!(
+            tmp.path()
+                .join(".codewhale")
+                .join("instructions.md")
+                .is_file()
+        );
     }
 
     #[test]
@@ -3445,8 +3434,8 @@ mod tests {
     fn test_load_global_agents_when_project_has_no_context() {
         let workspace = tempdir().expect("workspace tempdir");
         let home = tempdir().expect("home tempdir");
-        let global_dir = home.path().join(".deepseek");
-        fs::create_dir(&global_dir).expect("mkdir .deepseek");
+        let global_dir = home.path().join(".codewhale");
+        fs::create_dir(&global_dir).expect("mkdir .codewhale");
         let global_agents = global_dir.join("AGENTS.md");
         fs::write(&global_agents, "Global instructions").expect("write global agents");
 
@@ -3492,8 +3481,8 @@ mod tests {
         fs::write(&shared, "Shared global instructions").expect("write shared agents");
         fs::hard_link(&shared, home.path().join("shared-copy.md"))
             .expect("hard link global agents");
-        let global_dir = home.path().join(".deepseek");
-        fs::create_dir(&global_dir).expect("mkdir .deepseek");
+        let global_dir = home.path().join(".codewhale");
+        fs::create_dir(&global_dir).expect("mkdir .codewhale");
         let link = global_dir.join("AGENTS.md");
         std::os::unix::fs::symlink(&shared, &link).expect("symlink global agents");
 
@@ -3705,7 +3694,7 @@ mod tests {
 
     #[test]
     fn test_local_and_global_agents_merge_when_both_exist() {
-        // #1157: when both `~/.deepseek/AGENTS.md` and a project AGENTS.md
+        // #1157: when both `~/.codewhale/AGENTS.md` and a project AGENTS.md
         // exist, the prompt should carry user-wide preferences AND the
         // project's overrides — not silently drop the global file.
         let workspace = tempdir().expect("workspace tempdir");
@@ -3713,8 +3702,8 @@ mod tests {
             .expect("write local agents");
 
         let home = tempdir().expect("home tempdir");
-        let global_dir = home.path().join(".deepseek");
-        fs::create_dir(&global_dir).expect("mkdir .deepseek");
+        let global_dir = home.path().join(".codewhale");
+        fs::create_dir(&global_dir).expect("mkdir .codewhale");
         fs::write(global_dir.join("AGENTS.md"), "Global instructions")
             .expect("write global agents");
 
@@ -3758,8 +3747,8 @@ mod tests {
         // fallback behaviour is preserved — no merge framing leaks in.
         let workspace = tempdir().expect("workspace tempdir");
         let home = tempdir().expect("home tempdir");
-        let global_dir = home.path().join(".deepseek");
-        fs::create_dir(&global_dir).expect("mkdir .deepseek");
+        let global_dir = home.path().join(".codewhale");
+        fs::create_dir(&global_dir).expect("mkdir .codewhale");
         let global_agents = global_dir.join("AGENTS.md");
         fs::write(&global_agents, "Just the global instructions").expect("write global agents");
 
@@ -3779,8 +3768,8 @@ mod tests {
     fn test_invalid_global_agents_warns_and_falls_back_to_generated_context() {
         let workspace = tempdir().expect("workspace tempdir");
         let home = tempdir().expect("home tempdir");
-        let global_dir = home.path().join(".deepseek");
-        fs::create_dir(&global_dir).expect("mkdir .deepseek");
+        let global_dir = home.path().join(".codewhale");
+        fs::create_dir(&global_dir).expect("mkdir .codewhale");
         fs::write(global_dir.join("AGENTS.md"), "   \n  ").expect("write empty global agents");
 
         let ctx = load_project_context_with_parents_and_home(workspace.path(), Some(home.path()));

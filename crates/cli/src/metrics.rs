@@ -2039,18 +2039,8 @@ fn print_human(rollup: &Rollup, since: Option<DateTime<Utc>>) {
 // Helpers
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// An explicit home is an isolation boundary. Default installs can have
-/// distinct audit histories in both roots, even after a copied migration.
 fn resolve_audit_roots() -> Result<Vec<PathBuf>> {
-    let primary = codewhale_config::codewhale_home()?;
-    let mut roots = vec![primary];
-    if !codewhale_config::codewhale_home_is_explicit() {
-        let legacy = codewhale_config::legacy_deepseek_home()?;
-        if !roots.contains(&legacy) {
-            roots.push(legacy);
-        }
-    }
-    Ok(roots)
+    Ok(vec![codewhale_config::codewhale_home()?])
 }
 
 /// Resolve the tool a durable audit record is about.
@@ -3186,14 +3176,11 @@ mod tests {
     }
 
     #[test]
-    fn default_audit_history_includes_both_roots_without_requiring_existing_files() {
+    fn default_audit_history_reads_only_the_codewhale_root() {
         let (home, _lock, _env) = isolated_home();
         assert_eq!(
             resolve_audit_roots().expect("resolves"),
-            vec![
-                home.path().join(".codewhale"),
-                home.path().join(".deepseek")
-            ],
+            vec![home.path().join(".codewhale")],
         );
     }
 
@@ -3277,10 +3264,7 @@ mod tests {
             crate::tests::ScopedEnvVar::set("DEEPSEEK_HOME", &stale.path().to_string_lossy());
         assert_eq!(
             resolve_audit_roots().unwrap(),
-            vec![
-                home.path().join(".codewhale"),
-                home.path().join(".deepseek")
-            ],
+            vec![home.path().join(".codewhale")],
         );
     }
 

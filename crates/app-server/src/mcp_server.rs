@@ -660,7 +660,10 @@ fn bounded_resource_result<T: Serialize>(result: T) -> Result<T, ErrorData> {
 }
 
 fn default_config_path() -> Option<PathBuf> {
-    codewhale_paths::user_home().map(|home| home.join(".deepseek").join("mcp_server.toml"))
+    codewhale_paths::codewhale_home()
+        .ok()
+        .flatten()
+        .map(|home| home.join("mcp_server.toml"))
 }
 
 /// Read-only by default: writing or executing tools must be named in the
@@ -714,6 +717,25 @@ mod tests {
         AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf,
     };
 
+    #[test]
+    fn default_config_path_uses_codewhale_home_mcp_server_toml() {
+        use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir().expect("temp");
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _userprofile = EnvVarGuard::set("USERPROFILE", tmp.path());
+        let _codewhale_home = EnvVarGuard::remove("CODEWHALE_HOME");
+        let legacy_dir = tmp.path().join(".deepseek");
+        std::fs::create_dir_all(&legacy_dir).expect("legacy dir");
+        std::fs::write(legacy_dir.join("mcp_server.toml"), "[server]\n").expect("legacy file");
+
+        assert_eq!(
+            default_config_path(),
+            Some(tmp.path().join(".codewhale").join("mcp_server.toml"))
+        );
+    }
+
+    #[test]
     fn initialize_request() -> Value {
         json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",

@@ -334,7 +334,7 @@ id 取自 `session_capture` 事件的 `saved_session_id` 字段；结尾的 `met
 
 默认路径：
 
-- `~/.codewhale/mcp.json`（当 Codewhale 文件不存在时，仍会读取 `~/.deepseek/mcp.json`）
+- `~/.codewhale/mcp.json`（旧的 `~/.deepseek/mcp.json` 由启动迁移移动到规范主目录）
 
 覆盖方式：
 
@@ -446,7 +446,7 @@ PYTHON
 
 ### 客户端配置与服务器配置
 
-`mcp.json` 告诉客户端启动或连接哪些服务器。原生 `codewhale serve --mcp` 则从保留的旧版路径 `~/.deepseek/mcp_server.toml` 读取 `[server]` 配置，默认仅暴露 `file_read` 和 `search`。写入文件或执行命令，需要在 `expose_tools` 中列出对应工具，并显式设置 `require_approval = false`。这个 stdio 服务器没有交互式审批通道；要求审批时，写入和执行工具会被隐藏并拒绝调用。
+`mcp.json` 告诉客户端启动或连接哪些服务器。原生 `codewhale serve --mcp` 则从 `~/.codewhale/mcp_server.toml` 读取 `[server]` 配置；旧的 `~/.deepseek/mcp_server.toml` 由启动迁移移动到那里。默认仅暴露 `file_read` 和 `search`。写入文件或执行命令，需要在 `expose_tools` 中列出对应工具，并显式设置 `require_approval = false`。这个 stdio 服务器没有交互式审批通道；要求审批时，写入和执行工具会被隐藏并拒绝调用。
 
 ### 快速设置
 

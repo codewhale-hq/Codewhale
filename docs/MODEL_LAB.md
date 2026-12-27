@@ -13,7 +13,7 @@ This document is roadmap language. Some worksets below are roadmap-only.
 
 - DeepSeek is the first-class default provider today, with `deepseek-v4-pro`,
   `deepseek-v4-flash`, streaming thinking blocks, Fin routing, `DEEPSEEK_*`
-  environment variables, and `~/.deepseek` config compatibility.
+  environment variables, and `~/.deepseek` config migration.
 - OpenRouter, Novita, Fireworks, NVIDIA NIM, AtlasCloud, Wanjie Ark, Hugging
   Face Inference Providers, generic OpenAI-compatible endpoints, SGLang, vLLM,
   and Ollama are supported provider paths where their IDs appear in

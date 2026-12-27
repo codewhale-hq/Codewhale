@@ -2265,6 +2265,14 @@ pub fn run(options: RuntimeOptions, args: Vec<String>) -> std::process::ExitCode
     }
 }
 
+fn startup_migration_applies(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        Some("doctor") => false,
+        Some("setup") => !args.iter().skip(2).any(|arg| arg == "--status"),
+        _ => true,
+    }
+}
+
 /// Internal implementation that mirrors the old `main()` but takes explicit
 /// args instead of reading `std::env::args()`. Startup facts are captured by
 /// the canonical CLI and applied before config/discovery or worker startup.
@@ -2285,6 +2293,9 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
     }
 
     startup_trace::mark_process_start();
+    if startup_migration_applies(&args) {
+        let _ = codewhale_config::migrate_legacy_home_and_report();
+    }
     configure_windows_console_utf8();
     install_rustls_crypto_provider();
     // The TUI is the terminal host for every mode this binary runs
@@ -15097,9 +15108,9 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(
         })
 }
 
-/// Load project-level config from `$WORKSPACE/.codewhale/config.toml`, with
-/// legacy `$WORKSPACE/.deepseek/config.toml` fallback, then apply its fields as
-/// overrides on top of the global config (#485).
+/// Load project-level config from `$WORKSPACE/.codewhale/config.toml` (a legacy
+/// `$WORKSPACE/.deepseek/config.toml` copy is migrated there first), then apply
+/// its fields as overrides on top of the global config (#485).
 /// Only explicitly set fields in the project file are applied; everything
 /// else falls back to the global value.
 #[cfg(test)]
@@ -15142,22 +15153,12 @@ fn merge_project_config_with_approval_baseline(
         return Ok(());
     }
 
-    // v0.8.44: prefer .codewhale/config.toml, fall back to .deepseek/
-    let primary = workspace
-        .join(codewhale_config::CODEWHALE_APP_DIR)
-        .join("config.toml");
+    // Prefer .codewhale/config.toml; a legacy .deepseek copy is migrated there
+    // once before reading.
+    let primary = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
     let (path, raw) = match read_project_config_file(&primary) {
         Ok(Some(raw)) => (primary, raw),
-        Ok(None) => {
-            let legacy = workspace
-                .join(codewhale_config::LEGACY_APP_DIR)
-                .join("config.toml");
-            match read_project_config_file(&legacy) {
-                Ok(Some(raw)) => (legacy, raw),
-                Ok(None) => return Ok(()),
-                Err(err) => return Err(project_config_unusable(&legacy, &err.to_string())),
-            }
-        }
+        Ok(None) => return Ok(()),
         Err(err) => return Err(project_config_unusable(&primary, &err.to_string())),
     };
     let project: toml::Value = toml::from_str(&raw).map_err(|err| {
@@ -15192,7 +15193,7 @@ fn merge_project_config_with_approval_baseline(
     }
 
     // #417: dangerous keys are denied at project scope. A malicious
-    // `<workspace>/.deepseek/config.toml` could otherwise:
+    // `<workspace>/.codewhale/config.toml` could otherwise:
     // * `api_key` / `base_url` / `provider` — exfiltrate prompts to a
     //   look-alike endpoint by swapping the user's credentials and
     //   target host with project-controlled values.
@@ -15603,7 +15604,6 @@ fn prepare_interactive_config(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     // Merge project-level config from $WORKSPACE/.codewhale/config.toml
-    // or legacy $WORKSPACE/.deepseek/config.toml
     // unless --no-project-config was passed (#485).
     let mut merged_config = config.clone();
     merge_user_workspace_config(&mut merged_config, cli.config.clone(), &workspace);
@@ -15701,16 +15701,6 @@ async fn run_interactive_prepared(
             Ok(None) => {}
             Err(err) => logging::warn(format!("Failed to create first-run config file: {err}")),
         }
-    }
-
-    // v0.8.44: migrate config from ~/.deepseek/ to ~/.codewhale/ on first
-    // launch. Non-fatal — existing installs keep working either way.
-    match codewhale_config::migrate_config_if_needed() {
-        Ok(Some(migration)) => {
-            eprintln!("{}", migration.user_notice());
-        }
-        Ok(None) => {}
-        Err(err) => logging::warn(format!("Config migration skipped: {err}")),
     }
 
     let model = config.default_model();
@@ -20145,14 +20135,26 @@ mod project_config_tests {
     use std::fs;
     use tempfile::tempdir;
 
-    /// Write a `<workspace>/.deepseek/config.toml` and return the workspace
+    /// Write a `<workspace>/.codewhale/config.toml` and return the workspace
     /// root so the merge function can find it.
     fn workspace_with_project_config(body: &str) -> tempfile::TempDir {
         let tmp = tempdir().expect("tempdir");
-        let project_dir = tmp.path().join(".deepseek");
-        fs::create_dir_all(&project_dir).expect("mkdir .deepseek");
+        let project_dir = tmp.path().join(".codewhale");
+        fs::create_dir_all(&project_dir).expect("mkdir .codewhale");
         fs::write(project_dir.join("config.toml"), body).expect("write project config");
         tmp
+    }
+
+    #[test]
+    fn project_overlay_migrates_legacy_deepseek_config() {
+        let tmp = tempdir().expect("tempdir");
+        let legacy_dir = tmp.path().join(".deepseek");
+        fs::create_dir_all(&legacy_dir).expect("mkdir");
+        fs::write(legacy_dir.join("config.toml"), "model = \"legacy-model\"\n").expect("write");
+        let mut config = Config::default();
+        merge_project_config(&mut config, tmp.path());
+        assert_eq!(config.default_text_model.as_deref(), Some("legacy-model"));
+        assert!(tmp.path().join(".codewhale").join("config.toml").is_file());
     }
 
     #[cfg(unix)]

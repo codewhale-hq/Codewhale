@@ -7150,21 +7150,18 @@ impl SubAgentManager {
         };
         let path = checked_subagent_state_path(&self.state_root, path)?;
 
-        // If canonical path doesn't exist, try legacy .deepseek/ path for one-time
-        // migration. The next persist will write to the canonical .codewhale/ path.
+        // If the canonical v3 path doesn't exist, migrate legacy `.deepseek/state`
+        // into `.codewhale/state` and load the canonical legacy v1 store for
+        // one-time upgrade.
         let path = if path.exists() {
             path
         } else {
-            let legacy = checked_subagent_state_path(
-                &self.state_root,
-                &Path::new(".deepseek")
-                    .join("state")
-                    .join(LEGACY_SUBAGENT_STATE_FILE),
-            )?;
-            if legacy.exists() {
+            let _ = codewhale_config::migrate_project_legacy_entry(&self.state_root, "state");
+            let legacy = path.with_file_name(LEGACY_SUBAGENT_STATE_FILE);
+            if legacy.is_file() {
                 tracing::info!(
                     target: "subagent",
-                    "loading sub-agent state from legacy path for migration: {}",
+                    "loading sub-agent state from legacy v1 store for migration: {}",
                     legacy.display()
                 );
                 legacy
@@ -17777,7 +17774,7 @@ fn verify_fleet_authority_input(expected: &str, input: &Value) -> Result<()> {
 ///
 /// Starts with the per-type prompt (`role_system_prompt`) and
 /// appends a one-line role overlay when `assignment.role` is set. The
-/// full role library — TOML overlays from `~/.deepseek/roles/`, the
+/// full role library — TOML overlays from `~/.codewhale/roles/`, the
 /// `/roles` slash command, model overrides per role — lands in 0.6.7.
 /// For 0.6.6 we just don't drop the role on the floor: the model sees
 /// "You are operating in the role of `{name}`." as a final line so its

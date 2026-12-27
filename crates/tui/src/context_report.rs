@@ -1715,10 +1715,11 @@ mod tests {
                 .iter()
                 .find(|entry| entry.source_kind == SourceKind::HandoffRelay)
                 .expect("relay entry");
+            let canonical = workspace.path().join(".codewhale").join("handoff.md");
             assert_eq!(relay.activation_reason, ActivationReason::FilePresent);
             assert_eq!(
                 relay.source_path.as_deref(),
-                Some(path.display().to_string().as_str())
+                Some(canonical.display().to_string().as_str())
             );
         }
     }

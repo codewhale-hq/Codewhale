@@ -531,7 +531,8 @@ tool-offering exec runs are saved with either plain-text or streaming output.
 
 Default path:
 
-- `~/.codewhale/mcp.json` (`~/.deepseek/mcp.json` is still read when the Codewhale file is absent)
+- `~/.codewhale/mcp.json` (a legacy `~/.deepseek/mcp.json` is moved into the
+  canonical home by startup migration)
 
 Overrides:
 
@@ -665,8 +666,9 @@ to external servers.
 ### Client configuration vs server configuration
 
 `mcp.json` tells a client which servers to launch or contact. The native
-`codewhale serve --mcp` process separately reads `[server]` from the retained
-legacy path `~/.deepseek/mcp_server.toml`. By default it exposes only
+`codewhale serve --mcp` process separately reads `[server]` from
+`~/.codewhale/mcp_server.toml`; a legacy `~/.deepseek/mcp_server.toml` is moved
+there by startup migration. By default it exposes only
 `file_read` and `search`. Writing files or running commands requires naming
 those tools in `expose_tools` and explicitly setting `require_approval = false`
 in that server file. This stdio server has no interactive approval channel;

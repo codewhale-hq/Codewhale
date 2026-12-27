@@ -112,12 +112,7 @@ pub fn pinned_anchors_text(workspace: Option<&std::path::Path>) -> Option<String
     if !codewhale_runtime::config::is_workspace_trusted(workspace) {
         return None;
     }
-    let primary = workspace.join(".codewhale").join("anchors.md");
-    let path = if primary.symlink_metadata().is_ok() || workspace.join(".codewhale").is_symlink() {
-        primary
-    } else {
-        workspace.join(".deepseek").join("anchors.md")
-    };
+    let path = codewhale_config::migrate_project_legacy_entry(workspace, "anchors.md");
     codewhale_util::fs_confined::read_to_string(workspace, &path)
         .ok()
         .map(|contents| contents.trim().to_string())
@@ -660,7 +655,6 @@ mod tests {
             Some("legacy anchor")
         );
         let primary = workspace.path().join(".codewhale");
-        std::fs::create_dir(&primary).unwrap();
         std::fs::write(primary.join("anchors.md"), " primary anchor \n").unwrap();
         assert_eq!(
             pinned_anchors_text(Some(workspace.path())).as_deref(),

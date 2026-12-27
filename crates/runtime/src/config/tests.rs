@@ -5544,7 +5544,7 @@ fn default_user_paths_use_codewhale_home_for_fresh_installs() -> Result<()> {
 }
 
 #[test]
-fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
+fn default_user_paths_ignore_existing_legacy_files() -> Result<()> {
     let _lock = lock_test_env();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -5568,13 +5568,14 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
     }
 
     let config = Config::default();
+    let canonical = temp_root.join(".codewhale");
     assert_eq!(
         default_config_path().unwrap(),
-        legacy_home.join("config.toml")
+        canonical.join("config.toml")
     );
-    assert_eq!(config.mcp_config_path(), legacy_home.join("mcp.json"));
-    assert_eq!(config.memory_path(), legacy_home.join("memory.md"));
-    assert_eq!(config.skills_dir(), legacy_home.join("skills"));
+    assert_eq!(config.mcp_config_path(), canonical.join("mcp.json"));
+    assert_eq!(config.memory_path(), canonical.join("memory.md"));
+    assert_eq!(config.skills_dir(), canonical.join("skills"));
 
     Ok(())
 }
@@ -5632,7 +5633,7 @@ fn absolute_mcp_config_path_remains_an_explicit_override() -> Result<()> {
 }
 
 #[test]
-fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Result<()> {
+fn whitespace_codewhale_home_uses_ambient_codewhale_config_owned_paths() -> Result<()> {
     let _lock = lock_test_env();
     let temp_root = tempfile::tempdir()?;
     let ambient_home = temp_root.path().join("ambient-home");
@@ -5645,15 +5646,10 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
     let _userprofile = EnvVarGuard::set("USERPROFILE", &ambient_home);
     let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", " \t ");
 
-    assert_eq!(default_skills_dir(), Some(ambient_legacy.join("skills")));
-    assert_eq!(
-        default_mcp_config_path(),
-        Some(ambient_legacy.join("mcp.json"))
-    );
-    assert_eq!(
-        default_memory_path(),
-        Some(ambient_legacy.join("memory.md"))
-    );
+    let canonical = ambient_home.join(".codewhale");
+    assert_eq!(default_skills_dir(), Some(canonical.join("skills")));
+    assert_eq!(default_mcp_config_path(), Some(canonical.join("mcp.json")));
+    assert_eq!(default_memory_path(), Some(canonical.join("memory.md")));
     Ok(())
 }
 

@@ -21,11 +21,9 @@
 //! shadow user-global by name:
 //!
 //! 1. `<workspace>/.codewhale/commands/` (project-local, highest)
-//! 2. `<workspace>/.deepseek/commands/`  (legacy project-local)
-//! 3. `<workspace>/.claude/commands/`    (Claude Code interop)
-//! 4. `<workspace>/.cursor/commands/`    (Cursor interop)
-//! 5. `~/.codewhale/commands/`           (user-global)
-//! 6. `~/.deepseek/commands/`            (legacy user-global)
+//! 2. `<workspace>/.claude/commands/`    (Claude Code interop)
+//! 3. `<workspace>/.cursor/commands/`    (Cursor interop)
+//! 4. `~/.codewhale/commands/`           (user-global)
 //!
 //! ## Permanent Role
 //!
@@ -50,11 +48,6 @@ fn global_commands_dir() -> PathBuf {
     home.join(".codewhale").join("commands")
 }
 
-fn legacy_global_commands_dir() -> PathBuf {
-    let home = codewhale_paths::user_home().unwrap_or_else(|| PathBuf::from("~"));
-    home.join(".deepseek").join("commands")
-}
-
 /// The workspace whose repository-supplied commands and workflows may load:
 /// only a trusted one. A cloned repository's `.claude/commands/*.md` is text
 /// the user never reviewed, sent to the model as the user's own message.
@@ -63,10 +56,9 @@ fn trusted_workspace(workspace: Option<&Path>) -> Option<&Path> {
 }
 
 /// Workspace-local command directories, trusted or not, in precedence order.
-pub(crate) fn workspace_commands_dirs(workspace: &Path) -> [PathBuf; 4] {
+pub(crate) fn workspace_commands_dirs(workspace: &Path) -> [PathBuf; 3] {
     [
         workspace.join(".codewhale").join("commands"),
-        workspace.join(".deepseek").join("commands"),
         workspace.join(".claude").join("commands"),
         workspace.join(".cursor").join("commands"),
     ]
@@ -77,10 +69,10 @@ pub(crate) fn workspace_commands_dirs(workspace: &Path) -> [PathBuf; 4] {
 pub(crate) fn commands_dirs(workspace: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(ws) = trusted_workspace(workspace) {
+        let _ = codewhale_config::migrate_project_legacy_entry(ws, "commands");
         dirs.extend(workspace_commands_dirs(ws));
     }
     dirs.push(global_commands_dir());
-    dirs.push(legacy_global_commands_dir());
     dirs
 }
 
@@ -90,7 +82,6 @@ pub(crate) fn is_user_global_command_source(path: &Path) -> bool {
     let home = codewhale_paths::user_home().unwrap_or_else(|| PathBuf::from("~"));
     [
         global_commands_dir(),
-        legacy_global_commands_dir(),
         home.join(".codewhale").join("workflows"),
     ]
     .iter()

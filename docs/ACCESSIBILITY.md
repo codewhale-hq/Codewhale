@@ -92,8 +92,8 @@ The same toggles are reachable from the command palette:
 * `/config status_indicator off --save`
 
 Settings written this way persist to `~/.codewhale/settings.toml` on new
-installs, with legacy `~/.deepseek/settings.toml` and platform config-dir
-settings kept as compatibility fallbacks.
+installs; startup migration moves a legacy `~/.deepseek/settings.toml` here,
+and a platform config-dir `deepseek/settings.toml` is migrated on first load.
 The `NO_ANIMATIONS` env var still wins at startup if it's set, so
 unsetting the env var is the way to honor your saved choice.
 
