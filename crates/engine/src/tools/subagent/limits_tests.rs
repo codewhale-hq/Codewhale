@@ -248,7 +248,7 @@ fn child_compaction_config_recomputes_window_trigger_image_and_summary_route() {
             &route.model,
             route_limits,
             Some(large_window),
-            80.0,
+            small_parent_threshold as f64 * 100.0 / f64::from(small_window),
         )
     );
     assert!(config.token_threshold > small_parent_threshold);
@@ -945,7 +945,7 @@ async fn maximum_depth_read_only_worker_never_advertises_starting_children() {
             .any(|branch| branch["properties"]["action"]["const"] == "start")
     );
 
-    let mut coordinator = stub_runtime();
+    let mut coordinator = stub_runtime().with_fleet_coordination(true);
     coordinator.context = ToolContext::new(tmp.path().to_path_buf()).with_state_namespace("coord");
     coordinator.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Worker);
     let coordinator_probe = ChildCoreProbe::new(

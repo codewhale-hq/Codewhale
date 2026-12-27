@@ -579,6 +579,10 @@ impl Engine {
             },
         );
         messages.push(hypothetical_user_message);
+        let planned_goal_active = prompt_context
+            .goal_objective
+            .as_deref()
+            .is_some_and(|objective| !objective.trim().is_empty());
         if let Some(guidance) = super::recorded_guidance::tool_guidance_message_for_surface(
             self,
             surface,
@@ -586,6 +590,7 @@ impl Engine {
             &surface.active_names,
             surface.mode,
             &messages,
+            Some(planned_goal_active),
         ) {
             messages.push(guidance);
         }

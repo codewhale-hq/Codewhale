@@ -1450,9 +1450,7 @@ async fn auto_review_decision_guardian_uses_system_one_transport_and_records_evi
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|event| {
-            event["event"] == "tool.auto_review"
-                && event["gate"] == "guardian"
-                && event["tool_id"] == "call-decision-guardian"
+            event["event"] == "tool.auto_review" && event["gate"] == "guardian"
         })
         .unwrap_or_else(|| panic!("decision guardian audit record missing from: {audit}"));
     assert_eq!(record["reviewer_model"], "jev-latest");

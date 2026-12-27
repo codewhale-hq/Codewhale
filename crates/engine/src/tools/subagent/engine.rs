@@ -938,7 +938,7 @@ impl ChildAuthority {
 
     pub fn agent_action_permitted(&self, action: &str) -> bool {
         match action {
-            "read_board" | "post_board" | "wait_board" => true,
+            "read_board" | "post_board" | "wait_board" => self.runtime.fleet_coordination_active(),
             "status" | "roster" => self.grant.spawn || self.runtime.fleet_coordination_active(),
             "claim" | "release" => {
                 self.grant.files == codewhale_agent_contract::worker_profile::FileGrant::Write

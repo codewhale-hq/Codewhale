@@ -9796,7 +9796,13 @@ impl SubAgentManager {
         verified: engine::VerifiedModelSwitch,
         handoff_text: &str,
     ) -> Result<ParentMailReceipt> {
-        let agent_id = self.resolve_agent_ref_for_session(active_session_id, agent_ref)?;
+        let agent_id = self
+            .resolve_agent_ref_for_session(active_session_id, agent_ref)
+            .map_err(|_| {
+                anyhow!(
+                    "Agent not found in the active session ({active_session_id:?}, {agent_ref:?})"
+                )
+            })?;
         self.resume_from_checkpoint_with_policy_and_override(
             manager_handle,
             runtime,

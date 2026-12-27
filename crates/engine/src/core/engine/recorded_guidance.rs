@@ -99,6 +99,7 @@ impl Engine {
             active_names,
             mode,
             &self.session.messages,
+            None,
         ) {
             self.add_session_message(message).await;
         }
@@ -222,6 +223,7 @@ pub(super) fn tool_guidance_message_for_surface(
     active_names: &std::collections::HashSet<String>,
     mode: AppMode,
     messages: &[Message],
+    goal_active_override: Option<bool>,
 ) -> Option<Message> {
     if engine.rlm_host.is_some() || engine.api_config.runtime_chat_isolated {
         return None;
@@ -252,16 +254,18 @@ pub(super) fn tool_guidance_message_for_surface(
         offered,
         deferred,
         delegation_permitted: engine.guidance_delegation_permitted(),
-        goal_active: engine
-            .config
-            .goal_objective
-            .as_deref()
-            .is_some_and(|objective| !objective.trim().is_empty())
-            || engine
+        goal_active: goal_active_override.unwrap_or_else(|| {
+            engine
                 .config
-                .goal_state
-                .lock()
-                .is_ok_and(|state| state.is_active()),
+                .goal_objective
+                .as_deref()
+                .is_some_and(|objective| !objective.trim().is_empty())
+                || engine
+                    .config
+                    .goal_state
+                    .lock()
+                    .is_ok_and(|state| state.is_active())
+        }),
         root: engine.child_host.is_none(),
         scratch_available: engine.scratch_available(),
         fleet_board: engine.guidance_fleet_board_permitted(agent_visible),

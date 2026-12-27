@@ -8018,7 +8018,7 @@ fn agent_tool_schema_rejects_empty_input_across_provider_forms() {
                 .as_str()
                 .unwrap_or_default();
             assert!(
-                agent_ids_description.contains("at least 1"),
+                agent_ids_description.contains("between 1 and 32"),
                 "kimi must report the projected array lower bound: {agent_ids_description}"
             );
         } else {

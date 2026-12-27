@@ -3904,6 +3904,7 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
         enabled: true,
         effective_context_window: Some(route_window.saturating_mul(4)),
         token_threshold: route_window as usize,
+        retained_user_message_tokens: 500,
         ..CompactionConfig::default()
     };
     let authority =
