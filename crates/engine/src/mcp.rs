@@ -10422,10 +10422,6 @@ pub fn init_config(path: &Path, force: bool) -> Result<McpWriteStatus> {
     })
 }
 
-/// Refuse `add` when the global config already has this name, so its
-/// hand-written env, headers, tool filters and enabled state are never lost.
-/// Called inside the `mutate_config` closure so the check and the write happen
-/// in one transaction.
 pub fn ensure_server_name_available(
     cfg: &codewhale_mcp::config::McpConfig,
     path: &Path,
