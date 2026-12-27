@@ -3446,6 +3446,24 @@ max_steps = 0
 # the goal. Each judged call is billed as auxiliary usage.
 complete_judge = false
 blocked_judge = false
+
+# Optional post-verification stage after an upheld complete judge (#6013).
+# Default: false. Stage: bug_hunt (default) | security | custom.
+# Requires after_verify_prompt when stage = "custom".
+after_verify = false
+after_verify_stage = "bug_hunt"
+
+# Optional goal statuses, all off by default (#6013). With them off the
+# update_goal status enum is unchanged.
+needs_input = false   # concrete question + options; hands the goal back
+deferred = false      # recorded milestone summary; goal stays active
+stalled = false       # bounded strategy-switch escalation
+
+# Gate resilience bounds (defaults shown).
+max_judge_attempts = 2     # 1..=4; malformed verdict re-ask
+max_gate_rounds = 5        # 1..=50; judge calls per goal revision
+judge_timeout_seconds = 300 # 1..=3600; backstop per judge call
+stalled_max_cycles = 3     # 1..=10; consecutive stalls before pause
 ```
 
 The effective delay is capped at 86,400 seconds (24 hours); use an automation
@@ -3483,6 +3501,38 @@ goals start with no prior gaps, and approval-gated checks are denied in
 sessions where nobody can answer. The operator
 `POST /v1/threads/{id}/goal/complete|block` routes and `/goal` commands stay
 ungated.
+
+**Gate resilience.** A malformed or contradictory verdict is re-asked once with
+a strict-JSON instruction (bounded by `max_judge_attempts`); prose-wrapped or
+code-fenced JSON is extracted tolerantly. `unverifiable`, transport failures,
+timeouts (`judge_timeout_seconds`) and exhaustion of `max_gate_rounds` never
+count as `passed`: the goal is handed back as a yield so you can decide.
+Cancellation stops the judge without changing goal state, and bounded retry and
+round counters are carried in the goal snapshot.
+
+**Optional post-verification (`after_verify`).** With `complete_judge = true`
+and `after_verify = true`, an upheld completion runs one additional read-only
+`verifier` sub-agent with a stage-specific prompt (`bug_hunt`, `security`, or
+`custom` using `after_verify_prompt`). `clean` completes; `findings` feeds the
+concrete gaps back to the active goal; an unusable verdict fails closed as a
+yield. When `after_verify` is unset or false, completion happens immediately
+after the complete judge upholds the claim.
+
+**Optional statuses.** With `needs_input = true`, `update_goal(status:
+"needs_input", question, options)` requires a concrete question and at least
+two options, records the pending decision in the goal snapshot and advisory
+history, and hands the goal back as a yield (`goal.pause_reason = "yielded"`)
+for your answer. It does not call `request_user_input` mid-Operate: the
+reported loss of mid-Operate questions is still awaiting a QA reproduction, so
+this status uses the existing reliable hand-back path instead. With
+`deferred = true`, `update_goal(status: "deferred", done_summary, next)`
+requires `done_summary`, records a milestone advisory, and keeps the goal
+active. With `stalled = true`, `update_goal(status: "stalled", reason)` records
+a strategy-switch note and keeps the goal active until `stalled_max_cycles`
+consecutive stalls pause it with `NoProgress`; a `deferred` milestone resets
+that counter. This is distinct from the system-computed `not_achieved` gap
+fingerprint pause. All three statuses require their flag; when off, `update_goal`
+rejects them and existing goals remain unchanged.
 
 The delay starts only after a successful turn while an explicitly created goal
 is still active. `/goal pause`, `/goal done`, `/goal blocked`, `/goal clear`,

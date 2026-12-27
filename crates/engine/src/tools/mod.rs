@@ -38,6 +38,7 @@ pub mod git_tool;
 mod git_writer;
 pub mod github;
 pub mod goal;
+pub mod goal_gates;
 pub mod handle;
 pub mod image_ocr;
 pub mod large_output_router;

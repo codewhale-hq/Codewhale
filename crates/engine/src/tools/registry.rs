@@ -1148,8 +1148,8 @@ pub struct AgentToolSurfaceOptions {
     pub vision_config: Option<codewhale_runtime::config::VisionModelConfig>,
     pub speech_output_dir: Option<PathBuf>,
     pub goal_state: Option<SharedGoalState>,
-    pub goal_complete_judge: bool,
-    pub goal_blocked_judge: bool,
+    /// Full config-optional goal gate policy (`[goal]`).
+    pub goal_gate: codewhale_runtime::goal_gates::GoalGateOptions,
     /// `request_user_input` payload ceilings from `[tools]` (#5949). Carried on
     /// the surface options so model-spawned children inherit the parent's
     /// configured limits instead of silently falling back to the defaults.
@@ -1171,8 +1171,7 @@ impl AgentToolSurfaceOptions {
             vision_config: None,
             speech_output_dir: None,
             goal_state: None,
-            goal_complete_judge: false,
-            goal_blocked_judge: false,
+            goal_gate: codewhale_runtime::goal_gates::GoalGateOptions::default(),
             user_input_limits: super::user_input::UserInputLimits::default(),
             request_plugin_install_enabled: true,
         }
@@ -1781,11 +1780,7 @@ impl ToolRegistryBuilder {
         }
 
         if let Some(goal_state) = options.goal_state {
-            let gate = super::goal::GoalGate::from_flags(
-                options.goal_complete_judge,
-                options.goal_blocked_judge,
-                None,
-            );
+            let gate = super::goal::GoalGate::from_options(options.goal_gate, None);
             builder = builder.with_goal_tools(goal_state, gate);
         }
         if options.apply_patch_enabled {
@@ -1857,8 +1852,7 @@ impl ToolRegistryBuilder {
 
         let goal_gate_opts = (
             runtime.agent_tool_surface_options.goal_state.clone(),
-            runtime.agent_tool_surface_options.goal_complete_judge,
-            runtime.agent_tool_surface_options.goal_blocked_judge,
+            runtime.agent_tool_surface_options.goal_gate.clone(),
         );
         let mut builder = self
             .with_tool(Arc::new(WorkflowTool::new(
@@ -1869,12 +1863,11 @@ impl ToolRegistryBuilder {
                 Arc::clone(&manager),
                 runtime.clone(),
             )));
-        if let (Some(goal_state), complete, blocked) = goal_gate_opts
-            && (complete || blocked)
+        if let (Some(goal_state), gate_options) = goal_gate_opts
+            && gate_options.any()
         {
-            let gate = super::goal::GoalGate::from_flags(
-                complete,
-                blocked,
+            let gate = super::goal::GoalGate::from_options(
+                gate_options,
                 Some((Arc::clone(&manager), runtime.clone())),
             );
             builder.tools.retain(|tool| tool.name() != "update_goal");

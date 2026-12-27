@@ -1395,6 +1395,7 @@
             repeated_gap_count: 0,
             last_gap_pass: None,
             progress: None,
+            ..Default::default()
         };
         let durable = SessionGoalState::from_runtime(&runtime)
             .expect("valid runtime goal")

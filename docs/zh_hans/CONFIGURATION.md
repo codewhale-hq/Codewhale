@@ -1713,9 +1713,31 @@ max_steps = 0
 # completes (complete_judge) or blocks (blocked_judge) the goal.
 complete_judge = false
 blocked_judge = false
+
+# 独立判定通过之后的可选复核阶段（#6013），默认关闭。
+# 阶段：bug_hunt（默认）| security | custom；custom 必须提供 after_verify_prompt。
+after_verify = false
+after_verify_stage = "bug_hunt"
+
+# 可选目标状态，默认全部关闭；关闭时 update_goal 的状态枚举不变。
+needs_input = false   # 具体问题 + 选项；把目标交还给用户
+deferred = false      # 记录里程碑摘要；目标保持活跃
+stalled = false       # 有界的策略切换升级
+
+# 门禁弹性边界（以下为默认值）。
+max_judge_attempts = 2      # 1..=4；格式错误时重试
+max_gate_rounds = 5         # 1..=50；每个目标修订的判定调用上限
+judge_timeout_seconds = 300 # 1..=3600；单次判定调用超时上限
+stalled_max_cycles = 3      # 1..=10；连续停滞后的暂停阈值
 ```
 
 开启 `[goal] complete_judge = true` 或 `blocked_judge = true` 时，`update_goal` 会在接受 `complete` 或 `blocked` 之前生成一个只读 `verifier` 子智能体，检查 `git status`、`git diff HEAD`、近期提交与相关文件并运行有界检查；被反驳的声明会保留目标活跃并记录缺口（后续通过 `prior_gaps` id 保持 3 次无进展暂停），无法验证或子智能体不可用时则回退为 yield。该门控在所有模式（含 Plan 模式）下均生效，费用计入正常子智能体用量；恢复的目标不携带历史缺口，且在无人可应答审批的会话中需要审批的检查会被拒绝。
+
+**门禁弹性。** 格式错误或自相矛盾的判定会附带严格 JSON 要求重试一次（由 `max_judge_attempts` 限界）；散文或代码块中的 JSON 会被宽容提取。`unverifiable`、传输失败、超时（`judge_timeout_seconds`）以及 `max_gate_rounds` 耗尽都不会算作通过：目标会交还为 yield 由你决定。取消会停止判定而不改变目标状态；重试与轮次计数写入目标快照。
+
+**可选复核阶段（`after_verify`）。** 同时开启 `complete_judge = true` 与 `after_verify = true` 时，独立判定维持完成后会再运行一个只读 `verifier` 子智能体，使用阶段对应的提示（`bug_hunt`、`security` 或 `custom` 配合 `after_verify_prompt`）。`clean` 完成目标；`findings` 将具体缺口反馈给仍活跃的目标；不可用的判定按失败关闭处理并交还为 yield。未设置或关闭 `after_verify` 时，独立判定维持后立即完成。
+
+**可选状态。** 开启 `needs_input = true` 后，`update_goal(status: "needs_input", question, options)` 要求具体问题且至少两个选项，将待决问题写入目标快照与历史记录，并把目标交还为 yield（`goal.pause_reason = "yielded"`）等待你的回答。它不会在 Operate 中途调用 `request_user_input`：中途提问丢失的问题仍待 QA 复现，因此此状态使用现有的可靠交还路径。开启 `deferred = true` 后，`update_goal(status: "deferred", done_summary, next)` 要求 `done_summary`，记录里程碑并让目标保持活跃。开启 `stalled = true` 后，`update_goal(status: "stalled", reason)` 记录策略切换说明并让目标保持活跃，直到连续 `stalled_max_cycles` 次停滞以 `NoProgress` 暂停；`deferred` 里程碑会重置该计数。它与系统计算的 `not_achieved` 缺口指纹暂停相互独立。三个状态都需要对应开关；关闭时 `update_goal` 拒绝它们，已有目标不受影响。
 
 有效延迟上限为 86,400 秒（24 小时）；比每天一次更不频繁的调度，请使用自动化。
 
