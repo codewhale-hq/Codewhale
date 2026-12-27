@@ -260,12 +260,32 @@ requirements belong on executable role members and are refused on shortlist rows
 
 The operator model reads this list when it assigns sub-agents (design
 `MODEL-ROUTING-CATALOG-20260901.md` §10, slice F2).
-The model-facing roster resolves roles through the same route admission code
-as a start. Explicit profiles and manual role pins remain authoritative; a
-unique saved role pin also applies to a start naming only its role. Task model
-choices are available for unpinned roles, constrained to the selected models
-plus the session route. Shortlist model rows disclose their own exact route
+The `agent` tool description points to `action=roster`, which returns the
+selected Fleet's exact model routes in file order (bounded at 64 rows with
+`model_total_count`), using the same spawn resolver so the disclosed route
+cannot drift from dispatch. Each row names its provenance (`source`),
+capability badges and catalog provenance, cost class, cached `readiness`,
+`verified_access`, and a `reachability_note`. A configured route is not proof
+of live access: `configured` is the active session route,
+`verified_previously` reflects a prior successful check of that exact route,
+`configured_unprobed` has no live probe, and `unavailable` reflects cached
+readiness that cannot currently be attempted. Offline fallback uses the
+cached readiness snapshot and never probes a provider during discovery.
+Explicit profiles and manual role pins remain authoritative; a unique saved
+role pin also applies to a start naming only its role. Task model choices
+are available for unpinned roles, constrained to the selected models plus
+the session route. Shortlist model rows disclose their own exact route
 independently of any role pin.
+
+In `/fleet workers` (`/subagents`), press `S` on a worker whose observed route
+is exact (not a fallback, operator replacement, or saved-profile pin) to save
+that provider and model into its role in the selected Fleet file. The save uses
+the same Fleet writer as `/fleet add`: it checks the configured provider and
+catalog, compares the Fleet file source against what was read so a concurrent
+edit cannot be overwritten, and refuses roles that already pin a different
+route. Fallback, operator-replacement, and saved-profile routes are refused
+rather than written as stale specialist identities. Existing `/fleet setup`
+role assignment and saved profile documents are unchanged.
 
 ### Interactive and persistent status
 

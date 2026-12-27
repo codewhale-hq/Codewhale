@@ -972,6 +972,7 @@ use std::process::{Command, Stdio};
 mod apply;
 mod approval_routing;
 pub(crate) mod feedback_host;
+mod fleet_save_in_role;
 use approval_routing::*;
 mod event_loop;
 mod handlers;

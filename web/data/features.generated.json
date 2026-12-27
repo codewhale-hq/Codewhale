@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "04ae55f394835aa7f0c44e12ef82a302984970113145b00563c1ff7e6356b655"
+    "sha256": "645d4c7283dbddb33ba35df0b4584052642051fb6b9e837adf7fa8b7b799df29"
   },
   "features": [
     {
@@ -553,7 +553,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow each mission on its own live board. Save decisions and pin findings for future missions in the same project.",
+      "summary": "Follow each mission on its live board; save exact Fleet model routes into roles and inspect the selected fleet.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

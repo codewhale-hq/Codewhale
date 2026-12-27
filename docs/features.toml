@@ -450,7 +450,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow each mission on its own live board. Save decisions and pin findings for future missions in the same project."
+summary = "Follow each mission on its live board; save exact Fleet model routes into roles and inspect the selected fleet."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"

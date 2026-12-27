@@ -109,6 +109,7 @@ mod lifecycle;
 pub mod mailbox;
 mod naming;
 mod profile_limits;
+mod roster_access;
 mod store;
 #[cfg(test)]
 use store::{
@@ -14803,7 +14804,7 @@ static AGENT_TOOL_DESCRIPTION: std::sync::LazyLock<String> = std::sync::LazyLock
         "Start with action=start and prompt; it returns an agent_id immediately and results arrive automatically, so continue other work or end your turn instead of polling. Read-only roles need no extra fields. ",
         "Use multiple starts for independent tasks and `workflow` when steps need order or gates. ",
         "type selects the Fleet role: general (multi-step work with full tools), explore (find and read code, read-only), planner (plan a change with read-only probes), reviewer (grade a diff or design), implement (make a scoped code change), test (run checks and report evidence), advisor (read-only design counsel), or custom (allowed_tools on the parent's posture). ",
-        "Roster, profile, model and thinking are optional. ",
+        "Roster, profile, model and thinking are optional. Call action=roster to inspect the selected Fleet's exact model routes, capability badges, provenance and readiness; a configured route is not proof of live access. ",
         "Workers have no default turn, wall-clock, or token budget; only configured operator, role and inherited limits apply. ",
         "Give write work to type=implement and verify it with type=test or `Run` action=\"verifiers\" after writes settle. action=claim widens your own enforced write scope when a write refusal names a path. ",
         "Write each prompt as a complete brief: the goal, the files the child owns and must not touch, how to verify, and what to return."
@@ -22357,11 +22358,7 @@ async fn resolved_spawn_roster_entry(
             let matches_session_route = envelope.provider_identity == session.provider_identity
                 && envelope.model == session.model
                 && envelope.openrouter_vendor == session.openrouter_vendor;
-            let reachability = if matches_session_route {
-                "configured"
-            } else {
-                "unverified"
-            };
+            let access = roster_access::route_access(runtime, &envelope, matches_session_route);
             entry["route"] = json!({
                 "provider": envelope.provider_identity,
                 "model": envelope.model,
@@ -22374,11 +22371,11 @@ async fn resolved_spawn_roster_entry(
                 "capability_source": capabilities.as_ref().map(|facts| facts.provenance),
                 "cost_class": cost_class,
                 "unpriced_reason": audit.unpriced_reason.map(|reason| reason.label()),
-                "reachability": reachability,
+                "reachability": access.reachability,
+                "readiness": access.readiness,
+                "verified_access": access.verified_access,
+                "reachability_note": access.note,
             });
-            if !matches_session_route {
-                entry["route"]["reachability_note"] = json!("not probed during roster discovery");
-            }
             if let Some(note) = fallback_note {
                 // A pin this session saw refuse authorization previews the
                 // parent route it will actually run on, and says why.

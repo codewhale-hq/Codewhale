@@ -57,8 +57,21 @@ async fn roster_matches_actual_start_receipts_and_refreshes_live_role_defaults()
         let pinned = row["route"]["model"] == rows[0]["route"]["model"];
         assert_eq!(
             row["route"]["reachability"],
-            if pinned { "unverified" } else { "configured" }
+            if pinned {
+                "configured_unprobed"
+            } else {
+                "configured"
+            }
         );
+        assert_eq!(row["route"]["verified_access"], false);
+        let note = row["route"]["reachability_note"]
+            .as_str()
+            .unwrap_or_default();
+        if pinned {
+            assert!(note.contains("not probed during roster discovery"), "{row}");
+        } else {
+            assert!(note.contains("active session route"), "{row}");
+        }
         let role = row["role"].as_str().unwrap();
         let mut request = json!({"action":"start", "type":role, "prompt":"Say done."});
         if role == "custom" {
@@ -584,10 +597,15 @@ async fn selected_models_reach_exact_provider_and_off_list_refuses_before_admiss
     );
     assert_eq!(rows["models"][0]["route"]["provider"], "openrouter");
     assert_eq!(rows["models"][0]["route"]["openrouter_vendor"], "cerebras");
-    assert_eq!(rows["models"][0]["route"]["reachability"], "unverified");
+    assert_eq!(
+        rows["models"][0]["route"]["reachability"],
+        "configured_unprobed"
+    );
+    assert_eq!(rows["models"][0]["route"]["verified_access"], false);
+    assert!(rows["models"][0]["route"]["readiness"].is_string());
     assert_eq!(
         rows["models"][0]["route"]["reachability_note"],
-        "not probed during roster discovery"
+        "configured route; readiness key saved · not checked; not probed during roster discovery"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0, "discovery must not infer");
     let error = tool
@@ -1462,4 +1480,211 @@ async fn profile_restrictions_bind_the_started_child() {
         let error = tool.execute(input, &context).await.unwrap_err();
         assert!(error.to_string().contains("read"), "{error}");
     }
+}
+
+#[tokio::test]
+async fn roster_matches_resolved_role_routes_across_fleet_role_all_without_side_effects() {
+    use crate::fleet::store::{FleetFile, FleetScope, save_fleet, set_selected};
+    let _env = crate::test_support::lock_test_env();
+    let root = tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
+    let (client, calls, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let mut config = <codewhale_runtime::config::Config as Default>::default()
+        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    config.subagents = Some(codewhale_runtime::config::SubagentsConfig {
+        roles: Some(std::collections::HashMap::from([(
+            "reviewer".to_string(),
+            codewhale_runtime::config::SubagentRoleConfig {
+                model: "deepseek-v4-pro".to_string(),
+                replacements: Vec::new(),
+            },
+        )])),
+        ..Default::default()
+    });
+    let mut fleet = FleetFile::new("Role guard".into(), None).unwrap();
+    fleet.members.push(serde_json::from_value(json!({
+        "id":"saved-review", "role":"reviewer", "provider":"deepseek", "model":"deepseek-v4-flash"
+    })).unwrap());
+    let path = save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
+    set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 8);
+    let context = ToolContext::new(root.path()).with_state_namespace("all-roles-guard");
+    let runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4-flash".into(),
+        context.clone(),
+        false,
+        None,
+        manager.clone(),
+    )
+    .with_api_config(config);
+    let tool = AgentTool::new(manager.clone(), runtime);
+    let query = tool
+        .execute(json!({"action":"roster"}), &context)
+        .await
+        .unwrap();
+    let roster: Value = serde_json::from_str(&query.content).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "roster must not infer");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(manager.read().await.agents.is_empty());
+    let rows = roster["members"].as_array().unwrap();
+    let roles = FleetRole::all();
+    assert_eq!(rows.len(), roles.len());
+    for (row, role) in rows.iter().zip(roles.iter()) {
+        assert_eq!(row["role"], role.as_str());
+        assert_eq!(row["route"]["provider"], "deepseek", "{role:?}");
+        let mut request = json!({"action":"start", "type":role.as_str(), "prompt":"Say done."});
+        if *role == FleetRole::Custom {
+            request["allowed_tools"] = json!(["Read"]);
+        }
+        let started = tool.execute(request, &context).await.unwrap();
+        let receipt = &started.metadata.as_ref().unwrap()["child_route"];
+        for (discovery, dispatch) in [
+            ("provider", "provider_id"),
+            ("model", "model_id"),
+            ("reasoning_effort", "effective_reasoning"),
+            ("source", "route_source"),
+        ] {
+            assert_eq!(
+                row["route"][discovery], receipt[dispatch],
+                "{role:?}: {discovery}"
+            );
+        }
+        let id = started.metadata.as_ref().unwrap()["agent_id"]
+            .as_str()
+            .unwrap();
+        if manager.read().await.agents[id].status == SubAgentStatus::Running {
+            manager.write().await.cancel_agent(id).unwrap();
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn roster_selected_models_report_capability_and_configured_access_without_inference() {
+    use crate::fleet::store::{FleetFile, FleetScope, save_fleet, set_selected};
+    let _env = crate::test_support::lock_test_env();
+    let root = tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
+    let (client, calls, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let mut config = <codewhale_runtime::config::Config as Default>::default()
+        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    let local_route = config
+        .providers
+        .get_or_insert_with(Default::default)
+        .custom
+        .entry("LocalRoute".to_string())
+        .or_default();
+    local_route.kind = Some("openai-compatible".to_string());
+    local_route.api_key = Some("fixture-local-key".to_string());
+    local_route.base_url = Some(client.base_url().into());
+    local_route.model = Some("unlisted-fixture-model".to_string());
+    let mut fleet = FleetFile::new("Capability display".into(), None).unwrap();
+    fleet.members.push(
+        serde_json::from_value(json!({
+            "id":"unknown", "role":"", "shortlist":true,
+            "provider":"LocalRoute", "model":"unlisted-fixture-model"
+        }))
+        .unwrap(),
+    );
+    fleet.members.push(
+        serde_json::from_value(json!({
+            "id":"visual", "role":"reviewer",
+            "provider":"deepseek", "model":"deepseek-v4-flash", "requires":["vision"]
+        }))
+        .unwrap(),
+    );
+    let path = save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    crate::test_support::trust_workspace(root.path());
+    set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 2);
+    let context = ToolContext::new(root.path()).with_state_namespace("capability-display");
+    let runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4-flash".into(),
+        context.clone(),
+        false,
+        None,
+        manager.clone(),
+    )
+    .with_api_config(config);
+    let tool = AgentTool::new(manager.clone(), runtime);
+    let query = tool
+        .execute(json!({"action":"roster"}), &context)
+        .await
+        .unwrap();
+    let roster: Value = serde_json::from_str(&query.content).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "discovery must not infer");
+    assert_eq!(roster["model_total_count"], 2);
+    let models = roster["models"].as_array().unwrap();
+    assert_eq!(
+        models[0]["selector"]["model"],
+        "LocalRoute/unlisted-fixture-model"
+    );
+    assert!(models[0]["route"]["capability_badges"].is_null());
+    assert_eq!(models[0]["route"]["verified_access"], false);
+    assert!(
+        models[0]["route"]["reachability_note"]
+            .as_str()
+            .unwrap()
+            .contains("not probed during roster discovery")
+    );
+    assert_eq!(models[1]["selector"]["model"], "deepseek/deepseek-v4-flash");
+    assert!(models[1]["route"]["capability_badges"].is_array());
+    assert!(models[1]["route"]["capability_source"].is_string());
+    assert_eq!(models[1]["route"]["reachability"], "configured");
+    let error = tool
+        .execute(json!({"profile":"visual", "prompt":"Inspect."}), &context)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("requires vision"), "{error}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    fleet.members.clear();
+    save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    let empty = tool
+        .execute(json!({"action":"roster"}), &context)
+        .await
+        .unwrap();
+    let empty: Value = serde_json::from_str(&empty.content).unwrap();
+    assert_eq!(empty["model_total_count"], 0);
+    assert!(empty["models"].as_array().unwrap().is_empty());
+
+    fleet.members.push(
+        serde_json::from_value(json!({
+            "id":"offline", "role":"", "shortlist":true,
+            "provider":"deepseek", "model":"deepseek-v4-pro"
+        }))
+        .unwrap(),
+    );
+    save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    let (offline_client, offline_calls, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+    let offline_runtime = SubAgentRuntime::new(
+        offline_client,
+        "deepseek-v4-flash".into(),
+        context.clone(),
+        false,
+        None,
+        manager.clone(),
+    );
+    let offline_tool = AgentTool::new(manager.clone(), offline_runtime);
+    let offline = offline_tool
+        .execute(json!({"action":"roster"}), &context)
+        .await
+        .unwrap();
+    let offline: Value = serde_json::from_str(&offline.content).unwrap();
+    assert_eq!(offline_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(offline["model_total_count"], 1);
+    assert_eq!(
+        offline["models"][0]["route"]["reachability"],
+        "configured_unprobed"
+    );
+    assert!(offline["models"][0]["route"]["readiness"].is_null());
+    assert_eq!(offline["models"][0]["route"]["verified_access"], false);
+    assert_eq!(
+        offline["models"][0]["route"]["reachability_note"],
+        "configured route from the selected Fleet; live access is not probed during roster discovery"
+    );
 }

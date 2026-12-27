@@ -3104,36 +3104,12 @@ async fn apply_command_result_inner(
                 model,
                 roles,
             } => {
-                use crate::commands::{fleet_catalog_rejection, fleet_provider_rejection};
-                let locale = app.ui_locale;
-                // The live `config` is the provider truth: the startup
-                // snapshot went stale after any in-session provider change.
-                let rejection = fleet_provider_rejection(app, config, &provider)
-                    .or_else(|| fleet_catalog_rejection(locale, &provider, &model));
-                let content = match rejection {
-                    Some(rejection) => rejection,
-                    None => match codewhale_engine::fleet::members::add_fleet_model(
-                        &app.workspace,
-                        &provider,
-                        &model,
-                        &roles,
-                    ) {
-                        Ok(change) => {
-                            if !matches!(
-                                change,
-                                codewhale_engine::fleet::members::FleetModelChange::Unchanged { .. }
-                            ) {
-                                app.fleet_roster_stale = true;
-                            }
-                            codewhale_engine::fleet::members::change_receipt(
-                                locale, &provider, &model, &change,
-                            )
-                        }
-                        Err(error) => tr(locale, MessageId::FleetAddFailed)
-                            .replace("{error}", &error.message(locale)),
-                    },
-                };
-                app.add_message(HistoryCell::System { content });
+                let outcome = super::fleet_save_in_role::apply_fleet_add_model(
+                    app, config, &provider, &model, &roles, None,
+                );
+                app.add_message(HistoryCell::System {
+                    content: outcome.receipt().to_string(),
+                });
             }
             AppAction::FleetRemoveModel { provider, model } => {
                 let locale = app.ui_locale;

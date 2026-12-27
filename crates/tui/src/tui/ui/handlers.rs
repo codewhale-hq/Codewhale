@@ -3285,6 +3285,12 @@ pub(crate) async fn handle_view_events(
                 // #3802: non-blocking send — refresh op, safe to drop.
                 let _ = engine_handle.try_send(Op::ListSubAgents);
             }
+            ViewEvent::FleetSaveWorkerModelInRole {
+                provider,
+                model,
+                role,
+                agent_id,
+            } => super::fleet_save_in_role::apply(app, config, &provider, &model, &role, &agent_id),
             ViewEvent::SidebarAgentCancel { agent_id } => {
                 app.show_command_result(
                     format!("Cancelling {agent_id}..."),
