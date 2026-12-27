@@ -6642,6 +6642,17 @@ impl McpPool {
     /// pass: a content change drops the connections of servers whose config
     /// changed, and the retry pass redials them.
     pub async fn connect_all(&mut self) -> Vec<(String, anyhow::Error)> {
+        self.connect_only(None).await
+    }
+
+    /// Connect only the servers named in `only` (or every enabled, allowed
+    /// server when `only` is `None`). Required-server and skipped-server
+    /// errors are filtered to the same scope so callers that intentionally
+    /// restrict MCP access do not emit noise for excluded servers.
+    pub async fn connect_only(
+        &mut self,
+        only: Option<&HashSet<String>>,
+    ) -> Vec<(String, anyhow::Error)> {
         let mut errors = Vec::new();
         // Reload before taking the configured-name snapshot. Previously the
         // first call after adding a server captured the old names, then only
@@ -6671,7 +6682,7 @@ impl McpPool {
         }
 
         for _pass in 0..2 {
-            let (pending, auth_errors) = self.collect_pending_connects(None);
+            let (pending, auth_errors) = self.collect_pending_connects(only);
             errors.extend(auth_errors);
             if pending.is_empty() {
                 break;
@@ -6713,9 +6724,69 @@ impl McpPool {
             }
         }
 
-        errors.extend(self.skipped_server_errors());
-        self.push_required_server_errors(&mut errors);
+        if let Some(allowed) = only {
+            errors.extend(
+                self.skipped_server_errors()
+                    .into_iter()
+                    .filter(|(name, _)| allowed.contains(name)),
+            );
+            let mut required_errors = Vec::new();
+            self.push_required_server_errors(&mut required_errors);
+            errors.extend(
+                required_errors
+                    .into_iter()
+                    .filter(|(name, _)| allowed.contains(name)),
+            );
+        } else {
+            errors.extend(self.skipped_server_errors());
+            self.push_required_server_errors(&mut errors);
+        }
         errors
+    }
+
+    /// Derive the configured server subset a caller with an explicit
+    /// `allowed_tools` allowlist can actually reach. Returns `None` when
+    /// unrestricted or when the allowlist includes a broad wildcard or a
+    /// generic MCP resource/prompt meta-tool that can target any server.
+    #[must_use]
+    pub fn permitted_server_names_for_allowed_tools(
+        &self,
+        allowed_tools: Option<&[String]>,
+    ) -> Option<HashSet<String>> {
+        let allowed = allowed_tools?;
+        let mut exact_prefixes = Vec::with_capacity(allowed.len());
+        for raw in allowed {
+            let rule = raw.to_ascii_lowercase();
+            if matches!(
+                rule.as_str(),
+                "*" | "mcp*"
+                    | "mcp_*"
+                    | "list_mcp_resources"
+                    | "list_mcp_resource_templates"
+                    | "mcp_read_resource"
+                    | "read_mcp_resource"
+                    | "mcp_get_prompt"
+            ) {
+                return None;
+            }
+            exact_prefixes.push(rule);
+        }
+        let permitted = self
+            .config
+            .servers
+            .iter()
+            .filter(|(name, server)| server.is_enabled() && self.server_allowed(name))
+            .filter(|(name, _)| {
+                let server_lower = name.to_ascii_lowercase();
+                let prefix = format!("mcp_{server_lower}_");
+                let exact = format!("mcp_{server_lower}");
+                exact_prefixes
+                    .iter()
+                    .any(|rule| rule == &exact || rule.starts_with(&prefix))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        Some(permitted)
     }
 
     /// The single definition of an MCP tool's model-facing name.

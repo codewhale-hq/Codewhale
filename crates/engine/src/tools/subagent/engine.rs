@@ -2001,7 +2001,14 @@ pub(super) async fn run_child_agent(
     let (runtime, attachment) = if runtime.cancel_token.is_cancelled() {
         (runtime.clone(), None)
     } else {
-        prepare_child_membership(runtime, &assignment, &agent_id, allow_mcp).await?
+        prepare_child_membership(
+            runtime,
+            &assignment,
+            &agent_id,
+            allow_mcp,
+            allowed_tools.as_deref(),
+        )
+        .await?
     };
     let (owner_agent_name, board_name, executed_actions) = {
         let manager = runtime.manager.read().await;
@@ -2612,6 +2619,7 @@ async fn prepare_child_membership(
     assignment: &SubAgentAssignment,
     agent_id: &str,
     allow_mcp: bool,
+    allowed_tools: Option<&[String]>,
 ) -> Result<(
     SubAgentRuntime,
     Option<crate::extension_host::HostAttachment>,
@@ -2658,10 +2666,12 @@ async fn prepare_child_membership(
                     .await
                     .fork_for_plugins(attachment.plugin_view())?
                     .with_disallowed_tools(runtime.worker_profile.denied_tools.clone());
-                // Discover this caller's selected catalog through the existing
-                // Core connection factory before the child registry snapshots it.
-                // Optional connection failures retain Core's lazy retry behavior.
-                for (name, error) in pool.connect_all().await {
+                // Discover only this caller's allowed catalog through the
+                // existing Core connection factory before the child registry
+                // snapshots it. Optional connection failures retain Core's
+                // lazy retry behavior.
+                let only = pool.permitted_server_names_for_allowed_tools(allowed_tools);
+                for (name, error) in pool.connect_only(only.as_ref()).await {
                     tracing::warn!("child MCP server {name} unavailable: {error}");
                 }
                 scoped_runtime.mcp_pool = Some(Arc::new(tokio::sync::Mutex::new(pool)));
@@ -2915,9 +2925,10 @@ mod owner_origin_tests {
             McpPool::new(Default::default()).with_disallowed_tools(vec!["mcp_root_*".into()]);
         runtime.mcp_pool = Some(Arc::new(tokio::sync::Mutex::new(parent)));
         let assignment = SubAgentAssignment::new("fixture".into(), None);
-        let (child, _attachment) = prepare_child_membership(&runtime, &assignment, "fixture", true)
-            .await
-            .unwrap();
+        let (child, _attachment) =
+            prepare_child_membership(&runtime, &assignment, "fixture", true, None)
+                .await
+                .unwrap();
         let child = child.mcp_pool.unwrap();
         let parent = runtime.mcp_pool.unwrap();
         assert!(!Arc::ptr_eq(&parent, &child));
@@ -2926,6 +2937,50 @@ mod owner_origin_tests {
         assert!(!pool.tool_allowed("mcp_root_read"));
         assert!(!pool.tool_allowed("mcp_worker_read"));
         assert!(pool.tool_allowed("mcp_other_read"));
+    }
+
+    #[test]
+    fn child_mcp_server_scope_connects_only_permitted_servers() {
+        let server_cfg: codewhale_mcp::config::McpServerConfig =
+            serde_json::from_value(serde_json::json!({ "command": "mock" })).unwrap();
+        let pool = crate::mcp::McpPool::new(codewhale_mcp::config::McpConfig {
+            delegated_operations: Default::default(),
+            servers: std::collections::HashMap::from([
+                ("alpha".to_string(), server_cfg.clone()),
+                ("beta".to_string(), server_cfg.clone()),
+                ("blocked".to_string(), server_cfg),
+            ]),
+            timeouts: codewhale_mcp::config::McpTimeouts::default(),
+        })
+        .with_disallowed_tools(vec!["mcp_blocked_*".into()]);
+
+        assert!(
+            pool.permitted_server_names_for_allowed_tools(None)
+                .is_none()
+        );
+        assert!(
+            pool.permitted_server_names_for_allowed_tools(Some(&["list_mcp_resources".into()]))
+                .is_none()
+        );
+        assert!(
+            pool.permitted_server_names_for_allowed_tools(Some(&["mcp_*".into()]))
+                .is_none()
+        );
+        let limited = pool
+            .permitted_server_names_for_allowed_tools(Some(&[
+                "read".into(),
+                "mcp_alpha_search".into(),
+                "mcp_blocked_read".into(),
+            ]))
+            .unwrap();
+        assert_eq!(
+            limited,
+            std::collections::HashSet::from(["alpha".to_string()])
+        );
+        let none_mcp = pool
+            .permitted_server_names_for_allowed_tools(Some(&["read".into()]))
+            .unwrap();
+        assert!(none_mcp.is_empty());
     }
 
     #[tokio::test]
