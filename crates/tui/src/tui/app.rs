@@ -7470,6 +7470,10 @@ impl App {
         if self.held_restored_queue > 0 {
             return None;
         }
+        if self.remote_control.runtime_chat_blocks_local_dispatch() {
+            self.queued_messages.front_mut()?.waiting_for_relay = true;
+            return None;
+        }
         self.remove_queued_message(0)
     }
 
@@ -7507,7 +7511,8 @@ impl App {
         &mut self,
         index: usize,
     ) -> Option<QueuedMessage> {
-        let message = self.queued_messages.remove(index)?;
+        let mut message = self.queued_messages.remove(index)?;
+        message.waiting_for_relay = false;
         if index < self.held_restored_queue {
             self.held_restored_queue -= 1;
         }

@@ -453,10 +453,23 @@ async fn manual_compaction_accounts_accepted_and_rejected_responses_once() {
             Some(1000),
             None,
         );
+        let original = engine.session.messages.snapshot();
+        let revision = engine.session.messages_revision;
+        let tokens = engine.estimated_input_tokens();
+        engine.session.latest_parent_input_tokens = Some(123);
+        engine.session.compaction_summary_prompt =
+            Some(SystemPrompt::Text("previous handoff".into()));
         engine
             .handle_manual_compaction("compact-accounting".to_string(), CancellationToken::new())
             .await;
 
+        assert_eq!(engine.session.messages.snapshot(), original);
+        assert_eq!(engine.session.messages_revision, revision);
+        assert_eq!(engine.session.latest_parent_input_tokens, Some(123));
+        assert_eq!(
+            engine.rendered_compaction_summary().as_deref(),
+            Some("previous handoff")
+        );
         assert_eq!(engine.session.total_usage.input_tokens, 41);
         assert_eq!(engine.session.total_usage.output_tokens, 7);
         assert_eq!(
@@ -472,8 +485,25 @@ async fn manual_compaction_accounts_accepted_and_rejected_responses_once() {
         let mut events = handle.rx_event.write().await;
         let mut telemetry_count = 0;
         let mut terminal_count = 0;
+        let mut unchanged = 0;
         while let Ok(event) = events.try_recv() {
             match event {
+                Event::SessionUpdated { .. } => panic!("no replacement was installed"),
+                Event::CompactionCompleted {
+                    message,
+                    messages_before,
+                    messages_after,
+                    summary_prompt,
+                    post_input_tokens,
+                    ..
+                } => {
+                    unchanged += 1;
+                    assert!(message.contains("would not save space"), "{message}");
+                    assert_eq!(messages_before, Some(original.len()));
+                    assert_eq!(messages_after, None);
+                    assert_eq!(summary_prompt.as_deref(), Some("previous handoff"));
+                    assert_eq!(post_input_tokens, Some(tokens as u64));
+                }
                 Event::RoutedTurnUsage { usage, .. } => {
                     telemetry_count += 1;
                     assert_eq!((usage.input_tokens, usage.output_tokens), (41, 7));
@@ -492,6 +522,7 @@ async fn manual_compaction_accounts_accepted_and_rejected_responses_once() {
                 _ => {}
             }
         }
+        assert_eq!(unchanged, usize::from(finish_reason == "stop"));
         assert_eq!((telemetry_count, terminal_count), (1, 1));
     }
 }
@@ -944,7 +975,10 @@ async fn manual_compaction_reuses_the_last_turn_request_header() {
                 &route_config,
                 codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
             ),
-            compaction: Box::new(CompactionConfig::default()),
+            compaction: Box::new(CompactionConfig {
+                focus: Some("Keep the next migration step".into()),
+                ..CompactionConfig::default()
+            }),
         })
         .await
         .expect("send manual compaction");

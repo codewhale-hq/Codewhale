@@ -5645,7 +5645,7 @@ pub(crate) async fn run_event_loop(
             }
         }
 
-        if let Some(next) = queued_to_send {
+        if let Some(next) = queued_to_send.or_else(|| take_relay_follow_up(app)) {
             let _ = dispatch_user_message_with_recovery(
                 app,
                 config,

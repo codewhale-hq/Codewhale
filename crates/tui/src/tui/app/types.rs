@@ -276,6 +276,7 @@ pub struct QueuedMessage {
     /// Queue/offline submit echoes before the model runs; Immediate prepare skips
     /// a second paint when this is set so drained queued turns do not double.
     pub history_echoed: bool,
+    pub waiting_for_relay: bool,
     pub submit_rewrite: Option<SubmitRewrite>,
 }
 
@@ -409,6 +410,7 @@ impl QueuedMessage {
             approved_plan: None,
             owner_input: true,
             history_echoed: false,
+            waiting_for_relay: false,
             submit_rewrite: None,
         }
     }

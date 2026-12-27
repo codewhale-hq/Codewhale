@@ -523,6 +523,9 @@ or no classification request.
 
 Use `/compact` when a session gets long and the model starts carrying too much
 history. Compaction trades raw transcript detail for a concise working summary.
+If the summary would take as much space as the original conversation or more,
+Codewhale keeps the original. The summary request still counts toward usage.
+Use `/compact <focus>` to request a specific handoff even when it takes more space.
 
 Use `/purge` to drop specific messages instead. The model proposes the changes,
 and a preview lists every message that would be removed, shortened or archived,

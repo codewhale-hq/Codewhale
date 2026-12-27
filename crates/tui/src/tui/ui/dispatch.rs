@@ -74,6 +74,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
         // Persistence does not carry this flag; restore may re-echo or rely on
         // pending preview. Live Queue path sets true after painting.
         history_echoed: false,
+        waiting_for_relay: false,
         submit_rewrite: None,
     }
 }
@@ -642,6 +643,43 @@ pub(crate) fn take_next_queued_message(app: &mut App) -> Option<(QueuedMessage, 
     None
 }
 
+pub(crate) fn take_relay_follow_up(app: &mut App) -> Option<QueuedMessage> {
+    if !app.queued_messages.front()?.waiting_for_relay
+        || app.remote_control.status() != codewhale_app_server::remote_control::Status::Connected
+        || app.remote_control.has_active_run()
+        || app.is_loading
+        || app.dispatch_in_flight
+        || app.suppress_stream_events_until_turn_complete
+        || app.runtime_turn_status.as_deref() == Some("in_progress")
+        || app.is_compacting
+        || app.manual_compaction_queued
+        || app.is_purging
+        || app.offline_mode
+        || app.paused
+        || app.redaction_gate
+        || app.pending_fresh_session.is_some()
+        || app.pending_launch.is_some()
+        || app.cloud_thread.is_some()
+        || app.external_agent.is_some()
+        || app.agent_focus.is_some()
+        || !app.view_stack.is_empty()
+    {
+        return None;
+    }
+    app.pop_queued_message()
+}
+
+fn show_relay_wait(app: &mut App) {
+    let queued = app
+        .tr(MessageId::AgentRailQueuedCount)
+        .replace("{count}", &app.queued_message_count().to_string());
+    let status = format!(
+        "Runtime Chat · {} · {queued}",
+        app.tr(MessageId::PhaseFinishing)
+    );
+    app.push_status_toast(status, StatusToastLevel::Info, Some(4_000));
+}
+
 pub(crate) async fn send_next_queued_message_now(
     app: &mut App,
     config: &Config,
@@ -705,6 +743,19 @@ pub(crate) async fn send_taken_queued_message_now(
         return Ok(());
     }
 
+    if app.remote_control.runtime_chat_blocks_local_dispatch() {
+        let mut message = message;
+        message.waiting_for_relay = matches!(
+            recovery,
+            DispatchRecovery::Queued {
+                restore_index: Some(0),
+                was_held: false
+            }
+        );
+        restore_queued_or_draft_message(app, recovery, message);
+        show_relay_wait(app);
+        return Ok(());
+    }
     if app.dispatch_in_flight {
         // A spawned dispatch is still resolving route/sending its op (#4605):
         // there is no turn to steer into yet. Re-queue; the completion/turn
@@ -2329,17 +2380,23 @@ pub(crate) async fn dispatch_composer_message(
     // local message in the queue until that exact turn and its terminal relay
     // receipt have settled, so one attached run never has two inference loops.
     if app.remote_control.runtime_chat_blocks_local_dispatch() {
+        if app.agent_focus.is_some()
+            || ((app.fleet_coordination_mode || !app.fleet_board.is_empty())
+                && message.display.trim_start().starts_with('@'))
+        {
+            app.restore_unsent_message(message);
+            app.push_status_toast(
+                app.tr(MessageId::PhaseFinishing).into_owned(),
+                StatusToastLevel::Info,
+                Some(4_000),
+            );
+            return Ok(());
+        }
         let mut message = message;
+        message.waiting_for_relay = !app.offline_mode;
         echo_queued_user_turn(app, &mut message);
         enqueue_offline_message(app, message);
-        let queued = app
-            .tr(MessageId::AgentRailQueuedCount)
-            .replace("{count}", &app.queued_message_count().to_string());
-        let status = format!(
-            "Runtime Chat · {} · {queued}",
-            app.tr(MessageId::PhaseFinishing)
-        );
-        app.push_status_toast(status, StatusToastLevel::Info, Some(4_000));
+        show_relay_wait(app);
         return Ok(());
     }
 

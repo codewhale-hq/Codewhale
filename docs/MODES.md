@@ -128,7 +128,9 @@ command palette, but are not pinned to the starter slash menu, idle welcome,
 footer, or default Hotbar. A bare `/` starts with `/fleet`, `/mode`, `/undo`,
 `/model` and `/help`, and everyday words such as `team` or `parallel` find the
 matching command. `/help` opens with what Codewhale can do, then examples, keys
-and every command.
+and every command. Choose `/provider`, `/view`, `/role` or `/rc` there to put
+the command in the prompt. You can edit it before pressing Enter. Selecting
+`/rc` in Help alone does not start sharing.
 
 Until you start typing, a new session shows one line under the prompt that says
 what the current permission setting does. It changes when you press `Shift+Tab`.

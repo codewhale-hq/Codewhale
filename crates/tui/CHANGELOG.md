@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.10.6] - 2026-12-26
 
-Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to follow several agents at once. First-run setup, `/provider` and `/model` are redesigned, and you can use an installed Mistral Vibe agent from the terminal. Agent View (`F6` or `/view`) lists every conversation, sub-agent and Fleet worker beside the one you are reading. Each Fleet mission has its own live board, while decisions and pinned findings stay with the project. An agent can propose a persistent goal, and you see the goal and its token budget before it starts. Reopened sessions keep their tool cards and answers. This release also tightens approvals, sandboxing and Git handling.
+Codewhale v0.10.6 makes setup and model choice simpler, and makes it easier to follow several agents at once. First-run setup, `/provider` and `/model` are redesigned, and you can use an installed Mistral Vibe agent from the terminal. Agent View (`F6` or `/view`) lists every conversation, sub-agent and Fleet worker beside the one you are reading. Each Fleet mission has its own live board, while decisions and pinned findings stay with the project. An agent can propose a persistent goal, and you see the goal and its token budget before it starts. Reopened sessions keep their tool cards and answers. Remote Control can send approvals while checking for updates, and Make room keeps short chats intact when a summary would take more space. This release also tightens approvals, sandboxing and Git handling.
 
 ### Upgrade notes
 
@@ -173,6 +173,8 @@ The conversation keeps its current permissions, including Full Access. If a tool
 
 ### Fixed
 
+- Remote Control can send approval requests while it waits for updates from linked devices. It sends consecutive events together and waits for the previous turn to finish syncing before starting a queued follow-up. A message addressed to a worker stays editable while sync catches up.
+- Make room keeps the original conversation when a summary would save no space. Use `/compact <focus>` to request a focused handoff even when it needs more space.
 - Remote Control now leaves internal project instructions, skill lists and turn metadata out of shared conversation snapshots.
 - Saving a web search preference now makes clear that profile and managed restrictions still apply.
 - Settings shows that usage reporting is off when `CODEWHALE_TELEMETRY` or `DO_NOT_TRACK` turns it off. Before, the row could say On while nothing was sent.
@@ -541,7 +543,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
 - Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
 - The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). By default the catalog still shortens each skill description to 120 characters (#7432).
-- Remote Control (`/rc`) requires a build the Codewhale service accepts. If the service refuses a development or older build, install the published release and try again.
+- Remote Control (`/rc`) requires a build the Codewhale service accepts. If the service refuses a development or older build, install the published release and try again. If a linked device is catching up, wait for the previous turn to finish syncing before sending another request.
 - When you return from any external agent, such as Mistral Vibe, Codex or Claude Agent, your next message includes your earlier Codewhale conversation, even if you changed providers. Use `/new` before sending to start without that history.
 
 ### Contributors

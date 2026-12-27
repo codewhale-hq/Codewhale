@@ -978,16 +978,9 @@ pub(crate) fn build_preview_request_inputs(
 
     // Clone, never `take`: an inspection may not consume the pending skill.
     let message = QueuedMessage {
-        display: prompt.clone(),
-        skill_instruction: app.active_skill.clone(),
         fleet_coordination: app.fleet_coordination_mode,
-        fleet_mission: None,
         skill_provenance: app.active_skill_provenance.clone(),
-        extension_command: None,
-        approved_plan: None,
-        owner_input: false,
-        history_echoed: false,
-        submit_rewrite: None,
+        ..QueuedMessage::new(prompt.clone(), app.active_skill.clone()).without_owner_input()
     };
     let context =
         super::dispatch::MentionContext::capture(app, &message, std::env::current_dir().ok());

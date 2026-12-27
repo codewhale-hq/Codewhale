@@ -257,16 +257,21 @@ impl Engine {
         pass: CompactionPass,
     ) {
         let summary_prompt = self.rendered_compaction_summary();
-        // Every call site runs after message replacement and checkpoint
-        // commit. Reuse the same complete estimate as context pressure.
+        // Report the history the next request actually uses. A manual pass
+        // can complete without installing its proposed checkpoint.
         let post_input_tokens = Some(self.estimated_input_tokens() as u64);
         let messages_before = pass.messages_before;
         let reduction_ratio = pass
             .messages_after
             .filter(|_| messages_before > 0)
             .map(|after| 1.0 - after as f64 / messages_before as f64);
+        let outcome = if pass.messages_after.is_some() {
+            "success"
+        } else {
+            "unchanged"
+        };
         let audit =
-            compaction_audit_details("success", &id, &pass, post_input_tokens, reduction_ratio);
+            compaction_audit_details(outcome, &id, &pass, post_input_tokens, reduction_ratio);
         self.finish_compaction(&id);
         let _ = self
             .send_event(Event::CompactionCompleted {
@@ -347,9 +352,8 @@ impl Engine {
     }
 
     /// Render the accumulated compaction summary prompt to plain text so it
-    /// can travel in events and be persisted by host layers. All emit sites
-    /// run after `commit_compaction_checkpoint`, so this reflects the checkpoint
-    /// state the engine will use for subsequent requests.
+    /// can travel in events and be persisted by host layers. This is always
+    /// the installed checkpoint, even if a manual pass kept the old one.
     pub(super) fn rendered_compaction_summary(&self) -> Option<String> {
         self.session
             .compaction_summary_prompt
@@ -935,9 +939,23 @@ impl Engine {
                 }),
             )
             .await;
+        let focused = prepared
+            .config
+            .focus
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let installed_count = match compaction_result.as_mut() {
             Some(Ok((result, child))) if self.can_replace_compaction_history(result) => {
-                Some(self.install_compaction_replacement(result, child.take()))
+                if focused
+                    || crate::compaction::estimate_input_tokens_for_pressure(
+                        &result.messages,
+                        self.session.system_prompt.as_ref(),
+                    ) < tokens_before
+                {
+                    Some(self.install_compaction_replacement(result, child.take()))
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -970,7 +988,11 @@ impl Engine {
                     let coverage_clause = result.coverage.receipt_clause();
                     let removed = messages_before.saturating_sub(messages_after);
                     let tokens_after = self.estimated_input_tokens();
-                    let message = if retries_used > 0 {
+                    let message = if tokens_after >= tokens_before {
+                        format!(
+                            "Saved a focused handoff. Estimated context changed from ~{tokens_before} to ~{tokens_after} tokens ({coverage_clause})."
+                        )
+                    } else if retries_used > 0 {
                         format!(
                             "Made room: {messages_before} → {messages_after} messages ({removed} removed, {retries_used} retries), ~{tokens_before} → ~{tokens_after} tokens ({coverage_clause})"
                         )
@@ -983,6 +1005,17 @@ impl Engine {
                     pass.messages_after = Some(messages_after);
                     self.emit_compaction_completed(id.clone(), false, message, pass)
                         .await;
+                } else if self.can_replace_compaction_history(&result) {
+                    let message = format!(
+                        "Kept the original conversation (~{tokens_before} tokens). The summary would not save space."
+                    );
+                    self.emit_compaction_completed(
+                        id.clone(),
+                        false,
+                        message,
+                        pass(Some(path), compaction_usage.clone()),
+                    )
+                    .await;
                 } else {
                     let message = "Making room skipped: the summary came back empty".to_string();
                     self.emit_compaction_failed(

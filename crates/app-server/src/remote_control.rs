@@ -32,7 +32,9 @@ use codewhale_engine::{
 };
 
 mod commands;
+mod control_read;
 use commands::{parse_remote_command, refuse_command, refuse_run, refuse_waiting_commands};
+use control_read::{ControlPage, ControlRead};
 pub mod computer;
 mod runner_account;
 use runner_account::{Binding, delete_persisted_enrollment, enroll_device};
@@ -310,6 +312,7 @@ struct PendingRuntimeChatConfiguration {
 
 #[derive(Debug, Default)]
 struct RuntimeTransportOutbox {
+    in_flight: Option<(String, u64, u64)>,
     events: BTreeMap<(String, u64), Value>,
 }
 
@@ -4234,7 +4237,21 @@ async fn relay_worker(
     let mut runtime_retry_not_before = Instant::now();
     let mut runtime_refreshed_since_accept = false;
 
+    let mut control_read = None;
+    let mut pending_runs = std::collections::VecDeque::<String>::new();
+
     loop {
+        if control_read.is_none()
+            && let Some(run_id) = pending_runs.pop_front()
+        {
+            let since = command_cursor.get(&run_id).copied().unwrap_or(0);
+            control_read = Some(ControlRead::Commands(run_id, since).start(
+                &client,
+                &enrollment,
+                &runner_id,
+                false,
+            ));
+        }
         tokio::select! {
             command = worker_rx.recv() => {
                 match command {
@@ -4251,6 +4268,8 @@ async fn relay_worker(
                         let result = commands::acknowledge(&client, &enrollment, &segments, &body, patient).await;
                         if let Err(err) = result {
                             if err == "runner_access_token_expired" {
+                                control_read = None;
+                                pending_runs.clear();
                                 refresh_enrollment_and_reconnect(
                                     &client,
                                     &mut enrollment,
@@ -4289,6 +4308,7 @@ async fn relay_worker(
                         runtime_chat = Some(host);
                     }
                     Some(WorkerCommand::Stop) | None => {
+                        drop(control_read.take());
                         // Do not return local input until the control plane has
                         // durably released this lease. Every queued runtime
                         // envelope must first drain behind the server-confirmed
@@ -4363,6 +4383,8 @@ async fn relay_worker(
                         if std::mem::replace(&mut runtime_refreshed_since_accept, true) {
                             return Err(RUNTIME_REFRESHED_CREDENTIAL_REFUSED.to_string());
                         }
+                        control_read = None;
+                        pending_runs.clear();
                         refresh_enrollment_and_reconnect(
                             &client,
                             &mut enrollment,
@@ -4392,7 +4414,7 @@ async fn relay_worker(
                         .map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
                 }
             }
-            _ = sync_tick.tick() => {
+            _ = sync_tick.tick(), if control_read.is_none() => {
                 if patient && threads::lapsed(last_sync) {
                     return Err(threads::ASLEEP.to_string());
                 }
@@ -4420,165 +4442,140 @@ async fn relay_worker(
                     }
                     last_heartbeat = Instant::now();
                 }
-                let mut runs = match list_runs(&client, &enrollment, &runner_id).await {
-                    Ok(v) => v,
-                    Err(err) if err == "runner_access_token_expired" => {
-                        refresh_enrollment_and_reconnect(
-                            &client,
-                            &mut enrollment,
-                            &mut runner_id,
-                            &start,
-                            &event_tx,
-                        )
-                        .await?;
-                        list_runs(&client, &enrollment, &runner_id).await?
+                control_read = Some(ControlRead::Runs.start(&client, &enrollment, &runner_id, false));
+            }
+            (request, refreshed, result) = async {
+                control_read.as_mut().expect("active control read").await
+            }, if control_read.is_some() => {
+                control_read = None;
+                if patient && threads::lapsed(last_sync) {
+                    return Err(threads::ASLEEP.to_string());
+                }
+                let (run_id, since, listed_commands) = match result {
+                    Err(err) if !refreshed && err == "runner_access_token_expired" => {
+                        refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
+                        control_read = Some(request.start(&client, &enrollment, &runner_id, true));
+                        continue;
                     }
                     Err(err) if commands::worth_repolling(&err, patient) => continue,
                     Err(err) => return Err(err),
-                };
-                if start.host.shares_computer() {
-                    runs.retain(|run| *run == attached_run);
-                    if runs.is_empty() {
-                        let _ = event_tx.send(RemoteEvent::Stopped);
-                        return Ok(());
-                    }
-                }
-                for run_id in runs {
-                    let since = command_cursor.get(&run_id).copied().unwrap_or(0);
-                    let listed_commands = match list_commands(
-                        &client,
-                        &enrollment,
-                        &runner_id,
-                        &run_id,
-                        since,
-                    )
-                    .await
-                    {
-                        Ok(v) => v,
-                        Err(err) if err == "runner_access_token_expired" => {
-                            refresh_enrollment_and_reconnect(
-                                &client,
-                                &mut enrollment,
-                                &mut runner_id,
-                                &start,
-                                &event_tx,
-                            )
-                            .await?;
-                            list_commands(&client, &enrollment, &runner_id, &run_id, since).await?
+                    Ok(ControlPage::Runs(mut runs)) => {
+                        if start.host.shares_computer() {
+                            runs.retain(|run| *run == attached_run);
+                            if runs.is_empty() {
+                                let _ = event_tx.send(RemoteEvent::Stopped);
+                                return Ok(());
+                            }
                         }
-                        Err(err) if commands::worth_repolling(&err, patient) => continue,
-                        Err(err) => return Err(err),
-                    };
-                    for listed in listed_commands {
-                        let seq = listed.seq;
-                        if !listed.ack_status.is_empty() {
-                            if listed.ack_status == "accepted" {
-                                let rr = recover_run(
-                                    &client,
-                                    &enrollment,
-                                    &runner_id,
-                                    &run_id,
-                                    "accepted command has no terminal acknowledgement after runner restart",
-                                )
-                                .await;
-                                if let Err(err) = rr {
-                                    if err == "runner_access_token_expired" {
-                                        refresh_enrollment_and_reconnect(
-                                            &client,
-                                            &mut enrollment,
-                                            &mut runner_id,
-                                            &start,
-                                            &event_tx,
-                                        )
-                                        .await?;
-                                        recover_run(
-                                            &client,
-                                            &enrollment,
-                                            &runner_id,
-                                            &run_id,
-                                            "accepted command has no terminal acknowledgement after runner restart",
-                                        )
-                                        .await?;
-                                    } else {
-                                        return Err(err);
-                                    }
+                        pending_runs = runs.into();
+                        continue;
+                    }
+                    Ok(ControlPage::Commands(run, since, commands)) => (run, since, commands),
+                };
+                for listed in listed_commands {
+                    let seq = listed.seq;
+                    if !listed.ack_status.is_empty() {
+                        if listed.ack_status == "accepted" {
+                            let rr = recover_run(
+                                &client,
+                                &enrollment,
+                                &runner_id,
+                                &run_id,
+                                "accepted command has no terminal acknowledgement after runner restart",
+                            )
+                            .await;
+                            if let Err(err) = rr {
+                                if err == "runner_access_token_expired" {
+                                    refresh_enrollment_and_reconnect(
+                                        &client,
+                                        &mut enrollment,
+                                        &mut runner_id,
+                                        &start,
+                                        &event_tx,
+                                    )
+                                    .await?;
+                                    recover_run(
+                                        &client,
+                                        &enrollment,
+                                        &runner_id,
+                                        &run_id,
+                                        "accepted command has no terminal acknowledgement after runner restart",
+                                    )
+                                    .await?;
+                                } else {
+                                    return Err(err);
                                 }
+                            }
+                        }
+                        command_cursor.insert(run_id.clone(), seq);
+                        continue;
+                    }
+                    let command = match parse_remote_command(&listed.command, &run_id) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            let refused = refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await;
+                            if refused.as_ref().is_err_and(|err| err == "runner_access_token_expired") {
+                                refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
+                                refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await?;
+                            } else {
+                                refused?;
                             }
                             command_cursor.insert(run_id.clone(), seq);
                             continue;
                         }
-                        let command = match parse_remote_command(&listed.command, &run_id) {
-                            Ok(command) => command,
-                            Err(error) => {
-                                let refused = refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await;
-                                if refused.as_ref().is_err_and(|err| err == "runner_access_token_expired") {
-                                    refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
-                                    refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await?;
-                                } else {
-                                    refused?;
-                                }
-                                command_cursor.insert(run_id.clone(), seq);
-                                continue;
-                            }
-                        };
-                        let fingerprint = command_fingerprint(&command);
-                        let key = (run_id.clone(), seq);
-                        if let Some(existing) = delivered.get(&key) {
-                            if existing != &fingerprint {
-                                return Err("The control plane replayed a changed command sequence.".to_string());
-                            }
-                        } else {
-                            delivered.insert(key.clone(), fingerprint);
-                            // Runtime Chat reports `applied` only after the
-                            // durable native thread manager has accepted the
-                            // exact operation key. Leaving the command
-                            // unacknowledged until then makes crash replay
-                            // naturally re-enter the idempotent native path.
-                            if !command.is_runtime_chat() {
-                                let up = upload_command_accepted(
-                                    &client,
-                                    &enrollment,
-                                    &runner_id,
-                                    &run_id,
-                                    seq,
-                                    &command,
-                                )
-                                .await;
-                                if let Err(err) = up {
-                                    if err == "runner_access_token_expired" {
-                                        refresh_enrollment_and_reconnect(
-                                            &client,
-                                            &mut enrollment,
-                                            &mut runner_id,
-                                            &start,
-                                            &event_tx,
-                                        )
-                                        .await?;
-                                        upload_command_accepted(
-                                            &client,
-                                            &enrollment,
-                                            &runner_id,
-                                            &run_id,
-                                            seq,
-                                            &command,
-                                        )
-                                        .await?;
-                                    } else if patient && commands::transient(&err) {
-                                        delivered.remove(&key);
-                                        break;
-                                    } else {
-                                        return Err(err);
-                                    }
-                                }
-                            }
-                            event_tx.send(RemoteEvent::Command {
-                                run_id: run_id.clone(),
-                                seq,
-                                command,
-                            }).map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
+                    };
+                    let fingerprint = command_fingerprint(&command);
+                    let key = (run_id.clone(), seq);
+                    if let Some(existing) = delivered.get(&key) {
+                        if existing != &fingerprint {
+                            return Err("The control plane replayed a changed command sequence.".to_string());
                         }
-                        command_cursor.insert(run_id.clone(), seq.max(since));
+                    } else {
+                        delivered.insert(key.clone(), fingerprint);
+                        if !command.is_runtime_chat() {
+                            let up = upload_command_accepted(
+                                &client,
+                                &enrollment,
+                                &runner_id,
+                                &run_id,
+                                seq,
+                                &command,
+                            )
+                            .await;
+                            if let Err(err) = up {
+                                if err == "runner_access_token_expired" {
+                                    refresh_enrollment_and_reconnect(
+                                        &client,
+                                        &mut enrollment,
+                                        &mut runner_id,
+                                        &start,
+                                        &event_tx,
+                                    )
+                                    .await?;
+                                    upload_command_accepted(
+                                        &client,
+                                        &enrollment,
+                                        &runner_id,
+                                        &run_id,
+                                        seq,
+                                        &command,
+                                    )
+                                    .await?;
+                                } else if patient && commands::transient(&err) {
+                                    delivered.remove(&key);
+                                    break;
+                                } else {
+                                    return Err(err);
+                                }
+                            }
+                        }
+                        event_tx.send(RemoteEvent::Command {
+                            run_id: run_id.clone(),
+                            seq,
+                            command,
+                        }).map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
                     }
+                    command_cursor.insert(run_id.clone(), seq.max(since));
                 }
             }
         }
@@ -4616,17 +4613,38 @@ impl RuntimeTransportOutbox {
         enrollment: &LiveEnrollment,
         runner_id: &str,
     ) -> Result<RuntimeFlushOutcome, String> {
-        let Some(((run_id, seq), envelope)) = self
+        if self.in_flight.is_none() {
+            let Some(((run_id, first), _)) = self.events.first_key_value() else {
+                return Ok(RuntimeFlushOutcome::Idle);
+            };
+            let mut last = *first;
+            let mut bytes = 0;
+            for ((run, seq), event) in self.events.iter().take(16) {
+                if run != run_id || *seq > last.saturating_add(1) {
+                    break;
+                }
+                bytes += serde_json::to_vec(event)
+                    .map_err(|_| "The local runtime could not encode an event.".to_string())?
+                    .len()
+                    + 1;
+                if *seq != *first && bytes > MAX_RUNTIME_ENVELOPE_BYTES {
+                    break;
+                }
+                last = *seq;
+            }
+            self.in_flight = Some((run_id.clone(), *first, last));
+        }
+        let (run_id, first, last) = self.in_flight.clone().expect("selected runtime batch");
+        let envelopes: Vec<_> = self
             .events
-            .first_key_value()
-            .map(|(key, value)| (key.clone(), value.clone()))
-        else {
-            return Ok(RuntimeFlushOutcome::Idle);
-        };
-        match post_runtime_event(client, enrollment, runner_id, &run_id, seq, &envelope).await? {
+            .range((run_id.clone(), first)..=(run_id.clone(), last))
+            .map(|(_, event)| event)
+            .collect();
+        match post_runtime_event(client, enrollment, runner_id, &run_id, last, &envelopes).await? {
             RuntimePostOutcome::Retryable(wait) => Ok(RuntimeFlushOutcome::Retryable(wait)),
             RuntimePostOutcome::AccessTokenExpired => Ok(RuntimeFlushOutcome::AccessTokenExpired),
             RuntimePostOutcome::Accepted(cursor) => {
+                self.in_flight = None;
                 self.events.retain(|(pending_run, pending_seq), _| {
                     pending_run != &run_id || *pending_seq > cursor
                 });
@@ -4708,7 +4726,7 @@ async fn post_runtime_event(
     runner_id: &str,
     run_id: &str,
     seq: u64,
-    envelope: &Value,
+    envelopes: &[&Value],
 ) -> Result<RuntimePostOutcome, String> {
     let url = control_plane_url(
         &enrollment.persisted.control_plane_base,
@@ -4721,7 +4739,7 @@ async fn post_runtime_event(
         .bearer_auth(&enrollment.access_token)
         .json(&json!({
             "acknowledgements": [],
-            "envelopes": [envelope],
+            "envelopes": envelopes,
         }))
         .send()
         .await

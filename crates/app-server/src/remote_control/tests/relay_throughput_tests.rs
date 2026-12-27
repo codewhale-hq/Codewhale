@@ -111,20 +111,20 @@ struct OrderedUploadResponder {
 impl wiremock::Respond for OrderedUploadResponder {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        let seq = body
-            .pointer("/envelopes/0/seq")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let batch = body["envelopes"].as_array().unwrap();
+        let seq = batch.last().unwrap()["seq"].as_u64().unwrap();
         if seq == self.fail_seq_once {
             self.retry_timestamps.lock().push(Instant::now());
             if self.failed_once.fetch_add(1, Ordering::SeqCst) == 0 {
                 return ResponseTemplate::new(503).set_body_json(json!({ "error": "busy" }));
             }
         }
-        self.seqs.lock().push(seq);
+        self.seqs
+            .lock()
+            .extend(batch.iter().map(|event| event["seq"].as_u64().unwrap()));
         ResponseTemplate::new(200).set_body_json(json!({
             "accepted": [],
-            "count": 1,
+            "count": batch.len(),
             "cursor": seq
         }))
     }
@@ -175,7 +175,23 @@ async fn relay_worker_drains_accepted_uploads_immediately_and_backs_off_on_retry
         .await;
     Mock::given(method("GET"))
         .and(path("/api/local-runners/runner_fixture/runs"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "runs": [] })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "runs": [{"id": "run_fixture"}] })),
+        )
+        .mount(&server)
+        .await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&started);
+    Mock::given(method("GET"))
+        .and(path(
+            "/api/local-runners/runner_fixture/runs/run_fixture/commands",
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            signal.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(10))
+                .set_body_json(json!({"commands": []}))
+        })
         .mount(&server)
         .await;
 
@@ -243,7 +259,7 @@ async fn relay_worker_drains_accepted_uploads_immediately_and_backs_off_on_retry
 
     let mut acked = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while acked.len() < 4 {
+        while acked.last() != Some(&4) {
             if let Some(RemoteEvent::RuntimeCursor { cursor, .. }) = event_rx.recv().await {
                 acked.push(cursor);
             }
@@ -252,7 +268,7 @@ async fn relay_worker_drains_accepted_uploads_immediately_and_backs_off_on_retry
     .await
     .expect("all 4 accepted envelopes should drain");
     let burst_elapsed = burst_start.elapsed();
-    assert_eq!(acked, vec![1, 2, 3, 4]);
+    assert!(acked.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(*uploaded_seqs.lock(), vec![1, 2, 3, 4]);
     assert!(
         burst_elapsed < RUNTIME_UPLOAD_RETRY_INTERVAL.saturating_mul(2),
@@ -289,8 +305,90 @@ async fn relay_worker_drains_accepted_uploads_immediately_and_backs_off_on_retry
         "retryable response must still honor retry backoff (waited {backoff:?})"
     );
 
-    worker.abort();
-    let _ = worker.await;
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("command read started");
+    worker_tx
+        .send(WorkerCommand::Upload {
+            run_id: "run_fixture".into(),
+            acknowledgements: Vec::new(),
+            envelopes: vec![runtime_envelope(
+                6,
+                "approval.requested",
+                Some("turn_second"),
+                "2026-08-08T12:00:02Z".to_string(),
+                json!({"id":"gate"}),
+            )],
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(event) = event_rx.recv().await {
+            if matches!(event, RemoteEvent::RuntimeCursor { cursor: 6, .. }) {
+                return;
+            }
+        }
+        panic!("relay terminated during control read");
+    })
+    .await
+    .expect("approval must upload while commands are pending");
+    assert_eq!(*uploaded_seqs.lock(), vec![1, 2, 3, 4, 5, 6]);
+    worker_tx.send(WorkerCommand::Stop).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), worker)
+        .await
+        .expect("stop cancels outstanding read")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_partial_cursor_retries_the_same_batch_and_keeps_other_runs_separate() {
+    let server = MockServer::start().await;
+    let count = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path(
+            "/api/local-runners/runner_fixture/runs/run_fixture/events",
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            let cursor = 1 + count.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(json!({ "cursor": cursor }))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let enrollment = fixture_enrollment(&format!("{}/", server.uri()));
+    let client = computer::runner_client().unwrap();
+    let mut outbox = RuntimeTransportOutbox::default();
+    for seq in [1, 2, 4] {
+        outbox
+            .enqueue("run_fixture", json!({ "seq": seq }))
+            .unwrap();
+    }
+    assert_eq!(
+        outbox
+            .try_flush_one(&client, &enrollment, "runner_fixture")
+            .await
+            .unwrap(),
+        RuntimeFlushOutcome::Retryable(None)
+    );
+    outbox.enqueue("run_fixture", json!({"seq": 3})).unwrap();
+    outbox.enqueue("another_run", json!({"seq": 1})).unwrap();
+    assert_eq!(
+        outbox
+            .try_flush_one(&client, &enrollment, "runner_fixture")
+            .await
+            .unwrap(),
+        RuntimeFlushOutcome::Accepted {
+            run_id: "run_fixture".into(),
+            cursor: 2
+        }
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body, requests[1].body);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["envelopes"], json!([{"seq":1}, {"seq":2}]));
+    assert_eq!(outbox.events.len(), 3);
+    assert!(outbox.events.contains_key(&("another_run".into(), 1)));
 }
 
 #[test]

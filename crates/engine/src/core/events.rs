@@ -706,7 +706,8 @@ pub enum Event {
         message: String,
         /// Number of messages before compaction.
         messages_before: Option<usize>,
-        /// Number of messages after compaction.
+        /// Number of messages installed by compaction. A manual completion
+        /// with a before count and no after count kept the original history.
         messages_after: Option<usize>,
         /// Rendered text of the accumulated compaction summary prompt, if any.
         /// Host layers (e.g. the /v1 runtime) persist this into the thread
