@@ -12610,3 +12610,44 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
 }
 
 mod catalog_schema;
+
+#[test]
+fn add_server_config_refuses_existing_name_without_touching_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mcp.json");
+    let initial = r#"{"servers":{"existing":{"command":"original","env":{"TOKEN":"keep"},"headers":{"X-Test":"keep"},"enabled_tools":["read"],"disabled":false,"enabled":false}}}"#;
+    fs::write(&path, initial).unwrap();
+
+    let err = add_server_config(
+        &path,
+        "existing".to_string(),
+        Some("replacement".to_string()),
+        None,
+        Vec::new(),
+        None,
+    )
+    .expect_err("adding an existing MCP name must be refused");
+    assert!(format!("{err:#}").contains("already exists"), "got: {err:#}");
+    assert!(format!("{err:#}").contains("Edit its entry"), "got: {err:#}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        initial,
+        "the existing entry must stay byte-identical"
+    );
+
+    add_server_config(
+        &path,
+        "fresh".to_string(),
+        Some("node".to_string()),
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["servers"]["existing"]["env"]["TOKEN"], "keep");
+    assert_eq!(raw["servers"]["existing"]["headers"]["X-Test"], "keep");
+    assert_eq!(raw["servers"]["existing"]["enabled_tools"][0], "read");
+    assert_eq!(raw["servers"]["existing"]["enabled"], false);
+    assert_eq!(raw["servers"]["fresh"]["command"], "node");
+}
