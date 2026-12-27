@@ -1773,3 +1773,103 @@ async fn component_file_names_list_files_not_folders() {
     assert_eq!(limited.len(), 1);
     assert!(cut);
 }
+
+#[test]
+fn expected_disable_and_revoke_leave_a_plugin_whose_generation_moved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config(tmp.path());
+    write_plugin(&config, "");
+    let mut reviewer = discover_with_config(&config);
+    reviewer.trust("demo").unwrap();
+    reviewer.enable("demo").unwrap();
+
+    let mut stale = discover_with_config(&config);
+    let seen = stale.get("demo").unwrap().state_generation;
+    let mut other = discover_with_config(&config);
+    other.disable("demo").unwrap();
+    let mut other = discover_with_config(&config);
+    other.enable("demo").unwrap();
+
+    let moved = fs::read(&config.state_path).unwrap();
+    assert!(!stale.disable_expecting("demo", seen).unwrap());
+    assert!(!stale.revoke_trust_expecting("demo", seen).unwrap());
+    assert_eq!(fs::read(&config.state_path).unwrap(), moved);
+    let mut current = discover_with_config(&config);
+    assert!(current.get("demo").unwrap().enabled);
+    assert!(current.get("demo").unwrap().trusted());
+    assert_ne!(current.get("demo").unwrap().state_generation, seen);
+
+    let generation = current.get("demo").unwrap().state_generation;
+    assert!(current.disable_expecting("demo", generation).unwrap());
+    let mut current = discover_with_config(&config);
+    assert!(!current.get("demo").unwrap().enabled);
+    assert!(current.get("demo").unwrap().trusted());
+    let generation = current.get("demo").unwrap().state_generation;
+    assert!(current.revoke_trust_expecting("demo", generation).unwrap());
+    let current = discover_with_config(&config);
+    assert!(!current.get("demo").unwrap().enabled);
+    assert!(!current.get("demo").unwrap().trusted());
+}
+
+#[test]
+fn update_and_uninstall_refuse_a_bundle_replaced_after_it_was_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config(tmp.path());
+    let source = write_install_source(tmp.path(), "demo");
+    let network = allow_all_network();
+    let ctx = super::mutation::PluginMutationContext {
+        network: &network,
+        max_size: super::install::DEFAULT_MAX_SIZE_BYTES,
+    };
+    let install = || {
+        let mut registry = discover_with_config(&config);
+        block_on(super::mutation::execute(
+            super::mutation::PluginMutationRequest::Install {
+                source: super::install::PluginInstallSource::parse(source.to_str().unwrap())
+                    .unwrap(),
+            },
+            &ctx,
+            &mut registry,
+        ))
+        .unwrap();
+    };
+    install();
+    let mut stale = discover_with_config(&config);
+    let first = stale.get("demo").unwrap().install_nonce.clone();
+    assert!(first.is_some());
+
+    let mut other = discover_with_config(&config);
+    block_on(super::mutation::execute(
+        super::mutation::PluginMutationRequest::Uninstall {
+            selector: "demo".to_string(),
+        },
+        &ctx,
+        &mut other,
+    ))
+    .unwrap();
+    install();
+    let replaced = discover_with_config(&config);
+    assert_ne!(replaced.get("demo").unwrap().install_nonce, first);
+
+    for request in [
+        super::mutation::PluginMutationRequest::Uninstall {
+            selector: "demo".to_string(),
+        },
+        super::mutation::PluginMutationRequest::Update {
+            selector: "demo".to_string(),
+        },
+    ] {
+        let refused = block_on(super::mutation::execute(request, &ctx, &mut stale)).unwrap_err();
+        assert!(
+            refused
+                .downcast_ref::<super::mutation::PluginInstallationChanged>()
+                .is_some(),
+            "{refused:#}"
+        );
+    }
+    let kept = discover_with_config(&config);
+    assert_eq!(
+        kept.get("demo").unwrap().install_nonce,
+        replaced.get("demo").unwrap().install_nonce
+    );
+}
