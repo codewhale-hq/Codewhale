@@ -574,7 +574,7 @@ async fn selected_models_reach_exact_provider_and_off_list_refuses_before_admiss
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
     crate::test_support::trust_workspace(root.path());
     set_selected(&fleet.name, FleetScope::Workspace, root.path()).unwrap();
-    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 2);
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 4);
     let context = ToolContext::new(root.path()).with_state_namespace("shortlist-consumer");
     let runtime = SubAgentRuntime::new(
         client,

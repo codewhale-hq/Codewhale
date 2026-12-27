@@ -689,7 +689,10 @@ fn switch_test_runtime(workspace: &std::path::Path, session: &str) -> SubAgentRu
         context,
         false,
         None,
-        new_shared_subagent_manager(workspace.to_path_buf(), 4),
+        Arc::new(RwLock::new(SubAgentManager::new(
+            workspace.to_path_buf(),
+            4,
+        ))),
     )
     .with_api_config(config)
 }

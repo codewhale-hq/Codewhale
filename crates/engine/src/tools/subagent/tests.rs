@@ -10333,6 +10333,8 @@ fn small_surface_depth_cap_removes_only_agent() {
             "load_skill",
             "present",
             "read",
+            "retrieve_tool_result",
+            "task_shell_wait",
             "todo_write",
             "write"
         ]
@@ -32444,7 +32446,6 @@ async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
         "{entry}"
     );
 }
-
 #[test]
 fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last_good_on_overflow()
 {
@@ -32500,7 +32501,6 @@ fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last
         "failed oversized write must leave last committed file byte-for-byte intact"
     );
 }
-
 #[tokio::test]
 async fn durable_admission_under_write_lock_preserves_ordering_and_measures_contention() {
     let tmp = tempdir().expect("tempdir");

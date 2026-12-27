@@ -1454,7 +1454,7 @@ async fn auto_review_decision_guardian_uses_system_one_transport_and_records_evi
                 && event["gate"] == "guardian"
                 && event["tool_id"] == "call-decision-guardian"
         })
-        .expect("decision guardian audit record");
+        .unwrap_or_else(|| panic!("decision guardian audit record missing from: {audit}"));
     assert_eq!(record["reviewer_model"], "jev-latest");
     assert_eq!(record["reviewer_kind"], "decision");
     assert_eq!(record["decision"], "allow");
