@@ -1,9 +1,10 @@
 use serde_json::Value;
 
 use crate::schema_sanitize::{
-    KimiParameterSchemaError, drop_dependent_keywords, root_union_branches_keep_required,
-    root_union_is_all_objects, sanitize, sanitize_for_kimi_parameters, sanitize_for_responses,
-    sanitize_for_strict, strict_schema_supported,
+    KimiParameterSchemaError, drop_dependent_keywords, project_mfjs_supported_constraints,
+    root_union_branches_keep_required, root_union_is_all_objects, sanitize,
+    sanitize_for_kimi_parameters, sanitize_for_responses, sanitize_for_strict,
+    strict_schema_supported,
 };
 
 pub const TOOL_PROJECTION_WARNING_MAX_NAMES: usize = 8;
@@ -216,6 +217,9 @@ pub fn project_tool_schema(
                 && strict_schema_supported(input_schema);
             let mut parameters = input_schema.clone();
             if strict_shape {
+                if let Err(reason) = project_mfjs_supported_constraints(&mut parameters) {
+                    return ToolSchemaProjection::Omitted { reason };
+                }
                 sanitize_for_strict(&mut parameters);
             }
             match sanitize_for_kimi_parameters(&mut parameters) {
@@ -673,5 +677,135 @@ mod tests {
                 "a non-composition schema must ship as declared on {route:?}"
             );
         }
+    }
+
+    #[test]
+    fn mfjs_projection_translates_off_contract_keywords_only_on_the_mfjs_route() {
+        let schema = json!({
+            "$id": "urn:private-schema-id",
+            "title": "Lookup arguments",
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 64},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                "names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 3
+                }
+            },
+            "required": ["query"]
+        });
+        let original_bytes = serde_json::to_vec(&schema).unwrap();
+
+        for route in [
+            RouteToolProjection::Exact {
+                strict_honored: true,
+            },
+            RouteToolProjection::Relaxed {
+                strict_honored: true,
+            },
+            RouteToolProjection::RelaxedNonStrict,
+            RouteToolProjection::AnthropicVerbatim {
+                strict_honored: true,
+            },
+            RouteToolProjection::XaiChat {
+                strict_honored: true,
+            },
+        ] {
+            let (parameters, constraint_note) =
+                projected_parameters(project_tool_schema(route, &schema, None));
+            assert_eq!(parameters, schema, "{route:?} must not alter the schema");
+            assert_eq!(
+                serde_json::to_vec(&parameters).unwrap(),
+                original_bytes,
+                "{route:?} wire JSON must stay byte-identical"
+            );
+            assert_eq!(constraint_note, None, "{route:?}");
+        }
+
+        let (parameters, constraint_note) = projected_parameters(project_tool_schema(
+            RouteToolProjection::Mfjs {
+                strict_honored: true,
+            },
+            &schema,
+            None,
+        ));
+        assert_ne!(parameters, schema);
+        assert_eq!(constraint_note, None);
+        assert!(parameters.get("$id").is_none());
+        assert_eq!(parameters["description"], "Lookup arguments");
+        assert_eq!(
+            parameters["properties"]["query"]["description"],
+            "String length must be between 1 and 64."
+        );
+        assert_eq!(
+            parameters["properties"]["limit"]["description"],
+            "Value must be between 1 and 10."
+        );
+        assert_eq!(
+            parameters["properties"]["names"]["description"],
+            "Array length must be between 1 and 3."
+        );
+        crate::schema_sanitize::validate_mfjs_parameters(&parameters).unwrap();
+    }
+
+    #[test]
+    fn mfjs_route_omits_schemas_with_unprojectable_keywords_for_the_warning_channel() {
+        for schema in [
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "pattern": "^private-regex$"}
+                }
+            }),
+            json!({
+                "type": "object",
+                "properties": {
+                    "value": {"type": "integer", "minLength": 1}
+                }
+            }),
+        ] {
+            match project_tool_schema(
+                RouteToolProjection::Mfjs {
+                    strict_honored: true,
+                },
+                &schema,
+                None,
+            ) {
+                ToolSchemaProjection::Omitted { reason } => {
+                    assert_eq!(reason, KimiParameterSchemaError::UnsupportedKeyword);
+                }
+                other => panic!("expected an omitted unmappable tool, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn mfjs_strict_projection_preserves_string_bounds_as_descriptions() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 64},
+                "note": {"type": "string", "description": "Note."}
+            },
+            "required": ["query"]
+        });
+        let (parameters, _) = projected_parameters(project_tool_schema(
+            RouteToolProjection::Mfjs {
+                strict_honored: true,
+            },
+            &schema,
+            Some(true),
+        ));
+        assert_eq!(
+            parameters["properties"]["query"]["description"],
+            "String length must be between 1 and 64."
+        );
+        assert!(parameters["properties"]["query"].get("minLength").is_none());
+        assert_eq!(parameters["additionalProperties"], false);
+        assert_eq!(parameters["required"], json!(["note", "query"]));
+        crate::schema_sanitize::validate_mfjs_parameters(&parameters).unwrap();
     }
 }
