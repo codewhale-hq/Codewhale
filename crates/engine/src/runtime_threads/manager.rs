@@ -3028,6 +3028,7 @@ pub(super) fn runtime_compaction_config(
     threshold_percent: f64,
 ) -> CompactionConfig {
     let (route_limits, effective_window) = route_budget;
+    let (strategy, fold) = crate::compaction::fold::FoldConfig::from_runtime_config(config);
     CompactionConfig {
         enabled: if auto_compact_explicit {
             auto_compact
@@ -3048,6 +3049,8 @@ pub(super) fn runtime_compaction_config(
         ),
         summary_instructions: config.compaction_summary_instructions(),
         retained_user_message_tokens: config.compaction_retained_user_message_tokens(),
+        strategy,
+        fold,
         ..Default::default()
     }
 }

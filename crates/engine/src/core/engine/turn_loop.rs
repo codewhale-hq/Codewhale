@@ -30,7 +30,7 @@ use codewhale_core::request::{PrimaryTurnRequest, prepare_primary_turn_request};
 use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_models::Role;
 use codewhale_runtime::prompt_zones::PinnedPrefix;
-use codewhale_tools::names::PRUNE_CONTEXT_NAME;
+use codewhale_tools::names::{PRUNE_CONTEXT_NAME, SELF_COMPACT_TOOL_NAME};
 
 const MAX_APPROVAL_INTENT_SUMMARY_CHARS: usize = 2_000;
 const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
@@ -2422,13 +2422,7 @@ impl Engine {
                 )));
             }
 
-            // Fail closed: a tool with no execution path — not MCP, not
-            // an admitted Engine handler, and with no registry spec — must be blocked,
-            // NOT run unguarded. Previously this only checked
-            // `tool_def.is_none()`, so a tool present in the model-facing
-            // catalog but absent from the execution registry (or when the
-            // registry itself is None) fell through every approval branch
-            // with approval_required=false and executed with no gate.
+            // Fail closed: a tool with no execution path must be blocked, not run unguarded.
             let spec = tool_registry.and_then(|registry| registry.get(&tool_name));
             let registry_has_spec = spec.is_some();
             if source == ToolCallSource::Model {
@@ -2438,10 +2432,14 @@ impl Engine {
                     spec.as_deref(),
                 ))));
             }
-            if blocked_error.is_none() && tool_name == PRUNE_CONTEXT_NAME && tool_def.is_some() {
-                if registry_has_spec
-                    || source == ToolCallSource::Extension
-                    || !self.root_session_can_prune(tool_registry)
+            if blocked_error.is_none()
+                && (tool_name == PRUNE_CONTEXT_NAME || tool_name == SELF_COMPACT_TOOL_NAME)
+                && tool_def.is_some()
+            {
+                if tool_name == PRUNE_CONTEXT_NAME
+                    && (registry_has_spec
+                        || source == ToolCallSource::Extension
+                        || !self.root_session_can_prune(tool_registry))
                 {
                     blocked_error = Some(ToolError::permission_denied(
                         "Only the root session can use the built-in prune_context tool",
@@ -4967,15 +4965,21 @@ impl Engine {
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
-                    } else if tool_name == PRUNE_CONTEXT_NAME {
+                    } else if matches!(
+                        tool_name.as_str(),
+                        PRUNE_CONTEXT_NAME | SELF_COMPACT_TOOL_NAME
+                    ) {
                         let _ = self
                             .send_event(Event::ToolExecutionStarted {
                                 id: tool_id.clone(),
                             })
                             .await;
-                        let result = self
-                            .execute_prune_context(&tool_id, &tool_input, nested_gate_env)
-                            .await;
+                        let result = if tool_name == PRUNE_CONTEXT_NAME {
+                            self.execute_prune_context(&tool_id, &tool_input, nested_gate_env)
+                                .await
+                        } else {
+                            Ok(self.execute_self_compact_tool(&tool_input).await)
+                        };
                         (result.map(RichToolResult::plain), false)
                     } else if (tool_name == EXECUTE_TOOLS_TOOL_NAME
                         || tool_name == crate::tools::rlm::RLM_TOOL_NAME

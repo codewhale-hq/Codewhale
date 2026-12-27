@@ -167,6 +167,22 @@ unusable summary and retried once with `tool_choice: "none"`. Image capping
 runs over the full conversation before slicing off the retained tail so the
 prefix stays byte-identical to the turn before it.
 
+## Opt-in fold and self-compact
+
+`[compaction] strategy = "fold"` keeps earlier summary blocks byte-identical in
+front of history and appends one new block plus a recent verbatim workspace.
+Those blocks are ordinary append-only history: a fold extends the previous
+prefix rather than rewriting it, so a provider prefix cache can still cover
+the blocks the previous request already sent. Every compaction replacement,
+fold included, is recorded as a `reset:compaction` history change. The
+default `"legacy"` path is unchanged.
+
+`[compaction] self_compact = true` adds a session-pinned `self_compact` tool
+with no volatile thresholds in its description, so enabling it changes the
+pinned tool catalog once at session start (`initial`) and leaves it stable
+thereafter. When the option is off (default), the catalog is byte-identical to
+today.
+
 ## Per-request receipts
 
 `provider_request_receipt` in exec stream JSON and `turn.provider_request` in

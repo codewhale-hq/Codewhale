@@ -1365,6 +1365,26 @@ docs = "docs/TOOL_SURFACE.md#independent-session-coordination"
 owner = "crates/engine/src/runtime_threads/manager/session_coordination.rs"
 
 [[feature]]
+id = "compaction-fold"
+name = "Incremental cache-stable fold"
+summary = "Opt-in [compaction] strategy = fold appends summary blocks while keeping the earlier prefix and recent workspace stable."
+status = "experimental"
+since = "unreleased"
+surfaces = { tui = "preview" }
+docs = "docs/CONFIGURATION.md#compaction-strategy"
+owner = "crates/engine/src/compaction/fold.rs"
+
+[[feature]]
+id = "model-self-compact"
+name = "Model-invoked self-compact"
+summary = "Opt-in self_compact tool reuses manual compaction with an optional model handoff note; off by default."
+status = "flagged"
+since = "unreleased"
+surfaces = { tui = "none", api = "none" }
+docs = "docs/CONFIGURATION.md#model-invoked-self-compact"
+owner = "crates/engine/src/core/engine/tool_catalog.rs"
+
+[[feature]]
 id = "website-model-list"
 name = "Website model catalog"
 summary = "Search model IDs and limits by provider on the website and download the same public model facts as JSON."

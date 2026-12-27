@@ -1209,12 +1209,12 @@ pub const MIN_COMPACTION_RETAINED_USER_MESSAGE_TOKENS: usize = 2_000;
 /// re-trigger compaction on the next turn.
 pub const MAX_COMPACTION_RETAINED_USER_MESSAGE_TOKENS: usize = 200_000;
 
-/// Compaction summarizer tuning (`[compaction]`, #5956).
+/// Compaction summarizer tuning (`[compaction]`, #5956, #7206, #6426).
 ///
-/// `auto_compact` / `auto_compact_threshold_percent` (settings.toml) decide
-/// *when* compaction runs; these two keys decide *how* the pass behaves. Both
-/// are absent by default and absent means today's built-in behavior, byte for
-/// byte.
+/// `auto_compact` / `auto_compact_threshold_percent` decide *when* the
+/// emergency pass runs; these keys decide *how* passes behave and whether
+/// the opt-in fold layout or self-compact tool is available. Absent keeps
+/// built-in behavior byte for byte.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct CompactionSettings {
     /// Standing operator instructions appended to the built-in summarizer
@@ -1232,7 +1232,24 @@ pub struct CompactionSettings {
     /// [`DEFAULT_COMPACTION_RETAINED_USER_MESSAGE_TOKENS`].
     #[serde(default, alias = "retained_user_message_max_tokens")]
     pub retained_user_message_tokens: Option<usize>,
+    /// `"legacy"` (default) or `"fold"` (#7206). Unknown values warn and
+    /// resolve to `"legacy"`.
+    #[serde(default)]
+    pub strategy: Option<String>,
+    #[serde(default)]
+    pub fold_trigger_percent: Option<u32>,
+    #[serde(default)]
+    pub fold_growth_tokens: Option<usize>,
+    #[serde(default)]
+    pub recent_workspace_tokens: Option<usize>,
+    #[serde(default)]
+    pub summary_block_budget: Option<usize>,
+    /// Model-invoked `self_compact` tool (#6426). Default off.
+    #[serde(default)]
+    pub self_compact: Option<bool>,
 }
+
+pub mod compaction_options;
 
 /// Fleet-role model overrides for delegated workers. Canonical keys in
 /// `models` are `worker`, `scout`, `planner`, `reviewer`, `builder`,

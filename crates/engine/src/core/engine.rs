@@ -1086,6 +1086,8 @@ pub struct Engine {
     authoritative_route_config: Option<Arc<parking_lot::RwLock<Config>>>,
     provider_health: crate::provider_readiness::ProviderReadinessHandle,
     codewhale_client: Option<CodewhaleClient>,
+    #[cfg(test)]
+    pub(super) compaction_test_client: Option<Arc<dyn crate::core::model_client::ModelClient>>,
     /// Provider-neutral client used by the canonical main turn loop. Concrete
     /// clients remain temporarily available to provider-specific helper tools
     /// while those boundaries migrate independently.
@@ -2985,6 +2987,8 @@ impl Engine {
             turn_acp_shell_ceiling: None,
             active_turn_accounting_origin: None,
             codewhale_client,
+            #[cfg(test)]
+            compaction_test_client: None,
             model_client,
             model_client_injected: false,
             codewhale_client_error,
