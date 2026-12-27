@@ -288,19 +288,34 @@ fn reviewed_transport_limits(
             ..RouteLimits::default()
         });
     let mut corrected = route_limits;
-    let catalog_value = |pick: fn(&RouteLimits) -> Option<u64>| catalog.as_ref().and_then(pick);
+    let provider_catalog = codewhale_config::catalog::bundled_models_dev_catalog()
+        .providers
+        .get(provider.as_str())
+        .and_then(|provider| provider.models.get(wire_model_id))
+        .and_then(|model| model.limit.as_ref())
+        .map(|limit| RouteLimits {
+            context_tokens: limit.context.or(limit.input),
+            input_tokens: limit.input,
+            output_tokens: limit.output,
+            ..RouteLimits::default()
+        });
+    let matches_catalog = |value: Option<u64>, pick: fn(&RouteLimits) -> Option<u64>| {
+        value.is_some()
+            && (value == catalog.as_ref().and_then(pick)
+                || value == provider_catalog.as_ref().and_then(pick))
+    };
     if reviewed.context_tokens.is_some()
-        && corrected.context_tokens == catalog_value(|limits| limits.context_tokens)
+        && matches_catalog(corrected.context_tokens, |limits| limits.context_tokens)
     {
         corrected.context_tokens = reviewed.context_tokens;
     }
     if reviewed.input_tokens.is_some()
-        && corrected.input_tokens == catalog_value(|limits| limits.input_tokens)
+        && matches_catalog(corrected.input_tokens, |limits| limits.input_tokens)
     {
         corrected.input_tokens = reviewed.input_tokens;
     }
     if reviewed.output_tokens.is_some()
-        && corrected.output_tokens == catalog_value(|limits| limits.output_tokens)
+        && matches_catalog(corrected.output_tokens, |limits| limits.output_tokens)
     {
         corrected.output_tokens = reviewed.output_tokens;
     }

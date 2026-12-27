@@ -92,51 +92,14 @@ impl Engine {
         active_names: &std::collections::HashSet<String>,
         mode: AppMode,
     ) {
-        if self.rlm_host.is_some() || self.api_config.runtime_chat_isolated {
-            return;
-        }
-        let visible = super::tool_catalog::mode_visible_catalog(catalog, mode);
-        let active = super::tool_catalog::active_tools_for_request(
-            visible.as_ref(),
+        if let Some(message) = tool_guidance_message_for_surface(
+            self,
+            policy,
+            catalog,
             active_names,
-            policy.strict_tool_mode,
-        );
-        let offered: Vec<String> = active
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(|tool| tool.name.clone())
-            .collect();
-        let deferred: Vec<String> = visible
-            .iter()
-            .filter(|tool| tool.defer_loading.unwrap_or(false))
-            .map(|tool| tool.name.clone())
-            .filter(|name| !offered.iter().any(|offered| offered == name))
-            .collect();
-        let agent_visible = offered.iter().any(|name| name == "agent")
-            || deferred.iter().any(|name| name == "agent");
-        let facts = ToolGuidanceFacts {
-            role: self.guidance_role_label(),
             mode,
-            offered,
-            deferred,
-            delegation_permitted: self.guidance_delegation_permitted(),
-            goal_active: self
-                .config
-                .goal_objective
-                .as_deref()
-                .is_some_and(|objective| !objective.trim().is_empty())
-                || self
-                    .config
-                    .goal_state
-                    .lock()
-                    .is_ok_and(|state| state.is_active()),
-            root: self.child_host.is_none(),
-            scratch_available: self.scratch_available(),
-            fleet_board: self.guidance_fleet_board_permitted(agent_visible),
-        };
-        let body = render_tool_guidance(&facts);
-        if let Some(message) = planned_tool_guidance_message(&body, &self.session.messages) {
+            &self.session.messages,
+        ) {
             self.add_session_message(message).await;
         }
     }
@@ -250,6 +213,61 @@ fn listed_names<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         out.push_str(&format!(", +{} more", total - shown.len()));
     }
     out
+}
+
+pub(super) fn tool_guidance_message_for_surface(
+    engine: &Engine,
+    policy: &super::tool_catalog::ToolSurfacePolicy,
+    catalog: &[Tool],
+    active_names: &std::collections::HashSet<String>,
+    mode: AppMode,
+    messages: &[Message],
+) -> Option<Message> {
+    if engine.rlm_host.is_some() || engine.api_config.runtime_chat_isolated {
+        return None;
+    }
+    let visible = super::tool_catalog::mode_visible_catalog(catalog, mode);
+    let active = super::tool_catalog::active_tools_for_request(
+        visible.as_ref(),
+        active_names,
+        policy.strict_tool_mode,
+    );
+    let offered: Vec<String> = active
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    let deferred: Vec<String> = visible
+        .iter()
+        .filter(|tool| tool.defer_loading.unwrap_or(false))
+        .map(|tool| tool.name.clone())
+        .filter(|name| !offered.iter().any(|offered| offered == name))
+        .collect();
+    let agent_visible =
+        offered.iter().any(|name| name == "agent") || deferred.iter().any(|name| name == "agent");
+    let facts = ToolGuidanceFacts {
+        role: engine.guidance_role_label(),
+        mode,
+        offered,
+        deferred,
+        delegation_permitted: engine.guidance_delegation_permitted(),
+        goal_active: engine
+            .config
+            .goal_objective
+            .as_deref()
+            .is_some_and(|objective| !objective.trim().is_empty())
+            || engine
+                .config
+                .goal_state
+                .lock()
+                .is_ok_and(|state| state.is_active()),
+        root: engine.child_host.is_none(),
+        scratch_available: engine.scratch_available(),
+        fleet_board: engine.guidance_fleet_board_permitted(agent_visible),
+    };
+    let body = render_tool_guidance(&facts);
+    planned_tool_guidance_message(&body, messages)
 }
 
 fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {

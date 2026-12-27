@@ -3944,7 +3944,7 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
                 codewhale_models::Role::Assistant
             },
             content: vec![ContentBlock::Text {
-                text: format!("HISTORY_{index} {}", "evidence ".repeat(900)),
+                text: format!("HISTORY_{index} {}", "evidence ".repeat(1800)),
                 cache_control: None,
             }],
         })

@@ -3071,6 +3071,15 @@ fn cli_reasoning_effort_value_for_prompt(
     cli_reasoning_effort_value(config, model, resolved)
 }
 
+fn default_exec_reasoning_effort(
+    config: &Config,
+) -> codewhale_engine::reasoning_preference::ReasoningEffort {
+    config
+        .reasoning_effort()
+        .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting)
+        .unwrap_or_default()
+}
+
 pub fn config_for_cli_route(config: &Config, route: &CliAutoRoute) -> Result<Config> {
     let mut execution_config = config.clone();
     execution_config
@@ -3111,12 +3120,16 @@ async fn resolve_cli_auto_route(
                 }),
             )
             .await?;
-        let preference = config
-            .reasoning_effort()
-            .filter(|_| config.reasoning_effort_is_explicit())
-            .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
+        let preference = Some(if config.reasoning_effort_is_explicit() {
+            default_exec_reasoning_effort(config)
+        } else {
+            codewhale_engine::reasoning_preference::ReasoningEffort::Auto
+        });
         let (reasoning_effort, auto_controls_reasoning) =
             model_routing::resolve_auto_model_reasoning(preference, selection.reasoning_effort);
+        let reasoning_effort = reasoning_effort.or(Some(
+            codewhale_engine::reasoning_preference::ReasoningEffort::Auto,
+        ));
         Ok(CliAutoRoute {
             provider: selection.provider,
             model: selection.model,
@@ -3127,14 +3140,17 @@ async fn resolve_cli_auto_route(
     } else {
         if let Some(selection) = model_routing::resolve_explicit_route_with_inventory(config, model)
         {
+            let reasoning_effort = selection
+                .reasoning_effort
+                .or_else(|| Some(default_exec_reasoning_effort(config)));
             let auto_controls_reasoning = matches!(
-                selection.reasoning_effort,
+                reasoning_effort,
                 Some(codewhale_engine::reasoning_preference::ReasoningEffort::Auto)
             );
             return Ok(CliAutoRoute {
                 provider: selection.provider,
                 model: selection.model,
-                reasoning_effort: selection.reasoning_effort,
+                reasoning_effort,
                 auto_controls_reasoning,
                 auto_model: false,
             });
@@ -3160,9 +3176,7 @@ async fn resolve_cli_auto_route(
         // call, which (for example) prevented vllm + Qwen3 users from
         // disabling thinking via `reasoning_effort = "off"` and caused
         // 30+ second SSE idle timeouts on trivial prompts.
-        let reasoning_effort = config
-            .reasoning_effort()
-            .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
+        let reasoning_effort = Some(default_exec_reasoning_effort(config));
         Ok(CliAutoRoute {
             provider: active,
             model: model.to_string(),
@@ -3208,9 +3222,7 @@ pub async fn resolve_cli_exec_route(
     }
     let model = local_default.as_deref().unwrap_or(model);
     if literal_auto || (force_configured_route && !model.trim().eq_ignore_ascii_case("auto")) {
-        let reasoning_effort = config
-            .reasoning_effort()
-            .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
+        let reasoning_effort = Some(default_exec_reasoning_effort(config));
         return Ok(CliAutoRoute {
             provider: config
                 .active_provider_identity()
@@ -3832,7 +3844,6 @@ fn persist_exec_session(
         .publish_session(&saved)
         .context("could not save exec session")
 }
-
 pub fn stamp_exec_session_metadata(
     saved: &mut session_manager::SavedSession,
     model: &str,
@@ -3908,7 +3919,6 @@ pub struct ExecSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     structured_output: Option<serde_json::Value>,
 }
-
 impl ExecSummary {
     pub fn new(mode: &str, provider: String, model: String, prompt: String) -> Self {
         Self {
@@ -4022,7 +4032,6 @@ impl ExecSummary {
         }
     }
 }
-
 pub fn validate_exec_tool_authority_resume(
     tool_authority_json: Option<&str>,
     resuming: bool,
@@ -4034,7 +4043,6 @@ pub fn validate_exec_tool_authority_resume(
     }
     Ok(())
 }
-
 fn exec_network_policy(
     config: &Config,
     outer_network_access: Option<bool>,
@@ -4062,7 +4070,6 @@ fn exec_network_policy(
         )
     })
 }
-
 fn apply_fleet_engine_feature_caps(
     features: &mut codewhale_runtime::features::Features,
     fleet_authority_active: bool,
@@ -4118,7 +4125,6 @@ pub fn custom_exec_config(active: &str) -> Config {
 }
 
 const TOOL_TEXT_LIMIT: usize = 300;
-
 fn summarize_string_value(text: &str, max_len: usize, count_only: bool) -> String {
     let trimmed = text.trim();
     let len = trimmed.chars().count();
@@ -4127,7 +4133,6 @@ fn summarize_string_value(text: &str, max_len: usize, count_only: bool) -> Strin
     }
     codewhale_tui_kit::ui_text::truncate_line_to_width(trimmed, max_len)
 }
-
 fn summarize_inline_value(value: &Value, max_len: usize, count_only: bool) -> String {
     match value {
         Value::String(s) => summarize_string_value(s, max_len, count_only),
@@ -4138,7 +4143,6 @@ fn summarize_inline_value(value: &Value, max_len: usize, count_only: bool) -> St
         Value::Null => "null".to_string(),
     }
 }
-
 fn is_noisy_tool_arg_key(key: &str) -> bool {
     matches!(
         key,

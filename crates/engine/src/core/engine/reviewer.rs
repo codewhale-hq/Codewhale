@@ -1710,13 +1710,14 @@ mod tests {
     const AUTO_REVIEW_DECISION_TEST_KEY: &str = "AUTO_REVIEW_DECISION_TEST_KEY";
 
     fn decision_choice_json(choice: &str, options: &[&str], confidence: f64) -> Value {
-        let other = (1.0 - confidence) / (options.len().saturating_sub(1).max(1)) as f64;
+        let chosen = confidence.max(0.500_001);
+        let other = (1.0 - chosen) / (options.len().saturating_sub(1).max(1)) as f64;
         let probabilities: serde_json::Map<String, Value> = options
             .iter()
             .map(|option| {
                 (
                     (*option).to_string(),
-                    json!(if *option == choice { confidence } else { other }),
+                    json!(if *option == choice { chosen } else { other }),
                 )
             })
             .collect();

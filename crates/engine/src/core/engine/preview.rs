@@ -579,6 +579,16 @@ impl Engine {
             },
         );
         messages.push(hypothetical_user_message);
+        if let Some(guidance) = super::recorded_guidance::tool_guidance_message_for_surface(
+            self,
+            surface,
+            &surface.catalog,
+            &surface.active_names,
+            surface.mode,
+            &messages,
+        ) {
+            messages.push(guidance);
+        }
         messages.extend(Self::planned_session_role_message(
             self.session.session_role.as_ref(),
             &messages,

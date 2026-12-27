@@ -158,7 +158,7 @@ fn child_compaction_config_recomputes_window_trigger_image_and_summary_route() {
     let _live = crate::provider_lake::lock_live_snapshot();
     crate::provider_lake::clear_live_snapshot();
     let parent_large = provider_runtime("zai", "glm-5.2", tmp.path());
-    let child_small = provider_runtime("openrouter", "z-ai/glm-5.2", tmp.path());
+    let child_small = provider_runtime("ollama", "qwen3:8b", tmp.path());
     let large_window = child_route_window(&parent_large);
     let small_window = child_route_window(&child_small);
     assert!(
