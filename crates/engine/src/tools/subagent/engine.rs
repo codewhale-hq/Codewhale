@@ -3145,19 +3145,24 @@ impl SubAgentManager {
         agent_ref: &str,
         caller_agent_id: Option<&str>,
     ) -> Result<ModelSwitchTarget> {
-        let source = self.ensure_caller_controls_descendant_for_session(
-            active_session_id,
-            agent_ref,
-            caller_agent_id,
-            "agent action=switch_model",
-        )?;
-        let target = self.continuation_target(&source)?;
+        let source = self
+            .ensure_caller_controls_descendant_for_session(
+                active_session_id,
+                agent_ref,
+                caller_agent_id,
+                "agent action=switch_model",
+            )
+            .map_err(|error| anyhow!("switch verify source: {error}"))?;
+        let target = self
+            .continuation_target(&source)
+            .map_err(|error| anyhow!("switch continuation target: {error}"))?;
         self.ensure_caller_controls_descendant_for_session(
             active_session_id,
             &target,
             caller_agent_id,
             "agent action=switch_model",
-        )?;
+        )
+        .map_err(|error| anyhow!("switch verify target: {error}"))?;
         let agent = self
             .agents
             .get(&target)

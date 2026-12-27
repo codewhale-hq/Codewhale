@@ -78,7 +78,6 @@ fn fixture(
     .unwrap();
     (engine, handle, authority, route)
 }
-
 fn admitted_child(workspace: &Path, api: &Config, authority: Arc<ChildAuthority>) -> Engine {
     Engine::new_child_admitted(
         EngineConfig {
@@ -498,7 +497,6 @@ async fn child_role_prompt_is_retained_by_the_existing_route_refresh_composer() 
     }
     assert!(engine.host_managed_turns());
 }
-
 fn activate_fixture_control(engine: &mut Engine) -> u64 {
     let mut controls = engine.turn_controls.lock().unwrap();
     let control = controls.fresh();
@@ -668,7 +666,6 @@ async fn future_control_lookahead_stays_bounded_and_never_retargets_input() {
     assert!(engine.cancel_token.is_cancelled());
     assert!(engine.session.messages.is_empty());
 }
-
 fn save_origin_session(workspace: &Path) {
     let sessions = crate::session_manager::SessionManager::default_location().unwrap();
     sessions
@@ -685,7 +682,6 @@ fn save_origin_session(workspace: &Path) {
         )
         .unwrap();
 }
-
 async fn actor_fixture(
     workspace: &Path,
     scripts: Vec<Vec<StreamEvent>>,
@@ -700,7 +696,6 @@ async fn actor_fixture(
         fixture(workspace, Some(vec!["read".into()]));
     actor_fixture_from_authority(workspace, authority, scripts, max_steps).await
 }
-
 async fn actor_fixture_from_authority(
     workspace: &Path,
     authority: Arc<ChildAuthority>,
@@ -716,7 +711,6 @@ async fn actor_fixture_from_authority(
         actor_fixture_with_input(workspace, authority, scripts, max_steps).await;
     (engine, handle, job, mock)
 }
-
 async fn actor_fixture_with_input(
     workspace: &Path,
     authority: Arc<ChildAuthority>,
@@ -1289,7 +1283,6 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         );
     }
 }
-
 struct ChildTimeoutClient {
     successful: Arc<crate::llm_client::mock::MockLlmClient>,
     attempts: std::sync::atomic::AtomicUsize,
@@ -2389,7 +2382,6 @@ async fn child_subagent_inherits_parent_person_messages_never_child_brief() {
     result.unwrap();
     assert_eq!(mock.call_count(), 3);
 }
-
 #[tokio::test]
 async fn detached_background_subagent_receives_no_parent_person_intent() {
     use crate::llm_client::mock::{MockLlmClient, canned};
@@ -3167,7 +3159,6 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
         .await
         .unwrap_or_else(|error| panic!("write: {error}"));
 }
-
 #[test]
 fn saved_child_posture_caps_live_switches_without_changing_the_parent() {
     let parent = LivePosture::for_tests(std::path::Path::new("."), ApprovalMode::Bypass);
@@ -3520,7 +3511,6 @@ pub(super) struct SearchSession {
     policy: TurnAuthority,
     _handle: EngineHandle,
 }
-
 impl SearchSession {
     pub(super) fn open(dir: &Path, api: Config) -> Self {
         use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
@@ -3858,7 +3848,7 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
                 base_url = "https://api.deepseek.com"
                 id = "deepseek-v4pro"
                 modalities = { input = ["text"], output = ["text"] }
-                limit = { context = 65536, output = 64 }
+                limit = { context = 131072, output = 64 }
             "#,
         )
         .unwrap(),
@@ -3945,7 +3935,7 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
                 codewhale_models::Role::Assistant
             },
             content: vec![ContentBlock::Text {
-                text: format!("HISTORY_{index} {}", "evidence ".repeat(1800)),
+                text: format!("HISTORY_{index} {}", "evidence ".repeat(2400)),
                 cache_control: None,
             }],
         })
@@ -3965,6 +3955,12 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
     engine.model_client = Some(mock.clone());
     engine.compaction_test_client = Some(model_client);
     let scope = job.authority.grant.scope.clone();
+    let debug_compaction = format!("{:?}", engine.config.compaction);
+    let debug_messages = engine.session.messages.len();
+    let debug_estimate = crate::compaction::estimate_input_tokens_for_pressure(
+        &engine.session.messages,
+        engine.session.system_prompt.as_ref(),
+    );
     let spec = engine
         .child_turn_spec("continue the task".into(), scope)
         .unwrap();
@@ -3988,7 +3984,11 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
     assert_eq!(
         requests.len(),
         2,
-        "one child compaction summary then the turn"
+        "one child compaction summary then the turn: {debug_compaction} messages={debug_messages} est={debug_estimate} requests={:?}",
+        requests
+            .iter()
+            .map(|r| r.model.as_str())
+            .collect::<Vec<_>>()
     );
     assert_eq!(requests[0].model, "deepseek-v4pro");
     assert_eq!(requests[0].stream, Some(false));
