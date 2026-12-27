@@ -81,6 +81,7 @@ against the vendor's own docs before trusting any value here:
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Scenepond | `https://open.scenepond.ai/v1` | `deepseek-flash`, `deepseek-v4-pro`, `gpt-6-luna`, `gpt-6.1-sol` | `SCENEPOND_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
 reserved for established operators with reliable APIs, public documentation,
@@ -186,6 +187,16 @@ supports Chat Completions. If the list is unavailable, use the default
 the exact ID with `--model`. Codewhale sends the model ID unchanged to
 `POST /v1/chat/completions`. Cost is unknown because rates depend on the
 supplier resource selected for the request. See the [Cysuo API guide](https://cysuo.com/docs/api-reference/guide).
+
+Scenepond (`scenepond`, aliases `scenepond-ai`, `scenepond_ai`) is a pay-as-you-go
+OpenAI-compatible gateway starting from a $1 prepaid balance (no monthly fee),
+with chat LLMs alongside asynchronous image and video tasks on `POST /v1/tasks`.
+Authenticated `GET /v1/models` requires `SCENEPOND_API_KEY` (missing or invalid
+tokens return `401`) and includes both chat and media task models; pick chat
+models such as `deepseek-flash` (default) or `deepseek-v4-pro` for terminal
+chat. Create a key at <https://open.scenepond.ai/keys>. Docs:
+<https://open.scenepond.ai/en/docs> (OpenAPI 3.1:
+<https://open.scenepond.ai/openapi.json>).
 
 LLMTR publishes model IDs at <https://llmtr.com/v1/models>. Pick a model that lists `/v1/chat/completions` under `supported_endpoints`. Create a key at <https://llmtr.com/dashboard/keys> and set `LLMTR_API_KEY` for requests. For data residency, check the hosting location stated for that model in the [provider’s data handling guidance](https://llmtr.com/docs/security/).
 

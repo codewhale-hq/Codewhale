@@ -778,7 +778,7 @@
         "acquisition": "api_key",
         "credential_url": "https://concentrate.ai/",
         "docs_url": "https://concentrate.ai/docs/api-reference/introduction",
-        "guidance": "Create a Universal API key in the Concentrate dashboard (API Keys → Create API Key). Codewhale sends it only to the Concentrate base URL and never stores or forwards it elsewhere."
+        "guidance": "Create a Universal API key in the Concentrate dashboard (API Keys \u2192 Create API Key). Codewhale sends it only to the Concentrate base URL and never stores or forwards it elsewhere."
       },
       "env_vars": [
         "CONCENTRATE_API_KEY"
@@ -815,7 +815,7 @@
         "acquisition": "api_key",
         "credential_url": "https://ai.csdn.net/workbench/api-key",
         "docs_url": "https://ai.csdn.net/coding-plan",
-        "guidance": "Create an API key in the CSDN console — choose the Coding Plan key type so glm_for_coding calls bill against plan quota; a general key bills metered."
+        "guidance": "Create an API key in the CSDN console \u2014 choose the Coding Plan key type so glm_for_coding calls bill against plan quota; a general key bills metered."
       },
       "env_vars": [
         "CSDN_API_KEY"
@@ -833,7 +833,7 @@
       "table_field": "csdn",
       "tui_wire_tag": "csdn",
       "web": {
-        "label": "CSDN 星图 (Starmap)",
+        "label": "CSDN \u661f\u56fe (Starmap)",
         "order": 43
       },
       "wire_policy": "chat_completions"
@@ -2030,6 +2030,26 @@
         "order": 31
       },
       "wire_policy": "chat_completions"
+    },
+    "scenepond": {
+      "aliases": [
+        "scenepond-ai",
+        "scenepond_ai"
+      ],
+      "api_key_env": "SCENEPOND_API_KEY",
+      "auth": {
+        "env_vars": [
+          "SCENEPOND_API_KEY"
+        ],
+        "secret_slot": "scenepond"
+      },
+      "base_url": "https://open.scenepond.ai/v1",
+      "credential_url": "https://open.scenepond.ai/keys",
+      "discovery": "models_endpoint",
+      "docs_url": "https://open.scenepond.ai/en/docs",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
     },
     "sensenova": {
       "aliases": [

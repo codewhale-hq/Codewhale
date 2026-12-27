@@ -39,6 +39,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`、`deepseek-v4-flash`、`gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`、`anthropic/claude-sonnet-4.5`；`trustedrouter/auto`（路由） | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Scenepond | `https://open.scenepond.ai/v1` | `deepseek-flash`、`deepseek-v4-pro`、`gpt-6-luna`、`gpt-6.1-sol` | `SCENEPOND_API_KEY` |
 
 **内置提供商收录标准：** `provider_descriptors.json` 中的内置条目仅保留给 API 稳定、文档完善且有明确社区需求的成熟提供商。任何 OpenAI 兼容或 Anthropic 兼容端点都无需内置条目，可直接在 `config.toml` 中配置 `[providers.<name>]` 或在 `/provider` 中选择自定义立即使用。
 
@@ -79,6 +80,8 @@ TrustedRouter 是 OpenAI 兼容网关，一个密钥即可使用来自多家实�
 Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点。它既提供 Prime 托管的模型，也提供多厂商网关模型；前者包括默认的 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`。
 模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准。Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并从列表中解析每百万 token 价格、上下文上限、模态与推理能力。
 推理需要带 Inference 权限范围的 `PRIME_API_KEY`，公开列表不能验证密钥。团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
+
+Scenepond（`scenepond`，别名 `scenepond-ai`、`scenepond_ai`）是按量计费的 OpenAI 兼容网关（$1 起充、无月租），除对话模型外也通过 `POST /v1/tasks` 提供异步图片与视频生成。`GET /v1/models` 需要有效的 `SCENEPOND_API_KEY`（未带或无效密钥返回 `401`），返回的目录同时包含对话与多模态任务模型；终端对话建议选用 `deepseek-flash`（默认）或 `deepseek-v4-pro`。可在 [open.scenepond.ai/keys](https://open.scenepond.ai/keys) 创建密钥，文档见 <https://open.scenepond.ai/zh/docs>（OpenAPI 3.1：<https://open.scenepond.ai/openapi.json>）。
 
 WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Gemini、DeepSeek、Kimi 和 GLM 等模型。模型 ID 不带前缀，例如 `claude-sonnet-5-5`、`deepseek-v4-flash`，模型列表和价格见 <https://www.worldrouter.ai/models>。以带密钥请求 `GET https://inference-api.worldrouter.ai/v1/models` 的结果为准，文档见 <https://www.worldrouter.ai/docs/quickstart>。
 

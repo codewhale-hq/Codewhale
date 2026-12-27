@@ -537,6 +537,33 @@ mod tests {
     }
 
     #[test]
+    fn scenepond_is_a_descriptor_row() {
+        let row = provider_descriptor("scenepond").expect("scenepond");
+        assert_eq!(row.id, "scenepond");
+        assert_eq!(row.label, "Scenepond");
+        assert_eq!(row.wire, DescriptorWire::OpenaiCompatible);
+        assert_eq!(row.base_url, "https://open.scenepond.ai/v1");
+        assert_eq!(row.api_key_env, "SCENEPOND_API_KEY");
+        assert_eq!(row.default_model, "deepseek-flash");
+        assert_eq!(row.discovery, DescriptorDiscovery::ModelsEndpoint);
+        assert_eq!(
+            row.docs_url.as_deref(),
+            Some("https://open.scenepond.ai/en/docs")
+        );
+        assert_eq!(
+            row.credential_url.as_deref(),
+            Some("https://open.scenepond.ai/keys")
+        );
+        for alias in ["scenepond-ai", "scenepond_ai"] {
+            assert_eq!(
+                provider_descriptor(alias).map(|item| item.id).as_deref(),
+                Some("scenepond"),
+                "alias {alias}"
+            );
+        }
+    }
+
+    #[test]
     fn descriptors_do_not_embed_model_rosters() {
         let raw = DESCRIPTORS_JSON;
         assert!(
@@ -628,7 +655,7 @@ mod tests {
         // reusing its name; compatible-host lookup remains separately scoped.
         assert!(provider_descriptor("openai").is_none());
         assert!(provider_descriptor("deepseek").is_none());
-        assert_eq!(bundled_provider_descriptors().len(), 21);
+        assert_eq!(bundled_provider_descriptors().len(), 22);
         let wafer = provider_descriptor("wafer").expect("wafer");
         assert_eq!(wafer.base_url, "https://pass.wafer.ai/v1");
         assert_eq!(wafer.default_model, "GLM-5.3");
