@@ -2289,20 +2289,13 @@ fn config_store_path_for_dispatch(
     cwd: &Path,
 ) -> Option<PathBuf> {
     if explicit_path.is_none() && project_bundle_scope {
-        // Mirror the project-config loader: the current app dir wins, but a
-        // workspace that still keeps its document under the legacy app dir
-        // must be read and updated in place rather than shadowed by a new
-        // empty document.
-        let current = cwd
-            .join(codewhale_config::CODEWHALE_APP_DIR)
-            .join(codewhale_config::CONFIG_FILE_NAME);
-        let legacy = cwd
-            .join(codewhale_config::LEGACY_APP_DIR)
-            .join(codewhale_config::CONFIG_FILE_NAME);
-        if !current.is_file() && legacy.is_file() {
-            return Some(legacy);
-        }
-        return Some(current);
+        // Project config lives at the canonical `.codewhale/config.toml`; a
+        // legacy `.deepseek/config.toml` copy is migrated there first instead
+        // of being updated in place.
+        return Some(codewhale_config::migrate_project_legacy_entry(
+            cwd,
+            codewhale_config::CONFIG_FILE_NAME,
+        ));
     }
     explicit_path
 }
@@ -2584,6 +2577,9 @@ fn run() -> Result<()> {
     );
     if pipe_api_key_handoff {
         credential_handoff::prepare_stdout(io::stdout().is_terminal())?;
+    }
+    if command_runs_startup_migration(command.as_ref()) {
+        let _ = codewhale_config::migrate_legacy_home_and_report();
     }
 
     let explicit_config = match &command {
@@ -3251,6 +3247,21 @@ fn tui_args(command: &str, args: TuiPassthroughArgs) -> Vec<String> {
 
 fn setup_is_status_report(args: &TuiPassthroughArgs) -> bool {
     args.args.iter().any(|arg| arg == "--status")
+}
+
+fn command_runs_startup_migration(command: Option<&Commands>) -> bool {
+    match command {
+        Some(Commands::Doctor(_)) => false,
+        Some(Commands::Setup(args)) => !setup_is_status_report(args),
+        Some(Commands::Auth(args)) => !matches!(
+            &args.command,
+            AuthCommand::Status {
+                diagnostic: true,
+                ..
+            }
+        ),
+        _ => true,
+    }
 }
 
 /// Clap consumes the escape immediately after the subcommand. Restore it
@@ -9243,7 +9254,7 @@ action = "deny"
     }
 
     #[test]
-    fn project_config_dispatch_prefers_current_app_dir_and_falls_back_to_legacy() {
+    fn project_config_dispatch_migrates_legacy_document_to_codewhale() {
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let current = workspace.join(".codewhale/config.toml");
@@ -9256,18 +9267,27 @@ action = "deny"
             Some(current.clone())
         );
 
-        // Legacy-only workspace: operate on the legacy document in place.
+        // Legacy-only workspace: migrate the legacy document to the canonical path.
         write_config_fixture(&legacy, "verbosity = \"legacy\"\n");
         assert_eq!(
             config_store_path_for_dispatch(None, true, &workspace),
-            Some(legacy.clone())
+            Some(current.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&current).expect("migrated project config"),
+            "verbosity = \"legacy\"\n"
         );
 
         // Both present: the current app dir wins, matching the loader.
+        write_config_fixture(&legacy, "verbosity = \"stale legacy\"\n");
         write_config_fixture(&current, "verbosity = \"current\"\n");
         assert_eq!(
             config_store_path_for_dispatch(None, true, &workspace),
             Some(current.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&current).expect("current project config"),
+            "verbosity = \"current\"\n"
         );
 
         // An explicit --config path always wins; without --project nothing is selected.

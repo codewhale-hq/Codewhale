@@ -990,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn config_toml_path_preserves_legacy_config_when_it_exists() {
+    fn config_toml_path_ignores_legacy_home_config_when_it_exists() {
         let temp_root = temp_root("codewhale-config-path-legacy");
         let legacy_config = temp_root.join(".deepseek").join("config.toml");
         fs::create_dir_all(legacy_config.parent().unwrap()).unwrap();
@@ -1001,7 +1001,14 @@ mod tests {
             env::remove_var("DEEPSEEK_CONFIG_PATH");
         }
 
-        assert_eq!(config_toml_path(None).unwrap(), legacy_config);
+        assert_eq!(
+            config_toml_path(None).unwrap(),
+            temp_root.join(".codewhale").join("config.toml")
+        );
+        assert!(
+            legacy_config.is_file(),
+            "legacy config stays for startup migration"
+        );
     }
 
     #[test]

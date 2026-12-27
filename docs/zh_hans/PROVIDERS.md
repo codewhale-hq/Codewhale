@@ -209,7 +209,7 @@ ChatGPT 预览版一次只请求一个函数调用。
 
 `telecomjs`、`telecom-js`、`telecom_js`、`telecomjs-cn` 和 `tokenhub` 都选择 TelecomJS TokenHub 路由。其经过认证的 `/models` 目录按密钥隔离，并与所有其他提供商的实时快照保持隔离。
 
-新的共享配置写入 `~/.codewhale/config.toml`。出于兼容性，仍然会读取现有的 `~/.deepseek/config.toml` 文件。
+新的共享配置写入 `~/.codewhale/config.toml`。启动迁移会把旧的 `~/.deepseek/config.toml` 一次性移动到那里。
 
 ### 旧版 Antigravity 墓碑记录
 

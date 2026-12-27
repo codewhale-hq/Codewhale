@@ -3643,8 +3643,8 @@ repository's hooks, which a Review-sheet commit must run, so it is not used.
   with `offset`; `truncated` means bytes remain after the returned window
   (a tail read at EOF is `false`), `encoding` is `utf-8` or `base64`
 - `GET /v1/crashes`, `GET /v1/crashes/{name}` — the same list/read contract
-  over the crash-dump directories (`~/.codewhale/crashes`, legacy
-  `~/.deepseek/crashes` merged)
+  over the canonical crash-dump directories (`~/.codewhale/crashes` and the
+  active profile's crashes); legacy `~/.deepseek/crashes` is not read
 - `GET /v1/process` → `{pid, version, commit, started_at, uptime_seconds,
   executable, rss_bytes}` — `rss_bytes` only where the platform reports it
   (Linux `/proc`); absent rather than fabricated elsewhere

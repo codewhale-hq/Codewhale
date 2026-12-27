@@ -3094,7 +3094,7 @@ mod tests {
                 .is_some_and(|msg| msg.contains("Note appended to")),
             "{appended:?}"
         );
-        let notes = tmpdir.path().join(".deepseek").join("notes.md");
+        let notes = tmpdir.path().join(".codewhale").join("notes.md");
         assert!(notes.exists(), "notes file written under the workspace");
         let content = std::fs::read_to_string(&notes).unwrap();
         assert!(content.contains("hello from dispatch"));

@@ -483,8 +483,8 @@ artifact export.
 select the TelecomJS TokenHub route. Its authenticated `/models` catalog is
 key-scoped and remains isolated from every other provider's live snapshot.
 
-Fresh shared config writes to `~/.codewhale/config.toml`. Existing
-`~/.deepseek/config.toml` files are still read for compatibility.
+Fresh shared config writes to `~/.codewhale/config.toml`. The startup migration
+moves a legacy `~/.deepseek/config.toml` there once.
 
 ### Legacy Antigravity tombstone
 

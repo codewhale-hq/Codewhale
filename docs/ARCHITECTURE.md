@@ -473,9 +473,9 @@ command = "echo 'Running tool: $TOOL_NAME'"
 
 ## Configuration Files
 
-- `~/.codewhale/config.toml` - Main configuration (`~/.deepseek/config.toml` is still read as a legacy fallback)
-- `/etc/deepseek/managed_config.toml` - Optional managed defaults layer (Unix)
-- `/etc/deepseek/requirements.toml` - Optional allowed-policy constraints (Unix)
+- `~/.codewhale/config.toml` - Main configuration (the startup migration moves a legacy `~/.deepseek/config.toml` here once)
+- `/etc/codewhale/managed_config.toml` - Optional managed defaults layer (Unix; `%ProgramData%\Codewhale` on Windows)
+- `/etc/codewhale/requirements.toml` - Optional allowed-policy constraints (Unix; `%ProgramData%\Codewhale` on Windows)
 - `~/.codewhale/mcp.json` - MCP server configuration
 - `~/.codewhale/skills/` - User skills directory
 - `~/.codewhale/sessions/` - Session history

@@ -5,7 +5,7 @@ use crate::path_io::read_checked_config_file;
 use crate::provider_kind::ProviderKind;
 use crate::provider_toml::CONFIG_FILE_NAME;
 use anyhow::{Result, bail};
-use codewhale_paths::{CODEWHALE_APP_DIR, LEGACY_APP_DIR};
+use codewhale_paths::CODEWHALE_APP_DIR;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -191,72 +191,68 @@ impl ProjectConfigOutcome {
 /// Load a project-level config from the workspace, reporting why a file that
 /// exists could not be used.
 ///
-/// Checks `$WORKSPACE/.codewhale/config.toml` first, falling back to
-/// `$WORKSPACE/.deepseek/config.toml` for backward compatibility.
+/// Reads `$WORKSPACE/.codewhale/config.toml`; an existing legacy
+/// `$WORKSPACE/.deepseek/config.toml` is migrated there once before reading.
 pub fn load_project_config_outcome(workspace: &Path) -> ProjectConfigOutcome {
-    for dir in [CODEWHALE_APP_DIR, LEGACY_APP_DIR] {
-        let path = workspace.join(dir).join(CONFIG_FILE_NAME);
-        if !project_config_candidate_exists(&path) {
-            continue;
+    let path = crate::legacy_migration::migrate_project_legacy_entry(workspace, CONFIG_FILE_NAME);
+    if !project_config_candidate_exists(&path) {
+        return ProjectConfigOutcome::Missing;
+    }
+    let raw = match read_checked_config_file(&path) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::warn!("Failed to read project config {}: {e:#}", path.display());
+            return ProjectConfigOutcome::Invalid {
+                path,
+                reason: format!("could not be read: {e}"),
+            };
         }
-        let raw = match read_checked_config_file(&path) {
-            Ok(raw) => raw,
-            Err(e) => {
-                tracing::warn!("Failed to read project config {}: {e:#}", path.display());
-                return ProjectConfigOutcome::Invalid {
-                    path,
-                    reason: format!("could not be read: {e}"),
-                };
-            }
-        };
-        let document = toml::from_str::<toml::Value>(&raw).ok();
-        if let Some(reason) = document
-            .as_ref()
-            .and_then(|doc| project_policy_error(&raw, doc))
-        {
-            return ProjectConfigOutcome::Invalid { path, reason };
-        }
-        match parse_config_toml_str(&raw) {
-            Ok(config) => {
-                let raw_provider = document
-                    .as_ref()
-                    .and_then(|doc| doc.get("provider"))
-                    .and_then(toml::Value::as_str);
-                if config.provider == ProviderKind::Custom
-                    && raw_provider != Some(ProviderKind::Custom.as_str())
-                {
-                    // An unrecognized provider name deserializes to `Custom`
-                    // rather than failing, so a typo would otherwise be
-                    // accepted as a deliberate custom-provider selection.
-                    tracing::warn!(
-                        "Failed to parse project config {}; file contents were omitted",
-                        quote_os_path(&path)
-                    );
-                    let mut reason =
-                        "unknown provider; project config requires a built-in provider".to_owned();
-                    if let Some(offset) = crate::toml_field_offset(&raw, &["provider"]) {
-                        reason
-                            .push_str(&format!(", {}", crate::masked_toml_location(&raw, offset)));
-                    }
-                    return ProjectConfigOutcome::Invalid { path, reason };
-                }
-                return ProjectConfigOutcome::Loaded(Box::new(config));
-            }
-            Err(err) => {
+    };
+    let document = toml::from_str::<toml::Value>(&raw).ok();
+    if let Some(reason) = document
+        .as_ref()
+        .and_then(|doc| project_policy_error(&raw, doc))
+    {
+        return ProjectConfigOutcome::Invalid { path, reason };
+    }
+    match parse_config_toml_str(&raw) {
+        Ok(config) => {
+            let raw_provider = document
+                .as_ref()
+                .and_then(|doc| doc.get("provider"))
+                .and_then(toml::Value::as_str);
+            if config.provider == ProviderKind::Custom
+                && raw_provider != Some(ProviderKind::Custom.as_str())
+            {
+                // An unrecognized provider name deserializes to `Custom`
+                // rather than failing, so a typo would otherwise be
+                // accepted as a deliberate custom-provider selection.
                 tracing::warn!(
                     "Failed to parse project config {}; file contents were omitted",
                     quote_os_path(&path)
                 );
-                return ProjectConfigOutcome::Invalid {
-                    path,
-                    // Position only: `toml`'s message and snippet can quote
-                    // the offending value, which may be a credential.
-                    reason: format!("invalid TOML at {}", config_toml_error_location(&raw, &err)),
-                };
+                let mut reason =
+                    "unknown provider; project config requires a built-in provider".to_owned();
+                if let Some(offset) = crate::toml_field_offset(&raw, &["provider"]) {
+                    reason.push_str(&format!(", {}", crate::masked_toml_location(&raw, offset)));
+                }
+                return ProjectConfigOutcome::Invalid { path, reason };
+            }
+            ProjectConfigOutcome::Loaded(Box::new(config))
+        }
+        Err(err) => {
+            tracing::warn!(
+                "Failed to parse project config {}; file contents were omitted",
+                quote_os_path(&path)
+            );
+            ProjectConfigOutcome::Invalid {
+                path,
+                // Position only: `toml`'s message and snippet can quote
+                // the offending value, which may be a credential.
+                reason: format!("invalid TOML at {}", config_toml_error_location(&raw, &err)),
             }
         }
     }
-    ProjectConfigOutcome::Missing
 }
 
 /// Load a project-level config from the workspace.

@@ -31,9 +31,10 @@ codewhale
 
 Your existing `~/.deepseek/config.toml`, `~/.deepseek/sessions/`,
 `~/.deepseek/skills/`, `~/.deepseek/tasks/`, and `~/.deepseek/mcp.json` are
-not deleted. New Codewhale installs prefer `~/.codewhale/`, and legacy
-`~/.deepseek/` state remains a read fallback while you migrate. Existing
-`DEEPSEEK_*` environment variables continue to work.
+not deleted. Since v0.10.6 the first normal startup moves legacy
+`~/.deepseek/` state into `~/.codewhale/` once and tells you what moved;
+normal reads use only `~/.codewhale/` afterwards. Existing `DEEPSEEK_*`
+environment variables continue to work.
 
 ## What got renamed
 
@@ -47,10 +48,12 @@ not deleted. New Codewhale installs prefer `~/.codewhale/`, and legacy
 
 ## What changed for local state
 
-New installs write product-owned state under `~/.codewhale/`. Existing
-`~/.deepseek/` config, sessions, skills, tasks, MCP config, memory, and notes
-remain readable as legacy fallbacks while you migrate. Codewhale never deletes
-the legacy directory automatically.
+New installs write product-owned state under `~/.codewhale/`. Since v0.10.6
+the first normal startup moves legacy `~/.deepseek/` config, sessions, tasks,
+MCP config, and other state into `~/.codewhale/` once and tells you what moved;
+normal reads use only `~/.codewhale/` afterwards. The `skills` directory stays
+as compatible discovery. Codewhale never deletes the legacy directory
+automatically.
 
 ## What did NOT change
 
@@ -93,8 +96,8 @@ v0.8.41 and later v0.8.x releases shipped **deprecation shims**:
   new releases. Install the `codewhale` npm package instead.
 
 These binary shims are removed in **v0.9.0**. DeepSeek provider support, model
-IDs, `DEEPSEEK_*` environment variables, and legacy `~/.deepseek/` state
-fallbacks remain supported.
+IDs, and `DEEPSEEK_*` environment variables remain supported; legacy
+`~/.deepseek/` state is migrated into `~/.codewhale/` once on startup.
 
 A `deepseek` or `deepseek-tui` shim from those releases can still be on a
 machine (its warning still names v0.9.0). `codewhale doctor --installs` lists
@@ -181,21 +184,25 @@ update through `codewhale` before moving to v0.9.0.
 
 Renaming the binary does not require starting over:
 
-- **Config**: on first launch, Codewhale copies `~/.deepseek/config.toml` to
-  `~/.codewhale/config.toml` if the Codewhale file does not already exist.
+- **Config**: on first launch, startup moves `~/.deepseek/config.toml` to
+  `~/.codewhale/config.toml` when the Codewhale file does not already exist.
   It never overwrites a newer Codewhale config. You can inspect the active path
   with `codewhale doctor`.
-- **Sessions and tasks**: managed state is read from `~/.codewhale/...` when
-  present, with `~/.deepseek/...` used as the legacy fallback when only the old
-  directory exists. Existing saved sessions still appear in `codewhale sessions`
-  and the TUI resume picker.
+- **Sessions and tasks**: the startup migration moves `~/.deepseek/` entries
+  into `~/.codewhale/...`; when a destination already exists, missing directory
+  entries are copied without overwriting primary data. Partial failures retry
+  on the next launch. Existing saved sessions still appear in
+  `codewhale sessions` and the TUI resume picker.
 - **Skills**: Codewhale discovers workspace skills first, then global skills,
-  including both `~/.codewhale/skills` and legacy `~/.deepseek/skills`. Existing
-  skill directories with `SKILL.md` do not need to be rewritten.
-- **MCP config**: the default path is `~/.codewhale/mcp.json`. If that file is
-  absent, Codewhale still reads legacy `~/.deepseek/mcp.json`. To use a custom
-  MCP config file, set `mcp_config_path` in `config.toml` or
-  `DEEPSEEK_MCP_CONFIG`.
+  including both `~/.codewhale/skills` and the compatible `~/.deepseek/skills`
+  root (the home migration leaves `skills` in place). Existing skill
+  directories with `SKILL.md` do not need to be rewritten.
+- **MCP config**: the default path is `~/.codewhale/mcp.json`; the startup
+  migration moves `~/.deepseek/mcp.json` there. `~/.codewhale/mcp_server.toml`
+  holds stdio server settings and `~/.codewhale/execpolicy.toml` holds shell
+  execpolicy rules; their legacy files move with the same migration. To use a
+  custom MCP config file, set `mcp_config_path` in `config.toml` or
+  `CODEWHALE_MCP_CONFIG`.
 - **Manual binary installs**: keep the two current command files together on
   your `PATH`: `codewhale` and `codew`. On Windows, the
   recommended user-local location is `%LOCALAPPDATA%\Programs\CodeWhale\bin`.
@@ -204,12 +211,14 @@ Renaming the binary does not require starting over:
   `codewhale-tui-*` release filename as a third command.
 - **Specified work directories**: running `codewhale` from a project directory,
   or launching it with a specific workspace path, does not move project files.
-  Codewhale reads `<workspace>/.codewhale/config.toml` first and falls back to
-  legacy `<workspace>/.deepseek/config.toml` when the new path is absent.
+  Codewhale migrates a legacy `<workspace>/.deepseek/config.toml` to
+  `<workspace>/.codewhale/config.toml` once before reading; reads never fall
+  back to the legacy project file.
 
 If both `~/.codewhale/...` and `~/.deepseek/...` copies exist, the Codewhale
-path wins. Keep the legacy directory until you have confirmed `codewhale
-doctor`, `codewhale sessions`, and your expected skills all show the same state.
+path wins and the legacy copy stays available for review. Keep the legacy
+directory until you have confirmed `codewhale doctor`, `codewhale sessions`,
+and your expected skills all show the same state.
 
 ### If sessions appear missing after an upgrade
 
@@ -223,16 +232,17 @@ If doctor lists recoverable filenames:
 
 1. Back up both session directories (if present) and close other Codewhale
    processes.
-2. Run `codewhale sessions`. This invokes the existing additive migration,
-   which creates only missing destination files, never overwrites a file that
+2. Run `codewhale sessions`. If the startup migration has not completed, it
+   creates only missing destination files, never overwrites a file that
    already exists under `~/.codewhale/sessions/`, skips checkpoint internals,
    and leaves every legacy original in place.
 3. Rerun `codewhale doctor`, then confirm the sessions appear with `codewhale
    sessions`. If any filenames remain listed, keep both backups and report the
    listed source/destination filenames without sharing chat contents.
 
-An explicit `CODEWHALE_HOME` intentionally isolates that home and disables the
-ambient `~/.deepseek` fallback. Doctor will not inspect the ambient legacy home
+An explicit `CODEWHALE_HOME` intentionally isolates that home and disables
+both the ambient `~/.deepseek` fallback and startup migration. Doctor will not
+inspect the ambient legacy home
 in that mode. To diagnose the default home without changing the isolated one,
 use a separate shell with `CODEWHALE_HOME` unset and rerun `codewhale doctor`.
 
@@ -243,8 +253,8 @@ coding agent and the longer-term product direction: an agentic terminal for
 open source and open-weight coding models, with DeepSeek — the provider the
 project started with — remaining first-class alongside every other provider. The project name,
 command names, package names, release assets, Docker image, and CNB mirror move
-to Codewhale; the official DeepSeek provider, model IDs, env vars, and
-`~/.deepseek/` config surface remain first-class.
+to Codewhale; the official DeepSeek provider, model IDs, and env vars remain
+first-class.
 
 ## Reporting issues with the rename
 

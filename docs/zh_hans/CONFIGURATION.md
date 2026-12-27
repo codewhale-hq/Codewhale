@@ -211,7 +211,8 @@ Codewhale 有多个指令面（instruction surfaces）。它们刻意保持分�
 默认配置路径：
 
 - `~/.codewhale/config.toml`
-- 旧版回退：`~/.deepseek/config.toml`
+
+启动时的一次性迁移会把旧版 `~/.deepseek/config.toml` 移动到该规范路径（见 [LEGACY_PATHS.md](LEGACY_PATHS.md)）。同一次迁移还会把旧 `~/.deepseek/mcp_server.toml`（stdio MCP 服务器设置）和 `~/.deepseek/execpolicy.toml`（shell execpolicy 规则）移动到各自规范位置 `~/.codewhale/mcp_server.toml` 和 `~/.codewhale/execpolicy.toml`。
 
 覆盖：
 
@@ -242,7 +243,7 @@ allow_shell = true
 
 ### 按项目覆盖(#485)
 
-当 TUI 在一个包含常规文件 `<workspace>/.codewhale/config.toml` 的工作区启动时，该文件中声明的安全值会合并到全局配置之上。旧的 `<workspace>/.deepseek/config.toml` 文件在 Codewhale 路径不存在时仍会被读取。符号链接的项目配置文件会被拒绝。这让仓库可以建议模型或收紧本地安全档位，而不触碰用户的 `~/.codewhale/config.toml`。传 `--no-project-config` 可跳过单次启动的覆盖。
+当 TUI 在一个包含常规文件 `<workspace>/.codewhale/config.toml` 的工作区启动时，该文件中声明的安全值会合并到全局配置之上。旧的 `<workspace>/.deepseek/config.toml` 会在读取前一次性迁移到规范项目路径；读取不再回退到旧文件。符号链接的项目配置文件会被拒绝。这让仓库可以建议模型或收紧本地安全档位，而不触碰用户的 `~/.codewhale/config.toml`。传 `--no-project-config` 可跳过单次启动的覆盖。
 
 项目覆盖中支持的键(仅顶层字段):
 
@@ -264,7 +265,7 @@ allow_shell = true
 合并的 `codewhale` 运行时使用 `~/.codewhale/config.toml` 保存提供商和模型设置。
 `codewhale auth set --provider deepseek` 把密钥保存在本地机密存储中（默认是
 `~/.codewhale/secrets/` 下的私有文件；OS 钥匙串需显式选择），而不是写入该配置文件。
-需要时，首次启动会迁移旧 `~/.deepseek/config.toml`。
+需要时，首次启动迁移会把旧 `~/.deepseek/config.toml` 移动到 `~/.codewhale/`。
 `codewhale --model deepseek-v4-flash` 作为 `CODEWHALE_MODEL` 转发给 TUI。
 分发器不再写入对应的 `DEEPSEEK_*` 变量；用户自己设置的值在 `CODEWHALE_*`
 未设置时仍作为旧别名读取。
@@ -315,7 +316,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 6. **周围环境(Ambient environment)。** 提供商自己的变量(`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`、`MOONSHOT_API_KEY`……)。环境 key 只会被发送到提供商的官方端点，并且在与 secret store 相同的条件下被跳过。
 7. **无 key 回退。** 自托管提供商和 loopback 端点可以在没有凭据的情况下运行；其他每条路由都会以提供商特有的设置指引失败。
 
-旧版兼容：`~/.deepseek/config.toml` 在首次启动时迁移进 `~/.codewhale/config.toml`，`DEEPSEEK_*` 环境变量仍作为 `CODEWHALE_*` 形式的别名被接受，`DEEPSEEK_SECRET_BACKEND` 是 `CODEWHALE_SECRET_BACKEND` 的旧别名。
+旧版兼容：启动时的一次性迁移会把旧 `~/.deepseek/` 目录移动到 `~/.codewhale/` 一次，并保留找到的任何主目录数据；此后的正常读取只使用 `~/.codewhale/`。`DEEPSEEK_*` 环境变量仍作为 `CODEWHALE_*` 形式的别名被接受，`DEEPSEEK_SECRET_BACKEND` 是 `CODEWHALE_SECRET_BACKEND` 的旧别名。
 
 运行 `codewhale auth status` 检查活动提供商的配置文件、OS 钥匙串后端、环境变量、胜出来源和末四位标签，而不打印 key 本身。该命令只探测活动提供商的钥匙串条目。
 
@@ -941,13 +942,13 @@ codewhale config migrate --prefer table       # resolve a conflict: keep the tab
 - `CODEWHALE_MANAGED_CONFIG_PATH`
 - `CODEWHALE_REQUIREMENTS_PATH`
 - `CODEWHALE_MAX_SUBAGENTS`(钳制到 `1..=128`)
-- `CODEWHALE_TASKS_DIR`(运行时任务队列/产物存储，默认 `~/.codewhale/tasks`，旧 `~/.deepseek/tasks` 仅在旧目录存在时回退)
+- `CODEWHALE_TASKS_DIR`(运行时任务队列/产物存储，默认 `~/.codewhale/tasks`；启动迁移会把旧 `~/.deepseek/tasks` 目录移动到规范根目录)
 - `CODEWHALE_RUNTIME_DIR`(覆盖运行时线程存储根目录)。交互式会话默认 `$CODEWHALE_HOME/sessions/<session-id>/runtime`，这样每个 Codewhale 进程拥有自己的存储(#5630)。存储是单所有者的：第二个进程在**同一**根目录上会在启动时失败。设置此变量以跨进程共享一个存储，或当运行时 API 服务器应使用稳定的非会话路径时。未设置时，API/服务器路径保持 `$CODEWHALE_HOME/tasks/runtime`。旧别名：`DEEPSEEK_RUNTIME_DIR`。
 - `CODEWHALE_ALLOW_INSECURE_HTTP`(`1`/`true` 允许非本地 `http://` base URL；默认拒绝)
 - `CODEWHALE_FORCE_HTTP1`(`1|true|yes|on` 把 HTTP 客户端钉到 HTTP/1.1，禁用 HTTP/2；在 Windows 或错误处理长连接 H2 流的代理服务器后面有用)
 - `CODEWHALE_HOME`(覆盖基础数据目录；默认 `~/.codewhale`)。如果你之前导出过 `DEEPSEEK_HOME`，把它改名为 `CODEWHALE_HOME`；新 Codewhale 状态路径不使用旧环境变量。
 - `CODEWHALE_RELEASE_BASE_URL`(`codewhale update` 和 TUI 启动更新检查在 `[update].update_uri` 未设置时使用的 release 资源镜像，或该配置 URI 无法获取时的回退)
-- `CODEWHALE_AUTOMATIONS_DIR`(覆盖自动化存储目录；默认 `~/.codewhale/automations`，旧 `~/.deepseek/automations` 仅在旧目录存在时回退)
+- `CODEWHALE_AUTOMATIONS_DIR`(覆盖自动化存储目录；默认 `~/.codewhale/automations`；启动迁移会把旧 `~/.deepseek/automations` 目录移动到规范根目录)
 - `NO_ANIMATIONS`(`1|true|yes|on` 在启动时强制 `low_motion = true` 和 `fancy_animations = false`，无论已保存设置如何；见 [`docs/ACCESSIBILITY.md`](./ACCESSIBILITY.md))。
 - `SSL_CERT_FILE`——企业代理服务器 / TLS 检查 MITM 用户把它指向 PEM 包(或单个 DER 证书)，证书会与平台的系统信任库一起添加。失败记录警告并继续——现有系统根仍然适用。
 
@@ -968,13 +969,13 @@ instructions = [
 - 路径经过 `expand_path`，所以 `~` 和环境变量都可用。
 - 每个文件上限 100 KiB；过大的文件会被截断并带 `[…elided]` 标记，而不是跳过。
 - 缺失文件会带一条 tracing 警告被跳过，这样过期条目不会让启动失败。
-- 只有用户自有的配置、profiles 和受管配置可以设置这个数组。项目配置(`<workspace>/.codewhale/config.toml`，或旧版 `<workspace>/.deepseek/config.toml`)会忽略 `instructions`，这样克隆的仓库不能挑选任意本地文件放进提示。
+- 只有用户自有的配置、profiles 和受管配置可以设置这个数组。项目配置(`<workspace>/.codewhale/config.toml`；旧的 `<workspace>/.deepseek/config.toml` 会在读取前迁移到那里)会忽略 `instructions`，这样克隆的仓库不能挑选任意本地文件放进提示。
 
 ### 指令预算(`[instruction_budget]`，#6526)
 
 常驻指令文件被装配成两个独立作用域，并按**估算 token** 计入预算。估算器与 `/context` 用的是同一个保守估算器，而不用 `bytes/4` 这种捷径——那样会把西里尔字母低估 30–50%。
 
-- **global**——`~/.codewhale/AGENTS.md`(或 `.agents`/`.deepseek` 回退)、全局的 `instructions.md` 回退、开启 `claude_fallback` 时作为最后手段的 `~/.claude/CLAUDE.md`，以及 `instructions = [...]` 数组。
+- **global**——`~/.codewhale/AGENTS.md`(或 `.agents` 回退)、全局的 `instructions.md` 回退、开启 `claude_fallback` 时作为最后手段的 `~/.claude/CLAUDE.md`，以及 `instructions = [...]` 数组。
 - **project**——从仓库根到工作区的 `AGENTS.md` 链、协同读取的外部文件，以及 `.codewhale/rules`/`.claude/rules` 块。
 
 每个作用域的上限是 `min(绝对 token 数, 百分比 × 可用窗口)`。可用窗口是路由窗口减去本次请求实际携带的输出预留，再减去窗口 10% 的安全余量(最少 2,048 token)。上下文窗口未知的路由没有可用窗口：百分比上限和守卫都会报为 `unknown`，此时只应用绝对上限。
@@ -1261,7 +1262,8 @@ continue_on_error = true
 codewhale 还把用户偏好存储在：
 
 - 新安装：`~/.codewhale/settings.toml`
-- 存在旧设置文件时：`~/.deepseek/settings.toml` 或旧平台配置目录 `deepseek/settings.toml`
+- 存在旧平台配置目录中的 `deepseek/settings.toml` 时：首次加载会把它迁移到规范路径
+- 旧的 `~/.deepseek/settings.toml` 由启动时的一次性迁移移动；设置加载不会直接读取旧主目录
 
 值得注意的设置包括 `auto_compact`，它对已知上下文窗口(直到 1M-token V4 类)使用模型感知的默认开启策略。自动压缩在活动模型上限之前运行，并把压缩后的摘要带入下一个请求。触发默认是 `auto_compact_threshold_percent = 80`。喜欢手动连续的可以持久化 `auto_compact = false`；手动 `/compact` / Ctrl+L 保持可用。你可以用 TUI 里的 `/settings` 和 `/config`(交互式编辑器)检查或更新这些设置。
 
@@ -1441,7 +1443,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   这个编辑器刻意不创建或重写规则、不持久化审批卡片的拒绝选择、不展开 glob、不创建宽泛的目录/递归规则。需要时手工编写那些受支持的确切/前缀记录。
 
-- `[[hotbar]]`（表数组，可选）：TUI 热栏的用户自有 1-8 槽位绑定。每个条目有 `slot`、`action` 和可选的 `label`。热栏默认隐藏（#3807）：省略 `hotbar` 和设置 `hotbar = []` 都表示没有热栏。`/hotbar on` 会把八个默认槽位（`slash.workflow`、`slash.goal`、`slash.auto`、`mode.plan`、`mode.agent`、`mode.operate`、`palette.open`、`sidebar.toggle`）写成显式的 `[[hotbar]]` 表。存在一个或多个 `[[hotbar]]` 表时，该列表就是整个热栏；缺失的槽位保持为空。`1..=8` 之外的无效槽位会带警告被跳过，重复的槽位采用后面的条目，未知的动作 ID 会被保留，这样 UI 能显示禁用/未知的单元格，而不是悄悄删除用户配置。受信任的用户配置、profiles 和受管配置会替换整个列表；项目覆盖不能改变热栏绑定。持久化热栏绑定的 Setup 或向导流程，会把同样的 schema 写入解析出的 `~/.codewhale/config.toml` 路径，只有当旧的 `~/.deepseek/config.toml` 回退文件已经是活动配置时才保留它。
+- `[[hotbar]]`（表数组，可选）：TUI 热栏的用户自有 1-8 槽位绑定。每个条目有 `slot`、`action` 和可选的 `label`。热栏默认隐藏（#3807）：省略 `hotbar` 和设置 `hotbar = []` 都表示没有热栏。`/hotbar on` 会把八个默认槽位（`slash.workflow`、`slash.goal`、`slash.auto`、`mode.plan`、`mode.agent`、`mode.operate`、`palette.open`、`sidebar.toggle`）写成显式的 `[[hotbar]]` 表。存在一个或多个 `[[hotbar]]` 表时，该列表就是整个热栏；缺失的槽位保持为空。`1..=8` 之外的无效槽位会带警告被跳过，重复的槽位采用后面的条目，未知的动作 ID 会被保留，这样 UI 能显示禁用/未知的单元格，而不是悄悄删除用户配置。受信任的用户配置、profiles 和受管配置会替换整个列表；项目覆盖不能改变热栏绑定。持久化热栏绑定的 Setup 或向导流程，会把同样的 schema 写入解析出的 `~/.codewhale/config.toml` 路径。
 
   ```toml
   [[hotbar]]
@@ -1547,7 +1549,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `[verifier].enabled`(bool，默认 `false`)：该运行时触发点激活后启用自动的"已完成"声明验证器预览。`false` 时手动 `run_verifiers` 工具仍可用。
 
-- `mcp_config_path`(字符串，可选)：默认 `~/.codewhale/mcp.json`，Codewhale 路径缺失时旧 `~/.deepseek/mcp.json` 回退。自定义路径必须绝对；相对值回退到用户全局路径，这样改变启动目录不能静默改变 MCP 池。它在 `/config` 中可见，可从 TUI 更改。新路径被 `/mcp` 立即使用，但重建模型可见的 MCP 工具池需要重启 TUI。
+- `mcp_config_path`(字符串，可选)：默认 `~/.codewhale/mcp.json`；启动迁移会把旧 `~/.deepseek/mcp.json` 移动到规范主目录。自定义路径必须绝对；相对值回退到用户全局路径，这样改变启动目录不能静默改变 MCP 池。它在 `/config` 中可见，可从 TUI 更改。新路径被 `/mcp` 立即使用，但重建模型可见的 MCP 工具池需要重启 TUI。
 
 - `[memory].enabled`(bool，可选)：默认 `false`。为 `true` 时，TUI 把用户记忆文件加载进 `<user_memory>` 提示块，在输入框启用 `# foo` 快速捕获，浮现 `/memory` 斜杠命令，并注册 `remember` 工具。同一开关可通过 `DEEPSEEK_MEMORY=on` 使用。
 
@@ -1556,7 +1558,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `snapshots.*`(可选)：用于文件回滚的 side-git 工作区快照：
   - `[snapshots].enabled`(bool，默认 `true`)
   - `[snapshots].max_age_days`(int，默认 `7`)
-  - 快照位于 `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git`，旧 `~/.deepseek/snapshots/...` 仅在旧状态存在时回退，从不使用工作区自己的 `.git` 目录
+  - 快照位于 `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git`（启动迁移会把旧 `~/.deepseek/snapshots` 树移动到规范根目录），从不使用工作区自己的 `.git` 目录
 
 - `context.*`(可选):
   - `[context].project_pack`(bool，默认 `false`)：在稳定提示前缀中包含确定性的项目上下文包(大型美化打印的目录列表)(#4781)。对弱工具调用模型有用；模型可以用一次 `File` 调用重建同样信息。
@@ -1678,7 +1680,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 ### 工作区笔记
 
-`/note` 在当前工作区的 `.codewhale/notes.md` 管理一个简单的笔记文件(旧 `.deepseek/notes.md` 是尚不存在 `.codewhale/notes.md` 时的回退路径)。现有的 `/note <text>` 用法仍追加笔记。管理形式：
+`/note` 在当前工作区的 `.codewhale/notes.md` 管理一个简单的笔记文件。已有的旧 `.deepseek/notes.md` 会在访问时一次性复制到那里；新的写入绝不指向 `.deepseek`。现有的 `/note <text>` 用法仍追加笔记。管理形式：
 
 | 命令 | 动作 |
 |---|---|
@@ -2186,8 +2188,10 @@ codewhale 支持策略分层模型：
 3. 需求验证(若存在)
 
 Unix 上默认：
-- 受管配置：`/etc/deepseek/managed_config.toml`
-- 需求：`/etc/deepseek/requirements.toml`
+- 受管配置：`/etc/codewhale/managed_config.toml`
+- 需求：`/etc/codewhale/requirements.toml`
+
+Windows 上默认目录是 `%ProgramData%\Codewhale`。不再读取旧的 `/etc/deepseek/` 文件；管理员需要把它们移动到规范目录。
 
 需求文件形态：
 

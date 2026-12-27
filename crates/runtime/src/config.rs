@@ -597,7 +597,7 @@ pub struct TuiConfig {
     /// empty `Some(vec![])` means "show nothing in the footer".
     ///
     /// Edited interactively via `/statusline`; persisted to `tui.status_items`
-    /// in `~/.deepseek/config.toml`.
+    /// in `~/.codewhale/config.toml`.
     #[serde(default, deserialize_with = "deser_status_items")]
     pub status_items: Option<Vec<StatusItem>>,
     /// How much of the posture bar — the first row under the composer — to
@@ -3301,19 +3301,11 @@ fn allow_shell_env_is_set() -> bool {
 }
 
 fn project_config_root_bool(workspace: &Path, key: &str) -> Option<bool> {
-    [
-        workspace
-            .join(codewhale_config::CODEWHALE_APP_DIR)
-            .join("config.toml"),
-        workspace
-            .join(codewhale_config::LEGACY_APP_DIR)
-            .join("config.toml"),
-    ]
-    .into_iter()
-    .find(|path| path.exists())
-    .and_then(|path| std::fs::read_to_string(path).ok())
-    .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
-    .and_then(|document| document.get(key).and_then(toml::Value::as_bool))
+    let path = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+        .and_then(|document| document.get(key).and_then(toml::Value::as_bool))
 }
 
 /// Map the saved TUI permission posture onto the approval-policy ordering used
@@ -8190,10 +8182,7 @@ pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {
     let Some(home) = codewhale_paths::user_home() else {
         return Vec::new();
     };
-    vec![
-        home.join(".codewhale").join("config.toml"),
-        home.join(".deepseek").join("config.toml"),
-    ]
+    vec![home.join(".codewhale").join("config.toml")]
 }
 
 pub fn needs_trust(workspace: &Path) -> bool {

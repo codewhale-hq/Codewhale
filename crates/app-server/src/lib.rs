@@ -627,6 +627,7 @@ struct ThreadInterruptParams {
 }
 
 pub async fn run(options: AppServerOptions) -> Result<()> {
+    let _ = codewhale_config::migrate_legacy_home_and_report();
     let auth_token = resolve_auth_token(&options)?;
     let state =
         build_state_off_runtime(options.config_path.clone(), auth_token, AppTransport::Http)

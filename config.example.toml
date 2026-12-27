@@ -347,9 +347,9 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # permissions.toml example above).
 max_subagents = 64 # optional (default 64, clamped to 1-128)
 
-# Optional managed policy paths (defaults to /etc/deepseek/*.toml on unix):
-# managed_config_path = "/etc/deepseek/managed_config.toml"
-# requirements_path = "/etc/deepseek/requirements.toml"
+# Optional managed policy paths (defaults to /etc/codewhale/*.toml on unix):
+# managed_config_path = "/etc/codewhale/managed_config.toml"
+# requirements_path = "/etc/codewhale/requirements.toml"
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Product telemetry — optional, enabled by default with a startup disclosure

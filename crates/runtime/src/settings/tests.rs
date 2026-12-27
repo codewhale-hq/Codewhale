@@ -2745,7 +2745,7 @@ fn settings_path_prefers_codewhale_home_even_when_legacy_exists() {
 }
 
 #[test]
-fn settings_load_migrates_legacy_deepseek_home_into_codewhale_home_without_explicit_home() {
+fn settings_load_ignores_legacy_deepseek_home_without_explicit_home() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
     let primary = tmp.path().join(".codewhale").join("settings.toml");
@@ -2759,20 +2759,22 @@ fn settings_load_migrates_legacy_deepseek_home_into_codewhale_home_without_expli
 
     let loaded = Settings::load_persisted().expect("load persisted settings");
 
-    assert!(loaded.low_motion, "legacy settings should still be read");
     assert!(
-        primary.exists(),
-        "settings load should migrate to primary path"
+        !loaded.low_motion,
+        "the legacy ~/.deepseek root is migrated at startup, not read directly"
     );
-    let display = loaded.display(codewhale_localization::Locale::En);
     assert!(
-        display.contains(&format!("Config file: {}", primary.display())),
-        "settings display should surface the canonical codewhale path:\n{display}"
+        !primary.exists(),
+        "settings load must not copy legacy-root settings into the primary path"
+    );
+    assert!(
+        legacy_home.is_file(),
+        "legacy settings stay for startup migration"
     );
 }
 
 #[test]
-fn settings_load_read_only_reads_legacy_home_without_creating_primary() {
+fn settings_load_read_only_ignores_legacy_home_without_creating_primary() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
     let primary = tmp.path().join(".codewhale").join("settings.toml");
@@ -2787,11 +2789,13 @@ fn settings_load_read_only_reads_legacy_home_without_creating_primary() {
 
     let loaded = Settings::load_read_only().expect("read-only settings load");
 
-    assert_eq!(loaded.default_mode, "plan");
-    assert!(loaded.low_motion, "environment overlays still apply");
+    assert_ne!(
+        loaded.default_mode, "plan",
+        "the legacy ~/.deepseek root is not read by diagnostics"
+    );
     assert!(
         !loaded.fancy_animations,
-        "environment overlays still apply to parsed legacy settings"
+        "environment overlays still apply to default settings"
     );
     assert!(
         !primary.exists(),

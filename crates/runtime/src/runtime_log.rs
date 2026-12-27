@@ -219,27 +219,18 @@ fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
 
 pub fn log_directory() -> Option<PathBuf> {
     // $CODEWHALE_HOME is a hard override of the base data directory
-    // (docs/CONFIGURATION.md): when SET, logs live under it and we do NOT fall
-    // back to the legacy ~/.deepseek path — silent fallback would defeat the
-    // isolation the override promises (CI, containers, test harnesses). We
-    // check the env var directly rather than codewhale_home()'s Ok/Err because
-    // that helper succeeds (returns $HOME/.codewhale) even when the override is
-    // unset, which would short-circuit the legacy fallback below.
-    if let Some(home) = codewhale_paths::codewhale_home_override().ok().flatten() {
-        return Some(home.join("logs"));
+    // (docs/CONFIGURATION.md): when SET, logs live under it and we do NOT
+    // read the legacy ~/.deepseek path. Check the env var directly rather
+    // than codewhale_home()'s Ok/Err because that helper succeeds (returns
+    // $HOME/.codewhale) even when the override is unset.
+    let home = codewhale_paths::codewhale_home_override()
+        .ok()
+        .flatten()
+        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")));
+    match home {
+        Some(home) => Some(home.join("logs")),
+        None => None,
     }
-    let resolve = |base: PathBuf| -> Option<PathBuf> {
-        let primary = base.join(".codewhale").join("logs");
-        if primary.exists() {
-            return Some(primary);
-        }
-        let legacy = base.join(".deepseek").join("logs");
-        if legacy.exists() {
-            return Some(legacy);
-        }
-        Some(primary)
-    };
-    codewhale_paths::user_home().and_then(resolve)
 }
 
 fn log_file_name(date: &str, pid: u32) -> String {
@@ -452,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn log_directory_uses_existing_legacy_deepseek_logs() {
+    fn log_directory_ignores_existing_legacy_deepseek_logs() {
         let _lock = crate::test_support::lock_test_env();
         let tmp = tempfile::TempDir::new().unwrap();
         let legacy = tmp.path().join(".deepseek").join("logs");
@@ -466,7 +457,7 @@ mod tests {
         }
 
         let resolved = log_directory().expect("log_directory should resolve");
-        assert_eq!(resolved, legacy);
+        assert_eq!(resolved, tmp.path().join(".codewhale").join("logs"));
 
         // SAFETY: cleanup under the same lock.
         unsafe {

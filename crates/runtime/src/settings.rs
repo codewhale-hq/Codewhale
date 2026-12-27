@@ -1,6 +1,7 @@
 //! Settings system - Persistent user preferences
 //!
-//! Settings are stored at ~/.codewhale/settings.toml, with legacy fallbacks.
+//! Settings are stored at ~/.codewhale/settings.toml, with a platform
+//! config-dir fallback that is migrated on load.
 //!
 //! There is one persisted settings store. The historical `tui.toml` second
 //! store is folded into it on load and moved aside with a receipt — see
@@ -869,9 +870,10 @@ enum ObservedOverride<'a> {
 impl Settings {
     /// Get the canonical settings file path.
     ///
-    /// New writes should target `~/.codewhale/settings.toml`. Legacy
-    /// DeepSeek-branded paths remain readable as fallbacks during load, but we
-    /// no longer surface them as the primary path in `/config`.
+    /// Writes and reads target `~/.codewhale/settings.toml`. A platform
+    /// config-dir `deepseek/settings.toml` copy from older installs remains
+    /// readable and is migrated on first load; the legacy `~/.deepseek` root
+    /// is migrated by the shared startup migration instead.
     pub fn path() -> Result<PathBuf> {
         let (primary, _legacy_home, legacy_config_dir) = settings_path_candidates();
         primary.or(legacy_config_dir).ok_or_else(|| {
@@ -909,7 +911,7 @@ impl Settings {
     /// This preserves the same candidate precedence, parser normalization, and
     /// environment overlays as [`Settings::load`]. Unlike an interactive
     /// startup, diagnostics must not create `~/.codewhale/settings.toml` just
-    /// because they inspected a legacy `~/.deepseek/settings.toml` file.
+    /// because they inspected a legacy platform settings file.
     pub fn load_read_only() -> Result<Self> {
         let mut settings = Self::load_persisted_read_only()?;
         settings.apply_env_overrides();
@@ -3135,13 +3137,10 @@ fn home_settings_path_candidates_from_environment()
     if codewhale_config::codewhale_home_is_explicit() {
         return (primary, None, None);
     }
-    let legacy_home = codewhale_config::legacy_deepseek_home()
-        .ok()
-        .map(|home| home.join(SETTINGS_FILE_NAME));
     let legacy_config_dir =
         dirs::config_dir().map(|dir| dir.join("deepseek").join(SETTINGS_FILE_NAME));
 
-    (primary, legacy_home, legacy_config_dir)
+    (primary, None, legacy_config_dir)
 }
 
 fn migrate_settings_file_to_primary_if_needed(primary: &Path, active_read_path: &Path) {

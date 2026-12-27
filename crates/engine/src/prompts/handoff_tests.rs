@@ -10,7 +10,14 @@ fn a_regular_relay_file_loads_from_either_path() {
         std::fs::write(&path, "relay body").unwrap();
         let block = load_handoff_block(workspace.path()).expect("relay block");
         assert!(block.contains("relay body"), "{block}");
-        assert!(block.contains(relative), "{block}");
+        assert!(block.contains(".codewhale/handoff.md"), "{block}");
+        assert!(
+            workspace
+                .path()
+                .join(".codewhale")
+                .join("handoff.md")
+                .is_file()
+        );
     }
 }
 
