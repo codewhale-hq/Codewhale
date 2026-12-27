@@ -1616,11 +1616,11 @@ impl ToolSpec for UpdateGoalTool {
                         state.record_gate_calls(judged_calls);
                         state.mark_yielded().map_err(ToolError::invalid_input)?;
                         notice = Some(gate_rounds_exhausted_notice());
-                        return Ok(ToolResult::json(&json!({
+                        return ToolResult::json(&json!({
                             "notice": notice,
                             "goal": state.snapshot(),
                         }))
-                        .map_err(|err| ToolError::execution_failed(err.to_string())));
+                        .map_err(|err| ToolError::execution_failed(err.to_string()));
                     }
                     let (evidence, verification) = parse_complete_inputs(&input)?;
                     let claim = GoalGateClaim {
@@ -1669,11 +1669,11 @@ impl ToolSpec for UpdateGoalTool {
                         None => {
                             state.mark_yielded().map_err(ToolError::invalid_input)?;
                             notice = Some(gate_rounds_exhausted_notice());
-                            return Ok(ToolResult::json(&json!({
+                            return ToolResult::json(&json!({
                                 "notice": notice,
                                 "goal": state.snapshot(),
                             }))
-                            .map_err(|err| ToolError::execution_failed(err.to_string())));
+                            .map_err(|err| ToolError::execution_failed(err.to_string()));
                         }
                     }
                 }
@@ -1722,7 +1722,9 @@ impl ToolSpec for UpdateGoalTool {
                             ));
                             judge_rejection(&mut state, summary, gaps)?;
                         }
-                        Some(GoalGateVerdict::Inconclusive { reason, agent_id }) => {
+                        Some(GoalGateVerdict::Inconclusive {
+                            reason, agent_id, ..
+                        }) => {
                             verifier_agent_id = agent_id.clone();
                             let via = agent_id
                                 .as_deref()
@@ -1767,7 +1769,9 @@ impl ToolSpec for UpdateGoalTool {
                                 gaps,
                             )?;
                         }
-                        Some(GoalGateVerdict::Inconclusive { reason, agent_id }) => {
+                        Some(GoalGateVerdict::Inconclusive {
+                            reason, agent_id, ..
+                        }) => {
                             verifier_agent_id = agent_id.clone();
                             let via = agent_id
                                 .as_deref()
