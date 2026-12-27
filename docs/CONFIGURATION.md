@@ -1462,6 +1462,42 @@ compaction settings and [Token Quantities and
 Drivers](#token-quantities-and-drivers) for what each displayed token number
 actually measures.
 
+### Compaction strategy
+
+`[compaction] strategy = "fold"` opts into an incremental, cache-stable
+replacement layout (#7206). The existing one-shot `"legacy"` layout stays the
+default and the ~80% emergency path is unchanged. In fold mode a pass fires at
+`fold_trigger_percent` (default 45%) of the effective window *and* after
+`fold_growth_tokens` (default 50K) of new growth. Earlier summary blocks stay
+byte-identical at the front of history, one new block with a block ID and
+archive provenance is appended for the consumed increment, and a recent
+verbatim workspace of all message types (`recent_workspace_tokens`, default
+50K) follows. Only the consumed increment is summarized, through the same
+summarizer, archive and survival contract as legacy compaction; earlier blocks
+are never rewritten. `context_archive_search` and `context_archive_get` recover
+consumed messages by the archive IDs in each block's provenance. A failed or
+cancelled fold leaves history untouched, and growth is derived from the
+transcript so restarts need no separate state. Compaction audit records
+`strategy`, `trigger`, `summary_span_tokens`, `summary_blocks`,
+`cache_read_input_tokens`, `cache_creation_input_tokens`, `post_input_tokens`
+and `tier`. Local token estimates and cached-prefix bytes are proxies; billed
+input and provider cache-hit savings require a live provider measurement and
+are not claimed here.
+
+### Model-invoked self-compact
+
+`[compaction] self_compact = true` opts into the model-facing `self_compact`
+tool (#6426). It is off by default: when off, the catalog and pinned prefix
+are byte-identical to today. When on, the tool definition is session-pinned
+with no volatile thresholds in its description and reuses the existing manual
+`Op::CompactContext` / `handle_manual_compaction` path. Its optional `note`
+(max 400 characters) travels through `CompactionConfig.focus` as a model
+handoff note distinct from user instructions; it does not create a second
+memory store and composes after `[compaction] summary_instructions`. Named-tool
+and disabled-tool restrictions still apply, and redundant calls while a pass
+is active are rejected. Engine-owned auto-compaction, emergency recovery, the
+survival contract and the no-growth guard remain the backstop.
+
 ## Profiles
 
 You can define multiple profiles in the same file:
@@ -3189,6 +3225,36 @@ deferred follow-up.
     last-round survival contract still applies on top. The `/compact` receipt
     names the effective budget and whether operator instructions were applied,
     so you can tell the knob took effect.
+  - `[compaction].strategy` (`"legacy"` or `"fold"`, default `"legacy"`,
+    #7206): the replacement history layout. Unknown values warn and resolve
+    to `"legacy"`. Fold is opt-in; with legacy (the default) no compaction
+    behavior changes.
+  - `[compaction].fold_trigger_percent` (int, default `45`, clamped
+    `20`–`70`): share of the effective context window at which a fold is due,
+    provided growth since the last fold also clears
+    `fold_growth_tokens`. Always stays below the unchanged ~80% emergency
+    one-shot path.
+  - `[compaction].fold_growth_tokens` (int, default `50000`, clamped
+    `10000`–`200000`): minimum tokens in the consumed increment before a fold
+    runs. Growth is derived from the transcript, so a failed, cancelled or
+    restarted fold resets automatically without extra state.
+  - `[compaction].recent_workspace_tokens` (int, default `50000`, clamped
+    `10000`–`200000`): verbatim recent workspace budget in the fold layout,
+    covering **all** message types (user, assistant, tool calls and results).
+    The survival contract, pinned anchors and current user instruction remain
+    on top of this budget.
+  - `[compaction].summary_block_budget` (int, default `8`, clamped `2`–`32`):
+    maximum number of append-only summary blocks. When appending one more
+    block would exceed the budget, the pass consolidates through the existing
+    one-shot compactor instead of silently dropping earlier blocks.
+  - `[compaction].self_compact` (bool, default `false`, #6426): exposes the
+    model-invoked `self_compact` tool. Off by default: when false the tool is
+    absent from the model tool catalog and the pinned prompt is unchanged.
+    When enabled, the tool reuses the manual `/compact <focus>` path with an
+    optional short `note` (max 400 characters) tagged as a model handoff note,
+    not a user instruction. One pass per call; redundant calls while a pass is
+    active are rejected. Engine auto-compaction, emergency recovery, the
+    survival contract and the no-growth guard remain the backstop.
 - `retry.*` (optional): HTTP retry settings. The following backoff fields govern
   ordinary transport retries; HTTP 429 uses the independent policy below:
   - `[retry].enabled` (bool, default `true`)

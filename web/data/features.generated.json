@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "04ae55f394835aa7f0c44e12ef82a302984970113145b00563c1ff7e6356b655"
+    "sha256": "c1c77f676456d887f556009ab972382e711eade03a727bcbf7d0fd22bb567d7c"
   },
   "features": [
     {
@@ -1812,6 +1812,33 @@
       "registryLine": 1328
     },
     {
+      "id": "compaction-fold",
+      "name": "Incremental cache-stable fold",
+      "summary": "Opt-in [compaction] strategy = fold appends summary blocks while keeping the earlier prefix and recent workspace stable.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#compaction-strategy",
+      "registryLine": 1338
+    },
+    {
+      "id": "model-self-compact",
+      "name": "Model-invoked self-compact",
+      "summary": "Opt-in self_compact tool reuses manual compaction with an optional model handoff note; off by default.",
+      "status": "flagged",
+      "surfaces": {
+        "tui": "none",
+        "api": "none"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#model-invoked-self-compact",
+      "registryLine": 1348
+    },
+    {
       "id": "website-model-list",
       "name": "Website model catalog",
       "summary": "Search model IDs and limits by provider on the website and download the same public model facts as JSON.",
@@ -1824,7 +1851,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list",
-      "registryLine": 1338
+      "registryLine": 1358
     }
   ]
 }

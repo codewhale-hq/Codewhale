@@ -13804,4 +13804,5 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
 }
 
 mod cloud_facts;
+mod compaction_options;
 mod voice_layering;

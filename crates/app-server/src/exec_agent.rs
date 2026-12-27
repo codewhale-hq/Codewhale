@@ -645,20 +645,13 @@ pub async fn run_exec_agent(
     } else {
         max_subagents
     };
-    // A FIXED model with `--reasoning-effort auto` (the exact shape a Fleet
-    // worker subprocess launches with: `--model <exact> --reasoning-effort
-    // auto`) is still Auto. `auto_model` is a *model* decision and is false
-    // here, so deriving the auto flag from it left this path both raw and
-    // non-auto: the literal string `"auto"` travelled to the engine while the
-    // receipt claimed no Auto was in play.
+    // `--reasoning-effort auto` with a fixed model is still Auto; the literal
+    // string must not travel to the engine as a concrete tier.
     let reasoning_effort_auto = route.auto_controls_reasoning;
-    // Resolve Auto against this run's prompt at the CLI boundary, exactly like
-    // the interactive launch path does, so the tier the engine (and the
-    // receipt below) sees is concrete.
+    // Resolve Auto against this run's CLI prompt so the engine sees a concrete tier.
     let effective_reasoning_effort = route.reasoning_effort.and_then(|effort| {
         cli_reasoning_effort_value_for_prompt(&execution_config, &effective_model, effort)
     });
-
     let settings = codewhale_runtime::settings::Settings::load().unwrap_or_default();
     let auto_compact_enabled =
         if codewhale_runtime::settings::Settings::auto_compact_explicitly_configured() {
@@ -670,6 +663,8 @@ pub async fn run_exec_agent(
                 active_route_limits,
             )
         };
+    let (strategy, fold) =
+        codewhale_engine::compaction::fold::FoldConfig::from_runtime_config(&execution_config);
     let compaction = CompactionConfig {
         enabled: auto_compact_enabled,
         model: effective_model.clone(),
@@ -684,6 +679,8 @@ pub async fn run_exec_agent(
             ),
         summary_instructions: execution_config.compaction_summary_instructions(),
         retained_user_message_tokens: execution_config.compaction_retained_user_message_tokens(),
+        strategy,
+        fold,
         ..Default::default()
     };
 

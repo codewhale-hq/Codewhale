@@ -210,6 +210,16 @@ pub(super) fn to_compaction_config(config: CommandCompactionConfig) -> Compactio
         workspace: config.workspace,
         summary_instructions: config.summary_instructions,
         retained_user_message_tokens: config.retained_user_message_tokens,
+        strategy:
+            codewhale_runtime::config::compaction_options::CompactionStrategy::parse_or_legacy(
+                Some(config.strategy.as_str()),
+            ),
+        fold: codewhale_engine::compaction::fold::FoldConfig {
+            trigger_percent: config.fold_trigger_percent,
+            growth_tokens: config.fold_growth_tokens,
+            recent_workspace_tokens: config.fold_recent_workspace_tokens,
+            summary_block_budget: config.fold_summary_block_budget,
+        },
     }
 }
 
@@ -226,6 +236,11 @@ pub(super) fn from_compaction_config(config: CompactionConfig) -> CommandCompact
         workspace: config.workspace,
         summary_instructions: config.summary_instructions,
         retained_user_message_tokens: config.retained_user_message_tokens,
+        strategy: config.strategy.to_string(),
+        fold_trigger_percent: config.fold.trigger_percent,
+        fold_growth_tokens: config.fold.growth_tokens,
+        fold_recent_workspace_tokens: config.fold.recent_workspace_tokens,
+        fold_summary_block_budget: config.fold.summary_block_budget,
     }
 }
 

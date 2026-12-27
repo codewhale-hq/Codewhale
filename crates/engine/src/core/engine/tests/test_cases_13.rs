@@ -867,6 +867,8 @@ async fn compaction_completed_reports_complete_post_input_tokens() {
             "Made room".to_string(),
             super::compaction::CompactionPass {
                 trigger: "manual",
+                strategy: "legacy",
+                fold_audit: None,
                 path: Some(crate::compaction::CompactionPath::Summary),
                 messages_before: 4,
                 messages_after: Some(1),

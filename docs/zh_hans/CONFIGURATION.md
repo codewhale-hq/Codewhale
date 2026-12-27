@@ -696,7 +696,7 @@ codewhale config unset 'providers.command_code.model_context_windows."MiniMaxAI/
 
 - `auto_compact_threshold_percent`（settings.toml；也接受 `auto_compact_threshold`；`10`–`100`，默认 `80`）：自动压缩触发时占完整路由上下文窗口的份额，并被钳制，确保它永远不会在输出预留和裕量之后越过可花费的输入上限。可在 `/config` 编辑。只提高窗口而不动它，会连带提高绝对压缩点。
 - `auto_compact`（settings.toml，on/off）：完全关闭自动压缩；`/compact` 和 Ctrl+L 保持可用。
-- `[compaction] summary_instructions` 和 `[compaction] retained_user_message_tokens`（config.toml）：常驻的摘要器指令，以及原样保留用户消息的预算。见下方键参考中的 `compaction.*` 条目。
+- `[compaction] summary_instructions`、`[compaction] retained_user_message_tokens` 和可选的 `[compaction] strategy` / `self_compact`（config.toml）：常驻的摘要器指令、原样保留用户消息的预算，以及可选的 fold 布局与模型自压缩开关。见下方键参考中的 `compaction.*` 条目。
 - `CODEWHALE_MAX_OUTPUT_TOKENS`（环境变量；旧别名 `DEEPSEEK_MAX_OUTPUT_TOKENS`）：覆盖请求的输出上限。没有覆盖时，Codewhale 从安全的 `65536` 请求上限开始，并与任何更小的、有文档记录的模型或路由上限取交集；catalog 的 `max_output`（如 DeepSeek V4 的 384K）仍是能力上限，而不是每个响应请求的量。显式覆盖会在解析后的路由上下文窗口和任何路由输出上限之内被保留，预检/紧急预算预留的正是能到达线路的同一个有效值。另有单独记录的路由输入上限，即使总上下文窗口更大，也会钳制预检和压缩。空白的规范变量会回落到非空的旧变量；非空但无效或为零的规范值具有权威性，会回退到安全的自动默认值，而不是启用过期的旧设置。`config.toml` 中没有 `max_output_tokens` 键。
 
 在压缩替换对话历史之前，Codewhale 会把原始消息持久地保存到会话的 `artifacts/context-transfer-<id>.json`，并在产生模型摘要时，把它的交接内容保存到对应的 `.md` 文件。这些使用现有的会话产物存储和持久化脱敏。写入失败会中止压缩，而不替换上下文。仅修剪的执行会保存原始消息，不额外调用模型。模型可以通过 `context_archive_search` 把原文读回来：传 `query` 时做 ASCII 大小写不敏感的子串搜索，返回短片段和归档 id；传 `id` 时按 id 分页读取单条消息。交接摘要会点名这个工具，让模型知道归档存在。压力元数据显示估算的输入 token 和已配置的触发点；它是估算值，而不是对提供商剩余上下文的精确承诺。
@@ -1544,6 +1544,12 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `compaction.*`（可选，config.toml）：压缩一旦触发，一次压缩执行的行为。`auto_compact` / `auto_compact_threshold_percent`（settings.toml）仍决定它*何时*触发。这两个键默认都不存在，不存在即表示内置行为，保持不变：
   - `[compaction].summary_instructions`（字符串，默认为空）：常驻的操作者指令，会在**每一次**压缩（手动和自动）时，作为一个清晰分隔的“Additional instructions from the operator”小节附加到摘要器提示中——它是一次性 `/compact <focus>` 的常驻版本，而 `/compact <focus>` 仍会排在这段文字之后。适用于“总是列出确切的文件路径和行号”“总是重述未决的决定及其权衡”“总是先写 TL;DR”这类要求。超过 4 000 个字符会被截断，并给出指名该键的警告；仅含空白视为未设置。摘要器仍在没有系统提示、没有工具的情况下运行——这段后缀是它看到的唯一由操作者撰写的输入。
   - `[compaction].retained_user_message_tokens`（int，默认 `20000`，钳制到 `2000`–`200000`；也接受 `retained_user_message_max_tokens`）：替换后的历史中**原样**保留的近期普通用户消息的 token 预算。调高它会保留更多用户自己较早的消息，而不是只保留有损摘要碰巧捕获的内容；最后一轮的留存契约仍在此基础上适用。`/compact` 回执会指出生效的预算，以及是否应用了操作者指令，这样你能判断该旋钮是否生效。
+  - `[compaction].strategy`（`"legacy"` 或 `"fold"`，默认 `"legacy"`，#7206）：替换后的历史布局。未知值会给出警告并按 `"legacy"` 处理。默认 `"legacy"` 的行为完全不变。
+  - `[compaction].fold_trigger_percent`（int，默认 `45`，钳制 `20`–`70`）：有效上下文窗口中触发 fold 的占比，且自上次 fold 以来的新增量还须达到 `fold_growth_tokens`。该值始终低于保持不变的约 80% 紧急路径。
+  - `[compaction].fold_growth_tokens`（int，默认 `50000`，钳制 `10000`–`200000`）：执行 fold 前已消费增量至少需要的 token 数。新增量直接从对话历史推导，失败、取消或重启都无需额外状态即可自动复位。
+  - `[compaction].recent_workspace_tokens`（int，默认 `50000`，钳制 `10000`–`200000`）：fold 布局中**原样**保留的近期工作区预算，覆盖所有消息类型（用户、助手、工具调用与结果）。留存契约、固定锚点和当前用户指令仍叠加在此预算之上。
+  - `[compaction].summary_block_budget`（int，默认 `8`，钳制 `2`–`32`）：追加式摘要块的数量上限。再追加一块会超出预算时，改用现有一次性压缩器合并，绝不静默丢弃较早的块。
+  - `[compaction].self_compact`（bool，默认 `false`，#6426）：启用模型可调用的 `self_compact` 工具。默认关闭时该工具不在模型工具目录中，固定前缀不变。启用后它复用手动 `/compact <focus>` 路径，可选的 `note`（最多 400 字符）被标记为模型交班意图而非用户指令，不会创建第二个记忆存储；进行中的压缩会拒绝重复调用。
 
 - `retry.*`(可选):API 请求的重试/退避设置：
   - `[retry].enabled`(bool，默认 `true`)

@@ -432,6 +432,30 @@ fn prune_context_tool() -> Tool {
     }
 }
 
+pub fn self_compact_tool() -> Tool {
+    Tool {
+        tool_type: None,
+        name: codewhale_tools::names::SELF_COMPACT_TOOL_NAME.to_string(),
+        description: "Compress earlier conversation into a handoff checkpoint at a coherent milestone and optionally attach a short note-to-self for the summarizer. The note is a model handoff intent, not a user instruction, and does not create a separate memory store. Best-effort: the engine's automatic and emergency compaction remain in force. Redundant calls while a compaction is in progress are rejected.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "note": {
+                    "type": "string",
+                    "maxLength": 400,
+                    "description": "Short note-to-self for the handoff summary; distinct from user instructions."
+                }
+            },
+            "additionalProperties": false
+        }),
+        allowed_callers: Some(vec!["direct".to_string()]),
+        defer_loading: Some(false),
+        input_examples: None,
+        strict: None,
+        cache_control: None,
+    }
+}
+
 fn tool_search_tool() -> Tool {
     Tool {
         tool_type: Some(TOOL_SEARCH_TYPE.to_string()),
@@ -1772,6 +1796,7 @@ pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
     let mut names: Vec<String> = vec![
         TOOL_SEARCH_NAME.to_string(),
         PRUNE_CONTEXT_NAME.to_string(),
+        codewhale_tools::names::SELF_COMPACT_TOOL_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
         EXECUTE_TOOLS_TOOL_NAME.to_string(),
     ];
@@ -1785,7 +1810,10 @@ fn is_synthetic_catalog_tool(name: &str) -> bool {
     is_tool_search_tool(name)
         || matches!(
             name,
-            PRUNE_CONTEXT_NAME | CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+            PRUNE_CONTEXT_NAME
+                | codewhale_tools::names::SELF_COMPACT_TOOL_NAME
+                | CODE_EXECUTION_TOOL_NAME
+                | EXECUTE_TOOLS_TOOL_NAME
         )
         || McpPool::is_mcp_tool(name)
 }

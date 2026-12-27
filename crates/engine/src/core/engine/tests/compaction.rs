@@ -1,6 +1,7 @@
 use super::*;
 
 mod deadline;
+mod self_compact;
 
 #[tokio::test]
 async fn rejected_manual_compaction_route_closes_typed_lifecycle() {
@@ -460,7 +461,11 @@ async fn manual_compaction_accounts_accepted_and_rejected_responses_once() {
         engine.session.compaction_summary_prompt =
             Some(SystemPrompt::Text("previous handoff".into()));
         engine
-            .handle_manual_compaction("compact-accounting".to_string(), CancellationToken::new())
+            .handle_manual_compaction(
+                "compact-accounting".to_string(),
+                CancellationToken::new(),
+                true,
+            )
             .await;
 
         assert_eq!(engine.session.messages.snapshot(), original);

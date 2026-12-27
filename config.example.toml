@@ -1418,9 +1418,17 @@ exponential_base = 2.0
 # ─────────────────────────────────────────────────────────────────────────────────
 # Auto-compaction is a saved UI setting edited with `/config` (`auto_compact`).
 # The optional saved threshold setting is `auto_compact_threshold_percent`
-# (default 80). There is no config-file
-# `[compaction]` table yet; runtime compaction budgets are chosen by the TUI
-# from the active model/context window.
+# (default 80); runtime budgets are chosen by the TUI from the active model
+# and context window. `[compaction]` below is opt-in and absent preserves the
+# legacy one-shot layout and the default-off self-compact tool.
+#
+# [compaction]
+# strategy = "legacy"                 # "legacy" (default) or "fold" (#7206)
+# fold_trigger_percent = 45           # clamp 20..=70; below the 80% emergency path
+# fold_growth_tokens = 50000          # clamp 10000..=200000
+# recent_workspace_tokens = 50000     # clamp 10000..=200000; all message types
+# summary_block_budget = 8            # clamp 2..=32; reaching it consolidates via legacy
+# self_compact = false                # model-invoked `self_compact` tool (#6426)
 
 # [context] supports one key, `project_pack` (default false, #4781). The
 # removed seam-manager keys (enabled, verbatim_window_turns, l1/l2/l3_threshold,

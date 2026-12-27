@@ -581,6 +581,8 @@ mod config_update_tests {
             summary_instructions: None,
             retained_user_message_tokens:
                 codewhale_runtime::config::DEFAULT_COMPACTION_RETAINED_USER_MESSAGE_TOKENS,
+            strategy: codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy,
+            fold: codewhale_engine::compaction::fold::FoldConfig::default(),
         };
 
         assert!(try_apply_model_and_compaction_update(
