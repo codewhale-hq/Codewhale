@@ -1529,10 +1529,10 @@ fn default_cloud_facts_ttl_hours() -> u64 {
     codewhale_cloud_facts::DEFAULT_TTL_SECS / 3600
 }
 
-/// Signed provider downloads are on by default. Other cloud facts are opt-in.
+/// Signed cloud facts are opt-in and off unless enabled.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct CloudFactsConfig {
-    /// Explicit false disables both channels.
+    /// Explicit true enables the signed facts channel.
     #[serde(default)]
     pub enabled: Option<bool>,
     /// Channel slug (`stable` / `beta`).
@@ -1558,13 +1558,37 @@ impl Default for CloudFactsConfig {
 }
 
 impl CloudFactsConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.channel.trim() == "registry" {
+            anyhow::bail!(
+                "[cloud_facts] channel = \"registry\" was retired; use channel = \"stable\" or the model list"
+            );
+        }
+        if let Some(url) = self
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            && reqwest::Url::parse(url).is_ok_and(|url| {
+                url.host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("codewhale.net"))
+                    && matches!(
+                        url.path(),
+                        "/api/facts/v1/registry" | "/api/facts/v1/registry/"
+                    )
+            })
+        {
+            anyhow::bail!("[cloud_facts] url points at the retired signed provider registry");
+        }
+        Ok(())
+    }
+
     /// Runtime settings with env overrides applied.
     #[must_use]
     pub fn settings(&self) -> codewhale_cloud_facts::Settings {
         let channel = self.channel.trim();
         codewhale_cloud_facts::Settings {
             enabled: self.enabled.unwrap_or(false),
-            registry_enabled: self.enabled.unwrap_or(true),
             channel: if codewhale_cloud_facts::valid_channel(channel) {
                 channel.to_string()
             } else {
@@ -2080,7 +2104,7 @@ pub struct Config {
     #[serde(default)]
     pub update: Option<UpdateConfig>,
 
-    /// Cloud facts overlay (`[cloud_facts]`). Absent enables only signed providers.
+    /// Signed cloud facts overlay (`[cloud_facts]`). Absent keeps it off.
     #[serde(default)]
     pub cloud_facts: Option<CloudFactsConfig>,
 
@@ -4238,6 +4262,9 @@ impl Config {
                     "approval_policy = \"auto\" is disabled by managed configuration (`auto_review.disabled = true`)"
                 );
             }
+        }
+        if let Some(cloud_facts) = &self.cloud_facts {
+            cloud_facts.validate()?;
         }
         if let Some(providers) = &self.providers {
             providers.validate()?;
@@ -7915,8 +7942,7 @@ pub use paths::{
 pub fn initialize_cloud_facts(config: &Config) {
     let settings = config.cloud_facts_config().settings();
     codewhale_cloud_facts::configure(&settings);
-    let automatic = config.catalog_auto_refresh_enabled();
-    codewhale_cloud_facts::spawn_background_refresh_if_enabled(settings, None, automatic);
+    codewhale_cloud_facts::spawn_background_refresh_if_enabled(settings, None);
 }
 
 pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {

@@ -1,9 +1,9 @@
 # 模型与提供商
 
 > 英文原文：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-06。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 
-本文档是 Codewhale 识别提供商与模型的唯一权威说明：内置提供商与模型数据存放在哪里、模型 ID 如何解析、上下文/输出限制与能力及价格如何随解析后的路由生效、签名的 `registry.json` 更新如何验证与应用，以及如何在不编写 Rust 代码的情况下新增模型或 OpenAI 兼容提供商。
+本文档是 Codewhale 识别提供商与模型的唯一权威说明：内置提供商与模型数据存放在哪里、模型 ID 如何解析、上下文/输出限制与能力及价格如何随解析后的路由生效，以及如何在不编写 Rust 代码的情况下新增模型或 OpenAI 兼容提供商。
 
 整套架构遵循两条不变量：
 
@@ -99,7 +99,7 @@
 1. **裁剪空白并检查 `auto`。** 去除首尾空白；空输入返回 `RouteError::EmptyModel`。ASCII 大小写不敏感的 `"auto"` 返回 `is_auto: true`（`logical = "auto"`、`wire_id = "auto"`）。
 2. **已配置目录项与自定义 `base_url` 原样保留规则。** 公开的 `resolve_model` 不传入已配置目录项；`RouteResolver` 和配置路径 `resolve_model_for_configured_route` 会传入用户声明的自定义模型，对于除 `roster` 之外的所有策略，精确匹配自定义模型会立即胜出。否则，当 `base_url` 是该提供商的自定义端点（`provider_preserves_custom_base_url_model(provider, url)`）时，裁剪后的 ID 会原样返回（`logical` 和 `wire_id` 均等于裁剪后的字符串，并在存在精确匹配目录项时附带之）。自定义端点透传仅在此处决定，不在其他任何地方处理。
 3. **剥离声明前缀。** 剥离 `models.strip_prefixes` 中第一个大小写不敏感匹配的前缀并对剩余部分裁剪空白；若剩余为空（例如裸 `"models/"`），返回 `RouteError::EmptyModel`。如果 `models.ids` 为 `verbatim`，解析到此结束并执行精确匹配的目录项查找。
-4. **查找别名。** 使用 `normalize_model_lookup_key` 规范化剥离后的字符串，并在 `models.aliases` 中查找（启用时包含已生效的签名注册表覆盖别名）。
+4. **查找别名。** 使用 `normalize_model_lookup_key` 规范化剥离后的字符串，并在 `models.aliases` 中查找。
 5. **匹配目录项与 `wire_slugs`。** 先在 `configured_offerings` 中检查候选 ID，再搜索该提供商的目录项（依次为精确线协议 ID 或规范 ID、无歧义的 ASCII 大小写不敏感匹配，以及非 `zai` 的 `catalog` 提供商上的无歧义 `/` 尾部匹配）。如果 `models.wire_slugs` 包含该候选 ID 的条目，`wire_id` 变为映射后的厂商 slug，`logical` 保持为候选名，并按该 slug 关联目录项元数据。命中 `wire_slugs` 会在此直接返回，不再进入第 6 步的 `ids` 策略检查。
 6. **执行 `models.ids` 策略并输出权威拼写。** `roster` 未匹配到目录项时返回 `RouteError::UnsupportedModelProtocol`；`strict` 未命中别名、目录项或 `accept` 通配符时返回 `RouteError::ForeignModelForDirectProvider`。否则，匹配到的目录项提供权威的 `wire_model_id` 拼写（若别名目标与目录项仅大小写不同，则保留别名目标的大小写），而未匹配的 `catalog` ID 原样透传且 `offering: None`、`model: None`。
 
@@ -132,52 +132,11 @@
 
 ---
 
-## 4. 签名的 `registry.json`（`codewhale.registry.v1`）更新
+## 4. 签名提供商注册表（已退役）
 
-当启用 `[cloud_facts]` 时（默认 `enabled = false`；可通过 `CODEWHALE_CLOUD_FACTS=1|0` 覆盖，并可通过 `CODEWHALE_DISABLE_CLOUD_FACTS=1` 强制禁用），Codewhale 无需等待二进制发布即可拉取签名的模型与提供商注册表更新（`crates/config/src/cloud_facts/registry.rs`、`crates/cloud-facts/src/registry.rs`）。
+签名提供商注册表（`codewhale.registry.v1`）已在 #8008 中移除。Engine 不再下载、校验或应用它，`CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` 也已删除。遗留的 `$CODEWHALE_HOME/facts/registry-cache.json` 会被忽略，不会读取或写入。
 
-### 通道、端点与缓存
-
-- **信封与通道：** `registry.json` 的 UTF-8 JSON 字节封装在标准 Ed25519 `facts/v1` 信封内签名（`channel: "registry"`、`envelope: 1`、`alg: "ed25519"`，最大负载 `8 MiB`）。字节级签名格式与固定信任表（`crates/config/src/cloud_facts/keys.rs` 与 `web/lib/cloud-facts/keys.ts`）见[签名云端事实（Signed cloud facts）](../CLOUD_FACTS.md)。
-- **源 URL：** 默认为 `https://codewhale.net/api/facts/v1/registry`（或包含 `{channel}` 的 `CODEWHALE_CLOUD_FACTS_URL`），可通过 `CODEWHALE_REGISTRY_URL` 或本地签名信封路径 `CODEWHALE_REGISTRY_PATH` 覆盖。CI 环境中会自动抑制网络拉取。
-- **磁盘缓存与回滚下限：** 验证通过的信封会原子写入 `$CODEWHALE_HOME/facts/registry-cache.json`；当源地址变更时缓存会重置。没有任何内置 `registry.json` 设定初始下限：下限就是本客户端曾经缓存过的最高修订号。启动时会加载已验证的本地缓存副本而不阻塞于网络；后台刷新和 `/model refresh` 负责更新。校验要求：`envelope.facts_version` 必须等于 `registry.revision`（`>= 1`），`envelope.published_at` 必须等于 `registry.generated_at`（以 `Z` 结尾的 RFC 3339 UTC 时间，且不得超出时钟容差指向未来），`sha256` 必须匹配，且 `revision` 必须大于或等于此前接受过的最高修订号。拉取失败或被拒绝时会保留当前生效副本；被拒绝的缓存文件会被清除，但仍保留其修订号下限。禁用 `[cloud_facts]`、设置 `CODEWHALE_DISABLE_CLOUD_FACTS=1`、超过 `not_after` 过期时间或配置了无效的 facts 源都会丢弃当前生效的注册表覆盖层。
-
-### 负载结构（`codewhale.registry.v1`）
-
-通过验证的 `registry.json` 文档包含以下字段：
-
-- `schema`：`"codewhale.registry.v1"`
-- `revision`：单调递增的正整数（`u64 >= 1`）
-- `content_hash`：`"sha256:<64 lowercase hex>"`，对按键规范排序的 `{ dialects, engine_compat, models, offerings, providers }` 计算得到
-- `generated_at`：RFC 3339 UTC 时间戳（`...Z`）
-- `providers`：有序的内置与 `origin: "descriptor"` 提供商条目
-- `models`：按 `id` 排序的规范模型事实条目
-- `offerings`：按 `(provider, id)` 排序的提供商 × 线协议 ID 目录项
-- `dialects`：与 `responses_dialects.json` 对应的 Responses 方言对象（不含 `schema_version`）
-- `engine_compat`：无损的 Engine 往返投影数据
-
-在 `crates/config/src/cloud_facts/overlay.rs` 中激活后，已验证拉取的模型、目录项、内置提供商的 `models.aliases` / `wire_slugs` 更新以及准入的拉取提供商在 `resolve_model`、`RouteResolver`、目录查找与提供商发现中优先于内置种子；当调用 `overlay::clear()` 时，config crate 的解析器会回退到内置种子。Engine 的进程级目录快照（`crates/engine/src/provider_lake.rs` 中的 `BUNDLED_SNAPSHOT`）目前仍是在首次使用时构建一次，因此 Engine 选择器和路由目录会保持当时激活的注册表状态。
-
-### 密钥角色：`automation` 与 `founder`
-
-固定密钥在日常模型更新与提供商准入之间执行严格隔离：
-
-- **`automation` 密钥（`KeyRole::Automation`）：** 仅当签名负载在受限自动化窗口内（`MAX_AUTOMATION_WINDOW_SECS`，最多在 `generated_at` 之后 7 天）携带有效且未过期的 `not_after` 时，才会被 `registry` 通道接受。其权限边界在验证阶段强制执行（`crates/config/src/cloud_facts/registry.rs` 中的 `automation_provider_violation` 与 `automation_offering_violation`）：
-  - **允许更改：** `models`（规范模型事实）、`offerings`，以及内置提供商条目的 `models.aliases` 和 `models.wire_slugs`。在 `strict` 提供商上，别名或 wire slug 无需匹配 `accept` 即可放行映射后的 ID；主机、密钥和协议保持发行版原状。
-  - **禁止更改：** 每个 `providers[]` 条目都必须对应内置 `provider_descriptors.json` 中的提供商或描述符，且不得携带任何值的 `admission.founder_signature`。出现的其他任何提供商字段都必须与内置值完全一致：包括冻结的信任字段（`kind`、`base_url`、`wire_policy`、`wire`、`auth`、`api_key_env`、`env_vars`、`secret_store_slot`）、`default_model`（路由与描述符默认值）、`models.ids`、`models.accept`、`models.strip_prefixes`，以及 `label`、`catalog`（`api`/`npm` 请求头）或 `corrections` 等其他所有键。目录项不得设置 `pricing_withheld`、携带 `corrections` 或设置提供商默认值（顶层、`catalog` 或 `transport` 中的 `default` / `default_for_provider`）。
-  任何越界改动都会导致整个信封被拒绝（`FactsRejection::OutOfScope`）。
-- **`founder` 密钥（`KeyRole::Founder`）：** 可以签署上述全部内容，以及新准入的 OpenAI 兼容描述符提供商，还有 `automation` 密钥无权修改的命名规则、默认值、请求头、修正项和 `pricing_withheld` 变更。即使是 `founder` 签名的内置提供商条目，也无法修改其地址、认证方式或线协议：`compile_registry` 只会读取其 `models`、`catalog`、`corrections` 和 `default_model`。
-
-### 拉取提供商的准入、SSRF 防护与凭据隔离
-
-拉取数据**绝不能**删除内置或打包的提供商，也不能篡改现有提供商的 `kind`、`base_url`、`auth`、`env_vars`、`secret_store_slot`、`config_key` 或 `wire_policy`。`founder` 签名的 `registry.json` 中的新提供商条目只有在全部检查都通过时才会被准入（`crates/config/src/cloud_facts/registry.rs` 中的 `admit_registry`）：
-
-1. **纯数据 OpenAI 兼容线协议：** 不含 `kind`，且 `wire_policy`（以及存在时的 `wire`）必须为 `"openai-compatible"`。拉取提供商仅使用 OpenAI 兼容的 Chat Completions；Responses `dialects` 仍属于 `crates/config` 中编译好的线协议行为。
-2. **无冲突标识：** `id`（及 `aliases` 中的每一项）必须匹配 `^[a-z][a-z0-9-]{0,47}$` 且不以 `-` 结尾，在将 `[_.]` 规范化为 `-` 后，不得与任何内置或打包提供商 ID、配置键、机密槽位、目录 ID、`tui_wire_tag`、`legacy_tui`、选择器/子智能体别名或同一负载中更早出现的条目冲突。
-3. **防 SSRF 的公共 HTTPS 端点：** `base_url` 最长 512 个字符，使用 `https://` 与多级公共域名，使用默认端口（`443` / 省略），且不含 userinfo、query 或 fragment。IP 字面量、单标签主机名、`localhost`、`*.localhost`、`*.local` 和 `*.internal` 在准入阶段即被拒绝。该检查是静态的：解析到私有地址的公共域名不会在准入时被拦截。在发起请求时，Engine 的模型客户端（`crates/engine/src/client.rs` 中的 `http_client_builder_with_auth_mode`）对于 `base_url` 主机名与当前生效验证注册表中某提供商主机名相同的 `custom` 提供商，会基于 `codewhale_net::guard::public_address_reqwest_client_builder` 构建客户端：关闭环境代理，每次连接都通过 `PublicAddressResolver` 解析主机，拒绝包含私有、回环、链路本地、云元数据或其他受限地址（`is_restricted_ip`）的解析结果，包括 DNS 重绑定后的情况。这覆盖了该路由的聊天、HTTP/1.1 回退与 `/models` 客户端；但不覆盖注册表条目已失效（过期、禁用或移除）的已保存自定义提供商（此时会像普通用户配置端点一样使用常规平台客户端），也不覆盖不经过 Engine 模型客户端的请求。
-4. **严格凭据隔离：** `auth.secret_slot` 只能是 `<id>`，`auth.env_vars` 只能是 `["<UPPER_ID>_API_KEY"]`（`-` 替换为 `_`）。该环境变量不得以 `CODEWHALE_` 或 `DEEPSEEK_` 开头，不得与任何内置提供商的环境变量重合，也不得与产品或搜索凭据（`PRODUCT_RESERVED_ENV_VARS`，例如 `TAVILY_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、`OLLAMA_API_KEY`、`ZHIPU_API_KEY`）重合。拉取提供商在用户向其专属机密槽位或派生的 `<UPPER_ID>_API_KEY` 提供密钥前处于休眠状态，绝不借用其他提供商的凭据。公共注册表条目绝不接受账号级可用性与计费覆盖数据。
-
-被拒绝的条目会连同原因保留在准入结果中（`AdmittedRegistry::refused`），所有引用该条目的目录项都会被丢弃。
+提供商及其地址、登录方式与线协议随发行版一起编译，模型来自公共模型列表或内置目录。模型列表不能新增提供商、端点、登录方式或路由归属。已保存的 `[cloud_facts]` 配置仍可解析，但其中已退役的 `channel = "registry"` 与旧版 `https://codewhale.net/api/facts/v1/registry` URL 会被拒绝，而不会悄悄替换为需主动启用的 `stable` 通道；参见[签名云端事实（Signed cloud facts）](../CLOUD_FACTS.md)。
 
 ---
 
@@ -213,9 +172,4 @@
 
 ## 6. 已规划，尚未发布
 
-Engine 侧的单一解析器、统一已配置模型选择链、路由派生事实和签名 `registry.json` 拉取客户端均已入库。使 Platform 数据库成为唯一上游维护源头的跨仓库切换目前仍处于**规划阶段**（在当前检出版本中尚未部署或默认启用）：
-
-- **Platform 注册表数据库（`CW-8249`）：** 在 Codewhale Platform 上建立带审核准入与来源回执的数据库注册表，导入 Engine 的目录资产并确定性导出 `registry.json`（`codewhale.registry.v1`），同时将账号级可用性与计费覆盖数据隔离在公共导出之外。
-- **签名发布与快照同步（`CW-8253`）：** 负责验证并提供 `registry` 通道的官网中继（`web/app/api/facts/v1/[channel]/route.ts`）与发布脚本（`web/scripts/facts-publish.mjs`）已入库；激活公共通道记录、founder 签名以及通过 PR 定时同步更新 Engine 内置快照的任务，仍需等待签名密钥托管与部署授权。
-- **Platform 消费方迁移：** 将 Platform API（`/v1/models`）与网页/账号界面迁移至读取同一注册表，并删除各自手工维护的模型与能力列表。Engine 已经支持读取账号 `/v1/models` 中的 `codewhale.pricing` 价格（`CW-8254`）。
-- **Engine 资产切换（`CW-8255`）：** 在 Models.dev 接入迁移至 Platform 之后，由 Engine 在构建/启动时直接加载打包的 `registry.json` 导出文件，并退役拆分的 Engine 种子文件（`models_dev.bundled.json`、`catalog_corrections.json`、`scripts/catalog/catalog_models_dev.py`）与 `.github/workflows/catalog-refresh.yml`。
+Platform 注册表切换（`CW-8249`、`CW-8253`、`CW-8255`）描述的是签名提供商订阅源，已被 #8008 退役。Engine 保留单一解析器、统一的已配置模型选择链与路由派生事实；模型继续来自公共模型列表与内置资产，提供商路由仍随发行版编译。

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "04ae55f394835aa7f0c44e12ef82a302984970113145b00563c1ff7e6356b655"
+    "sha256": "7e2ac092ffcf65520fd577026cb9ba3a18546aca4b04c96aefd962ca7150eee1"
   },
   "features": [
     {
@@ -499,7 +499,7 @@
     {
       "id": "model-catalog-refresh",
       "name": "Model catalog refresh",
-      "summary": "The model picker keeps your selection while Codewhale checks for new models and verifies signed provider updates.",
+      "summary": "The model picker keeps your selection while Codewhale checks for new models.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

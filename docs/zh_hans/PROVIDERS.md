@@ -1,13 +1,13 @@
 # 提供商注册表
 
 > 英文原文：[PROVIDERS.md](../PROVIDERS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > ChatGPT 登录相关内容于 2026-10-02 按当前实现更新。
 > 2026-10-06 补齐已捕获身份、账号切换/限额及 OrcaRouter PKCE；媒体能力见 [MEDIA_MODELS.md](MEDIA_MODELS.md)。
 
 要使用 Mistral Vibe 套餐，请先安装 Vibe，然后运行 `codewhale --agent mistral-vibe`。也可以在 `/connect mistral` 中选择 Mistral Vibe，新会话由 Vibe 管理登录。若已配置密钥，请在提供商列表中选中 Mistral，按 `R` 重新打开设置。选择 Mistral API 密钥则使用 Codewhale 自带的智能体。详见 [Mistral Vibe 登录与用量说明](../MISTRAL_VIBE.md)。
 
-本注册表描述已接入当前 Codewhale 代码库的提供商行为：提供商 ID、配置键、认证路径、base URL、线协议方言与推理控制。关于 Codewhale 如何存储提供商与模型数据、解析模型 ID（`ids` 策略、前缀剥离、别名、`wire_slugs` 与自定义 base URL）、从解析后的路由推导上下文窗口、输出上限、能力与价格，以及验证签名 `registry.json` 更新，统一以唯一 owner 文档为准：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
+本注册表描述已接入当前 Codewhale 代码库的提供商行为：提供商 ID、配置键、认证路径、base URL、线协议方言与推理控制。关于 Codewhale 如何存储提供商与模型数据、解析模型 ID（`ids` 策略、前缀剥离、别名、`wire_slugs` 与自定义 base URL）、从解析后的路由推导上下文窗口、输出上限、能力与价格，统一以唯一 owner 文档为准：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
 
 DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都是一等公民、可选的提供商路由。`ALL` 是目录/选择器所用的清单——每个厂商一个身份。双线协议方言种类（`*Anthropic`，例如 `deepseek-anthropic`）和 Model Studio 套餐变体保留在枚举中用于 serde 和 `provider_for_kind`，但刻意**不**作为目录行：套餐是主提供商配置（`crates/config/src/provider_kind.rs:221-226`）上的 `mode`/`base_url`，方言则是 `wire = openai|anthropic`。托管路由、通用 OpenAI 兼容端点、OpenAI Codex/ChatGPT 路由、原生 Anthropic 以及本地运行时，都在所选提供商/模型/base URL 上运行同一个终端 harness。
 

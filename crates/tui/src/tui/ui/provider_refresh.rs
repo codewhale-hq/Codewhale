@@ -7,15 +7,21 @@ pub(super) async fn refresh(settings: &codewhale_cloud_facts::Settings) -> Optio
             Ok(outcome) => format!("Cloud facts refreshed: {outcome:?} ({status})"),
             Err(error) => format!("Cloud facts refresh failed ({error}). {status}"),
         })
-    } else if settings.registry_enabled {
-        Some(
-            match codewhale_cloud_facts::refresh_registry(settings).await {
-                Ok(Some(revision)) => format!("Verified provider list revision {revision}."),
-                Ok(None) => "No provider update available.".to_owned(),
-                Err(error) => format!("Could not refresh the signed provider list ({error})."),
-            },
-        )
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disabled_facts_report_nothing() {
+        let settings = codewhale_cloud_facts::Settings {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(refresh(&settings).await.is_none());
     }
 }

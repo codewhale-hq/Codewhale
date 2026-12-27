@@ -29,10 +29,6 @@ pub fn guarded_reqwest_client_builder() -> reqwest::ClientBuilder {
     codewhale_release::tls::reqwest_client_builder().no_proxy()
 }
 
-pub fn public_address_reqwest_client_builder() -> reqwest::ClientBuilder {
-    guarded_reqwest_client_builder().dns_resolver(PublicAddressResolver)
-}
-
 fn is_local_network_ip(ip: &IpAddr) -> bool {
     if is_cloud_metadata_ip(ip) {
         return false;

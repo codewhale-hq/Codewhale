@@ -62,7 +62,6 @@ pub(crate) fn lock() -> MutexGuard<'static, ()> {
 fn settings(dir: &tempfile::TempDir, url: Option<String>) -> Settings {
     Settings {
         enabled: true,
-        registry_enabled: true,
         channel: "stable".into(),
         url,
         ttl_secs: 3600,
@@ -444,6 +443,84 @@ fn settings_resolve_url_template_and_channel_validation() {
         "default settings resolve the cache under CODEWHALE_HOME"
     );
     let _ = PathBuf::new();
+}
+
+#[test]
+fn retired_registry_channel_and_url_are_rejected_before_fetch() {
+    let _lock = lock();
+    overlay::clear();
+    let dir = tempfile::tempdir().unwrap();
+    let retired_channel = Settings {
+        channel: "registry".into(),
+        url: Some("https://fixture.invalid/{channel}".into()),
+        ..settings(&dir, None)
+    };
+    configure_with_keys(&retired_channel, test_keys());
+    assert_eq!(status().state, CloudFactsState::Off);
+    assert_eq!(
+        maybe_load_persisted_cache_with_keys(&retired_channel, test_keys()),
+        None
+    );
+    let err = rt()
+        .block_on(refresh_using(
+            &retired_channel,
+            true,
+            test_keys(),
+            None,
+            false,
+            |_, _| async { Err(RefreshError::Network("unexpected fetch".into())) },
+        ))
+        .unwrap_err();
+    assert!(matches!(err, RefreshError::InvalidSettings(_)), "{err}");
+
+    let legacy_url = settings(
+        &dir,
+        Some("https://codewhale.net/api/facts/v1/registry".into()),
+    );
+    configure_with_keys(&legacy_url, test_keys());
+    assert_eq!(status().state, CloudFactsState::Off);
+    let err = rt()
+        .block_on(refresh_using(
+            &legacy_url,
+            true,
+            test_keys(),
+            None,
+            false,
+            |_, _| async { Err(RefreshError::Network("unexpected fetch".into())) },
+        ))
+        .unwrap_err();
+    assert!(matches!(err, RefreshError::InvalidSettings(_)), "{err}");
+    assert!(
+        !dir.path().join("facts").exists(),
+        "rejected settings must not create cache state"
+    );
+}
+
+#[test]
+fn leftover_registry_cache_file_is_ignored() {
+    let _lock = lock();
+    overlay::clear();
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(&dir, Some("https://fixture.invalid/{channel}".into()));
+    let facts_dir = dir.path().join("facts");
+    std::fs::create_dir_all(&facts_dir).unwrap();
+    let legacy = facts_dir.join("registry-cache.json");
+    let legacy_bytes = br#"{"schema_version":1,"source":"https://codewhale.net/api/facts/v1/registry","envelope":"legacy"}"#;
+    std::fs::write(&legacy, legacy_bytes).unwrap();
+    configure_with_keys(&s, test_keys());
+    assert_eq!(maybe_load_persisted_cache_with_keys(&s, test_keys()), None);
+    let outcome = rt()
+        .block_on(refresh_using(
+            &s,
+            true,
+            test_keys(),
+            None,
+            false,
+            |_, _| async { Ok(Fetched::NotFound) },
+        ))
+        .unwrap();
+    assert_eq!(outcome, RefreshOutcome::NoFacts);
+    assert_eq!(std::fs::read(&legacy).unwrap(), legacy_bytes);
 }
 
 #[test]
