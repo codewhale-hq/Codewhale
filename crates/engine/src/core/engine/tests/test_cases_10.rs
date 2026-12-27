@@ -1,6 +1,6 @@
 #[test]
 fn default_active_contract_keeps_discovery_and_core_tools_eager() {
-    const EXPECTED_NATIVE: [&str; 12] = [
+    const EXPECTED_NATIVE: [&str; 14] = [
         "read",
         "write",
         "edit",
@@ -10,6 +10,8 @@ fn default_active_contract_keeps_discovery_and_core_tools_eager() {
         "bash",
         "agent",
         "todo_write",
+        "task_shell_wait",
+        "retrieve_tool_result",
         "create_goal",
         "present",
         "load_skill",
@@ -655,6 +657,8 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         expected_mode_active.insert("execute_tools");
         if mode != "plan" {
             expected_mode_active.insert("bash");
+            expected_mode_active.insert("task_shell_wait");
+            expected_mode_active.insert("retrieve_tool_result");
         }
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),

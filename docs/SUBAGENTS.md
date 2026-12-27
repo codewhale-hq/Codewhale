@@ -157,13 +157,16 @@ turn's user message.
 
 `agent` starts fresh by default: the child gets its role prompt plus the
 task you pass. Use `fork_context: true` when the child should continue from
-the parent's current request prefix instead. (`fork_context` is not in the
+the parent's current conversation history instead. (`fork_context` is not in the
 advertised schema — it stays parse-accepted for compat callers, and
-auto-forking for read-only roles continues unchanged.) In fork mode the runtime keeps the
-parent prefill/prompt prefix byte-identical where available, appends a
-structured state snapshot, then adds the sub-agent role instructions and task
-at the tail. That preserves DeepSeek prefix-cache reuse while giving the child
-the context needed for continuation, review, summarization, or compaction work.
+auto-forking for read-only roles continues unchanged.) In fork mode the
+child's message history starts from a copy of the parent's messages; the
+runtime appends a structured state snapshot, then the sub-agent role
+instructions and task at the tail. The child's own system prompt and tool
+catalog differ from the parent's, so its provider request starts a new cache
+prefix and does not reuse the parent's cache. Later steps in the child reuse
+its own growing prefix, which gives the child the context needed for
+continuation, review, summarization, or compaction work.
 
 Use fresh sessions for independent exploration. Use forked sessions when the
 task depends on decisions, files, todos, or plan state already in the parent

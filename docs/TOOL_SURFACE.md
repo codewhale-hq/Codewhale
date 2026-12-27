@@ -28,7 +28,7 @@ the bundled host. The engine sends the request and writes the audio file.
 
 ## Default-active contract
 
-Current `main` starts new turns with twelve eager native names plus one
+Current `main` starts new turns with fourteen eager native names plus one
 discovery tool: `execute_tools` in code mode (the default, including Plan where
 every nested call still passes Plan's read-only gates), or synthetic
 `tool_search` on a surface without an eager `execute_tools` (
@@ -45,23 +45,31 @@ decides this once per turn on the final, narrowed catalog.
 7. `bash`
 8. `agent`
 9. `todo_write`
-10. `create_goal`
-11. `present`
-12. `load_skill`
-13. `execute_tools` (code mode) or `tool_search` (synthetic)
+10. `task_shell_wait`
+11. `retrieve_tool_result`
+12. `create_goal`
+13. `present`
+14. `load_skill`
+15. `execute_tools` (code mode) or `tool_search` (synthetic)
 
-The twelve native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
+The fourteen native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 `crates/engine/src/core/engine/tool_catalog.rs`. An authority boundary may
 remove `agent` at the maximum child depth, and Plan hides shell tools.
-`get_goal`, `update_goal` and `task_shell_wait`
-activate on demand once a goal or background shell exists. Route size alone must not
+`get_goal` and `update_goal`
+activate on demand once a goal exists. `task_shell_wait` and
+`retrieve_tool_result` start eager on Standard and Full surfaces where the mode
+registers them, so a first
+backgrounded command or shortened result does not add a tool mid-session and
+move the cached tool prefix; Compact surfaces defer both, and an explicit tool
+allowlist advertises `retrieve_tool_result` only when named or listed in
+`[tools].always_load`. Route size alone must not
 change this core vocabulary. `workflow` and `context_archive_search` remain
 reachable when policy permits (a program calls them, `tools.load` adds
 `workflow`'s schema, or `tool_search` finds them where it is offered); they are
 no longer eager names.
 
 The table lists top-level inputs from the default Work catalog, its alternative
-discovery tool and three deferred tools. A `?` means the field is optional at
+discovery tool and the deferred goal tools. A `?` means the field is optional at
 the top level. An action can still require it. Values after `=` are explicit
 JSON Schema defaults. Runtime behavior can supply other defaults.
 
@@ -80,6 +88,7 @@ JSON Schema defaults. Runtime behavior can supply other defaults.
 | `get_goal` | none | Read the active goal and its progress. |
 | `update_goal` | `status`, `advisory?`, `blocker?`, `evidence?`, `progress?`, `verification?` | Mark the goal complete or blocked. |
 | `task_shell_wait` | `cancel?`, `command?`, `gate?`, `task_id?`, `task_ids?`, `timeout_ms?`, `until?`, `wait? = false` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
+| `retrieve_tool_result` | `ref`, `context_lines?`, `end_line?`, `expected_sha256?`, `generation?`, `jsonpath?`, `length?`, `line_count?`, `lines?`, `max_bytes?`, `max_matches?`, `mode?`, `offset?`, `query?`, `start_line?` | Inspect retained tool evidence with strict session ownership and bounds. Accepts an artifact id, validated session-relative path, or an ownership-proven legacy call/SHA reference. Unowned legacy-global evidence fails closed. Modes: metadata, summary, head, tail, lines, query, json, bytes. Lines longer than 2 KiB are split into numbered segments. json parses the evidence (JSON text inside it, such as an MCP text block, included) and returns the `jsonpath` selection, cut to max_bytes as valid JSON. bytes returns a bounded base64 slice for exact text or binary recovery. |
 | `present` | `files`, `note?` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
 | `load_skill` | `include_external?`, `name?`, `query?` | Load a skill by name for its full description, `SKILL.md` body and companion file list. A `query` searches names, aliases and full descriptions, including global compatible skills. Omit `name` or use `name="list"` for compact project and Codewhale previews. Add `include_external=true` to list global skills too. |
 | `execute_tools` | `code` | Run a Python program that discovers, loads and calls tools through one gate (code mode). |

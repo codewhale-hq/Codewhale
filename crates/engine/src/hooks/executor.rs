@@ -6869,14 +6869,14 @@ command = "echo project"
             ("write", "file_write"),
             ("edit", "file_write"),
             ("list_dir", "other"),
-            // Searches the workspace without caller-named write targets, so it
-            // keeps the classification it already had as a deferred tool.
             ("file_search", "other"),
             ("grep_files", "other"),
             ("bash", "shell"),
             // The router itself touches nothing a hook needs to gate.
             ("agent", "other"),
             ("todo_write", "safe"),
+            ("task_shell_wait", "shell"),
+            ("retrieve_tool_result", "other"),
             // Goal controls retain their existing hook classification when
             // promoted from deferred discovery to the eager catalog.
             ("create_goal", "other"),

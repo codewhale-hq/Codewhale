@@ -81,6 +81,36 @@ becoming the new baseline), and `/cache stats` shows a `WARNING`. After the
 mid-loop-refresh removal, drift should stay at zero in normal operation; a
 non-zero drift count is a real bug to investigate.
 
+## Cache markers
+
+Every route that emits `cache_control` markers shares one limit of four per
+request, counting prompt-prefix markers and deferred tool entries once they are
+admitted:
+
+- Native Anthropic routes (`*.anthropic.com`) mark the last system block, the
+  last tool (including any deferred tool appended to the active catalog), and
+  the last two user-turn boundaries. Caller-provided markers are preserved, and
+  markers beyond four are dropped from the earliest in render order.
+- On OpenRouter's exact `openrouter.ai` host, `anthropic/` models mark the
+  system message and the last two user or tool boundaries. The markers are
+  applied last, after every other body transform.
+- Other providers, custom OpenRouter hosts and custom Messages servers receive
+  no added markers, so their payload bytes stay unchanged.
+
+`prompt_cache_key` is not sent: no authorized live measurement shows more
+cached tokens, so its benefit is unknown. Live cache-read measurement for the
+marker routes is likewise unverified here.
+
+Forked sub-agents do not share the parent's provider cache: the child's system
+prompt and tool catalog differ, so its request starts a new prefix. Only the
+copied history after that header is the same.
+
+`task_shell_wait` and `retrieve_tool_result` are eager from the first request on
+Standard and Full surfaces, so a first command passing the foreground timeout
+or a first shortened result does not add a tool and move the tool prefix.
+Compact surfaces defer both, and an explicit tool allowlist keeps
+`retrieve_tool_result` deferred unless it is named or in `[tools].always_load`.
+
 ## Attribution vs. the old behavior
 
 Two earlier behaviors are rejected, matching the DeepSeek Harness design:

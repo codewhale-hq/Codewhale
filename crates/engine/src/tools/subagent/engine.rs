@@ -2003,7 +2003,7 @@ pub(super) async fn run_child_agent(
     } else {
         prepare_child_membership(runtime, &assignment, &agent_id, allow_mcp).await?
     };
-    let (owner_agent_name, board_name, executed_actions) = {
+    let (owner_agent_name, executed_actions) = {
         let manager = runtime.manager.read().await;
         let name = manager
             .get_result(&agent_id)
@@ -2014,11 +2014,7 @@ pub(super) async fn run_child_agent(
                     .clone()
                     .unwrap_or_else(|| agent_type.as_str().to_owned())
             });
-        (
-            name,
-            manager.fleet_board_resolve_caller_name(Some(&agent_id)),
-            manager.executed_actions_handle(&agent_id),
-        )
+        (name, manager.executed_actions_handle(&agent_id))
     };
     let branch_workspace = runtime.context.workspace.clone();
     let branch = tokio::task::spawn_blocking(move || current_git_branch(&branch_workspace))
@@ -2049,7 +2045,7 @@ pub(super) async fn run_child_agent(
         && authority.is_tool_allowed("agent")
         && !tool_denied(Some(&runtime.context.disallowed_tools), "agent");
     if board_access {
-        system.push_str(&board::worker_board_section(&board_name));
+        system.push_str(&board::worker_board_section());
     }
     if let Some(persona) = runtime
         .activation
