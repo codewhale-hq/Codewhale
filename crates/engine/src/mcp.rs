@@ -2230,6 +2230,19 @@ fn response_id_matches(id: Option<&serde_json::Value>, expected_id: &str) -> boo
 
 // === McpConnection - Async Connection Management ===
 
+fn prepare_api_input_schema(raw: &serde_json::Value) -> serde_json::Value {
+    let mut input_schema = raw.clone();
+    codewhale_models::schema_sanitize::sanitize(&mut input_schema);
+    codewhale_models::schema_canonicalize::canonicalize_schema(&mut input_schema);
+    // A schema-less tool deserializes to a null schema, and both
+    // passes above no-op on that root; null is not a JSON Schema
+    // object, so baseline the catalog on the empty object.
+    if input_schema.is_null() {
+        input_schema = serde_json::json!({ "type": "object" });
+    }
+    input_schema
+}
+
 /// Manages a single async connection to an MCP server
 pub struct McpConnection {
     workspace_generation: Option<u64>,
@@ -2238,6 +2251,9 @@ pub struct McpConnection {
     name: String,
     transport: Box<dyn McpTransport>,
     tools: Vec<McpTool>,
+    /// Pre-sanitized, canonicalized API input schemas aligned index-for-index
+    /// with `tools`. `tools[i].input_schema` stays untouched.
+    prepared_input_schemas: Vec<serde_json::Value>,
     resources: Vec<McpResource>,
     resource_templates: Vec<McpResourceTemplate>,
     prompts: Vec<McpPrompt>,
@@ -2298,6 +2314,7 @@ impl McpConnection {
             name: name.to_string(),
             transport: Box::new(IdleTransport),
             tools: Vec::new(),
+            prepared_input_schemas: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
             prompts: Vec::new(),
@@ -2662,6 +2679,7 @@ impl McpConnection {
             name: name.clone(),
             transport,
             tools: Vec::new(),
+            prepared_input_schemas: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
             prompts: Vec::new(),
@@ -2960,6 +2978,11 @@ impl McpConnection {
         // A budget/cursor refusal preserves the entire previous catalog.
         budget.ensure_available()?;
         self.tools = tools.unwrap_or_default();
+        self.prepared_input_schemas = self
+            .tools
+            .iter()
+            .map(|tool| prepare_api_input_schema(&tool.input_schema))
+            .collect();
         self.resources = resources.unwrap_or_default();
         self.resource_templates = resource_templates.unwrap_or_default();
         self.prompts = prompts.unwrap_or_default();
@@ -7112,6 +7135,11 @@ impl McpPool {
                 meta: None,
             })
             .collect();
+        conn.prepared_input_schemas = conn
+            .tools
+            .iter()
+            .map(|tool| prepare_api_input_schema(&tool.input_schema))
+            .collect();
         conn.instructions = instructions.map(str::to_string);
         conn.discovery_timeout = Duration::from_secs(1);
         conn.read_timeout_secs = 1;
@@ -7165,14 +7193,16 @@ impl McpPool {
         self.tools_from(&self.authorized_connections())
     }
 
-    fn tools_from<'a>(
+    fn tools_with_prepared_schemas_from<'a>(
         &self,
         connections: &[(&'a String, &'a McpConnection)],
-    ) -> Vec<(String, &'a McpTool)> {
-        let mut by_name: std::collections::BTreeMap<String, Option<&McpTool>> =
-            std::collections::BTreeMap::new();
+    ) -> Vec<(String, &'a McpTool, Option<&'a serde_json::Value>)> {
+        let mut by_name: std::collections::BTreeMap<
+            String,
+            Option<(&McpTool, Option<&serde_json::Value>)>,
+        > = std::collections::BTreeMap::new();
         for &(server, conn) in connections {
-            for tool in conn.tools() {
+            for (idx, tool) in conn.tools().iter().enumerate() {
                 if !is_safe_mcp_name(&tool.name)
                     || !conn.config().is_tool_enabled(&tool.name)
                     || !tool.is_model_visible()
@@ -7183,9 +7213,10 @@ impl McpPool {
                 if !self.tool_allowed(&name) {
                     continue;
                 }
+                let prepared = conn.prepared_input_schemas.get(idx);
                 match by_name.entry(name.clone()) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(Some(tool));
+                        entry.insert(Some((tool, prepared)));
                     }
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
                         tracing::warn!(
@@ -7200,7 +7231,17 @@ impl McpPool {
         }
         by_name
             .into_iter()
-            .filter_map(|(name, tool)| tool.map(|tool| (name, tool)))
+            .filter_map(|(name, entry)| entry.map(|(tool, prepared)| (name, tool, prepared)))
+            .collect()
+    }
+
+    fn tools_from<'a>(
+        &self,
+        connections: &[(&'a String, &'a McpConnection)],
+    ) -> Vec<(String, &'a McpTool)> {
+        self.tools_with_prepared_schemas_from(connections)
+            .into_iter()
+            .map(|(name, tool, _)| (name, tool))
             .collect()
     }
 
@@ -7794,16 +7835,10 @@ impl McpPool {
         self.record_tool_approval_hints(&authorized);
         let mut api_tools = Vec::new();
         // Add regular tools
-        for (name, tool) in self.tools_from(&authorized) {
-            let mut input_schema = tool.input_schema.clone();
-            codewhale_models::schema_sanitize::sanitize(&mut input_schema);
-            codewhale_models::schema_canonicalize::canonicalize_schema(&mut input_schema);
-            // A schema-less tool deserializes to a null schema, and both
-            // passes above no-op on that root; null is not a JSON Schema
-            // object, so baseline the catalog on the empty object.
-            if input_schema.is_null() {
-                input_schema = serde_json::json!({ "type": "object" });
-            }
+        for (name, tool, prepared) in self.tools_with_prepared_schemas_from(&authorized) {
+            let input_schema = prepared
+                .cloned()
+                .unwrap_or_else(|| prepare_api_input_schema(&tool.input_schema));
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,
                 name,
