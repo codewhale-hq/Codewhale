@@ -686,3 +686,451 @@ test("createRuntimeClient preserves HTTP status on truncated non-2xx body and pr
     globalThis.fetch = realFetch;
   }
 });
+
+test("ThreadStore rolls back message, cursor, chat, ownership, and action mutations when save fails", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-rollback-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, {
+      messageLimit: 2,
+      actions: true,
+      actionLimit: 2,
+      ownerLimit: 2
+    });
+    await store.recordMessage("m1");
+    await store.recordMessage("m2");
+    await store.setCursor("offset", 10);
+    await store.setChat("chat-a", { threadId: "t1", keep: true });
+    await store.recordThreadOwner("chat-a", "t1");
+    await store.recordThreadOwner("chat-a", "t2");
+    const action1 = await store.putAction({ kind: "resume", threadId: "t1" }, { chatId: "chat-a" });
+    const action2 = await store.putAction({ kind: "resume", threadId: "t2" }, { chatId: "chat-a" });
+    assert.equal(await store.claimMessage("c1"), "new");
+
+    const realWrite = store.writeSnapshot.bind(store);
+    let failWrites = true;
+    store.writeSnapshot = async (serialized) => {
+      if (failWrites) throw new Error("disk full");
+      return realWrite(serialized);
+    };
+
+    await assert.rejects(store.completeMessage("c1"), /disk full/);
+    assert.equal(Object.hasOwn(store.data.inflight, "c1"), true);
+    assert.deepEqual(store.data.messages, ["m1", "m2"]);
+
+    await assert.rejects(store.recordMessage("m3", "chat-a", { replyToMessageId: "r3" }), /disk full/);
+    assert.deepEqual(store.data.messages, ["m1", "m2"]);
+    assert.deepEqual(await store.getChat("chat-a"), { threadId: "t1", keep: true });
+
+    await assert.rejects(store.setCursor("offset", 20), /disk full/);
+    assert.equal(store.getCursor("offset"), 10);
+
+    await assert.rejects(store.setChat("chat-a", { threadId: "t9" }), /disk full/);
+    assert.deepEqual(await store.getChat("chat-a"), { threadId: "t1", keep: true });
+
+    await assert.rejects(store.patchChat("chat-a", { keep: false, added: 1 }), /disk full/);
+    assert.deepEqual(await store.getChat("chat-a"), { threadId: "t1", keep: true });
+
+    await assert.rejects(store.recordThreadOwner("chat-a", "t3"), /disk full/);
+    assert.equal(store.ownsThread("chat-a", "t3"), false);
+    assert.equal(store.ownsThread("chat-a", "t1"), true);
+    assert.equal(store.ownsThread("chat-a", "t2"), true);
+
+    await assert.rejects(store.putAction({ kind: "resume", threadId: "t3" }, { chatId: "chat-a" }), /disk full/);
+    assert.equal(Object.keys(store.data.actions).length, 2);
+    assert.ok(await store.getAction(action1, { chatId: "chat-a" }));
+    assert.ok(await store.getAction(action2, { chatId: "chat-a" }));
+
+    await assert.rejects(store.takeAction(action1, { chatId: "chat-a" }), /disk full/);
+    assert.ok(await store.getAction(action1, { chatId: "chat-a" }));
+
+    failWrites = false;
+    store.data.threadOwners.push({ threadId: "t-legacy", chatId: "chat-b", scope: "", legacy: true });
+    await store.save();
+    failWrites = true;
+    await assert.rejects(
+      store.verifyLegacyOwners(async () => ({ id: "t-legacy" }), () => true),
+      /disk full/
+    );
+    assert.equal(store.legacyOwnerCount(), 1);
+    assert.equal(store.ownsThread("chat-b", "t-legacy"), false);
+
+    failWrites = false;
+    assert.equal(await store.recordMessage("m3", "chat-a", { replyToMessageId: "r3" }), false);
+    assert.equal(await store.setCursor("offset", 20), 20);
+    await store.completeMessage("c1");
+    assert.equal(await store.verifyLegacyOwners(async () => ({ id: "t-legacy" }), () => true), 0);
+
+    const reopened = await ThreadStore.open(statePath, { messageLimit: 2, actions: true, actionLimit: 2, ownerLimit: 2 });
+    assert.deepEqual(reopened.data.messages, ["m3", "c1"]);
+    assert.equal(Object.hasOwn(reopened.data.inflight, "c1"), false);
+    assert.equal(reopened.getCursor("offset"), 20);
+    assert.equal((await reopened.getChat("chat-a")).replyToMessageId, "r3");
+    assert.equal(reopened.ownsThread("chat-b", "t-legacy"), true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ThreadStore replays surviving batches cleanly across overlapping failures and preserves FIFO order", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-replay-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, {
+      messageLimit: 2,
+      actions: true,
+      actionLimit: 2,
+      ownerLimit: 2
+    });
+    await store.recordMessage("m1");
+    await store.recordMessage("m2");
+    await store.setCursor("offset", 0);
+    await store.setChat("chat-a", { a: 0, b: 0 });
+    await store.recordThreadOwner("chat-a", "t1");
+    await store.recordThreadOwner("chat-a", "t2");
+    const actA = await store.putAction({ kind: "resume", threadId: "t1" }, { chatId: "chat-a" });
+    const actB = await store.putAction({ kind: "resume", threadId: "t2" }, { chatId: "chat-a" });
+
+    const realWrite = store.writeSnapshot.bind(store);
+    let mode = "ok";
+    let seedStart;
+    let seedRelease;
+    let seedReady;
+    let seedGate;
+    let gateStart;
+    let gateRelease;
+    let ready;
+    let gate;
+    const armCoalescedFailure = (nextMode) => {
+      mode = nextMode;
+      seedReady = new Promise((resolve) => { seedStart = resolve; });
+      seedGate = new Promise((resolve) => { seedRelease = resolve; });
+      ready = new Promise((resolve) => { gateStart = resolve; });
+      gate = new Promise((resolve) => { gateRelease = resolve; });
+    };
+    const armGate = (nextMode) => {
+      mode = nextMode;
+      ready = new Promise((resolve) => { gateStart = resolve; });
+      gate = new Promise((resolve) => { gateRelease = resolve; });
+    };
+    store.writeSnapshot = async (serialized) => {
+      if (mode === "seed-then-fail") {
+        mode = "fail-once";
+        seedStart();
+        await seedGate;
+        return realWrite(serialized);
+      }
+      if (mode === "fail-once") {
+        mode = "ok";
+        gateStart();
+        await gate;
+        throw new Error("batch-1 failed");
+      }
+      if (mode === "fail-twice") {
+        mode = "fail-second";
+        gateStart();
+        await gate;
+        throw new Error("batch-1 failed");
+      }
+      if (mode === "fail-second") {
+        mode = "ok";
+        throw new Error("batch-2 failed");
+      }
+      return realWrite(serialized);
+    };
+
+    armCoalescedFailure("seed-then-fail");
+    const seed = store.setChat("chat-seed", { ok: true });
+    await seedReady;
+    const badPatch = store.patchChat("chat-a", { a: 1 });
+    const badMsg = store.recordMessage("m3");
+    const badOwner = store.recordThreadOwner("chat-a", "t3");
+    seedRelease();
+    await ready;
+    const goodPatch = store.patchChat("chat-a", { b: 2 });
+    const goodMsg = store.recordMessage("m4");
+    const goodOwner = store.recordThreadOwner("chat-a", "t4");
+    const duplicatePending = store.recordMessage("m3");
+    gateRelease();
+
+    await seed;
+    await assert.rejects(badPatch, /batch-1 failed/);
+    await assert.rejects(badMsg, /batch-1 failed/);
+    await assert.rejects(badOwner, /batch-1 failed/);
+    const returnedPatch = await goodPatch;
+    assert.deepEqual(returnedPatch, { a: 0, b: 2 });
+    await goodMsg;
+    await goodOwner;
+    assert.equal(await duplicatePending, false);
+    assert.deepEqual(store.data.messages, ["m4", "m3"]);
+    assert.deepEqual(store.ownedThreadIds("chat-a"), ["t4", "t2"]);
+
+    armGate("fail-twice");
+    const cur1 = store.setCursor("offset", 1);
+    await ready;
+    const cur2 = store.setCursor("offset", 2);
+    gateRelease();
+    await assert.rejects(cur1, /batch-1 failed/);
+    await assert.rejects(cur2, /batch-2 failed/);
+    assert.equal(store.getCursor("offset"), 0);
+
+    const badBigInt = store.setChat("chat-a", { a: 1n });
+    const afterBigInt = store.patchChat("chat-a", { b: 9 });
+    await assert.rejects(badBigInt, TypeError);
+    assert.deepEqual(await afterBigInt, { a: 0, b: 9 });
+
+    armGate("fail-once");
+    const actC = store.putAction({ kind: "resume", threadId: "t2" }, { chatId: "chat-a" });
+    await ready;
+    const actD = store.putAction({ kind: "resume", threadId: "t4" }, { chatId: "chat-a" });
+    gateRelease();
+    await assert.rejects(actC, /batch-1 failed/);
+    const tokenD = await actD;
+    assert.deepEqual(Object.keys(store.data.actions), [actB, tokenD]);
+
+    const [t1, t2] = await Promise.all([
+      store.takeAction(actB, { chatId: "chat-a" }),
+      store.takeAction(actB, { chatId: "chat-a" })
+    ]);
+    assert.ok(t1);
+    assert.equal(t2, null);
+
+    const reopened = await ThreadStore.open(statePath, { messageLimit: 2, actions: true, actionLimit: 2, ownerLimit: 2 });
+    assert.deepEqual(await reopened.getChat("chat-a"), { a: 0, b: 9 });
+    assert.equal(reopened.getCursor("offset"), 0);
+    assert.deepEqual(reopened.data.messages, ["m4", "m3"]);
+    assert.deepEqual(reopened.ownedThreadIds("chat-a"), ["t4", "t2"]);
+    assert.deepEqual(Object.keys(reopened.data.actions), [tokenD]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ThreadStore unwinds concurrent coalesced mutations cleanly on write failure", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-coalesce-rb-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, { messageLimit: 2 });
+    await store.recordMessage("m1");
+    await store.recordMessage("m2");
+    await store.setChat("chat-a", { a: 0, b: 0 });
+
+    const realWrite = store.writeSnapshot.bind(store);
+    let writeCount = 0;
+    let firstStarted;
+    let releaseFirst;
+    let secondStarted;
+    let releaseSecond;
+    const firstReady = new Promise((resolve) => { firstStarted = resolve; });
+    const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+    const secondReady = new Promise((resolve) => { secondStarted = resolve; });
+    const secondGate = new Promise((resolve) => { releaseSecond = resolve; });
+    store.writeSnapshot = async (serialized) => {
+      writeCount += 1;
+      if (writeCount === 1) {
+        firstStarted();
+        await firstGate;
+        return realWrite(serialized);
+      }
+      if (writeCount === 2) {
+        secondStarted();
+        await secondGate;
+        throw new Error("batch write failed");
+      }
+      return realWrite(serialized);
+    };
+
+    const seed = store.setChat("chat-seed", { ok: true });
+    await firstReady;
+    const p1 = store.patchChat("chat-a", { a: 1 });
+    const p2 = store.patchChat("chat-a", { a: 2 });
+    const r1 = store.recordMessage("m3");
+    const r2 = store.recordMessage("m4");
+    releaseFirst();
+
+    await secondReady;
+    const followUp = store.patchChat("chat-a", { b: 9 });
+    releaseSecond();
+
+    await seed;
+    await assert.rejects(p1, /batch write failed/);
+    await assert.rejects(p2, /batch write failed/);
+    await assert.rejects(r1, /batch write failed/);
+    await assert.rejects(r2, /batch write failed/);
+    await followUp;
+
+    assert.deepEqual(store.data.messages, ["m1", "m2"]);
+    assert.deepEqual(await store.getChat("chat-a"), { a: 0, b: 9 });
+
+    const reopened = await ThreadStore.open(statePath, { messageLimit: 2 });
+    assert.deepEqual(reopened.data.messages, ["m1", "m2"]);
+    assert.deepEqual(await reopened.getChat("chat-a"), { a: 0, b: 9 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ThreadStore handles direct save, duplicate ordering, rollback preconditions, deep JSON, and actionLimit", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-r2-"));
+  try {
+    const statePath = path.join(dir, "thread-map.json");
+    const store = await ThreadStore.open(statePath, {
+      messageLimit: 2,
+      actions: true,
+      actionLimit: 5,
+      ownerLimit: 1
+    });
+    await store.recordMessage("m1");
+    await store.recordMessage("m2");
+    await store.setChat("chat-a", { threadId: "old", activeTurnId: "oldTurn" });
+    await store.recordThreadOwner("chat-a", "t1");
+    const a1 = await store.putAction({ kind: "resume", threadId: "t1" }, { chatId: "chat-a" });
+    const a2 = await store.putAction({ kind: "resume", threadId: "t2" }, { chatId: "chat-a" });
+    const a3 = await store.putAction({ kind: "resume", threadId: "t3" }, { chatId: "chat-a" });
+
+    const reopenedLimited = await ThreadStore.open(statePath, { actions: true, actionLimit: 2 });
+    assert.equal(await reopenedLimited.getAction(a1, { chatId: "chat-a" }), null);
+    assert.ok(await reopenedLimited.getAction(a2, { chatId: "chat-a" }));
+    assert.ok(await reopenedLimited.getAction(a3, { chatId: "chat-a" }));
+
+    const realWrite = store.writeSnapshot.bind(store);
+    let mode = "ok";
+    let gateStart;
+    let gateRelease;
+    let ready;
+    let gate;
+    const armGate = (nextMode) => {
+      mode = nextMode;
+      ready = new Promise((resolve) => { gateStart = resolve; });
+      gate = new Promise((resolve) => { gateRelease = resolve; });
+    };
+    store.writeSnapshot = async (serialized) => {
+      if (mode === "hold-fail") {
+        mode = "ok";
+        gateStart();
+        await gate;
+        throw new Error("held write failed");
+      }
+      if (mode === "hold-ok") {
+        mode = "ok";
+        gateStart();
+        await gate;
+        return realWrite(serialized);
+      }
+      return realWrite(serialized);
+    };
+
+    armGate("hold-fail");
+    const failedPatch = store.patchChat("chat-a", { note: "rollback-me" });
+    await ready;
+    store.data.inflight["direct-msg"] = "claimed";
+    const directSave = store.save();
+    gateRelease();
+    await assert.rejects(failedPatch, /held write failed/);
+    await directSave;
+    const afterDirectFail = await ThreadStore.open(statePath, { messageLimit: 2 });
+    assert.equal(afterDirectFail.data.inflight["direct-msg"], "claimed");
+    assert.equal((await afterDirectFail.getChat("chat-a")).note, undefined);
+
+    armGate("hold-ok");
+    const curFirst = store.setCursor("offset", 1);
+    await ready;
+    const curDup = store.setCursor("offset", 1);
+    const curNewer = store.setCursor("offset", 2);
+    gateRelease();
+    assert.deepEqual(await Promise.all([curFirst, curDup, curNewer]), [1, 1, 2]);
+    assert.equal(store.getCursor("offset"), 2);
+
+    armGate("hold-fail");
+    const failedEvictMsg = store.recordMessage("m3");
+    await ready;
+    const redeliveredRecord = store.recordMessage("m1", "chat-a", { admitted: true });
+    const redeliveredClaim = store.claimMessage("m1");
+    gateRelease();
+    await assert.rejects(failedEvictMsg, /held write failed/);
+    assert.equal(await redeliveredRecord, true);
+    assert.equal(await redeliveredClaim, "done");
+    assert.equal((await store.getChat("chat-a")).admitted, undefined);
+    assert.equal(Object.hasOwn(store.data.inflight, "m1"), false);
+
+    armGate("hold-fail");
+    const failedBind = store.patchChat("chat-a", { threadId: "new", activeTurnId: "newTurn" });
+    await ready;
+    const queuedFinish = store.finishObservedTurn("chat-a", "new", "newTurn");
+    const queuedOrigin = store.recordTurnOrigin("chat-a", "new", "newTurn", "u1");
+    gateRelease();
+    await assert.rejects(failedBind, /held write failed/);
+    await queuedFinish;
+    await assert.rejects(queuedOrigin, /accepted turn needs its current chat/);
+    assert.equal((await store.getChat("chat-a")).activeTurnId, "oldTurn");
+
+    armGate("hold-fail");
+    const failedOwnerEvict = store.recordThreadOwner("chat-a", "t2");
+    await ready;
+    const queuedTakeOwner = store.recordThreadOwner("chat-b", "t1");
+    gateRelease();
+    await assert.rejects(failedOwnerEvict, /held write failed/);
+    await assert.rejects(queuedTakeOwner, /only use threads it started/);
+    assert.equal(store.ownsThread("chat-a", "t1"), true);
+    assert.equal(store.ownsThread("chat-b", "t1"), false);
+
+    armGate("hold-fail");
+    const firstTake = store.takeAction(a2, { chatId: "chat-a" });
+    await ready;
+    const secondTake = store.takeAction(a2, { chatId: "chat-a" });
+    gateRelease();
+    await assert.rejects(firstTake, /held write failed/);
+    assert.equal((await secondTake)?.threadId, "t2");
+    assert.equal(await store.getAction(a2, { chatId: "chat-a" }), null);
+
+    let deep = { leaf: 1 };
+    for (let i = 0; i < 2200; i += 1) deep = { next: deep };
+    await store.setChat("chat-deep", deep);
+    const reopenedDeep = await ThreadStore.open(statePath, { messageLimit: 2 });
+    let getterReads = 0;
+    const flakyPatch = {
+      get value() {
+        getterReads += 1;
+        if (getterReads > 1) throw new Error("getter boom");
+        return "ok";
+      }
+    };
+    const deepRealWrite = reopenedDeep.writeSnapshot.bind(reopenedDeep);
+    let failOnce = true;
+    reopenedDeep.writeSnapshot = async (serialized) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("deep write failed");
+      }
+      return deepRealWrite(serialized);
+    };
+    await assert.rejects(reopenedDeep.patchChat("chat-a", flakyPatch), /deep write failed/);
+    assert.equal((await reopenedDeep.patchChat("chat-a", { ok: true })).ok, true);
+
+    const limitOnePath = path.join(dir, "limit-one.json");
+    const limitOne = await ThreadStore.open(limitOnePath, { messageLimit: 1 });
+    const limitOneRealWrite = limitOne.writeSnapshot.bind(limitOne);
+    let l1Start;
+    let l1Release;
+    const l1Ready = new Promise((resolve) => { l1Start = resolve; });
+    const l1Gate = new Promise((resolve) => { l1Release = resolve; });
+    let l1First = true;
+    limitOne.writeSnapshot = async (serialized) => {
+      if (l1First) {
+        l1First = false;
+        l1Start();
+        await l1Gate;
+      }
+      return limitOneRealWrite(serialized);
+    };
+    const rm1 = limitOne.recordMessage("m1");
+    await l1Ready;
+    const rm1Dup = limitOne.recordMessage("m1");
+    const rm2 = limitOne.recordMessage("m2");
+    l1Release();
+    assert.deepEqual(await Promise.all([rm1, rm1Dup, rm2]), [false, true, false]);
+    assert.deepEqual(limitOne.data.messages, ["m2"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
