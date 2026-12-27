@@ -1091,6 +1091,8 @@ fn require_root_goal_mutation(context: &ToolContext) -> Result<(), ToolError> {
     Ok(())
 }
 
+pub const CREATE_GOAL_NAME: &str = "create_goal";
+
 pub struct CreateGoalTool {
     goal_state: SharedGoalState,
 }
@@ -1105,7 +1107,7 @@ impl CreateGoalTool {
 #[async_trait]
 impl ToolSpec for CreateGoalTool {
     fn name(&self) -> &'static str {
-        "create_goal"
+        CREATE_GOAL_NAME
     }
 
     fn description(&self) -> &'static str {
@@ -1149,7 +1151,7 @@ impl ToolSpec for CreateGoalTool {
         if !context
             .human_decision
             .as_ref()
-            .is_some_and(|decision| decision.authorizes("create_goal", &input))
+            .is_some_and(|decision| decision.authorizes(CREATE_GOAL_NAME, &input))
         {
             return Err(ToolError::permission_denied(
                 "Confirm this exact objective and token budget before starting a persistent goal.",
@@ -2044,6 +2046,14 @@ mod tests {
             assert!(create.execute(input.clone(), &ctx).await.is_err());
             assert!(!state.lock().unwrap().snapshot().is_active());
         }
+    }
+
+    #[test]
+    fn create_goal_keeps_its_stable_name_and_human_approval_requirement() {
+        let tool = CreateGoalTool::new(new_shared_goal_state());
+        assert_eq!(tool.name(), CREATE_GOAL_NAME);
+        assert_eq!(tool.name(), "create_goal");
+        assert_eq!(tool.approval_requirement(), ApprovalRequirement::Required);
     }
 
     #[tokio::test]

@@ -3437,6 +3437,16 @@ impl CodewhaleClient {
                                 .and_then(Value::as_str)
                                 .map(str::to_string)
                         })
+                    } else if matches!(self.wire_format, WireFormat::GenerateContent) {
+                        match gemini::native_thinking_for(
+                            &request.model,
+                            request.reasoning_effort.as_deref(),
+                        )
+                        .map_err(anyhow::Error::msg)?
+                        {
+                            Some(gemini::NativeThinking::Level(level)) => Some(level.to_string()),
+                            Some(gemini::NativeThinking::Disabled) | None => None,
+                        }
                     } else {
                         request.reasoning_effort.clone()
                     };
@@ -3642,7 +3652,7 @@ impl CodewhaleClient {
                 let wire_model = declared_wire_model
                     .clone()
                     .unwrap_or_else(|| request.model.clone());
-                let (body, omitted) = gemini::generate_content_wire_body(&request);
+                let (body, omitted) = gemini::generate_content_wire_body(&request)?;
                 if let Some(name) = request.tool_choice.as_ref().and_then(codewhale_models::tool_projection::forced_tool_name)
                     && omitted.contains(&wire::to_api_tool_name(name))
                 {
@@ -3734,10 +3744,19 @@ impl CodewhaleClient {
     /// Output cap for a request dispatched by this exact client route.
     #[must_use]
     pub fn effective_max_output_tokens(&self, requested_model: &str) -> u32 {
+        self.effective_max_output_tokens_for_effort(requested_model, None)
+    }
+
+    #[must_use]
+    pub fn effective_max_output_tokens_for_effort(
+        &self,
+        requested_model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> u32 {
         self.effective_max_output_tokens_with_limits(
             requested_model,
             self.route_limits_for_model(requested_model),
-            None,
+            reasoning_effort,
         )
     }
 
@@ -9040,5 +9059,63 @@ mod openrouter_vendor_tests {
 
         crate::provider_catalog_live::reset_cache_for_test();
         crate::provider_lake::clear_live_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod deepseek_output_ceiling_tests {
+    use super::*;
+    use codewhale_runtime::config::{ProviderConfig, ProvidersConfig};
+
+    #[test]
+    fn deepseek_max_ceiling_is_consistent_for_admission_and_outbound_clamp() {
+        let _lock = crate::test_support::lock_test_env();
+        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let config = Config {
+            provider: Some("deepseek".to_string()),
+            default_text_model: Some("deepseek-v4-pro".to_string()),
+            providers: Some(ProvidersConfig {
+                deepseek: ProviderConfig {
+                    api_key: Some("deepseek-local-fixture".to_string()),
+                    base_url: Some("https://api.deepseek.com".to_string()),
+                    model: Some("deepseek-v4-pro".to_string()),
+                    ..ProviderConfig::default()
+                },
+                ..ProvidersConfig::default()
+            }),
+            ..Config::default()
+        };
+        let client = CodewhaleClient::new(&config).expect("deepseek client");
+        assert_eq!(
+            client.effective_max_output_tokens_for_effort("deepseek-v4-pro", Some("max")),
+            131_072
+        );
+        assert_eq!(
+            client.effective_max_output_tokens("deepseek-v4-pro"),
+            65_536
+        );
+        let route_limits = client.route_limits();
+        let window = client.context_window_for_model("deepseek-v4-pro");
+        for (requested, expected) in [
+            (None, 131_072u32),
+            (Some(100_000), 100_000),
+            (Some(131_072), 131_072),
+            (Some(16_000), 16_000),
+        ] {
+            let allowance = requested.and_then(std::num::NonZeroU32::new);
+            let admitted = crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                route_limits,
+                window,
+                allowance,
+                Some("max"),
+            );
+            let outbound = admitted
+                .min(client.effective_max_output_tokens_for_effort("deepseek-v4-pro", Some("max")));
+            assert_eq!(admitted, expected, "admission requested={requested:?}");
+            assert_eq!(outbound, expected, "outbound requested={requested:?}");
+        }
     }
 }

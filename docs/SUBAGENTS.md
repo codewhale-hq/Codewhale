@@ -655,8 +655,10 @@ models, an unpinned role accepts the session model or any exact `provider/model`
 this install can route with a credential present; a bare model stays on the
 session provider, and selecting another credentialed provider can start paid
 work on that provider. An uncredentialed provider is refused without
-substitution, and `model_strength` retains its behavior. These choices do not
-change child authority.
+substitution. When the session provider's own model ids start with a provider
+name, as on OpenRouter, or the session uses a custom endpoint, such an id stays
+on the session provider. `model_strength` retains its behavior. These choices
+do not change child authority.
 
 The `profiles` rows expose saved members from the existing selected Fleet or
 trusted config/personal/workspace/plugin layers, with bounded identities and the

@@ -414,13 +414,16 @@ impl Engine {
         messages: &[Message],
         planned_compaction: Option<&CompactionConfig>,
     ) -> Option<String> {
-        let input_tokens =
-            crate::compaction::estimate_input_tokens_for_pressure(messages, system_prompt)
-                .saturating_add(if current_text.trim().is_empty() {
-                    0
-                } else {
-                    crate::compaction::estimate_message_text_tokens(current_text) + 12
-                });
+        let input_tokens = crate::compaction::estimate_request_input_tokens(
+            messages,
+            system_prompt,
+            self.session.last_request_tools.as_deref(),
+        )
+        .saturating_add(if current_text.trim().is_empty() {
+            0
+        } else {
+            crate::compaction::estimate_message_text_tokens(current_text) + 12
+        });
         let Some(budget) = crate::route_budget::route_context_budget_with_window(
             prompt_context.provider,
             &prompt_context.model,
@@ -1636,12 +1639,19 @@ impl Engine {
             .await;
             return false;
         }
-        let Some(target_budget) = crate::route_budget::route_context_budget_with_window(
+        let recovery_effort = super::turn_loop::resolve_auto_effort(
+            self.session.reasoning_effort.as_deref(),
+            self.api_provider,
+            &self.api_config.active_route_base_url(),
+            &self.session.model,
+        );
+        let Some(target_budget) = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
             &self.session.model,
             self.active_route_limits,
             self.active_context_window.map(|window| window.tokens),
             0,
+            recovery_effort.as_deref(),
         )
         .and_then(|budget| usize::try_from(budget.available_input_tokens).ok()) else {
             return false;

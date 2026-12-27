@@ -453,7 +453,9 @@ pub fn model_list_info() -> ModelListInfo {
     let (source, fetched_at) = match status.provenance {
         ModelsDevProvenance::Bundled => (
             "bundled",
-            codewhale_config::catalog::reviewed::bundled_source_fetched_at(),
+            status
+                .fetched_at
+                .or_else(codewhale_config::catalog::reviewed::bundled_source_fetched_at),
         ),
         ModelsDevProvenance::Live => ("live", status.fetched_at),
         ModelsDevProvenance::Cache => ("cached", status.fetched_at),

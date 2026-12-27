@@ -137,7 +137,7 @@ codewhale mcp logout <server>`,
       title: "把 Codewhale 作为 MCP 服务器运行",
       blocks: [
         {
-          p: "支持 Codewhale 声明的 MCP 协议版本的客户端，可以把它作为 stdio 工具服务器启动。默认仅暴露只读的 `file_read` 和 `search` 工具。",
+          p: "支持 Codewhale 声明的 MCP 协议版本的客户端，可以把它作为 stdio 工具服务器启动。默认仅暴露只读的 `file_read`、`search` 和 `codewhale_info` 工具。",
         },
         {
           code: `codewhale mcp add-self
@@ -145,7 +145,7 @@ codewhale mcp tools codewhale`,
           lang: "终端",
         },
         {
-          p: "`add-self` 注册 `codewhale serve --mcp`；`codewhale mcp-server` 是等价入口。这个服务器从旧版路径 `~/.deepseek/mcp_server.toml` 读取独立的 `[server]` 设置，而不是客户端的 `mcp.json`。写入或 shell 工具需要显式列出，并设置 `require_approval = false`；这里没有交互式审批通道。[Runtime API](/docs/runtime-api) HTTP 与 MCP 分开。",
+          p: "`add-self` 注册 `codewhale serve --mcp`；`codewhale mcp-server` 是等价入口。这个服务器从 `~/.codewhale/mcp_server.toml` 读取独立的 `[server]` 设置，而不是客户端的 `mcp.json`；旧的 `~/.deepseek/mcp_server.toml` 由启动迁移移动到那里。写入或 shell 工具需要显式列出，并设置 `require_approval = false`；这里没有交互式审批通道。[Runtime API](/docs/runtime-api) HTTP 与 MCP 分开。",
         },
       ],
     },

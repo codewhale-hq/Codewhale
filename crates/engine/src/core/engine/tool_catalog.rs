@@ -51,9 +51,8 @@ pub const DEFAULT_ACTIVE_NATIVE_TOOLS: &[&str] = &[
     // Starting a goal stays eager; follow-up goal controls auto-activate on demand.
     "create_goal",
     "present",
-    // The prompt core tells the model to discover skills through
-    // `load_skill`, so the tool has to be on the wire for that instruction
-    // to be true.
+    // Skill loading stays eager so the ambient skill index remains directly
+    // callable when offered.
     "load_skill",
 ];
 
@@ -243,6 +242,10 @@ pub(super) fn build_model_tool_catalog_with_surface(
 // `bash`. The Registry instruction in `Engine::new` is the single prompt
 // authority for this decision; a per-tool copy of it is not revived here.
 
+const COMPACT_TOOL_SCHEMA_TOKEN_BUDGET: usize = 800;
+const COMPACT_TOOL_DESCRIPTION_CHAR_LIMIT: usize = 240;
+const COMPACT_SCHEMA_DESCRIPTION_CHAR_LIMIT: usize = 120;
+
 pub(super) fn apply_tool_surface_budget(
     catalog: &mut [Tool],
     surface_budget: ToolSurfaceBudget,
@@ -252,6 +255,7 @@ pub(super) fn apply_tool_surface_budget(
         return;
     }
     for tool in catalog {
+        compact_tool_schema_detail(tool);
         if always_load_matches(always_load, &tool.name) {
             continue;
         }
@@ -267,6 +271,85 @@ pub(super) fn apply_tool_surface_budget(
             tool.defer_loading = Some(true);
         }
     }
+}
+
+fn rendered_tool_tokens(tool: &Tool) -> usize {
+    serde_json::to_string(tool).map_or(0, |json| {
+        crate::compaction::estimate_text_tokens_conservative(&json)
+    })
+}
+
+fn truncate_description_text(text: &mut String, limit: usize) {
+    if text.chars().count() <= limit {
+        return;
+    }
+    if limit == 0 {
+        text.clear();
+        return;
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    *text = out;
+}
+
+fn truncate_schema_descriptions(schema: &mut Value, limit: usize) {
+    match schema {
+        Value::Object(object) => {
+            for (key, value) in object.iter_mut() {
+                if key == "description" {
+                    if let Value::String(text) = value {
+                        truncate_description_text(text, limit);
+                    }
+                } else {
+                    truncate_schema_descriptions(value, limit);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                truncate_schema_descriptions(item, limit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn remove_nonessential_schema_keys(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            for key in ["examples", "example", "$comment", "title", "default"] {
+                object.remove(key);
+            }
+            for value in object.values_mut() {
+                remove_nonessential_schema_keys(value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                remove_nonessential_schema_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compact_tool_schema_detail(tool: &mut Tool) {
+    if rendered_tool_tokens(tool) <= COMPACT_TOOL_SCHEMA_TOKEN_BUDGET {
+        return;
+    }
+    truncate_description_text(&mut tool.description, COMPACT_TOOL_DESCRIPTION_CHAR_LIMIT);
+    truncate_schema_descriptions(
+        &mut tool.input_schema,
+        COMPACT_SCHEMA_DESCRIPTION_CHAR_LIMIT,
+    );
+    if rendered_tool_tokens(tool) <= COMPACT_TOOL_SCHEMA_TOKEN_BUDGET {
+        return;
+    }
+    truncate_schema_descriptions(&mut tool.input_schema, 0);
+    if rendered_tool_tokens(tool) <= COMPACT_TOOL_SCHEMA_TOKEN_BUDGET {
+        return;
+    }
+    remove_nonessential_schema_keys(&mut tool.input_schema);
 }
 
 /// Whether two tool-surface budgets currently produce the same catalog.

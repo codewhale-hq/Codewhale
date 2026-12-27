@@ -68,15 +68,18 @@ pub const ONE_SHOT_DEFAULT_MAX_STEPS: u32 = 8;
 /// form of the operator workaround (`--disallowed-tools request_user_input`):
 /// the model reports the tool absent and finishes instead of parking. This
 /// stays unconditional: there is no channel on which a one-shot CLI run
-/// could answer, so advertising the tool cannot work.
+/// could answer, so advertising the tool cannot work; `create_goal` also needs
+/// human confirmation this run cannot give, so withhold it from all access.
 pub(crate) fn exec_disallowed_tools(disallowed_tools: Option<Vec<String>>) -> Option<Vec<String>> {
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     let mut disallowed = disallowed_tools.unwrap_or_default();
-    if !disallowed
-        .iter()
-        .any(|tool| tool.as_str() == REQUEST_USER_INPUT_NAME)
-    {
-        disallowed.push(REQUEST_USER_INPUT_NAME.to_string());
+    for withheld in [
+        REQUEST_USER_INPUT_NAME,
+        codewhale_engine::tools::goal::CREATE_GOAL_NAME,
+    ] {
+        if !disallowed.iter().any(|tool| tool.as_str() == withheld) {
+            disallowed.push(withheld.to_string());
+        }
     }
     Some(disallowed)
 }
@@ -2129,6 +2132,7 @@ mod tests {
     use codewhale_engine::core::engine::mock_engine_handle;
     use codewhale_engine::core::events::{Event, TurnOutcomeStatus};
     use codewhale_engine::core::ops::{Op, SubAgentSettlement};
+    use codewhale_engine::tools::goal::CREATE_GOAL_NAME;
     use codewhale_models::Usage;
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     use std::time::{Duration, Instant};
@@ -2287,26 +2291,22 @@ mod tests {
     }
 
     #[test]
-    fn headless_exec_withholds_request_user_input_without_a_responder() {
-        // No responder exists on a one-shot CLI run, so the tool is
-        // withheld by default rather than offered and stalled on.
+    fn headless_exec_withholds_unanswerable_tools() {
+        // No responder exists on a one-shot CLI run, so both are withheld.
         let disallowed = exec_disallowed_tools(None).expect("withhold list");
         assert!(
             disallowed
                 .iter()
-                .any(|tool| tool.as_str() == REQUEST_USER_INPUT_NAME),
-            "request_user_input must be withheld by default: {disallowed:?}"
+                .any(|t| t.as_str() == REQUEST_USER_INPUT_NAME)
         );
-        // An operator-passed entry is kept exactly once, not duplicated.
-        let disallowed = exec_disallowed_tools(Some(vec![REQUEST_USER_INPUT_NAME.to_string()]))
-            .expect("withhold list");
-        assert_eq!(
-            disallowed
-                .iter()
-                .filter(|tool| tool.as_str() == REQUEST_USER_INPUT_NAME)
-                .count(),
-            1
-        );
+        assert!(disallowed.iter().any(|t| t.as_str() == CREATE_GOAL_NAME));
+        assert_eq!(disallowed.len(), 2);
+        let both = vec![
+            REQUEST_USER_INPUT_NAME.to_string(),
+            CREATE_GOAL_NAME.to_string(),
+        ];
+        let disallowed = exec_disallowed_tools(Some(both)).expect("withhold list");
+        assert_eq!(disallowed.len(), 2);
     }
 
     #[tokio::test]

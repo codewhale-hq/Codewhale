@@ -21,6 +21,26 @@ fn a_regular_relay_file_loads_from_either_path() {
     }
 }
 
+#[test]
+fn pinned_base_prompt_leaves_tool_guidance_to_the_runtime() {
+    use super::text::{BASE_PROMPT, GOAL_CONTINUATION_PROMPT};
+    for tool in [
+        "`edit`",
+        "`write`",
+        "`read`",
+        "`bash`",
+        "`tool_search`",
+        "`load_skill`",
+        "`agent`",
+        "`create_goal`",
+        "`update_goal`",
+    ] {
+        assert!(!BASE_PROMPT.contains(tool), "base prompt names {tool}");
+    }
+    assert!(!BASE_PROMPT.contains("load_skill"));
+    assert!(!GOAL_CONTINUATION_PROMPT.contains("`agent`"));
+}
+
 #[cfg(unix)]
 #[test]
 fn relay_files_are_not_read_through_links() {

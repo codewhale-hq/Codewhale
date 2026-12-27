@@ -31,6 +31,16 @@ Concretely:
   still extends. The pinned system prompt tells the model once that updates
   arrive this way. Each delta is delivered exactly once (`/cache stats` shows
   `Context updates: N`).
+- **Runtime tool guidance is history, not prefix.** The pinned base prompt stays
+  model- and tool-neutral. Guidance naming the offered direct tools, deferred
+  tools and their discovery path, and the available skill, scratch, goal,
+  delegation and Fleet actions is derived from the effective role, mode,
+  permissions and provider-visible tools. The engine appends one bounded
+  `<codewhale:runtime_event kind="tool_guidance">` user-role snapshot when that
+  computation changes (a tool-surface, mode, role or permission change) and
+  sends nothing when it is unchanged. This is an ordinary append, so the prefix
+  still extends; after compaction or resume drops the snapshot, the next model
+  step records it again.
 - **Tool steps end on the tool result.** The Engine adds no status text between a
   tool result and the next model step. Each new user turn carries an estimate
   of context use and remaining input space in `<turn_meta>`, alongside reported

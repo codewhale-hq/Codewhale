@@ -393,51 +393,10 @@ fn child_runtime_budget_context(runtime: &SubAgentRuntime, max_steps: u32) -> St
 }
 
 /// The parent session's compaction policy, re-resolved for the route this
-/// child actually dispatches on. The parent's trigger is carried over as the
-/// same fraction of the window (exactly, when the windows match), so a child
-/// on a smaller or larger window compacts at the same relative pressure; the
-/// opt-out, summarizer instructions, and retention budget are inherited
-/// unchanged. Cost ownership follows the child's own runtime lease.
-///
-/// Known limitation: a runtime built without a parent session (direct
-/// Workflow runs, tests) inherits `CompactionConfig::default()`, which is
-/// enabled, rather than re-reading the operator's `auto_compact` setting.
-#[cfg(test)]
-fn child_compaction_config(
-    runtime: &SubAgentRuntime,
-    route: &crate::cost_status::EffectiveRouteEnvelope,
-    image_input: crate::model_profile::SupportState,
-) -> crate::compaction::CompactionConfig {
-    let parent = &runtime.compaction;
-    let route_limits = runtime.client.route_limits();
-    let window = crate::route_budget::route_context_window_tokens(
-        route.provider,
-        &route.model,
-        route_limits,
-    );
-    let token_threshold = match parent.effective_context_window.filter(|window| *window > 0) {
-        Some(parent_window) if parent_window == window => parent.token_threshold,
-        parent_window => crate::route_budget::compaction_threshold_for_route_at_percent(
-            route.provider,
-            &route.model,
-            route_limits,
-            parent_window.map_or(
-                codewhale_runtime::context_budget::DEFAULT_COMPACTION_TRIGGER_PERCENT,
-                |parent_window| parent.token_threshold as f64 * 100.0 / f64::from(parent_window),
-            ),
-        ),
-    };
-    crate::compaction::CompactionConfig {
-        token_threshold,
-        model: runtime.model.clone(),
-        image_input,
-        effective_context_window: Some(window),
-        focus: None,
-        runtime_cost_owner: parent.runtime_cost_owner.clone(),
-        workspace: Some(runtime.context.workspace.clone()),
-        ..parent.clone()
-    }
-}
+/// child actually dispatches on: the parent's trigger rides the same fraction
+/// of the child's window, and window, image support and summary route follow
+/// the child's exact route. The opt-out, summarizer instructions, retention
+/// budget and cost ownership are inherited unchanged.
 
 // Non-streaming sub-agents need enough response budget to carry large tool-call
 // arguments, especially write_file content. The API bills generated tokens, not
@@ -620,6 +579,10 @@ fn role_legacy_type_name(role: &FleetRole) -> &'static str {
 /// Get the system prompt for this Fleet role.
 #[must_use]
 pub fn role_system_prompt(role: &FleetRole) -> String {
+    role_system_prompt_with_contract(role, true)
+}
+
+fn role_system_prompt_with_contract(role: &FleetRole, output_contract: bool) -> String {
     let role_intro = match role {
         FleetRole::Worker => GENERAL_AGENT_INTRO,
         FleetRole::Scout => EXPLORE_AGENT_INTRO,
@@ -630,6 +593,9 @@ pub fn role_system_prompt(role: &FleetRole) -> String {
         FleetRole::Consultant => CONSULTANT_AGENT_INTRO,
         FleetRole::Custom => CUSTOM_AGENT_INTRO,
     };
+    if !output_contract {
+        return role_intro.trim_end().to_string();
+    }
     match role {
         FleetRole::Scout => format!(
             "{role_intro}{}",
@@ -9827,9 +9793,7 @@ impl SubAgentManager {
         manager_handle: SharedSubAgentManager,
         runtime: SubAgentRuntime,
         agent_ref: &str,
-        provider_override: Option<String>,
-        model_override: String,
-        thinking_override: Option<String>,
+        verified: engine::VerifiedModelSwitch,
         handoff_text: &str,
     ) -> Result<ParentMailReceipt> {
         let agent_id = self.resolve_agent_ref_for_session(active_session_id, agent_ref)?;
@@ -9839,7 +9803,7 @@ impl SubAgentManager {
             &agent_id,
             handoff_text,
             ResumePolicy::InterruptedOrCompleted,
-            Some((provider_override, model_override, thinking_override)),
+            Some(verified),
         )
     }
 
@@ -9850,7 +9814,7 @@ impl SubAgentManager {
         agent_ref: &str,
         followup_text: &str,
         policy: ResumePolicy,
-        route_override: Option<(Option<String>, String, Option<String>)>,
+        route_override: Option<engine::VerifiedModelSwitch>,
     ) -> Result<ParentMailReceipt> {
         let agent_id = self.resolve_agent_ref(agent_ref)?;
         let target = self.continuation_target(&agent_id)?;
@@ -10099,40 +10063,38 @@ impl SubAgentManager {
         self.validate_worker_origin(&preserved_origin)
             .map_err(anyhow::Error::msg)?;
         runtime.context.workspace = workspace;
-        let (model, child_route) =
-            if let Some((override_provider, override_model, override_thinking)) = route_override {
-                if let Some(provider_id) = override_provider.as_deref() {
-                    bind_spawn_provider(&mut runtime, provider_id).map_err(|error| {
-                        anyhow!(
-                            "Cannot switch agent {agent_id} to provider '{provider_id}': {error}"
-                        )
-                    })?;
-                }
-                runtime.model = override_model.clone();
-                if let Some(thinking) = override_thinking {
-                    runtime.reasoning_effort = Some(thinking);
-                    runtime.reasoning_effort_auto = false;
-                }
-                runtime.route_origin = None;
-                (override_model, None)
-            } else {
-                if let Some(saved_route) = child_route.as_ref() {
-                    bind_spawn_provider(&mut runtime, &saved_route.provider_id).map_err(|error| {
-                        anyhow!(
-                            "Cannot resume agent {agent_id} on its saved provider '{}': {error}",
-                            saved_route.provider_id
-                        )
-                    })?;
-                }
-                runtime.route_origin = child_route
-                    .as_ref()
-                    .and_then(route_origin_from_receipt)
-                    .map(Arc::new);
-                let model = child_route
-                    .as_ref()
-                    .map_or(model, |route| route.model_id.clone());
-                (model, child_route)
-            };
+        let (model, child_route) = if let Some(verified) = route_override {
+            if let Some(provider_id) = verified.provider_id.as_deref() {
+                bind_spawn_provider(&mut runtime, provider_id).map_err(|error| {
+                    anyhow!("Cannot switch agent {agent_id} to provider '{provider_id}': {error}")
+                })?;
+            }
+            runtime.model.clone_from(&verified.model);
+            runtime
+                .reasoning_effort
+                .clone_from(&verified.reasoning_effort);
+            runtime.reasoning_effort_auto = false;
+            runtime.route_origin = None;
+            let receipt = engine::switched_child_route(child_route.as_ref(), &runtime, &verified);
+            (verified.model, Some(receipt))
+        } else {
+            if let Some(saved_route) = child_route.as_ref() {
+                bind_spawn_provider(&mut runtime, &saved_route.provider_id).map_err(|error| {
+                    anyhow!(
+                        "Cannot resume agent {agent_id} on its saved provider '{}': {error}",
+                        saved_route.provider_id
+                    )
+                })?;
+            }
+            runtime.route_origin = child_route
+                .as_ref()
+                .and_then(route_origin_from_receipt)
+                .map(Arc::new);
+            let model = child_route
+                .as_ref()
+                .map_or(model, |route| route.model_id.clone());
+            (model, child_route)
+        };
         let saved_manifest = self
             .worker_records
             .get(&agent_id)
@@ -14796,19 +14758,8 @@ fn start_requests_read_only_role(input: &Value) -> bool {
 /// declared enum (#5940). `agent_tool_description_names_only_schema_roles`
 /// pins this. Field descriptions own lifecycle and scope details; do not
 /// repeat them here on every request.
-static AGENT_TOOL_DESCRIPTION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let description = concat!(
-        "Delegate focused work and keep working. Start early; one agent per independent part, same message. ",
-        "Start with action=start and prompt; it returns an agent_id immediately and results arrive automatically, so continue other work or end your turn instead of polling. Read-only roles need no extra fields. ",
-        "Use multiple starts for independent tasks and `workflow` when steps need order or gates. ",
-        "type selects the Fleet role: general (multi-step work with full tools), explore (find and read code, read-only), planner (plan a change with read-only probes), reviewer (grade a diff or design), implement (make a scoped code change), test (run checks and report evidence), advisor (read-only design counsel), or custom (allowed_tools on the parent's posture). ",
-        "Roster, profile, model and thinking are optional. Call action=roster to inspect the selected Fleet's exact model routes, capability badges, provenance and readiness; a configured route is not proof of live access. ",
-        "Workers have no default turn, wall-clock, or token budget; only configured operator, role and inherited limits apply. ",
-        "Give write work to type=implement and verify it with type=test or `Run` action=\"verifiers\" after writes settle. action=claim widens your own enforced write scope when a write refusal names a path. ",
-        "Write each prompt as a complete brief: the goal, the files the child owns and must not touch, how to verify, and what to return."
-    );
-    format!("{description} {}", subagent_followup_recovery("<agent_id>"))
-});
+static AGENT_TOOL_DESCRIPTION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| engine::agent_tool_description_for(&engine::agent_action_names()));
 
 #[async_trait]
 impl ToolSpec for AgentTool {
@@ -14853,8 +14804,8 @@ impl ToolSpec for AgentTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["start", "roster", "status", "peek", "message", "followup", "interrupt", "wait", "claim", "release", "post_board", "read_board", "wait_board", "plan", "switch_model", "cancel"],
-                    "description": "Each action accepts only the fields documented for it; other fields are rejected with the closest accepted spelling. start launches a worker and returns immediately; verbose=true returns the full receipt. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel). followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint; an optional reason string is recorded. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. post_board/read_board/wait_board/plan coordinate on the shared session Fleet board: post_board also accepts mentions (array of extra @names beyond those in body), and wait_board blocks up to timeout_secs (integer, default 30, max 120). switch_model resumes a worker on a new model keeping history, with an optional reason string. cancel permanently cancels a running child."
+                    "enum": engine::agent_action_names(),
+                    "description": engine::agent_action_description()
                 },
                 "timeout_secs": {"type": "integer", "minimum": 0, "description": "Seconds to wait for wait or wait_board."},
                 "reason": {"type": "string", "description": "Why you interrupt or switch_model."},
@@ -14921,7 +14872,7 @@ impl ToolSpec for AgentTool {
                 },
                 "model": {
                     "type": "string",
-                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no Fleet selected, an exact provider/model may name any provider this install can route with a credential present; a bare model uses the session provider, and selecting another credentialed provider can start paid work on it."
+                    "description": "For an unpinned role, choose an exact model or provider/model from roster models, plus the session model. Roster member rows show each role's resolved route, i.e. which models each role accepts. A selected Fleet constrains task choices to those routes; saved profile and manual role pins remain exact. With no Fleet selected, an exact provider/model may name any provider this install can route with a credential present; a bare model uses the session provider, and selecting another credentialed provider can start paid work on it. Model ids in the session provider's own namespace, such as OpenRouter's deepseek/... ids, or any id on a custom endpoint, stay on the session provider."
                 },
                 "model_strength": {
                     "type": "string",
@@ -15278,7 +15229,7 @@ impl ToolSpec for AgentTool {
                     "model_total_count": selected_models.as_ref().map_or(0, Vec::len),
                     "model_load_error": selected_models.err().map(|error| error.to_string()),
                     "model_help": if no_fleet_models {
-                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or an exact provider/model this install can route with a credential present. A bare model uses the session provider. Selecting another credentialed provider can start paid work on that provider. Manual role and saved profile pins remain exact."
+                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or an exact provider/model this install can route with a credential present. A bare model uses the session provider. Selecting another credentialed provider can start paid work on that provider. Manual role and saved profile pins remain exact. Model ids in the session provider's own namespace, such as OpenRouter's deepseek/... ids, or any id on a custom endpoint, stay on the session provider."
                     } else {
                         "Choose an exact model selector with an unpinned type. The session model is allowed for unpinned roles. Model rows describe the selected route independently of role pins. Manual role and saved profile pins remain exact."
                     },
@@ -15778,43 +15729,48 @@ impl ToolSpec for AgentTool {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("model switch requested by coordinator")
                     .to_string();
-                let (provider_override, model_override) = match raw_model.split_once('/') {
-                    Some((prov, model)) if !prov.trim().is_empty() && !model.trim().is_empty() => {
-                        (Some(prov.trim().to_string()), model.trim().to_string())
-                    }
-                    _ => (None, raw_model.clone()),
-                };
-                let (target_id, held_run) = {
-                    let mut manager = self.manager.write().await;
+                let target = {
+                    let manager = self.manager.read().await;
                     manager
-                        .ensure_caller_controls_descendant_for_session(
+                        .verify_model_switch_target_for_session(
                             &context.state_namespace,
                             &agent_ref,
                             self.runtime.parent_agent_id.as_deref(),
-                            "agent action=switch_model",
+                        )
+                        .map_err(|err| ToolError::invalid_input(err.to_string()))?
+                };
+                let verified = engine::verify_model_switch_route(
+                    &self.runtime,
+                    &target,
+                    &raw_model,
+                    thinking.as_deref(),
+                )
+                .await?;
+                let (target_id, held_run) = {
+                    let mut manager = self.manager.write().await;
+                    let fresh = manager
+                        .verify_model_switch_target_for_session(
+                            &context.state_namespace,
+                            &agent_ref,
+                            self.runtime.parent_agent_id.as_deref(),
                         )
                         .map_err(|err| ToolError::invalid_input(err.to_string()))?;
-                    let initial_resolved = manager
-                        .resolve_agent_ref_for_session(&context.state_namespace, &agent_ref)
-                        .map_err(|err| ToolError::invalid_input(err.to_string()))?;
-                    let resolved = manager
-                        .continuation_target(&initial_resolved)
-                        .unwrap_or(initial_resolved);
-                    let is_running = manager
-                        .agents
-                        .get(&resolved)
-                        .is_some_and(|a| a.status == SubAgentStatus::Running);
+                    if fresh.agent_id != target.agent_id || fresh.agent_type != target.agent_type {
+                        return Err(ToolError::execution_failed(
+                            "Agent changed while its replacement model route was being validated; retry the switch.",
+                        ));
+                    }
                     let mut held_run = None;
-                    if is_running {
-                        held_run =
-                            manager.fleet_board_hold_result(&context.state_namespace, &resolved);
+                    if fresh.running {
+                        held_run = manager
+                            .fleet_board_hold_result(&context.state_namespace, &fresh.agent_id);
                         let _ = manager.interrupt_child(
-                            &resolved,
+                            &fresh.agent_id,
                             self.runtime.parent_agent_id.as_deref(),
                             format!("Switching model to {raw_model}: {reason}"),
                         );
                     }
-                    (resolved, held_run)
+                    (fresh.agent_id, held_run)
                 };
                 let wait_deadline = Instant::now() + Duration::from_secs(5);
                 loop {
@@ -15851,9 +15807,7 @@ impl ToolSpec for AgentTool {
                         Arc::clone(&self.manager),
                         self.runtime.clone(),
                         &target_id,
-                        provider_override,
-                        model_override.clone(),
-                        thinking.clone(),
+                        verified,
                         &handoff,
                     );
                     let receipt = match switched {
@@ -17782,7 +17736,15 @@ fn verify_fleet_authority_input(expected: &str, input: &Value) -> Result<()> {
 /// "You are operating in the role of `{name}`." as a final line so its
 /// behavior reflects the user's choice.
 fn build_subagent_system_prompt(agent_type: &FleetRole, assignment: &SubAgentAssignment) -> String {
-    let base = role_system_prompt(agent_type);
+    build_subagent_system_prompt_with_contract(agent_type, assignment, true)
+}
+
+fn build_subagent_system_prompt_with_contract(
+    agent_type: &FleetRole,
+    assignment: &SubAgentAssignment,
+    output_contract: bool,
+) -> String {
+    let base = role_system_prompt_with_contract(agent_type, output_contract);
     let mut prompt = match assignment.role.as_deref() {
         Some(role) if !role.trim().is_empty() => {
             format!(
@@ -17798,7 +17760,7 @@ fn build_subagent_system_prompt(agent_type: &FleetRole, assignment: &SubAgentAss
         "\n\nYou are a background sub-agent: every instruction comes from the orchestrating agent, not a human. Never address the end user or ask them questions — do the assigned work and report results back to the orchestrator.",
     );
     // C1: write-capable children must return PASS/FAIL evidence, not only a diff.
-    if write_capable_child_needs_verify_contract(agent_type) {
+    if output_contract && write_capable_child_needs_verify_contract(agent_type) {
         prompt.push_str(WRITE_CHILD_VERIFY_CONTRACT);
     }
     prompt
@@ -17823,7 +17785,17 @@ fn build_subagent_system_prompt_with_memory(
     assignment: &SubAgentAssignment,
     context: &ToolContext,
 ) -> String {
-    let mut prompt = build_subagent_system_prompt(agent_type, assignment);
+    build_subagent_system_prompt_with_memory_for_contract(agent_type, assignment, context, true)
+}
+
+fn build_subagent_system_prompt_with_memory_for_contract(
+    agent_type: &FleetRole,
+    assignment: &SubAgentAssignment,
+    context: &ToolContext,
+    output_contract: bool,
+) -> String {
+    let mut prompt =
+        build_subagent_system_prompt_with_contract(agent_type, assignment, output_contract);
     // A child runs under the same session as its parent, so it reads the same
     // reviewed memory packet the root prompt carries. Without this, a rule the
     // user pinned (a deployment gate, a working-directory rule) would bind the

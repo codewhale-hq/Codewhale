@@ -3842,3 +3842,157 @@ async fn child_tool_scope_considers_deferred_dynamic_and_mcp_catalog_entries() {
         assert!(engine.child_tool_scope_error(&surface).is_some());
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::subagent::engine::{ChildAuthority, ChildJob, drive_child_actor};
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let mut config: Config = Default::default();
+    config.provider = Some("deepseek".into());
+    config.custom_models = Some(vec![
+        toml::from_str(
+            r#"
+                provider = "deepseek"
+                base_url = "https://api.deepseek.com"
+                id = "deepseek-v4pro"
+                modalities = { input = ["text"], output = ["text"] }
+                limit = { context = 65536, output = 64 }
+            "#,
+        )
+        .unwrap(),
+    ]);
+    let mut config = config.with_legacy_root(Some("fixture-key".into()), None);
+    config
+        .set_provider_base_url_override(
+            &config.test_identity_for_kind(ProviderKind::Deepseek),
+            Some("https://api.deepseek.com".into()),
+        )
+        .unwrap();
+    let client = CodewhaleClient::new(&config).unwrap();
+    let candidate = client.resolve_model_route("deepseek-v4pro").unwrap();
+    let route_window = candidate.limits().context_tokens.expect("route window");
+    let route_limits = crate::route_budget::known_route_limits(candidate.limits());
+    let expected_threshold =
+        crate::route_budget::compaction_threshold_for_route_at_percent_with_window(
+            ProviderKind::Deepseek,
+            candidate.wire_model_id().as_str(),
+            route_limits,
+            Some(route_window),
+            25.0,
+        );
+    let manager = crate::tools::subagent::new_shared_subagent_manager(dir.path().to_path_buf(), 4);
+    let session = "origin-session";
+    let (agent_id, input_rx) = {
+        let mut guard = manager.write().await;
+        let (id, rx) = guard.insert_test_running_agent_with_input("compact-child", dir.path());
+        guard.assign_test_session_owner(&id, session);
+        (id, rx)
+    };
+    let context = ToolContext::new(dir.path().to_path_buf()).with_state_namespace(session);
+    let mut runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4pro".into(),
+        context,
+        false,
+        None,
+        manager.clone(),
+    );
+    runtime.compaction = CompactionConfig {
+        enabled: true,
+        effective_context_window: Some(route_window.saturating_mul(4)),
+        token_threshold: route_window as usize,
+        ..CompactionConfig::default()
+    };
+    let authority =
+        ChildAuthority::capture(runtime, FleetRole::Scout, agent_id, "inspect".into(), None);
+    let objective = crate::tools::subagent::SubAgentAssignment {
+        objective: "inspect the history".into(),
+        role: None,
+        native_preset: None,
+    };
+    let job = ChildJob::admitted(authority.clone(), objective, Instant::now(), 8, false, None)
+        .await
+        .unwrap();
+    let (mut engine, handle) = Engine::new_child_admitted(
+        EngineConfig {
+            workspace: dir.path().into(),
+            model: "deepseek-v4pro".into(),
+            max_steps: job.max_steps,
+            ..Default::default()
+        },
+        &config,
+        authority,
+        SystemPrompt::Text("captured child role".into()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.config.compaction.effective_context_window,
+        Some(route_window)
+    );
+    assert_eq!(engine.config.compaction.token_threshold, expected_threshold);
+    assert_eq!(engine.config.compaction.model, "deepseek-v4pro");
+    engine.install_child_job(job.clone(), Vec::new()).unwrap();
+    engine.session.messages = (0..12)
+        .map(|index| Message {
+            role: if index % 2 == 0 {
+                codewhale_models::Role::User
+            } else {
+                codewhale_models::Role::Assistant
+            },
+            content: vec![ContentBlock::Text {
+                text: format!("HISTORY_{index} {}", "evidence ".repeat(900)),
+                cache_control: None,
+            }],
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let mock = Arc::new(MockLlmClient::new(Vec::new()).with_model("deepseek-v4pro"));
+    mock.push_message_response(
+        serde_json::from_value(json!({
+            "id": "summary", "type": "message", "role": "assistant", "model": "deepseek-v4pro",
+            "content": [{"type": "text", "text": "Summary checkpoint from the child route."}],
+            "usage": {"input_tokens": 800, "output_tokens": 50}
+        }))
+        .unwrap(),
+    );
+    mock.push_turn(canned::simple_text_turn("Compaction finished."));
+    let model_client: Arc<dyn crate::core::model_client::ModelClient> = mock.clone();
+    engine.model_client = Some(mock.clone());
+    engine.compaction_test_client = Some(model_client);
+    let scope = job.authority.grant.scope.clone();
+    let spec = engine
+        .child_turn_spec("continue the task".into(), scope)
+        .unwrap();
+    handle.send(Op::SendMessage(spec)).await.unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        drive_child_actor(engine, handle, job, input_rx),
+    )
+    .await
+    .expect("child settles")
+    .unwrap();
+    assert!(
+        matches!(
+            result.status,
+            crate::tools::subagent::SubAgentStatus::Completed
+        ),
+        "{:?}",
+        result.status
+    );
+    let requests = mock.captured_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "one child compaction summary then the turn"
+    );
+    assert_eq!(requests[0].model, "deepseek-v4pro");
+    assert_eq!(requests[0].stream, Some(false));
+    assert!(
+        serde_json::to_string(&requests[0].messages)
+            .unwrap()
+            .contains("HISTORY_0")
+    );
+}

@@ -1231,3 +1231,241 @@ async fn wiremock_opencode_go_catalog_generate_content_resolves_and_dispatches_w
         Some(ContentBlock::Text { text, .. }) if text == "go native ok"
     ));
 }
+
+#[test]
+fn gemini_body_maps_explicit_effort_to_native_thinking_levels() {
+    for (effort, expected) in [
+        ("minimal", "low"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("xhigh", "high"),
+        ("max", "high"),
+        ("ultra", "high"),
+    ] {
+        let mut req = request(vec![text(Role::User, "think")]);
+        req.model = "gemini-3.1-pro-preview".to_string();
+        req.reasoning_effort = Some(effort.to_string());
+        let body = build_generate_content_body(&req);
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+                .and_then(Value::as_str),
+            Some(expected),
+            "{effort} must map to the exact native thinkingLevel"
+        );
+        assert!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget")
+                .is_none(),
+            "{effort}"
+        );
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], json!(4096));
+    }
+
+    for (model, effort, expected) in [
+        ("gemini-4-hydrogen", "xhigh", "xhigh"),
+        ("gemini-4-carbon", "xhigh", "high"),
+        ("gemini-3.5-flash", "minimal", "minimal"),
+    ] {
+        let mut req = request(vec![text(Role::User, "think")]);
+        req.model = model.to_string();
+        req.reasoning_effort = Some(effort.to_string());
+        let body = build_generate_content_body(&req);
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+                .and_then(Value::as_str),
+            Some(expected),
+            "{model}: {effort}"
+        );
+    }
+}
+
+#[test]
+fn gemini_body_auto_and_missing_effort_preserve_provider_defaults() {
+    for effort in [
+        None,
+        Some("auto"),
+        Some("automatic"),
+        Some("default"),
+        Some("  "),
+    ] {
+        let mut req = request(vec![text(Role::User, "think")]);
+        req.model = "gemini-3.1-pro-preview".to_string();
+        req.reasoning_effort = effort.map(str::to_string);
+        let body = build_generate_content_body(&req);
+        assert!(
+            body.pointer("/generationConfig/thinkingConfig").is_none(),
+            "{effort:?} must leave thinkingConfig to the provider default"
+        );
+    }
+}
+
+#[test]
+fn gemini_body_disables_thinking_only_where_the_model_allows_it() {
+    let mut flash = request(vec![text(Role::User, "answer")]);
+    flash.model = "gemini-2.5-flash".to_string();
+    flash.reasoning_effort = Some("off".to_string());
+    let body = build_generate_content_body(&flash);
+    assert_eq!(
+        body.pointer("/generationConfig/thinkingConfig/thinkingBudget"),
+        Some(&json!(0))
+    );
+    assert!(
+        body.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+            .is_none()
+    );
+
+    let mut pro = request(vec![text(Role::User, "answer")]);
+    pro.model = "gemini-3.1-pro-preview".to_string();
+    pro.reasoning_effort = Some("off".to_string());
+    let error = generate_content_wire_body(&pro)
+        .expect_err("a model that cannot disable thinking must reject off");
+    assert!(
+        error.to_string().contains("cannot disable thinking"),
+        "{error}"
+    );
+
+    let mut unknown = request(vec![text(Role::User, "answer")]);
+    unknown.model = "gemini-3.1-pro-preview".to_string();
+    unknown.reasoning_effort = Some("sometimes".to_string());
+    let error = generate_content_wire_body(&unknown).expect_err("unknown effort must be rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("does not support reasoning effort"),
+        "{error}"
+    );
+}
+
+#[test]
+fn gemini_body_projects_local_internal_tools_as_functions() {
+    let mut req = request(vec![text(Role::User, "discover deferred tools")]);
+    req.tools = Some(
+        serde_json::from_value(json!([
+            {
+                "type": "tool_search_20251119",
+                "name": "tool_search",
+                "description": "Search deferred tools",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "query": { "type": "string" } },
+                    "required": ["query"]
+                }
+            },
+            {
+                "type": "execute_tools_20260918",
+                "name": "execute_tools",
+                "description": "Run a Python program over tools",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "code": { "type": "string" } },
+                    "required": ["code"]
+                }
+            },
+            {
+                "type": "code_execution_20250825",
+                "name": "code_execution",
+                "description": "Execute Python code",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "code": { "type": "string" } },
+                    "required": ["code"]
+                }
+            },
+            {
+                "type": "web_search_20250305",
+                "name": "web_search_preview",
+                "description": "Provider-side web search",
+                "input_schema": { "type": "object", "properties": {} }
+            }
+        ]))
+        .expect("tool fixtures"),
+    );
+
+    let (body, omitted) = generate_content_wire_body(&req).expect("valid native request");
+    let declarations = body["tools"][0]["functionDeclarations"]
+        .as_array()
+        .expect("functionDeclarations");
+    let names: Vec<&str> = declarations
+        .iter()
+        .filter_map(|declaration| declaration.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, ["tool_search", "execute_tools", "code_execution"]);
+    assert_eq!(omitted, [to_api_tool_name("web_search_preview")]);
+    for declaration in declarations {
+        let parameters = &declaration["parameters"];
+        assert_eq!(parameters["type"], "object");
+        assert!(parameters.get("additionalProperties").is_none());
+        assert!(parameters.get("$schema").is_none());
+    }
+}
+
+#[test]
+fn gemini_prepared_request_records_native_thinking_control() {
+    let config = google_test_config("http://127.0.0.1:1/v1beta", "gemini-3.1-pro-preview");
+    let client = CodewhaleClient::new(&config).expect("google client");
+    for (effort, expected_level) in [("low", "low"), ("medium", "medium"), ("high", "high")] {
+        let mut req = request(vec![text(Role::User, "think")]);
+        req.model = "gemini-3.1-pro-preview".to_string();
+        req.reasoning_effort = Some(effort.to_string());
+        let prepared = client
+            .prepare_outbound_request(req, false)
+            .expect("prepared native request");
+        assert_eq!(
+            prepared
+                .body
+                .pointer("/generationConfig/thinkingConfig/thinkingLevel"),
+            Some(&json!(expected_level)),
+            "{effort}"
+        );
+        assert_eq!(prepared.reasoning.requested_effort.as_deref(), Some(effort));
+        assert_eq!(
+            prepared.reasoning.wire_effort(),
+            Some(("thinkingConfig.thinkingLevel", expected_level))
+        );
+        assert!(prepared.reasoning.controls_reasoning());
+    }
+
+    let mut max = request(vec![text(Role::User, "think")]);
+    max.model = "gemini-3.1-pro-preview".to_string();
+    max.reasoning_effort = Some("max".to_string());
+    let prepared = client
+        .prepare_outbound_request(max, false)
+        .expect("max maps to the published high level");
+    assert_eq!(
+        prepared
+            .body
+            .pointer("/generationConfig/thinkingConfig/thinkingLevel"),
+        Some(&json!("high"))
+    );
+    assert_eq!(prepared.reasoning.requested_effort.as_deref(), Some("max"));
+    assert_eq!(
+        prepared.reasoning.wire_effort(),
+        Some(("thinkingConfig.thinkingLevel", "high"))
+    );
+
+    let mut auto = request(vec![text(Role::User, "think")]);
+    auto.model = "gemini-3.1-pro-preview".to_string();
+    auto.reasoning_effort = Some("auto".to_string());
+    let prepared = client
+        .prepare_outbound_request(auto, false)
+        .expect("auto request");
+    assert!(
+        prepared
+            .body
+            .pointer("/generationConfig/thinkingConfig")
+            .is_none()
+    );
+    assert_eq!(prepared.reasoning.wire_effort(), None);
+    assert!(!prepared.reasoning.controls_reasoning());
+
+    let mut off = request(vec![text(Role::User, "think")]);
+    off.model = "gemini-3.1-pro-preview".to_string();
+    off.reasoning_effort = Some("off".to_string());
+    let error = client
+        .prepare_outbound_request(off, false)
+        .expect_err("off cannot disable thinking on gemini-3.1-pro-preview");
+    assert!(
+        error.to_string().contains("cannot disable thinking"),
+        "{error}"
+    );
+}

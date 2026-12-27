@@ -6,7 +6,8 @@
 //! shape and carry the same trust. Neither source decides a provider's
 //! address, key, sign-in, or the user's selection.
 //!
-//! - Startup and pickers read the saved lists and never wait for the network.
+//! - Startup and pickers read the saved lists and the compiled-in public
+//!   catalog and never wait for the network.
 //! - Each source keeps its own cache file and `ETag`; our list is shown while
 //!   its last refresh is under 6 hours old, otherwise the newer one.
 //!
@@ -18,7 +19,7 @@
 
 use codewhale_runtime::catalog_cache::{CACHE_FILE, cache_path};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use codewhale_config::catalog::{
@@ -55,6 +56,8 @@ const BACKGROUND_WAKE_SECS: u64 = 5 * 60;
 const MIN_PUBLIC_PROVIDERS: usize = 200;
 const MIN_PUBLIC_OFFERINGS: usize = 5_000;
 const MIN_PUBLIC_MODELS: usize = 400;
+const BUILTIN_CATALOG_XZ: &[u8] = include_bytes!("models_dev_live/builtin_catalog.json.xz");
+const BUILTIN_CATALOG_META: &str = include_str!("models_dev_live/builtin_catalog.meta.json");
 
 #[derive(Debug, Clone, Copy)]
 struct CheckSpacing {
@@ -130,6 +133,7 @@ struct PublishedList {
     etag: Option<String>,
     rows_as_of: u64,
     as_of: u64,
+    builtin: bool,
 }
 
 static PUBLISHED: RwLock<Option<PublishedList>> = RwLock::new(None);
@@ -191,7 +195,8 @@ const MAX_CACHE_CLOCK_SKEW_SECS: u64 = 5 * 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelsDevFreshness {
-    /// No live/cache layer; pickers see bundled rows only.
+    /// No live network/cache layer; a bundled snapshot (seed or compiled public
+    /// catalog) supplies rows.
     #[default]
     Bundled,
     /// Live (or disk-cache) rows within TTL.
@@ -301,6 +306,102 @@ struct PersistedModelsDevCacheV2 {
     updated_at: Option<u64>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct BuiltinCatalogMeta {
+    source_url: String,
+    #[serde(default)]
+    etag: Option<String>,
+    fetched_at_unix: u64,
+    #[serde(default)]
+    updated_at_unix: Option<u64>,
+    #[serde(default)]
+    compression: Option<String>,
+    #[serde(default)]
+    uncompressed_bytes: Option<usize>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+struct BuiltinCatalog {
+    as_of: u64,
+    cache: PersistedModelsDevCache,
+    offerings: Vec<CatalogOffering>,
+}
+
+static BUILTIN_META: OnceLock<Option<BuiltinCatalogMeta>> = OnceLock::new();
+static BUILTIN_CATALOG: OnceLock<Option<BuiltinCatalog>> = OnceLock::new();
+
+fn builtin_meta() -> Option<&'static BuiltinCatalogMeta> {
+    BUILTIN_META
+        .get_or_init(|| serde_json::from_str(BUILTIN_CATALOG_META).ok())
+        .as_ref()
+}
+
+fn builtin_catalog() -> Option<&'static BuiltinCatalog> {
+    BUILTIN_CATALOG.get_or_init(load_builtin_catalog).as_ref()
+}
+
+fn builtin_selection_meta(sources: &[ListSource]) -> Option<&'static BuiltinCatalogMeta> {
+    let default_selection = sources.len() == 2
+        && sources[0].label == CODEWHALE_MODELS_CATALOG_URL
+        && sources[1].label == MODELS_DEV_CATALOG_URL
+        && override_path().is_none()
+        && override_url().is_none();
+    default_selection.then(builtin_meta).flatten()
+}
+
+fn load_builtin_catalog() -> Option<BuiltinCatalog> {
+    use sha2::Digest as _;
+
+    let meta = builtin_meta()?.clone();
+    if meta
+        .compression
+        .as_deref()
+        .is_some_and(|compression| compression != "xz")
+    {
+        return None;
+    }
+    let body = decompress_builtin_catalog(BUILTIN_CATALOG_XZ, meta.uncompressed_bytes)?;
+    if let Some(expected) = meta.sha256.as_deref()
+        && !expected.eq_ignore_ascii_case(&hex::encode(sha2::Sha256::digest(body.as_bytes())))
+    {
+        return None;
+    }
+    let as_of = meta.updated_at_unix.unwrap_or(meta.fetched_at_unix);
+    let offerings = compile_checked(&body, as_of, true).ok()?;
+    let cache = PersistedModelsDevCache {
+        schema_version: CACHE_SCHEMA_VERSION,
+        fetched_at: meta.fetched_at_unix,
+        source_fingerprint: base_url_fingerprint(&meta.source_url),
+        source_label: meta.source_url,
+        etag: meta.etag,
+        updated_at: meta.updated_at_unix,
+        body,
+    };
+    Some(BuiltinCatalog {
+        as_of,
+        cache,
+        offerings,
+    })
+}
+
+fn decompress_builtin_catalog(bytes: &[u8], expected_len: Option<usize>) -> Option<String> {
+    use std::io::Read as _;
+
+    let mut expanded = Vec::new();
+    liblzma::read::XzDecoder::new(bytes)
+        .take(MAX_CATALOG_BYTES as u64 + 1)
+        .read_to_end(&mut expanded)
+        .ok()?;
+    if expanded.len() > MAX_CATALOG_BYTES {
+        return None;
+    }
+    if expected_len.is_some_and(|expected| expected != expanded.len()) {
+        return None;
+    }
+    String::from_utf8(expanded).ok()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelsDevRefreshReport {
     pub offering_count: usize,
@@ -363,10 +464,18 @@ fn status_at(now: u64) -> ModelsDevStatus {
     {
         current.freshness = ModelsDevFreshness::Stale;
     }
+    let bundled_at = if current.freshness == ModelsDevFreshness::Bundled {
+        published()
+            .filter(|list| list.source_label == current.source_label)
+            .map(|list| list.as_of)
+            .or(current.fetched_at)
+            .or_else(codewhale_config::catalog::reviewed::bundled_source_fetched_at)
+    } else {
+        codewhale_config::catalog::reviewed::bundled_source_fetched_at()
+    };
     honor_bundled_staleness(
         current,
-        codewhale_config::catalog::reviewed::bundled_source_fetched_at()
-            .is_none_or(|fetched_at| !within_ttl(fetched_at, now)),
+        bundled_at.is_none_or(|fetched_at| !within_ttl(fetched_at, now)),
     )
 }
 
@@ -540,16 +649,39 @@ async fn saved_lists(sources: &[ListSource]) -> Vec<Option<PersistedModelsDevCac
 
 /// Seed ProviderLake from the saved lists before any picker read.
 ///
-/// Missing / corrupt / empty caches are a no-op, so bundled rows remain
-/// available. Stale caches still publish (freshness = Stale) so offline
-/// startups keep the last-known live rows.
+/// For the default public sources, a missing, corrupt, or older saved list
+/// falls back to the compressed public catalog compiled into this binary; a
+/// saved list at least as new as that copy wins. Overrides still use only their
+/// own saved list. Stale caches and the built-in copy publish with stale
+/// freshness once past the TTL so offline startups keep the last-known rows.
 pub fn maybe_load_persisted_cache() {
-    let Some(path) = cache_path() else {
-        return;
-    };
     let sources = catalog_sources();
-    let saved = load_saved_lists(&sources, Some(&path));
-    let lists: Vec<CheckedList> = saved.lists.into_iter().flatten().map(Into::into).collect();
+    let saved = load_saved_lists(&sources, cache_path().as_deref());
+    let mut saved_lists: Vec<PersistedModelsDevCache> = saved.lists.into_iter().flatten().collect();
+    if let Some(meta) = builtin_selection_meta(&sources) {
+        let now = now_unix();
+        let builtin_as_of = meta.updated_at_unix.unwrap_or(meta.fetched_at_unix);
+        let (fresh_saved, older_saved): (Vec<_>, Vec<_>) = saved_lists
+            .into_iter()
+            .partition(|list| list.as_of(now) >= builtin_as_of);
+        if !fresh_saved.is_empty()
+            && publish_newest(
+                fresh_saved.into_iter().map(CheckedList::from).collect(),
+                &sources,
+                ModelsDevProvenance::Cache,
+            )
+            .is_ok()
+        {
+            return;
+        }
+        if let Some(builtin) = builtin_catalog()
+            && publish_builtin(builtin).is_ok()
+        {
+            return;
+        }
+        saved_lists = older_saved;
+    }
+    let lists: Vec<CheckedList> = saved_lists.into_iter().map(CheckedList::from).collect();
     if lists.is_empty() {
         // A cache belongs to its source. Another mirror or override cannot
         // supply fallback facts for this selection.
@@ -1267,12 +1399,24 @@ fn compile(
     as_of: u64,
     source: &str,
 ) -> Result<Vec<CatalogOffering>, ModelsDevRefreshError> {
+    compile_checked(
+        body,
+        as_of,
+        matches!(
+            source,
+            CODEWHALE_MODELS_CATALOG_URL | MODELS_DEV_CATALOG_URL
+        ),
+    )
+}
+
+fn compile_checked(
+    body: &str,
+    as_of: u64,
+    validate_public: bool,
+) -> Result<Vec<CatalogOffering>, ModelsDevRefreshError> {
     let catalog = ModelsDevCatalog::parse_json(body)
         .map_err(|err| ModelsDevRefreshError::InvalidResponse(err.to_string()))?;
-    if matches!(
-        source,
-        CODEWHALE_MODELS_CATALOG_URL | MODELS_DEV_CATALOG_URL
-    ) {
+    if validate_public {
         check_public_catalog(&catalog)?;
     }
     // The source fingerprint scopes the *disk cache*, not the rows: a
@@ -1294,6 +1438,11 @@ fn compile(
     Ok(offerings)
 }
 
+fn publish_builtin(builtin: &BuiltinCatalog) -> Result<bool, ModelsDevRefreshError> {
+    let offerings = (!builtin.cache.is_shown()).then(|| builtin.offerings.clone());
+    publish(&builtin.cache, offerings, ModelsDevProvenance::Bundled)
+}
+
 fn publish_newest(
     mut lists: Vec<CheckedList>,
     sources: &[ListSource],
@@ -1303,7 +1452,7 @@ fn publish_newest(
     let rank = |list: &PersistedModelsDevCache| {
         standing(sources, &list.source_label, list.as_of(now), now)
     };
-    if let Some(shown) = published_from(sources) {
+    if let Some(shown) = published_from(sources).filter(|shown| !shown.builtin) {
         let held = standing(sources, &shown.source_label, shown.as_of, now);
         lists.retain(|checked| rank(&checked.list) >= held || checked.list.is_shown());
         if lists.is_empty() {
@@ -1361,14 +1510,20 @@ fn publish(
                 None => as_of,
             },
             as_of,
+            builtin: provenance == ModelsDevProvenance::Bundled,
         });
     }
-    set_status(ModelsDevStatus {
-        freshness: if within_ttl(as_of, now) {
-            ModelsDevFreshness::Live
+    let freshness = if within_ttl(as_of, now) {
+        if provenance == ModelsDevProvenance::Bundled {
+            ModelsDevFreshness::Bundled
         } else {
-            ModelsDevFreshness::Stale
-        },
+            ModelsDevFreshness::Live
+        }
+    } else {
+        ModelsDevFreshness::Stale
+    };
+    set_status(ModelsDevStatus {
+        freshness,
         provenance,
         offering_count,
         fetched_at: Some(list.fetched_at),

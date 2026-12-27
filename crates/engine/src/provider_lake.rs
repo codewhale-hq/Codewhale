@@ -1786,9 +1786,10 @@ fn roster_receipt(
             CatalogStatus::Fresh,
             snapshot.fetched_at.or(bundled_fetched_at),
         ),
-        crate::models_dev_live::ModelsDevFreshness::Bundled => {
-            (CatalogStatus::Fresh, bundled_fetched_at)
-        }
+        crate::models_dev_live::ModelsDevFreshness::Bundled => (
+            CatalogStatus::Fresh,
+            snapshot.fetched_at.or(bundled_fetched_at),
+        ),
         crate::models_dev_live::ModelsDevFreshness::Stale
         | crate::models_dev_live::ModelsDevFreshness::Failed => {
             let fetched_at = snapshot.fetched_at.or(bundled_fetched_at);

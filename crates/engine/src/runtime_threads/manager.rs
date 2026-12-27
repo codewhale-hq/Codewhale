@@ -15215,6 +15215,7 @@ impl RuntimeThreadManager {
             codewhale_runtime::settings::Settings::auto_compact_explicitly_configured(),
             settings.auto_compact_threshold_percent,
         );
+        compaction.token_threshold = crate::route_budget::compaction_threshold_for_route_at_percent_with_effort_window(provider, &model, route_limits, Some(route.context_window.tokens), settings.auto_compact_threshold_percent, reasoning_effort.as_deref());
         let now = Utc::now();
         compaction.runtime_cost_owner = Some(turn_id.clone());
         let input_summary = req

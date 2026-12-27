@@ -1801,7 +1801,6 @@ impl Engine {
         self.turn_wall_clock =
             codewhale_runtime::turn_budget::TurnWallClock::start(self.config.turn_wall_clock);
         self.turn_heartbeat.begin_turn(&turn.id);
-
         // Only interactive TUI hosts own terminal chrome. Headless exec,
         // app-server, and stream-json stdout must remain byte-clean.
         //
@@ -1816,12 +1815,10 @@ impl Engine {
         if self.config.terminal_chrome_enabled {
             codewhale_runtime::host_terminal::host().begin_turn_chrome();
         }
-
         let client = self
             .model_client
             .clone()
             .expect("model client should be configured");
-
         let turn_error: Option<String> = None;
         // Cleared when the loop continues only for optional runtime work
         // (a goal continuation) after the model already delivered an answer.
@@ -2004,7 +2001,6 @@ impl Engine {
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
-
         let mut progress = TurnLoopProgress {
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
@@ -2033,7 +2029,6 @@ impl Engine {
             image_omission_notified,
             child_request_retries: Default::default(),
         };
-
         loop {
             if let Some(child) = self.child_host.as_ref()
                 && let Some(extension_host) = self.extension_host.as_ref()
@@ -2052,6 +2047,13 @@ impl Engine {
                 turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return (TurnOutcomeStatus::Failed, Some(error));
             }
+            self.record_current_tool_guidance(
+                &tool_policy,
+                &progress.tool_catalog,
+                &progress.active_tool_names,
+                progress.mode,
+            )
+            .await;
             let prepared = match self
                 .prepare_model_step(
                     turn,
@@ -2143,7 +2145,6 @@ impl Engine {
                 }
             }
         }
-
         if self.cancel_token.is_cancelled() {
             self.send_answer_retry_summary(&turn.stop_diagnostics, TurnOutcomeStatus::Interrupted)
                 .await;
@@ -2204,7 +2205,6 @@ impl Engine {
             .await;
         (TurnOutcomeStatus::Completed, None)
     }
-
     /// Plan one streamed batch of tool calls without executing the planned tools.
     ///
     /// This phase resolves tool definitions and policy, runs planning hooks and

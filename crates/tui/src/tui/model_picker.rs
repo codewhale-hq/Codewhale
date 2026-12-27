@@ -32,7 +32,7 @@ use codewhale_engine::model_profile::{
     CapabilityOverride, SupportState, resolved_capability_profile_for_route_with_overrides,
     resolved_capability_profile_with_overrides,
 };
-use codewhale_engine::models_dev_live::{self, ModelsDevFreshness};
+use codewhale_engine::models_dev_live::{self, ModelsDevFreshness, ModelsDevProvenance};
 use codewhale_engine::provider_lake::catalog_offering_for_model_identity;
 use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_localization::{Locale, MessageId, tr};
@@ -3693,7 +3693,11 @@ fn effective_picker_metadata_with_codex(
     let max_output = if provider == ProviderKind::OpenaiCodex {
         None
     } else if preserves_unknown_limits {
-        card_output
+        canonical_card_limits
+            .as_ref()
+            .and_then(|limits| limits.output_tokens)
+            .and_then(|tokens| u32::try_from(tokens).ok())
+            .or(card_output)
     } else {
         profile.max_output
     };
@@ -3986,19 +3990,30 @@ fn render_picker_model_hint(
             parts.push(provider_catalog_source_label(provider_catalog_receipt))
         }
         Some(CatalogSource::ModelsDevLive { fetched_at }) => {
+            let status = models_dev_live::status();
             let now = codewhale_config::catalog::now_unix();
             let age_secs = now.saturating_sub(*fetched_at);
-            if models_dev_live::status().freshness == ModelsDevFreshness::Failed {
+            if status.freshness == ModelsDevFreshness::Failed {
                 parts.push("refresh failed; cached catalog".to_string());
+            } else if status.provenance == ModelsDevProvenance::Bundled {
+                let date = chrono::DateTime::from_timestamp(
+                    i64::try_from(*fetched_at).unwrap_or_default(),
+                    0,
+                )
+                .map(|time| time.format("%Y-%m-%d").to_string());
+                parts.push(date.map_or_else(
+                    || "bundled catalog".to_string(),
+                    |date| format!("bundled catalog ({date})"),
+                ));
             } else {
-                let status = if *fetched_at > now {
+                let freshness = if *fetched_at > now {
                     CatalogStatus::Unknown
                 } else if age_secs >= models_dev_live::DEFAULT_MODELS_DEV_TTL_SECS {
                     CatalogStatus::Stale { age_secs }
                 } else {
                     CatalogStatus::Fresh
                 };
-                parts.push(provider_catalog_source_label(Some(&(status, true))));
+                parts.push(provider_catalog_source_label(Some(&(freshness, true))));
             }
         }
         Some(CatalogSource::Bundled | CatalogSource::CodewhaleBundled { .. }) => {

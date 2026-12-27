@@ -77,6 +77,16 @@ struct McpServerSettings {
 impl McpServerSettings {
     fn load() -> Result<Self> {
         let path = default_config_path();
+        if let Some(path) = path.as_deref()
+            && let Some(legacy) = unmigrated_legacy_config(path)
+        {
+            anyhow::bail!(
+                "Legacy MCP server config {} was not migrated to {}; refusing to start with default tools instead of the config's expose_tools list. Move the file to {} and retry.",
+                legacy.display(),
+                path.display(),
+                path.display()
+            );
+        }
         Self::load_from_path(path.as_deref())
     }
 
@@ -675,6 +685,14 @@ fn default_config_path() -> Option<PathBuf> {
         .map(|home| home.join("mcp_server.toml"))
 }
 
+fn unmigrated_legacy_config(primary: &std::path::Path) -> Option<PathBuf> {
+    if codewhale_paths::codewhale_home_is_explicit() || primary.exists() {
+        return None;
+    }
+    let legacy = codewhale_paths::legacy_deepseek_home()?.join("mcp_server.toml");
+    legacy.is_file().then_some(legacy)
+}
+
 /// Read-only by default: writing or executing tools must be named in the
 /// operator's config and allowed with `require_approval = false`.
 fn default_expose_tools() -> Vec<String> {
@@ -748,7 +766,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn initialize_request() -> Value {
         json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
@@ -1495,5 +1512,48 @@ mod tests {
         let err = McpServerSettings::load_from_path(Some(&oversized))
             .expect_err("oversized config must be rejected");
         assert!(err.to_string().contains("exceeds the 1 MiB limit"), "{err}");
+    }
+
+    #[test]
+    fn legacy_mcp_server_config_without_migrated_primary_stops_startup() {
+        use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir().expect("temp");
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _userprofile = EnvVarGuard::set("USERPROFILE", tmp.path());
+        let _codewhale_home = EnvVarGuard::remove("CODEWHALE_HOME");
+        let legacy_dir = tmp.path().join(".deepseek");
+        std::fs::create_dir_all(&legacy_dir).expect("legacy dir");
+        let legacy_file = legacy_dir.join("mcp_server.toml");
+        std::fs::write(
+            &legacy_file,
+            "[server]\nexpose_tools = [\"file_read\", \"codewhale_info\"]\n",
+        )
+        .expect("legacy file");
+
+        let error = McpServerSettings::load().expect_err("unmigrated legacy config must fail");
+        let message = error.to_string();
+        assert!(message.contains(".deepseek"), "{message}");
+        assert!(message.contains(".codewhale"), "{message}");
+        assert!(message.contains("mcp_server.toml"), "{message}");
+        assert!(message.contains("expose_tools"), "{message}");
+
+        let primary_dir = tmp.path().join(".codewhale");
+        std::fs::create_dir_all(&primary_dir).expect("primary dir");
+        let primary_file = primary_dir.join("mcp_server.toml");
+        std::fs::write(
+            &primary_file,
+            "[server]\nexpose_tools = [\"file_read\", \"search\"]\n",
+        )
+        .expect("primary file");
+        let migrated = McpServerSettings::load().expect("migrated primary config loads");
+        assert_eq!(migrated.expose_tools, vec!["file_read", "search"]);
+        assert!(migrated.require_approval);
+
+        std::fs::remove_file(&legacy_file).expect("remove legacy");
+        std::fs::remove_file(&primary_file).expect("remove primary");
+        let defaults = McpServerSettings::load().expect("no legacy config uses defaults");
+        assert_eq!(defaults.expose_tools, default_expose_tools());
+        assert!(defaults.require_approval);
     }
 }

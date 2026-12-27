@@ -1813,3 +1813,152 @@ async fn roster_selected_models_report_capability_and_configured_access_without_
         "configured route from the selected Fleet; live access is not probed during roster discovery"
     );
 }
+
+#[tokio::test]
+async fn task_provider_gateway_namespace_stays_on_session_provider_and_credentialed_switch_works() {
+    let _env = crate::test_support::lock_test_env();
+    let _live = crate::provider_lake::lock_live_snapshot();
+    crate::provider_lake::clear_live_snapshot();
+    let _openrouter_key = crate::test_support::EnvVarGuard::remove("OPENROUTER_API_KEY");
+    let _openai_key = crate::test_support::EnvVarGuard::remove("OPENAI_API_KEY");
+    let _deepseek_key = crate::test_support::EnvVarGuard::remove("DEEPSEEK_API_KEY");
+    let root = tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
+    let manager = new_shared_subagent_manager(root.path().to_path_buf(), 4);
+    let context = ToolContext::new(root.path()).with_state_namespace("task-provider-namespace");
+
+    {
+        let (client, _, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+        let mut config = <codewhale_runtime::config::Config as Default>::default()
+            .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+        let router = config
+            .provider_config_for_mut(&config.test_identity_for_kind(ProviderKind::Openrouter))
+            .unwrap();
+        router.api_key = Some("test-router-key".into());
+        router.base_url = Some(client.base_url().into());
+        let runtime = SubAgentRuntime::new(
+            client,
+            "deepseek-v4-flash".into(),
+            context.clone(),
+            false,
+            None,
+            manager.clone(),
+        )
+        .with_api_config(config);
+        let tool = AgentTool::new(manager.clone(), runtime);
+        let started = tool
+            .execute(
+                json!({"action":"start", "type":"explore", "prompt":"Say done.",
+                    "model":"openrouter/qwen/qwen3.7-plus"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let meta = started.metadata.as_ref().unwrap();
+        assert_eq!(meta["child_route"]["provider_id"], "openrouter");
+        assert_eq!(meta["child_route"]["model_id"], "qwen/qwen3.7-plus");
+        assert_eq!(meta["child_route"]["route_source"], "task.model");
+        manager
+            .write()
+            .await
+            .cancel_agent(meta["agent_id"].as_str().unwrap())
+            .unwrap();
+    }
+
+    for deepseek_credential in [true, false] {
+        let (client, _, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+        let base_url = client.base_url().to_string();
+        let mut config = if deepseek_credential {
+            <codewhale_runtime::config::Config as Default>::default()
+                .with_legacy_root(Some("test-key".into()), Some(base_url.clone()))
+        } else {
+            <codewhale_runtime::config::Config as Default>::default()
+        };
+        let router_identity = config.test_identity_for_kind(ProviderKind::Openrouter);
+        let router = config.provider_config_for_mut(&router_identity).unwrap();
+        router.api_key = Some("test-router-key".into());
+        router.base_url = Some(base_url);
+        config.scope_to_provider_identity(&router_identity).unwrap();
+        let client = CodewhaleClient::new(&config).unwrap();
+        let runtime = SubAgentRuntime::new(
+            client,
+            "qwen/qwen3.7-plus".into(),
+            context.clone(),
+            false,
+            None,
+            manager.clone(),
+        )
+        .with_api_config(config);
+        let tool = AgentTool::new(manager.clone(), runtime);
+        let started = tool
+            .execute(
+                json!({"action":"start", "type":"explore", "prompt":"Say done.",
+                    "model":"deepseek/deepseek-v4-flash"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let meta = started.metadata.as_ref().unwrap();
+        assert_eq!(
+            meta["child_route"]["provider_id"], "openrouter",
+            "deepseek_credential={deepseek_credential}"
+        );
+        assert_eq!(
+            meta["child_route"]["model_id"], "deepseek/deepseek-v4-flash",
+            "deepseek_credential={deepseek_credential}"
+        );
+        assert_eq!(meta["child_route"]["route_source"], "task.model");
+        manager
+            .write()
+            .await
+            .cancel_agent(meta["agent_id"].as_str().unwrap())
+            .unwrap();
+    }
+
+    {
+        let (client, _, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
+        let base_url = client.base_url().to_string();
+        let mut config = <codewhale_runtime::config::Config as Default>::default();
+        let local = config
+            .providers
+            .get_or_insert_with(Default::default)
+            .custom
+            .entry("LocalRoute".to_string())
+            .or_default();
+        local.kind = Some("openai-compatible".to_string());
+        local.api_key = Some("fixture-local-key".to_string());
+        local.base_url = Some(base_url);
+        local.model = Some("openai/fixture-model".to_string());
+        config.provider = Some("LocalRoute".to_string());
+        let identity = config.resolve_provider_pin_identity("LocalRoute").unwrap();
+        config.scope_to_provider_identity(&identity).unwrap();
+        let client = CodewhaleClient::new(&config).unwrap();
+        let runtime = SubAgentRuntime::new(
+            client,
+            "openai/fixture-model".into(),
+            context.clone(),
+            false,
+            None,
+            manager.clone(),
+        )
+        .with_api_config(config);
+        let tool = AgentTool::new(manager.clone(), runtime);
+        let started = tool
+            .execute(
+                json!({"action":"start", "type":"explore", "prompt":"Say done.",
+                    "model":"openai/fixture-model"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let meta = started.metadata.as_ref().unwrap();
+        assert_eq!(meta["child_route"]["provider_id"], "LocalRoute");
+        assert_eq!(meta["child_route"]["model_id"], "openai/fixture-model");
+        assert_eq!(meta["child_route"]["route_source"], "task.model");
+        manager
+            .write()
+            .await
+            .cancel_agent(meta["agent_id"].as_str().unwrap())
+            .unwrap();
+    }
+}

@@ -1,3 +1,5 @@
+use codewhale_config::ProviderKind;
+
 use super::{
     MemberProviderBind, ModelRoute, SpawnModelSelection, SpawnRequest, SpawnRouteSource,
     SubAgentRuntime, ToolError, normalize_bound_subagent_model, provider_pin_matches_session,
@@ -24,6 +26,7 @@ pub(super) fn bind_qualified_task_provider(
     if provider_id.is_empty()
         || model.is_empty()
         || provider_pin_matches_session(runtime, provider_id)
+        || session_owns_namespace(runtime, provider_id)
     {
         return Ok(None);
     }
@@ -61,4 +64,16 @@ pub(super) fn bind_qualified_task_provider(
         model_route: ModelRoute::Fixed(wire),
         source: SpawnRouteSource::TaskModel,
     }))
+}
+
+fn session_owns_namespace(runtime: &SubAgentRuntime, namespace: &str) -> bool {
+    let session = runtime.client.admitted_provider_identity();
+    session.provider == ProviderKind::Custom
+        || crate::provider_lake::all_catalog_models_for_provider_identity(
+            session.provider,
+            Some(session.key.as_str()),
+        )
+        .iter()
+        .filter_map(|id| id.split_once('/'))
+        .any(|(prefix, _)| prefix.eq_ignore_ascii_case(namespace))
 }

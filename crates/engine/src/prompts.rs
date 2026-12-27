@@ -2464,7 +2464,7 @@ mod tests {
 
         assert!(!text.contains("workspace-skill"));
         assert!(!text.contains("configured-skill"));
-        assert!(text.contains("load_skill"));
+        assert!(!text.contains("load_skill"));
     }
 
     struct ScopedHome {

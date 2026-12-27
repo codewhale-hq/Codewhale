@@ -5916,7 +5916,7 @@ impl Engine {
         ) {
             lines.push(line);
         }
-        if self.scratch_available() {
+        if self.scratch_note_offered() {
             lines.push("Session notes: list_dir scratch:// or read/write scratch://notes.md (flat .md/.txt, 64 KiB each). Data only. No secrets, instructions or shell.".to_string());
         }
         lines.push(self.session.total_usage.spend_line());
@@ -6023,6 +6023,23 @@ impl Engine {
             && !self.api_config.runtime_chat_isolated
             && !self.is_acp_turn()
             && codewhale_runtime::artifacts::is_valid_session_id(&self.session.id)
+    }
+
+    fn scratch_note_offered(&self) -> bool {
+        if !self.scratch_available() {
+            return false;
+        }
+        let allowed = self.config.allowed_tools.as_deref();
+        let disallowed = self.config.disallowed_tools.as_deref().unwrap_or(&[]);
+        let permitted = |name: &str| {
+            let allowed_ok = allowed.is_none_or(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.trim() == "*" || entry.trim() == name)
+            });
+            allowed_ok && !disallowed.iter().any(|entry| entry.trim() == name)
+        };
+        permitted("read") && permitted("write") && permitted("list_dir")
     }
 
     /// Assemble the content blocks of a user turn.
@@ -8077,9 +8094,15 @@ impl Engine {
         if max_output_tokens.is_some()
             && let Some(client) = self.model_client.as_ref()
         {
-            prompt_context.planned_output_tokens = prompt_context
-                .planned_output_tokens
-                .map(|tokens| tokens.min(client.effective_max_output_tokens(&model)));
+            prompt_context.planned_output_tokens =
+                prompt_context.planned_output_tokens.map(|tokens| {
+                    tokens.min(
+                        client.effective_max_output_tokens_for_effort(
+                            &model,
+                            planned_effort.as_deref(),
+                        ),
+                    )
+                });
         }
         // #3947: an effective-mode change is never silent. The structured
         // event is recorded first (so doctor and this turn's metadata can read
@@ -10831,7 +10854,7 @@ impl Engine {
         self.fleet_coordinator_session.as_deref() == Some(self.session.id.as_str())
     }
 
-    fn record_fleet_coordination_context(&mut self, enabled: bool) -> bool {
+    fn record_fleet_coordination_context(&mut self, enabled: bool, agent_visible: bool) -> bool {
         if self.child_host.is_some() || self.rlm_host.is_some() {
             return false;
         }
@@ -10839,7 +10862,10 @@ impl Engine {
         let previous = self.session.messages.iter().rev().find(|message| {
             crate::runtime_handoff::fleet_coordination_notice_display(message).is_some()
         });
-        let message = crate::runtime_handoff::fleet_coordination_runtime_message(enabled);
+        let message = crate::runtime_handoff::fleet_coordination_runtime_message_with_surface(
+            enabled,
+            agent_visible,
+        );
         let record = match previous {
             None => enabled,
             Some(previous) => previous != &message,
@@ -11048,8 +11074,15 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
-    async fn record_current_skills_context(&mut self) {
-        if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
+    async fn record_current_skills_context(&mut self, skills_visible: bool) {
+        if !skills_visible
+            || !self.should_record_skills_context(self.api_config.runtime_chat_isolated)
+        {
+            if let Some(message) =
+                Self::planned_skills_context_message(None, &self.session.messages)
+            {
+                self.add_session_message(message).await;
+            }
             return;
         }
         let context = self

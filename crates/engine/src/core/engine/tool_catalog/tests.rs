@@ -1716,3 +1716,262 @@ fn discovery_explains_missing_tools_and_respects_the_mode_and_child_surface() {
     assert!(result.content.contains("untrusted"));
     assert!(!result.content.contains("private value"));
 }
+
+fn policy_for(
+    tools: Vec<Tool>,
+    allowed: Option<Vec<String>>,
+    denied: Option<Vec<String>>,
+    tool_mode: ToolMode,
+) -> super::ToolSurfacePolicy {
+    let always_load = HashSet::new();
+    let catalog = build_model_tool_catalog_with_surface(
+        tools,
+        Vec::new(),
+        AppMode::Agent,
+        &always_load,
+        crate::model_profile::ToolSurfaceBudget::Standard,
+    );
+    super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog),
+        AppMode::Agent,
+        &always_load,
+        false,
+        allowed,
+        denied,
+        None,
+        tool_mode,
+    )
+}
+
+fn active_names(policy: &super::ToolSurfacePolicy) -> Vec<String> {
+    policy
+        .active
+        .as_ref()
+        .map(|tools| tools.iter().map(|tool| tool.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn every_discovery_surface_keeps_a_callable_internal_entry_point() {
+    let mut deferred = tool("deferred_report");
+    deferred.defer_loading = Some(true);
+    let tools = || {
+        vec![
+            tool("read"),
+            tool("write"),
+            tool("bash"),
+            tool("agent"),
+            deferred.clone(),
+        ]
+    };
+
+    let direct = policy_for(tools(), None, None, ToolMode::Direct);
+    let direct_active = active_names(&direct);
+    assert!(direct_active.iter().any(|name| name == "tool_search"));
+    assert!(!direct_active.iter().any(|name| name == "execute_tools"));
+    assert!(
+        direct
+            .catalog
+            .iter()
+            .any(|entry| entry.name == "execute_tools" && entry.defer_loading == Some(true))
+    );
+    assert!(
+        direct
+            .catalog
+            .iter()
+            .any(|entry| entry.name == "deferred_report")
+    );
+
+    let code = policy_for(tools(), None, None, ToolMode::CodeMode);
+    let code_active = active_names(&code);
+    assert!(code_active.iter().any(|name| name == "execute_tools"));
+    assert!(!code.catalog.iter().any(|entry| entry.name == "tool_search"));
+    assert!(
+        code.catalog
+            .iter()
+            .any(|entry| entry.name == "deferred_report")
+    );
+}
+
+#[test]
+fn allowed_tools_keep_their_discovery_entry_point_and_denied_tools_stay_inaccessible() {
+    let tools = || {
+        vec![
+            tool("read"),
+            tool("bash"),
+            tool("deferred_report"),
+            tool("denied_report"),
+        ]
+    };
+
+    let execute_only = policy_for(
+        tools(),
+        Some(vec!["execute_tools".to_string()]),
+        None,
+        ToolMode::Direct,
+    );
+    assert_eq!(
+        active_names(&execute_only),
+        vec!["execute_tools".to_string()]
+    );
+    assert!(
+        execute_only
+            .catalog
+            .iter()
+            .all(|entry| entry.name != "tool_search")
+    );
+
+    let search_only = policy_for(
+        tools(),
+        Some(vec!["tool_search".to_string()]),
+        None,
+        ToolMode::Direct,
+    );
+    assert_eq!(active_names(&search_only), vec!["tool_search".to_string()]);
+    assert!(
+        search_only
+            .catalog
+            .iter()
+            .all(|entry| entry.name != "execute_tools")
+    );
+
+    let read_only = policy_for(
+        tools(),
+        Some(vec!["read".to_string()]),
+        None,
+        ToolMode::Direct,
+    );
+    assert_eq!(active_names(&read_only), vec!["read".to_string()]);
+
+    let no_tools = policy_for(tools(), Some(Vec::new()), None, ToolMode::Direct);
+    assert!(no_tools.active.is_none(), "--no-tools sends no tools field");
+    assert!(no_tools.catalog.is_empty());
+
+    let denied = policy_for(
+        tools(),
+        None,
+        Some(vec!["denied_report".to_string()]),
+        ToolMode::Direct,
+    );
+    assert!(
+        denied
+            .catalog
+            .iter()
+            .all(|entry| entry.name != "denied_report"),
+        "a denied tool must leave the catalog and discovery index"
+    );
+    assert!(
+        active_names(&denied)
+            .iter()
+            .any(|name| name == "tool_search")
+    );
+}
+
+#[test]
+fn permitted_deferred_tool_is_discovered_activated_and_returned_for_next_step() {
+    let mut report = tool("deferred_report");
+    report.description = "Summarize deferred quarterly reports".to_string();
+    report.defer_loading = Some(true);
+    let denied = tool("denied_report");
+    let policy = policy_for(
+        vec![tool("read"), report, denied],
+        None,
+        Some(vec!["denied_report".to_string()]),
+        ToolMode::Direct,
+    );
+    let catalog = policy.catalog.clone();
+    let mut active: HashSet<String> = active_names(&policy).into_iter().collect();
+    let mut cache = ToolActivationCache::default();
+    let result = execute_tool_search_with_cache(
+        codewhale_tools::names::TOOL_SEARCH_NAME,
+        &json!({"query": "deferred quarterly report", "match": "bm25"}),
+        &catalog,
+        &mut active,
+        &mut cache,
+    )
+    .expect("permitted deferred tool is discoverable");
+    let references = result.metadata.expect("search metadata")["tool_references"].clone();
+    assert_eq!(references, json!(["deferred_report"]));
+    let next = super::active_tools_for_request(&catalog, &active, false).expect("next tools");
+    assert!(next.iter().any(|entry| entry.name == "deferred_report"));
+    assert!(next.iter().all(|entry| entry.name != "denied_report"));
+}
+
+#[test]
+fn compact_surface_compacts_oversized_schema_detail_and_keeps_discovery_paths() {
+    let mut agent = tool("agent");
+    agent.description = "A detailed delegation tool. ".repeat(120);
+    agent.input_schema = json!({
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["start", "status", "cancel"],
+                "description": "Very long action guidance. ".repeat(120)
+            },
+            "prompt": {
+                "type": "string",
+                "description": "Long prompt guidance. ".repeat(120)
+            }
+        },
+        "required": ["action"]
+    });
+    let before = serde_json::to_string(&agent).unwrap().len();
+    let catalog = build_model_tool_catalog_with_surface(
+        vec![tool("read"), agent, tool("deferred_report")],
+        Vec::new(),
+        AppMode::Agent,
+        &HashSet::new(),
+        crate::model_profile::ToolSurfaceBudget::Compact,
+    );
+    let compacted = catalog.iter().find(|entry| entry.name == "agent").unwrap();
+    let after = serde_json::to_string(compacted).unwrap().len();
+    assert!(after < before / 2, "before={before}, after={after}");
+    assert_eq!(compacted.input_schema["required"], json!(["action"]));
+    assert_eq!(
+        compacted.input_schema["properties"]["action"]["enum"],
+        json!(["start", "status", "cancel"])
+    );
+
+    let policy = super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog.clone()),
+        AppMode::Agent,
+        &HashSet::new(),
+        false,
+        None,
+        None,
+        None,
+        ToolMode::Direct,
+    );
+    assert!(
+        active_names(&policy)
+            .iter()
+            .any(|name| name == "tool_search")
+    );
+    assert!(
+        policy
+            .catalog
+            .iter()
+            .any(|entry| entry.name == "deferred_report")
+    );
+
+    let mut code_catalog = vec![
+        crate::tools::codemode::execute_tools_tool_definition(),
+        tool("deferred_report"),
+    ];
+    super::ensure_advanced_tooling(
+        &mut code_catalog,
+        AppMode::Agent,
+        &HashSet::new(),
+        ToolMode::CodeMode,
+    );
+    super::settle_discovery_surface(&mut code_catalog, false, false);
+    assert!(
+        code_catalog
+            .iter()
+            .any(|entry| entry.name == "execute_tools")
+    );
+    assert!(code_catalog.iter().all(|entry| entry.name != "tool_search"));
+}
