@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "f792b3a86fc26f96e33f11c5295ad1f2c07466ccde23053b64732aebe7079840"
+    "sha256": "7118dfc3fdca049083ce511e3465e238aa5ce0d1c621b80b562d4b02513abe6f"
   },
   "features": [
     {
@@ -527,7 +527,7 @@
     {
       "id": "terminal-discovery",
       "name": "What Codewhale can do",
-      "summary": "The launch screen and /help show what Codewhale can do, with examples that fill the prompt and never send it.",
+      "summary": "The launch screen and /help show commands including /provider, /view, /role and /rc. Selecting one fills the prompt without sending it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1449,7 +1449,7 @@
     {
       "id": "mistral-vibe-sign-in",
       "name": "Sign in with Mistral Vibe",
-      "summary": "Choose the installed Vibe agent or a Mistral API key in /connect mistral.",
+      "summary": "Search for Vibe during setup or open /connect mistral to choose the installed Vibe agent or a Mistral API key.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

@@ -431,7 +431,7 @@ owner = "crates/engine/src/core/engine/turn_loop/continuation.rs"
 [[feature]]
 id = "terminal-discovery"
 name = "What Codewhale can do"
-summary = "The launch screen and /help show what Codewhale can do, with examples that fill the prompt and never send it."
+summary = "The launch screen and /help show commands including /provider, /view, /role and /rc. Selecting one fills the prompt without sending it."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -1069,7 +1069,7 @@ owner = ".github/workflows/release-artifacts.yml"
 [[feature]]
 id = "mistral-vibe-sign-in"
 name = "Sign in with Mistral Vibe"
-summary = "Choose the installed Vibe agent or a Mistral API key in /connect mistral."
+summary = "Search for Vibe during setup or open /connect mistral to choose the installed Vibe agent or a Mistral API key."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
