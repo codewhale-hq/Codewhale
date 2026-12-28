@@ -161,6 +161,14 @@ tokio::task_local! {
     pub(crate) static OPENCODE_CONVERSATION: String;
 }
 
+/// Command Code's provider API rejects inference requests without a
+/// `CommandCode-Session-Id` header carrying one stable value per
+/// conversation. The bundled route is the `command-code` descriptor; a
+/// custom route pointing at the same host needs the header too.
+pub(crate) fn is_command_code_route(identity_key: &str, base_url: &str) -> bool {
+    identity_key == "command-code" || base_url.contains("api.commandcode.ai")
+}
+
 pub(crate) fn opencode_conversation_key(session: &str, child: Option<&str>) -> String {
     let key = serde_json::to_vec(&(session, child)).expect("strings serialize to JSON");
     codewhale_runtime::hashing::sha256_hex(key)
@@ -259,6 +267,7 @@ pub struct CodewhaleClient {
     claude_org: Option<Arc<claude_org::ClaudeOrgAuth>>,
     session_provider_keys_only: bool,
     automatic_opencode_session: Option<String>,
+    automatic_command_code_session: Option<String>,
     /// Exact configured credential values removed from model-bound tool
     /// results. Structural redaction handles config/JSON assignments, while
     /// this list closes the gap for bare provider tokens with no recognizable
@@ -569,6 +578,7 @@ impl Clone for CodewhaleClient {
             claude_org: self.claude_org.clone(),
             session_provider_keys_only: self.session_provider_keys_only,
             automatic_opencode_session: self.automatic_opencode_session.clone(),
+            automatic_command_code_session: self.automatic_command_code_session.clone(),
             model_bound_secret_values: Arc::clone(&self.model_bound_secret_values),
             catalog_error_secret_values: Arc::clone(&self.catalog_error_secret_values),
             model_bound_masking: self.model_bound_masking,
@@ -1990,6 +2000,17 @@ impl CodewhaleClient {
         if let Some(session) = &automatic_opencode_session {
             http_headers.insert("x-opencode-session".to_owned(), session.clone());
         }
+        let needs_command_code_session =
+            is_command_code_route(admitted_identity.key.as_str(), &base_url)
+                && !http_headers.iter().any(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case("commandcode-session-id")
+                        && !value.trim().is_empty()
+                });
+        let automatic_command_code_session =
+            needs_command_code_session.then(|| uuid::Uuid::new_v4().to_string());
+        if let Some(session) = &automatic_command_code_session {
+            http_headers.insert("CommandCode-Session-Id".to_owned(), session.clone());
+        }
         let auth_mode = config.auth_mode_for_provider(&admitted_identity);
         let claude_org = if api_provider == ProviderKind::Anthropic
             && api_key_source == codewhale_config::credentials::CLAUDE_ORG_KEY_SOURCE
@@ -2148,6 +2169,7 @@ impl CodewhaleClient {
             claude_org,
             session_provider_keys_only: config.session_provider_keys_only,
             automatic_opencode_session,
+            automatic_command_code_session,
             model_bound_secret_values,
             catalog_error_secret_values,
             model_bound_masking,
@@ -2645,6 +2667,13 @@ impl CodewhaleClient {
             rebound
                 .automatic_opencode_session
                 .clone_from(&self.automatic_opencode_session);
+        }
+        if rebound.automatic_command_code_session.is_some()
+            && self.automatic_command_code_session.is_some()
+        {
+            rebound
+                .automatic_command_code_session
+                .clone_from(&self.automatic_command_code_session);
         }
         rebound.route_limits = candidate_limits;
         rebound.context_window = context_window;
@@ -5017,6 +5046,18 @@ impl CodewhaleClient {
                 .try_with(Clone::clone)
                 .unwrap_or_else(|_| fallback.clone());
             request.header("x-opencode-session", session)
+        } else {
+            request
+        };
+        let request = if let Some(fallback) = &self.automatic_command_code_session
+            && matches!(operation, crate::llm_client::RetryOperation::Inference)
+        {
+            // One stable value per conversation: the conversation-scoped key
+            // when the caller set one, otherwise this client's fallback.
+            let session = OPENCODE_CONVERSATION
+                .try_with(Clone::clone)
+                .unwrap_or_else(|_| fallback.clone());
+            request.header("CommandCode-Session-Id", session)
         } else {
             request
         };
@@ -9115,5 +9156,38 @@ mod deepseek_output_ceiling_tests {
             assert_eq!(admitted, expected, "admission requested={requested:?}");
             assert_eq!(outbound, expected, "outbound requested={requested:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod command_code_route_tests {
+    use super::is_command_code_route;
+
+    #[test]
+    fn bundled_descriptor_route_matches() {
+        assert!(is_command_code_route(
+            "command-code",
+            "https://api.commandcode.ai/provider/v1"
+        ));
+    }
+
+    #[test]
+    fn custom_route_to_command_code_host_matches() {
+        assert!(is_command_code_route(
+            "my-gateway",
+            "https://api.commandcode.ai/provider/v1"
+        ));
+    }
+
+    #[test]
+    fn other_routes_do_not_match() {
+        assert!(!is_command_code_route(
+            "deepseek",
+            "https://api.deepseek.com"
+        ));
+        assert!(!is_command_code_route(
+            "opencode-go",
+            "https://opencode.ai/zen/go/v1"
+        ));
     }
 }
