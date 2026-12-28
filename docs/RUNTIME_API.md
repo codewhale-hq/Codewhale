@@ -1285,7 +1285,9 @@ as quoted third-party text inside a directional isolate (such as `<bdi>`) beside
   read-only peek instead of the full transcript). The full response carries
   `turn_outcomes` when a turn ended `Failed`: `{ status, error, ended_at,
   after_message_count }` per failure, oldest first, bounded to 64, with the
-  error text the transcript showed and secrets redacted
+  error text the transcript showed and secrets redacted. The full detail also
+  carries the saved `session_role` when one was set, and omits it for a
+  session without a role
 - `PATCH /v1/sessions/{id}` (`{ "title"?: string, "archived"?: bool }`)
 - `DELETE /v1/sessions/{id}`
 - `POST /v1/sessions/{id}/resume-thread` returns the open thread that already
@@ -1776,6 +1778,32 @@ Refusals carry `error.code`:
 | `mode_unavailable` | `424` | The row is listed with `available: false`; the message is its `reason`. |
 | `mode_locked` | `409` | The thread already has a turn, so its mode cannot change. |
 | `mode_not_supported_with_executor` | `400` | `agent_preset` with `executor` (another vendor's agent). |
+
+### Session roles
+
+`GET /v1/roles` lists the session roles a client can offer in this workspace:
+every `<id>.md` role file and `<id>.toml` agent profile the workspace and
+`$CODEWHALE_HOME` resolve, in source-precedence order. Each row carries the
+resolved role (`id`, `display_name`, `text`, `source_path`, `sha256`) plus
+`scope` (`workspace` or `personal`) and `kind` (`role` or `agent_profile`).
+A candidate file that cannot be used is skipped and reported in `warnings`
+rather than failing the listing. `GET /v1/roles/{id}` resolves one role by id:
+`404` for an unknown id, `400` for an invalid id or an unusable file. A
+thread's `role` / `role_text` fields (see [session roles](SESSION_ROLES.md))
+accept any id the listing returns; a role with no file can still be sent as
+`role_text`. Advertised as `capabilities.session_roles` on
+`GET /v1/runtime/info`.
+
+`PUT /v1/roles/{id}` creates or replaces the Markdown role file
+`<id>.md`: `{ "text": "...", "scope": "workspace" | "personal" }`, with
+`scope` defaulting to `workspace`. A `workspace` role is written to
+`<workspace>/.codewhale/roles/<id>.md` through the same confinement a read
+enforces (a link at any level below the workspace is refused); a `personal`
+role is written to `$CODEWHALE_HOME/roles/<id>.md` and never replaces a link.
+The id grammar and 4,096-byte text ceiling are the same as for reads; refused
+requests write nothing. Agent profiles (`.toml`) are not editable through
+this route. `DELETE /v1/roles/{id}?scope=workspace|personal` removes the
+Markdown role file in that scope (`204`, or `404` when no such file exists).
 
 ### Read markers
 
@@ -2692,6 +2720,9 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
 - `GET /v1/workspace/files?path=<dir>&limit=<1-2000>`, `GET /v1/workspace/files/read?path=<file>&offset=&limit=`
   and `PUT /v1/workspace/files` (see workspace files and session artifacts above)
 - `GET /v1/modes` (see Conversation modes)
+- `GET /v1/roles` and `GET /v1/roles/{id}` — session roles this workspace and
+  `$CODEWHALE_HOME` resolve; `PUT` / `DELETE /v1/roles/{id}` create, replace or
+  remove their Markdown files (see Session roles)
 - `GET /v1/skills`
 - `GET /v1/skills/{name}` — one skill's routing metadata (`source`,
   `invocation`, `aliases`, `bundled_tier`, `enabled`) plus its full

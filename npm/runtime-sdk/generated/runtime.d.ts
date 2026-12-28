@@ -108,6 +108,7 @@ export type RuntimeCapabilities = {
   fleet_local_target: boolean
   fleet_worker_thread_executor: boolean
   thread_goals: boolean
+  session_roles: boolean
   memory: boolean
   mcp_server_management: boolean
   skill_lifecycle: boolean

@@ -219,6 +219,13 @@ pub struct RuntimeCapabilities {
     /// lifecycle actions are available.
     #[serde(default)]
     pub thread_goals: bool,
+    /// `GET /v1/roles` lists the session roles a workspace and the personal
+    /// folders resolve, `GET /v1/roles/{id}` resolves one, and `PUT` /
+    /// `DELETE /v1/roles/{id}` create, replace or remove a Markdown role file.
+    /// Thread records accept `role` / `role_text` at creation and before the
+    /// first turn.
+    #[serde(default)]
+    pub session_roles: bool,
     /// `GET /v1/memory` and `GET /v1/memory/{id}` are available for
     /// bounded inspection of the native memory store.  `POST /v1/memory`
     /// and `DELETE /v1/memory` are also available (auth-gated via the
@@ -632,6 +639,7 @@ mod tests {
             fleet_local_target: true,
             fleet_worker_thread_executor: true,
             thread_goals: true,
+            session_roles: true,
             memory: true,
             mcp_server_management: false,
             skill_lifecycle: false,

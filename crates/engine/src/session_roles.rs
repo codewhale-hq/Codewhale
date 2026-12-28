@@ -90,6 +90,38 @@ fn escape_envelope_tags(text: &str) -> String {
     out
 }
 
+/// Where a listed role came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleScope {
+    Workspace,
+    Personal,
+}
+
+/// Which kind of file supplied a listed role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleKind {
+    Role,
+    AgentProfile,
+}
+
+/// One role a workspace resolves, with where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRoleEntry {
+    #[serde(flatten)]
+    pub role: SessionRole,
+    pub scope: RoleScope,
+    pub kind: RoleKind,
+}
+
+/// Every role a workspace resolves, plus files that could not be used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionRoleListing {
+    pub roles: Vec<SessionRoleEntry>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RoleRefusal {
     #[error(
@@ -112,6 +144,25 @@ pub enum RoleRefusal {
         "a session role cannot be combined with another agent; give that agent its own instructions"
     )]
     WithExecutor,
+}
+
+/// A refusal to write or delete a role file.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RoleWriteRefusal {
+    #[error(
+        "role id must be 1-{MAX_ROLE_ID_CHARS} characters of [A-Za-z0-9._-] and start with a letter or digit"
+    )]
+    InvalidId,
+    #[error("role text is empty")]
+    Empty,
+    #[error("role text exceeds the {MAX_ROLE_BYTES}-byte limit")]
+    TooLarge,
+    #[error(
+        "cannot write role `{id}`: its folder or file must be a plain regular file (links are refused)"
+    )]
+    Unwritable { id: String },
+    #[error("no role file `{id}.md` exists in the selected scope")]
+    NotFound { id: String },
 }
 
 #[must_use]
@@ -209,6 +260,13 @@ fn role_sources(id: &str, workspace: &Path, project_profiles: bool) -> Vec<RoleS
 /// The first existing source wins. An existing file that cannot be read or
 /// parsed refuses instead of silently falling through to a broader scope.
 fn resolve(id: &str, workspace: &Path) -> Result<SessionRole, RoleRefusal> {
+    resolve_with_source(id, workspace).map(|(role, _)| role)
+}
+
+fn resolve_with_source(
+    id: &str,
+    workspace: &Path,
+) -> Result<(SessionRole, RoleSource), RoleRefusal> {
     let id = id.trim();
     if !valid_id(id) {
         return Err(RoleRefusal::InvalidId);
@@ -218,13 +276,247 @@ fn resolve(id: &str, workspace: &Path) -> Result<SessionRole, RoleRefusal> {
         let Some(raw) = read_role_source(&source, workspace, id)? else {
             continue;
         };
-        return if source.agent_profile {
-            parse_agent_profile(&raw, source.path, id)
+        let role = if source.agent_profile {
+            parse_agent_profile(&raw, source.path.clone(), id)?
         } else {
-            finish(id, &raw, Some(source.path))
+            finish(id, &raw, Some(source.path.clone()))?
         };
+        return Ok((role, source));
     }
     Err(RoleRefusal::UnknownRole { id: id.to_string() })
+}
+
+/// Resolve `id` and report where its text came from.
+pub fn resolve_entry(id: &str, workspace: &Path) -> Result<SessionRoleEntry, RoleRefusal> {
+    let (role, source) = resolve_with_source(id, workspace)?;
+    Ok(SessionRoleEntry {
+        role,
+        scope: if source.workspace {
+            RoleScope::Workspace
+        } else {
+            RoleScope::Personal
+        },
+        kind: if source.agent_profile {
+            RoleKind::AgentProfile
+        } else {
+            RoleKind::Role
+        },
+    })
+}
+
+/// Scan one directory for `<id>.md` or `<id>.toml` candidates.
+fn candidate_ids(dir: &Path, extension: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let stem = name.strip_suffix(extension)?;
+            valid_id(stem).then(|| stem.to_string())
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// A workspace folder is repository content: a link at any level is refused,
+/// the same rule [`resolve`] applies when it opens a file there.
+fn workspace_dir_is_confined(workspace: &Path, relative: &str) -> bool {
+    let mut path = workspace.to_path_buf();
+    for part in relative.split('/') {
+        path.push(part);
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !metadata.is_dir()
+            || codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Every role a workspace and the personal folders resolve, in source order.
+///
+/// A candidate file that cannot be used is skipped and reported in `warnings`
+/// instead of failing the listing.
+pub fn list(workspace: &Path) -> SessionRoleListing {
+    let project_profiles = crate::fleet::roster::project_agent_profiles_enabled();
+    let home = codewhale_config::codewhale_home().ok();
+    let mut candidates: Vec<String> = Vec::new();
+    let push = |dir: &Path, extension: &str, candidates: &mut Vec<String>| {
+        for id in candidate_ids(dir, extension) {
+            if !candidates.contains(&id) {
+                candidates.push(id);
+            }
+        }
+    };
+    if workspace_dir_is_confined(workspace, WORKSPACE_ROLE_DIR) {
+        push(&workspace.join(WORKSPACE_ROLE_DIR), ".md", &mut candidates);
+    }
+    if project_profiles && workspace_dir_is_confined(workspace, WORKSPACE_AGENT_PROFILE_DIR) {
+        push(
+            &workspace.join(WORKSPACE_AGENT_PROFILE_DIR),
+            ".toml",
+            &mut candidates,
+        );
+    }
+    if let Some(home) = home.as_deref() {
+        push(&home.join(PERSONAL_ROLE_DIR), ".md", &mut candidates);
+        push(&home.join(PERSONAL_AGENT_DIR), ".toml", &mut candidates);
+    }
+    let mut listing = SessionRoleListing::default();
+    for id in candidates {
+        match resolve_entry(&id, workspace) {
+            Ok(entry) => listing.roles.push(entry),
+            Err(refusal) => listing
+                .warnings
+                .push(format!("ignored role `{id}`: {refusal}")),
+        }
+    }
+    listing
+}
+
+fn write_temporary_sibling(dir: &Path, id: &str, contents: &str) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = dir.join(format!(
+        ".{id}.md.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, contents.as_bytes())?;
+    Ok(path)
+}
+
+/// Create or replace the Markdown role file `<id>.md` for `scope`.
+///
+/// The text is trimmed and bounded like a role read. A workspace role is
+/// written through the same confinement a read enforces (a link at any level
+/// below the workspace is refused); a personal role never replaces a link or
+/// another kind of file. Returns the saved role entry.
+pub fn write_role(
+    workspace: &Path,
+    scope: RoleScope,
+    id: &str,
+    text: &str,
+) -> Result<SessionRoleEntry, RoleWriteRefusal> {
+    let id = id.trim();
+    if !valid_id(id) {
+        return Err(RoleWriteRefusal::InvalidId);
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(RoleWriteRefusal::Empty);
+    }
+    if text.len() > MAX_ROLE_BYTES {
+        return Err(RoleWriteRefusal::TooLarge);
+    }
+    let contents = format!("{text}\n");
+    let unwritable = || RoleWriteRefusal::Unwritable { id: id.to_string() };
+    let source_path = match scope {
+        RoleScope::Workspace => {
+            let relative = Path::new(WORKSPACE_ROLE_DIR).join(format!("{id}.md"));
+            let file =
+                codewhale_util::files::WorkspaceFile::open_shared(workspace, &relative, true)
+                    .map_err(|_| unwritable())?;
+            file.replace(contents.as_bytes())
+                .map_err(|_| unwritable())?;
+            workspace.join(relative)
+        }
+        RoleScope::Personal => {
+            let home = codewhale_config::codewhale_home().map_err(|_| unwritable())?;
+            let dir = home.join(PERSONAL_ROLE_DIR);
+            let path = dir.join(format!("{id}.md"));
+            let replaceable = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    metadata.is_file()
+                        && !codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
+            if !replaceable {
+                return Err(unwritable());
+            }
+            std::fs::create_dir_all(&dir).map_err(|_| unwritable())?;
+            let temporary =
+                write_temporary_sibling(&dir, id, &contents).map_err(|_| unwritable())?;
+            if std::fs::rename(&temporary, &path).is_err() {
+                let _ = std::fs::remove_file(&temporary);
+                return Err(unwritable());
+            }
+            path
+        }
+    };
+    let role = finish(id, text, Some(source_path)).map_err(|refusal| match refusal {
+        RoleRefusal::Empty => RoleWriteRefusal::Empty,
+        RoleRefusal::TooLarge => RoleWriteRefusal::TooLarge,
+        _ => unwritable(),
+    })?;
+    Ok(SessionRoleEntry {
+        role,
+        scope,
+        kind: RoleKind::Role,
+    })
+}
+
+/// Remove the Markdown role file `<id>.md` from `scope`. Agent profiles
+/// (`.toml`) are never touched.
+pub fn delete_role(workspace: &Path, scope: RoleScope, id: &str) -> Result<(), RoleWriteRefusal> {
+    let id = id.trim();
+    if !valid_id(id) {
+        return Err(RoleWriteRefusal::InvalidId);
+    }
+    let unwritable = || RoleWriteRefusal::Unwritable { id: id.to_string() };
+    let not_found = || RoleWriteRefusal::NotFound { id: id.to_string() };
+    match scope {
+        RoleScope::Workspace => {
+            // The workspace chain is repository content: a link at any level
+            // (or a missing folder) means there is no plain role file to
+            // remove here. The metadata check keeps the unlink to this file.
+            if !workspace_dir_is_confined(workspace, WORKSPACE_ROLE_DIR) {
+                return Err(not_found());
+            }
+            let path = workspace.join(WORKSPACE_ROLE_DIR).join(format!("{id}.md"));
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(not_found());
+                }
+                Err(_) => return Err(unwritable()),
+            };
+            if !metadata.is_file()
+                || codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+            {
+                return Err(unwritable());
+            }
+            std::fs::remove_file(&path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    not_found()
+                } else {
+                    unwritable()
+                }
+            })
+        }
+        RoleScope::Personal => {
+            let home = codewhale_config::codewhale_home().map_err(|_| unwritable())?;
+            let path = home.join(PERSONAL_ROLE_DIR).join(format!("{id}.md"));
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {
+                    std::fs::remove_file(&path).map_err(|_| unwritable())
+                }
+                Ok(_) => Err(unwritable()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(not_found()),
+                Err(_) => Err(unwritable()),
+            }
+        }
+    }
 }
 
 /// [`resolve`] on a blocking thread, for callers on an async worker.
@@ -625,5 +917,300 @@ mod tests {
             resolve("empty", dir.path()).unwrap_err(),
             RoleRefusal::Empty
         ));
+    }
+
+    #[test]
+    fn list_reports_workspace_and_personal_roles_with_their_source() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+        let roles = workspace.path().join(WORKSPACE_ROLE_DIR);
+        std::fs::create_dir_all(&roles).expect("roles dir");
+        std::fs::write(
+            roles.join("reviewer.md"),
+            "# Code Reviewer\nRead diffs only.",
+        )
+        .expect("role");
+        let agents = workspace.path().join(WORKSPACE_AGENT_PROFILE_DIR);
+        std::fs::create_dir_all(&agents).expect("agents dir");
+        std::fs::write(
+            agents.join("planner.toml"),
+            "display_name = \"Planner\"\npersona = \"Plan the work.\"\n",
+        )
+        .expect("profile");
+        let personal = home.path().join(PERSONAL_ROLE_DIR);
+        std::fs::create_dir_all(&personal).expect("personal roles");
+        std::fs::write(personal.join("writer.md"), "# Writer\nWrite clearly.")
+            .expect("personal role");
+        std::fs::write(
+            personal.join("reviewer.md"),
+            "Shadowed by the workspace role.",
+        )
+        .expect("shadowed role");
+
+        let listing = list(workspace.path());
+        assert!(listing.warnings.is_empty(), "{:?}", listing.warnings);
+        let summary: Vec<(&str, RoleScope, RoleKind)> = listing
+            .roles
+            .iter()
+            .map(|entry| (entry.role.id.as_str(), entry.scope, entry.kind))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("reviewer", RoleScope::Workspace, RoleKind::Role),
+                ("planner", RoleScope::Workspace, RoleKind::AgentProfile),
+                ("writer", RoleScope::Personal, RoleKind::Role),
+            ]
+        );
+        let reviewer = &listing.roles[0];
+        assert_eq!(reviewer.role.display_name.as_deref(), Some("Code Reviewer"));
+        assert_eq!(reviewer.role.text, "# Code Reviewer\nRead diffs only.");
+        assert!(
+            reviewer
+                .role
+                .source_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with(".codewhale/roles/reviewer.md"))
+        );
+        assert_eq!(
+            listing.roles[1].role.display_name.as_deref(),
+            Some("Planner")
+        );
+    }
+
+    #[test]
+    fn list_reports_unusable_role_files_as_warnings() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+        let roles = workspace.path().join(WORKSPACE_ROLE_DIR);
+        std::fs::create_dir_all(&roles).expect("roles dir");
+        std::fs::write(roles.join("big.md"), "x".repeat(MAX_ROLE_BYTES + 1)).expect("big role");
+
+        let listing = list(workspace.path());
+        assert!(listing.roles.is_empty());
+        assert!(
+            listing
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("big")),
+            "{:?}",
+            listing.warnings
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_does_not_follow_a_linked_workspace_role_directory() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("reviewer.md"), "Outside text.").expect("role");
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join(".codewhale")).expect("state dir");
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join(WORKSPACE_ROLE_DIR))
+            .expect("link");
+
+        let listing = list(workspace.path());
+        assert!(listing.roles.is_empty(), "{:?}", listing.roles);
+    }
+
+    #[test]
+    fn write_role_creates_and_replaces_a_workspace_role_file() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+
+        let entry = write_role(
+            workspace.path(),
+            RoleScope::Workspace,
+            "reviewer",
+            "# Code Reviewer\nRead diffs only.",
+        )
+        .expect("write");
+        assert_eq!(entry.scope, RoleScope::Workspace);
+        assert_eq!(entry.kind, RoleKind::Role);
+        assert_eq!(entry.role.display_name.as_deref(), Some("Code Reviewer"));
+        let path = workspace
+            .path()
+            .join(WORKSPACE_ROLE_DIR)
+            .join("reviewer.md");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("role file"),
+            "# Code Reviewer\nRead diffs only.\n"
+        );
+        assert!(resolve("reviewer", workspace.path()).is_ok());
+
+        let replaced = write_role(
+            workspace.path(),
+            RoleScope::Workspace,
+            "reviewer",
+            "# Updated\nNew text.",
+        )
+        .expect("replace");
+        assert_eq!(replaced.role.text, "# Updated\nNew text.");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("role file"),
+            "# Updated\nNew text.\n"
+        );
+    }
+
+    #[test]
+    fn write_role_writes_personal_scope_under_the_home() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+
+        let entry = write_role(
+            workspace.path(),
+            RoleScope::Personal,
+            "planner",
+            "# Planner\nPlan the work.",
+        )
+        .expect("write personal");
+        assert_eq!(entry.scope, RoleScope::Personal);
+        assert_eq!(entry.kind, RoleKind::Role);
+        let path = home.path().join(PERSONAL_ROLE_DIR).join("planner.md");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("personal role file"),
+            "# Planner\nPlan the work.\n"
+        );
+        let listing = list(workspace.path());
+        let planner = listing
+            .roles
+            .iter()
+            .find(|role| role.role.id == "planner")
+            .expect("listed personal role");
+        assert_eq!(planner.scope, RoleScope::Personal);
+    }
+
+    #[test]
+    fn write_role_refuses_invalid_ids_and_unbounded_text() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+
+        assert!(matches!(
+            write_role(workspace.path(), RoleScope::Workspace, "bad/id", "text"),
+            Err(RoleWriteRefusal::InvalidId)
+        ));
+        assert!(matches!(
+            write_role(workspace.path(), RoleScope::Workspace, "reviewer", "   "),
+            Err(RoleWriteRefusal::Empty)
+        ));
+        assert!(matches!(
+            write_role(
+                workspace.path(),
+                RoleScope::Workspace,
+                "reviewer",
+                &"x".repeat(MAX_ROLE_BYTES + 1)
+            ),
+            Err(RoleWriteRefusal::TooLarge)
+        ));
+        assert!(!workspace.path().join(WORKSPACE_ROLE_DIR).exists());
+    }
+
+    #[test]
+    fn delete_role_removes_the_markdown_file_and_reports_a_missing_one() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+
+        write_role(
+            workspace.path(),
+            RoleScope::Workspace,
+            "reviewer",
+            "Read diffs only.",
+        )
+        .expect("write workspace");
+        delete_role(workspace.path(), RoleScope::Workspace, "reviewer").expect("delete workspace");
+        assert!(
+            !workspace
+                .path()
+                .join(WORKSPACE_ROLE_DIR)
+                .join("reviewer.md")
+                .exists()
+        );
+        assert!(matches!(
+            delete_role(workspace.path(), RoleScope::Workspace, "reviewer"),
+            Err(RoleWriteRefusal::NotFound { .. })
+        ));
+
+        write_role(
+            workspace.path(),
+            RoleScope::Personal,
+            "planner",
+            "Plan the work.",
+        )
+        .expect("write personal");
+        delete_role(workspace.path(), RoleScope::Personal, "planner").expect("delete personal");
+        assert!(
+            !home
+                .path()
+                .join(PERSONAL_ROLE_DIR)
+                .join("planner.md")
+                .exists()
+        );
+
+        // An agent profile is never removed by the role delete route.
+        let agents = workspace.path().join(WORKSPACE_AGENT_PROFILE_DIR);
+        std::fs::create_dir_all(&agents).expect("agents dir");
+        std::fs::write(agents.join("scout.toml"), "persona = \"Scout.\"\n").expect("profile");
+        assert!(matches!(
+            delete_role(workspace.path(), RoleScope::Workspace, "scout"),
+            Err(RoleWriteRefusal::NotFound { .. })
+        ));
+        assert!(agents.join("scout.toml").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_role_refuses_a_linked_workspace_folder() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let outside = tempfile::tempdir().expect("outside");
+        let workspace = tempfile::tempdir().expect("workspace");
+        std::fs::create_dir_all(workspace.path().join(".codewhale")).expect("state dir");
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join(WORKSPACE_ROLE_DIR))
+            .expect("link");
+
+        assert!(matches!(
+            write_role(workspace.path(), RoleScope::Workspace, "reviewer", "text"),
+            Err(RoleWriteRefusal::Unwritable { .. })
+        ));
+        assert!(!outside.path().join("reviewer.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_role_refuses_to_replace_a_linked_personal_role() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let workspace = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::tempdir().expect("outside");
+        let target = outside.path().join("linked.md");
+        std::fs::write(&target, "Original.").expect("target");
+        let roles_dir = home.path().join(PERSONAL_ROLE_DIR);
+        std::fs::create_dir_all(&roles_dir).expect("roles dir");
+        std::os::unix::fs::symlink(&target, roles_dir.join("linked.md")).expect("link");
+
+        assert!(matches!(
+            write_role(workspace.path(), RoleScope::Personal, "linked", "Replaced."),
+            Err(RoleWriteRefusal::Unwritable { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("target"),
+            "Original."
+        );
     }
 }
