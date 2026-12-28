@@ -573,7 +573,9 @@ The conversation keeps its current permissions, including Full Access. If a tool
 ### Known issues
 
 - On Windows, browser sign-in with ChatGPT can still fail during identity verification (#7203). The reported Paseo approval behavior remains under investigation (#6992). Check the startup permission summary before starting work.
-- Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). Windows 10 version 1607 and native Windows ARM64 still need runtime checks for this build (#7756).
+- Android support remains a [Termux preview](https://github.com/codewhale-hq/Codewhale/blob/main/docs/TERMUX.md). The full Termux workflow, Windows 10 version 1607, and native Windows ARM64 installation still need device checks (#7756).
+- Windows Terminal clipboard and Chinese input, and recovery after an interrupted Windows installer run, have limited coverage in this release. Keep a copy of your configuration before upgrading.
+- Provider checks used local test servers. A model in the catalog may still need a key, account access or a paid plan. Confirm access with your provider before starting a Fleet.
 - The stream deadline fix addresses a pending read. Other causes of long session stalls remain under investigation (#6184). By default the catalog still shortens each skill description to 120 characters (#7432).
 - Remote Control (`/rc`) requires a build the Codewhale service accepts. If the service refuses a development or older build, install the published release and try again. If a linked device is catching up, wait for the previous turn to finish syncing before sending another request.
 - When you return from any external agent, such as Mistral Vibe, Codex or Claude Agent, your next message includes your earlier Codewhale conversation, even if you changed providers. Use `/new` before sending to start without that history.
