@@ -351,7 +351,7 @@ worker 在 `.codewhale/fleet/` 下写有界的 artifact 文件，账本只记录
 
 ### 使用角色
 
-如果名册中只有一名成员符合某个角色，可以用 `worker.role` 选中该成员。内置角色包括 `smoke-runner`、`reviewer`、`builder` 和 `read-only`。要添加自定义角色，请在 `[fleet.profiles]` 中配置名册成员。旧的 `[fleet.roles]` 配置仍能解析，但不会生效。
+如果名册中只有一名成员符合某个角色，可以用 `worker.role` 选中该成员。内置角色包括 `smoke-runner`、`reviewer`、`builder` 和 `read-only`。要添加自定义角色，请在 `[fleet.profiles]` 中配置名册成员。旧的 `[fleet.roles]` 配置仍能解析，但不会生效，检测到时 Codewhale 会发出警告。
 
 ```json
 {
