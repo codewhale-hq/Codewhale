@@ -8492,6 +8492,44 @@ fn reconnecting_reads_only_the_end_of_a_long_event_log() -> Result<()> {
 }
 
 #[test]
+fn turn_completion_search_reads_back_to_the_turn_creation() -> Result<()> {
+    let store = RuntimeThreadStore::open(test_runtime_dir())?;
+    let thread_id = "thr_turn_search";
+    let old = vec![("test.event", "turn_old", 100, 100); 2_000];
+    let recent = vec![("item.delta", "turn_new", 5, 100); 2_000];
+    let created_at = Utc::now() - chrono::Duration::seconds(50);
+    let completed = |events: &[&[(&str, &str, i64, usize)]], damaged: bool| -> Result<bool> {
+        let mut encoded = write_test_event_log(&store, thread_id, &events.concat())?;
+        if damaged {
+            encoded[0] = b'!';
+            std::fs::write(store.events_path(thread_id)?, &encoded)?;
+        }
+        store.contains_turn_completed(thread_id, "turn_new", created_at)
+    };
+    let started = [("turn.started", "turn_new", 10, 0)];
+    let finished = [("turn.completed", "turn_new", 10, 0)];
+    let other_finished = [("turn.completed", "turn_old", 100, 0)];
+
+    // History from before the turn is not read.
+    assert!(!completed(
+        &[&old, &other_finished, &started, &recent],
+        true
+    )?);
+    assert!(completed(&[&old, &started, &recent, &finished], true)?);
+    assert!(completed(&[&old, &started, &finished, &recent], true)?);
+    // A completion is found even if it was recorded before the start.
+    assert!(completed(
+        &[&old, &finished, &recent, &started, &recent],
+        false
+    )?);
+    // Without a recorded start, the whole log is read.
+    assert!(!completed(&[&old, &recent], false)?);
+    assert!(completed(&[&old, &recent], true).is_err());
+    assert!(completed(&[&finished, &old, &old], false)?);
+    Ok(())
+}
+
+#[test]
 fn replay_worker_panic_is_reported_not_treated_as_complete() {
     let panicked = || -> std::thread::Result<Result<()>> {
         std::panic::catch_unwind(|| -> Result<()> { panic!("replay parser bug") })

@@ -1691,9 +1691,6 @@ enum RuntimeEventMatch {
         item_id: String,
     },
     ThreadStarted,
-    TurnCompleted {
-        turn_id: String,
-    },
     DynamicTerminal {
         turn_id: String,
         call_id: String,
@@ -5158,6 +5155,38 @@ impl RuntimeThreadStore {
         }
     }
 
+    /// Whether the log holds the turn's completion. It can only follow the
+    /// turn's creation, so the log is read back to there. A log that never
+    /// recorded the turn's start is read in full.
+    fn contains_turn_completed(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        turn_created_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let Some((mut file, committed_len)) = self.open_event_log(thread_id)? else {
+            return Ok(false);
+        };
+        let path = self.events_path(thread_id)?;
+        Self::find_from_log_end(&mut file, committed_len, |reader, offset| {
+            let mut reaches_past_creation = None;
+            let mut started = false;
+            while let Some(event) = read_complete_event(reader, &path)? {
+                reaches_past_creation.get_or_insert(event.timestamp < turn_created_at);
+                if event.turn_id.as_deref() != Some(turn_id) {
+                    continue;
+                }
+                match event.event.as_str() {
+                    "turn.completed" => return Ok(Some(true)),
+                    "turn.started" => started = true,
+                    _ => {}
+                }
+            }
+            let complete = offset == 0 || (started && reaches_past_creation == Some(true));
+            Ok(complete.then_some(false))
+        })
+    }
+
     fn contains_event(&self, thread_id: &str, expected: &RuntimeEventMatch) -> Result<bool> {
         let Some(mut reader) = self.open_event_reader(thread_id)? else {
             return Ok(false);
@@ -5177,10 +5206,6 @@ impl RuntimeThreadStore {
                             .and_then(|thread| thread.get("id"))
                             .and_then(Value::as_str)
                             == Some(thread_id)
-                }
-                RuntimeEventMatch::TurnCompleted { turn_id } => {
-                    event.event == "turn.completed"
-                        && event.turn_id.as_deref() == Some(turn_id.as_str())
                 }
                 RuntimeEventMatch::WorkerLifecycle {
                     turn_id,
