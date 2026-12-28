@@ -11,8 +11,19 @@ remains larger than the first-turn catalog so
 saved transcripts can replay and uncommon capabilities can be loaded on demand.
 The model should learn one canonical name for each common operation.
 
-Enable `web_search` in `[features]` to make `Web` and `web.run` available.
-A search returns references you can open with `web.run` in the same session.
+The `web_search` flag in `[features]` is on by default. It makes `Web` and
+`web.run` available when policy permits. You can open search references
+with `web.run` in the same session.
+
+Rust prepares search queries and parses results by default. To try the
+experimental bundled host for supported providers, keep `web_search = true`
+and set `web_search_host = true` in `[features]`. The Engine still handles
+credentials, network requests and approvals.
+
+The host requires a supported runtime. It uses Node.js (`^22.19 || >=24`)
+by default. To use Bun 1.4.0 or later, set `runtime = "bun"` in
+`[extension_host]`. The separate `extension_host` and `web_extract_host`
+flags can stay off.
 
 Implementation sources:
 

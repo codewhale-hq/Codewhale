@@ -10,6 +10,17 @@
 这样已保存的对话记录可以重放，不常见的能力也能按需加载。
 模型对每种常见操作应当只学一个规范名称。
 
+`[features]` 中的 `web_search` 开关默认开启。策略允许时，你可以使用 `Web` 和 `web.run`，
+并在同一会话中用 `web.run` 打开搜索结果中的引用。
+
+默认由 Rust 准备搜索查询并解析结果。要为受支持的提供商试用实验性的内置宿主，
+请在 `[features]` 中保留 `web_search = true`，并设置 `web_search_host = true`。
+引擎仍负责管理凭据、发送网络请求和处理审批。
+
+宿主需要受支持的运行时，默认使用 Node.js（`^22.19 || >=24`）。
+要使用 Bun 1.4.0 或更高版本，请在 `[extension_host]` 中设置 `runtime = "bun"`。
+`extension_host` 和 `web_extract_host` 两个开关均可保持关闭。
+
 实现来源：
 
 - `crates/engine/src/core/engine/tool_catalog.rs` 掌管预加载（eager）与延迟（deferred）目录。

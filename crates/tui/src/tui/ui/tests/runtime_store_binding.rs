@@ -1041,7 +1041,8 @@ async fn picker_adoption_keeps_a_store_another_document_binds_body() -> anyhow::
     let _runtime = crate::test_support::EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
     let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
     let sessions = SessionManager::default_location()?;
-    let mut config = fixture_config();
+    let mut config =
+        crate::test_support::boxed_phase(|| async { Box::new(fixture_config()) }).await;
 
     let store_dir = root.path().join("sessions/previous/runtime");
     drop(codewhale_engine::runtime_threads::RuntimeThreadStore::open(
@@ -1073,14 +1074,16 @@ async fn picker_adoption_keeps_a_store_another_document_binds_body() -> anyhow::
     sibling.metadata.runtime_store = Some(binding);
     sessions.save_session(&sibling)?;
 
-    let mut app = Box::new(create_test_app());
-    let tasks = TaskManager::start(
-        TaskManagerConfig::from_runtime(&config, root.path().into(), None, Some(1)),
-        config.clone(),
-        app.plugin_registry.clone(),
-        "picker-current",
-        None,
-    )
+    let mut app = crate::test_support::boxed_phase(|| async { Box::new(create_test_app()) }).await;
+    let tasks = crate::test_support::boxed_phase(|| {
+        TaskManager::start(
+            TaskManagerConfig::from_runtime(&config, root.path().into(), None, Some(1)),
+            config.as_ref().clone(),
+            app.plugin_registry.clone(),
+            "picker-current",
+            None,
+        )
+    })
     .await?;
     app.runtime_services.task_manager = Some(tasks.clone());
     app.current_session_id = Some("picker-current".into());

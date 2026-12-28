@@ -59,7 +59,7 @@ owner = "crates/cli/src/update/uninstall.rs"
 [[feature]]
 id = "install-cleanup"
 name = "Installation cleanup"
-summary = "doctor --all expands diagnostics; --installs lists owners, --fix recovers old copies and --restore reverses it."
+summary = "codewhale doctor --installs lists copies and owners. Use --fix to move old backups and --restore to recover them."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -131,7 +131,7 @@ owner = "crates/engine/src/tools/web_search.rs"
 [[feature]]
 id = "web-search-consent"
 name = "Third-party web search consent"
-summary = "Asks once before a search goes to a third-party search service; [search] third_party = ask, on or off."
+summary = "The search prompt lets you choose which provider receives your queries or turn off third-party search."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.5"
@@ -287,7 +287,7 @@ owner = "crates/engine/src/client/minimax_speech.rs"
 [[feature]]
 id = "speech-host"
 name = "Speech host"
-summary = "Prepares speech options, including MiniMax models and formats, in the bundled host. Rust owns credentials and files."
+summary = "The bundled host prepares voice and format options. The Engine sends the speech request and saves the audio."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"
@@ -331,7 +331,7 @@ owner = "crates/engine/src/tools/github"
 [[feature]]
 id = "web-search-host"
 name = "Web search host"
-summary = "Routes opted-in web search through the bundled Native host with the existing Rust credential and network gates."
+summary = "The bundled host prepares queries and parses results for supported services. The Engine sends requests and keeps keys."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"
@@ -412,7 +412,7 @@ owner = "crates/config/assets/provider_descriptors.json"
 [[feature]]
 id = "model-routing"
 name = "Auto model routing"
-summary = "Picks a model per turn under Auto; /router sets up the router."
+summary = "Auto chooses a model for each turn. Use /router to test a routing preset or save it to config.toml."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/CONFIGURATION.md#auto-model-routing-auto-autorouter"
@@ -451,7 +451,7 @@ owner = "crates/engine/src/models_dev_live.rs"
 [[feature]]
 id = "output-limit-answer-recovery"
 name = "Answerless output-limit recovery"
-summary = "Opt-in bounded answer retries after an output-limit stop, including Fleet, with request-scoped nudge receipts."
+summary = "Enable on_output_limit in [reasoning_only] for limited retries if the output limit leaves no answer or tool call."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.3"
@@ -498,7 +498,7 @@ owner = "crates/engine/src/fleet/placement.rs"
 [[feature]]
 id = "workflows"
 name = "Workflows"
-summary = "Checked-in .workflow.py scripts coordinate agents step by step in a pure-Rust Monty Python sandbox."
+summary = "Use /workflow run <file> to review a .workflow.py script, then /workflow confirm to start the reviewed version."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/WORKFLOW_AUTHORING.md"
@@ -629,7 +629,7 @@ owner = "crates/engine/src/tools/file/continuation.rs"
 [[feature]]
 id = "read-media"
 name = "read_media"
-summary = "Reads and preprocesses images for vision-capable models with size and privacy guards."
+summary = "Send images to a vision model. Auto and low detail use a 256 KiB budget. High detail and crops allow up to 5 MiB."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/READ_MEDIA.md"
@@ -828,7 +828,7 @@ owner = "crates/engine/src/tools/github"
 [[feature]]
 id = "web-client"
 name = "Local browser client"
-summary = "codewhale web opens the embedded browser client on 127.0.0.1 over the Runtime API."
+summary = "codewhale web opens a local browser client. Choose an answer, enter your own or skip a question when offered."
 status = "stable"
 surfaces = { web = "stable" }
 docs = "docs/WEB.md"
@@ -837,7 +837,7 @@ owner = "crates/app-server/src/runtime_web"
 [[feature]]
 id = "keybindings"
 name = "Keybindings"
-summary = "Terminal key bindings, documented from the keybinding catalog."
+summary = "Press F6 to open Agent View in the terminal and follow conversations and Fleet workers."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/KEYBINDINGS.md"
@@ -910,7 +910,7 @@ docs = "docs/VOICE_INPUT.md"
 [[feature]]
 id = "pet"
 name = "Whale view"
-summary = "/whale shows this session as a dot whale drawn locally, with replies and agents on F5; /pet is an alias."
+summary = "/whale shows session activity with a compact logo. Use /whale still to pause or resume the animation."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/tui/pet_watch"
@@ -966,7 +966,7 @@ owner = "crates/tui/src/commands/groups/config/config.rs"
 [[feature]]
 id = "claude-org-billing"
 name = "Claude organization billing"
-summary = "Link a Claude Platform organization so Anthropic bills it directly; auth_mode = \"claude-org\"."
+summary = "Link a Claude Platform organization for direct billing. Access follows your signed-in Codewhale account."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 docs = "docs/PROVIDERS.md"
@@ -1026,7 +1026,7 @@ owner = "crates/tui/src/commands/groups/session/export.rs"
 [[feature]]
 id = "live-thinking"
 name = "Live thinking"
-summary = "Model thinking shows live in the transcript, then collapses under a Thought header; /verbose shows it in full."
+summary = "Use /verbose on to see live thinking in full when available. Use /verbose off for a compact transcript."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/mod.rs"
@@ -1081,7 +1081,7 @@ owner = "Dockerfile"
 [[feature]]
 id = "termux"
 name = "Android (Termux)"
-summary = "arm64 release archive for Termux on Android."
+summary = "The arm64 Termux preview includes codewhale and codew. Release checks cover Android's 16 KiB page alignment."
 status = "experimental"
 surfaces = { tui = "preview" }
 docs = "docs/TERMUX.md"
@@ -1090,7 +1090,7 @@ owner = ".github/workflows/release-artifacts.yml"
 [[feature]]
 id = "harmonyos-native"
 name = "HarmonyOS (native)"
-summary = "Signed arm64 release archive for native HarmonyOS and OpenHarmony."
+summary = "The native arm64 archive for HarmonyOS and OpenHarmony includes a self-signed Codewhale binary."
 status = "experimental"
 surfaces = { tui = "preview" }
 docs = "docs/HarmonyOS.md"
@@ -1119,7 +1119,7 @@ owner = "crates/runtime/src/oauth.rs"
 [[feature]]
 id = "plugin-oauth-providers"
 name = "Reviewed plugin OAuth providers"
-summary = "Reviewed plugins sign in with /connect <id> and out with /disconnect; the host owns PKCE, models and approvals."
+summary = "Sign in to an enabled plugin provider with /connect <id>. Use /disconnect <id> to sign out."
 status = "experimental"
 surfaces = { tui = "preview", api = "partial", web = "none" }
 since = "0.10.1"
@@ -1209,7 +1209,7 @@ owner = "scripts/github-action/review.mjs"
 [[feature]]
 id = "telegram-agent"
 name = "Telegram agent bridge"
-summary = "Use an Engine from Telegram with durable prompt recovery, human-owned approvals and retained replies."
+summary = "Use Telegram for prompts and approvals. The person who sent the prompt can retrieve a retained reply with /status."
 status = "experimental"
 since = "0.8.53"
 surfaces = { api = "preview" }
@@ -1268,7 +1268,7 @@ owner = "crates/net/src/proxy.rs"
 [[feature]]
 id = "rate-limit-recovery"
 name = "Bounded HTTP rate-limit retries"
-summary = "Bound HTTP transport retries for 429 independently of network retries and honor provider reset minima."
+summary = "For HTTP 429, Codewhale respects the provider's minimum wait and limits both retry time and attempts."
 status = "experimental"
 surfaces = { tui = "preview", web = "partial", api = "partial" }
 owner = "crates/engine/src/llm_client/rate_limit.rs"
@@ -1277,7 +1277,7 @@ docs = "docs/rate-limit-retries.md"
 [[feature]]
 id = "custom-responses-profile"
 name = "Custom Responses profile"
-summary = "A custom provider with wire = responses can name an allowlisted responses_profile; omitted means standard."
+summary = "For a custom provider with wire = \"responses\", omit responses_profile or set it to \"standard\"."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"

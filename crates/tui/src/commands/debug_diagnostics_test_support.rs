@@ -33,7 +33,7 @@ pub(crate) use crate::test_support::SealedHome;
 /// Do not hold either test-state mutex while constructing `App`: its settings
 /// loader takes that mutex internally and the lock is not reentrant.
 pub(crate) struct DiagnosticsHarness {
-    pub(crate) app: App,
+    pub(crate) app: Box<App>,
     pub(crate) workspace: PathBuf,
     pub(crate) skills: PathBuf,
     _temp: TempDir,
@@ -57,7 +57,7 @@ impl DiagnosticsHarness {
             use_memory: false,
             ..crate::tui::test_support::test_tui_options(temp.path())
         };
-        let mut app = crate::tui::test_support::test_app_with_options(options);
+        let mut app = Box::new(crate::tui::test_support::test_app_with_options(options));
         app.api_provider = ProviderKind::Deepseek;
 
         Self {
@@ -200,12 +200,14 @@ pub(crate) fn normalize_harness_paths(
     }
     let workspace = workspace.display().to_string();
     let mut normalized = raw.to_string();
-    // Path::join adds a native separator before this slash-containing suffix.
-    // Replace the whole owned path first, including JSON-escaped Windows paths.
-    for separator in ['/', '\\'] {
+    for suffix in [
+        "/.codewhale/handoff.md",
+        r"\.codewhale\handoff.md",
+        r"\.codewhale/handoff.md",
+    ] {
         normalized = replace_path(
             &normalized,
-            &format!("{workspace}{separator}.codewhale/handoff.md"),
+            &format!("{workspace}{suffix}"),
             "<workspace>/.codewhale/handoff.md",
         );
     }
@@ -323,15 +325,17 @@ fn windows_paths_normalize_in_text_and_json_without_changing_other_data() {
     let workspace = Path::new(r"C:\Users\runner\Temp\fixture\workspace");
     let skills = Path::new(r"C:\Users\runner\Temp\fixture\skills");
     let memory = Path::new(r"C:\Users\runner\Temp\fixture\memory.md");
-    let handoff = format!("{}\\.codewhale/handoff.md", workspace.display());
-    let raw = format!(
-        "handoff [{handoff}]\n{{\"handoff\":{},\"skills\":{},\"memory\":{},\"tokens\":22,\"other\":\"C:\\\\unrelated\"}}",
-        serde_json::to_string(&handoff).unwrap(),
-        serde_json::to_string(&skills.display().to_string()).unwrap(),
-        serde_json::to_string(&memory.display().to_string()).unwrap(),
-    );
-    assert_eq!(
-        normalize_harness_paths(&raw, workspace, skills, memory),
-        "handoff [<workspace>/.codewhale/handoff.md]\n{\"handoff\":\"<workspace>/.codewhale/handoff.md\",\"skills\":\"<skills>\",\"memory\":\"<memory>\",\"tokens\":22,\"other\":\"C:\\\\unrelated\"}"
-    );
+    for suffix in [r"\.codewhale\handoff.md", r"\.codewhale/handoff.md"] {
+        let handoff = format!("{}{suffix}", workspace.display());
+        let raw = format!(
+            "handoff [{handoff}]\n{{\"handoff\":{},\"skills\":{},\"memory\":{},\"tokens\":22,\"other\":\"C:\\\\unrelated\"}}",
+            serde_json::to_string(&handoff).unwrap(),
+            serde_json::to_string(&skills.display().to_string()).unwrap(),
+            serde_json::to_string(&memory.display().to_string()).unwrap(),
+        );
+        assert_eq!(
+            normalize_harness_paths(&raw, workspace, skills, memory),
+            "handoff [<workspace>/.codewhale/handoff.md]\n{\"handoff\":\"<workspace>/.codewhale/handoff.md\",\"skills\":\"<skills>\",\"memory\":\"<memory>\",\"tokens\":22,\"other\":\"C:\\\\unrelated\"}"
+        );
+    }
 }
