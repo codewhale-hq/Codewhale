@@ -2185,18 +2185,18 @@ fn session_matches_multitoken_query(
     session: &SessionMetadata,
     branch: Option<&str>,
 ) -> bool {
-    let normalized = query.trim().to_ascii_lowercase();
+    let normalized = query.trim().to_lowercase();
     if normalized.is_empty() {
         return true;
     }
-    let title = session.title.to_ascii_lowercase();
-    let id = session.id.to_ascii_lowercase();
-    let workspace = session.workspace.display().to_string().to_ascii_lowercase();
+    let title = session.title.to_lowercase();
+    let id = session.id.to_lowercase();
+    let workspace = session.workspace.display().to_string().to_lowercase();
     let workspace_folder = session_workspace_label(session)
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    let model = session.model.to_ascii_lowercase();
-    let branch = branch.unwrap_or_default().to_ascii_lowercase();
+        .to_lowercase();
+    let model = session.model.to_lowercase();
+    let branch = branch.unwrap_or_default().to_lowercase();
     let fields = [
         title.as_str(),
         id.as_str(),

@@ -713,6 +713,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn picker_and_api_match_unicode_titles_in_either_case() {
+        let sessions = vec![
+            metadata_row("target", "Überblick Αθήνα Москва", "/repo"),
+            metadata_row("other", "Überblick", "/repo"),
+        ];
+        let mut picker = crate::tui::session_picker::SessionPickerView::new_with_sessions(
+            Path::new("/repo"),
+            codewhale_localization::Locale::En,
+            sessions.clone(),
+        );
+
+        for query in ["überblick αθήνα москва", "ÜBERBLICK ΑΘΉΝΑ МОСКВА"] {
+            picker.set_search_for_test(query);
+            assert_eq!(picker.visible_session_ids(), ["target"], "{query}");
+            assert_eq!(
+                api_ids(&sessions, &picker.view_query_for_test()),
+                ["target"],
+                "{query}"
+            );
+        }
+    }
+
     /// The API's answer for a query, as ids.
     fn api_ids(
         sessions: &[codewhale_engine::session_manager::SessionMetadata],

@@ -4516,7 +4516,7 @@ async fn list_threads_summary(
     Query(query): Query<ThreadSummaryQuery>,
 ) -> Result<Json<Vec<ThreadSummary>>, ApiError> {
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
-    let search = query.search.as_deref().map(str::to_ascii_lowercase);
+    let search = query.search.as_deref().map(str::to_lowercase);
     let thread_ids = query
         .thread_ids
         .map(|ids| {

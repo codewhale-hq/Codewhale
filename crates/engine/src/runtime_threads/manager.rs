@@ -9028,8 +9028,7 @@ impl RuntimeThreadManager {
     /// one forced `get_thread_detail` (itself a full turns+items directory
     /// walk) on every thread, including non-matches.
     pub fn thread_matches_summary_search(&self, thread: &ThreadRecord, search: &str) -> bool {
-        if thread.id.to_ascii_lowercase().contains(search)
-            || thread.model.to_ascii_lowercase().contains(search)
+        if thread.id.to_lowercase().contains(search) || thread.model.to_lowercase().contains(search)
         {
             return true;
         }
@@ -9039,13 +9038,13 @@ impl RuntimeThreadManager {
             .map(str::trim)
             .filter(|title| !title.is_empty())
         {
-            return title.to_ascii_lowercase().contains(search);
+            return title.to_lowercase().contains(search);
         }
         thread
             .latest_turn_id
             .as_deref()
             .and_then(|turn_id| self.store.load_turn(turn_id).ok())
-            .is_some_and(|turn| turn.input_summary.to_ascii_lowercase().contains(search))
+            .is_some_and(|turn| turn.input_summary.to_lowercase().contains(search))
     }
 
     /// Aggregate token + cost usage across all threads/turns inside the time

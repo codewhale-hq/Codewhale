@@ -12857,14 +12857,14 @@ async fn thread_summary_search_finds_a_match_older_than_the_row_limit() -> Resul
 
     // Oldest thread carries the needle; three newer threads crowd it out of
     // any `limit`-sized window.
-    let needle_id = create("zebracrossing handoff").await?;
+    let needle_id = create("Überblick Αθήνα москва handoff").await?;
     for title in ["decoy one", "decoy two", "decoy three"] {
         create(title).await?;
     }
 
     let summaries: serde_json::Value = client
         .get(format!(
-            "http://{addr}/v1/threads/summary?limit=2&search=zebracrossing"
+            "http://{addr}/v1/threads/summary?limit=2&search=überblick%20αθήνα%20МОСКВА"
         ))
         .send()
         .await?
