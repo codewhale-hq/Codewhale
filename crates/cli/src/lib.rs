@@ -4833,9 +4833,9 @@ fn auth_list_lines_with_runtime(
         let external_selected = external_oauth_selected(store, provider);
         let runtime = runtime_api_key_for(store, secrets, provider, runtime_overrides);
         let shared_route = || {
+            let contents = std::fs::read_to_string(store.path()).unwrap_or_default();
             let config =
-                codewhale_runtime::config::Config::load(Some(store.path().to_path_buf()), None)
-                    .ok()?;
+                codewhale_runtime::config::Config::from_saved_document(&contents, None).ok()?;
             let identity = config.builtin_provider_identity(provider).ok()?;
             let status = codewhale_engine::provider_readiness::provider_credential_status(
                 &config, &identity,
@@ -7735,7 +7735,6 @@ fn run_providers_command(args: ProvidersArgs) -> Result<()> {
         }
     }
 }
-
 fn run_metrics_command(args: MetricsArgs) -> Result<()> {
     let since = match args.since.as_deref() {
         Some(s) => {
@@ -7766,7 +7765,6 @@ fn run_metrics_command(args: MetricsArgs) -> Result<()> {
 /// Maximum bytes read for an API key on stdin. Keys are short; anything
 /// larger is a piped file, not a key.
 const MAX_STDIN_API_KEY_BYTES: u64 = 8 * 1024;
-
 fn read_api_key_from_stdin() -> Result<String> {
     let mut input = String::new();
     io::stdin()
@@ -7836,7 +7834,6 @@ struct ReviewInitArgs {
     #[arg(long, default_value_t = 16384)]
     max_output_tokens: u32,
 }
-
 fn review_init_provider_secret(provider: &str) -> Option<(&'static str, Option<&'static str>)> {
     match provider {
         "deepseek" => Some(("DEEPSEEK_API_KEY", Some("deepseek-chat"))),
