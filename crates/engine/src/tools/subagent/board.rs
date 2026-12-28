@@ -317,16 +317,14 @@ pub fn extract_board_mentions(body: &str) -> Vec<String> {
 }
 
 pub(crate) fn worker_board_section() -> String {
-    format!(
-        "\n\n## Shared Fleet Board\n\
+    "\n\n## Shared Fleet Board\n\
          You share a board with the coordinator and the other workers. Your handle on it is the worker name in your task assignment. Using it is part of your assignment:\n\
          - Before you start, call `agent` with `action=\"read_board\"` and `include_status: true` to see the plan, peer findings, and who is working on what. If the last post returned is below `head_seq`, read on with `since` set to its `seq`.\n\
          - Then post one line with `action=\"post_board\"` and `body`: what you will do and which files you will work on.\n\
          - Post another line whenever you learn something, make a decision, or get blocked. Name a peer with `@<name>`, or use `@all`.\n\
          - Ask a peer on the board when they own the answer. If you cannot continue without it, use `action=\"wait_board\"` with `mentions_only: true` and `since` set to the latest `head_seq` you saw. If it times out, continue with what you can or report the blocker; do not keep waiting.\n\
          - Before your final answer, post one `[done]` summary mentioning `@coordinator` with the result and its evidence.\n\
-         Keep each post to one short, factual line; do not log every step. The board does not replace your final answer or widen your scope or permissions."
-    )
+         Keep each post to one short, factual line; do not log every step. The board does not replace your final answer or widen your scope or permissions.".to_string()
 }
 
 #[derive(Debug, Default)]

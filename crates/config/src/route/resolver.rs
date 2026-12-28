@@ -243,7 +243,7 @@ fn resolve_model_against_offerings(
     }
 
     let mut stripped = trimmed;
-    for prefix in rules.strip_prefixes.iter().copied() {
+    for prefix in rules.strip_prefixes {
         if stripped.len() >= prefix.len()
             && stripped.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
         {

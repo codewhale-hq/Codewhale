@@ -392,15 +392,6 @@ fn child_runtime_budget_context(runtime: &SubAgentRuntime, max_steps: u32) -> St
     format!("Runtime limits:\n- wall clock: {wall}.\n- model steps: {steps}.\n{context} {stopping}")
 }
 
-/// The parent session's compaction policy, re-resolved for the route this
-/// child actually dispatches on: the parent's trigger rides the same fraction
-/// of the child's window, and window, image support and summary route follow
-/// the child's exact route. The opt-out, summarizer instructions, retention
-/// budget and cost ownership are inherited unchanged.
-
-// Non-streaming sub-agents need enough response budget to carry large tool-call
-// arguments, especially write_file content. The API bills generated tokens, not
-// the requested ceiling.
 const SUBAGENT_TRANSIENT_PROVIDER_MAX_RETRIES: u32 = 2;
 const SUBAGENT_TRANSIENT_PROVIDER_INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 /// Hard byte ceiling for any single tool result before it enters the child

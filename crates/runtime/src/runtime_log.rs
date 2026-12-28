@@ -223,14 +223,11 @@ pub fn log_directory() -> Option<PathBuf> {
     // read the legacy ~/.deepseek path. Check the env var directly rather
     // than codewhale_home()'s Ok/Err because that helper succeeds (returns
     // $HOME/.codewhale) even when the override is unset.
-    let home = codewhale_paths::codewhale_home_override()
+    codewhale_paths::codewhale_home_override()
         .ok()
         .flatten()
-        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")));
-    match home {
-        Some(home) => Some(home.join("logs")),
-        None => None,
-    }
+        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")))
+        .map(|home| home.join("logs"))
 }
 
 fn log_file_name(date: &str, pid: u32) -> String {

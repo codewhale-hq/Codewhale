@@ -8,7 +8,7 @@ fn a_changed_fleet_assignment_is_a_coded_conflict() {
         };
         let response = fleet_interrupt_error(action, "worker", err.into());
         assert_eq!(response.status, StatusCode::CONFLICT);
-        assert_eq!(response.code.as_deref(), Some("worker_assignment_changed"));
+        assert_eq!(response.code, Some("worker_assignment_changed"));
     }
 }
 

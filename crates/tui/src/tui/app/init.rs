@@ -373,7 +373,7 @@ impl App {
         let compaction_retained_user_message_tokens =
             config.compaction_retained_user_message_tokens();
         let (compaction_strategy, compaction_fold) =
-            codewhale_engine::compaction::fold::FoldConfig::from_runtime_config(&config);
+            codewhale_engine::compaction::fold::FoldConfig::from_runtime_config(config);
         let calm_mode = settings.calm_mode;
         let low_motion = settings.low_motion;
         let constrained_frame_rate = settings.constrained_frame_rate;

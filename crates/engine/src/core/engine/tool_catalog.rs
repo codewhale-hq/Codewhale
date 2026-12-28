@@ -1243,7 +1243,7 @@ pub fn measure_deferred_tools(
     };
     let baseline_tools = active_tools_for_request(catalog, &eager, strict_tool_mode);
     let baseline_digest = codewhale_runtime::hashing::sha256_hex(
-        &serde_json::to_vec(&baseline_tools).unwrap_or_default(),
+        serde_json::to_vec(&baseline_tools).unwrap_or_default(),
     );
     let baseline_key = format!(
         "{:p}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",

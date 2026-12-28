@@ -1,4 +1,4 @@
-//! Opt-in compaction strategy and self-compact tuning ([`CompactionSettings`]).
+//! Opt-in compaction strategy and self-compact tuning ([`CompactionSettings`](super::CompactionSettings)).
 
 use super::Config;
 use std::fmt;

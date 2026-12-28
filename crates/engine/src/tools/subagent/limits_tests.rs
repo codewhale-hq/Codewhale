@@ -664,17 +664,14 @@ fn hard_cap_min_token_value_produces_three_byte_cap() {
 
 fn switch_test_runtime(workspace: &std::path::Path, session: &str) -> SubAgentRuntime {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut providers = codewhale_runtime::config::ProvidersConfig::default();
-    providers.deepseek = codewhale_runtime::config::ProviderConfig {
-        api_key: Some("deepseek-key".to_string()),
+    let provider = |key: &str| codewhale_runtime::config::ProviderConfig {
+        api_key: Some(key.to_string()),
         ..Default::default()
     };
-    providers.zai = codewhale_runtime::config::ProviderConfig {
-        api_key: Some("zai-key".to_string()),
-        ..Default::default()
-    };
-    providers.openrouter = codewhale_runtime::config::ProviderConfig {
-        api_key: Some("openrouter-key".to_string()),
+    let providers = codewhale_runtime::config::ProvidersConfig {
+        deepseek: provider("deepseek-key"),
+        zai: provider("zai-key"),
+        openrouter: provider("openrouter-key"),
         ..Default::default()
     };
     let mut config: codewhale_runtime::config::Config = Default::default();

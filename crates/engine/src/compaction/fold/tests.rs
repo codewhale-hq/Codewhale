@@ -134,16 +134,14 @@ fn fold_trigger_requires_percent_and_growth_gate() {
 #[test]
 fn fold_budget_exceeded_is_detected_before_summarizing() {
     let mut config = fold_config();
-    config.fold.summary_block_budget = 2;
-    let mut history = vec![
-        compaction_checkpoint_message(&SystemPrompt::Text(
-            "prior block 1 <!-- codewhale.fold-block: id=aaa, tier=1 -->".into(),
-        )),
-        compaction_checkpoint_message(&SystemPrompt::Text(
-            "prior block 2 <!-- codewhale.fold-block: id=bbb, tier=1 -->".into(),
-        )),
-    ];
+    let mut history = vec![block("aaa", "prior block 1"), block("bbb", "prior block 2")];
     history.extend(long_session(40));
+    config.fold.summary_block_budget = 3;
+    assert!(matches!(
+        fold_plan(&history, &config),
+        FoldPlanResult::Plan(plan) if plan.blocks.len() == 2
+    ));
+    config.fold.summary_block_budget = 2;
     assert!(matches!(
         fold_plan(&history, &config),
         FoldPlanResult::BudgetExceeded
@@ -282,10 +280,10 @@ fn fold_validation_enforces_prefix_pinned_text_and_single_checkpoint() {
             .contains("pinned /anchor text was dropped"),
         "{error}"
     );
+    let stable_prefix = std::slice::from_ref(&first);
     let mut changed = replacement.clone();
     changed[0] = block("bbb", "rewritten earlier block");
-    let error =
-        validate_fold_history(&history, &changed, &[first.clone()], None, 20_000).unwrap_err();
+    let error = validate_fold_history(&history, &changed, stable_prefix, None, 20_000).unwrap_err();
     assert!(
         error.to_string().contains("earlier summary blocks changed"),
         "{error}"
@@ -293,7 +291,7 @@ fn fold_validation_enforces_prefix_pinned_text_and_single_checkpoint() {
     let mut duplicated = replacement.clone();
     duplicated.push(first.clone());
     let error =
-        validate_fold_history(&history, &duplicated, &[first.clone()], None, 20_000).unwrap_err();
+        validate_fold_history(&history, &duplicated, stable_prefix, None, 20_000).unwrap_err();
     assert!(
         error
             .to_string()

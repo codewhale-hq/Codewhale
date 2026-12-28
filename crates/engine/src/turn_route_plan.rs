@@ -248,7 +248,7 @@ pub async fn plan_turn_route(
     };
 
     let (strategy, fold) =
-        crate::compaction::fold::FoldConfig::from_runtime_config(&request.route_config);
+        crate::compaction::fold::FoldConfig::from_runtime_config(request.route_config);
     let turn_compaction = CompactionConfig {
         enabled: if request.auto_compact_user_configured {
             request.auto_compact

@@ -20,7 +20,6 @@ use codewhale_models::{
 use codewhale_runtime::logging;
 
 mod checkpoint;
-#[path = "compaction/fold.rs"]
 pub mod fold;
 #[path = "compaction/last_round.rs"]
 mod last_round;

@@ -1144,9 +1144,7 @@ impl ChildAuthority {
                     branch
                         .pointer("/properties/action/const")
                         .and_then(Value::as_str)
-                        .is_some_and(|action| {
-                            permitted_refs.iter().any(|allowed| *allowed == action)
-                        })
+                        .is_some_and(|action| permitted_refs.contains(&action))
                 });
             }
         }
@@ -1257,7 +1255,7 @@ pub(super) fn agent_action_names() -> Vec<&'static str> {
 pub(super) fn agent_action_description_for(allowed: &[&str]) -> String {
     let mut sections = vec![AGENT_ACTION_PREAMBLE.to_string()];
     for guide in AGENT_ACTION_GUIDES {
-        if allowed.iter().any(|allowed| *allowed == guide.name) {
+        if allowed.contains(&guide.name) {
             sections.push(guide.description.to_string());
         }
     }
@@ -1269,7 +1267,7 @@ pub(super) fn agent_action_description() -> String {
 }
 
 pub(super) fn agent_tool_description_for(allowed: &[&str]) -> String {
-    let has = |name: &str| allowed.iter().any(|allowed| *allowed == name);
+    let has = |name: &str| allowed.contains(&name);
     let mut text = String::new();
     if has("start") {
         text.push_str("Delegate focused work and keep working. Start early; one agent per independent part, same message. Start with action=start and prompt; it returns an agent_id immediately and results arrive automatically, so continue other work or end your turn instead of polling. Read-only roles need no extra fields. Use multiple starts for independent tasks and `workflow` when steps need order or gates. type selects the Fleet role: general (multi-step work with full tools), explore (find and read code, read-only), planner (plan a change with read-only probes), reviewer (grade a diff or design), implement (make a scoped code change), test (run checks and report evidence), advisor (read-only design counsel), or custom (allowed_tools on the parent's posture). ");
@@ -2157,6 +2155,11 @@ impl Drop for InputSettlement {
     }
 }
 
+/// The parent session's compaction policy, re-resolved for the route this
+/// child actually dispatches on: the parent's trigger rides the same fraction
+/// of the child's window, and window, image support and summary route follow
+/// the child's exact route. The opt-out, summarizer instructions, retention
+/// budget and cost ownership are inherited unchanged.
 pub(crate) fn bind_child_compaction_config(
     runtime: &SubAgentRuntime,
 ) -> crate::compaction::CompactionConfig {

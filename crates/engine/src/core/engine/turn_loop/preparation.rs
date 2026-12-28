@@ -287,14 +287,12 @@ impl Engine {
         // the honest budget — could never satisfy it (#6374). A request
         // the estimate still undercounts is rejected by the provider and
         // takes the bounded context-length recovery below.
-        let rendered_input = usize::try_from(turn.calibrated_input_tokens(
-            crate::compaction::estimate_request_input_tokens(
+        let rendered_input =
+            turn.calibrated_input_tokens(crate::compaction::estimate_request_input_tokens(
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 active_tools.as_deref(),
-            ),
-        ))
-        .unwrap_or(usize::MAX);
+            ));
         let estimated_input = turn
             .live_input_tokens_for_compaction(
                 &self.session.messages,

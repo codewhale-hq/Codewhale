@@ -972,7 +972,7 @@ fn save_fleet_body(
         // other non-empty file at this slug (a legacy roster or exact fleet,
         // a Fleet from a newer build, a Fleet mid-edit that no longer parses)
         // is left unchanged.
-        let text = read_store_file(&path).map_err(|e| FleetStoreError::Io {
+        let text = read_store_file(path).map_err(|e| FleetStoreError::Io {
             path: path.display().to_string(),
             message: e.to_string(),
         })?;
