@@ -3,9 +3,10 @@ use codewhale_runtime::config::SearchProvider;
 use super::{
     BAIDU_ENDPOINT, BAIDU_HTML_ENDPOINT, BING_ENDPOINT, BOCHA_ENDPOINT, DUCKDUCKGO_ENDPOINT,
     FIRECRAWL_ENDPOINT, METASO_ENDPOINT, SEARCHAPI_ENDPOINT, SERPLY_ENDPOINT, SOFYA_ENDPOINT,
-    TAVILY_ENDPOINT, VOLCENGINE_RESPONSES_ENDPOINT, configured_search_base_url, specstream,
-    tinyfish,
+    TAVILY_ENDPOINT, VOLCENGINE_RESPONSES_ENDPOINT, configured_search_base_url, serpapi,
+    specstream, tinyfish,
 };
+use super::{BAIDU_HTML_HOST, BING_HOST, BackendId};
 use crate::tools::web::deepseek::SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT;
 
 /// Credential-free endpoint selected for an explicit doctor reachability
@@ -72,6 +73,7 @@ pub fn search_probe_target(
         SearchProvider::SearchApi => (SEARCHAPI_ENDPOINT, false),
         SearchProvider::SpecStream => (specstream::ENDPOINT, false),
         SearchProvider::TinyFish => (tinyfish::ENDPOINT, false),
+        SearchProvider::SerpApi => (serpapi::ENDPOINT, false),
     };
 
     let mut url = reqwest::Url::parse(raw).map_err(|_| SearchProbeTargetError::Invalid)?;
@@ -94,4 +96,27 @@ pub fn search_probe_target(
         .to_string();
 
     Ok(SearchProbeTarget { url, host })
+}
+
+pub(super) const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
+    match backend {
+        BackendId::ProviderNative => None,
+        BackendId::Bing => Some(BING_HOST),
+        BackendId::DuckDuckGo => Some("html.duckduckgo.com"),
+        BackendId::Firecrawl => Some("api.firecrawl.dev"),
+        BackendId::Tavily => Some("api.tavily.com"),
+        BackendId::Bocha => Some("api.bochaai.com"),
+        BackendId::Metaso => Some("metaso.cn"),
+        BackendId::Searxng => None,
+        BackendId::Baidu => Some("qianfan.baidubce.com"),
+        BackendId::BaiduHtml => Some(BAIDU_HTML_HOST),
+        BackendId::Volcengine => Some("ark.cn-beijing.volces.com"),
+        BackendId::Sofya => Some("sofya.co"),
+        BackendId::Serply => Some("api.serply.io"),
+        BackendId::DeepSeek => Some("api.deepseek.com"),
+        BackendId::SearchApi => Some("www.searchapi.io"),
+        BackendId::SpecStream => Some("api.specstream.ai"),
+        BackendId::TinyFish => Some("api.search.tinyfish.ai"),
+        BackendId::SerpApi => Some(serpapi::HOST),
+    }
 }

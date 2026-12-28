@@ -4301,6 +4301,7 @@ ignored:
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
 | SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
 | TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country; ignored when neither can be sent |
+| SerpApi | `tbs=qdr:d/w/m/y` | `hl` language, `gl` country; Chinese `Hans`/`Hant` select `zh-cn`/`zh-tw` |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4440,6 +4441,25 @@ what you send, including your search queries, to train and improve its AI models
 We found no opt-out in the terms as read on 2026-12-24. Do not send searches
 that should not be used this way.
 
+**SerpApi** ([Google Search API](https://serpapi.com/search-api)) uses
+`GET https://serpapi.com/search.json` with `engine=google`. Set
+`[search] provider = "serpapi"` (also `serp-api` or `serp_api`). Codewhale
+uses `[search] api_key` first, then `SERPAPI_API_KEY`. Setting that environment
+variable alone makes SerpApi available on the consent card but does not
+select it. SearchApi (`searchapi`) is a separate service with a different key.
+
+Each request reads one page of `organic_results` in order, with title, link
+and optional snippet. Codewhale filters domains locally and caps the result
+count at `max_results` (up to 10). An empty search and a provider failure
+both use the usual fallback chain, with different reasons in the receipt.
+A response over 1 MiB stops the search without fallback.
+
+SerpApi receives the search text, any supported filters and the API key in
+the HTTPS query string. Avoid logging request URLs, including at proxies.
+Codewhale does not follow redirects. SerpApi can store searches in your
+[search archive](https://serpapi.com/search-archive-api); do not send private
+queries.
+
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
@@ -4464,7 +4484,7 @@ any non-empty `[search] api_key` and is configured by that key or
 
 ```toml
 [search]
-provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | serpapi
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured
