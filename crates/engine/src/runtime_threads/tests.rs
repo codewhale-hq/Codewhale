@@ -8392,6 +8392,105 @@ async fn event_replay_is_bounded_and_tail_cursor_skips_only_omitted_history() ->
     Ok(())
 }
 
+/// Write a thread's event log directly. Each entry is an event name, the id of
+/// its turn, its age in seconds and the size of its padding.
+fn write_test_event_log(
+    store: &RuntimeThreadStore,
+    thread_id: &str,
+    events: &[(&str, &str, i64, usize)],
+) -> Result<Vec<u8>> {
+    let now = Utc::now();
+    let mut encoded = Vec::new();
+    for (seq, (event, turn_id, age, padding)) in (1_u64..).zip(events) {
+        let event = RuntimeEventRecord {
+            schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+            seq,
+            timestamp: now - chrono::Duration::seconds(*age),
+            thread_id: thread_id.to_string(),
+            turn_id: Some((*turn_id).to_string()),
+            item_id: None,
+            event: (*event).to_string(),
+            payload: json!({ "padding": "é".repeat(*padding) }),
+        };
+        serde_json::to_writer(&mut encoded, &event)?;
+        encoded.push(b'\n');
+    }
+    std::fs::write(store.events_path(thread_id)?, &encoded)?;
+    Ok(encoded)
+}
+
+#[tokio::test]
+async fn event_replay_from_the_log_end_matches_a_full_read() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let thread_id = "thr_replay_window";
+    // Lines from a few bytes to several first windows long, about 3 MB in all.
+    let events = (0..400)
+        .map(|index| {
+            let padding = match index % 50 {
+                7 => 100_000,
+                20..=30 => 1_500,
+                _ => index % 13,
+            };
+            ("test.event", "turn", 0, padding)
+        })
+        .collect::<Vec<_>>();
+    let mut encoded = write_test_event_log(&manager.store, thread_id, &events)?;
+    // Blank lines are skipped and an unfinished last line is not history yet.
+    encoded.extend_from_slice(b"\n\n{\"seq\":401");
+    std::fs::write(manager.store.events_path(thread_id)?, &encoded)?;
+
+    for since in (0..=401)
+        .step_by(9)
+        .chain([6, 7, 8, 399, 400])
+        .map(Some)
+        .chain([None])
+    {
+        let newer = (since.unwrap_or(0) + 1..=400).collect::<Vec<_>>();
+        let listed = manager.store.events_since(thread_id, since)?;
+        assert_eq!(
+            listed.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            newer
+        );
+
+        for limit in [None, Some(0), Some(1), Some(30), Some(1_000)] {
+            let mut replay = manager.replay_events(thread_id, since, limit).await?;
+            let mut replayed = Vec::new();
+            while let Some(batch) = replay.batches.recv().await {
+                let batch = batch.map_err(anyhow::Error::msg)?;
+                replayed.extend(batch.into_iter().map(|event| event.seq));
+            }
+            let kept = newer.len().min(limit.unwrap_or(usize::MAX));
+            let (omitted, expected) = newer.split_at(newer.len() - kept);
+            assert_eq!(replayed, expected, "since {since:?}, limit {limit:?}");
+            assert_eq!(
+                replay.base_seq,
+                omitted.last().copied().or(since).unwrap_or(0),
+                "since {since:?}, limit {limit:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reconnecting_reads_only_the_end_of_a_long_event_log() -> Result<()> {
+    let store = RuntimeThreadStore::open(test_runtime_dir())?;
+    let thread_id = "thr_long_log";
+    let events = vec![("test.event", "turn", 0, 100); 5_000];
+    let mut encoded = write_test_event_log(&store, thread_id, &events)?;
+    // Reading the first line would fail.
+    encoded[0] = b'!';
+    std::fs::write(store.events_path(thread_id)?, &encoded)?;
+
+    assert!(store.events_since(thread_id, None).is_err());
+    let newer = store.events_since(thread_id, Some(4_990))?;
+    assert_eq!(
+        newer.iter().map(|event| event.seq).collect::<Vec<_>>(),
+        (4_991..=5_000).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
 #[test]
 fn replay_worker_panic_is_reported_not_treated_as_complete() {
     let panicked = || -> std::thread::Result<Result<()>> {
