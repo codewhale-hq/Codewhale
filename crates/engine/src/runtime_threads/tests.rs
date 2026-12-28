@@ -26227,6 +26227,97 @@ async fn runtime_tool_completion_fires_after_and_error_hooks() -> Result<()> {
     Ok(())
 }
 
+/// #8016: every hook around a tool call on a Runtime thread names that thread,
+/// so a hook can pair the calls of one thread and tell two threads apart.
+#[tokio::test]
+async fn runtime_tool_hooks_report_the_id_of_their_thread() -> Result<()> {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+    let _env = crate::test_support::lock_test_env();
+    let dir = tempfile::tempdir()?;
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+    let workspace = dir.path().join("workspace");
+    fs::create_dir(&workspace)?;
+    // One file for each event: the observers run at the same time.
+    let record = |file: &str| {
+        let id = if cfg!(windows) {
+            "%CODEWHALE_SESSION_ID%"
+        } else {
+            "$CODEWHALE_SESSION_ID"
+        };
+        format!("echo {id}>> {file}")
+    };
+    let mut config =
+        Config::default().with_legacy_root(Some("thread-hook-fixture-key".into()), None);
+    config.hooks = Some(HooksConfig {
+        enabled: true,
+        hooks: vec![
+            Hook::new(HookEvent::ToolCallBefore, &record("before.log")),
+            Hook::new(HookEvent::ToolCallAfter, &record("after.log")),
+            Hook::new(HookEvent::OnError, &record("error.log")),
+        ],
+        ..HooksConfig::default()
+    });
+    config.set_feature("mcp", false)?;
+    config.set_feature("subagents", false)?;
+    let manager = RuntimeThreadManager::open(
+        config,
+        workspace.clone(),
+        test_manager_config(dir.path().join("runtime")),
+    )?;
+    let failing_read = |call: &str| {
+        canned::tool_call_turn(
+            call,
+            "read_file",
+            &json!({"path": "missing.txt"}).to_string(),
+        )
+    };
+    manager.set_test_model_client(Arc::new(MockLlmClient::new(vec![
+        failing_read("call_first"),
+        canned::simple_text_turn("no such file"),
+        failing_read("call_second"),
+        canned::simple_text_turn("no such file"),
+    ])));
+    let mut threads = Vec::new();
+    for _ in 0..2 {
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "read missing.txt".into(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
+        assert_eq!(
+            terminal.status,
+            RuntimeTurnStatus::Completed,
+            "{terminal:?}"
+        );
+        threads.push(thread.id);
+    }
+    threads.sort();
+    for file in ["before.log", "after.log", "error.log"] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ids = loop {
+            let text = fs::read_to_string(workspace.join(file)).unwrap_or_default();
+            let mut ids: Vec<String> = text.lines().map(|id| id.trim().to_string()).collect();
+            if ids.len() >= threads.len() || Instant::now() >= deadline {
+                ids.sort();
+                break ids;
+            }
+            sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(ids, threads, "{file}");
+    }
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
 /// A completed file-tool call carries typed artifact refs on its durable item
 /// and on the live `item.completed` payload; the legacy `artifact_refs`
 /// projection holds only the workspace paths, and a spill yields a

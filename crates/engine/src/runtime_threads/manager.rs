@@ -359,7 +359,7 @@ pub(super) fn fire_runtime_tool_completion_hooks(
             origin_call_id: Some(id.into()),
         })
         .with_workspace(hooks.default_working_dir().to_path_buf())
-        .with_session_id(thread_id)
+        .with_session_id(hooks.session_id())
         .with_tool_name(name)
         .with_tool_call_id(id)
         .with_tool_outcome(result);
@@ -16341,11 +16341,14 @@ source_usage_records: Default::default(),
             // Hooks fire on Runtime API threads as they do in the TUI and
             // `exec --hooks` (B4): the same global, reviewed-plugin and
             // trusted-project set, for this thread's workspace.
-            let thread_hooks = Arc::new(self.hook_executor_for_workspace(
-                &cfg,
-                &thread.workspace,
-                thread_plugin_registry.as_deref(),
-            ));
+            let thread_hooks = Arc::new(
+                self.hook_executor_for_workspace(
+                    &cfg,
+                    &thread.workspace,
+                    thread_plugin_registry.as_deref(),
+                )
+                .with_session_id(&thread.id),
+            );
             // Rehydrate the persisted thread goal into the engine so the
             // goal loop, prompt surface, and `update_goal` tool operate on
             // the durable record from the first turn. Usage and continuation

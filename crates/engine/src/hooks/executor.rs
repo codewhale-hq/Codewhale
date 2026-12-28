@@ -1744,6 +1744,16 @@ impl HookExecutor {
         }
     }
 
+    /// Report `session_id` to hooks instead of the id minted at launch.
+    ///
+    /// One process drives many Runtime API threads through executors rebound
+    /// from the same base, so each thread's executor takes the thread's id.
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: &str) -> Self {
+        self.session_id = session_id.to_string();
+        self
+    }
+
     /// Create a disabled `HookExecutor` (no hooks will run)
     #[cfg(any(test, feature = "test-support"))]
     pub fn disabled() -> Self {

@@ -301,6 +301,10 @@ the hook set without starting a new session. Engine-fired `tool_call_before`
 reports the same id as the UI-fired events, so tool records correlate with the
 session records around them.
 
+On a Runtime API thread the id is the thread's own id. `tool_call_before`,
+`tool_call_after` and `on_error` all report it, so two threads of one server
+stay apart.
+
 `session_end` fires after the queued startup-default writes have been drained
 and while the app is still live, so it observes the settled end state rather
 than a half-torn-down one.
@@ -313,7 +317,7 @@ rebrand.
 
 | Variable | Set for | Notes |
 | --- | --- | --- |
-| `DEEPSEEK_SESSION_ID` | every event except `shell_env` | `sess_xxxxxxxx`, stable for the whole session |
+| `DEEPSEEK_SESSION_ID` | every event except `shell_env` | `sess_xxxxxxxx`, stable for the whole session; the thread id on a Runtime API thread |
 | `DEEPSEEK_WORKSPACE` | every event except `shell_env` | absolute workspace path |
 | `DEEPSEEK_MODEL` | every event except `shell_env` | active model id |
 | `DEEPSEEK_MODE` | every event except `shell_env` | see the mode-spelling note below |
