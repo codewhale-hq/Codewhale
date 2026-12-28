@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "b6cceeb4091e9e10dbca0e8eb5d08153f87d66dfd7d80cad9451690b6e3c0bc0"
+    "sha256": "a2b6235b75aa95b6992a7b9594e48e285e4004a6f1e74a335c6d4887b535fb46"
   },
   "features": [
     {
@@ -1227,7 +1227,7 @@
     {
       "id": "agent-view",
       "name": "Agent View",
-      "summary": "F6 or /view groups every conversation and Fleet worker by who needs you, beside the live conversation.",
+      "summary": "Open Agent View with F6 or /view to find conversations and Fleet workers waiting for you and respond from the list.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
