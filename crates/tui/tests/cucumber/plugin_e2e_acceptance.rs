@@ -637,21 +637,15 @@ fn spawn_hermetic_model_server() -> (
             }
             let content_length = request.body_length();
             let body = read_limited_http_body(request.as_reader(), content_length);
-            let current_user = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|request| request.get("messages")?.as_array().cloned())
-                .and_then(|messages| {
-                    messages.into_iter().rev().find_map(|message| {
-                        (message.get("role")?.as_str()? == "user")
-                            .then(|| message.get("content")?.as_str().map(str::to_owned))?
-                    })
-                })
-                .unwrap_or_default();
-            let stream = if current_user.contains("hang plugin call") {
+            let messages = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+            let prompted = |text| {
+                super::tool_lifecycle_acceptance::request_contains_user_text(&messages, text)
+            };
+            let stream = if prompted("hang plugin call") {
                 tool_call_sse(true)
             } else if body.contains("plugin-echo:acceptance") {
                 text_sse("binary plugin call complete")
-            } else if body.contains("call plugin echo") {
+            } else if prompted("call plugin echo") {
                 tool_call_sse(false)
             } else {
                 text_sse("binary fixture acknowledged")

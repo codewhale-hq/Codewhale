@@ -12368,15 +12368,23 @@ impl RuntimeThreadManager {
             stamp
         };
 
-        // Group messages into turns. A turn starts with a user message and
-        // includes all subsequent assistant messages (which may contain
-        // thinking, tool_use, tool_result blocks) until the next user message.
+        // Group messages by user prompt. A saved checkpoint keeps runtime
+        // notices verbatim, but those notices must not start imported turns.
         let mut turns: Vec<TurnSeed> = Vec::new();
         let mut current_turn: Option<TurnSeed> = None;
 
         for msg in messages {
             match msg.role.as_str() {
                 "user" => {
+                    if saved_session.is_some()
+                        && codewhale_models::turn_classify::is_runtime_owned_user_message(msg)
+                        && msg
+                            .content
+                            .iter()
+                            .all(|block| matches!(block, ContentBlock::Text { .. }))
+                    {
+                        continue;
+                    }
                     let mut user_text = String::new();
                     let mut tool_results = Vec::new();
                     let image_content: Vec<_> = if msg

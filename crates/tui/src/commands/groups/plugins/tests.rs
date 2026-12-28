@@ -1763,6 +1763,7 @@ fn headless_update_reports_current_or_new_version_and_network_approval() {
         .to_string(),
     )
     .unwrap();
+    registry = registry.rediscover_for_workspace(registry.workspace());
     let err = headless::update(
         &mut registry,
         Locale::En,
