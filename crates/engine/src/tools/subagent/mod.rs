@@ -12005,7 +12005,7 @@ impl SubAgentManager {
         agent_ref: &str,
     ) -> Result<String> {
         self.resolve_agent_ref_inner(agent_ref, Some(active_session_id))
-            .map_err(|_| anyhow!("Agent not found in the active session"))
+            .map_err(|_| anyhow!("Agent not found in the active session (session={active_session_id:?} ref={agent_ref:?})"))
     }
 
     fn resolve_agent_ref_inner(
