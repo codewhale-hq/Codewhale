@@ -1770,3 +1770,128 @@ fn api_url_routes_models_and_non_beta_paths_to_v1() {
         "https://api.opper.ai/v3/compat/models"
     );
 }
+
+#[tokio::test]
+async fn command_code_sends_stable_session_id_per_conversation() {
+    let _env = crate::test_support::lock_test_env();
+    let home = tempfile::tempdir().expect("home");
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let server = MockServer::start().await;
+    let seen = Arc::new(StdMutex::new(Vec::<(String, usize)>::new()));
+    let seen_for_mock = Arc::clone(&seen);
+    Mock::given(method("POST"))
+        .and(path("/provider/v1/chat/completions"))
+        .respond_with(move |request: &wiremock::Request| {
+            let values: Vec<&str> = request
+                .headers
+                .get_all("commandcode-session-id")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .collect();
+            seen_for_mock
+                .lock()
+                .expect("header log lock")
+                .push((values.join(","), values.len()));
+            ResponseTemplate::new(200).set_body_json(json!({
+                "id": "chat_cmd_code",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "deepseek/deepseek-v4.1-flash",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+            }))
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+
+    let mut client = CodewhaleClient::new(&{
+        let mut config: Config = Config::default();
+        config.provider = Some("command-code".to_string());
+        config.providers = Some(ProvidersConfig {
+            custom: HashMap::from([(
+                "command-code".to_string(),
+                ProviderConfig {
+                    kind: Some("openai-compatible".to_string()),
+                    base_url: Some(format!("{}/provider/v1", server.uri())),
+                    api_key: Some("cmd-code-test-key".to_string()),
+                    model: Some("deepseek/deepseek-v4.1-flash".to_string()),
+                    wire: Some("chat-completions".to_string()),
+                    ..ProviderConfig::default()
+                },
+            )]),
+            ..ProvidersConfig::default()
+        });
+        config
+    })
+    .expect("command-code client");
+    client.retry.enabled = false;
+
+    let first = opencode_conversation_key("resumed-session", None);
+    OPENCODE_CONVERSATION
+        .scope(first.clone(), async {
+            client
+                .create_message(minimal_zen_request("deepseek/deepseek-v4.1-flash"))
+                .await
+                .expect("first turn");
+            client
+                .create_message(minimal_zen_request("deepseek/deepseek-v4.1-flash"))
+                .await
+                .expect("second turn");
+        })
+        .await;
+    let second = opencode_conversation_key("other-session", None);
+    OPENCODE_CONVERSATION
+        .scope(second, async {
+            client
+                .create_message(minimal_zen_request("deepseek/deepseek-v4.1-flash"))
+                .await
+                .expect("other conversation turn");
+        })
+        .await;
+
+    let mut explicit = CodewhaleClient::new(&{
+        let mut config: Config = Config::default();
+        config.provider = Some("command-code".to_string());
+        config.providers = Some(ProvidersConfig {
+            custom: HashMap::from([(
+                "command-code".to_string(),
+                ProviderConfig {
+                    kind: Some("openai-compatible".to_string()),
+                    base_url: Some(format!("{}/provider/v1", server.uri())),
+                    api_key: Some("cmd-code-test-key".to_string()),
+                    model: Some("deepseek/deepseek-v4.1-flash".to_string()),
+                    wire: Some("chat-completions".to_string()),
+                    http_headers: Some(HashMap::from([(
+                        "CommandCode-Session-Id".to_string(),
+                        "operator-configured-id".to_string(),
+                    )])),
+                    ..ProviderConfig::default()
+                },
+            )]),
+            ..ProvidersConfig::default()
+        });
+        config
+    })
+    .expect("command-code client with configured session header");
+    explicit.retry.enabled = false;
+    OPENCODE_CONVERSATION
+        .scope(first, async {
+            explicit
+                .create_message(minimal_zen_request("deepseek/deepseek-v4.1-flash"))
+                .await
+                .expect("configured header turn");
+        })
+        .await;
+
+    let observed = seen.lock().expect("header log lock");
+    assert_eq!(observed.len(), 4);
+    assert!(observed.iter().all(|(_, count)| *count == 1));
+    assert_eq!(observed[0].0, observed[1].0);
+    assert_eq!(observed[0].0.len(), 64);
+    assert_ne!(observed[0].0, observed[2].0);
+    assert_eq!(observed[2].0.len(), 64);
+    assert_eq!(observed[3].0, "operator-configured-id");
+}
