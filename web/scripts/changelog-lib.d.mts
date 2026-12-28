@@ -10,6 +10,7 @@ export interface ParsedChangelogSection {
 
 export interface ParsedChangelogRelease {
   version: string;
+  summary: string | null;
   date: string | null;
   unreleased: boolean;
   sourceCandidate: boolean;

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:32048d6057da -->
+<!-- source: README.md sha256:85682fe7cee4 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale là agent lập trình mã nguồn mở viết bằng Rust, dùng được trong ứng dụng desktop hoặc trong terminal. Nó hoạt động với mọi mô hình, có thể chia một tác vụ cho nhiều agent, và bạn có thể đọc từng dòng mã của agent.**
+**Codewhale là agent lập trình mã nguồn mở viết bằng Rust, dùng được trong ứng dụng desktop hoặc trong terminal. Bạn có thể chọn mô hình trên máy chủ hoặc máy cục bộ, chia việc cho nhiều agent rồi xem lại kết quả.**
 
-Tải [ứng dụng desktop](https://codewhale.net/install#desktop) cho macOS (Apple silicon hoặc Intel) hoặc Linux x64, hoặc cài ứng dụng terminal trên macOS hay Linux bằng lệnh sau (trên Windows, dùng winget; xem [Cài đặt](#cài-đặt)):
+Tải [ứng dụng desktop](https://codewhale.net/install#desktop) cho macOS (Apple silicon hoặc Intel) hoặc Linux x64, hoặc cài ứng dụng terminal trên macOS hay Linux bằng lệnh sau (trên Windows x64, dùng winget; xem [Cài đặt](#cài-đặt)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -34,6 +34,15 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## Điểm mới trong bản dòng lệnh 0.10.6
+
+- **Tìm mô hình ngoại tuyến** — `codewhale models --search "hy4.1 flash"`
+- **Xem các cuộc trò chuyện và tác nhân** — `F6` · `/view`
+- **Lưu mô hình của tác nhân theo vai trò** — `/fleet workers` → `S`
+- **Xem chi phí nén ngữ cảnh và lỗi công cụ** — `codewhale stats`
+
+[Lưu ý khi nâng cấp và các vấn đề đã biết](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## Cài đặt
 
 ### Ứng dụng desktop
@@ -42,7 +51,7 @@ Codewhale Desktop được phát hành dưới dạng ảnh đĩa đã ký và n
 
 ### Ứng dụng terminal
 
-Tập lệnh cài đặt ở trên đặt `codewhale` đã xác minh checksum cùng bí danh ngắn `codew` vào `~/.local/bin` trên macOS và Linux. Nếu shell báo `command not found`, hãy thêm `~/.local/bin` vào `PATH` ([chi tiết](../INSTALL.md#put-it-on-your-path)). Nâng cấp tại chỗ bằng `codewhale update`.
+Tập lệnh cài đặt ở trên đặt `codewhale` đã xác minh checksum cùng bí danh ngắn `codew` vào `~/.local/bin` trên macOS và Linux. Nếu shell báo `command not found`, hãy thêm `~/.local/bin` vào `PATH` ([chi tiết](../INSTALL.md#put-it-on-your-path)). Nếu cài trực tiếp, dùng `codewhale update --check` để kiểm tra bản cập nhật và `codewhale update` để cài. Nếu cài qua trình quản lý gói, hãy dùng chính trình đó để cập nhật.
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -50,7 +59,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-Tệp nhị phân dựng sẵn hỗ trợ Linux, macOS và Windows (x64 và arm64). Scoop, Nix, Homebrew trên Linux, Android/Termux (bản xem trước) và tải thủ công có trong [docs/INSTALL.md](../INSTALL.md); ảnh container có trong [docs/DOCKER.md](../DOCKER.md). Chỉ dùng một phương thức cài đặt trên mỗi máy để hai tệp nhị phân không che khuất nhau trên `PATH`.
+Tệp nhị phân dựng sẵn hỗ trợ Linux, macOS và Windows (x64 và arm64).
+**Chưa thử nghiệm 0.10.6 trên thiết bị thật chạy Windows trên ARM hoặc Windows 10 đời đầu (phiên bản 1607).** Trên Windows ARM64, dùng npm với Node.js bản ARM64 gốc.
+Scoop, Nix, Homebrew trên Linux, Android/Termux (bản xem trước) và tải thủ công có trong [docs/INSTALL.md](../INSTALL.md); ảnh container có trong [docs/DOCKER.md](../DOCKER.md). Chỉ dùng một phương thức cài đặt trên mỗi máy để hai tệp nhị phân không che khuất nhau trên `PATH`.
 
 ## Bắt đầu nhanh
 
@@ -59,21 +70,21 @@ Trong ứng dụng desktop, chọn thư mục bạn muốn làm việc, chọn T
 Trong terminal:
 
 1. Commit hoặc stash công việc hiện tại, sau đó chạy `codewhale` từ thư mục gốc của kho git.
-2. Chạy `/connect` để đăng nhập Codewhale, dùng tài khoản hoặc khóa API bạn đã có, hoặc dùng một mô hình trên máy tính này. Đổi lại sau bằng `/provider` hoặc `F3`.
+2. Trong terminal 0.10.6, dùng `/connect` để tự chọn nhà cung cấp đầu tiên hoặc mô hình cục bộ. Đổi nhà cung cấp bằng `/provider` hoặc `F3`, đổi mô hình bằng `/model`. Đăng nhập vào tài khoản Codewhale hiện có bằng `codewhale login` hoặc `/login`.
 3. Nhập tác vụ:
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-Các lệnh chỉ đọc chạy ngay lập tức, trừ chế độ Ask, vốn hỏi trước mọi lệnh. Lệnh shell có thay đổi trạng thái sẽ hỏi phê duyệt: `y` chạy một lần, `a` cho phép các lệnh tương tự trong phần còn lại của phiên, `n` từ chối. Chạy `/undo` để hoàn tác lượt gần nhất và các sửa đổi tệp, hoặc `/help` để xem lệnh và phím tắt.
+Khi được hỏi, hãy đọc kỹ thao tác. Nhấn `d` để xem chi tiết, `y` để cho phép một lần hoặc `n` để từ chối. Trong 0.10.6, `a` chọn quyền cho cuộc trò chuyện này. Nhấn `Enter` để xác nhận hoặc `Esc` để quay lại. Dùng `F6` hoặc `/view` để mở Agent View và tìm các cuộc trò chuyện, worker đang chờ bạn. Xem `/help` để biết các lệnh và phím tắt khác.
 
 ## Khả năng chính
 
-- **50+ nhà cung cấp tích hợp và mô hình cục bộ:** Anthropic, OpenAI, DeepSeek (mặc định `deepseek-flash` / V4.1 Flash; [chi tiết](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, mọi endpoint tương thích OpenAI, cùng các runtime cục bộ qua Ollama, vLLM hoặc SGLang. Đổi mô hình giữa phiên bằng `/model`, định tuyến theo từng lượt bằng `/model auto` (`/router`), kiểm tra độ trễ và chi phí bằng `/turn inspect`. Xem [Nhà cung cấp](../PROVIDERS.md).
-- **Biên nhận và hoàn tác:** `/receipts` (hoặc `codewhale receipts --last` sau khi thoát) ghi lại các tệp đã sửa, lệnh đã chạy, lời gọi web/MCP, agent con, phê duyệt và lỗi. `/undo` hoàn tác lượt cuối trong một bước; `/restore` đưa workspace về ảnh chụp trước đó (cần `/trust on` hoặc Full Access). Xem [Biên nhận](../RECEIPTS.md).
-- **Agent con, Fleet và quy trình:** Giữ mục tiêu xuyên nhiều lượt với `/goal`, giao việc cho [agent con](../SUBAGENTS.md), điều phối [Fleet](../FLEET.md) theo vai trò và mô hình, hoặc chạy [quy trình](../WORKFLOW_AUTHORING.md) lưu trong kho mã.
-- **MCP, kỹ năng, hook và plugin:** Kết nối [máy chủ MCP](../MCP.md), [kỹ năng](../SKILLS.md), [plugin](../PLUGINS.md) và [hook](../HOOKS.md) vòng đời. Chế độ mã thử nghiệm (`execute_tools`) gom nhiều lời gọi MCP/plugin dưới cùng quy tắc phê duyệt. Tiện ích tùy chọn [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) trên macOS luôn tắt cho đến khi bạn xem xét quyền và bật lên.
+- **Nhà cung cấp và mô hình cục bộ.** Anthropic, OpenAI, DeepSeek (mặc định `deepseek-flash` / V4.1 Flash; [chi tiết](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, các endpoint tương thích OpenAI, cùng các runtime cục bộ qua Ollama, vLLM hoặc SGLang. Dùng `/router` để thiết lập định tuyến cho `/model auto` và `/turn inspect` để xem độ trễ và chi phí. Xem [Nhà cung cấp](../PROVIDERS.md).
+- **Biên nhận và hoàn tác:** `/receipts` (hoặc `codewhale receipts --last` sau khi thoát) ghi lại các tệp đã sửa, lệnh đã chạy, lời gọi web/MCP, agent con, phê duyệt và lỗi. `/undo` kiểm tra điểm khôi phục và từ chối ghi đè các chỉnh sửa về sau. Dùng `/undo select` để chọn điểm quay lại. `/restore` có thể ghi đè các chỉnh sửa về sau và yêu cầu `/trust on` hoặc Full Access. Xem [Biên nhận](../RECEIPTS.md).
+- **Agent con, Fleet và quy trình:** Giữ mục tiêu xuyên nhiều lượt với `/goal`, giao việc cho [agent con](../SUBAGENTS.md), điều phối [Fleet](../FLEET.md) theo vai trò và mô hình, hoặc chạy [quy trình](../WORKFLOW_AUTHORING.md) lưu trong kho mã. Bạn phải xác nhận từng mục tiêu dài hạn do agent đề xuất, kể cả trong Full Access.
+- **MCP, kỹ năng, hook và plugin:** Kết nối [máy chủ MCP](../MCP.md), [kỹ năng](../SKILLS.md), [plugin](../PLUGINS.md) và [hook](../HOOKS.md) vòng đời. CodeMode (`execute_tools`) bật sẵn và gom các lời gọi theo quy tắc phê duyệt thông thường. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS và bản xem trước cho Windows x64) luôn tắt cho đến khi bạn xem xét và bật lên.
 - **Tương thích trực tiếp:** Tự động đọc `AGENTS.md`. Bật đọc `CLAUDE.md`, `.cursorrules` hoặc `.github/copilot-instructions.md` qua `project_instruction_imports` trong [config.example.toml](../../config.example.toml). Nhập cấu hình và máy chủ MCP của Claude Code bằng `/import-claude`, hoặc cài plugin Claude Code (kỹ năng, lệnh, hồ sơ agent, MCP) và plugin DeepSeek Harness (DSH) bằng `/plugin install` ([chi tiết](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## Các cách chạy
@@ -91,13 +102,13 @@ Tất cả các điểm vào dùng chung một engine Rust ([kiến trúc](../AR
 
 ## Quyền, sandbox và quyền riêng tư
 
-`Shift+Tab` chuyển đổi các chế độ quyền: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` chỉ dùng để hoàn thành lệnh). **Accept Edits** (mặc định) áp dụng sửa đổi tệp trong kho git và hỏi trước khi chạy lệnh. **Ask** hỏi trước mọi sửa đổi và lệnh. **Plan** chỉ đọc. **Auto-Review** dùng quy tắc và mô hình đánh giá để duyệt lệnh thường lệ và chặn thao tác rủi ro cao. **Full Access** bỏ qua lời nhắc và tắt OS sandbox (quy tắc kho mã và chính sách quản trị vẫn áp dụng). Xem [Chế độ](../MODES.md).
+`Shift+Tab` chuyển đổi các chế độ quyền: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` chỉ dùng để hoàn thành lệnh). **Accept Edits** (mặc định) áp dụng sửa đổi tệp trong kho git và hỏi trước khi chạy lệnh. **Ask** hỏi trước khi sửa tệp hoặc chạy lệnh shell. **Plan** chỉ đọc. **Auto-Review** dùng quy tắc và mô hình đánh giá để duyệt lệnh thường lệ và chặn thao tác rủi ro cao. **Full Access** bỏ qua phê duyệt công cụ thông thường và tắt sandbox của hệ điều hành. Quy tắc kho mã và chính sách quản trị vẫn áp dụng. Xem [Chế độ](../MODES.md).
 
 Trong Ask, Accept Edits và Auto-Review, lệnh chạy trong sandbox hệ điều hành khi có sẵn: Seatbelt trên macOS và bubblewrap trên Linux (Windows chưa có OS sandbox). Lệnh và phiên terminal trong sandbox không thể đọc đường dẫn thông tin xác thực như `~/.ssh`, `~/.aws` hoặc tệp `.env`. Chạy `/preview-request` để xem trước yêu cầu đã ẩn thông tin nhạy cảm trước khi gửi.
 
-Khóa API thêm qua `/provider` chỉ lưu trên máy của bạn và mô hình cục bộ không cần khóa. `/cost` và dòng trạng thái theo dõi chi phí phiên khi biết giá (giá chưa rõ sẽ hiển thị là chưa rõ, không bao giờ hiển thị là miễn phí).
+Khóa nhà cung cấp được lưu trên máy. Bạn có thể chọn khóa để chia sẻ với các phiên trên đám mây. Việc đăng nhập không tự chia sẻ khóa. Mô hình cục bộ không cần khóa. Khi có đơn giá, `/cost` và thanh dưới hiển thị chi phí phiên.
 
-Dữ liệu đo từ xa tổng hợp được bật mặc định (phiên bản, hệ điều hành, độ dài/kết quả phiên, ID nhà cung cấp tích hợp, ID mô hình trong danh mục công khai tích hợp (mô hình tùy chỉnh, riêng tư hoặc cục bộ được ghi là `other`), tổng số token, số lần gọi/lỗi công cụ tích hợp và bộ đếm tính năng/lỗi; ID cài đặt ngẫu nhiên xoay vòng mỗi 90 ngày; không bao giờ gửi mã nguồn, prompt, hội thoại, tên mô hình tùy chỉnh/riêng tư, tên tệp/kho/nhánh, khóa hoặc địa chỉ IP). Tắt bằng lệnh:
+Dữ liệu đo từ xa tổng hợp được bật mặc định (phiên bản, hệ điều hành, độ dài/kết quả phiên, ID nhà cung cấp tích hợp, ID mô hình trong danh mục công khai tích hợp (mô hình tùy chỉnh, riêng tư hoặc cục bộ được ghi là `other`), tổng số token, số lần gọi/lỗi công cụ tích hợp và bộ đếm tính năng/lỗi; ID cài đặt ngẫu nhiên xoay vòng mỗi 90 ngày; không bao giờ gửi mã nguồn, prompt, hội thoại, tên mô hình tùy chỉnh/riêng tư, tên tệp/kho/nhánh, khóa hoặc địa chỉ IP). Dùng `codewhale config telemetry --show-pending` để xem báo cáo đang chờ gửi. Chạy lệnh sau để tắt báo cáo.
 
 ```bash
 codewhale config set telemetry false
@@ -107,7 +118,7 @@ Khi khởi động, Codewhale cũng kiểm tra bản phát hành mới trên Git
 
 ## Tài liệu
 
-Các hướng dẫn theo sát nhánh `main` và có thể mô tả thay đổi chưa có trong bản phát hành mới nhất.
+Các hướng dẫn này dựa trên mã nguồn 0.10.6. So sánh kết quả `codewhale --version` với [bản phát hành công khai mới nhất](https://github.com/codewhale-hq/Codewhale/releases/latest).
 
 | Bắt đầu tại đây | Tài liệu tham khảo |
 | --- | --- |

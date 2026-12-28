@@ -24,7 +24,10 @@ export const docsConfiguration: DocsConfigurationDict = {
         },
         { code: "codewhale config path\ncodewhale config edit", lang: "Terminal" },
         {
-          p: "To use a different file, pass `--config <path>` or set `CODEWHALE_CONFIG_PATH`; the flag wins when both are set. Codewhale was once called DeepSeek-TUI: if only an old `~/.deepseek/` folder exists, it is still read, and new settings are always written to `~/.codewhale/`.",
+          p: "Pass `--config <path>` to use a different file. The flag takes precedence over `CODEWHALE_CONFIG_PATH`.",
+        },
+        {
+          p: "On first launch, 0.10.6 moves legacy state from `~/.deepseek/` to `~/.codewhale/` and preserves existing files. Remove the old registry channel or registry URL from `[cloud_facts]` before starting.",
         },
       ],
     },

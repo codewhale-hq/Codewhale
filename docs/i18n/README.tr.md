@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:32048d6057da -->
+<!-- source: README.md sha256:85682fe7cee4 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale, Rust ile yazılmış, bir masaüstü uygulamasında veya terminalinizde kullanabileceğiniz açık kaynaklı bir kodlama ajanıdır. Her modelle çalışır, tek bir görevi birkaç ajana bölebilir ve ajanın her satırını okuyabilirsiniz.**
+**Codewhale, Rust ile yazılmış, bir masaüstü uygulamasında veya terminalinizde kullanabileceğiniz açık kaynaklı bir kodlama ajanıdır. Barındırılan veya yerel bir model seçin, işi ajanlara paylaştırın ve sonuçları inceleyin.**
 
-macOS (Apple silicon veya Intel) ya da Linux x64 için [masaüstü uygulamasını](https://codewhale.net/install#desktop) indirin veya terminal uygulamasını macOS ya da Linux'a şu komutla kurun (Windows'ta winget kullanın; bkz. [Kurulum](#kurulum)):
+macOS (Apple silicon veya Intel) ya da Linux x64 için [masaüstü uygulamasını](https://codewhale.net/install#desktop) indirin veya terminal uygulamasını macOS ya da Linux'a şu komutla kurun (Windows x64’te winget kullanın; bkz. [Kurulum](#kurulum)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -32,6 +32,15 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## 0.10.6 terminal sürümündeki yenilikler
+
+- **Çevrimdışı model arama** — `codewhale models --search "hy4.1 flash"`
+- **Konuşmaları ve çalışanları görüntüleme** — `F6` · `/view`
+- **Çalışanın modelini rolüne kaydetme** — `/fleet workers` → `S`
+- **Bağlam sıkıştırma maliyetlerini ve araç hatalarını inceleme** — `codewhale stats`
+
+[Yükseltme notları ve bilinen sorunlar](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## Kurulum
 
 ### Masaüstü uygulaması
@@ -40,7 +49,7 @@ Codewhale Desktop, macOS (Apple silicon veya Intel) için imzalı ve noter onayl
 
 ### Terminal uygulaması
 
-Yukarıdaki kurulum betiği, sağlama toplamı doğrulanmış `codewhale` ikilisini ve kısa takma adı `codew` komutunu macOS ve Linux'ta `~/.local/bin` dizinine yerleştirir. Kabuğunuz `command not found` hatası verirse `~/.local/bin` dizinini `PATH` değişkenine ekleyin ([ayrıntılar](../INSTALL.md#put-it-on-your-path)). Yerinde güncellemek için `codewhale update` komutunu çalıştırın.
+Yukarıdaki kurulum betiği, sağlama toplamı doğrulanmış `codewhale` ikilisini ve kısa takma adı `codew` komutunu macOS ve Linux'ta `~/.local/bin` dizinine yerleştirir. Kabuğunuz `command not found` hatası verirse `~/.local/bin` dizinini `PATH` değişkenine ekleyin ([ayrıntılar](../INSTALL.md#put-it-on-your-path)). Doğrudan kurulumda `codewhale update --check` ile güncellemeleri denetleyin, `codewhale update` ile yükleyin. Paket yöneticisi kullandıysanız aynı yöneticiyle güncelleyin.
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -48,7 +57,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-Hazır ikili dosyalar Linux, macOS ve Windows (x64 ve arm64) için yayımlanır. Scoop, Nix, Linux üzerinde Homebrew, Android/Termux (önizleme) ve manuel indirmeler [docs/INSTALL.md](../INSTALL.md) içinde; konteyner imajları ise [docs/DOCKER.md](../DOCKER.md) içinde yer alır. İki ikilinin `PATH` üzerinde birbirini gölgelememesi için her makinede tek bir kurulum yöntemi kullanın.
+Hazır ikili dosyalar Linux, macOS ve Windows (x64 ve arm64) için yayımlanır.
+**0.10.6, ARM üzerinde Windows veya Windows 10’un ilk sürümlerini (1607) çalıştıran gerçek cihazlarda test edilmedi.** Windows ARM64’te yerel ARM64 Node.js sürümüyle npm kullanın.
+Scoop, Nix, Linux üzerinde Homebrew, Android/Termux (önizleme) ve manuel indirmeler [docs/INSTALL.md](../INSTALL.md) içinde; konteyner imajları ise [docs/DOCKER.md](../DOCKER.md) içinde yer alır. İki ikilinin `PATH` üzerinde birbirini gölgelememesi için her makinede tek bir kurulum yöntemi kullanın.
 
 ## Hızlı başlangıç
 
@@ -57,21 +68,21 @@ Masaüstü uygulamasında çalışmak istediğiniz klasörü seçin, Codewhale b
 Terminalde:
 
 1. Çalışmanızı commit veya stash yapın, ardından bir git deposunun kök dizininde `codewhale` komutunu çalıştırın.
-2. Codewhale’e giriş yapmak, zaten sahip olduğunuz bir hesabı veya API anahtarını kullanmak ya da bu bilgisayardaki bir modeli kullanmak için `/connect` komutunu çalıştırın. Daha sonra `/provider` veya `F3` ile değiştirebilirsiniz.
+2. 0.10.6 terminalinde `/connect` ile ilk sağlayıcınızı veya yerel modeli kendiniz seçin. Sağlayıcıyı `/provider` veya `F3` ile, modeli `/model` ile değiştirin. Mevcut Codewhale hesabınıza `codewhale login` veya `/login` ile giriş yapın.
 3. Bir görev verin:
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-Salt okunur komutlar hemen çalışır; Ask ise her komuttan önce sorar. Değişiklik yapan kabuk komutları onay ister: `y` bir kez çalıştırır, `a` oturumun geri kalanında eşleşen komutlara izin verir, `n` reddeder. Son turu ve dosya düzenlemelerini geri almak için `/undo`, komutlar ve kısayollar için `/help` yazın.
+Onaylamadan önce işlemi okuyun. Ayrıntılar için `d`, bir kez izin vermek için `y` veya reddetmek için `n` tuşuna basın. 0.10.6’da `a` bu konuşma için izin seçeneğini vurgular. `Enter` ile onaylayın veya `Esc` ile geri dönün. Yanıtınızı bekleyen konuşmaları ve çalışanları görmek için `F6` veya `/view` ile ajan görünümünü açın. Diğer komut ve kısayollar için `/help` kullanın.
 
 ## Yetenekler
 
-- **50+ yerleşik sağlayıcı ve yerel modeller:** Anthropic, OpenAI, DeepSeek (varsayılan olarak `deepseek-flash` / V4.1 Flash; [ayrıntılar](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, herhangi bir OpenAI uyumlu uç nokta ve Ollama, vLLM veya SGLang üzerinden yerel çalışma zamanları. Oturum ortasında `/model` ile model değiştirin, `/model auto` (`/router`) ile tur bazlı yönlendirin ve `/turn inspect` ile gecikme ve maliyeti inceleyin. Bkz. [Sağlayıcılar](../PROVIDERS.md).
-- **Kayıtlar ve geri alma:** `/receipts` (veya çıktıktan sonra `codewhale receipts --last`), değişen dosyaları, komutları, web/MCP çağrılarını, alt ajanları, onayları ve hataları kaydeder. `/undo` son turu tek adımda geri alır; `/restore` çalışma alanını önceki bir anlık görüntüye döndürür (`/trust on` veya Full Access gerektirir). Bkz. [Kayıtlar](../RECEIPTS.md).
-- **Alt ajanlar, filolar ve iş akışları:** `/goal` ile çok turlu hedefleri sürdürün, işleri [alt ajanlara](../SUBAGENTS.md) devredin, rol ve modele özel [filoları (Fleets)](../FLEET.md) koordine edin veya depoda saklanan [iş akışlarını](../WORKFLOW_AUTHORING.md) çalıştırın.
-- **MCP, beceriler, kancalar ve eklentiler:** [MCP sunucuları](../MCP.md), [beceriler](../SKILLS.md), [eklentiler](../PLUGINS.md) ve yaşam döngüsü [kancaları](../HOOKS.md) bağlayın. Deneysel kod modu (`execute_tools`), birden fazla MCP/eklenti çağrısını normal onay kurallarınız altında topluca çalıştırır. İsteğe bağlı macOS [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) eklentisi, siz açıkça inceleyip etkinleştirene kadar kapalı kalır.
+- **Sağlayıcılar ve yerel modeller.** Anthropic, OpenAI, DeepSeek (varsayılan olarak `deepseek-flash` / V4.1 Flash; [ayrıntılar](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, OpenAI uyumlu uç noktalar ve Ollama, vLLM veya SGLang üzerinden yerel çalışma zamanları. `/model auto` için yönlendirmeyi `/router` ile ayarlayın. Gecikme ve maliyeti `/turn inspect` ile inceleyin. Bkz. [Sağlayıcılar](../PROVIDERS.md).
+- **Kayıtlar ve geri alma:** `/receipts` (veya çıktıktan sonra `codewhale receipts --last`), değişen dosyaları, komutları, web/MCP çağrılarını, alt ajanları, onayları ve hataları kaydeder. `/undo` geri yükleme noktalarını denetler ve sonraki düzenlemelerin üzerine yazmayı reddeder. `/undo select` ile dönüş noktasını seçin. `/restore` sonraki düzenlemelerin üzerine yazabilir ve `/trust on` veya Full Access gerektirir. Bkz. [Kayıtlar](../RECEIPTS.md).
+- **Alt ajanlar, filolar ve iş akışları:** `/goal` ile çok turlu hedefleri sürdürün, işleri [alt ajanlara](../SUBAGENTS.md) devredin, rol ve modele özel [filoları (Fleets)](../FLEET.md) koordine edin veya depoda saklanan [iş akışlarını](../WORKFLOW_AUTHORING.md) çalıştırın. Full Access’te bile ajanın önerdiği her kalıcı hedefi sizin onaylamanız gerekir.
+- **MCP, beceriler, kancalar ve eklentiler:** [MCP sunucuları](../MCP.md), [beceriler](../SKILLS.md), [eklentiler](../PLUGINS.md) ve yaşam döngüsü [kancaları](../HOOKS.md) bağlayın. CodeMode (`execute_tools`) varsayılan olarak açıktır ve çağrıları normal onay kurallarıyla gruplar. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS ve Windows x64 önizlemesi) siz inceleyip etkinleştirene kadar kapalı kalır.
 - **Doğrudan uyumluluk:** `AGENTS.md` dosyasını otomatik okur. [config.example.toml](../../config.example.toml) içindeki `project_instruction_imports` ile `CLAUDE.md`, `.cursorrules` veya `.github/copilot-instructions.md` dosyalarını etkinleştirin. `/import-claude` ile Claude Code ayarlarını ve MCP sunucularını içe aktarın ya da `/plugin install` ile Claude Code eklentilerini (beceriler, komutlar, ajan profilleri, MCP) ve DeepSeek Harness (DSH) eklentilerini kurun ([ayrıntılar](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## Giriş noktaları
@@ -89,13 +100,13 @@ Tüm giriş noktaları tek bir Rust motorunu paylaşır ([mimari](../ARCHITECTUR
 
 ## İzinler, korumalı alan ve gizlilik
 
-`Shift+Tab` izin modları arasında geçiş yapar: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` yalnızca tamamlama yapar). **Accept Edits** (varsayılan) git deposu içindeki düzenlemeleri uygular ve komutlardan önce sorar. **Ask** her düzenleme ve komutta sorar. **Plan** salt okunurdur. **Auto-Review** rutin çağrıları onaylamak ve yüksek riskli olanları engellemek için kurallar ile bir inceleme modeli kullanır. **Full Access** onay istemlerini atlar ve işletim sistemi korumalı alanını devre dışı bırakır (depo kuralları ve yönetilen politikalar yine de uygulanır). Bkz. [Modlar](../MODES.md).
+`Shift+Tab` izin modları arasında geçiş yapar: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` yalnızca tamamlama yapar). **Accept Edits** (varsayılan) git deposu içindeki düzenlemeleri uygular ve komutlardan önce sorar. **Ask** düzenlemelerden ve kabuk komutlarından önce sorar. **Plan** salt okunurdur. **Auto-Review** rutin çağrıları onaylamak ve yüksek riskli olanları engellemek için kurallar ile bir inceleme modeli kullanır. **Full Access** olağan araç onaylarını atlar ve işletim sistemi korumalı alanını kapatır. Depo kuralları ve yönetilen ilkeler geçerliliğini korur. Bkz. [Modlar](../MODES.md).
 
 Ask, Accept Edits ve Auto-Review modlarında komutlar mümkün olan yerlerde bir işletim sistemi korumalı alanı içinde çalışır: macOS'ta Seatbelt ve Linux'ta bubblewrap (Windows'ta henüz işletim sistemi korumalı alanı yoktur). Korumalı alandaki komutlar ve terminal oturumları `~/.ssh`, `~/.aws` veya `.env` gibi kimlik bilgisi yollarını okuyamaz. Göndermeden önce gizlenmiş bir giden isteği incelemek için `/preview-request` çalıştırın.
 
-`/provider` ile eklenen API anahtarları makinenizde kalır ve yerel modeller anahtar gerektirmez. `/cost` ve alt bilgi, fiyatlandırma bilindiğinde oturum harcamasını izler (bilinmeyen fiyat ücretsiz değil, bilinmeyen olarak gösterilir).
+Sağlayıcı anahtarları yerel olarak saklanır. Bulut oturumlarıyla paylaşılacak anahtarları siz seçersiniz. Tek başına oturum açmak anahtarları paylaşmaz. Yerel modeller anahtar gerektirmez. Fiyat biliniyorsa `/cost` ve alt çubuk oturum maliyetini gösterir.
 
-Toplu telemetri varsayılan olarak açıktır (sürüm, işletim sistemi, oturum süresi/sonucu, yerleşik sağlayıcı kimlikleri, yerleşik genel katalog model kimlikleri (özel, gizli veya yerel modeller `other` olarak kaydedilir), toplam belirteç sayıları, yerleşik araç çağrı/hata sayıları ve özellik/hata sayaçları; 90 günde bir değişen rastgele kurulum kimliği; asla kod, istem, sohbet, özel/gizli model adları, dosya/depo/dal adları, kimlik bilgileri veya IP adresleri gönderilmez). Kapatmak için:
+Toplu telemetri varsayılan olarak açıktır (sürüm, işletim sistemi, oturum süresi/sonucu, yerleşik sağlayıcı kimlikleri, yerleşik genel katalog model kimlikleri (özel, gizli veya yerel modeller `other` olarak kaydedilir), toplam belirteç sayıları, yerleşik araç çağrı/hata sayıları ve özellik/hata sayaçları; 90 günde bir değişen rastgele kurulum kimliği; asla kod, istem, sohbet, özel/gizli model adları, dosya/depo/dal adları, kimlik bilgileri veya IP adresleri gönderilmez). Bekleyen raporları `codewhale config telemetry --show-pending` ile inceleyin. Raporlamayı kapatmak için aşağıdaki komutu çalıştırın.
 
 ```bash
 codewhale config set telemetry false
@@ -105,7 +116,7 @@ Codewhale başlangıçta GitHub'da yeni sürüm olup olmadığını da denetler 
 
 ## Belgeler
 
-Kılavuzlar `main` dalını izler ve henüz son sürümde yer almayan değişiklikleri anlatabilir.
+Bu kılavuzlar 0.10.6 kaynak kodunu temel alır. `codewhale --version` çıktısını [yayımlanan son sürümle](https://github.com/codewhale-hq/Codewhale/releases/latest) karşılaştırın.
 
 | Buradan başlayın | Başvuru |
 | --- | --- |

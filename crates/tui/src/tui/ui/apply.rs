@@ -3106,7 +3106,8 @@ async fn apply_command_result_inner(
             } => {
                 let outcome = super::fleet_save_in_role::apply_fleet_add_model(
                     app, config, &provider, &model, &roles, None,
-                );
+                )
+                .await;
                 app.add_message(HistoryCell::System {
                     content: outcome.receipt().to_string(),
                 });

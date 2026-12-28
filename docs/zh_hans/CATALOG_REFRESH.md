@@ -10,7 +10,7 @@
 Codewhale 如何让模型元数据保持最新：哪些部分已经自动更新，哪些要人工维护，
 以及定时目录任务该做什么、不该做什么。
 
-相关文档：[`MODELS_AND_PROVIDERS.md`](../MODELS_AND_PROVIDERS.md)（模型 ID 解析、各提供商 `models` 命名规则与签名 `registry.json` 更新的唯一 owner 文档）、[`PROVIDERS.md`](./PROVIDERS.md)、
+相关文档：[`MODELS_AND_PROVIDERS.md`](../MODELS_AND_PROVIDERS.md)（模型 ID 解析、各提供商 `models` 命名规则）、[`PROVIDERS.md`](./PROVIDERS.md)、
 RFC [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](../rfcs/UNIFIED_PROVIDER_LOGIN.md)。
 
 ---
@@ -141,9 +141,8 @@ App server 还会刷新直接从中转服务和自定义端点读取的模型列
 无论上次检查结果如何，该命令都会立即检查，然后说明列表已更新、已是最新、无法更新，
 还是检查已关闭。它派发 `AppAction::RefreshModelsDevCatalog`，在后台执行，不会阻塞
 输入框。
-默认还会检查已签名的提供商列表。省略 `[cloud_facts]` 中的 `enabled` 时，只检查提供商注册表。
-设为 `false` 可关闭两个通道，设为 `true` 可同时启用注册表和模型元数据覆盖层。
-签名检查和网络限制仍然生效。
+提供商设置随发行版一起提供。[签名云端事实](../CLOUD_FACTS.md) 是可选的模型元数据来源。
+只使用常规目录时，无需启用 `[cloud_facts]`。
 
 Runtime 客户端沿用现有的精确路由端点：
 
@@ -206,8 +205,8 @@ CRC64）与排序后的元数据。构建过程只读取已提交资产，不访
 | `CODEWHALE_MODELS_DEV_PATH` | 从本地文件加载目录；跳过网络 |
 | `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | 真值 → 两份列表都永不访问网络（`1` / `true` / `yes` / `on`） |
 
-设置 `[catalog] auto_refresh = false` 或 `DO_NOT_TRACK=1` 会关闭模型列表和提供商注册表的自动网络检查。
-仍可手动运行 `/model refresh`。CI 环境会关闭自动检查和提供商列表下载。
+设置 `[catalog] auto_refresh = false` 或 `DO_NOT_TRACK=1` 会关闭模型列表的自动网络检查。
+仍可手动运行 `/model refresh`。CI 环境会关闭自动检查。
 
 默认值：
 
@@ -290,7 +289,7 @@ Models.dev 的新行；离线的新克隆、CI 的封闭运行，以及没有缓
 撤回提前收录的条目，或用 `refresh-now` 请求刷新。文件改动须经审核和发布后才生效。
 
 上游数据异常、过大或数量骤减时，网站保留上次通过检查的目录。未签名的模型列表
-不能新增提供商、修改连接设置或指定默认模型。提供商注册表另行签名并验证。
+不能新增提供商、修改连接设置、更改登录方式或指定默认模型。
 详细步骤见[英文维护说明](../CATALOG_REFRESH.md#the-codewhalenet-model-list)。
 
 ## 维护者工具（不涉及 LLM）

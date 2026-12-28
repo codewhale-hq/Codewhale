@@ -103,14 +103,14 @@ export const docsFirstTime: DocsFirstTimeDict = {
       title: "选择工作的文件夹",
       blocks: [
         {
-          p: "Codewhale 在你启动它时终端所在的文件夹里工作。这个文件夹就是它的工作区：Codewhale 在这里读取和修改文件，除非你允许，它的文件工具无法访问其他文件夹。",
+          p: "请在希望 Codewhale 工作的文件夹中启动它。文件工具以该文件夹为工作区。允许访问其他文件夹前，请先检查权限。",
         },
         {
-          p: "在 Mac 上，操作系统沙箱还会阻止它的命令写入工作区以外的位置（临时文件除外）。在 Linux 上，安装 bubblewrap 后也有同样的沙箱。Windows 目前还没有这种沙箱，因此 Codewhale 依靠先征求你的同意。",
+          p: "macOS 可用 Seatbelt 限制命令的写入范围，Linux 需要 bubblewrap。Windows 上没有 Codewhale 系统级沙箱。无论使用哪个平台，都请仔细检查命令。",
         },
         {
           rows: [
-            ["只放一个项目的文件夹", "大多数情况下的最佳选择。Codewhale 只看到这个项目，`/undo` 可以撤回它做的修改。"],
+            ["只放一个项目的文件夹", "建议从这里开始。文件夹范围小，便于检查修改和使用 `/undo`。"],
             ["一个新的空文件夹", "适合开始做新东西，比如一个网站或一个脚本。下一节会说明如何创建。"],
             ["包含多个项目的文件夹", "让一个任务可以读取和修改所有这些项目里的文件。请选择能装下任务所需全部内容的最小文件夹；文件夹非常大时，Codewhale 会关闭快照并告诉你。"],
             ["你的主文件夹、桌面、文稿或下载", "Codewhale 可以在这里运行，但在这些文件夹本身中 `/undo` 和快照是关闭的，因为它们范围太大，无法安全地做快照。它们里面的子文件夹可以正常使用。"],
@@ -120,10 +120,10 @@ export const docsFirstTime: DocsFirstTimeDict = {
           note: "快照是 Codewhale 为它修改的文件保存的副本。它们保存在 Codewhale 的设置文件夹里，而不是你的项目里，并且不需要 git。",
         },
         {
-          p: "要让 Codewhale 多访问一个文件夹，请在 Codewhale 中输入 `/trust add` 和该文件夹的路径。Full Access 模式可以访问所有文件夹，并且在没有沙箱的情况下运行命令，所以只有在你希望 Codewhale 在整台电脑范围内工作时才使用它。",
+          p: "用 `/trust` 查看当前文件夹的信任状态。要添加一个文件夹，输入 `/trust add` 和路径。完全访问权限可能让命令访问整台电脑。",
         },
         {
-          p: "默认情况下，在 git 仓库中 Codewhale 会直接修改文件，并向你展示改了什么。在没有 git 的文件夹中，它会在每次修改前询问你。",
+          p: "在 0.10.6 终端中，新配置通常允许直接修改工作区 Git 仓库内的普通文件。修改敏感文件或在没有 Git 的文件夹内编辑仍需审批。",
         },
       ],
     },
@@ -161,10 +161,10 @@ export const docsFirstTime: DocsFirstTimeDict = {
       blocks: [
         { code: "codewhale", lang: "终端" },
         {
-          p: "Codewhale 会立即打开一个输入框。你发送第一条消息时，它会询问模型在哪里运行：选择一个托管提供商并粘贴它的 API 密钥，或者在你的电脑上运行着 Ollama 时选择 Ollama。",
+          p: "输入 `/connect`，选择模型的运行位置。按提示登录或输入密钥。如果已在本机运行 Ollama，请选择 Ollama 和已安装的模型。",
         },
         {
-          p: "你输入的密钥保存在你自己的电脑上，位于 Codewhale 的设置文件夹 `~/.codewhale` 中。之后可以用 `/provider` 更换提供商。",
+          p: "保存的提供商密钥会留在本机，除非你选择与云端计算机共享。用 `/model` 切换模型。",
         },
         {
           p: "如果 Codewhale 询问是否使用这个文件夹中的说明和文件，对于你自己创建的文件夹，回答“是”即可。",
@@ -182,7 +182,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
           p: "然后试一个会创建文件的任务，例如：`创建一个名为 packing-list.md 的文件，写一份周末出游的行李清单。`",
         },
         {
-          p: "默认情况下，Codewhale 在运行非只读命令前会先询问你。在允许之前，请先看清审批里写明要运行什么。",
+          p: "开始前请检查[模式和审批](/docs/modes)。有些设置允许直接修改文件。请先读懂每条命令再允许执行。",
         },
       ],
     },
@@ -194,8 +194,9 @@ export const docsFirstTime: DocsFirstTimeDict = {
           codeTerms: true,
           rows: [
             ["Esc", "停止正在运行的任务。Ctrl+C 的作用相同。"],
-            ["/undo", "撤回你的上一个请求及其造成的文件修改。"],
+            ["/undo", "有快照时可用它还原。0.10.6 在撤回会覆盖后续修改时停止操作。"],
             ["/diff", "显示这个文件夹中改了什么。"],
+            ["/compact", "在 0.10.6 中，如果摘要不节省空间，压缩后会保留原对话。生成摘要的请求仍计入用量。也可以指定重点，例如 `/compact 保留测试结果`，即使摘要占用更多空间也会采用。"],
             ["/receipts", "列出 Codewhale 做过的事：文件、命令和审批。"],
             ["/exit", "退出 Codewhale。输入框为空时，按 Ctrl+D 也会退出。"],
             ["codewhale --continue", "在同一个文件夹中运行它，可以继续你在那里的上一次对话。"],
@@ -208,7 +209,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
       title: "获取帮助",
       blocks: [
         {
-          p: "在终端应用中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。",
+          p: "在终端应用中输入 `/help` 可以列出它的命令。在 0.10.6 中，从帮助里选择 `/provider`、`/view`、`/role` 或 `/rc` 会将命令填入输入框，发送前可以修改。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。",
         },
       ],
     },

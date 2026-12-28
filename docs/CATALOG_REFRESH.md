@@ -6,8 +6,7 @@ How Codewhale keeps model metadata current — what already auto-updates, what
 is hand-maintained, and what a scheduled catalog job should (and should not) do.
 
 Related docs: [`MODELS_AND_PROVIDERS.md`](./MODELS_AND_PROVIDERS.md) (single
-owner for model-ID resolution, per-provider `models` naming rules, signed
-`registry.json` updates, and the planned Platform registry cutover),
+owner for model-ID resolution and per-provider `models` naming rules),
 [`PROVIDERS.md`](./PROVIDERS.md), RFC
 [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](./rfcs/UNIFIED_PROVIDER_LOGIN.md).
 
@@ -166,10 +165,9 @@ In the TUI:
 That checks now, whatever the last check said, and then says whether the list
 changed, was already up to date, could not be updated, or is turned off. It
 dispatches `AppAction::RefreshModelsDevCatalog`, which runs in the background
-and does not block the composer. By default it also checks the signed provider
-list. In `[cloud_facts]`, omitting `enabled` enables only the provider registry.
-Set it to `false` to disable both channels or `true` to enable the registry and
-the model metadata overlay. Signature checks and network restrictions apply.
+and does not block the composer. Provider settings ship with the binary.
+[Signed cloud facts](CLOUD_FACTS.md) are a separate, opt-in source of model
+metadata. Leave `[cloud_facts]` disabled to use just the regular catalog.
 
 Runtime clients use the existing route-scoped endpoint:
 
@@ -244,8 +242,8 @@ it with a newer downloaded list and write that source's cache as before.
 | `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | Truthy → never hit the network for either list (`1` / `true` / `yes` / `on`) |
 
 Setting `[catalog] auto_refresh = false` or `DO_NOT_TRACK=1` suppresses automatic
-network checks for model lists and the provider registry. You can still run
-`/model refresh`. In CI, automatic checks and provider downloads are disabled.
+network checks for model lists. You can still run `/model refresh`.
+In CI, automatic checks are disabled.
 
 Defaults:
 
@@ -401,8 +399,7 @@ limits for 24 hours. Review the losses before landing that change.
 
 The unsigned file strips connection settings and defaults. A per-model
 `provider.npm` value can only select formats already built into the client.
-The signed [provider registry](CLOUD_FACTS.md#website-transport) is managed
-separately. An early model cannot create a provider.
+An early model cannot create a provider or change its sign-in method.
 
 ## Maintainer tooling (no LLM)
 

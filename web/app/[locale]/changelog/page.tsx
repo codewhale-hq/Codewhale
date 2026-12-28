@@ -98,7 +98,7 @@ export default async function ChangelogPage({ params }: { params: Promise<{ loca
               }
             />
           ) : (
-            CHANGELOG.map((release) => (
+            CHANGELOG.filter((release) => !release.unreleased || release.summary || release.sections.length > 0).map((release) => (
               <Release
                 key={release.version}
                 release={release}
@@ -173,6 +173,7 @@ function Release({
         </div>
       </div>
       {(release.unreleased || candidate) && <p className="changelog-unreleased-note">{t.unreleasedNote}</p>}
+      {release.summary && <p className="changelog-summary">{release.summary}</p>}
       <div className="changelog-sections">
         {release.sections.map((section, i) => (
           <section key={`${section.heading}-${i}`}>

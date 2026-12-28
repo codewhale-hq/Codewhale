@@ -2,13 +2,13 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "75e08e0d36ce177fdc341d17ec1e07fa92fae11b2b78a1d8000942df8f06da10"
+    "sha256": "facf6b1d417313039a3d53caf0477bc2fb59ee7c1fc47ba393910f070064bb25"
   },
   "features": [
     {
       "id": "undo-range",
       "name": "Request range undo",
-      "summary": "/undo select rewinds a chosen request and its files. Clients can preview an exact range. A big turn may point to /undo.",
+      "summary": "/undo select rewinds the chosen request and all later ones. Codewhale checks for intervening edits first.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -73,7 +73,7 @@
     {
       "id": "shell-tool",
       "name": "Shell tool",
-      "summary": "Shell commands keep the session sandbox when changing folders. Turning off shell_tool also affects delegated sessions.",
+      "summary": "Shell commands keep the session sandbox when changing folders. Disabling shell_tool also applies to sub-agents.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -86,7 +86,7 @@
     {
       "id": "local-code-execution",
       "name": "Local code execution",
-      "summary": "Run Python or Node under the session's execution policy. Output and errors include any sandbox notices.",
+      "summary": "Run Python under the session’s execution policy and inspect output, errors and sandbox notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Subagents use separate budgets and share project decisions through the board. Interactive tools need explicit grants.",
+      "summary": "Use the agent roster to check each role’s provider, model and limits. Workers keep their own context budgets.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -153,7 +153,7 @@
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "Use /mcp to check connector status, inspect tools, reconnect a server or switch OAuth accounts.",
+      "summary": "Manage servers in ~/.codewhale/mcp.json. Use /mcp to inspect tools, reconnect or switch OAuth accounts.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -181,7 +181,7 @@
     {
       "id": "mcp-tool-approval",
       "name": "MCP tool approval rules",
-      "summary": "Set Always, Ask or Off by tool and server. A saved rule cannot skip a required confirmation.",
+      "summary": "Choose Always, Ask or Off per server and tool. Off takes priority, and required confirmations still apply.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial",
@@ -210,7 +210,7 @@
     {
       "id": "exec-policy",
       "name": "Execution policy",
-      "summary": "The shell checks commands against your execution policy. An approval leaves sandbox restrictions in place.",
+      "summary": "The shell reads rules from ~/.codewhale/execpolicy.toml by default. Approving a command keeps its sandbox in place.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -263,7 +263,7 @@
     {
       "id": "purge-preview",
       "name": "Purge preview",
-      "summary": "/purge lists every message it would remove, shorten or archive, and changes nothing until you confirm.",
+      "summary": "/purge previews which messages to remove, shorten or archive in interactive sessions. You can cancel before applying.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -465,7 +465,7 @@
         "tui": "preview",
         "api": "preview"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/AUTO_REVIEW.md#layer-2-the-model-reviewer",
       "registryLine": 385
@@ -473,7 +473,7 @@
     {
       "id": "sandbox",
       "name": "Command sandbox",
-      "summary": "Use Seatbelt on macOS or verified bubblewrap on Linux. Sandboxed Linux terminals also need util-linux setsid.",
+      "summary": "Use Seatbelt on macOS or bubblewrap on Linux. Linux also protects Git hooks when the hooks directory is missing.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -519,7 +519,7 @@
         "tui": "stable",
         "api": "stable"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md#looking-up-this-install-codewhale_info",
       "registryLine": 422
@@ -532,7 +532,7 @@
       "surfaces": {
         "tui": "stable"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/MODELS_AND_PROVIDERS.md#search-the-merged-list",
       "registryLine": 432
@@ -675,7 +675,7 @@
     {
       "id": "thread-scheduled-turns",
       "name": "Reminders into the same thread",
-      "summary": "Schedule a message with send_later or /v1/triggers. Use automations for recurring turns in a conversation.",
+      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations live in ~/.codewhale by default.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -851,7 +851,7 @@
     {
       "id": "sessions-migrate",
       "name": "Workspace session migration",
-      "summary": "codewhale sessions migrate updates saved sessions, checkpoints, and Runtime thread bindings after a workspace rename.",
+      "summary": "After renaming a workspace, run codewhale sessions migrate to move session, checkpoint and Runtime thread references.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -878,7 +878,7 @@
     {
       "id": "skills",
       "name": "Skill plugins",
-      "summary": "Use /skills to browse and manage skills. Codewhale loads project skills only after you trust the folder.",
+      "summary": "Browse skills with /skills. The model can use the bundled help skill. Project skills require a trusted folder.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -892,7 +892,7 @@
     {
       "id": "plugins",
       "name": "Plugins",
-      "summary": "See what a plugin does and can access, then trust it. Authorize DSH UI and restore snapshots. Catalogs share 1 MiB.",
+      "summary": "Review plugin permissions before trusting a plugin. Updates and removals stop if the installation has been replaced.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -989,7 +989,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "The local API serves thread summaries, approvals, model and provider catalogs, Fleet receipts and scoped MCP tools.",
+      "summary": "Runtime clients can check the Fleet worker assignment or plugin installation before applying a change.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -1002,7 +1002,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Review the source of each replayed watch event. Starting a watch turn requires the master bearer token.",
+      "summary": "Inspect the source of replayed watch events. Start watch turns through the dedicated endpoint with the master token.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1015,7 +1015,7 @@
     {
       "id": "compatibility-tool-free-turns",
       "name": "Compatibility turn admission",
-      "summary": "Initialized local controls use the held Runtime for tool-free turns, loaded-thread paging, names; clients use HTTP/SSE.",
+      "summary": "Check tool_free_turns before sending allowed_tools: [] to a compatibility server. Use the full Runtime API for tools.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -1041,7 +1041,7 @@
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "codewhale exec respects managed shell restrictions and can export ATIF v1.7 traces or stream v2.0 events.",
+      "summary": "Run codewhale exec without interaction. A one-shot run withholds tools that need human input, including create_goal.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1438,7 +1438,7 @@
     {
       "id": "telemetry",
       "name": "Telemetry",
-      "summary": "Inspect pending reports or turn them off. Each report carries a random install id that changes every 90 days.",
+      "summary": "Inspect queued reports with codewhale config telemetry --show-pending. The random install id rotates every 90 days.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1591,7 +1591,7 @@
     {
       "id": "plugin-shell-install",
       "name": "Plugin shell installation",
-      "summary": "codewhale install uses the reviewed bundle installer with local, GitHub and version-pinned npm sources.",
+      "summary": "Use codewhale install for local plugins, GitHub archives or exact npm versions. Review each bundle before trusting it.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1617,7 +1617,7 @@
     {
       "id": "instruction-budgets",
       "name": "Instruction budgets",
-      "summary": "Global and project standing instructions get separate token budgets, with every trim or skip reported.",
+      "summary": "Set separate limits for global and project instructions in [instruction_budget]. Codewhale reports trims and skips.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1860,7 +1860,7 @@
       "surfaces": {
         "tui": "preview"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#compaction-strategy",
       "registryLine": 1368
@@ -1874,7 +1874,7 @@
         "tui": "none",
         "api": "none"
       },
-      "since": "unreleased",
+      "since": "0.10.6",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#model-invoked-self-compact",
       "registryLine": 1378

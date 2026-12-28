@@ -28,7 +28,7 @@ export const faqEn = (p: SitePath): FaqItem[] => [
       <>
         Codewhale is an open-source agent for building apps and tools, automating workflows, and working across files, terminal commands and connected apps. Add tools through plugins and MCP servers, or use APIs from your own scripts. Each service needs its own setup and authentication. Use the model APIs you already have or local and self-hosted inference. {DESKTOP
           ? <>Start it by opening the desktop app or by running <code className="inline">codewhale</code> in a terminal, and choose the access and approvals for its work.</>
-          : <>Start it with <code className="inline">codewhale</code> and choose the access and approvals for its work.</>} DeepSeek is the bundled default route; the model and provider are yours to choose.
+          : <>Start it with <code className="inline">codewhale</code> and choose the access and approvals for its work.</>} Use <code className="inline">/connect</code> to choose your provider or local model.
       </>
     ),
   },
@@ -49,7 +49,7 @@ ${GETTING_STARTED_STEPS[0].commands[0]}
 # npm alternative — no Rust toolchain needed
 npm install -g codewhale
 
-# Cargo (needs Rust 1.89+; installs the codewhale command)
+# Cargo (needs Rust 1.98+; installs the codewhale command)
 cargo install codewhale-cli --locked
 
 # Homebrew on Linux (tap; tested on Ubuntu)
@@ -59,7 +59,7 @@ brew install Hmbown/deepseek-tui/codewhale
 # https://github.com/codewhale-hq/Codewhale/releases`}
         </pre>
         <p>
-          Run <code className="inline">codewhale</code> to start. First run creates <code className="inline">~/.codewhale/</code> automatically. Legacy <code className="inline">~/.deepseek/</code> is still read as a compatibility fallback.
+          Run <code className="inline">codewhale</code> to start. First run creates <code className="inline">~/.codewhale/</code> automatically.
           Android arm64 / Termux is preview support: npm works only when the
           selected package version has matching Android assets in its GitHub Release.
           See the <Link href={p("/install")} className="body-link">full install guide</Link> for China mirrors, Docker, and troubleshooting.
@@ -72,7 +72,7 @@ brew install Hmbown/deepseek-tui/codewhale
     a: (
       <>
         The agent and the terminal app are free and MIT licensed.{DESKTOP ? " The desktop app is free to download." : null} With your own API key you pay the provider directly; a model you run yourself needs no key.
-        Keys you add with <code className="inline">/provider</code> stay on your machine. The footer and <code className="inline">/cost</code> show what a session has cost when the price is known, and an unknown price is shown as unknown, never as free.
+        Keys are stored locally unless you choose to share them with cloud computers. Check the footer or <code className="inline">/cost</code> for a session estimate. In 0.10.6, run <code className="inline">codewhale stats</code> to see compaction costs and tool failures. Missing prices stay unknown.
       </>
     ),
   },
@@ -91,7 +91,7 @@ brew install Hmbown/deepseek-tui/codewhale
     a: (
       <>
         {DESKTOP && `The desktop app is available for macOS 13 or later on Apple silicon and Intel${DESKTOP_LINUX ? ", and for Linux x64" : ""}. ${DESKTOP_WINDOWS ? "The desktop app is also available for Windows 11 on x64." : "Codewhale Desktop has no Windows download. On Windows, install the terminal app."} `}
-        {DESKTOP ? "The terminal app's release binaries" : "Release binaries"} cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is preview support.
+        {DESKTOP ? "The terminal app's release binaries" : "Release binaries"} cover Linux, macOS and Windows on x64 and arm64; the Linux binaries are static (musl). Android arm64 / Termux is a preview. Windows on ARM and early Windows 10 (1607) were not tested on real devices for 0.10.6.
         The OS command sandbox is Seatbelt on macOS and bubblewrap on Linux when it is installed. Windows has no OS sandbox yet, and Full Access turns the sandbox off on every platform.
         See the <Link href={p("/install")} className="body-link">install guide</Link> for each platform.
       </>
@@ -110,9 +110,9 @@ brew install Hmbown/deepseek-tui/codewhale
     a: (
       <>
         Yes. Codewhale is the new name for what was previously called DeepSeek TUI.
-        The canonical command is now <code className="inline">codewhale</code>. Legacy <code className="inline">deepseek</code> and <code className="inline">deepseek-tui</code> commands remain as compatibility shims — they still work.
-        Config lives at <code className="inline">~/.codewhale/</code>. Legacy <code className="inline">~/.deepseek/</code> config is still read as a compatibility fallback, and <code className="inline">DEEPSEEK_*</code> env vars continue to work.
-        DeepSeek is not deprecated. The rename reflects a mission idea put in this version: Codewhale as an agentic terminal for open models across providers, not a narrowing away from DeepSeek.
+        Use <code className="inline">codewhale</code> or its short alias <code className="inline">codew</code> where installed.
+        On first launch, 0.10.6 moves legacy files from <code className="inline">~/.deepseek/</code> to <code className="inline">~/.codewhale/</code> and preserves existing files in the new folder.
+        You can still use DeepSeek. Choose it with <code className="inline">/connect</code>.
       </>
     ),
   },
@@ -129,15 +129,15 @@ codewhale auth set --provider deepseek     # prompts for the key
 # scripted: pipe it in with --api-key-stdin
 
 # Check what's active:
-codewhale auth status    # shows config, keyring, and env-var state
+codewhale auth status    # shows the active credential source
 codewhale doctor         # offline configuration checks`}
         </pre>
         <p>
-          Saved keys take precedence over environment variables. Avoid putting a key directly on the command line, where it lands in shell history.
+          A saved key takes priority over the provider’s default environment variable. Check any <code className="inline">api_key_env</code> setting before changing the saved key. Avoid putting a key in shell history.
           Use <code className="inline">codewhale auth clear --provider deepseek</code> to remove a saved key.
         </p>
         <p>
-          To test a live connection, run <code className="inline">codewhale doctor --probe-api</code> for your hosted provider or <code className="inline">codewhale doctor --probe-local</code> for a local endpoint. The local probe may start a managed local service.
+          To test a live connection, run <code className="inline">codewhale doctor --probe-api</code> for your hosted provider or <code className="inline">codewhale doctor --probe-local</code> for a local endpoint. A hosted probe may incur charges. The local probe may start a managed local service.
         </p>
       </>
     ),
@@ -148,7 +148,7 @@ codewhale doctor         # offline configuration checks`}
       <>
         <p className="mb-2">{ROUTES !== null ? `Release ${RELEASE_TAG} declares ${ROUTES} built-in provider routes:` : "The built-in provider routes include:"}</p>
         <ul className="list-disc pl-5 space-y-1 text-sm text-ink-soft mb-3">
-          <li><strong>DeepSeek</strong> — bundled default with a native API route, reasoning streaming, cache metrics, and thinking effort control.</li>
+          <li><strong>DeepSeek</strong> — native API route, reasoning streaming, cache metrics, and thinking effort control.</li>
           <li><strong>Anthropic, OpenAI and Google</strong> — your own API account or plan for each, switchable per session.</li>
           <li><strong>Any OpenAI-compatible endpoint</strong> — gateways and servers you host yourself, through the <code className="inline">openai</code> provider with a custom <code className="inline">base_url</code>.</li>
           <li><strong>{ROUTES !== null ? `${ROUTES - 5} more routes` : "More routes"}</strong> — including xAI, Mistral AI, Moonshot/Kimi, Z.ai, MiniMax, StepFun, Volcengine Ark, Baidu Qianfan, Model Studio, NVIDIA NIM, Fireworks AI, Together AI, DeepInfra, SiliconFlow, Novita AI, Hugging Face, OpenRouter, and the keyless local endpoints SGLang, vLLM and Ollama. <Link href={p("/models")} className="body-link">The full list is generated from the provider registry</Link>.</li>
@@ -191,7 +191,7 @@ base_url = "https://your-gateway.example/v1"`}
           <li><strong>Work</strong>: Interactive work with files, commands, and connected tools. Tool availability and approval prompts follow your active configuration and permission posture.</li>
         </ul>
         <p className="mt-2">
-          Press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> to step the permission dial: Ask → Accept Edits → Plan → Auto-Review → Full Access. Plan selects Plan mode; every other stop runs Work with that permission posture. <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> completes commands, file mentions, and suggestions without changing modes. Operate was retired; <code className="inline">/mode operate</code> maps to Work.
+          In the 0.10.6 terminal, press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> to change permissions. Ask → Accept Edits → Plan → Auto-Review → Full Access. Plan switches modes. All other options use Work. <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> completes commands, file mentions, and suggestions without changing modes. The old command <code className="inline">/mode operate</code> selects Work.
         </p>
       </>
     ),
@@ -204,7 +204,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "Is my code safe? What sandboxing does Codewhale use?",
     a: (
       <>
-        The Codewhale runtime, workspace state, and audit log stay on your machine.
+        Local sessions run on this computer. Cloud tasks and shared sessions send data to the service.
         Codewhale counts usage by default and says so at first launch. Each report
         carries a random install id that is replaced every 90 days, so reports are
         not anonymous.
@@ -230,7 +230,7 @@ base_url = "https://your-gateway.example/v1"`}
         and tool results required for that turn. Use a loopback local-model route to
         keep model inference local.
         OS command sandboxing is platform-specific: Codewhale uses <strong>Seatbelt</strong> on macOS when available. On Linux it uses <strong>bubblewrap</strong> by default whenever <code className="inline">/usr/bin/bwrap</code> is installed and a probe shows it works; <code className="inline">prefer_bwrap = false</code> opts out. Otherwise commands have no Codewhale OS wrapper. Windows currently reports no OS sandbox.
-        Workspace boundaries default to <code className="inline">--workspace</code>. <code className="inline">/trust</code> lifts them.
+        File tools start inside the workspace. Check <code className="inline">/trust</code> before granting wider access. Shell commands and MCP servers have separate limits.
         Permission posture is configurable per session.
       </>
     ),
@@ -317,7 +317,9 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`}
       <>
         <pre tabIndex={0} className="code-block mb-2">
 {`# Installer or release-binary installs
+codewhale update --check
 codewhale update
+codewhale --version
 
 # npm (codewhale update refuses npm installs)
 npm install -g codewhale@latest
@@ -329,7 +331,7 @@ cargo install codewhale-cli --locked --force
 brew update && brew upgrade codewhale`}
         </pre>
         <p>
-          If you installed with npm or Homebrew, update through that package manager; <code className="inline">codewhale update</code> leaves package-managed installs unchanged.
+          If you used a package manager, update with the same one and check the result with <code className="inline">codewhale --version</code>.
           If a mirror is lagging, download directly from <a href="https://github.com/codewhale-hq/Codewhale/releases" className="body-link">GitHub Releases</a>.
         </p>
       </>
@@ -344,7 +346,7 @@ export const faqZh = (p: SitePath): FaqItem[] => [
       <>
         Codewhale 是一个开源智能体，用于构建应用和工具、自动化工作流，并在文件、终端命令和已连接的应用之间完成任务。通过插件和 MCP 服务添加工具，或在自己的脚本中使用 API。每项服务都需要单独配置并完成身份验证。使用你已有的模型 API，或连接本地、自托管推理服务。{DESKTOP
           ? <>打开桌面应用，或在终端中运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>
-          : <>运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>}DeepSeek 是内置默认路由，模型与提供商仍由你选择。
+          : <>运行 <code className="inline">codewhale</code> 启动，并设定访问范围和审批方式。</>}用 <code className="inline">/connect</code> 选择提供商或本地模型。
       </>
     ),
   },
@@ -365,7 +367,7 @@ ${GETTING_STARTED_STEPS[0].commands[0]}
 # npm 其他方式 — 无需 Rust 工具链
 npm install -g codewhale
 
-# Cargo（需要 Rust 1.89+；安装 codewhale 命令）
+# Cargo（需要 Rust 1.98+；安装 codewhale 命令）
 cargo install codewhale-cli --locked
 
 # Linux 上的 Homebrew（tap；已在 Ubuntu 上测试）
@@ -375,7 +377,7 @@ brew install Hmbown/deepseek-tui/codewhale
 # https://github.com/codewhale-hq/Codewhale/releases`}
         </pre>
         <p>
-          输入 <code className="inline">codewhale</code> 即可启动。首次运行会自动创建 <code className="inline">~/.codewhale/</code>。旧版 <code className="inline">~/.deepseek/</code> 仍会作为兼容回退读取。
+          输入 <code className="inline">codewhale</code> 即可启动。首次运行会自动创建 <code className="inline">~/.codewhale/</code>。
           Android arm64 / Termux 仍是预览支持：只有当所选 npm 包版本对应的 GitHub Release 发布了匹配的 Android 资产时，npm 安装才可用。
           查看 <Link href={p("/install")} className="body-link">完整安装指南</Link> 了解国内镜像、Docker 和故障排除。
         </p>
@@ -387,7 +389,7 @@ brew install Hmbown/deepseek-tui/codewhale
     a: (
       <>
         智能体和终端应用免费，采用 MIT 许可证。{DESKTOP ? "桌面应用可免费下载。" : null}使用你自己的 API 密钥时，费用直接付给提供商；你自己运行的模型无需密钥。
-        通过 <code className="inline">/provider</code> 添加的密钥只保存在你的机器上。价格已知时，页脚和 <code className="inline">/cost</code> 会显示本次会话的花费；价格未知时显示为未知，绝不显示为免费。
+        密钥保存在本机，除非你选择与云端计算机共享。查看页脚或输入 <code className="inline">/cost</code> 可了解当前会话的预估费用。在 0.10.6 中，运行 <code className="inline">codewhale stats</code> 可查看上下文压缩费用和工具失败记录。价格未知时会标为未知。
       </>
     ),
   },
@@ -406,7 +408,7 @@ brew install Hmbown/deepseek-tui/codewhale
     a: (
       <>
         {DESKTOP && `桌面应用支持 macOS 13 或更高版本（Apple 芯片和 Intel）${DESKTOP_LINUX ? "，以及 Linux x64" : ""}。${DESKTOP_WINDOWS ? "桌面应用也提供适用于 x64 的 Windows 11 版本。" : "Codewhale Desktop 没有 Windows 版下载。在 Windows 上，请安装终端应用。"}`}
-        {DESKTOP ? "终端应用发布的二进制文件" : "发布的二进制文件"}覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 为预览支持。
+        {DESKTOP ? "终端应用发布的二进制文件" : "发布的二进制文件"}覆盖 x64 和 arm64 上的 Linux、macOS 和 Windows；Linux 二进制为静态链接（musl）。Android arm64 / Termux 仍为预览版。0.10.6 未在 Windows on ARM 或早期 Windows 10（1607）真机上测试。
         命令的系统沙箱在 macOS 上使用 Seatbelt，在 Linux 上安装了 bubblewrap 时使用 bubblewrap。Windows 目前没有系统沙箱，Full Access 在所有平台上都会关闭沙箱。
         各平台的安装方式见<Link href={p("/install")} className="body-link">安装指南</Link>。
       </>
@@ -424,9 +426,9 @@ brew install Hmbown/deepseek-tui/codewhale
     q: "Codewhale 和 DeepSeek TUI 是什么关系？改名是怎么回事？",
     a: (
       <>
-        Codewhale 是 DeepSeek TUI 的新名称。当前的主命令是 <code className="inline">codewhale</code>。旧的 <code className="inline">deepseek</code> 和 <code className="inline">deepseek-tui</code> 命令作为兼容垫片继续有效。
-        配置存放在 <code className="inline">~/.codewhale/</code>。旧版 <code className="inline">~/.deepseek/</code> 配置仍会作为兼容回退读取，<code className="inline">DEEPSEEK_*</code> 环境变量继续有效。
-        DeepSeek 并未被弃用。改名是为了体现 Codewhale 更广泛的使命——成为面向所有提供商的开放模型智能体终端，而非弱化 DeepSeek 的地位。
+        Codewhale 是 DeepSeek TUI 的新名称。使用 <code className="inline">codewhale</code>。如果安装方式提供了短别名，也可以用 <code className="inline">codew</code>。
+        0.10.6 首次启动时会将旧文件从 <code className="inline">~/.deepseek/</code> 移到 <code className="inline">~/.codewhale/</code>，保留新目录中已有的文件。
+        仍可使用 DeepSeek。输入 <code className="inline">/connect</code> 选择它。
       </>
     ),
   },
@@ -443,15 +445,15 @@ codewhale auth set --provider deepseek     # 会提示输入密钥
 # 脚本中：用 --api-key-stdin 通过管道传入
 
 # 查看当前状态：
-codewhale auth status    # 显示配置、密钥环和环境变量状态
+codewhale auth status    # 显示当前凭据来源
 codewhale doctor         # 离线配置检查`}
         </pre>
         <p>
-          已保存的密钥优先于环境变量。不要把密钥直接写在命令行里，否则会留在 Shell 历史中。
+          已保存的密钥优先于提供商的默认环境变量。显式设置的 <code className="inline">api_key_env</code> 优先于密钥存储。请勿将密钥写入 Shell 历史记录。
           使用 <code className="inline">codewhale auth clear --provider deepseek</code> 移除已保存的密钥。
         </p>
         <p>
-          要实际测试连接，运行 <code className="inline">codewhale doctor --probe-api</code> 检查托管提供商，或用 <code className="inline">codewhale doctor --probe-local</code> 检查本地端点。本地探针可能启动由桌面应用管理的本地服务。
+          要实际测试连接，运行 <code className="inline">codewhale doctor --probe-api</code> 检查托管提供商，或用 <code className="inline">codewhale doctor --probe-local</code> 检查本地端点。检查托管提供商可能产生费用。本地检查可能启动托管的本地服务。
         </p>
       </>
     ),
@@ -462,7 +464,7 @@ codewhale doctor         # 离线配置检查`}
       <>
         <p className="mb-2">{ROUTES !== null ? `${RELEASE_TAG} 版本声明了 ${ROUTES} 条内置提供商路由：` : "内置提供商路由包括："}</p>
         <ul className="list-disc pl-5 space-y-1 text-sm text-ink-soft mb-3">
-          <li><strong>DeepSeek</strong> — 内置默认原生 API 路由，支持推理流、缓存指标和思考力度控制。</li>
+          <li><strong>DeepSeek</strong> — 原生 API 路由，支持推理流、缓存指标和思考力度控制。</li>
           <li><strong>Anthropic、OpenAI 和 Google</strong> — 使用你自己的 API 账号或套餐，可按会话切换。</li>
           <li><strong>任何 OpenAI 兼容端点</strong> — 网关或你自己托管的服务，通过 <code className="inline">openai</code> 提供商并设置自定义 <code className="inline">base_url</code> 接入。</li>
           <li><strong>{ROUTES !== null ? `另外 ${ROUTES - 5} 条路由` : "更多路由"}</strong>——包括 xAI、Mistral AI、Moonshot/Kimi、Z.ai、MiniMax、StepFun、Volcengine Ark、百度千帆、Model Studio、NVIDIA NIM、Fireworks、Together AI、DeepInfra、SiliconFlow、Novita、Hugging Face、OpenRouter，以及无需密钥的本地端点 SGLang、vLLM 和 Ollama。<Link href={p("/models")} className="body-link">完整列表由提供商注册表生成</Link>。</li>
@@ -505,7 +507,7 @@ base_url = "https://your-gateway.example/v1"`}
           <li><strong>Work（执行）</strong>：交互式执行任务，可处理文件、运行命令并使用已连接的工具。工具是否可用以及何时请求批准，取决于当前配置和权限姿态。</li>
         </ul>
         <p className="mt-2">
-          按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access。Plan 档使用 Plan 模式，其余各档以对应权限姿态运行 Work。<kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> 只补全命令、文件提及和建议，不会切换模式。Operate 已退役，<code className="inline">/mode operate</code> 会映射到 Work。
+          在 0.10.6 终端中按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> 切换权限。Ask → Accept Edits → Plan → Auto-Review → Full Access。Plan 档使用 Plan 模式，其余各档以对应权限姿态运行 Work。<kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> 只补全命令、文件提及和建议，不会切换模式。Operate 已退役，<code className="inline">/mode operate</code> 会映射到 Work。
         </p>
       </>
     ),
@@ -518,7 +520,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "我的代码安全吗？Codewhale 使用什么沙箱机制？",
     a: (
       <>
-        Codewhale 运行时、工作区状态与审计日志保留在你的机器上。Codewhale 默认统计使用量，并在首次启动时告知你。每份报告都带有一个随机生成的安装 ID，该 ID 每 90 天更换一次，因此这些报告并不匿名。
+        本地会话在这台电脑上运行。云端任务和共享会话会向服务发送数据。Codewhale 默认统计使用量，并在首次启动时告知你。每份报告都带有一个随机生成的安装 ID，该 ID 每 90 天更换一次，因此这些报告并不匿名。
         关闭是会被后续版本保留的选择；显示告知绝不会代你记录任何同意。开启时，会话只会把聚合的会话、功能与错误计数以及封闭枚举 POST 到 telemetry.codewhale.net 上的第一方端点，
         那是一个 Cloudflare Worker，完整源码就在仓库里。
         它的存储中没有 IP、国家或地理位置列，不记录请求日志，保留期固定为三个月。
@@ -529,7 +531,7 @@ base_url = "https://your-gateway.example/v1"`}
         <code className="inline">CODEWHALE_TELEMETRY=0</code> 关闭）。也不要求经过托管中继。你选择的托管 provider 会收到本轮所需的
         prompt、项目上下文、工具定义与工具结果。若要让模型推理也保持本地，请使用回环地址上的本地模型路由。
         OS 命令沙箱因平台而异：macOS 在可用时使用 <strong>Seatbelt</strong>。Linux 默认在 <code className="inline">/usr/bin/bwrap</code> 已安装且探测可用时使用 <strong>bubblewrap</strong>；<code className="inline">prefer_bwrap = false</code> 退出。否则命令没有 Codewhale OS 包装器。Windows 当前报告无 OS 沙箱。
-        工作区边界默认为 <code className="inline">--workspace</code>。<code className="inline">/trust</code> 可解除边界。
+        文件工具默认只能访问工作区。扩大访问范围前请先用 <code className="inline">/trust</code> 查看当前设置。Shell 命令和 MCP 服务器另有限制。
         权限姿态可按会话配置。
       </>
     ),
@@ -615,7 +617,9 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`}
       <>
         <pre tabIndex={0} className="code-block mb-2">
 {`# 安装器或发布二进制安装
+codewhale update --check
 codewhale update
+codewhale --version
 
 # npm（codewhale update 不会更新 npm 安装）
 npm install -g codewhale@latest
@@ -627,7 +631,7 @@ cargo install codewhale-cli --locked --force
 brew update && brew upgrade codewhale`}
         </pre>
         <p>
-          如果通过 npm 或 Homebrew 安装，请用对应的包管理器更新；<code className="inline">codewhale update</code> 不会改动包管理器安装的版本。
+          如果通过包管理器安装，请用原包管理器更新，再运行 <code className="inline">codewhale --version</code> 确认版本。
           如果镜像延迟，请从 <a href="https://github.com/codewhale-hq/Codewhale/releases" className="body-link">GitHub Releases</a> 直接下载。
         </p>
       </>

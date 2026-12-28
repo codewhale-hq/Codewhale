@@ -13,7 +13,7 @@
     "sandboxGuide": "沙箱说明",
     "manyAgentsWorkInOnePlace": "多个 Agent 在同一处协作",
     "splitAJobAcrossSubAgentsA": "把一项工作分给子 Agent、Fleet 或 Workflow，并在同一处查看进度。",
-    "otherCodingAgentsCannotRunInsideCodewhale": "其他编码 Agent 还不能在 Codewhale 里运行，长任务在重启后不一定能继续，长会话中的上下文也需要更可靠。",
+    "otherCodingAgentsCannotRunInsideCodewhale": "在 0.10.6 中，可以通过 /connect 启动已安装的 Mistral Vibe 智能体。重启后恢复长任务的能力仍需改进。",
     "bringWhatYouAlreadyHave": "带上你已有的一切",
     "codewhaleReadsAGENTSMdImportsClaudeCode": "Codewhale 读取 AGENTS.md，导入 Claude Code 的设置和插件，并连接 MCP 服务器。",
     "deepseekHarnessPluginsAreNotYetFully": "DeepSeek Harness 插件在 macOS、Linux 和 Windows 上还没有完全兼容。",
@@ -844,7 +844,10 @@
             "lang": "终端"
           },
           {
-            "p": "想使用别的文件，传入 `--config <path>` 或设置 `CODEWHALE_CONFIG_PATH`；两者同时存在时以命令行参数为准。Codewhale 曾名为 DeepSeek-TUI：如果只有旧的 `~/.deepseek/` 文件夹，仍会读取它，而新设置一律写入 `~/.codewhale/`。"
+            "p": "如需使用其他配置文件，传入 `--config <path>`。命令行参数优先于环境变量 `CODEWHALE_CONFIG_PATH`。"
+          },
+          {
+            "p": "0.10.6 首次启动时会将旧数据从 `~/.deepseek/` 移到 `~/.codewhale/`，并保留已有文件。启动前，请从 `[cloud_facts]` 中移除旧版注册表通道或注册表网址。"
           }
         ]
       },
@@ -960,6 +963,9 @@
           },
           {
             "p": "`/fleet setup` 每次保存一个角色配置。选择模型或沿用会话路由，再选择当前项目或个人配置。保存前先审阅完整文件。`/fleet` 显示当前团队；`/fleet saved` 用于在已命名的现有团队之间切换。接着用自然语言交代任务，并用 `/fleet workers` 查看该会话的智能体。"
+          },
+          {
+            "p": "在 0.10.6 中，打开 `/fleet workers`，选中工作智能体，按 `S` 将其提供商和模型保存到对应角色。Codewhale 会跳过回退模型，也不会覆盖已保存的其他选择。"
           },
           {
             "p": "Fleet 只决定由谁来做。一个智能体能读、能写、能运行什么，仍然取决于你的工作区信任、[审批设置](/docs/modes)和沙箱。"
@@ -1158,7 +1164,7 @@
         "title": "编辑配置文件",
         "blocks": [
           {
-            "p": "全局服务器配置保存在 `~/.codewhale/mcp.json`；如果该文件不存在，仍会读取旧版 `~/.deepseek/mcp.json`。`codewhale mcp init` 会生成初始文件。可用绝对路径 `mcp_config_path` 或 `CODEWHALE_MCP_CONFIG` 覆盖默认位置。环境变量也接受 `DEEPSEEK_MCP_CONFIG`；两者都设置时，Codewhale 名称优先。"
+            "p": "全局服务器配置保存在 `~/.codewhale/mcp.json`。0.10.6 启动时会迁移旧版 `~/.deepseek/mcp.json`，不会覆盖现有文件。`codewhale mcp init` 会生成初始文件。可用绝对路径 `mcp_config_path` 或 `CODEWHALE_MCP_CONFIG` 覆盖默认位置。环境变量也接受 `DEEPSEEK_MCP_CONFIG`；两者都设置时，Codewhale 名称优先。"
           },
           {
             "code": "{\n  \"servers\": {\n    \"cloudflare-docs\": {\n      \"url\": \"https://docs.mcp.cloudflare.com/mcp\"\n    }\n  }\n}",
@@ -1234,6 +1240,9 @@
           },
           {
             "p": "`add-self` 注册 `codewhale serve --mcp`；`codewhale mcp-server` 是等价入口。这个服务器从 `~/.codewhale/mcp_server.toml` 读取独立的 `[server]` 设置，而不是客户端的 `mcp.json`；旧的 `~/.deepseek/mcp_server.toml` 由启动迁移移动到那里。写入或 shell 工具需要显式列出，并设置 `require_approval = false`；这里没有交互式审批通道。[Runtime API](/docs/runtime-api) HTTP 与 MCP 分开。"
+          },
+          {
+            "p": "在 0.10.6 中，`codewhale_info` 可显示已配置的提供商、模型限制和可用路由，不会显示密钥。若旧版服务器配置无法迁移到新位置，服务会停止启动，以免忽略原有工具列表。"
           }
         ]
       },
@@ -1394,35 +1403,10 @@
         "title": "回应审批提示",
         "blocks": [
           {
-            "p": "先阅读卡片上的工具调用和选项，再作答。普通工具审批卡片在提供对应选项时支持以下按键："
+            "p": "先查看卡片上的操作和选项。你可以只允许本次调用，按提示选择更大的范围，或拒绝调用。"
           },
           {
-            "rows": [
-              [
-                "y",
-                "只允许这一次调用。"
-              ],
-              [
-                "a",
-                "在提供会话批准选项时，选择卡片显示的该选项。"
-              ],
-              [
-                "p",
-                "在提供精确仓库允许规则时，保存卡片显示的该规则。"
-              ],
-              [
-                "n",
-                "拒绝调用，并让 Codewhale 得知调用被拒绝。"
-              ],
-              [
-                "Esc",
-                "在当前回合自己的审批卡片上停止回合；在子智能体的卡片上隐藏卡片，审批仍保持待处理状态。"
-              ]
-            ],
-            "codeTerms": true
-          },
-          {
-            "p": "Workflow 计划卡片有不同的选项，包括编辑或取消计划。请按照该卡片上的标签操作，而非套用上面的普通工具快捷键。"
+            "p": "Workflow 计划卡片有不同的选项，包括编辑或取消计划。请按照卡片上的标签操作。"
           },
           {
             "p": "新审批卡片默认选中“允许”，所以按 Enter 会允许所显示的这一个操作，仅此一次。设置 `default_selection = \"deny\"` 可让 Enter 改为拒绝调用。审批提示默认无限等待；可以在用户配置中设置超时，让未答复的提示在 300 秒后被拒绝："
@@ -1515,6 +1499,44 @@
               },
               {
                 "note": "通过[查看改动](/docs/review)检查修改和可用的恢复点。"
+              }
+            ]
+          },
+          {
+            "id": "tool-shortcuts",
+            "title": "工具审批快捷键",
+            "blocks": [
+              {
+                "p": "在 0.10.6 中，先看清操作再回答。审批卡片刚打开时会忽略按键。按卡片提示使用以下快捷键。即使已开启完全访问权限，智能体提出的目标也需要你确认才能保存。"
+              },
+              {
+                "rows": [
+                  [
+                    "y",
+                    "只允许这一次调用。"
+                  ],
+                  [
+                    "a",
+                    "选中允许本次对话。按 Enter 确认，按 Esc 返回。"
+                  ],
+                  [
+                    "m",
+                    "选择范围。按卡片提示选择只允许一次、允许本次对话或在此仓库始终允许。"
+                  ],
+                  [
+                    "d / Tab",
+                    "显示或隐藏详情。"
+                  ],
+                  [
+                    "n",
+                    "拒绝调用，并让 Codewhale 得知调用被拒绝。"
+                  ],
+                  [
+                    "Esc",
+                    "在当前回合自己的审批卡片上停止回合；在子智能体的卡片上隐藏卡片，审批仍保持待处理状态。"
+                  ]
+                ],
+                "codeTerms": true
               }
             ]
           }
@@ -1942,6 +1964,9 @@
             "p": "`/subagents`（与 `/fleet workers` 是同一个视图）会列出挂在本次会话上的智能体，以及每个智能体正在做什么。选中一个即可阅读它的对话记录。"
           },
           {
+            "p": "在 0.10.6 中，按 `F6` 或输入 `/view` 打开智能体视图，并排查看会话、子智能体和 Fleet 工作智能体。"
+          },
+          {
             "p": "子智能体遵循你的[审批设置](/docs/modes)，并可能受到更严格的限制。在 Ask 下，需要审批的调用会出现在你的会话中，智能体等待回应。Auto-Review 按策略处理工具审批，并在适用时进行独立审查；被策略拦截或审查失败的调用会被拒绝。可在子智能体对话记录中查看决定和拒绝原因。操作系统及已连接服务的权限仍可能需要你处理。"
           }
         ]
@@ -1993,7 +2018,7 @@
   },
   "docs-web": {
     "metaTitle": "打开浏览器客户端 · Codewhale 文档",
-    "metaDescription": "在你自己机器上的浏览器标签页里使用 Codewhale，或者用 /rc 在 Codewhale 网页应用中接着使用正在终端里运行的会话。",
+    "metaDescription": "在本机浏览器中打开 Codewhale，了解与其他设备共享对话的条件。",
     "bodyClassName": "text-ink-soft leading-[1.9] tracking-wide",
     "title": "打开浏览器客户端",
     "lede": "比起终端，更喜欢浏览器窗口？Codewhale 可以在你的机器上提供自己的客户端。它显示的是同一个本地会话，审批和沙箱都相同。",
@@ -2038,17 +2063,20 @@
       },
       {
         "id": "remote",
-        "title": "在网页应用中接着使用会话",
+        "title": "远程控制预览",
         "blocks": [
           {
-            "p": "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账号](/docs/auth#account)。"
+            "p": "`codewhale web` 在本机运行。远程控制默认关闭，需要 [Codewhale 账号](/docs/account)，且服务必须接受你当前使用的构建版本。用 `/rc status` 检查状态。如果服务拒绝该版本，请继续在本机使用。"
           },
           {
-            "code": "/rc          # in the running session; approve the one-time code in your browser\n/rc status   # who controls the session now\n/rc link     # print the session link\n/rc stop     # hand control back to the terminal",
+            "code": "/rc status\n/rc link\n/rc open\n/rc stop",
             "lang": "Codewhale"
           },
           {
-            "p": "网页应用接管会话期间，新的提示和审批都来自浏览器，终端仍可查看内容。任何一方都可以中断。你也可以用 `codewhale rc` 直接以这种方式启动会话。"
+            "p": "服务可用时，用 `/rc` 请求共享。已关联的设备可以查看消息和审批请求，其中可能包含任务说明。共享的会话快照会略去内部项目指令、技能列表和回合元数据。会话保留原有权限，包括完全访问权限。允许前请先在主机上核对具体操作。远程审批每次只能允许一次调用。"
+          },
+          {
+            "p": "在终端输入的后续消息可能要等上一个远程回合同步完成才会发出。发给 worker 的草稿仍可编辑。请先查看对话记录，再决定是否重发。用 `/rc stop` 停止共享。"
           }
         ]
       },
@@ -2110,17 +2138,17 @@
         "title": "保存提供商密钥",
         "blocks": [
           {
-            "p": "先在提供商那里申请 API 密钥，然后保存。Codewhale 会提示你输入密钥，输入内容不会回显。DeepSeek 是默认提供商，下面以它为例。"
+            "p": "先向提供商申请密钥。下面以 DeepSeek 为例。在提示符后粘贴密钥，输入内容不会回显。"
           },
           {
             "code": "codewhale auth set --provider deepseek\ncodewhale auth status --provider deepseek",
             "lang": "终端"
           },
           {
-            "p": "`auth status` 会说明当前密钥来自哪里——配置文件、密钥存储还是环境变量——并且只显示最后四位。在脚本里可以用 `--api-key-stdin` 通过管道传入密钥，不必手动输入。"
+            "p": "`auth status` 显示正在使用的密钥来源。在脚本中，用 `--api-key-stdin` 从标准输入传入密钥。"
           },
           {
-            "p": "也可以在 Codewhale 里连接：按 F3（或输入 `/provider`），选择提供商，粘贴密钥，再选一个模型。"
+            "p": "在终端应用中输入 `/connect`，选择提供商，按提示登录或保存密钥。用 `/model` 选择模型。在 0.10.6 中，在提供商列表中搜索 `vibe` 或输入 `/connect mistral`，即可选择输入 Mistral API 密钥，或用已安装的 Vibe 智能体开启新会话。Vibe 自行管理登录。"
           }
         ]
       },
@@ -2129,18 +2157,19 @@
         "title": "弄清用的是哪把密钥",
         "blocks": [
           {
-            "p": "同一个提供商的密钥如果设在多处，按下面的顺序取第一个找到的："
+            "p": "内置提供商在官方地址使用 API 密钥时，按以下顺序取第一个匹配项。OAuth 和本地服务另有规则。"
           },
           {
             "steps": [
               "命令行上的 `--api-key`，只对这一次运行生效。",
-              "`~/.codewhale/config.toml` 中的 `api_key`。",
+              "`~/.codewhale/config.toml` 中 `[providers.<name>]` 下的 `api_key`。",
+              "该提供商设置中 `api_key_env` 指定的环境变量。",
               "`codewhale auth set` 写入的密钥存储。",
               "提供商自己的环境变量，例如 `DEEPSEEK_API_KEY`。"
             ]
           },
           {
-            "p": "因此，导出一个新的环境变量并不会替换你之前保存的密钥。如果换过的密钥一直报错，先用 `auth status` 看看生效的是哪个来源，再保存新密钥，或清除已存的旧密钥："
+            "p": "更换密钥后如果仍然失败，先运行 `auth status`，再修改生效的来源或清除已保存的旧密钥。提供商的默认环境变量优先级最低。"
           },
           {
             "code": "codewhale auth clear --provider deepseek",
@@ -2150,7 +2179,7 @@
             "note": "显示凭据来源不代表提供商已经接受该密钥。`doctor --json` 只做离线结构检查；`doctor --probe-api` 会连接所选服务，可能产生提供商用量。"
           },
           {
-            "p": "在 Linux 上，密钥存储是 `~/.codewhale/secrets/` 下的一个私有文件（权限 0600），而不是系统钥匙串。`codewhale doctor --probe-api` 会发起一次测试调用，确认密钥和网络都正常。"
+            "p": "默认情况下，`auth set` 将密钥写入 `~/.codewhale/secrets/` 下权限为 0600 的私有文件。官方 Linux 下载包使用文件存储。如需使用 Linux 系统钥匙串，请选用支持 Secret Service 的 GNU 构建，设置 `CODEWHALE_SECRET_BACKEND=system`，然后运行 `codewhale auth status --provider deepseek` 查看 `secret store` 一行。"
           }
         ]
       },
@@ -2185,7 +2214,7 @@
         "title": "Codewhale 账号",
         "blocks": [
           {
-            "p": "提供商密钥和 Codewhale 账号是两回事。云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。"
+            "p": "在 0.10.6 中，Codewhale 账号和模型提供商账号需要分别登录。使用云端计算机需要邀请。除非你明确选择共享，否则本地密钥会留在本机。"
           },
           {
             "rows": [
@@ -2205,7 +2234,7 @@
             "codeTerms": true
           },
           {
-            "p": "`codewhale login` 不接收提供商密钥，提供商密钥一律通过 `codewhale auth set` 保存。登录会话按配置档和服务地址保存在 Codewhale 的私有密钥文件中。每个入口的登录步骤见[登录 Codewhale](/docs/account)。"
+            "p": "登录会话按配置档和服务地址保存在 Codewhale 的私有密钥文件中。桌面版和旧版终端的登录方式见[登录 Codewhale](/docs/account)。"
           }
         ]
       }
@@ -2492,16 +2521,16 @@
         "title": "选择工作的文件夹",
         "blocks": [
           {
-            "p": "Codewhale 在你启动它时终端所在的文件夹里工作。这个文件夹就是它的工作区：Codewhale 在这里读取和修改文件，除非你允许，它的文件工具无法访问其他文件夹。"
+            "p": "请在希望 Codewhale 工作的文件夹中启动它。文件工具以该文件夹为工作区。允许访问其他文件夹前，请先检查权限。"
           },
           {
-            "p": "在 Mac 上，操作系统沙箱还会阻止它的命令写入工作区以外的位置（临时文件除外）。在 Linux 上，安装 bubblewrap 后也有同样的沙箱。Windows 目前还没有这种沙箱，因此 Codewhale 依靠先征求你的同意。"
+            "p": "macOS 可用 Seatbelt 限制命令的写入范围，Linux 需要 bubblewrap。Windows 上没有 Codewhale 系统级沙箱。无论使用哪个平台，都请仔细检查命令。"
           },
           {
             "rows": [
               [
                 "只放一个项目的文件夹",
-                "大多数情况下的最佳选择。Codewhale 只看到这个项目，`/undo` 可以撤回它做的修改。"
+                "建议从这里开始。文件夹范围小，便于检查修改和使用 `/undo`。"
               ],
               [
                 "一个新的空文件夹",
@@ -2521,10 +2550,10 @@
             "note": "快照是 Codewhale 为它修改的文件保存的副本。它们保存在 Codewhale 的设置文件夹里，而不是你的项目里，并且不需要 git。"
           },
           {
-            "p": "要让 Codewhale 多访问一个文件夹，请在 Codewhale 中输入 `/trust add` 和该文件夹的路径。Full Access 模式可以访问所有文件夹，并且在没有沙箱的情况下运行命令，所以只有在你希望 Codewhale 在整台电脑范围内工作时才使用它。"
+            "p": "用 `/trust` 查看当前文件夹的信任状态。要添加一个文件夹，输入 `/trust add` 和路径。完全访问权限可能让命令访问整台电脑。"
           },
           {
-            "p": "默认情况下，在 git 仓库中 Codewhale 会直接修改文件，并向你展示改了什么。在没有 git 的文件夹中，它会在每次修改前询问你。"
+            "p": "在 0.10.6 终端中，新配置通常允许直接修改工作区 Git 仓库内的普通文件。修改敏感文件或在没有 Git 的文件夹内编辑仍需审批。"
           }
         ]
       },
@@ -2594,10 +2623,10 @@
             "lang": "终端"
           },
           {
-            "p": "Codewhale 会立即打开一个输入框。你发送第一条消息时，它会询问模型在哪里运行：选择一个托管提供商并粘贴它的 API 密钥，或者在你的电脑上运行着 Ollama 时选择 Ollama。"
+            "p": "输入 `/connect`，选择模型的运行位置。按提示登录或输入密钥。如果已在本机运行 Ollama，请选择 Ollama 和已安装的模型。"
           },
           {
-            "p": "你输入的密钥保存在你自己的电脑上，位于 Codewhale 的设置文件夹 `~/.codewhale` 中。之后可以用 `/provider` 更换提供商。"
+            "p": "保存的提供商密钥会留在本机，除非你选择与云端计算机共享。用 `/model` 切换模型。"
           },
           {
             "p": "如果 Codewhale 询问是否使用这个文件夹中的说明和文件，对于你自己创建的文件夹，回答“是”即可。"
@@ -2615,7 +2644,7 @@
             "p": "然后试一个会创建文件的任务，例如：`创建一个名为 packing-list.md 的文件，写一份周末出游的行李清单。`"
           },
           {
-            "p": "默认情况下，Codewhale 在运行非只读命令前会先询问你。在允许之前，请先看清审批里写明要运行什么。"
+            "p": "开始前请检查[模式和审批](/docs/modes)。有些设置允许直接修改文件。请先读懂每条命令再允许执行。"
           }
         ]
       },
@@ -2632,11 +2661,15 @@
               ],
               [
                 "/undo",
-                "撤回你的上一个请求及其造成的文件修改。"
+                "有快照时可用它还原。0.10.6 在撤回会覆盖后续修改时停止操作。"
               ],
               [
                 "/diff",
                 "显示这个文件夹中改了什么。"
+              ],
+              [
+                "/compact",
+                "在 0.10.6 中，如果摘要不节省空间，压缩后会保留原对话。生成摘要的请求仍计入用量。也可以指定重点，例如 `/compact 保留测试结果`，即使摘要占用更多空间也会采用。"
               ],
               [
                 "/receipts",
@@ -2659,7 +2692,7 @@
         "title": "获取帮助",
         "blocks": [
           {
-            "p": "在终端应用中输入 `/help` 可以列出它的命令。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。"
+            "p": "在终端应用中输入 `/help` 可以列出它的命令。在 0.10.6 中，从帮助里选择 `/provider`、`/view`、`/role` 或 `/rc` 会将命令填入输入框，发送前可以修改。你也可以[在 Codewhale Discord 中提问](https://discord.gg/37gfS3ksug)，或阅读[出现问题时怎么办](/docs/troubleshooting)。"
           }
         ]
       }
@@ -2724,7 +2757,7 @@
     "candidateMatches": "{version} · 与已发布版本一致",
     "releasesLink": "GitHub Releases ↗",
     "unreleasedHeading": "未发布",
-    "unreleasedNote": "自上一个标签以来合并到主分支的改动。它们属于源码候选版，不属于任何已发布的包。",
+    "unreleasedNote": "以下改动属于源码候选版。可下载的版本见 GitHub Releases。",
     "compareLink": "在 GitHub 上比较 ↗",
     "releasePageLink": "发布页 ↗",
     "moreEntries": "显示 {shown} / {total} 条",

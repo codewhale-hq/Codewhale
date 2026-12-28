@@ -3290,7 +3290,10 @@ pub(crate) async fn handle_view_events(
                 model,
                 role,
                 agent_id,
-            } => super::fleet_save_in_role::apply(app, config, &provider, &model, &role, &agent_id),
+            } => {
+                super::fleet_save_in_role::apply(app, config, &provider, &model, &role, &agent_id)
+                    .await
+            }
             ViewEvent::SidebarAgentCancel { agent_id } => {
                 app.show_command_result(
                     format!("Cancelling {agent_id}..."),

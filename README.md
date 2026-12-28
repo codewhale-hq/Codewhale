@@ -5,9 +5,9 @@
   <img src="brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale is an open-source coding agent, written in Rust, that you can use in a desktop app or in your terminal. It works with any model, can split one task across several agents, and every line of the agent is yours to read.**
+**Codewhale is an open-source coding agent, written in Rust, that you can use in a desktop app or in your terminal. Choose a hosted or local model, split a task across agents, and review their work.**
 
-Download the [desktop app](https://codewhale.net/install#desktop) for macOS (Apple silicon or Intel) or Linux x64, or install the terminal app on macOS or Linux with this command (on Windows, use winget; see [Install](#install)):
+Download the [desktop app](https://codewhale.net/install#desktop) for macOS (Apple silicon or Intel) or Linux x64, or install the terminal app on macOS or Linux with this command (on Windows x64, use winget; see [Install](#install)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -31,6 +31,15 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## What’s new in the 0.10.6 terminal app
+
+- **Search models offline** — `codewhale models --search "hy4.1 flash"`
+- **View conversations and workers** — `F6` · `/view`
+- **Save a worker’s model to its role** — `/fleet workers` → `S`
+- **Review compaction costs and tool failures** — `codewhale stats`
+
+[Upgrade notes and known issues](CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## Install
 
 ### Desktop app
@@ -47,8 +56,9 @@ download. On Windows, install the terminal app.
 The install script above puts checksum-verified `codewhale` and its short alias
 `codew` in `~/.local/bin` on macOS and Linux. If your shell reports
 `command not found`, add `~/.local/bin` to your `PATH`
-([details](docs/INSTALL.md#put-it-on-your-path)). Upgrade in place with
-`codewhale update`.
+([details](docs/INSTALL.md#put-it-on-your-path)). For a direct install, run
+`codewhale update --check` to check for updates and `codewhale update` to install.
+For a package manager install, update with the same package manager.
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -56,7 +66,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-Prebuilt binaries ship for Linux, macOS, and Windows (x64 and arm64). Scoop,
+Prebuilt binaries cover Linux, macOS and Windows (x64 and arm64).
+**Windows on ARM and early Windows 10 (version 1607) were not tested on real devices for 0.10.6.**
+On Windows ARM64, use npm with native ARM64 Node.js. Scoop,
 Nix, Homebrew on Linux, Android/Termux (preview), and manual downloads are in
 [docs/INSTALL.md](docs/INSTALL.md); container images are in
 [docs/DOCKER.md](docs/DOCKER.md). Use one install method per machine so two
@@ -73,43 +85,47 @@ computer, then type a task in the message box
 In the terminal:
 
 1. Commit or stash your work, then run `codewhale` from a git repository root.
-2. Run `/connect` to sign in to Codewhale, use an account or API key you already
-   have, or use a model on this computer. Change it later with `/provider` or
-   `F3`.
+2. Run `/connect` to choose a provider or local model. In the 0.10.6 terminal,
+   you choose the first connection yourself. Use `/provider` or `F3` to change
+   providers and `/model` to switch models. For an existing Codewhale account,
+   use `codewhale login` or `/login` in 0.10.6.
 3. Give it a task:
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-Read-only commands run immediately, except in Ask, which asks before every
-command. Mutating shell commands prompt for approval: `y` runs once, `a` allows matching commands for the rest of the
-session, and `n` denies. Run `/undo` to revert the last turn and its file
-edits, or `/help` for commands and keybindings.
+At an approval prompt, pause to read the action. Press `d` for details,
+`y` to allow it once or `n` to deny it. In 0.10.6, `a` highlights permission
+for this conversation. Press `Enter` to confirm or `Esc` to go back.
+Open Agent View with `F6` or `/view` to find conversations and workers
+waiting for you. Use `/help` for other commands and keybindings.
 
 ## Capabilities
 
-- **50+ built-in providers and local models:** Anthropic, OpenAI, DeepSeek
-  (`deepseek-flash` / V4.1 Flash by default;
+- **Providers and local models:** Anthropic, OpenAI, DeepSeek
+  (`deepseek-flash` / V4.1 Flash when you choose DeepSeek,
   [details](docs/PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot,
-  OpenRouter, xAI, any OpenAI-compatible endpoint, and local runtimes via
-  Ollama, vLLM, or SGLang. Switch models mid-session with `/model`, route
-  per-turn with `/model auto` (`/router`), and inspect latency and cost with
+  OpenRouter, xAI, OpenAI-compatible endpoints, and local runtimes via
+  Ollama, vLLM, or SGLang. Set up routing with `/router` for
+  `/model auto`, and inspect latency and cost with
   `/turn inspect`. See [Providers](docs/PROVIDERS.md).
 - **Receipts and rollback:** `/receipts` (or `codewhale receipts --last` after
   exiting) records changed files, commands, web/MCP calls, sub-agents,
-  approvals, and failures. `/undo` reverts the last turn in one step;
-  `/restore` rolls the workspace back to an earlier snapshot (requires
-  `/trust on` or Full Access). See [Receipts](docs/RECEIPTS.md).
+  approvals, and failures. `/undo` checks restore points and refuses
+  to overwrite later edits. `/undo select` lets you choose where to rewind.
+  `/restore` can overwrite later edits and requires `/trust on` or Full Access. See [Receipts](docs/RECEIPTS.md).
 - **Sub-agents, Fleets, and workflows:** Carry multi-turn objectives with
   `/goal`, delegate work to [sub-agents](docs/SUBAGENTS.md), coordinate role-
   and model-specific [Fleets](docs/FLEET.md), or run repository-checked
-  [workflows](docs/WORKFLOW_AUTHORING.md).
+  [workflows](docs/WORKFLOW_AUTHORING.md). You confirm each persistent goal
+  an agent proposes, even in Full Access.
 - **MCP, skills, hooks, and plugins:** Attach [MCP servers](docs/MCP.md),
   [skills](docs/SKILLS.md), [plugins](docs/PLUGINS.md), and lifecycle
-  [hooks](docs/HOOKS.md). Experimental code mode (`execute_tools`) batches
-  multiple MCP/plugin calls under your normal approval rules. Optional macOS
-  [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) stays off
+  [hooks](docs/HOOKS.md). CodeMode (`execute_tools`) is on by
+  default and batches calls under your normal approval rules. Optional
+  [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)
+  (macOS and Windows x64 preview) stays off
   until explicitly reviewed and enabled.
 - **Drop-in compatibility:** Reads `AGENTS.md` automatically. Opt into
   `CLAUDE.md`, `.cursorrules`, or `.github/copilot-instructions.md` via
@@ -142,9 +158,9 @@ and [roadmap](docs/ROADMAP.md) for current release and desktop/cloud status.
 `Shift+Tab` cycles permission modes:
 **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` only
 completes). **Accept Edits** (default) applies edits inside the git repository
-and asks before commands. **Ask** prompts on every edit and command. **Plan**
+and asks before commands. **Ask** asks before edits and shell commands. **Plan**
 is read-only. **Auto-Review** uses rules and a reviewer model to approve
-routine calls and block high-risk ones. **Full Access** skips prompts and
+routine calls and block high-risk ones. **Full Access** skips routine tool approvals and
 disables the OS sandbox (repository rules and managed policy still apply). See
 [Modes](docs/MODES.md).
 
@@ -154,16 +170,17 @@ yet). Sandboxed commands and terminal sessions cannot read credential paths
 such as `~/.ssh`, `~/.aws`, or `.env` files. Run `/preview-request` to inspect
 a redacted outgoing request before sending it.
 
-API keys added with `/provider` stay on your machine, and local models require
-no key. `/cost` and the footer track session spend when pricing is known (an
-unknown price is shown as unknown, never as free).
+Provider keys are saved locally. You can choose to share selected keys with
+cloud sessions. Signing in alone does not share them. Local models need no key.
+`/cost` and the footer show session spend when pricing is known.
 
 Aggregate telemetry is enabled by default (version, OS, session length/outcome,
 built-in provider IDs, bundled public-catalog model IDs (custom, private, or
 local models map to `other`), aggregate token totals, built-in tool call/error
 counts, and feature/error counters; rotating 90-day random install ID; never
 code, prompts, conversations, custom/private model names, file/repo/branch
-names, credentials, or IP addresses). Disable it with:
+names, credentials, or IP addresses). Inspect queued reports with
+`codewhale config telemetry --show-pending`. To turn reporting off, run
 
 ```bash
 codewhale config set telemetry false
@@ -178,7 +195,8 @@ skip; suppressed automatically in CI and under `DO_NOT_TRACK`). Details: [author
 
 ## Documentation
 
-Guides follow `main` and may describe changes not yet in the latest release.
+These guides cover the 0.10.6 source. Check `codewhale --version` against the
+[latest published release](https://github.com/codewhale-hq/Codewhale/releases/latest).
 
 | Start here | Reference |
 | --- | --- |

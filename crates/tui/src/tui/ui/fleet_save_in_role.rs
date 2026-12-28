@@ -30,7 +30,7 @@ impl FleetAddOutcome {
 /// Apply one `AppAction::FleetAddModel` or save-in-role write and return the
 /// localized outcome. `expected_source` is `None` for ordinary commands and
 /// the read Fleet file text for a save-in-role.
-pub(super) fn apply_fleet_add_model(
+pub(super) async fn apply_fleet_add_model(
     app: &mut App,
     config: &Config,
     provider: &str,
@@ -46,25 +46,29 @@ pub(super) fn apply_fleet_add_model(
     match rejection {
         Some(rejection) => FleetAddOutcome::Rejected(rejection),
         None => {
-            let result = if roles.len() == 1 && expected_source.is_some() {
-                codewhale_engine::fleet::members::save_worker_model_in_role(
-                    &app.workspace,
-                    provider,
-                    model,
-                    &roles[0],
-                    expected_source,
-                )
-            } else {
-                codewhale_engine::fleet::members::add_fleet_model_checked(
-                    &app.workspace,
-                    provider,
-                    model,
-                    roles,
-                    expected_source,
-                )
-            };
+            let workspace = app.workspace.clone();
+            let route = (provider.to_owned(), model.to_owned());
+            let roles = roles.to_vec();
+            let expected_source = expected_source.map(str::to_owned);
+            let result = codewhale_runtime::runtime_control::owner_work(move || {
+                let (provider, model) = route;
+                let expected = expected_source.as_deref();
+                Ok(if roles.len() == 1 && expected.is_some() {
+                    codewhale_engine::fleet::members::save_worker_model_in_role(
+                        &workspace, &provider, &model, &roles[0], expected,
+                    )
+                } else {
+                    codewhale_engine::fleet::members::add_fleet_model_checked(
+                        &workspace, &provider, &model, &roles, expected,
+                    )
+                })
+            })
+            .await;
             match result {
-                Ok(change) => {
+                Err(error) => FleetAddOutcome::Rejected(
+                    tr(locale, MessageId::FleetAddFailed).replace("{error}", &error.to_string()),
+                ),
+                Ok(Ok(change)) => {
                     let unchanged = matches!(change, FleetModelChange::Unchanged { .. });
                     if !unchanged {
                         app.fleet_roster_stale = true;
@@ -76,7 +80,7 @@ pub(super) fn apply_fleet_add_model(
                         FleetAddOutcome::Written(receipt)
                     }
                 }
-                Err(error) => FleetAddOutcome::Rejected(
+                Ok(Err(error)) => FleetAddOutcome::Rejected(
                     tr(locale, MessageId::FleetAddFailed)
                         .replace("{error}", &error.message(locale)),
                 ),
@@ -85,7 +89,7 @@ pub(super) fn apply_fleet_add_model(
     }
 }
 
-pub(super) fn apply(
+pub(super) async fn apply(
     app: &mut App,
     config: &Config,
     provider: &str,
@@ -97,18 +101,22 @@ pub(super) fn apply(
     use codewhale_engine::fleet::store::{FleetStoreError, resolve_selected_fleet};
 
     let locale = app.ui_locale;
-    let expected_source = match resolve_selected_fleet(&app.workspace) {
-        Ok(Some(selected)) => {
-            std::fs::read_to_string(&selected.path).map_err(|error| FleetStoreError::Io {
-                path: selected.path.display().to_string(),
-                message: error.to_string(),
-            })
-        }
-        Ok(None) => Err(FleetStoreError::Invalid(
-            tr(locale, MessageId::FleetModelErrorNoSelection).into_owned(),
-        )),
-        Err(error) => Err(error),
-    };
+    let workspace = app.workspace.clone();
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    let expected_source = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        let selected = resolve_selected_fleet(&workspace)?.ok_or_else(|| {
+            FleetStoreError::Invalid(tr(locale, MessageId::FleetModelErrorNoSelection).into_owned())
+        })?;
+        std::fs::read_to_string(&selected.path).map_err(|error| FleetStoreError::Io {
+            path: selected.path.display().to_string(),
+            message: error.to_string(),
+        })
+    })
+    .await
+    .unwrap_or_else(|error| Err(FleetStoreError::Invalid(error.to_string())));
     let expected_source = match expected_source {
         Ok(source) => source,
         Err(error) => {
@@ -130,7 +138,8 @@ pub(super) fn apply(
         model,
         &[role.to_string()],
         Some(&expected_source),
-    );
+    )
+    .await;
     let receipt = outcome.receipt().to_string();
     let (level, label) = match outcome {
         FleetAddOutcome::Written(_) => (
@@ -209,8 +218,29 @@ mod tests {
         path
     }
 
-    #[test]
-    fn save_in_role_persists_reloads_and_rejects_stale_sources_and_overwritten_roles() {
+    #[tokio::test]
+    async fn save_in_role_uses_the_selected_fleet_from_the_worker_view() {
+        let _lock = crate::test_support::lock_test_env();
+        let (_temp, _home, workspace, mut app, config) = workspace_app();
+        let path = selected_fleet_path(&workspace, "Workers");
+        apply(
+            &mut app,
+            &config,
+            "openrouter",
+            "qwen/qwen3.7-plus",
+            "reviewer",
+            "worker-1",
+        )
+        .await;
+        let (fleet, _) = load_fleet_at(&path).expect("reload selected Fleet");
+        let member = fleet.member("reviewer").expect("saved role");
+        assert_eq!(member.provider.as_deref(), Some("openrouter"));
+        assert_eq!(member.model.as_deref(), Some("qwen/qwen3.7-plus"));
+        assert!(app.fleet_roster_stale);
+    }
+
+    #[tokio::test]
+    async fn save_in_role_persists_reloads_and_rejects_stale_sources_and_overwritten_roles() {
         let _lock = crate::test_support::lock_test_env();
         let (_temp, _home, workspace, mut app, config) = workspace_app();
         let path = selected_fleet_path(&workspace, "Workers");
@@ -223,7 +253,8 @@ mod tests {
             "qwen/qwen3.7-plus",
             &["reviewer".to_string()],
             Some(&source),
-        );
+        )
+        .await;
         assert!(
             matches!(outcome, FleetAddOutcome::Written(_)),
             "{outcome:?}"
@@ -243,7 +274,8 @@ mod tests {
             "qwen/qwen3.7-plus",
             &["explorer".to_string()],
             Some(&source),
-        );
+        )
+        .await;
         assert!(
             matches!(rejected, FleetAddOutcome::Rejected(_)),
             "{rejected:?}"
@@ -258,7 +290,8 @@ mod tests {
             "qwen/qwen3.7-plus",
             &["reviewer".to_string()],
             Some(&fresh),
-        );
+        )
+        .await;
         assert!(
             matches!(recovered, FleetAddOutcome::Written(_)),
             "{recovered:?}"
@@ -271,7 +304,8 @@ mod tests {
             "gpt-5.6",
             &["reviewer".to_string()],
             Some(&current),
-        );
+        )
+        .await;
         let FleetAddOutcome::Rejected(message) = &rejected else {
             panic!("expected a rejected conflicting role pin, got {rejected:?}");
         };
@@ -279,8 +313,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).expect("read"), current);
     }
 
-    #[test]
-    fn save_in_role_preserves_same_model_name_on_two_providers_and_rejects_unconfigured() {
+    #[tokio::test]
+    async fn save_in_role_preserves_same_model_name_on_two_providers_and_rejects_unconfigured() {
         let _lock = crate::test_support::lock_test_env();
         let (_temp, _home, workspace, mut app, config) = workspace_app();
         let path = selected_fleet_path(&workspace, "Exact routes");
@@ -293,7 +327,8 @@ mod tests {
                 "shared-wire-model",
                 &[role.to_string()],
                 Some(&source),
-            );
+            )
+            .await;
             assert!(
                 matches!(outcome, FleetAddOutcome::Written(_)),
                 "{outcome:?}"
@@ -317,7 +352,8 @@ mod tests {
             "shared-wire-model",
             &["planner".to_string()],
             Some(&source),
-        );
+        )
+        .await;
         assert!(
             matches!(rejected, FleetAddOutcome::Rejected(_)),
             "{rejected:?}"

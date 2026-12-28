@@ -4774,6 +4774,11 @@ fn auth_list_lines_with_runtime(
     runtime_overrides: &CliRuntimeOverrides,
 ) -> Vec<String> {
     let mut lines = Vec::new();
+    let saved_config = codewhale_runtime::config::Config::from_saved_document(
+        store.original_body().unwrap_or_default(),
+        None,
+    )
+    .ok();
     lines.push("provider     config store env  route".to_string());
     for provider in ProviderKind::ALL {
         // Label the row by the provider, not by its credential slot. This
@@ -4833,13 +4838,10 @@ fn auth_list_lines_with_runtime(
         let external_selected = external_oauth_selected(store, provider);
         let runtime = runtime_api_key_for(store, secrets, provider, runtime_overrides);
         let shared_route = || {
-            let contents = std::fs::read_to_string(store.path()).unwrap_or_default();
-            let config =
-                codewhale_runtime::config::Config::from_saved_document(&contents, None).ok()?;
+            let config = saved_config.as_ref()?;
             let identity = config.builtin_provider_identity(provider).ok()?;
-            let status = codewhale_engine::provider_readiness::provider_credential_status(
-                &config, &identity,
-            );
+            let status =
+                codewhale_engine::provider_readiness::provider_credential_status(config, &identity);
             status.present.then_some(status.route_label())
         };
         let active = if external_selected {
