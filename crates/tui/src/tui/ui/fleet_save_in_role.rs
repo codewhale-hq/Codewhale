@@ -182,6 +182,7 @@ mod tests {
                 name.to_string(),
                 codewhale_runtime::config::ProviderConfig {
                     kind: Some("openai-compatible".to_string()),
+                    base_url: Some(format!("https://{name}.example.test/v1")),
                     api_key: Some("fixture-key".to_string()),
                     ..Default::default()
                 },
