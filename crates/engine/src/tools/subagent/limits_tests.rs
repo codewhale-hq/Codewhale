@@ -705,7 +705,14 @@ async fn running_worker_with_checkpoint(
     let manager = runtime.manager.clone();
     let session = runtime.context.state_namespace.clone();
     let mut guard = manager.write().await;
-    let id = guard.insert_test_running_agent("running-worker", workspace);
+    let id = guard
+        .insert_test_running_direct_child_in_origin(
+            "running-worker",
+            workspace,
+            workspace,
+            &session,
+        )
+        .unwrap();
     guard.assign_test_session_owner(&id, &session);
     let messages = vec![Message {
         role: Role::User,

@@ -1137,9 +1137,7 @@ impl AgentsCoordinateTool {
             manager
                 .get_result_by_ref_for_session(session, caller)
                 .map_err(|_| {
-                    ToolError::invalid_input(format!(
-                        "Agent not found in the active session (coord session={session:?} caller={caller:?} action={action:?})"
-                    ))
+                    ToolError::invalid_input("Agent not found in the active session".to_string())
                 })?;
         }
         if matches!(action, "accept" | "supersede") {

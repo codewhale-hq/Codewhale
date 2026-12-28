@@ -3955,12 +3955,6 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
     engine.model_client = Some(mock.clone());
     engine.compaction_test_client = Some(model_client);
     let scope = job.authority.grant.scope.clone();
-    let debug_compaction = format!("{:?}", engine.config.compaction);
-    let debug_messages = engine.session.messages.len();
-    let debug_estimate = crate::compaction::estimate_input_tokens_for_pressure(
-        &engine.session.messages,
-        engine.session.system_prompt.as_ref(),
-    );
     let spec = engine
         .child_turn_spec("continue the task".into(), scope)
         .unwrap();
@@ -3984,11 +3978,7 @@ async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request(
     assert_eq!(
         requests.len(),
         2,
-        "one child compaction summary then the turn: {debug_compaction} messages={debug_messages} est={debug_estimate} requests={:?}",
-        requests
-            .iter()
-            .map(|r| r.model.as_str())
-            .collect::<Vec<_>>()
+        "one child compaction summary then the turn"
     );
     assert_eq!(requests[0].model, "deepseek-v4pro");
     assert_eq!(requests[0].stream, Some(false));
