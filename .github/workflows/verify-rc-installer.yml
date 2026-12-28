@@ -1,0 +1,66 @@
+name: Verify Windows release installer
+on:
+  push:
+    branches: ['ci/nsis-431c4c6c3d9b-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      CODEWHALE_NO_UPDATE_CHECK: 1
+      CODEWHALE_TELEMETRY: 0
+      DO_NOT_TRACK: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 431c4c6c3d9be1e85d0399f2be1ea8bfedce8110
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: CodeWhaleSetup.exe
+          path: payload
+          github-token: ${{ github.token }}
+          run-id: 52261425095
+      - name: Install, check generated uninstaller and remove
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $payload = (Resolve-Path payload/CodeWhaleSetup.exe).Path
+          $dir = "$env:LOCALAPPDATA\Programs\CodeWhale"
+          $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodeWhale'
+          $path = [Environment]::GetEnvironmentVariable("Path","User")
+          if ((Test-Path $dir) -or (Test-Path $reg)) { throw 'Expected clean runner' }
+          if ((Get-FileHash $payload).Hash -ne 'd567bc93dbc1a0098cd0e05b8c376330d7c7809213c7a61c94978d90d2f24257') { throw 'Setup digest' }
+          foreach ($attempt in 1,2) {
+            $p = Start-Process -FilePath $payload -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Install $attempt failed $($p.ExitCode)" }
+            if ((Get-ItemProperty $reg).DisplayVersion -ne '0.10.6') { throw 'registration' }
+            foreach ($name in 'codewhale','codew') {
+              $app = "$dir\bin\$name.exe"
+              if ((Get-FileHash $app).Hash -ne 'b311129811df66557b24cbf2a4fd1d75173aa872c4ae8bcc3c8812a68526b177') { throw 'Payload digest' }
+              $result = & $app --version
+              Write-Host $name $result
+              if (($LASTEXITCODE -ne 0) -or ($result -notlike '*0.10.6*431c4c6c3d9b*')) { throw 'Wrong version' }
+            }
+            if (@([Environment]::GetEnvironmentVariable("Path","User").Split(';') | Where-Object { $_ -eq "$dir\bin" }).Count -ne 1) { throw 'PATH count' }
+          }
+          $uninstaller = "$dir\Uninstall.exe"
+          python scripts/release/check-windows-imports.py --expected-machine windows-x86 --output proof $uninstaller
+          if ($LASTEXITCODE -ne 0) { throw 'Uninstall imports' }
+          $p = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstall failed $($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          foreach ($file in $reg,$uninstaller,"$dir\bin\codewhale.exe","$dir\bin\codew.exe") {
+            if (Test-Path $file) { throw "Still present $file" }
+          }
+          if ([Environment]::GetEnvironmentVariable("Path","User") -ne $path) { throw 'PATH was not restored' }
+          Write-Host 'Verified install, reinstall, aliases, registration, generated uninstaller, PATH restoration and removal'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: windows-uninstall-imports-431c4c6c3d9be1e85d0399f2be1ea8bfedce8110
+          path: proof/
+          if-no-files-found: error
