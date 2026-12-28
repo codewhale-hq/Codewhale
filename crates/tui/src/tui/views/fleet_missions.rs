@@ -118,6 +118,13 @@ fn label(text: &str) -> String {
         .collect()
 }
 
+fn board_text(line: &str) -> String {
+    line.replace('\t', "    ")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect()
+}
+
 fn is_open(status: &FleetRunStatus) -> bool {
     matches!(
         status,
@@ -771,7 +778,7 @@ impl FleetMissionsView {
             lines.push(Line::from(header));
             for body_line in post.body.lines() {
                 lines.push(Line::styled(
-                    format!("  {}", label(body_line)),
+                    format!("  {}", board_text(body_line)),
                     Style::default().fg(palette::TEXT_PRIMARY),
                 ));
             }
@@ -1581,6 +1588,36 @@ mod tests {
         view.sync_live_board(board, true);
         view.handle_key(stop);
         assert!(view.armed_stop.is_none());
+    }
+
+    #[tokio::test]
+    async fn live_fleet_board_shows_long_post_lines_in_full() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut board_state = LiveFleetBoardState::default();
+        board_state.apply_post(FleetBoardPost {
+            seq: 1,
+            author: "scout-a".to_string(),
+            mentions: Vec::new(),
+            channel: None,
+            body: format!("{}status:\tfailed\u{1b}[2J lastword", "word ".repeat(80)),
+            kind: FleetBoardPostKind::Message,
+            created_at_ms: 1,
+        });
+        let mut view = FleetMissionsView::new(
+            workspace.path().to_path_buf(),
+            Locale::En,
+            board_state,
+            true,
+        );
+        view.tab = FleetBoardTab::Board;
+
+        let area = Rect::new(0, 0, 100, 28);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(rendered.contains("lastword"), "{rendered}");
+        assert!(!rendered.contains("status:failed"), "{rendered}");
+        assert_eq!(board_text("a\tb\u{1b}[2J"), "a    b[2J");
     }
 
     #[tokio::test]
