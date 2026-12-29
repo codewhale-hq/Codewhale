@@ -47,22 +47,24 @@ impl<'a> Retention<'a> {
     }
 
     pub(super) fn resource(&mut self, object: &mut Map<String, Value>) {
-        if let Some(Value::String(uri)) = object.get_mut("uri")
-            && uri
-                .trim_start()
-                .get(..5)
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
-        {
-            let mut data = std::mem::replace(uri, INLINE_URI_OMITTED.into());
-            if let Some((header, _)) = data.split_once(',')
-                && header
-                    .rsplit(';')
-                    .next()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("base64"))
+        for key in ["uri", "uriTemplate", "uri_template"] {
+            if let Some(Value::String(uri)) = object.get_mut(key)
+                && uri
+                    .trim_start()
+                    .get(..5)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
             {
-                data.drain(..=header.len());
+                let mut data = std::mem::replace(uri, INLINE_URI_OMITTED.into());
+                if let Some((header, _)) = data.split_once(',')
+                    && header
+                        .rsplit(';')
+                        .next()
+                        .is_some_and(|v| v.eq_ignore_ascii_case("base64"))
+                {
+                    data.drain(..=header.len());
+                }
+                self.encoded.push(data);
             }
-            self.encoded.push(data);
         }
         if let Some(blob) = object.get_mut("blob") {
             *blob = self.receipt(blob.take(), "embedded resource blob", None);

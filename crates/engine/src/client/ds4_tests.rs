@@ -200,6 +200,23 @@ fn tool_image_scope_changes_when_a_provider_key_is_replaced() {
 }
 
 #[test]
+fn tool_image_scope_changes_for_unpinned_dynamic_authority() {
+    let mut client = ds4_client();
+    client.resume_account_scope = None;
+    client.api_key.clear();
+    assert!(client.image_account_scope().is_some());
+    client.plugin_provider = Some(Box::default());
+    assert!(client.image_account_scope().is_none());
+    client.plugin_provider = None;
+    client.claude_org = Some(std::sync::Arc::new(
+        super::claude_org::ClaudeOrgAuth::for_profile(None, None),
+    ));
+    assert!(client.image_account_scope().is_none());
+    client.resume_account_scope = Some("pinned".into());
+    assert_eq!(client.image_account_scope().as_deref(), Some("pinned"));
+}
+
+#[test]
 fn named_ds4_route_uses_deepseek_reasoning_controls() -> Result<()> {
     let client = ds4_client();
 

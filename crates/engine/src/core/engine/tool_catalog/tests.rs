@@ -916,6 +916,7 @@ fn computer_use_retry_names_are_callable_on_their_advertised_surface() {
     assert!(hydration.content.contains("computer_use-browser"));
     assert!(!hydration.content.contains("plugin-12"));
     let retry = super::Admission::Search.readmission_reference(
+        std::slice::from_ref(&browser),
         target,
         String::new(),
         "evicted_tool_reference",
@@ -926,11 +927,25 @@ fn computer_use_retry_names_are_callable_on_their_advertised_surface() {
     let matches = super::discover_tools_with_regex_in(std::iter::once(&browser), query, 1).unwrap();
     assert_eq!(matches, [target]);
     let load = super::Admission::ProgramLoad.readmission_reference(
+        std::slice::from_ref(&browser),
         target,
         String::new(),
         "unavailable_tool_reference",
     );
     assert_eq!(load["tool_name"], "computer_use.browser");
+    let conflict = [browser.clone(), tool("mcp_computer_use_browser")];
+    let retry = super::Admission::ProgramLoad.readmission_reference(
+        &conflict,
+        target,
+        String::new(),
+        "evicted_tool_reference",
+    );
+    assert_eq!(retry["tool_name"], target);
+    assert_eq!(
+        super::program_target(&conflict, retry["tool_name"].as_str().unwrap()).unwrap(),
+        target
+    );
+    assert!(super::program_target(&conflict, "computer_use.browser").is_err());
     assert_eq!(
         super::program_target(&[browser], load["tool_name"].as_str().unwrap()).unwrap(),
         target

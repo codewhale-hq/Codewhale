@@ -1131,7 +1131,15 @@ mod computer_use_tests {
     fn computer_use_label_preserves_unrelated_servers_and_distinguishes_other_plugins() {
         assert_eq!(
             tool_display_label("mcp_plugin-6-my_kit-srv_do_thing"),
-            "my_kit/srv · do thing"
+            "my_kit · srv_do_thing"
+        );
+        assert_eq!(
+            tool_display_label("mcp_plugin-4-demo-cloud_sync_list_files"),
+            "demo · cloud_sync_list_files"
+        );
+        assert_eq!(
+            tool_display_label("mcp_plugin-4-demo-cloud_ping"),
+            "demo/cloud · ping"
         );
         for name in [
             "mcp_github_read",

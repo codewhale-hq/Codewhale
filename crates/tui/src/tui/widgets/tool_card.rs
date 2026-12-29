@@ -48,7 +48,22 @@ pub(crate) fn tool_display_label(name: &str) -> Cow<'_, str> {
         && !server.is_empty()
         && !op.is_empty()
     {
-        return Cow::Owned(format!("{plugin}/{server} · {}", op.replace('_', " ")));
+        if let Some(source) = codewhale_engine::mcp::mcp_tool_server_name(name)
+            && let Some(operation) = raw
+                .strip_prefix(source.as_str())
+                .and_then(|op| op.strip_prefix('_'))
+            && !operation.is_empty()
+        {
+            return Cow::Owned(format!(
+                "{} · {}",
+                codewhale_engine::mcp::model_server_label(&source),
+                operation.replace('_', " ")
+            ));
+        }
+        if op.contains('_') {
+            return Cow::Owned(format!("{plugin} · {tail}"));
+        }
+        return Cow::Owned(format!("{plugin}/{server} · {op}"));
     }
     Cow::Borrowed(name)
 }

@@ -2686,8 +2686,14 @@ impl Admission {
         }
     }
 
-    fn readmission_reference(self, name: &str, reason: String, kind: &str) -> Value {
-        let name = self.retry_name(name);
+    fn readmission_reference(
+        self,
+        catalog: &[Tool],
+        name: &str,
+        reason: String,
+        kind: &str,
+    ) -> Value {
+        let name = self.retry_name(name, catalog);
         let mut reference = json!({
             "type": kind,
             "tool_name": name,
@@ -2699,12 +2705,15 @@ impl Admission {
         reference
     }
 
-    fn retry_name(self, name: &str) -> std::borrow::Cow<'_, str> {
+    fn retry_name<'a>(self, name: &'a str, catalog: &[Tool]) -> std::borrow::Cow<'a, str> {
         match self {
             Self::Search => {
                 crate::mcp::names::provider_alias(name).map_or_else(|| name.into(), Into::into)
             }
-            Self::ProgramLoad => crate::mcp::names::program_name(name),
+            Self::ProgramLoad => crate::mcp::names::program_name_in(
+                name,
+                catalog.iter().map(|tool| tool.name.as_str()),
+            ),
         }
     }
 }
@@ -2771,12 +2780,13 @@ fn admit_deferred_tools(
     unavailable_references.extend(cache_rejected.iter().map(|name| {
         json!({
             "type": "unavailable_tool_reference",
-            "tool_name": admission.retry_name(name),
+            "tool_name": admission.retry_name(name, catalog),
             "reason": format!("The provider cannot offer this tool schema, or its added wire schema exceeds {}KiB. It was not loaded. Use a smaller matching tool or a compatible route.", crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES / 1024)
         })
     }));
     unavailable_references.extend(cache_held.iter().map(|name| {
         admission.readmission_reference(
+            catalog,
             name,
             format!("Not loaded in this batch: with the matches loaded before it, this schema would pass the soft toolbox target ({}) for one search, or twice that for the whole toolbox. {} to load this match on its own.", toolbox_soft_targets(), admission.readmit()),
             "unavailable_tool_reference",
@@ -2808,6 +2818,7 @@ fn admit_deferred_tools(
             .iter()
             .map(|name| {
                 admission.readmission_reference(
+            catalog,
                     name,
                     format!("Removed from the current deferred toolbox while making room under its soft targets ({}); MCP tools are removed before first-party tools. {} to load it again; a later admission supersedes this notice.", toolbox_soft_targets(), admission.readmit()),
                     "evicted_tool_reference",

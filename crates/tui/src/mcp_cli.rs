@@ -94,7 +94,8 @@ pub(crate) async fn list_mcp_servers(
                 .as_deref()
                 .map_or_else(String::new, |label| format!(" auth={label}"));
             let required = if server.required { " required" } else { "" };
-            println!("  - {name} [{status}{required}{auth}] {cmd_str}");
+            let label = codewhale_engine::mcp::model_server_label(&name);
+            println!("  - {label} [{status}{required}{auth}] {cmd_str}");
         }
     }
     if json {
@@ -119,6 +120,38 @@ pub(crate) async fn list_mcp_servers(
         }
     }
     Ok(())
+}
+
+pub(crate) fn report_connect_error(name: &str, err: &anyhow::Error) {
+    eprintln!(
+        "Failed to connect {}: {err:#}",
+        codewhale_engine::mcp::model_server_label(name)
+    );
+    if codewhale_engine::mcp::oauth::error_looks_auth_required(err) {
+        eprintln!(
+            "  {}",
+            codewhale_engine::mcp::oauth::auth_required_login_hint(name)
+        );
+    }
+}
+
+pub(crate) fn operator_tool_label<'a>(
+    qualified: &'a str,
+    operation: &str,
+) -> std::borrow::Cow<'a, str> {
+    if let Some(server) = qualified
+        .strip_prefix("mcp_")
+        .and_then(|name| name.strip_suffix(operation))
+        .and_then(|prefix| prefix.strip_suffix('_'))
+        && codewhale_engine::mcp::split_qualified_plugin_server_name(server).is_some()
+    {
+        return format!(
+            "{} · {operation}",
+            codewhale_engine::mcp::model_server_label(server)
+        )
+        .into();
+    }
+    qualified.into()
 }
 
 pub(crate) async fn parse_mcp_call_arguments<R: Read>(
@@ -294,6 +327,24 @@ async fn save_binary_attachment(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn computer_use_operator_list_has_friendly_names_and_keeps_operation_boundaries() {
+        assert_eq!(
+            super::operator_tool_label(
+                "mcp_plugin-12-computer-use-computer_list_apps",
+                "list_apps"
+            ),
+            "Computer Use · list_apps"
+        );
+        assert_eq!(
+            super::operator_tool_label("mcp_plugin-4-demo-cloud_sync_list_files", "list_files"),
+            "demo/cloud_sync · list_files"
+        );
+        assert_eq!(
+            super::operator_tool_label("mcp_plain_list_files", "list_files"),
+            "mcp_plain_list_files"
+        );
+    }
     use super::*;
     use std::io::Cursor;
 

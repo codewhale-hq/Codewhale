@@ -2127,7 +2127,7 @@ fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -
     let mut content_blocks = Vec::new();
     strip_mcp_reserved_metadata(&mut result);
     let mut media = mcp_media::Retention::new(session_id, &result);
-    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+    let mut collect = |items: &mut [Value]| {
         for item in items {
             let Some(object) = item.as_object_mut() else {
                 continue;
@@ -2161,6 +2161,7 @@ fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -
                     });
                 }
                 Some("audio") => media.audio(object),
+                Some("resource_link") => media.resource(object),
                 Some("resource") => {
                     if let Some(resource) =
                         object.get_mut("resource").and_then(Value::as_object_mut)
@@ -2171,13 +2172,33 @@ fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -
                 _ => {}
             }
         }
+    };
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        collect(items);
     }
-    if let Some(contents) = result.get_mut("contents").and_then(Value::as_array_mut) {
-        for entry in contents {
-            let Some(object) = entry.as_object_mut() else {
-                continue;
-            };
-            media.resource(object);
+    if let Some(messages) = result.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            if let Some(content) = message.get_mut("content") {
+                match content {
+                    Value::Array(items) => collect(items),
+                    item => collect(std::slice::from_mut(item)),
+                }
+            }
+        }
+    }
+    for key in [
+        "contents",
+        "resources",
+        "templates",
+        "resourceTemplates",
+        "resource_templates",
+    ] {
+        if let Some(contents) = result.get_mut(key).and_then(Value::as_array_mut) {
+            for entry in contents {
+                if let Some(object) = entry.as_object_mut() {
+                    media.resource(object);
+                }
+            }
         }
     }
 

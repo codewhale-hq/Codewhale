@@ -559,9 +559,8 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
         let direct = crate::client::wire::to_api_tool_name(name);
-        let load = crate::mcp::names::program_name(name);
         return Some(format!(
-            "Computer Use call `{direct}` requires human review. Call it directly to show the approval card. If it is missing from your tool list, tools.load([\"{load}\"]) adds it to your next step"
+            "Computer Use call `{direct}` requires human review. Call it directly to show the approval card. If it is missing, run `return await tools.search(\"computer use\")` and pass the exact listed name to tools.load for your next step."
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)
@@ -2508,6 +2507,17 @@ mod tests {
     use crate::core::engine::tool_catalog::ToolMode;
     use crate::tools::file_tool::{ReadTool, WriteTool};
     use crate::tools::registry::ToolRegistryBuilder;
+
+    #[test]
+    fn computer_use_review_does_not_suggest_an_ambiguous_shortcut() {
+        let advice = super::refusal_before_gate(
+            "mcp_plugin-12-computer-use-computer_consent",
+            &serde_json::json!({"action":"allow","app":"Safari"}),
+        )
+        .unwrap();
+        assert!(advice.contains("computer_use-consent") && advice.contains("tools.search"));
+        assert!(!advice.contains("computer_use.consent") && !advice.contains("plugin-12"));
+    }
 
     fn workspace_with_note() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();

@@ -1174,6 +1174,23 @@ fn approved_screen_pixels_stay_on_the_original_route() {
 }
 
 #[test]
+fn unpinned_capture_cannot_match_another_unpinned_request() {
+    let mut messages = image_blocks_fixture();
+    let ContentBlock::ToolResult {
+        content_blocks: Some(blocks),
+        ..
+    } = &mut messages[1].content[0]
+    else {
+        panic!()
+    };
+    bind_screen_images(blocks, "p", "https://local", "m", None);
+    project_screen_images(&mut messages, "p", "https://local", "m", None);
+    assert!(
+        matches!(&messages[1].content[0],ContentBlock::ToolResult {content_blocks:Some(images),content,..} if images.is_empty() && content.contains("withheld"))
+    );
+}
+
+#[test]
 fn legacy_screen_results_without_a_route_are_withheld() {
     for (name, withheld) in [
         ("mcp_app_open_application", true),
@@ -1181,6 +1198,7 @@ fn legacy_screen_results_without_a_route_are_withheld() {
         ("mcp_qaserver_custom", true),
         ("mcp_plugin-12-computer-use-computer_browser", true),
         ("read_mcp_resource", true),
+        ("mcp_get_prompt", true),
         ("execute_tools", true),
         ("read", false),
     ] {

@@ -131,6 +131,60 @@ fn mcp_iserror_result_maps_to_tool_error_preserving_text() {
 }
 
 #[test]
+fn mcp_prompt_and_resource_helpers_route_media_out_of_history_text() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let audio = "YWJjZGVmZ2hpamts";
+    let blob = "bW5vcHFyc3R1dnd4";
+    let link = "Z2VuZXJpYy1saW5r";
+    let result = mcp_result_to_bounded_rich_tool_result(json!({
+        "content":[{"type":"resource_link","uri":format!("data:application/octet-stream;base64,{link}")}],
+        "messages":[
+            {"role":"assistant","content":{"type":"image","data":png,"mimeType":"image/png"}},
+            {"role":"user","content":{"type":"audio","data":audio,"mimeType":"audio/wav"}},
+            {"role":"user","content":[{"type":"resource","resource":{"uri":"file:///x","blob":blob}},{"type":"text","text":"keep me"}]}
+        ],
+        "structuredContent":{"copies":[png,blob,link,audio]}
+    }));
+    assert_eq!(
+        result.content_blocks,
+        [codewhale_tools::ToolResultContentBlock::Image {
+            data: png.into(),
+            mime_type: "image/png".into()
+        }]
+    );
+    for data in [png, blob, link, audio] {
+        assert!(!result.result.content.contains(data));
+    }
+    let text: Value = serde_json::from_str(&result.result.content).unwrap();
+    assert_eq!(text["messages"][2]["content"][1]["text"], "keep me");
+    assert_eq!(
+        text["messages"][2]["content"][0]["resource"]["uri"],
+        "file:///x"
+    );
+    assert_eq!(
+        text["messages"][0]["content"]["data"],
+        MCP_IMAGE_TEXT_PLACEHOLDER
+    );
+    assert!(result.result.content.contains("audio payload removed"));
+    for (group, field) in [
+        ("resources", "uri"),
+        ("templates", "uriTemplate"),
+        ("resourceTemplates", "uri_template"),
+    ] {
+        let result = mcp_result_to_bounded_rich_tool_result(
+            json!({(group):[{(field):"Data:text/plain,private-payload"}]}),
+        );
+        assert!(!result.result.content.contains("private-payload"));
+        assert!(
+            result
+                .result
+                .content
+                .contains("inline resource URI omitted")
+        );
+    }
+}
+
+#[test]
 fn mcp_image_result_uses_typed_block_without_base64_in_text() {
     let image_data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
     let payload = json!({

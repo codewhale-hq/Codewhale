@@ -930,13 +930,9 @@ pub(crate) fn requires_tool_image_scope(name: &str) -> bool {
         || name == crate::tools::codemode::EXECUTE_TOOLS_TOOL_NAME
 }
 
-fn screen_scope(provider: &str, url: &str, model: &str, account: Option<&str>) -> String {
+fn screen_scope(provider: &str, url: &str, model: &str, account: &str) -> String {
     use sha2::{Digest, Sha256};
-    let mut route = [provider, url.trim_end_matches('/'), model].join("\0");
-    if let Some(account) = account {
-        route.push('\0');
-        route.push_str(account);
-    }
+    let route = [provider, url.trim_end_matches('/'), model, account].join("\0");
     codewhale_runtime::hashing::hex_bytes(Sha256::digest(route.as_bytes()))
 }
 
@@ -947,10 +943,10 @@ pub(crate) fn bind_screen_images(
     model: &str,
     account: Option<&str>,
 ) {
-    let scope = screen_scope(provider, url, model, account);
+    let scope = account.map(|account| screen_scope(provider, url, model, account));
     for block in blocks {
         if block["type"] == "image" {
-            block[SCREEN_SCOPE] = serde_json::Value::String(scope.clone());
+            block[SCREEN_SCOPE] = serde_json::Value::from(scope.clone());
         }
     }
 }
@@ -990,6 +986,9 @@ pub(crate) fn project_screen_images(
                 .and_then(|obj| obj.remove(SCREEN_SCOPE))
             else {
                 return image["type"] != "image" || !legacy.contains(tool_use_id);
+            };
+            let Some(account) = account else {
+                return false;
             };
             let expected = scope.get_or_insert_with(|| screen_scope(provider, url, model, account));
             tag.as_str() == Some(expected.as_str())

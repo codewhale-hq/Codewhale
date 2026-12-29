@@ -13,7 +13,7 @@ Codewhale v0.10.6 lets you search models offline, follow conversations and Fleet
 
 ### Upgrade notes
 
-**Computer Use and ChatGPT.** On macOS and Windows x64, open `/plugin` and choose **Computer Use**. It starts off for new users. Turning it on offers to install the verified plugin and lets you review access. Run `/computer status` to check access. Compatible models can now see screenshots from both direct MCP calls and `execute_tools` programs that return the capture. To switch ChatGPT accounts, open `/connect openai-codex`, select **2** and press Enter. Your existing sign-in stays available until the new one succeeds.
+**Computer Use and ChatGPT.** On macOS and Windows x64, open `/plugin` and choose **Computer Use**. It starts off for new users. Turning it on offers to install the verified plugin and lets you review access. Run `/computer status` to check access. Compatible models can now see screenshots from direct MCP calls and `execute_tools` programs that return the capture. Codewhale withholds images when it cannot verify that a linked Claude organization or plugin sign-in is unchanged. To switch ChatGPT accounts, open `/connect openai-codex`, select **2** and press Enter. Your existing sign-in stays available until the new one succeeds.
 
 **Updating.** For a direct install, run `codewhale update --check` and then `codewhale update`. For a package manager install, update through the same manager. Check the result with `codewhale --version`.
 
@@ -531,7 +531,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - Gemini requests honor supported thinking levels and retain local discovery tools. DeepSeek Max uses consistent output and context limits in the terminal, `exec` and Runtime threads.
 - Workers validate a model switch before interrupting their current task. Each child uses its own model’s limits during compaction. Workflow exploration uses the selected response schema.
 - Prompt guidance follows the tools actually offered in each session. Headless `exec` omits `create_goal` when nobody can approve a goal.
-- `/connect openai-codex` now lets you choose a model, switch ChatGPT accounts, reauthorize the current account, or confirm sign-out. A canceled or failed switch keeps your previous sign-in. In a shell, `codewhale auth chatgpt` starts a fresh login and `--reauth` requires the current account.
+- `/connect openai-codex` now lets you choose a model, switch ChatGPT accounts, reauthorize the current account, or confirm sign-out. Canceling or failing verification before activation keeps your previous sign-in. If the model list fails to refresh after activation, the new account stays signed in. Run `codewhale models --update --provider openai-codex` to try again. In a shell, `codewhale auth chatgpt` starts a fresh login and `--reauth` requires the current account.
 - If the extension host exits during startup, Codewhale reports the failure immediately. On macOS and Linux, keep any custom ChatGPT credential file in a separate directory from the extension host. Codewhale now explains when the sandbox blocks that layout.
 - `tool_search` now loads MCP tools for direct calls by default. Computer Use shows readable action names, and compatible models receive screenshots even when an optional `execute_tools` program returns a capture. Text-only models get a clear explanation. Stopping an MCP call retires its connection. Audio and binary resources get local file receipts within the session limits.
 

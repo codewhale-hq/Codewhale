@@ -3215,14 +3215,16 @@ impl CodewhaleClient {
     }
 
     pub(crate) fn image_account_scope(&self) -> Option<String> {
-        self.resume_account_scope.clone().or_else(|| {
-            (!self.api_key.is_empty()).then(|| {
-                format!(
-                    "key:{}",
-                    codewhale_runtime::hashing::sha256_hex(&self.api_key)
-                )
-            })
-        })
+        if let Some(scope) = self.resume_account_scope.as_ref() {
+            return Some(scope.clone());
+        }
+        if self.claude_org.is_some() || self.plugin_provider.is_some() {
+            return None;
+        }
+        Some(format!(
+            "key:{}",
+            codewhale_runtime::hashing::sha256_hex(&self.api_key)
+        ))
     }
 
     /// Prepare — but do not send — the exact outbound request for `request`.
