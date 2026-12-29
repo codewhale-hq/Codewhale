@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "正在等待 @提及",
   "FleetMemberWaitingBoard": "正在等待看板訊息",
   "ApprovalGoalStartUnknownBudget": "啟動目標（無法讀取 token 預算）",
-  "ApprovalGoalUnreadable": "無法讀取目標內容，因此不能在此允許。"
+  "ApprovalGoalUnreadable": "無法讀取目標內容，因此不能在此允許。",
+  "ChatgptAuthChoiceSwitchOption": "使用其他 ChatGPT 帳戶登入 — 在瀏覽器中選擇另一個帳戶；新登入成功前保留目前登入",
+  "ChatgptAuthChoiceReauthorizeOption": "重新授權目前的 ChatGPT 帳戶 — 續期此帳戶已儲存的權杖",
+  "ChatgptAuthChoiceSignOutOption": "登出 ChatGPT — 從本機移除 Codewhale 儲存的權杖",
+  "ChatgptSignOutConfirmTitle": " 登出 ChatGPT？ ",
+  "ChatgptSignOutConfirmBody": "將從此電腦移除 Codewhale 儲存的 ChatGPT 權杖。其他應用程式和 Codex CLI 不會變更。",
+  "ChatgptSignOutKeep": "保留登入",
+  "ChatgptSignOutAction": "登出",
+  "ProviderActionSwitchAccount": "切換帳戶",
+  "ChatgptAuthChoiceUseOption": "使用此 ChatGPT 登入 — 在此路由上選擇模型"
 }

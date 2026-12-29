@@ -313,25 +313,14 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
     let has_mcp = available
         .clone()
         .any(|name| crate::mcp::McpPool::is_mcp_tool(name));
-    let has_computer_use = available
-        .clone()
-        .any(|name| crate::mcp::computer_use_operation(name).is_some());
     let visible_names = || available.clone().map(String::as_str);
-    if has_computer_use && execute_tools {
-        let check = format!("{}request_access", crate::mcp::names::computer_use_prefix());
-        let mut line = "Computer Use (CU) is available through `execute_tools`. Discover its actions with `return await tools.search('Computer Use')`.".to_string();
-        if present(facts, &check)
-            && !crate::mcp::names::program_alias_conflicts("request_access", visible_names())
-        {
-            line.push_str(" For a readiness check, use `return await tools.computer_use.request_access({})` and report the result. Stop there unless the user asked for another action.");
-        }
-        line.push_str(" Respect approval prompts, native permissions and stop controls.");
-        lines.push(line);
-    } else if has_computer_use && tool_search {
-        lines.push("Computer Use (CU) is available. Find the requested action with `tool_search` using the query `computer-use`. Respect approval prompts and stop controls.".to_string());
-    }
     if has_mcp {
         lines.push("For connected apps and plugins, check the current MCP snapshot and live tool catalog first. A request to try an installed integration calls for a live check before inspecting source or running a build.".to_string());
+        if tool_search {
+            lines.push("MCP tools are deferred: load the exact schemas with `tool_search` using the server or action name, then call each loaded tool directly. Direct calls keep complete results, including images and structured content. Use `execute_tools` when a program should batch or loop over calls.".to_string());
+        } else if execute_tools {
+            lines.push("MCP tools are available through `execute_tools`: discover with `return await tools.search('server action')` and call with `return await tools.call(name, args)`. Tools marked direct_only (interactive or consent flows) need `tools.load` and a direct call next step.".to_string());
+        }
     }
     if !facts.deferred.is_empty() {
         let names: Vec<_> = facts
@@ -646,32 +635,27 @@ mod tests {
     }
 
     #[test]
-    fn computer_use_guidance_follows_visible_operations_even_after_the_name_cutoff() {
-        let mut f = facts(&["execute_tools"], &["mcp_github_get_file"]);
-        f.deferred.extend((0..80).map(|i| format!("a_{i}")));
-        let off = render_tool_guidance(&f);
-        assert!(!off.contains("Computer Use") && !off.contains("computer_use."));
-        assert!(off.contains("live tool catalog"));
-        f.deferred
-            .push("mcp_plugin-12-computer-use-computer_list_apps".to_owned());
-        let limited = render_tool_guidance(&f);
-        assert!(limited.contains("Computer Use (CU)"));
-        assert!(!limited.contains("request_access"));
-        f.deferred
-            .push("mcp_plugin-12-computer-use-computer_request_access".to_owned());
-        let on = render_tool_guidance(&f);
+    fn mcp_guidance_prefers_direct_loaded_calls_and_points_code_mode_at_execute_tools() {
+        let direct =
+            render_tool_guidance(&facts(&["tool_search", "read"], &["mcp_example_get_state"]));
+        assert!(direct.contains("MCP tools are deferred"), "{direct}");
         assert!(
-            on.contains("return await tools.computer_use.request_access({})"),
-            "{on}"
+            direct.contains("call each loaded tool directly"),
+            "{direct}"
         );
-        assert!(!on.contains("plugin-12"));
-        f.deferred
-            .push("mcp_computer_use_request_access".to_owned());
-        assert!(!render_tool_guidance(&f).contains("tools.computer_use.request_access"));
-        f.offered = vec!["tool_search".into()];
-        let search = render_tool_guidance(&f);
-        assert!(search.contains("Computer Use (CU)"));
-        assert!(!search.contains("tools.computer_use."));
+        assert!(direct.contains("images and structured content"), "{direct}");
+        assert!(
+            direct.contains("Use `execute_tools` when a program"),
+            "{direct}"
+        );
+        let code = render_tool_guidance(&facts(
+            &["execute_tools", "read"],
+            &["mcp_example_get_state"],
+        ));
+        assert!(code.contains("available through `execute_tools`"), "{code}");
+        assert!(code.contains("tools.load"), "{code}");
+        let no_mcp = render_tool_guidance(&facts(&["read"], &["load_skill"]));
+        assert!(!no_mcp.contains("MCP tools"), "{no_mcp}");
     }
 
     #[test]

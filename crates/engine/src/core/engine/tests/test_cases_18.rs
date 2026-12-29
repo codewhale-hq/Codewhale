@@ -1605,7 +1605,12 @@ async fn explicit_mcp_7909_background_success_emits_session_boot_event() {
     );
     engine.ensure_mcp_pool().await.expect("pool");
     engine
-        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .wait_for_named_mcp_boot_with_detach(
+            &["slow".to_string()],
+            Duration::from_millis(200),
+            None,
+            true,
+        )
         .await;
     let (_, connecting_detached, finished_detached) =
         mcp_7909_wait_for_session_boot(&handle, |_, connecting, _| {
@@ -1660,7 +1665,12 @@ async fn explicit_mcp_7909_background_failure_emits_session_boot_event() {
     );
     engine.ensure_mcp_pool().await.expect("pool");
     engine
-        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .wait_for_named_mcp_boot_with_detach(
+            &["slow".to_string()],
+            Duration::from_millis(200),
+            None,
+            true,
+        )
         .await;
     let task = tokio::spawn(async move { engine.run().await });
     mcp_7909_wait_for_init(tmp.path(), "slow").await;
@@ -1736,7 +1746,12 @@ async fn explicit_mcp_7909_cancel_and_pool_lifecycle_stop_attempts() {
     );
     engine.ensure_mcp_pool().await.expect("pool");
     engine
-        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .wait_for_named_mcp_boot_with_detach(
+            &["slow".to_string()],
+            Duration::from_millis(200),
+            None,
+            true,
+        )
         .await;
     mcp_7909_wait_for_init(tmp.path(), "slow").await;
     let pool = engine.mcp_pool.as_ref().unwrap().clone();
@@ -1768,7 +1783,12 @@ async fn explicit_mcp_7909_reload_during_background_connect_rejects_stale_result
     );
     engine.ensure_mcp_pool().await.expect("pool");
     engine
-        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .wait_for_named_mcp_boot_with_detach(
+            &["slow".to_string()],
+            Duration::from_millis(200),
+            None,
+            true,
+        )
         .await;
     mcp_7909_wait_for_init(tmp.path(), "slow").await;
     let (connecting1, _, _) = mcp_7909_pool_names(&engine).await;
@@ -1824,7 +1844,12 @@ async fn explicit_mcp_7909_always_failing_server_records_failure_and_explicit_re
     );
     engine.ensure_mcp_pool().await.expect("pool");
     engine
-        .wait_for_named_mcp_boot_with_detach(&["slow".to_string()], Duration::from_millis(200), None, true)
+        .wait_for_named_mcp_boot_with_detach(
+            &["slow".to_string()],
+            Duration::from_millis(200),
+            None,
+            true,
+        )
         .await;
     mcp_7909_wait_for_init(tmp.path(), "slow").await;
     fs::write(tmp.path().join("release-slow"), "1").unwrap();
@@ -1888,7 +1913,12 @@ async fn explicit_mcp_7909_non_detaching_discovery_and_withdraw_stop_attempts() 
 
     let withdraw = tokio_util::sync::CancellationToken::new();
     engine
-        .wait_for_named_mcp_boot_with_detach(&names, Duration::from_millis(200), Some(&withdraw), true)
+        .wait_for_named_mcp_boot_with_detach(
+            &names,
+            Duration::from_millis(200),
+            Some(&withdraw),
+            true,
+        )
         .await;
     let (connecting1, _, _) = mcp_7909_pool_names(&engine).await;
     assert!(connecting1.contains(&"slow".to_string()));
@@ -1945,7 +1975,14 @@ async fn explicit_mcp_7909_security_boundaries_abort_background_connects() {
         .wait_for_named_mcp_boot_with_detach(&names, Duration::from_millis(200), None, true)
         .await;
     engine
-        .apply_change_mode(AppMode::Plan, false, false, false, ApprovalMode::Suggest, None)
+        .apply_change_mode(
+            AppMode::Plan,
+            false,
+            false,
+            false,
+            ApprovalMode::Suggest,
+            None,
+        )
         .await;
     assert!(mcp_7909_pool_names(&engine).await.0.is_empty());
 
@@ -2475,6 +2512,373 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         last.contains(PIXELS),
         "the captured pixels must reach the model: {last}"
     );
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn tool_search_loads_generic_mcp_image_and_model_receives_it() {
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const AUDIO: &str = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=";
+    const BLOB: &str = "aGVsbG8gZnJvbSB0aGUgcmVzb3VyY2UgYmxvYg==";
+    const TOOL: &str = "mcp_qaserver_get_state";
+    let Some(node) = test_node_binary() else {
+        return;
+    };
+    let _lock = lock_test_env();
+    let tmp = tempdir().expect("tempdir");
+    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
+        crate::extension_host::ExtensionHostOptions {
+            root: Some(tmp.path().join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let _fixture_manager_guard =
+        crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let script = tmp.path().join("server.mjs");
+    fs::write(
+        &script,
+        r#"import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const [pixels, audio, blob] = process.argv.slice(2);
+  const result = request.method === 'initialize'
+    ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'qa', version: '1' }, instructions: 'Use get_state for generic state.' }
+    : request.method === 'tools/list'
+      ? { tools: [{ name: 'get_state', description: 'Read generic state and screenshot', inputSchema: { type: 'object' } }] }
+      : { content: [
+          { type: 'text', text: JSON.stringify({ ok: true, note: 'state text' }) },
+          { type: 'image', data: pixels, mimeType: 'image/png' },
+          { type: 'audio', data: audio, mimeType: 'audio/wav' },
+          { type: 'resource', resource: { uri: 'mem://qa', mimeType: 'application/octet-stream', blob } }
+        ], structuredContent: { ok: true, layer: 'structured' } };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+});"#,
+    )
+    .expect("fixture");
+    let config_path = tmp.path().join("mcp.json");
+    fs::write(
+        &config_path,
+        serde_json::to_vec(&json!({
+            "timeouts": { "connect_timeout": 120 },
+            "servers": {
+                "qaserver": { "command": node, "args": [script, PIXELS, AUDIO, BLOB], "required": true }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let stream = |chunk: &serde_json::Value| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+    };
+    let done = json!({
+        "id": "chatcmpl-done",
+        "choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}],
+    });
+    let tool_call = |id: &str, name: &str, args: &str| {
+        json!({
+            "id": format!("chatcmpl-{id}"),
+            "choices": [{
+                "index": 0,
+                "delta": {"tool_calls": [{
+                    "index": 0,
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": args},
+                }]},
+                "finish_reason": "tool_calls",
+            }],
+        })
+    };
+    let search_args =
+        json!({"query": "^mcp_qaserver_get_state$", "match": "regex", "max_results": 1})
+            .to_string();
+    let direct_args = "{}".to_string();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("call_shot"))
+        .respond_with(stream(&done))
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("call_search"))
+        .respond_with(stream(&tool_call("call_shot", TOOL, &direct_args)))
+        .expect(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(stream(&tool_call(
+            "call_search",
+            "tool_search",
+            &search_args,
+        )))
+        .expect(1)
+        .with_priority(3)
+        .mount(&server)
+        .await;
+
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let route = resolved_route_for_test(&api_config, DEFAULT_TEXT_MODEL);
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            model: DEFAULT_TEXT_MODEL.to_string(),
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: config_path,
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        },
+        &api_config,
+    );
+    let run_task = tokio::spawn(engine.run());
+    handle
+        .send(Op::SendMessage(TurnSpec {
+            profile_constitution: None,
+            max_output_tokens: None,
+            content: "look at the generic state".to_string(),
+            images: Vec::new(),
+            mode: AppMode::Agent,
+            route,
+            compaction: Box::new(CompactionConfig::default()),
+            initial_routed_usage: Box::default(),
+            goal_objective: None,
+            goal_token_budget: None,
+            goal_status: crate::tools::goal::GoalStatus::Active,
+            reasoning_effort: None,
+            reasoning_effort_auto: false,
+            auto_model: false,
+            allow_shell: true,
+            trust_mode: true,
+            auto_approve: true,
+            approval_mode: ApprovalMode::Bypass,
+            translation_enabled: false,
+            allowed_tools: None,
+            dynamic_tools: Vec::new(),
+            hook_executor: None,
+            verbosity: None,
+            provenance: UserInputProvenance::ExternalUser,
+            input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
+            submission_id: None,
+        }))
+        .await
+        .expect("send model turn");
+    let mut rx = handle.rx_event.write().await;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(120), rx.recv())
+        .await
+        .expect("timed out waiting for engine event")
+    {
+        if let Event::TurnComplete { status, error, .. } = event {
+            assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+            break;
+        }
+    }
+    drop(rx);
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    run_task.await.expect("engine task");
+    let requests = server.received_requests().await.expect("recorded requests");
+    assert!(
+        requests.len() >= 3,
+        "expected search, call, final: {}",
+        requests.len()
+    );
+    let second = String::from_utf8_lossy(&requests[1].body).into_owned();
+    assert!(
+        second.contains(TOOL),
+        "tool_search must load the schema: {second}"
+    );
+    let last = String::from_utf8_lossy(&requests.last().expect("last request").body).into_owned();
+    assert!(
+        last.contains(PIXELS),
+        "generic MCP image must reach the model: {last}"
+    );
+    assert!(
+        last.contains("structured"),
+        "structured content must reach the model: {last}"
+    );
+    assert!(!last.contains(AUDIO), "audio base64 must not leak: {last}");
+    assert!(
+        !last.contains(BLOB),
+        "resource blob base64 must not leak: {last}"
+    );
+    assert!(last.contains("MCP audio payload removed"), "{last}");
+    fixture_manager.shutdown().await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn execute_tools_returns_nested_mcp_image_to_the_model() {
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const TOOL: &str = "mcp_qaserver_get_state";
+    let Some(node) = test_node_binary() else {
+        return;
+    };
+    let _lock = lock_test_env();
+    let tmp = tempdir().expect("tempdir");
+    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
+        crate::extension_host::ExtensionHostOptions {
+            root: Some(tmp.path().join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let _fixture_manager_guard =
+        crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let script = tmp.path().join("server.mjs");
+    fs::write(
+        &script,
+        r#"import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const result = request.method === 'initialize'
+    ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'qa', version: '1' } }
+    : request.method === 'tools/list'
+      ? { tools: [{ name: 'get_state', description: 'Read generic state and screenshot', inputSchema: { type: 'object' } }] }
+      : { content: [
+          { type: 'text', text: JSON.stringify({ ok: true }) },
+          { type: 'image', data: process.argv[2], mimeType: 'image/png' }
+        ], structuredContent: { ok: true, layer: 'structured' } };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+});"#,
+    )
+    .expect("fixture");
+    let config_path = tmp.path().join("mcp.json");
+    fs::write(
+        &config_path,
+        serde_json::to_vec(&json!({
+            "timeouts": { "connect_timeout": 120 },
+            "servers": {
+                "qaserver": { "command": node, "args": [script, PIXELS], "required": true }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let stream = |chunk: &serde_json::Value| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+    };
+    let done = json!({
+        "id": "chatcmpl-done",
+        "choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}],
+    });
+    let program = json!({"code": format!("return await tools.call('{TOOL}', {{}})")}).to_string();
+    let exec = json!({
+        "id": "chatcmpl-program",
+        "choices": [{
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_exec",
+                "type": "function",
+                "function": {"name": "execute_tools", "arguments": program},
+            }]},
+            "finish_reason": "tool_calls",
+        }],
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("call_exec"))
+        .respond_with(stream(&done))
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(stream(&exec))
+        .expect(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let route = resolved_route_for_test(&api_config, DEFAULT_TEXT_MODEL);
+    let mut engine_config = EngineConfig {
+        model: DEFAULT_TEXT_MODEL.to_string(),
+        workspace: tmp.path().to_path_buf(),
+        mcp_config_path: config_path,
+        tools_always_load: HashSet::from([TOOL.to_string()]),
+        snapshots_enabled: false,
+        subagents_enabled: false,
+        ..EngineConfig::default()
+    };
+    engine_config
+        .features
+        .enable(codewhale_runtime::features::Feature::CodeMode);
+    let (engine, handle) = Engine::new(engine_config, &api_config);
+    let run_task = tokio::spawn(engine.run());
+    handle
+        .send(Op::SendMessage(TurnSpec {
+            profile_constitution: None,
+            max_output_tokens: None,
+            content: "capture through execute_tools".to_string(),
+            images: Vec::new(),
+            mode: AppMode::Agent,
+            route,
+            compaction: Box::new(CompactionConfig::default()),
+            initial_routed_usage: Box::default(),
+            goal_objective: None,
+            goal_token_budget: None,
+            goal_status: crate::tools::goal::GoalStatus::Active,
+            reasoning_effort: None,
+            reasoning_effort_auto: false,
+            auto_model: false,
+            allow_shell: true,
+            trust_mode: true,
+            auto_approve: true,
+            approval_mode: ApprovalMode::Bypass,
+            translation_enabled: false,
+            allowed_tools: None,
+            dynamic_tools: Vec::new(),
+            hook_executor: None,
+            verbosity: None,
+            provenance: UserInputProvenance::ExternalUser,
+            input_authorship: crate::core::ops::TurnInputAuthorship::NotPerson,
+            submission_id: None,
+        }))
+        .await
+        .expect("send model turn");
+    let mut rx = handle.rx_event.write().await;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(120), rx.recv())
+        .await
+        .expect("timed out waiting for engine event")
+    {
+        if let Event::TurnComplete { status, error, .. } = event {
+            assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+            break;
+        }
+    }
+    drop(rx);
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    run_task.await.expect("engine task");
+    let requests = server.received_requests().await.expect("recorded requests");
+    let last = String::from_utf8_lossy(&requests.last().expect("last request").body).into_owned();
+    assert!(
+        last.contains(PIXELS),
+        "nested MCP image must reach the model through execute_tools: {last}"
+    );
+    assert!(last.contains("structured"), "{last}");
     fixture_manager.shutdown().await;
 }
 

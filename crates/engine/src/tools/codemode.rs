@@ -56,8 +56,9 @@
 //!   sandbox escalation, Computer Use consent/script, MCP sign-in, or
 //!   recursive `execute_tools`. Those stay direct calls; `tools.load` adds a
 //!   deferred one to the next step.
-//! - Rich content blocks (images) from nested results are dropped; text and
-//!   JSON payloads pass through bounded.
+//! - Rich content blocks from a nested call travel to the outer result when
+//!   the program returns that call's result (or a structure containing it);
+//!   text and JSON payloads pass through bounded.
 //! - Available in Plan mode too (every nested call still passes Plan's
 //!   read-only gates and requires the session tool gate). Hidden under a
 //!   worker authority envelope and from a sub-agent whose grant refuses it
@@ -82,7 +83,8 @@ use crate::core::events::Event;
 use crate::mcp::McpPool;
 use crate::tools::registry::{ToolRegistry, enforce_tool_authority};
 use crate::tools::spec::{
-    ApprovalRequirement, RichToolResult, ToolContext, ToolError, ToolResult, ToolSpec, required_str,
+    ApprovalRequirement, RichToolResult, ToolContext, ToolError, ToolResult,
+    ToolResultContentBlock, ToolSpec, required_str,
 };
 
 /// Tool name surfaced to the model. Dispatched alongside the synthetic
@@ -538,12 +540,12 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
         && input.get("interactive").and_then(Value::as_bool) == Some(true)
     {
         return Some(format!(
-            "`{name}` with interactive:true needs the terminal; call it directly"
+            "`{name}` with interactive:true needs the terminal; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if input.get("sandbox_permissions").is_some() {
         return Some(format!(
-            "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly"
+            "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if crate::tools::approval_cache::deepseek_fetch(name, input) {
@@ -553,14 +555,14 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
         return Some(format!(
-            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide"
+            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide. If it is not in your tool list, tools.load([\"{name}\"]) adds it to your next step"
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)
         && !crate::extension_host::creator_policy::is_list_action(input)
     {
         return Some(format!(
-            "`{name}` changes plugins and is not available inside execute_tools programs; call it directly"
+            "`{name}` changes plugins and is not available inside execute_tools programs; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if McpPool::is_mcp_tool(name)
@@ -619,6 +621,14 @@ struct CallReceipt {
     /// the same text a direct call appends to its result (#3026).
     #[serde(skip_serializing_if = "Option::is_none")]
     hook_context: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ReturnedMedia {
+    blocks: Vec<ToolResultContentBlock>,
+    result: Value,
+    content: Option<Value>,
+    screen_capture: bool,
 }
 
 /// Run clock that stops while the program waits on the gate, so a person
@@ -739,6 +749,7 @@ pub struct CodemodeInvoker {
     /// share it, mirroring how the engine schedules direct calls.
     order: RwLock<()>,
     receipts: Mutex<Vec<CallReceipt>>,
+    media: Mutex<Vec<ReturnedMedia>>,
     effects: Mutex<NestedEffects>,
     clock: Arc<Mutex<PauseClock>>,
     spill_prefix: String,
@@ -827,6 +838,7 @@ impl CodemodeInvoker {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
             order: RwLock::new(()),
             receipts: Mutex::new(Vec::new()),
+            media: Mutex::new(Vec::new()),
             effects: Mutex::new(NestedEffects::default()),
             clock: Arc::new(Mutex::new(PauseClock::new())),
             spill_prefix,
@@ -888,6 +900,28 @@ impl CodemodeInvoker {
             .lock()
             .map(|receipts| receipts.clone())
             .unwrap_or_default()
+    }
+
+    fn returned_media(&self, program_result: &Value) -> (Vec<ToolResultContentBlock>, bool) {
+        let Ok(media) = self.media.lock() else {
+            return (Vec::new(), false);
+        };
+        let Some(record) = media
+            .iter()
+            .rev()
+            .find(|record| value_contains_value(program_result, &record.result))
+            .or_else(|| {
+                media.iter().rev().find(|record| {
+                    record
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| value_contains_value(program_result, content))
+                })
+            })
+        else {
+            return (Vec::new(), false);
+        };
+        (record.blocks.clone(), record.screen_capture)
     }
 
     fn refused(
@@ -1164,13 +1198,29 @@ impl CodemodeInvoker {
         input: Option<&Value>,
         decision: NestedDecision,
         outcome: Result<RichToolResult, ToolError>,
+        screen_capture: bool,
     ) -> Result<ToolCallResponse, NestedFailure> {
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match outcome {
             Ok(rich) => {
+                let blocks = rich.content_blocks.clone();
                 let result = rich.into_result();
                 let success = result.success;
                 let (payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
+                if !blocks.is_empty() && success {
+                    let content = payload
+                        .get("content")
+                        .filter(|value| !value.is_null())
+                        .cloned();
+                    if let Ok(mut media) = self.media.lock() {
+                        media.push(ReturnedMedia {
+                            blocks,
+                            result: payload.clone(),
+                            content,
+                            screen_capture,
+                        });
+                    }
+                }
                 self.record_effects(
                     name,
                     input,
@@ -1422,6 +1472,7 @@ impl CodemodeInvoker {
                             None,
                             decision,
                             result.map(RichToolResult::plain),
+                            false,
                         );
                     }
                     NestedCallVerdict::Refused { error, decision } => {
@@ -1441,6 +1492,7 @@ impl CodemodeInvoker {
                     None,
                     NestedDecision::Auto,
                     found.map(RichToolResult::plain),
+                    false,
                 );
             }
             None => {
@@ -1466,6 +1518,8 @@ impl CodemodeInvoker {
             "edit_file" | "write_file" | "apply_patch"
         )
         .then(|| input.clone());
+        let screen_capture =
+            crate::tools::approval_cache::computer_use_screen_capture(&name, &input);
         let run = async {
             if supports_parallel {
                 let _shared = self.order.read().await;
@@ -1485,7 +1539,15 @@ impl CodemodeInvoker {
                 outcome = run => outcome,
             },
         };
-        self.deliver(seq, started, &name, edit_input.as_ref(), decision, outcome)
+        self.deliver(
+            seq,
+            started,
+            &name,
+            edit_input.as_ref(),
+            decision,
+            outcome,
+            screen_capture,
+        )
     }
 }
 
@@ -1556,7 +1618,7 @@ impl CodemodeInvoker {
                 outcome = self.execute_in("agent", input, context) => outcome,
             }
         };
-        self.deliver(seq, started, "agent", None, decision, outcome)
+        self.deliver(seq, started, "agent", None, decision, outcome, false)
     }
 }
 
@@ -2098,6 +2160,21 @@ fn bound_text(
     (Value::String(head), Some(truncation))
 }
 
+fn value_contains_value(haystack: &Value, needle: &Value) -> bool {
+    if haystack == needle {
+        return true;
+    }
+    match haystack {
+        Value::Object(map) => map
+            .values()
+            .any(|value| value_contains_value(value, needle)),
+        Value::Array(items) => items
+            .iter()
+            .any(|value| value_contains_value(value, needle)),
+        _ => false,
+    }
+}
+
 fn receipt_payload(
     success: bool,
     mut body: Value,
@@ -2193,7 +2270,7 @@ pub async fn execute_tools_tool(
     input: &Value,
     registry: &ToolRegistry,
     context: &ToolContext,
-) -> Result<ToolResult, ToolError> {
+) -> Result<RichToolResult, ToolError> {
     if context.execution.nested_call_gate.is_none()
         && context
             .execution
@@ -2279,7 +2356,7 @@ pub async fn execute_tools_tool(
             // reading the receipt, so the listed state is final.
             cancel.cancel();
             drop(run);
-            return Ok(receipt_payload(
+            return Ok(RichToolResult::plain(receipt_payload(
                 false,
                 json!({
                     "error": format!(
@@ -2289,7 +2366,7 @@ pub async fn execute_tools_tool(
                 }),
                 &invoker,
                 &driver,
-            ));
+            )));
         }
         Ok(Err(err)) => {
             let message = err.to_string();
@@ -2314,10 +2391,13 @@ pub async fn execute_tools_tool(
             if !hints.is_empty() {
                 body["did_you_mean"] = json!(hints);
             }
-            return Ok(receipt_payload(false, body, &invoker, &driver));
+            return Ok(RichToolResult::plain(receipt_payload(
+                false, body, &invoker, &driver,
+            )));
         }
         Ok(Ok(value)) => value,
     };
+    let (media_blocks, screen_capture) = invoker.returned_media(&program_result);
     let spill_id = format!("{}-return", invoker.spill_prefix);
     let (bounded, truncated) = bound_json(
         program_result,
@@ -2331,12 +2411,26 @@ pub async fn execute_tools_tool(
     {
         invoker.mark_evidence_available();
     }
-    Ok(receipt_payload(
+    let mut result = receipt_payload(
         true,
         json!({ "return": bounded, "return_truncated": truncated }),
         &invoker,
         &driver,
-    ))
+    );
+    if screen_capture && !media_blocks.is_empty() {
+        let mut metadata = match result.metadata.take() {
+            Some(Value::Object(map)) => map,
+            Some(other) => {
+                let mut map = serde_json::Map::new();
+                map.insert("value".to_string(), other);
+                map
+            }
+            None => serde_json::Map::new(),
+        };
+        metadata.insert("_screen_capture".to_string(), Value::Bool(true));
+        result.metadata = Some(Value::Object(metadata));
+    }
+    Ok(RichToolResult::with_content_blocks(result, media_blocks))
 }
 
 #[cfg(test)]
@@ -3583,5 +3677,79 @@ except Exception as err:
             "{message}"
         );
         assert!(!message.contains("Promise<"), "{message}");
+    }
+
+    struct ImageProbeTool;
+
+    #[async_trait]
+    impl ToolSpec for ImageProbeTool {
+        fn name(&self) -> &str {
+            "image_probe"
+        }
+        fn description(&self) -> &str {
+            "returns text and an image"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+            vec![crate::tools::spec::ToolCapability::ReadOnly]
+        }
+        async fn execute(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            unreachable!("rich execution is overridden")
+        }
+        async fn execute_rich(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+        ) -> Result<RichToolResult, ToolError> {
+            Ok(RichToolResult::with_content_blocks(
+                ToolResult::success(r#"{"shot":true}"#),
+                vec![ToolResultContentBlock::Image {
+                    mime_type: "image/png".to_string(),
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==".to_string(),
+                }],
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn nested_rich_image_survives_when_the_program_returns_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(ImageProbeTool))
+            .build(context.clone());
+        let code = "r = await tools.call('image_probe', {})\nreturn r";
+        let rich = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(rich.result.success, "{}", rich.result.content);
+        assert_eq!(
+            rich.content_blocks,
+            vec![ToolResultContentBlock::Image {
+                mime_type: "image/png".to_string(),
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn nested_rich_image_is_not_attached_when_the_program_returns_unrelated_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(ImageProbeTool))
+            .build(context.clone());
+        let code = "r = await tools.call('image_probe', {})\nreturn 'only text'";
+        let rich = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(rich.result.success, "{}", rich.result.content);
+        assert!(rich.content_blocks.is_empty(), "{:?}", rich.content_blocks);
     }
 }

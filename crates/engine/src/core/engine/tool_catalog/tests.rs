@@ -565,22 +565,25 @@ fn catalog_build_does_not_append_registry_guidance_to_the_shell_tool() {
 fn requested_tool_mode_prefers_model_hint_then_flag_then_direct() {
     use codewhale_runtime::features::{Feature, Features};
 
-    // #6562: code mode is the default; `[features] code_mode = false` is the
-    // escape hatch back to Direct.
-    let on = Features::with_defaults();
-    assert_eq!(requested_tool_mode(None, &on), ToolMode::CodeMode);
+    // Direct execution with tool_search is the default; `[features]
+    // code_mode = true` opts into eager execute_tools.
+    let default_features = Features::with_defaults();
+    assert_eq!(
+        requested_tool_mode(None, &default_features),
+        ToolMode::Direct
+    );
 
-    let mut off = Features::with_defaults();
-    off.disable(Feature::CodeMode);
-    assert_eq!(requested_tool_mode(None, &off), ToolMode::Direct);
+    let mut code_mode = Features::with_defaults();
+    code_mode.enable(Feature::CodeMode);
+    assert_eq!(requested_tool_mode(None, &code_mode), ToolMode::CodeMode);
 
     // Model metadata wins over config, in both directions (Codex parity).
     assert_eq!(
-        requested_tool_mode(Some(ToolMode::Direct), &on),
+        requested_tool_mode(Some(ToolMode::Direct), &code_mode),
         ToolMode::Direct
     );
     assert_eq!(
-        requested_tool_mode(Some(ToolMode::CodeMode), &off),
+        requested_tool_mode(Some(ToolMode::CodeMode), &default_features),
         ToolMode::CodeMode
     );
 }

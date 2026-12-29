@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "очікує на @згадку",
   "FleetMemberWaitingBoard": "очікує на допис на дошці",
   "ApprovalGoalStartUnknownBudget": "Почати ціль (не вдалося прочитати бюджет токенів)",
-  "ApprovalGoalUnreadable": "Не вдалося прочитати текст цілі, тому дозволити її тут не можна."
+  "ApprovalGoalUnreadable": "Не вдалося прочитати текст цілі, тому дозволити її тут не можна.",
+  "ChatgptAuthChoiceSwitchOption": "Увійти з іншим обліковим записом ChatGPT — виберіть інший обліковий запис у браузері; поточний вхід зберігається до успішного входу",
+  "ChatgptAuthChoiceReauthorizeOption": "Повторно авторизувати поточний обліковий запис ChatGPT — оновити збережені токени цього облікового запису",
+  "ChatgptAuthChoiceSignOutOption": "Вийти з ChatGPT — видалити збережені Codewhale токени з цього комп’ютера",
+  "ChatgptSignOutConfirmTitle": " Вийти з ChatGPT? ",
+  "ChatgptSignOutConfirmBody": "Видаляє збережені Codewhale токени ChatGPT з цього комп’ютера. Інші застосунки та Codex CLI не змінюються.",
+  "ChatgptSignOutKeep": "Залишити вхід",
+  "ChatgptSignOutAction": "Вийти",
+  "ProviderActionSwitchAccount": "змінити обліковий запис",
+  "ChatgptAuthChoiceUseOption": "Використати цей вхід ChatGPT — вибрати модель для цього маршруту"
 }

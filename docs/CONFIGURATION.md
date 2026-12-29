@@ -4151,17 +4151,18 @@ web_search = true # enables deferred Web; the flag name is retained for config c
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = false # true makes execute_tools eager and removes tool_search; false keeps direct tools + tool_search
 vision_model = false # true routes image analysis to the [vision_model] model (see above)
 extension_host = false # experimental: run reviewed plugins' native code (see EXTENSIONS.md)
 plugin_creator = true # beta, on by default: built-in plugin_manager tool and Creator mode host module
 ```
 
-`code_mode` is on by default: `execute_tools` is advertised from the first
-request in place of `tool_search`, and nested calls go through the same
-permission gate as direct calls
-(see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)). Set
-`code_mode = false` to defer it behind `tool_search` again.
+`code_mode` is off by default: `tool_search` loads deferred MCP, plugin and
+native schemas so they can be called directly with their full results, and
+`execute_tools` stays deferred for batching or programmatic orchestration.
+Set `code_mode = true` to make `execute_tools` eager from the first request;
+its nested calls go through the same permission gate as direct calls
+(see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)).
 
 `extension_host` is experimental and off by default. Turning it on lets reviewed
 plugins run their `native` TypeScript/JavaScript tool and slash-command code in

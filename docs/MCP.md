@@ -806,11 +806,10 @@ at the boundary, nothing is handed over and the servers restart as before;
 otherwise later calls from that conversation's background work fail instead of
 reconnecting.
 
-MCP-focused discovery — `tools.search`, `tools.describe`, and
-`tools.list("<server>")` inside `execute_tools` (or `tool_search` on surfaces
-without eager `execute_tools`, such as `code_mode = false`) — is also explicit
-discovery intent: search a configured server name (for example `engram`) or a
-part of it,
+MCP-focused discovery — `tool_search` by default, or `tools.search`,
+`tools.describe`, and `tools.list("<server>")` inside `execute_tools` when
+code mode is enabled (`code_mode = true`) — is also explicit discovery intent:
+search a configured server name (for example `engram`) or a part of it,
 an exact `mcp_<server>_...` name, `mcp` for any permitted server, or use
 `{"query":"mcp_.*","match":"regex"}`. An exact `mcp_<server>_...` term matches
 only the server whose prefix it carries. Other words in a ranked (`bm25`)

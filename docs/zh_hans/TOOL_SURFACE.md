@@ -34,10 +34,7 @@
 
 ## 默认激活契约
 
-新回合开始时带有十四个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
-`execute_tools`；在没有预加载 `execute_tools` 的表面上（`code_mode = false`、
-只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
-worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
+新回合开始时带有十四个预加载（eager）的原生名称，外加一个发现工具：默认是合成的 `tool_search`，它会加载延迟的 MCP、插件和原生工具 schema，之后可直接调用；启用代码模式（`code_mode = true`，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）时则是 `execute_tools`。没有预加载 `execute_tools` 的表面包括只读证据子智能体、未包含它的子智能体工具范围，以及处于权限范围内的 worker。引擎在每个回合依据最终收窄后的目录决定一次。
 
 1. `read`
 2. `write`
@@ -53,7 +50,7 @@ worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄
 12. `create_goal`
 13. `present`
 14. `load_skill`
-15. `execute_tools`（代码模式）或 `tool_search`（合成）
+15. `tool_search`（默认）或 `execute_tools`（代码模式）
 
 这十四个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
@@ -234,12 +231,7 @@ return await tools.describe(["prune_context"]) if matches else []
   同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。对延迟的这类工具，
   拒绝信息会指向 `tools.load`。
 
-代码模式默认开启（`[features] code_mode = true`），这会让 `execute_tools`
-从第一次请求起就是预加载的，且请求中不再携带 `tool_search`；直接工具两种情况下都保持可用，
-恢复的会话中直接调用 `tool_search` 仍会执行。
-把 `code_mode = false`（或用 `--disable code_mode` 运行）设回去，
-`execute_tools` 就会被延迟，并改为提供 `tool_search`。该开关属于会话配置，
-因此提示词（prompt）前缀在一个会话内保持稳定。
+直接 MCP 与其他延迟工具调用是默认路径：`tool_search` 会加载它们的 schema，之后直接调用可完整保留文本、图像、结构化内容、交互式审批和有状态会话；`execute_tools` 保持延迟，作为批处理、筛选和程序化编排的可选组合工具。当程序返回某个嵌套调用的值时，该调用返回的富内容块现在会随外层模型结果一起送达；文本和 JSON 仍受相同的边界与回执约束。设置 `code_mode = true` 会让 `execute_tools` 从第一个请求起预加载，且请求中不再携带 `tool_search`，与之前一致。该开关属于会话配置，因此提示词（prompt）前缀在一个会话内保持稳定。
 
 在根会话中，直接调用和 Python 程序都可以用 `prune_context` 检查较早的消息。Plan 模式只允许检查。在允许更改的模式中，
 每个工具批次请把所有编辑合并到一次 `apply` 调用。编辑后消息编号可能改变，因此下一批编辑之前请重新检查。当前回合始终受到保护，

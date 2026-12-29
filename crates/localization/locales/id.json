@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "menunggu @sebutan",
   "FleetMemberWaitingBoard": "menunggu kiriman di papan",
   "ApprovalGoalStartUnknownBudget": "Mulai tujuan (anggaran token tidak dapat dibaca)",
-  "ApprovalGoalUnreadable": "Teks tujuan tidak dapat dibaca, jadi tidak bisa diizinkan di sini."
+  "ApprovalGoalUnreadable": "Teks tujuan tidak dapat dibaca, jadi tidak bisa diizinkan di sini.",
+  "ChatgptAuthChoiceSwitchOption": "Masuk dengan akun ChatGPT lain — pilih akun lain di browser; login saat ini tetap tersimpan sampai proses ini berhasil",
+  "ChatgptAuthChoiceReauthorizeOption": "Otorisasi ulang akun ChatGPT saat ini — perbarui token tersimpan akun ini",
+  "ChatgptAuthChoiceSignOutOption": "Keluar dari ChatGPT — hapus token ChatGPT yang disimpan Codewhale dari komputer ini",
+  "ChatgptSignOutConfirmTitle": " Keluar dari ChatGPT? ",
+  "ChatgptSignOutConfirmBody": "Menghapus token ChatGPT yang disimpan Codewhale dari komputer ini. Aplikasi lain dan Codex CLI tidak diubah.",
+  "ChatgptSignOutKeep": "Pertahankan login",
+  "ChatgptSignOutAction": "Keluar",
+  "ProviderActionSwitchAccount": "ganti akun",
+  "ChatgptAuthChoiceUseOption": "Gunakan login ChatGPT ini — pilih model di rute ini"
 }

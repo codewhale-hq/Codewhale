@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "@メンションを待機中",
   "FleetMemberWaitingBoard": "ボードへの投稿を待機中",
   "ApprovalGoalStartUnknownBudget": "目標を開始（トークン予算を読み取れません）",
-  "ApprovalGoalUnreadable": "目標の内容を読み取れなかったため、ここでは許可できません。"
+  "ApprovalGoalUnreadable": "目標の内容を読み取れなかったため、ここでは許可できません。",
+  "ChatgptAuthChoiceSwitchOption": "別の ChatGPT アカウントでサインイン — ブラウザーで別のアカウントを選択します。成功するまで現在のサインインは保持されます",
+  "ChatgptAuthChoiceReauthorizeOption": "現在の ChatGPT アカウントを再認証 — このアカウントの保存済みトークンを更新します",
+  "ChatgptAuthChoiceSignOutOption": "ChatGPT からサインアウト — このコンピューターから Codewhale が保存したトークンを削除します",
+  "ChatgptSignOutConfirmTitle": " ChatGPT からサインアウトしますか？ ",
+  "ChatgptSignOutConfirmBody": "このコンピューターから Codewhale が保存した ChatGPT トークンを削除します。他のアプリと Codex CLI は変更されません。",
+  "ChatgptSignOutKeep": "サインインを保持",
+  "ChatgptSignOutAction": "サインアウト",
+  "ProviderActionSwitchAccount": "アカウントを切り替え",
+  "ChatgptAuthChoiceUseOption": "この ChatGPT サインインを使用 — このルートでモデルを選択"
 }

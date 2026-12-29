@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "esperant una @menció",
   "FleetMemberWaitingBoard": "esperant una publicació al tauler",
   "ApprovalGoalStartUnknownBudget": "Iniciar objectiu (no s’ha pogut llegir el pressupost de tokens)",
-  "ApprovalGoalUnreadable": "No s’ha pogut llegir el text de l’objectiu, així que no es pot permetre aquí."
+  "ApprovalGoalUnreadable": "No s’ha pogut llegir el text de l’objectiu, així que no es pot permetre aquí.",
+  "ChatgptAuthChoiceSwitchOption": "Inicia la sessió amb un altre compte de ChatGPT — trieu un altre compte al navegador; la sessió actual es manté fins que aquesta funcioni",
+  "ChatgptAuthChoiceReauthorizeOption": "Torna a autoritzar el compte de ChatGPT actual — renova els testimonis desats d’aquest compte",
+  "ChatgptAuthChoiceSignOutOption": "Tanca la sessió de ChatGPT — elimina d’aquest ordinador els testimonis de ChatGPT desats per Codewhale",
+  "ChatgptSignOutConfirmTitle": " Tancar la sessió de ChatGPT? ",
+  "ChatgptSignOutConfirmBody": "Elimina d’aquest ordinador els testimonis de ChatGPT desats per Codewhale. Altres aplicacions i la CLI de Codex no canvien.",
+  "ChatgptSignOutKeep": "Mantén la sessió",
+  "ChatgptSignOutAction": "Tanca la sessió",
+  "ProviderActionSwitchAccount": "canvia de compte",
+  "ChatgptAuthChoiceUseOption": "Utilitza aquesta sessió de ChatGPT — tria un model en aquesta ruta"
 }

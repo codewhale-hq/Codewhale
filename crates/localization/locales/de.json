@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "wartet auf eine @Erwähnung",
   "FleetMemberWaitingBoard": "wartet auf einen Board-Beitrag",
   "ApprovalGoalStartUnknownBudget": "Ziel starten (Token-Budget nicht lesbar)",
-  "ApprovalGoalUnreadable": "Der Zieltext konnte nicht gelesen werden und kann deshalb hier nicht erlaubt werden."
+  "ApprovalGoalUnreadable": "Der Zieltext konnte nicht gelesen werden und kann deshalb hier nicht erlaubt werden.",
+  "ChatgptAuthChoiceSwitchOption": "Mit einem anderen ChatGPT-Konto anmelden — wähle im Browser ein anderes Konto; die aktuelle Anmeldung bleibt bis zum Erfolg erhalten",
+  "ChatgptAuthChoiceReauthorizeOption": "Aktuelles ChatGPT-Konto erneut autorisieren — gespeicherte Tokens dieses Kontos erneuern",
+  "ChatgptAuthChoiceSignOutOption": "Von ChatGPT abmelden — die von Codewhale gespeicherten Tokens von diesem Computer entfernen",
+  "ChatgptSignOutConfirmTitle": " Von ChatGPT abmelden? ",
+  "ChatgptSignOutConfirmBody": "Entfernt die von Codewhale gespeicherten ChatGPT-Tokens von diesem Computer. Andere Apps und die Codex CLI bleiben unverändert.",
+  "ChatgptSignOutKeep": "Anmeldung behalten",
+  "ChatgptSignOutAction": "Abmelden",
+  "ProviderActionSwitchAccount": "Konto wechseln",
+  "ChatgptAuthChoiceUseOption": "Diese ChatGPT-Anmeldung verwenden — ein Modell für diese Route wählen"
 }

@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "en attente d’une @mention",
   "FleetMemberWaitingBoard": "en attente d’une publication sur le tableau",
   "ApprovalGoalStartUnknownBudget": "Démarrer l’objectif (budget de tokens illisible)",
-  "ApprovalGoalUnreadable": "Le texte de l’objectif n’a pas pu être lu ; il ne peut donc pas être autorisé ici."
+  "ApprovalGoalUnreadable": "Le texte de l’objectif n’a pas pu être lu ; il ne peut donc pas être autorisé ici.",
+  "ChatgptAuthChoiceSwitchOption": "Se connecter avec un autre compte ChatGPT — choisissez un autre compte dans le navigateur ; la connexion actuelle est conservée jusqu’à la réussite",
+  "ChatgptAuthChoiceReauthorizeOption": "Réautoriser le compte ChatGPT actuel — renouveler les jetons enregistrés de ce compte",
+  "ChatgptAuthChoiceSignOutOption": "Se déconnecter de ChatGPT — supprimer de cet ordinateur les jetons ChatGPT enregistrés par Codewhale",
+  "ChatgptSignOutConfirmTitle": " Se déconnecter de ChatGPT ? ",
+  "ChatgptSignOutConfirmBody": "Supprime de cet ordinateur les jetons ChatGPT enregistrés par Codewhale. Les autres applications et la CLI Codex ne sont pas modifiées.",
+  "ChatgptSignOutKeep": "Conserver la connexion",
+  "ChatgptSignOutAction": "Se déconnecter",
+  "ProviderActionSwitchAccount": "changer de compte",
+  "ChatgptAuthChoiceUseOption": "Utiliser cette connexion ChatGPT — choisir un modèle sur cette route"
 }

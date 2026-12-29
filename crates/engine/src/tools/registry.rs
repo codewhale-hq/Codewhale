@@ -2088,6 +2088,9 @@ impl ToolSpec for McpToolAdapter {
 }
 
 const MCP_IMAGE_TEXT_PLACEHOLDER: &str = "[MCP image payload removed from text output]";
+const MCP_AUDIO_TEXT_PLACEHOLDER: &str = "[MCP audio payload removed from text output]";
+const MCP_RESOURCE_BLOB_TEXT_PLACEHOLDER: &str =
+    "[MCP embedded resource blob removed from text output]";
 
 fn strip_mcp_reserved_metadata(value: &mut Value) {
     match value {
@@ -2107,6 +2110,13 @@ fn strip_mcp_reserved_metadata(value: &mut Value) {
     }
 }
 
+fn mcp_binary_placeholder(label: &str, value: &Value) -> String {
+    match value.as_str() {
+        Some(data) if !data.is_empty() => format!("{label} ({} base64 chars)", data.len()),
+        _ => label.to_string(),
+    }
+}
+
 /// Map an MCP `tools/call` result to the provider-neutral rich result used by
 /// native tools. Image payloads travel as typed blocks instead of being
 /// duplicated into the JSON text as multi-megabyte base64 strings.
@@ -2122,32 +2132,74 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
             let Some(object) = item.as_object_mut() else {
                 continue;
             };
-            if object.get("type").and_then(Value::as_str) != Some("image") {
-                continue;
+            match object.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    let mime_type = object
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let data = object.remove("data");
+                    if data.is_some() {
+                        object.insert(
+                            "data".to_string(),
+                            Value::String(MCP_IMAGE_TEXT_PLACEHOLDER.to_string()),
+                        );
+                    }
+                    // Keep malformed image entries in the typed stream with empty
+                    // fields so the shared rich-result boundary rejects them and
+                    // emits the same visible omission receipt as invalid base64,
+                    // unsupported MIME types, oversized images, and extra images.
+                    // Dropping them here would silently remove the payload before the
+                    // boundary had anything to count.
+                    let (mime_type, data) = match (mime_type, data) {
+                        (Some(mime_type), Some(Value::String(data))) => (mime_type, data),
+                        _ => (String::new(), String::new()),
+                    };
+                    content_blocks.push(ToolResultContentBlock::Image { mime_type, data });
+                }
+                Some("audio") => {
+                    if let Some(data) = object.remove("data") {
+                        object.insert(
+                            "data".to_string(),
+                            Value::String(mcp_binary_placeholder(
+                                MCP_AUDIO_TEXT_PLACEHOLDER,
+                                &data,
+                            )),
+                        );
+                    }
+                }
+                Some("resource") => {
+                    if let Some(resource) =
+                        object.get_mut("resource").and_then(Value::as_object_mut)
+                        && let Some(blob) = resource.remove("blob")
+                    {
+                        resource.insert(
+                            "blob".to_string(),
+                            Value::String(mcp_binary_placeholder(
+                                MCP_RESOURCE_BLOB_TEXT_PLACEHOLDER,
+                                &blob,
+                            )),
+                        );
+                    }
+                }
+                _ => {}
             }
-
-            let mime_type = object
-                .get("mimeType")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let data = object.remove("data");
-            if data.is_some() {
+        }
+    }
+    if let Some(contents) = result.get_mut("contents").and_then(Value::as_array_mut) {
+        for entry in contents {
+            let Some(object) = entry.as_object_mut() else {
+                continue;
+            };
+            if let Some(blob) = object.remove("blob") {
                 object.insert(
-                    "data".to_string(),
-                    Value::String(MCP_IMAGE_TEXT_PLACEHOLDER.to_string()),
+                    "blob".to_string(),
+                    Value::String(mcp_binary_placeholder(
+                        MCP_RESOURCE_BLOB_TEXT_PLACEHOLDER,
+                        &blob,
+                    )),
                 );
             }
-            // Keep malformed image entries in the typed stream with empty
-            // fields so the shared rich-result boundary rejects them and
-            // emits the same visible omission receipt as invalid base64,
-            // unsupported MIME types, oversized images, and extra images.
-            // Dropping them here would silently remove the payload before the
-            // boundary had anything to count.
-            let (mime_type, data) = match (mime_type, data) {
-                (Some(mime_type), Some(Value::String(data))) => (mime_type, data),
-                _ => (String::new(), String::new()),
-            };
-            content_blocks.push(ToolResultContentBlock::Image { mime_type, data });
         }
     }
 

@@ -35,6 +35,7 @@ impl ProviderPickerView {
             Stage::List => self.onboarding_mode,
             Stage::SubscriptionAuthChoice
             | Stage::ChatgptAuthChoice
+            | Stage::ChatgptSignOutConfirm
             | Stage::KeySourceChoice
             | Stage::BrowserSignIn
             | Stage::KeyEntry
@@ -56,6 +57,7 @@ impl ProviderPickerView {
             Stage::List => self.provider_list_window(),
             Stage::SubscriptionAuthChoice => self.subscription_window(),
             Stage::ChatgptAuthChoice => self.chatgpt_window(),
+            Stage::ChatgptSignOutConfirm => self.chatgpt_sign_out_window(),
             Stage::KeySourceChoice => self.key_source_window(),
             Stage::BrowserSignIn => self.browser_sign_in_window()?,
             Stage::KeyEntry => self.key_entry_window(),
@@ -87,7 +89,12 @@ impl ProviderPickerView {
                 *self.choice_row_hitboxes.borrow_mut() = hits
                     .rows
                     .into_iter()
-                    .map(|(rect, id)| (rect, if id == 0 { '1' } else { '2' }))
+                    .map(|(rect, id)| {
+                        (
+                            rect,
+                            char::from_digit(u32::try_from(id + 1).unwrap_or(1), 10).unwrap_or('1'),
+                        )
+                    })
                     .collect();
             }
         }
@@ -124,7 +131,7 @@ impl ProviderPickerView {
     ) -> Vec<SetupRow> {
         let mut rows = Vec::with_capacity(N * 2);
         for (index, (name, detail)) in choices.into_iter().enumerate() {
-            let key = if index == 0 { '1' } else { '2' };
+            let key = char::from_digit(u32::try_from(index + 1).unwrap_or(1), 10).unwrap_or('1');
             if index > 0 && !detail.is_empty() {
                 rows.push(SetupRow::blank());
             }
@@ -207,6 +214,49 @@ impl ProviderPickerView {
     }
 
     fn chatgpt_window(&self) -> SetupWindow {
+        if self.chatgpt_signed_in() {
+            let account = self
+                .chatgpt_account_label()
+                .map(|account| {
+                    self.tr(MessageId::ProviderWordsSignedInAs)
+                        .replace("{account}", &account)
+                })
+                .unwrap_or_else(|| self.tr(MessageId::ProviderWordsSignedIn).into_owned());
+            return self.choice_window(
+                self.tr(MessageId::ChatgptAuthChoiceTitle),
+                vec![
+                    std::borrow::Cow::Owned(account),
+                    self.tr(MessageId::ChatgptAuthChoiceIntro),
+                ],
+                [
+                    (
+                        self.tr(MessageId::ChatgptAuthChoiceUseOption).into_owned(),
+                        String::new(),
+                    ),
+                    (
+                        self.tr(MessageId::ChatgptAuthChoiceSwitchOption)
+                            .into_owned(),
+                        String::new(),
+                    ),
+                    (
+                        self.tr(MessageId::ChatgptAuthChoiceReauthorizeOption)
+                            .into_owned(),
+                        String::new(),
+                    ),
+                    (
+                        self.tr(MessageId::ChatgptAuthChoiceSignOutOption)
+                            .into_owned(),
+                        String::new(),
+                    ),
+                ],
+                self.chatgpt_choice.min(3),
+                vec![
+                    ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
+                    ActionHint::new("↑↓", self.tr(MessageId::ProviderExternalActionChoose)),
+                    ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
+                ],
+            );
+        }
         self.choice_window(
             self.tr(MessageId::ChatgptAuthChoiceTitle),
             vec![self.tr(MessageId::ChatgptAuthChoiceIntro)],
@@ -217,6 +267,29 @@ impl ProviderPickerView {
             0,
             vec![
                 ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
+                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
+            ],
+        )
+    }
+
+    fn chatgpt_sign_out_window(&self) -> SetupWindow {
+        self.choice_window(
+            self.tr(MessageId::ChatgptSignOutConfirmTitle),
+            vec![self.tr(MessageId::ChatgptSignOutConfirmBody)],
+            [
+                (
+                    self.tr(MessageId::ChatgptSignOutKeep).into_owned(),
+                    String::new(),
+                ),
+                (
+                    self.tr(MessageId::ChatgptSignOutAction).into_owned(),
+                    String::new(),
+                ),
+            ],
+            usize::from(self.chatgpt_sign_out_selected),
+            vec![
+                ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
+                ActionHint::new("↑↓/1-2", self.tr(MessageId::ProviderExternalActionChoose)),
                 ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
             ],
         )

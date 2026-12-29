@@ -6387,17 +6387,25 @@ impl Engine {
                         .iter()
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
+                    let screen_capture = crate::tools::approval_cache::computer_use_screen_capture(
+                        &outcome.name,
+                        &tool_input,
+                    ) || (outcome.name
+                        == super::tool_catalog::EXECUTE_TOOLS_TOOL_NAME
+                        && output
+                            .metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.get("_screen_capture"))
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true));
                     if !content_blocks.is_empty()
-                        && crate::tools::approval_cache::computer_use_screen_capture(
-                            &outcome.name,
-                            &tool_input,
-                        )
-                        && let Some(client) = self.codewhale_client.as_ref()
+                        && screen_capture
+                        && let Some(c) = &self.codewhale_client
                     {
                         crate::image_attach::bind_screen_images(
                             &mut content_blocks,
                             self.api_provider.as_str(),
-                            client.base_url(),
+                            c.base_url(),
                             &self.session.model,
                         );
                     }
@@ -6651,7 +6659,6 @@ impl Engine {
         }
         Ok(accounting_record)
     }
-
     async fn process_stream(
         &mut self,
         stream: crate::llm_client::StreamEventBox,

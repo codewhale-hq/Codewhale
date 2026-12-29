@@ -40,12 +40,13 @@ the bundled host. The engine sends the request and writes the audio file.
 ## Default-active contract
 
 Current `main` starts new turns with fourteen eager native names plus one
-discovery tool: `execute_tools` in code mode (the default, including Plan where
-every nested call still passes Plan's read-only gates), or synthetic
-`tool_search` on a surface without an eager `execute_tools` (
-`code_mode = false`, read-only evidence children, child scopes that leave
-`execute_tools` out, and workers under an authority envelope). The engine
-decides this once per turn on the final, narrowed catalog.
+discovery tool: synthetic `tool_search` by default, which loads deferred MCP,
+plugin and native schemas so they can be called directly, or `execute_tools`
+when code mode is enabled (`code_mode = true`, including Plan where every
+nested call still passes Plan's read-only gates). Surfaces without an eager
+`execute_tools` include read-only evidence children, child scopes that leave
+it out, and workers under an authority envelope. The engine decides this once
+per turn on the final, narrowed catalog.
 
 1. `read`
 2. `write`
@@ -61,7 +62,7 @@ decides this once per turn on the final, narrowed catalog.
 12. `create_goal`
 13. `present`
 14. `load_skill`
-15. `execute_tools` (code mode) or `tool_search` (synthetic)
+15. `tool_search` (default) or `execute_tools` (code mode)
 
 The fourteen native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 `crates/engine/src/core/engine/tool_catalog.rs`. An authority boundary may
@@ -382,13 +383,16 @@ envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
   consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`). The
   refusal names `tools.load` for a deferred one.
 
-Code mode is on by default (`[features] code_mode = true`), which makes
-`execute_tools` eager from the first request and leaves `tool_search` off the
-wire; direct tools stay available either way, and a direct `tool_search` call
-from a resumed session still runs. Set `code_mode = false` (or run with
-`--disable code_mode`) to defer `execute_tools` and offer `tool_search`
-instead. The flag is session configuration, so the prompt prefix stays stable
-within a session.
+Direct MCP and other deferred tool calls are the default: `tool_search` loads
+their schemas so they run directly with text, images, structured content,
+interactive approvals and stateful sessions intact, while `execute_tools`
+remains deferred as an optional composer for batching, filtering and
+programmatic orchestration. Rich blocks returned by a nested call now travel
+to the outer model result when the program returns that call's value; text
+and JSON still pass through the same bounds and receipts. Set
+`code_mode = true` to make `execute_tools` eager from the first request and
+leave `tool_search` off the wire, as before. The flag is session
+configuration, so the prompt prefix stays stable within a session.
 
 In the root session, direct calls and Python programs can use
 `prune_context` to inspect older messages. Plan mode allows inspection only.

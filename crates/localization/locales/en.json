@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "waiting for an @mention",
   "FleetMemberWaitingBoard": "waiting for a board post",
   "ApprovalGoalStartUnknownBudget": "Start goal (token budget could not be read)",
-  "ApprovalGoalUnreadable": "The goal text could not be read, so it cannot be allowed here."
+  "ApprovalGoalUnreadable": "The goal text could not be read, so it cannot be allowed here.",
+  "ChatgptAuthChoiceSwitchOption": "Sign in with a different ChatGPT account — choose another account in the browser; the current sign-in stays until this succeeds",
+  "ChatgptAuthChoiceReauthorizeOption": "Reauthorize the current ChatGPT account — renew this account's saved tokens",
+  "ChatgptAuthChoiceSignOutOption": "Sign out of ChatGPT — remove Codewhale's saved tokens from this computer",
+  "ChatgptSignOutConfirmTitle": " Sign out of ChatGPT? ",
+  "ChatgptSignOutConfirmBody": "Removes Codewhale's saved ChatGPT tokens from this computer. Other apps and the Codex CLI are not changed.",
+  "ChatgptSignOutKeep": "Keep sign-in",
+  "ChatgptSignOutAction": "Sign out",
+  "ProviderActionSwitchAccount": "switch account",
+  "ChatgptAuthChoiceUseOption": "Use this ChatGPT sign-in — choose a model on this route"
 }

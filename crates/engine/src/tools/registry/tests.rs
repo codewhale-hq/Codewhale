@@ -164,6 +164,49 @@ fn mcp_image_result_uses_typed_block_without_base64_in_text() {
 }
 
 #[test]
+fn mcp_audio_and_resource_blobs_do_not_enter_text_as_base64() {
+    let audio = "QUJDREVGRw==";
+    let blob = "aGVsbG8gd29ybGQ=";
+    let payload = json!({
+        "content": [
+            {"type": "audio", "data": audio, "mimeType": "audio/wav"},
+            {"type": "resource", "resource": {"uri": "mem://1", "mimeType": "application/octet-stream", "blob": blob}},
+            {"type": "text", "text": "kept"}
+        ],
+        "structuredContent": {"ok": true}
+    });
+
+    let rich = mcp_result_to_bounded_rich_tool_result(payload);
+
+    assert!(rich.result.success);
+    assert!(
+        !rich.result.content.contains(audio),
+        "{}",
+        rich.result.content
+    );
+    assert!(
+        !rich.result.content.contains(blob),
+        "{}",
+        rich.result.content
+    );
+    let sanitized: Value = serde_json::from_str(&rich.result.content).expect("MCP JSON");
+    assert!(
+        sanitized["content"][0]["data"]
+            .as_str()
+            .is_some_and(|text| text.contains("MCP audio payload removed")),
+        "{sanitized}"
+    );
+    assert!(
+        sanitized["content"][1]["resource"]["blob"]
+            .as_str()
+            .is_some_and(|text| text.contains("MCP embedded resource blob removed")),
+        "{sanitized}"
+    );
+    assert_eq!(sanitized["content"][2]["text"], "kept");
+    assert_eq!(sanitized["structuredContent"], json!({"ok": true}));
+}
+
+#[test]
 fn mcp_transport_metadata_is_dropped_from_the_result() {
     let icon = format!("data:image/png;base64,{}", "A".repeat(2_048));
     let payload = json!({

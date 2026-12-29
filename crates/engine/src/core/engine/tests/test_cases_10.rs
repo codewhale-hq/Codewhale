@@ -643,18 +643,18 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
             assert!(!full.contains(hidden), "{mode} must hide {hidden}");
         }
-        // #6562: `[features] code_mode` defaults on, so Plan, Act, and Operate
-        // promote `execute_tools` into the request head in place of `tool_search`.
+        // Direct execution is the default: `tool_search` is in the request
+        // head and `execute_tools` stays deferred as an optional composer.
+        assert!(
+            full.contains("tool_search"),
+            "{mode} must include tool_search"
+        );
         assert!(
             full.contains("execute_tools"),
-            "{mode} must include execute_tools"
-        );
-        assert!(
-            !full.contains("tool_search"),
-            "{mode} offers tool_search only without execute_tools"
+            "{mode} keeps execute_tools deferred in the catalog"
         );
         let mut expected_mode_active = expected_active.clone();
-        expected_mode_active.insert("execute_tools");
+        expected_mode_active.insert("tool_search");
         if mode != "plan" {
             expected_mode_active.insert("bash");
             expected_mode_active.insert("task_shell_wait");

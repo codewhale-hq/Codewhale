@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "esperando una @mención",
   "FleetMemberWaitingBoard": "esperando una publicación en el tablero",
   "ApprovalGoalStartUnknownBudget": "Iniciar meta (no se pudo leer el presupuesto de tokens)",
-  "ApprovalGoalUnreadable": "No se pudo leer el texto de la meta, así que no se puede permitir aquí."
+  "ApprovalGoalUnreadable": "No se pudo leer el texto de la meta, así que no se puede permitir aquí.",
+  "ChatgptAuthChoiceSwitchOption": "Iniciar sesión con otra cuenta de ChatGPT — elige otra cuenta en el navegador; la sesión actual se conserva hasta que esta funcione",
+  "ChatgptAuthChoiceReauthorizeOption": "Volver a autorizar la cuenta actual de ChatGPT — renueva los tokens guardados de esta cuenta",
+  "ChatgptAuthChoiceSignOutOption": "Cerrar sesión en ChatGPT — quita de esta computadora los tokens de ChatGPT guardados por Codewhale",
+  "ChatgptSignOutConfirmTitle": " ¿Cerrar sesión en ChatGPT? ",
+  "ChatgptSignOutConfirmBody": "Quita de esta computadora los tokens de ChatGPT guardados por Codewhale. Otras aplicaciones y la CLI de Codex no cambian.",
+  "ChatgptSignOutKeep": "Mantener la sesión",
+  "ChatgptSignOutAction": "Cerrar sesión",
+  "ProviderActionSwitchAccount": "cambiar de cuenta",
+  "ChatgptAuthChoiceUseOption": "Usar esta sesión de ChatGPT — elige un modelo en esta ruta"
 }

@@ -7783,6 +7783,25 @@ consent_version = 1
     }
 
     #[test]
+    fn fresh_account_preparation_keeps_existing_chatgpt_sign_in_until_activation() {
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let root = home.path().canonicalize().expect("canonical home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+        let mut config = Config::default();
+        install_test_chatgpt_registration(&mut config).expect("seed owned sign-in");
+        let before = official_chatgpt_registration(&config).expect("registration before");
+        assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
+        let fresh = prepare_chatgpt_host_for_mode(ChatgptLoginMode::FreshAccount)
+            .expect("fresh host metadata");
+        assert_eq!(fresh.registration, None);
+        assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
+        let after = official_chatgpt_registration(&config).expect("registration after");
+        assert_eq!(after.subject, before.subject);
+        assert_eq!(after.client_id, before.client_id);
+    }
+
+    #[test]
     fn chatgpt_login_mode_fresh_account_omits_login_hint_and_reauth_pins_registration() {
         let _lock = crate::test_support::lock_test_env();
         let home = tempfile::tempdir().expect("temp home");

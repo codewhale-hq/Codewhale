@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "@उल्लेख की प्रतीक्षा में",
   "FleetMemberWaitingBoard": "बोर्ड पोस्ट की प्रतीक्षा में",
   "ApprovalGoalStartUnknownBudget": "लक्ष्य शुरू करें (टोकन बजट पढ़ा नहीं जा सका)",
-  "ApprovalGoalUnreadable": "लक्ष्य का पाठ पढ़ा नहीं जा सका, इसलिए यहाँ इसकी अनुमति नहीं दी जा सकती।"
+  "ApprovalGoalUnreadable": "लक्ष्य का पाठ पढ़ा नहीं जा सका, इसलिए यहाँ इसकी अनुमति नहीं दी जा सकती।",
+  "ChatgptAuthChoiceSwitchOption": "किसी दूसरे ChatGPT खाते से साइन इन करें — ब्राउज़र में दूसरा खाता चुनें; यह सफल होने तक वर्तमान साइन-इन बना रहेगा",
+  "ChatgptAuthChoiceReauthorizeOption": "वर्तमान ChatGPT खाते को फिर से अधिकृत करें — इस खाते के सहेजे गए टोकन नवीनीकृत करें",
+  "ChatgptAuthChoiceSignOutOption": "ChatGPT से साइन आउट करें — इस कंप्यूटर से Codewhale के सहेजे गए टोकन हटाएँ",
+  "ChatgptSignOutConfirmTitle": " ChatGPT से साइन आउट करें? ",
+  "ChatgptSignOutConfirmBody": "इस कंप्यूटर से Codewhale के सहेजे गए ChatGPT टोकन हटाता है। अन्य ऐप और Codex CLI नहीं बदलते।",
+  "ChatgptSignOutKeep": "साइन-इन रखें",
+  "ChatgptSignOutAction": "साइन आउट",
+  "ProviderActionSwitchAccount": "खाता बदलें",
+  "ChatgptAuthChoiceUseOption": "यह ChatGPT साइन-इन उपयोग करें — इस रूट पर मॉडल चुनें"
 }

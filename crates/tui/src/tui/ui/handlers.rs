@@ -3636,6 +3636,20 @@ pub(crate) async fn handle_view_events(
             ViewEvent::ProviderPickerChatgptOAuthRequested => {
                 run_chatgpt_pkce_login_from_tui(terminal, app, engine_handle, config).await?;
             }
+            ViewEvent::ProviderPickerChatgptReauthRequested => {
+                run_chatgpt_pkce_login_from_tui_mode(
+                    terminal,
+                    app,
+                    engine_handle,
+                    config,
+                    codewhale_runtime::oauth::ChatgptLoginMode::ReauthorizeCurrent,
+                )
+                .await?;
+            }
+            ViewEvent::ProviderPickerChatgptRevokeRequested => {
+                run_chatgpt_revoke_from_tui(app, config).await;
+                refresh_config_view_if_open(app, "provider");
+            }
             ViewEvent::ProviderPickerPluginOAuthRequested { provider } => {
                 run_plugin_oauth_from_tui(terminal, app, config, provider, false).await?;
             }

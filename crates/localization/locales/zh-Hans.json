@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "正在等待 @提及",
   "FleetMemberWaitingBoard": "正在等待看板消息",
   "ApprovalGoalStartUnknownBudget": "启动目标（无法读取 token 预算）",
-  "ApprovalGoalUnreadable": "无法读取目标内容，因此不能在此允许。"
+  "ApprovalGoalUnreadable": "无法读取目标内容，因此不能在此允许。",
+  "ChatgptAuthChoiceSwitchOption": "使用其他 ChatGPT 账户登录 — 在浏览器中选择另一个账户；新登录成功前保留当前登录",
+  "ChatgptAuthChoiceReauthorizeOption": "重新授权当前 ChatGPT 账户 — 续期此账户已保存的令牌",
+  "ChatgptAuthChoiceSignOutOption": "退出 ChatGPT — 从本机移除 Codewhale 保存的令牌",
+  "ChatgptSignOutConfirmTitle": " 退出 ChatGPT？ ",
+  "ChatgptSignOutConfirmBody": "将从此计算机移除 Codewhale 保存的 ChatGPT 令牌。其他应用和 Codex CLI 不会更改。",
+  "ChatgptSignOutKeep": "保留登录",
+  "ChatgptSignOutAction": "退出登录",
+  "ProviderActionSwitchAccount": "切换账户",
+  "ChatgptAuthChoiceUseOption": "使用此 ChatGPT 登录 — 在此路由上选择模型"
 }

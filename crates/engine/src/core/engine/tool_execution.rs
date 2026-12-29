@@ -937,7 +937,6 @@ impl Engine {
                         .unwrap_or_else(|| registry.context().clone());
                     crate::tools::codemode::execute_tools_tool(&tool_input, registry, &context)
                         .await
-                        .map(RichToolResult::plain)
                 } else {
                     Err(ToolError::not_available(format!(
                         "tool '{tool_name}' is not registered"

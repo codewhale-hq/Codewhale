@@ -1366,6 +1366,8 @@ pub enum ViewEvent {
     ProviderPickerXaiOAuthRequested,
     /// Emitted by provider/setup UI when native ChatGPT PKCE sign-in is requested.
     ProviderPickerChatgptOAuthRequested,
+    ProviderPickerChatgptReauthRequested,
+    ProviderPickerChatgptRevokeRequested,
     ProviderPickerPluginOAuthRequested {
         provider: String,
     },
@@ -1384,13 +1386,11 @@ pub enum ViewEvent {
     ProviderPickerExternalConsentRevoked {
         provider: codewhale_config::ProviderKind,
     },
-    /// Emitted by the `/provider` picker (the `M` action) to jump straight to
-    /// the `/model` picker pre-filtered to the highlighted provider (#3083).
+    /// Emitted by the `/provider` picker to open `/model` for this provider (#3083).
     ProviderPickerOpenModels {
         identity: codewhale_runtime::config::ProviderIdentity,
     },
-    /// Emitted by `/provider` `T`: probe `/models` and refresh readiness
-    /// without treating a 2xx as model-ready (#5350).
+    /// Emitted by `/provider` `T`: probe `/models` without treating 2xx as ready (#5350).
     ProviderPickerTestConnection {
         identity: codewhale_runtime::config::ProviderIdentity,
     },

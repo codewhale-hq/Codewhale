@@ -3514,5 +3514,14 @@
   "FleetMemberWaitingMention": "đang chờ một lượt @nhắc đến",
   "FleetMemberWaitingBoard": "đang chờ bài đăng trên bảng",
   "ApprovalGoalStartUnknownBudget": "Bắt đầu mục tiêu (không đọc được ngân sách token)",
-  "ApprovalGoalUnreadable": "Không đọc được nội dung mục tiêu nên không thể cho phép tại đây."
+  "ApprovalGoalUnreadable": "Không đọc được nội dung mục tiêu nên không thể cho phép tại đây.",
+  "ChatgptAuthChoiceSwitchOption": "Đăng nhập bằng tài khoản ChatGPT khác — chọn tài khoản khác trong trình duyệt; đăng nhập hiện tại được giữ cho đến khi thành công",
+  "ChatgptAuthChoiceReauthorizeOption": "Cấp quyền lại cho tài khoản ChatGPT hiện tại — gia hạn mã thông báo đã lưu của tài khoản này",
+  "ChatgptAuthChoiceSignOutOption": "Đăng xuất khỏi ChatGPT — xóa mã thông báo ChatGPT do Codewhale lưu trên máy tính này",
+  "ChatgptSignOutConfirmTitle": " Đăng xuất khỏi ChatGPT? ",
+  "ChatgptSignOutConfirmBody": "Xóa mã thông báo ChatGPT do Codewhale lưu trên máy tính này. Ứng dụng khác và Codex CLI không bị thay đổi.",
+  "ChatgptSignOutKeep": "Giữ đăng nhập",
+  "ChatgptSignOutAction": "Đăng xuất",
+  "ProviderActionSwitchAccount": "đổi tài khoản",
+  "ChatgptAuthChoiceUseOption": "Dùng đăng nhập ChatGPT này — chọn mô hình trên tuyến này"
 }

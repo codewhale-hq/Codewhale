@@ -40,7 +40,9 @@ pub enum Feature {
     ExecPolicy,
     /// Enable vision model for image analysis.
     VisionModel,
-    /// Expose `execute_tools` eagerly so the model composes by default (CodeMode).
+    /// Expose `execute_tools` eagerly so the model composes through Python
+    /// programs (opt-in CodeMode); the default offers direct tools and
+    /// `tool_search`, with `execute_tools` deferred for batching/orchestration.
     CodeMode,
     /// Run reviewed plugins' `native` host code in the TypeScript extension
     /// host (experimental). Toggling it changes the plugin activation policy,
@@ -248,10 +250,10 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "code_mode",
         // Stays listed as experimental so `/config` shows the escape hatch.
         stage: Stage::Experimental,
-        // #6562: code mode is the default way MCP and plugin tools compose.
-        // `[features] code_mode = false` is the escape hatch: execute_tools
-        // is deferred and tool_search is offered instead.
-        default_enabled: true,
+        // Direct MCP and tool calls are the default; deferred schemas load
+        // through tool_search and rich results keep their content blocks.
+        // `[features] code_mode = true` opts into eager execute_tools.
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::DataHost,
@@ -336,12 +338,12 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_flag_parses_and_defaults_on_with_an_off_switch() {
+    fn code_mode_flag_parses_and_defaults_off_with_an_on_switch() {
         assert_eq!(feature_from_key("code_mode"), Some(Feature::CodeMode));
         let mut features = Features::with_defaults();
-        assert!(features.enabled(Feature::CodeMode));
-        features.apply_map(&BTreeMap::from([("code_mode".to_string(), false)]));
         assert!(!features.enabled(Feature::CodeMode));
+        features.apply_map(&BTreeMap::from([("code_mode".to_string(), true)]));
+        assert!(features.enabled(Feature::CodeMode));
     }
 
     #[test]

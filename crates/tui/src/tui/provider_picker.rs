@@ -100,9 +100,10 @@ enum Stage {
     List,
     /// Choose an API key or a provider-specific account route.
     SubscriptionAuthChoice,
-    /// Official ChatGPT plan sign-in; imported CLI credentials cannot grant
-    /// plan permission to this route.
+    /// Official ChatGPT plan sign-in/account management; imported CLI
+    /// credentials cannot grant plan permission to this route.
     ChatgptAuthChoice,
+    ChatgptSignOutConfirm,
     KeySourceChoice,
     BrowserSignIn,
     KeyEntry,
@@ -256,6 +257,8 @@ pub struct ProviderPickerView {
     key_entry_error: Option<String>,
     locale: Locale,
     subscription_auth_choice: SubscriptionAuthChoice,
+    chatgpt_choice: usize,
+    chatgpt_sign_out_selected: bool,
     key_source: browser_sign_in::KeySource,
     browser_sign_in: Option<browser_sign_in::BrowserSignIn>,
     key_env_var: Option<String>,
@@ -2203,6 +2206,8 @@ impl ProviderPickerView {
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
+            chatgpt_choice: 0,
+            chatgpt_sign_out_selected: false,
             key_source: browser_sign_in::KeySource::Paste,
             browser_sign_in: None,
             key_env_var: None,
@@ -2382,7 +2387,10 @@ impl ProviderPickerView {
             {
                 picker.show_all_providers = true;
             }
-            if key_entry_for_missing_auth && !picker.selected_has_key() {
+            if key_entry_for_missing_auth
+                && (!picker.selected_has_key()
+                    || picker.selected_provider() == ProviderKind::OpenaiCodex)
+            {
                 picker.begin_setup();
             }
         }
@@ -2762,9 +2770,27 @@ impl ProviderPickerView {
 
     fn enter_chatgpt_auth_choice(&mut self) {
         self.stage = Stage::ChatgptAuthChoice;
+        self.chatgpt_choice = 0;
+        self.chatgpt_sign_out_selected = false;
         self.api_key_input.clear();
         self.key_entry_error = None;
         self.pending_api_key = None;
+    }
+
+    pub(super) fn chatgpt_signed_in(&self) -> bool {
+        self.selected_provider() == ProviderKind::OpenaiCodex
+            && codewhale_runtime::oauth::credentials_valid(
+                codewhale_runtime::oauth::OAuthProvider::Chatgpt,
+                &self.route_config,
+            )
+    }
+
+    pub(super) fn chatgpt_account_label(&self) -> Option<String> {
+        codewhale_runtime::oauth::usable_sign_in(
+            codewhale_runtime::oauth::OAuthProvider::Chatgpt,
+            &self.route_config,
+        )
+        .and_then(|sign_in| sign_in.account_label)
     }
 
     fn enter_subscription_auth_choice(&mut self) {
@@ -3797,16 +3823,87 @@ impl ProviderPickerView {
                 },
                 _ => ViewAction::None,
             },
-            Stage::ChatgptAuthChoice => match key.code {
+            Stage::ChatgptAuthChoice => {
+                let signed_in = self.chatgpt_signed_in();
+                match key.code {
+                    KeyCode::Esc => {
+                        self.stage = Stage::List;
+                        ViewAction::None
+                    }
+                    KeyCode::Up if signed_in && key.modifiers.is_empty() => {
+                        self.chatgpt_choice = self.chatgpt_choice.saturating_sub(1).min(3);
+                        ViewAction::None
+                    }
+                    KeyCode::Down if signed_in && key.modifiers.is_empty() => {
+                        self.chatgpt_choice = (self.chatgpt_choice + 1).min(3);
+                        ViewAction::None
+                    }
+                    KeyCode::Char(c)
+                        if signed_in
+                            && key.modifiers.is_empty()
+                            && matches!(c, '1' | '2' | '3' | '4') =>
+                    {
+                        self.chatgpt_choice = (c as u8).saturating_sub(b'1') as usize;
+                        ViewAction::None
+                    }
+                    KeyCode::Char(c)
+                        if !signed_in
+                            && key.modifiers.is_empty()
+                            && c.eq_ignore_ascii_case(&'e') =>
+                    {
+                        ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
+                    }
+                    KeyCode::Enter if signed_in => match self.chatgpt_choice.min(3) {
+                        0 => self
+                            .selected_identity()
+                            .map(|identity| {
+                                ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels {
+                                    identity,
+                                })
+                            })
+                            .unwrap_or(ViewAction::None),
+                        1 => {
+                            ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
+                        }
+                        2 => ViewAction::EmitAndClose(
+                            ViewEvent::ProviderPickerChatgptReauthRequested,
+                        ),
+                        _ => {
+                            self.chatgpt_sign_out_selected = false;
+                            self.stage = Stage::ChatgptSignOutConfirm;
+                            ViewAction::None
+                        }
+                    },
+                    KeyCode::Enter => {
+                        ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
+                    }
+                    _ => ViewAction::None,
+                }
+            }
+            Stage::ChatgptSignOutConfirm => match key.code {
                 KeyCode::Esc => {
-                    self.stage = Stage::List;
+                    self.stage = Stage::ChatgptAuthChoice;
+                    ViewAction::None
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    self.chatgpt_sign_out_selected = !self.chatgpt_sign_out_selected;
+                    ViewAction::None
+                }
+                KeyCode::Char('1') if key.modifiers.is_empty() => {
+                    self.chatgpt_sign_out_selected = false;
+                    ViewAction::None
+                }
+                KeyCode::Char('2') if key.modifiers.is_empty() => {
+                    self.chatgpt_sign_out_selected = true;
                     ViewAction::None
                 }
                 KeyCode::Enter => {
-                    ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
-                }
-                KeyCode::Char(c) if key.modifiers.is_empty() && c.eq_ignore_ascii_case(&'e') => {
-                    ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
+                    if self.chatgpt_sign_out_selected {
+                        ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptRevokeRequested)
+                    } else {
+                        self.stage = Stage::ChatgptAuthChoice;
+                        ViewAction::None
+                    }
                 }
                 _ => ViewAction::None,
             },
@@ -4040,7 +4137,8 @@ impl ProviderPickerView {
             | Stage::StepfunBillingRoute
             | Stage::SubscriptionAuthChoice
             | Stage::KeySourceChoice
-            | Stage::ChatgptAuthChoice => {
+            | Stage::ChatgptAuthChoice
+            | Stage::ChatgptSignOutConfirm => {
                 let hit = self
                     .choice_row_hitboxes
                     .borrow()
@@ -4148,6 +4246,7 @@ impl ModalView for ProviderPickerView {
             }
             Stage::SubscriptionAuthChoice
             | Stage::ChatgptAuthChoice
+            | Stage::ChatgptSignOutConfirm
             | Stage::ExternalConsentChoice
             | Stage::ExternalConsentConfirm
             | Stage::ExternalConsentRevokeConfirm
@@ -10810,5 +10909,83 @@ api_key = "fixture-moonshot-key"
         assert!(
             matches!(picker.handle_key(key(KeyCode::Enter)),ViewAction::EmitAndClose(ViewEvent::ProviderPickerSetupConfirmed {api_key,model,..}) if api_key=="unsaved-test-key" && model=="CODER-small")
         );
+    }
+
+    #[test]
+    fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
+        let _env = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home_path);
+        let mut config = Config::default();
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        let target = codewhale_config::ProviderId::from("openai-codex");
+        let mut picker = ProviderPickerView::new_for_setup(
+            ProviderKind::Deepseek,
+            Some(target.clone()),
+            &config,
+            None,
+        )
+        .asking_how_to_connect(Some(&target));
+        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+        let rendered = render_text(&picker, 110, 28);
+        assert!(
+            rendered.contains("Sign in with a different ChatGPT account"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Reauthorize the current ChatGPT account"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Sign out of ChatGPT"), "{rendered}");
+        assert_eq!(picker.choice_row_hitboxes.borrow().len(), 4);
+        assert!(rendered.contains("Use this ChatGPT sign-in"), "{rendered}");
+
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { .. })
+        ));
+
+        picker.enter_chatgpt_auth_choice();
+        picker.handle_key(key(KeyCode::Char('2')));
+        assert_eq!(picker.chatgpt_choice, 1);
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
+        ));
+
+        picker.enter_chatgpt_auth_choice();
+        picker.handle_key(key(KeyCode::Char('3')));
+        assert_eq!(picker.chatgpt_choice, 2);
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptReauthRequested)
+        ));
+
+        picker.enter_chatgpt_auth_choice();
+        picker.handle_key(key(KeyCode::Char('4')));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::None
+        ));
+        assert_eq!(picker.stage, Stage::ChatgptSignOutConfirm);
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::None
+        ));
+        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+        picker.handle_key(key(KeyCode::Char('4')));
+        picker.handle_key(key(KeyCode::Enter));
+        picker.handle_key(key(KeyCode::Char('2')));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptRevokeRequested)
+        ));
+
+        let mut list = ProviderPickerView::new(ProviderKind::OpenaiCodex, &config);
+        move_to_provider(&mut list, ProviderKind::OpenaiCodex);
+        let rendered = render_text(&list, 110, 28);
+        assert!(rendered.contains("R switch account"), "{rendered}");
+        assert!(rendered.contains("signed in"), "{rendered}");
     }
 }

@@ -218,11 +218,14 @@ impl ProviderPickerView {
             && !self.searching()
             && self.rows[self.selected_idx].credential_state == CredentialState::Saved
         {
-            push(
-                "R",
-                MessageId::ProviderActionChangeKey,
-                plain_key(KeyCode::Char('R')),
-            );
+            let words = if self.selected_provider() == ProviderKind::OpenaiCodex
+                && self.selected_has_key()
+            {
+                MessageId::ProviderActionSwitchAccount
+            } else {
+                MessageId::ProviderActionChangeKey
+            };
+            push("R", words, plain_key(KeyCode::Char('R')));
         }
         if on_provider || !self.searching() {
             push(
@@ -263,14 +266,25 @@ impl ProviderPickerView {
             on_provider && !self.rows[self.selected_idx].is_custom_placeholder(),
             'r',
             "R",
-            words(MessageId::ProviderKeysKey),
+            words(
+                if self.selected_provider() == ProviderKind::OpenaiCodex && self.selected_has_key()
+                {
+                    MessageId::ProviderActionSwitchAccount
+                } else {
+                    MessageId::ProviderKeysKey
+                },
+            ),
         );
         letter(
             on_provider && provider_supports_external_consent(self.selected_provider()),
             'e',
             "E",
             words(if self.selected_provider() == ProviderKind::OpenaiCodex {
-                MessageId::ProviderRowSignIn
+                if self.selected_has_key() {
+                    MessageId::ProviderActionSwitchAccount
+                } else {
+                    MessageId::ProviderRowSignIn
+                }
             } else {
                 MessageId::ProviderExternalActionChoices
             }),
