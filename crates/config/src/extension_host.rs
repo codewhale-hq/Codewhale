@@ -82,7 +82,7 @@ pub struct PluginSettings {
     /// activates it, validated against the plugin's own `Config` schema when it
     /// declares one. A change takes effect at `/plugin reload` (the plugin is
     /// re-activated). Values are not secrets storage: they are shown to the
-    /// plugin's code, and `/plugin show` lists their keys.
+    /// plugin's code, and `/plugin show <name> details` lists their keys.
     #[serde(default)]
     pub config: Option<toml::Table>,
 }

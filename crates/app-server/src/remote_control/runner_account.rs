@@ -1,9 +1,12 @@
 use super::*;
-use codewhale_account_cli::device_connector::runner::{RunnerAccount, RunnerDefinition};
+use codewhale_account_cli::device_connector::runner::{
+    RunnerAccount, RunnerDefinition, RunnerStartRefused,
+};
 use codewhale_runtime::runtime_control::owner_work;
 use std::sync::Arc;
 
 pub(super) const STALE: &str = "The remote-control account, device or folder authorization changed. Check sign-in and run /rc again.";
+pub(super) const REVOKED: &str = "runner_enrollment_revoked";
 const STORE_ERROR: &str = "Codewhale could not verify the saved folder authorization.";
 
 #[derive(Clone)]
@@ -66,6 +69,82 @@ fn read_slot(slot: &str) -> Result<Option<String>, String> {
     remote_control_secrets()
         .get(slot)
         .map_err(|_| STORE_ERROR.to_owned())
+}
+
+const ENROLLMENT_SECRET_SLOT: &str = "cwc-remote-control-enrollment-v1";
+const TARGETS_SECRET_SLOT: &str = "cwc-remote-control-targets-v1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SharedTargets {
+    enrollment: String,
+    grants: BTreeMap<String, String>,
+}
+
+fn load_shared(target: &str) -> Result<Option<PersistedEnrollment>, String> {
+    let Some(mut saved) = load_persisted_enrollment()? else {
+        return Ok(None);
+    };
+    if saved.target_ref != target
+        && let Some(raw) = read_slot(TARGETS_SECRET_SLOT)?
+        && let Ok(mut shared) = serde_json::from_str::<SharedTargets>(&raw)
+        && shared.enrollment == saved.runner_enrollment_id
+        && let Some(grant) = shared.grants.remove(target)
+    {
+        target.clone_into(&mut saved.target_ref);
+        saved.target_grant_ref = grant;
+    }
+    Ok(Some(saved))
+}
+
+fn save_shared(saved: &PersistedEnrollment, active: &Value) -> Result<(), String> {
+    let grants = active
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|grant| grant["revokedAt"].as_str() == Some(""))
+        .filter_map(|grant| {
+            Some((
+                grant["targetRef"].as_str()?.to_owned(),
+                grant["grantId"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let raw = serde_json::to_string(&SharedTargets {
+        enrollment: saved.runner_enrollment_id.clone(),
+        grants,
+    })
+    .map_err(|_| STORE_ERROR.to_owned())?;
+    save_persisted_enrollment(saved)?;
+    remote_control_secrets()
+        .set(TARGETS_SECRET_SLOT, &raw)
+        .map_err(|_| STORE_ERROR.to_owned())
+}
+
+pub(super) fn load_persisted_enrollment() -> Result<Option<PersistedEnrollment>, String> {
+    let Some(raw) = remote_control_secrets()
+        .get(ENROLLMENT_SECRET_SLOT)
+        .map_err(|error| format!("Could not read the saved remote-control enrollment: {error}"))?
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|_| "The saved remote-control enrollment is invalid.".to_string())
+}
+
+pub(super) fn save_persisted_enrollment(enrollment: &PersistedEnrollment) -> Result<(), String> {
+    let raw = serde_json::to_string(enrollment)
+        .map_err(|_| "Could not encode the remote-control enrollment.".to_string())?;
+    remote_control_secrets()
+        .set(ENROLLMENT_SECRET_SLOT, &raw)
+        .map_err(|error| format!("Could not securely save the remote-control enrollment: {error}"))
+}
+
+pub(super) fn delete_persisted_enrollment() {
+    if let Err(error) = remote_control_secrets().delete(ENROLLMENT_SECRET_SLOT) {
+        tracing::warn!("could not delete revoked remote-control enrollment: {error}");
+    }
 }
 
 impl Binding {
@@ -138,7 +217,7 @@ impl Binding {
             }
             return Ok((saved, device));
         }
-        let saved = load_persisted_enrollment()?;
+        let saved = load_shared(&self.target)?;
         let device = stable_device_id(saved.as_ref().map(|entry| entry.device_id.as_str()))?;
         Ok((saved, device))
     }
@@ -163,7 +242,7 @@ impl Binding {
     ) -> Result<(), String> {
         self.validate()?;
         let Some(slot) = self.slot.as_deref() else {
-            return save_persisted_enrollment(saved);
+            return save_shared(saved, active);
         };
         if saved.target_ref != self.target
             || self.account.runner_device_id().as_deref() != Some(saved.device_id.as_str())
@@ -182,8 +261,6 @@ impl Binding {
                     && latest.device_id == saved.device_id
                     && latest.control_plane_base == saved.control_plane_base
                     && latest.runner_enrollment_id == saved.runner_enrollment_id
-                    && latest.runtime_version == saved.runtime_version
-                    && latest.runtime_commit == saved.runtime_commit
             })
             .map(|grants| grants.folders)
             .unwrap_or_default();
@@ -230,6 +307,12 @@ impl Binding {
             {
                 return Err(STALE.into());
             }
+            if target == computer::TARGET_REF
+                && record["targetGrants"].is_array()
+                && !active_grant(&record["targetGrants"], target, grant)
+            {
+                return Err("runner_enrollment_revoked".to_owned());
+            }
             return Ok(());
         };
         if target != self.target
@@ -258,7 +341,21 @@ pub(super) async fn renewal(
 ) -> Result<PersistedEnrollment, String> {
     let Some(binding) = binding.filter(|scope| scope.scoped()).cloned() else {
         verify(binding).await?;
-        return Ok(previous);
+        let target = previous.target_ref.clone();
+        let latest = owner_work(move || Ok(load_shared(&target)))
+            .await
+            .map_err(|_| STORE_ERROR.to_owned())??;
+        return Ok(match latest {
+            Some(latest)
+                if latest.runner_enrollment_id == previous.runner_enrollment_id
+                    && latest.account_ref == previous.account_ref
+                    && latest.target_ref == previous.target_ref
+                    && latest.control_plane_base == previous.control_plane_base =>
+            {
+                latest
+            }
+            _ => previous,
+        });
     };
     owner_work(move || {
         let (saved, _) = binding
@@ -268,6 +365,8 @@ pub(super) async fn renewal(
         previous
             .bootstrap_secret
             .clone_from(&saved.bootstrap_secret);
+        previous.runtime_version.clone_from(&saved.runtime_version);
+        previous.runtime_commit.clone_from(&saved.runtime_commit);
         anyhow::ensure!(previous == saved, "{STALE}");
         Ok(saved)
     })
@@ -284,6 +383,19 @@ pub(super) async fn verify(binding: Option<&Binding>) -> Result<(), String> {
         .map_err(|_| STALE.to_owned())?
 }
 
+fn start_failure(error: &anyhow::Error) -> String {
+    error
+        .downcast_ref::<RunnerStartRefused>()
+        .and_then(|refused| {
+            let status = StatusCode::from_u16(refused.status).ok()?;
+            let reason = build_refusal(status, refused.code.as_deref())?;
+            Some(format!(
+                "Codewhale rejected remote-control enrollment ({status}): {reason}."
+            ))
+        })
+        .unwrap_or_else(|| "Codewhale could not start linking this computer.".to_owned())
+}
+
 async fn begin(
     client: &Client,
     base: &str,
@@ -297,11 +409,12 @@ async fn begin(
         }
         let start = start.clone();
         let device_id = device_id.to_owned();
+        let stale = binding.clone();
         return owner_work(move || {
             binding.validate().map_err(anyhow::Error::msg)?;
             let value = binding.account.start(RunnerDefinition {
                 device_id: &device_id,
-                device_label: "Codewhale terminal",
+                device_label: start.host.device_label(),
                 target_ref: &start.target_ref,
                 target_label: &start.workspace_label,
                 runtime_version: &start.runtime_version,
@@ -312,7 +425,13 @@ async fn begin(
             Ok(value)
         })
         .await
-        .map_err(|_| STALE.to_owned());
+        .map_err(|error| {
+            if stale.validate().is_err() {
+                STALE.to_owned()
+            } else {
+                start_failure(&error)
+            }
+        });
     }
     verify(binding).await?;
     public_request(
@@ -321,7 +440,7 @@ async fn begin(
         control_plane_url(base, &["api", "runner", "device", "start"], &[])?,
         json!({
             "deviceId": device_id,
-            "deviceLabel": "Codewhale terminal",
+            "deviceLabel": start.host.device_label(),
             "targetRef": start.target_ref,
             "targetLabel": start.workspace_label,
             "runtimeVersion": start.runtime_version,
@@ -342,7 +461,7 @@ async fn save(
     owner_work(move || {
         Ok(match binding {
             Some(binding) => binding.store(&saved, &active, expected),
-            None => save_persisted_enrollment(&saved),
+            None => save_shared(&saved, &active),
         })
     })
     .await
@@ -380,14 +499,25 @@ pub(super) async fn open(
         if saved.matches(start, base) {
             match refresh_enrollment(client, saved, Some(binding)).await {
                 Ok(enrollment) => return Ok(enrollment),
-                Err(error) if error == "runner_enrollment_revoked" => (),
+                Err(error) if error == REVOKED => {
+                    if !binding.scoped() {
+                        verify(Some(binding)).await?;
+                        delete_persisted_enrollment();
+                    }
+                }
                 Err(error) => return Err(error),
             }
-        }
-        if !binding.scoped() {
+        } else if !binding.scoped()
+            && start.host.may_link()
+            && !start.host.shares_computer()
+            && !start.host.accepts(&saved.account_ref)
+        {
             verify(Some(binding)).await?;
             delete_persisted_enrollment();
         }
+    }
+    if !start.host.may_link() {
+        return Err(REVOKED.into());
     }
     enroll_device(client, base, start, &device_id, event_tx, Some(binding)).await
 }
@@ -421,10 +551,20 @@ pub(super) async fn enroll_device(
         .filter(|value| (60..=1800).contains(value))
         .ok_or_else(|| "Codewhale returned an invalid device authorization expiry.".to_string())?;
     validate_authorization_url(&verification_uri, &user_code)?;
-    let _ = event_tx.send(RemoteEvent::Notice(format!(
-        "Authorize this terminal at {verification_uri} (code {user_code})."
-    )));
-    let _ = webbrowser::open(&verification_uri);
+    match start.host {
+        RemoteHost::Terminal => {
+            let _ = event_tx.send(RemoteEvent::Notice(format!(
+                "Authorize this terminal at {verification_uri} (code {user_code})."
+            )));
+            let _ = webbrowser::open(&verification_uri);
+        }
+        RemoteHost::App { .. } | RemoteHost::Computer(_) => {
+            let _ = event_tx.send(RemoteEvent::Authorize {
+                url: verification_uri,
+                code: user_code,
+            });
+        }
+    }
     let deadline = Instant::now() + Duration::from_secs(expires_in);
     loop {
         if Instant::now() >= deadline {
@@ -457,6 +597,9 @@ pub(super) async fn enroll_device(
         let exchange = read_bounded_json(response).await?;
         let active = exchange["enrollment"]["targetGrants"].clone();
         let enrollment = enrollment_from_exchange(exchange, base, device_id, start, binding)?;
+        if !start.host.accepts(&enrollment.persisted.account_ref) {
+            return Err(STALE.into());
+        }
         save(&enrollment, active, expected).await?;
         return Ok(enrollment);
     }
@@ -525,6 +668,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         }
     }
 
@@ -566,6 +710,51 @@ mod tests {
             Binding::capture(Some("selected"), "folder-a").unwrap(),
             store,
         );
+    }
+
+    #[test]
+    fn a_refused_build_is_named_when_an_enrolled_device_starts_linking() {
+        use threads::{ThreadRemoteReason, ThreadRemoteStatus};
+        let refused = |status, code: Option<&str>| {
+            start_failure(
+                &RunnerStartRefused {
+                    status,
+                    code: code.map(str::to_owned),
+                }
+                .into(),
+            )
+        };
+        for (status, code, text) in [
+            (
+                422,
+                Some("runner_runtime_identity_unsupported"),
+                "This Codewhale build is not accepted by the remote-control service",
+            ),
+            (
+                503,
+                Some("runner_runtime_identity_unavailable"),
+                "this service has not been configured for a Codewhale build",
+            ),
+            (426, None, "This Codewhale build is too old"),
+        ] {
+            let error = refused(status, code);
+            assert!(error.contains(text), "{error}");
+            assert_eq!(
+                ThreadRemoteStatus::failed(&error).reason,
+                Some(ThreadRemoteReason::BuildNotReady)
+            );
+        }
+        for error in [
+            refused(403, Some("runner_runtime_identity_unsupported")),
+            refused(422, Some("something_else")),
+            start_failure(&anyhow::anyhow!("private detail")),
+        ] {
+            assert_eq!(error, "Codewhale could not start linking this computer.");
+            assert_eq!(
+                ThreadRemoteStatus::failed(&error).reason,
+                Some(ThreadRemoteReason::ConnectionFailed)
+            );
+        }
     }
 
     #[test]

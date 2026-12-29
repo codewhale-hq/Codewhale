@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b8cec4430b6b -->
+<!-- source: README.md sha256:85682fe7cee4 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale 是一款用 Rust 编写的开源编程智能体，可在桌面应用或终端中使用。它支持任意模型，可将一项任务拆分给多个智能体协作完成，智能体的每一行代码都对你开放。**
+**Codewhale 是一款用 Rust 编写的开源编程智能体，可在桌面应用或终端中使用。你可以选择托管模型或本地模型，把任务分给多个智能体，再检查它们的成果。**
 
-可下载适用于 macOS（Apple silicon 或 Intel）或 Linux x64 的[桌面应用](https://codewhale.net/install#desktop)，也可用以下命令在 macOS 或 Linux 上安装终端应用（Windows 请使用 winget，参见[安装](#安装)）：
+可下载适用于 macOS（Apple silicon 或 Intel）或 Linux x64 的[桌面应用](https://codewhale.net/install#desktop)，也可用以下命令在 macOS 或 Linux 上安装终端应用（Windows x64 请使用 winget，参见[安装](#安装)）：
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -34,6 +34,15 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## 终端版 0.10.6 新功能
+
+- **离线搜索模型** — `codewhale models --search "hy4.1 flash"`
+- **查看对话和工作智能体** — `F6` · `/view`
+- **将工作智能体的模型保存到角色** — `/fleet workers` → `S`
+- **查看上下文压缩费用和工具失败记录** — `codewhale stats`
+
+[升级说明与已知问题](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## 安装
 
 ### 桌面应用
@@ -42,7 +51,7 @@ Codewhale Desktop 在 macOS（Apple silicon 或 Intel）上以经过签名和公
 
 ### 终端应用
 
-上方安装脚本会在 macOS 和 Linux 上将经过校验和验证的 `codewhale` 及其短别名 `codew` 安装到 `~/.local/bin`。如果终端提示 `command not found`，请将 `~/.local/bin` 加入 `PATH`（[详情](../INSTALL.md#put-it-on-your-path)）。运行 `codewhale update` 可原地升级。
+上方安装脚本会在 macOS 和 Linux 上将经过校验和验证的 `codewhale` 及其短别名 `codew` 安装到 `~/.local/bin`。如果终端提示 `command not found`，请将 `~/.local/bin` 加入 `PATH`（[详情](../INSTALL.md#put-it-on-your-path)）。直接安装的版本可用 `codewhale update --check` 检查更新，用 `codewhale update` 安装更新。通过包管理器安装的版本请用同一包管理器更新。
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -50,7 +59,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-预编译二进制文件覆盖 Linux、macOS 和 Windows（x64 与 arm64）。Scoop、Nix、Linux Homebrew、Android/Termux（预览版）与手动下载方式见 [docs/INSTALL.md](../INSTALL.md)，容器镜像见 [docs/DOCKER.md](../DOCKER.md)。每台机器请仅使用一种安装方式，以免 `PATH` 中出现两个相互覆盖的二进制文件。
+预编译二进制文件覆盖 Linux、macOS 和 Windows（x64 与 arm64）。
+**0.10.6 未在 Windows on ARM 或早期 Windows 10（1607 版）的实机上测试。** 在 Windows ARM64 上，请用原生 ARM64 版 Node.js 和 npm 安装。
+Scoop、Nix、Linux Homebrew、Android/Termux（预览版）与手动下载方式见 [docs/INSTALL.md](../INSTALL.md)，容器镜像见 [docs/DOCKER.md](../DOCKER.md)。每台机器请仅使用一种安装方式，以免 `PATH` 中出现两个相互覆盖的二进制文件。
 
 ## 快速开始
 
@@ -59,21 +70,21 @@ cargo install codewhale-cli --locked                              # builds from 
 在终端中：
 
 1. 提交或暂存当前改动，然后在 git 仓库根目录运行 `codewhale`。
-2. 运行 `/provider`（或按 `F3`）选择模型提供商、粘贴 API 密钥并选择模型。默认提供商为 DeepSeek；若未配置密钥且本地 Ollama 服务可用，Codewhale 会在你发送首条消息时提供其本地模型。
+2. 在 0.10.6 终端里，用 `/connect` 自行选择第一个提供商或本地模型。用 `/provider` 或 `F3` 更换提供商，用 `/model` 切换模型。已有 Codewhale 账号的用户可运行 `codewhale login` 或 `/login` 登录。
 3. 输入任务：
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-只读命令会立即执行（Ask 模式下每条命令都会先询问）。会修改状态的 Shell 命令会先请求批准：`y` 允许本次执行，`a` 允许本会话内同类命令，`n` 拒绝。运行 `/undo` 可撤销上一轮操作及其文件修改，运行 `/help` 可查看命令和快捷键。
+遇到审批请求时，先看清操作。按 `d` 查看详情，按 `y` 仅允许本次，按 `n` 拒绝。在 0.10.6 中，按 `a` 选中“在本次对话中允许”，再按 `Enter` 确认或 `Esc` 返回。用 `F6` 或 `/view` 打开智能体视图，查看哪些对话和 worker 在等你回应。其他命令和快捷键见 `/help`。
 
 ## 核心能力
 
-- **50+ 内置提供商与本地模型：** 支持 Anthropic、OpenAI、DeepSeek（默认 `deepseek-flash` / V4.1 Flash，[详情](../PROVIDERS.md#deepseek-v41-flash)）、Google、Mistral、Moonshot、OpenRouter、xAI、任意 OpenAI 兼容接口，以及 Ollama、vLLM 或 SGLang 等本地运行时。使用 `/model` 随时切换模型，`/model auto`（`/router`）按轮次自动路由，`/turn inspect` 查看耗时与费用。参见 [提供商文档](../PROVIDERS.md)。
-- **回执与回滚：** `/receipts`（或退出后运行 `codewhale receipts --last`）记录修改的文件、执行的命令、Web/MCP 调用、子智能体、批准记录与失败项。`/undo` 一步撤销上一轮修改；`/restore` 将工作区回滚到更早快照（需启用 `/trust on` 或 Full Access）。参见 [回执文档](../RECEIPTS.md)。
-- **子智能体、编队与工作流：** 通过 `/goal` 跨轮次跟踪目标，将任务委派给 [子智能体](../SUBAGENTS.md)，调度按角色与模型分工的 [Fleet 编队](../FLEET.md)，或执行仓库内版本化的 [工作流](../WORKFLOW_AUTHORING.md)。
-- **MCP、技能、钩子与插件：** 连接 [MCP 服务器](../MCP.md)，加载 [技能](../SKILLS.md)、[插件](../PLUGINS.md) 与生命周期 [钩子](../HOOKS.md)。实验性代码模式（`execute_tools`）可在常规批准规则下批量调用多个 MCP/插件工具。可选的 macOS [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) 默认关闭，需经你审查权限后手动启用。
+- **提供商与本地模型。** 支持 Anthropic、OpenAI、DeepSeek（选择后默认 `deepseek-flash` / V4.1 Flash，[详情](../PROVIDERS.md#deepseek-v41-flash)）、Google、Mistral、Moonshot、OpenRouter、xAI、OpenAI 兼容端点，以及 Ollama、vLLM 或 SGLang 等本地运行时。用 `/router` 为 `/model auto` 设置路由，用 `/turn inspect` 查看耗时和费用。参见[提供商文档](../PROVIDERS.md)。
+- **回执与回滚：** `/receipts`（或退出后运行 `codewhale receipts --last`）记录修改的文件、执行的命令、Web/MCP 调用、子智能体、审批记录与失败项。`/undo` 会检查还原点，拒绝覆盖后续修改。用 `/undo select` 选择回退位置。`/restore` 可能覆盖后续修改，需要 `/trust on` 或 Full Access。参见[回执文档](../RECEIPTS.md)。
+- **子智能体、Fleet 与工作流：** 通过 `/goal` 跨回合跟踪目标，将任务委派给 [子智能体](../SUBAGENTS.md)，调度按角色与模型分工的 [Fleet](../FLEET.md)，或执行仓库内版本化的 [工作流](../WORKFLOW_AUTHORING.md)。即使在 Full Access 下，智能体提出的每一个持久目标都需要你确认。
+- **MCP、技能、钩子与插件：** 连接 [MCP 服务器](../MCP.md)，加载 [技能](../SKILLS.md)、[插件](../PLUGINS.md) 与生命周期 [钩子](../HOOKS.md)。CodeMode (`execute_tools`) 默认开启，按常规审批规则批量调用工具。[Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)（macOS 和 Windows x64 预览版）默认关闭，需要你审查后手动启用。
 - **无缝兼容：** 自动读取 `AGENTS.md`。如需加载 `CLAUDE.md`、`.cursorrules` 或 `.github/copilot-instructions.md`，可在 [config.example.toml](../../config.example.toml) 中配置 `project_instruction_imports`。使用 `/import-claude` 导入 Claude Code 设置与 MCP 服务器，或通过 `/plugin install` 安装 Claude Code 插件（技能、命令、智能体配置、MCP）与 DeepSeek Harness (DSH) 插件（[详情](../CLAUDE_PLUGIN_COMPAT.md)）。
 
 ## 运行入口
@@ -81,33 +92,33 @@ Fix the failing tests and explain what changed.
 | 命令 | 用途 |
 | --- | --- |
 | `codewhale` | 交互式终端应用 |
-| `codewhale exec "…"` | 适用于脚本和 CI 的无界面单任务运行器（[指南](../INSTALL.md#headless-scripts-ci)；未配沙盒时 `--auto` 默认使用 Full Access） |
+| `codewhale exec "…"` | 适用于脚本和 CI 的无界面单任务运行器（[指南](../INSTALL.md#headless-scripts-ci)；未配沙箱时 `--auto` 默认使用 Full Access） |
 | `codewhale web` | 运行在 `127.0.0.1` 的本地 Web 客户端（[指南](../WEB.md)） |
 | `codewhale review --pr N` | 建议性 GitHub PR 审查；[GitHub 机器人配置](../GITHUB_ACTION.md#set-up-your-own-bot) 使用你自己的密钥运行 |
-| `codewhale app-server --http` | 本地 HTTP [Runtime API](../RUNTIME_API.md)，提供线程、事件、批准与每轮 diff 接口 |
+| `codewhale app-server --http` | 本地 HTTP [Runtime API](../RUNTIME_API.md)，提供线程、事件、审批与每个回合的 diff 接口 |
 | `codewhale serve --acp` | 通过 stdio 提供 Agent Client Protocol，适配 Zed 等编辑器 |
 
 所有入口共享同一个 Rust 引擎（[架构说明](../ARCHITECTURE.md)）。社区维护的 [VS Code 扩展](https://marketplace.visualstudio.com/items?itemName=HengQuWorld.brotherwhale-vscode)（[源码](https://github.com/HengQuWorld/CodeWhale-VSCode)）也连接到同一引擎。当前发布进展与桌面端/云端状态请见 [最新发布说明](https://github.com/codewhale-hq/Codewhale/releases/latest) 与 [路线图](../ROADMAP.md)。
 
-## 权限、沙盒与隐私
+## 权限、沙箱与隐私
 
-按 `Shift+Tab` 切换权限模式：**Ask → Accept Edits → Plan → Auto-Review → Full Access**（`Tab` 仅用于补全）。**Accept Edits**（默认）会直接应用 git 仓库内的文件修改，执行命令前询问。**Ask** 在每次文件修改与命令执行前询问。**Plan** 为只读模式。**Auto-Review** 通过规则与审查模型自动放行常规调用并拦截高风险操作。**Full Access** 跳过询问并关闭操作系统沙盒（仓库规则与托管策略仍生效）。详见 [权限模式](../MODES.md)。
+按 `Shift+Tab` 切换权限姿态：**Ask → Accept Edits → Plan → Auto-Review → Full Access**（`Tab` 仅用于补全）。**Accept Edits**（默认）会直接应用 git 仓库内的文件修改，执行命令前询问。**Ask** 在编辑文件或执行 shell 命令前询问。**Plan** 为只读模式。**Auto-Review** 通过规则与审核者自动放行常规调用并拦截高风险操作。**Full Access** 跳过常规工具审批并关闭操作系统沙箱。仓库保护规则和托管策略仍然有效。详见[权限姿态](../MODES.md)。
 
-在 Ask、Accept Edits 和 Auto-Review 模式下，命令会在可用的操作系统沙盒中运行：macOS 使用 Seatbelt，Linux 使用 bubblewrap（Windows 暂不支持 OS 沙盒）。沙盒中的命令和终端会话无法读取 `~/.ssh`、`~/.aws` 或 `.env` 等凭据路径。运行 `/preview-request` 可在发送前查看脱敏后的请求预览。
+在 Ask、Accept Edits 和 Auto-Review 模式下，命令会在可用的操作系统沙箱中运行：macOS 使用 Seatbelt，Linux 使用 bubblewrap（Windows 暂不支持 OS 沙箱）。沙箱中的命令和终端会话无法读取 `~/.ssh`、`~/.aws` 或 `.env` 等凭据路径。运行 `/preview-request` 可在发送前查看脱敏后的请求预览。
 
-通过 `/provider` 添加的 API 密钥仅保存在本机，本地模型无需密钥。`/cost` 和页脚会在已知价格时统计会话费用（未知价格会明确显示为未知，绝不显示为免费）。
+提供商密钥保存在本机。你可以选择与云端会话分享哪些密钥，仅登录不会分享密钥。本地模型无需密钥。价格已知时，`/cost` 和页脚会显示会话费用。
 
-聚合遥测默认开启（版本、操作系统、会话时长与结果、内置提供商 ID、内置公开目录中的模型 ID（自定义、私有或本地模型记为 `other`）、汇总 token 数量、内置工具调用与错误计数、功能与错误计数；每 90 天轮换的随机安装 ID；绝不上传代码、提示词、对话内容、自定义/私有模型名称、文件/仓库/分支名称、凭据或 IP 地址）。运行以下命令可关闭：
+聚合遥测默认开启（版本、操作系统、会话时长与结果、内置提供商 ID、内置公开目录中的模型 ID（自定义、私有或本地模型记为 `other`）、汇总 token 数量、内置工具调用与错误计数、功能与错误计数；每 90 天轮换的随机安装 ID；绝不上传代码、提示词、对话内容、自定义/私有模型名称、文件/仓库/分支名称、凭据或 IP 地址）。用 `codewhale config telemetry --show-pending` 查看待发送的报告。运行以下命令可关闭使用统计。
 
 ```bash
 codewhale config set telemetry false
 ```
 
-启动时 Codewhale 还会检查 GitHub 是否有新版本（设置 `CODEWHALE_NO_UPDATE_CHECK=1` 可跳过），并每 24 小时刷新一次公开的 `models.dev` 模型目录（设置 `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` 或 `[catalog] auto_refresh = false` 可跳过；在 CI 环境和 `DO_NOT_TRACK` 下自动禁用）。详情参见 [授权顺序](../AUTHORIZATION_ORDER.md)、[沙盒机制](../SANDBOX.md) 与 [遥测说明](../TELEMETRY.md)。
+启动时 Codewhale 还会检查 GitHub 是否有新版本（设置 `CODEWHALE_NO_UPDATE_CHECK=1` 可跳过），并大约每小时在 `codewhale.net` 上检查一次新模型，它无法应答时改用 `models.dev`（设置 `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` 或 `[catalog] auto_refresh = false` 可跳过；在 CI 环境和 `DO_NOT_TRACK` 下自动禁用）。详情参见 [授权顺序](../AUTHORIZATION_ORDER.md)、[沙盒机制](../SANDBOX.md) 与 [遥测说明](../TELEMETRY.md)。
 
 ## 文档
 
-以下指南跟随 `main` 分支更新，可能包含尚未进入最新正式版的功能。
+这些指南基于 0.10.6 的源码。请运行 `codewhale --version` 并与[最新发布版](https://github.com/codewhale-hq/Codewhale/releases/latest)核对。
 
 | 快速上手 | 参考文档 |
 | --- | --- |

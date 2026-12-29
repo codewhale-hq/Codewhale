@@ -1,7 +1,7 @@
 # 工具表面（tool surface）
 
 > 英文原文：[TOOL_SURFACE.md](../TOOL_SURFACE.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > 2026-10-06 补齐本地解释器权限与后端限制；现有 MCP 有界发现段落已核对。
 
 本文描述当前面向模型的工具（tool）契约。产生它的 v0.9.1 切换记录在
@@ -9,6 +9,17 @@
 不要从本文这一处读。注册表（registry）仍比首回合（turn）目录更大，
 这样已保存的对话记录可以重放，不常见的能力也能按需加载。
 模型对每种常见操作应当只学一个规范名称。
+
+`[features]` 中的 `web_search` 开关默认开启。策略允许时，你可以使用 `Web` 和 `web.run`，
+并在同一会话中用 `web.run` 打开搜索结果中的引用。
+
+默认由 Rust 准备搜索查询并解析结果。要为受支持的提供商试用实验性的内置宿主，
+请在 `[features]` 中保留 `web_search = true`，并设置 `web_search_host = true`。
+引擎仍负责管理凭据、发送网络请求和处理审批。
+
+宿主需要受支持的运行时，默认使用 Node.js（`^22.19 || >=24`）。
+要使用 Bun 1.4.0 或更高版本，请在 `[extension_host]` 中设置 `runtime = "bun"`。
+`extension_host` 和 `web_extract_host` 两个开关均可保持关闭。
 
 实现来源：
 
@@ -23,7 +34,7 @@
 
 ## 默认激活契约
 
-新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
+新回合开始时带有十四个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）下是
 `execute_tools`；在没有预加载 `execute_tools` 的表面上（`code_mode = false`、
 只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
 worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
@@ -37,17 +48,23 @@ worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄
 7. `bash`
 8. `agent`
 9. `todo_write`
-10. `create_goal`
-11. `present`
-12. `load_skill`
-13. `execute_tools`（代码模式）或 `tool_search`（合成）
+10. `task_shell_wait`
+11. `retrieve_tool_result`
+12. `create_goal`
+13. `present`
+14. `load_skill`
+15. `execute_tools`（代码模式）或 `tool_search`（合成）
 
-这十二个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
+这十四个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
 `default_active_contract_keeps_discovery_and_core_tools_eager` 固定住。
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
-Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shell_wait`
-在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
+Plan 不向模型提供 shell 工具。`get_goal` 和 `update_goal`
+在已有目标时按需激活。`task_shell_wait` 与 `retrieve_tool_result`
+在 Standard 和 Full 表面上（该模式注册它们时）从一开始就预加载，因此首次命令转入后台或结果首次被截短时，
+都不会在会话中途新增工具、挪动已缓存的工具前缀；Compact 表面会延迟这两者，
+显式的工具名单只在其列出时（或列在 `[tools].always_load` 时）才会公开
+`retrieve_tool_result`。仅凭路由大小不得改变这套核心词汇。
 `workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
 表面上搜索）；它们不再是预加载名称。
@@ -64,10 +81,11 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `agent` | 被委派的任务以及可选的作用域/上下文控制项 | 启动或查看专注的子智能体任务。 |
 | `grep_files` | `pattern`、可选的搜索控制项 | 在工作区文件中查找匹配内容。 |
 | `todo_write` | `{content, status}` 条目的完整替换列表 | 为真正的多步工作保留可选的、由智能体自己维护的进度笔记。 |
-| `create_goal` | 目标文本以及可选预算 | 启动本回合所追求的会话目标（goal）。 |
+| `create_goal` | 目标文本以及可选预算 | 提议一个持久目标（goal）和可选预算，用户确认后才会开始。 |
 | `get_goal` | 无 | 读取当前生效的目标及其进度。 |
 | `update_goal` | 终态状态 | 把目标标记为完成或受阻。 |
 | `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或门禁证据时使用。 |
+| `retrieve_tool_result` | `ref`、`context_lines?`、`end_line?`、`expected_sha256?`、`generation?`、`jsonpath?`、`length?`、`line_count?`、`lines?`、`max_bytes?`、`max_matches?`、`mode?`、`offset?`、`query?`、`start_line?` | 在严格的会话归属与有界范围内检查保留的工具证据。接受 artifact id、经过校验的会话相对路径，或具备归属证明的旧版 call/SHA 引用；无归属的旧全局证据会 fail closed。模式：metadata、summary、head、tail、lines、query、json、bytes。超过 2 KiB 的行会拆分为带编号的分段。json 会解析证据（包括 MCP 文本块内的 JSON 文本），并把 `jsonpath` 选择结果裁剪成不超过 max_bytes 的合法 JSON。bytes 返回有界 base64 切片，用于精确恢复文本或二进制内容。 |
 | `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
 | `execute_tools` | `code` | 运行一个通过同一道门禁发现、加载并调用工具的 Python 程序（代码模式）。 |
@@ -91,6 +109,26 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
 而不是首回合的必备仪式。
+
+### 查询此安装（`codewhale_info`）
+
+`codewhale_info` 是延迟加载的只读工具，用于回答关于 Codewhale 本身的问题。它在每种模式下都可用，包括 Plan 和只读子智能体，其调用与其他工具调用一样会被记录。请用它替代读取 `config.toml` 或引擎源。
+
+| `action` | 回答 |
+|---|---|
+| `overview` | 版本与构建、会话提供商、模型、模式与权限、选中的 Fleet、模型列表的来源与时间，以及计数。 |
+| `providers` | 此构建知道的每个提供商、是否已配置、是否存在凭据以及在哪里找到。 |
+| `models` | 合并模型列表中匹配 `query`、`provider` 或两者的行：确切的 `provider/model` id、名称、价格、上下文、输出上限、工具支持和本次会话是否可以路由到它。`served_by` 列出每个有匹配的提供商。使用 `limit`（默认 25，最多 100）和 `offset` 分页。 |
+| `agent_routes` | `agent` 接受的会话路由、选中的 Fleet 路由、可用提供商、角色固定选择和已保存的 profile。 |
+| `docs` | 某个主题的稳定文档链接，使用 `https://codewhale.net/` 链接；完整索引是 `https://codewhale.net/llms.txt`。 |
+
+它绝不返回凭据值、base URL 或文件内容。`codewhale auth list` 和 `codewhale_info` 使用同一套凭据检查。“可路由”表示提供商已配置、存在凭据且路由可以解析。不会发送请求来证明密钥有效。未出现在模型列表中的自定义提供商会连同其已配置模型一起显示。
+
+没有选中 Fleet 时，`agent` 接受会话模型，或此安装凭据存在且可路由的任何确切 `provider/model`；裸模型使用会话提供商，选择另一个有凭据的提供商可能在该提供商上启动付费工作。选中的 Fleet 保留其路由选择，已保存的 profile 和手动角色固定选择保持确切。
+
+文档链接是整理好的稳定 URL；该工具不内置文档摘录或索引。完整已发布索引见 `https://codewhale.net/llms.txt`。
+
+当尚未保存下载的模型列表时，首次查询会按与启动时相同的公开列表检查运行，受同样的[退出选项](CATALOG_REFRESH.md)控制，否则使用内置列表。
 
 在 TUI 默认的（calm）shell 卡片上，Bash 描述是标题，按原文显示（仅去除终端转义序列、合并空白并限制长度），
 命令则在其正下方单独占一行 `$`，在每种状态、每种宽度下都是如此，自动运行也不例外；

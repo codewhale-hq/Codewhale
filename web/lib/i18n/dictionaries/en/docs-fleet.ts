@@ -28,6 +28,9 @@ export const docsFleet: DocsFleetDict = {
           p: "`/fleet setup` saves one role profile at a time. Choose its model or inherit the session route, then choose this project or your personal profiles. Review the exact file before saving. `/fleet` shows the selected team; `/fleet saved` switches among named teams that already exist. Ask for a task and use `/fleet workers` to watch its session agents.",
         },
         {
+          p: "In 0.10.6, select a worker in `/fleet workers` and press `S` to save its provider and model for that role. Codewhale skips fallback models and leaves a different saved choice in place.",
+        },
+        {
           p: "A Fleet only chooses who does the work. What a worker may read, write, or run still comes from your workspace trust, [approval setting](/docs/modes), and sandbox.",
         },
       ],

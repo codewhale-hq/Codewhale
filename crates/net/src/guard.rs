@@ -29,10 +29,6 @@ pub fn guarded_reqwest_client_builder() -> reqwest::ClientBuilder {
     codewhale_release::tls::reqwest_client_builder().no_proxy()
 }
 
-pub fn public_address_reqwest_client_builder() -> reqwest::ClientBuilder {
-    guarded_reqwest_client_builder().dns_resolver(PublicAddressResolver)
-}
-
 fn is_local_network_ip(ip: &IpAddr) -> bool {
     if is_cloud_metadata_ip(ip) {
         return false;
@@ -308,11 +304,16 @@ impl<'a> GuardedGet<'a> {
     pub async fn send(self) -> anyhow::Result<reqwest::Response> {
         let decider = NetworkPolicyDecider::new(self.network.clone(), None);
         let mut current = reqwest::Url::parse(self.url).map_err(|_| anyhow!("invalid url"))?;
+        let initial_host = fetch_target_host(&current)?;
         let mut trusted = self.trust_first_hop;
-        for _ in 0..=self.max_redirects {
+        for hop in 0..=self.max_redirects {
             let host = fetch_target_host(&current)?;
-            if matches!(self.network.decide(&host), Decision::Deny) {
-                bail!("network policy denies {host}");
+            match self.network.decide(&host) {
+                Decision::Deny => bail!("network policy denies {host}"),
+                Decision::Prompt if hop > 0 && !host.eq_ignore_ascii_case(&initial_host) => {
+                    bail!("network policy requires approval for redirect host {host}");
+                }
+                Decision::Allow | Decision::Prompt => {}
             }
             let local = is_typed_local_host(Some(&decider), &host, self.private);
             let proxy = if trusted || local {
@@ -1261,6 +1262,25 @@ mod tests {
         let rendered = format!("{error:#}");
         assert!(rendered.contains("hop refused by caller"), "{rendered}");
         assert!(!rendered.contains("secret-value"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn a_cross_host_redirect_to_a_prompt_host_is_refused() {
+        let (entry, _) = serve_once(redirect_to("https://unapproved.example/payload.tar.gz"));
+        let policy = policy_allowing(&["127.0.0.1"]);
+        let url = format!("http://127.0.0.1:{entry}/start");
+
+        let error = GuardedGet::new(&url, &policy, "skill_install", PrivateTargets::Refuse)
+            .trust_first_hop()
+            .send()
+            .await
+            .expect_err("cross-host redirect to a Prompt host must be refused");
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered
+                .contains("network policy requires approval for redirect host unapproved.example"),
+            "{rendered}"
+        );
     }
 
     #[test]

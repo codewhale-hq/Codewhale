@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fetchRepoStats, lastPageFromLink, relativeAge, relativeTime } from "./github";
+import { fetchLabelled, fetchRepoStats, lastPageFromLink, relativeAge, relativeTime, validateGitHubRepo } from "./github";
 
 // We test the pure helper functions directly.
 // The async fetch functions require mocking the global fetch.
@@ -148,5 +148,37 @@ describe("lastPageFromLink", () => {
   it("returns undefined for invalid URL format", () => {
     const link = "not-a-valid-link-header; rel=last";
     expect(lastPageFromLink(link)).toBeUndefined();
+  });
+});
+
+describe("GitHub outbound repo validation and redirect policy", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("validates GITHUB_REPO strictly and rejects traversal or injection", () => {
+    expect(validateGitHubRepo(undefined)).toBe("codewhale-hq/Codewhale");
+    expect(validateGitHubRepo("codewhale-hq/Codewhale")).toBe("codewhale-hq/Codewhale");
+    expect(validateGitHubRepo("my.org/repo_1-a")).toBe("my.org/repo_1-a");
+    for (const bad of ["", "only-owner", "a/b/c", "../other", "owner/..", "./repo", "owner/.", "owner/repo?x=1", "owner/repo#h"]) {
+      expect(() => validateGitHubRepo(bad), bad).toThrow("invalid GITHUB_REPO");
+    }
+  });
+
+  it("fails closed on invalid GITHUB_REPO and refuses redirects on GitHub fetches", async () => {
+    const fetchMock = vi.fn(async () => Response.json([]));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("GITHUB_REPO", "../evil");
+
+    const stats = await fetchRepoStats("ghp_test");
+    expect(stats.source).toBe("unknown");
+    await expect(fetchLabelled("help wanted", "ghp_test")).rejects.toThrow("invalid GITHUB_REPO");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.stubEnv("GITHUB_REPO", "codewhale-hq/Codewhale");
+    await fetchLabelled("help wanted", "ghp_test");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]?.redirect).toBe("manual");
   });
 });

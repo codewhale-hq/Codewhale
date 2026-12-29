@@ -1,6 +1,6 @@
 #[test]
 fn default_active_contract_keeps_discovery_and_core_tools_eager() {
-    const EXPECTED_NATIVE: [&str; 12] = [
+    const EXPECTED_NATIVE: [&str; 14] = [
         "read",
         "write",
         "edit",
@@ -10,6 +10,8 @@ fn default_active_contract_keeps_discovery_and_core_tools_eager() {
         "bash",
         "agent",
         "todo_write",
+        "task_shell_wait",
+        "retrieve_tool_result",
         "create_goal",
         "present",
         "load_skill",
@@ -131,6 +133,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
             api_tool("Run"),
             api_tool("remember"),
             api_tool("tui_help"),
+            api_tool("codewhale_info"),
         ],
         vec![api_tool("list_mcp_resources"), api_tool("mcp_server_write")],
         AppMode::Agent,
@@ -151,6 +154,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("remember"), Some(true));
     assert_eq!(defer_loading("tui_help"), Some(true));
+    assert_eq!(defer_loading("codewhale_info"), Some(true));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }
@@ -432,6 +436,60 @@ fn tool_catalog_surface_metrics(catalog: &[Tool]) -> serde_json::Value {
     })
 }
 
+fn public_tool_inputs(active: &[Tool], catalog: &[Tool]) -> Value {
+    let mut tools = active.to_vec();
+    for name in ["get_goal", "update_goal", "task_shell_wait"] {
+        tools.push(
+            catalog
+                .iter()
+                .find(|tool| tool.name == name)
+                .expect("deferred tool")
+                .clone(),
+        );
+    }
+    let mut direct = Vec::new();
+    super::tool_catalog::ensure_advanced_tooling(
+        &mut direct,
+        AppMode::Agent,
+        &HashSet::new(),
+        super::tool_catalog::ToolMode::Direct,
+    );
+    tools.push(
+        direct
+            .into_iter()
+            .find(|tool| tool.name == "tool_search")
+            .expect("direct discovery"),
+    );
+    let mut schemas = json!({});
+    let mut defaults = json!({});
+    for tool in tools {
+        let required = tool.input_schema["required"].as_array();
+        let mut fields = Vec::new();
+        if let Some(properties) = tool.input_schema["properties"].as_object() {
+            for (key, spec) in properties {
+                let optional =
+                    !required.is_some_and(|keys| keys.iter().any(|item| item == key.as_str()));
+                fields.push((optional, key));
+                if let Some(value) = spec.get("default") {
+                    defaults[&tool.name][key] = value.clone();
+                }
+            }
+        }
+        fields.sort_unstable();
+        schemas[&tool.name] = json!(
+            fields
+                .into_iter()
+                .map(|(optional, key)| if optional {
+                    format!("{key}?")
+                } else {
+                    key.clone()
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    json!({"schemas": schemas, "schemaDefaults": defaults})
+}
+
 async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
     let _env_lock = lock_test_env();
     let tmp = tempdir().expect("tempdir");
@@ -463,6 +521,7 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
     }
     .with_legacy_root(Some("local-runtime-contract-fixture".to_string()), None);
     let mut mode_metrics = serde_json::Map::new();
+    let mut public_inputs = Value::Null;
     for (mode_name, mode) in [
         ("plan", AppMode::Plan),
         ("act", AppMode::Agent),
@@ -513,6 +572,9 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
             )
             .await;
         let active = build.surface.active.clone().unwrap_or_default();
+        if mode_name == "act" {
+            public_inputs = public_tool_inputs(&active, &build.surface.catalog);
+        }
         mode_metrics.insert(
             mode_name.to_string(),
             serde_json::json!({
@@ -529,6 +591,7 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
         "surface_profile": "production-default-builtins-no-mcp-no-host-interpreters-bash-v2",
         "execution_shell": codewhale_sandbox::shell_dispatcher::global_dispatcher().kind().binary(),
         "modes": mode_metrics,
+        "public_inputs": public_inputs,
     })
 }
 
@@ -594,6 +657,8 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         expected_mode_active.insert("execute_tools");
         if mode != "plan" {
             expected_mode_active.insert("bash");
+            expected_mode_active.insert("task_shell_wait");
+            expected_mode_active.insert("retrieve_tool_result");
         }
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),
@@ -616,6 +681,22 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         assert!(
             !full.contains("fim_edit"),
             "{mode} must exclude FIM on its unsupported route"
+        );
+    }
+}
+
+#[tokio::test]
+async fn public_tool_inputs_match_executable_catalog() {
+    let metrics = measure_production_mode_tool_catalogs().await;
+    let facts: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/public-surface-facts.json"
+    )))
+    .expect("public surface facts");
+    for field in ["schemas", "schemaDefaults"] {
+        assert_eq!(
+            metrics["public_inputs"][field], facts["toolSurface"][field],
+            "refresh with python3 scripts/measure-runtime-contract.py --write-tool-facts"
         );
     }
 }

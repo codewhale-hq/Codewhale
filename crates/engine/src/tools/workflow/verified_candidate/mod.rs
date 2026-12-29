@@ -260,14 +260,14 @@ fn isolated_command(
             .collect::<Vec<_>>();
         readable.push(source.to_path_buf());
         manager.set_readable_paths(readable);
-        let spec = CommandSpec::program(program, args, scratch.to_path_buf(), timeout).with_policy(
-            SandboxPolicy::WorkspaceWrite {
+        let spec = CommandSpec::program(program, args, scratch.to_path_buf(), timeout)
+            .with_workspace_root(scratch.to_path_buf())
+            .with_policy(SandboxPolicy::WorkspaceWrite {
                 writable_roots: Vec::new(),
                 network_access: false,
                 exclude_tmpdir: true,
                 exclude_slash_tmp: true,
-            },
-        );
+            });
         let env = manager.prepare(&spec);
         if env.sandbox_type != SandboxType::LinuxBubblewrap
             || env.command.first().map(String::as_str) != Some("/usr/bin/bwrap")

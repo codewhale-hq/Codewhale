@@ -6,7 +6,7 @@
       "osArchitecture": "x64",
       "qualification": {
         "result": "PASS",
-        "kind": "reporter exact-OS export resolution plus 33 documented Microsoft named API minima",
+        "kind": "reporter exact-OS export resolution plus 34 documented Microsoft named API minima",
         "evidence": {
           "issue": "https://github.com/codewhale-hq/Codewhale/issues/6953",
           "binary": "https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.1/codewhale-windows-x64.exe",
@@ -16,7 +16,7 @@
           "previous_sha256": "f7b35a1e928f67884637f36b01fc72854f50690130f191bac3bcf62ece3c1d84"
         },
         "runtimeAcceptance": "Final 0.10.2 release bytes on 14393 not run",
-        "qualifiedPairs": 489,
+        "qualifiedPairs": 490,
         "namedApiContracts": [
           {
             "dll": "advapi32.dll",
@@ -215,6 +215,12 @@
             "symbol": "RegQueryValueExW",
             "minimumClient": "Windows 2000 Professional",
             "source": "https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexw"
+          },
+          {
+            "dll": "ole32.dll",
+            "symbol": "CoTaskMemFree",
+            "minimumClient": "Windows 2000 Professional",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cotaskmemfree"
           }
         ],
         "namedApiContractEvidence": {
@@ -296,6 +302,16 @@
                 "advapi32.dll!RegQueryValueExW"
               ],
               "scope": "Two Advapi32 registry exports that gix-path 0.14 (gix 0.91, #7568) imports through winreg 0.56 to find Git for Windows and MSYS2 installer registrations; documented Microsoft API minima below the unchanged 14393 floor. The candidate failed only on these two pairs (454 imports). Not a native x64 export probe, 14393 startup or installer run."
+            },
+            {
+              "candidateRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/52009490703",
+              "source": "4f720f9bcb8dd0b1cc7ad5bb37f67c721bf416d3",
+              "binarySha256": "7c6101e2f453d797645fb83fb1965b53039edf3a7dad0ee092caeb0e644ed86b",
+              "importReceiptSha256": "7a13935a1acf7e45b568206d52629032cae227d975f308056db0d7a27a1c9947",
+              "pairs": [
+                "ole32.dll!CoTaskMemFree"
+              ],
+              "scope": "windows 0.101 (#7684) links CoTaskMemFree from ole32.dll, where earlier versions used combase.dll; documented Microsoft API minimum below the unchanged 14393 floor. The candidate failed only on this pair (454 imports). Not a native x64 export probe, 14393 startup or installer run."
             }
           ]
         }
@@ -763,6 +779,9 @@
           "NtWriteFile",
           "RtlNtStatusToDosError"
         ],
+        "ole32.dll": [
+          "CoTaskMemFree"
+        ],
         "oleaut32.dll": [
           "SysFreeString",
           "SysStringLen"
@@ -1201,6 +1220,23 @@
             "importReceiptArtifactSha256": "2671e82f1795e4671a022a3321dbabcda6e78ec339c050b10469a4487e11db32",
             "probeReceiptArtifactSha256": "f0c6ce6bd21f4a97a23947318a3d707fe32f9c447c02e2ac0316eb37d5d42f36",
             "advapi32Sha256": "3ccbecd8cfa018de7d4e5adde0692388a1d04ee572a4e3ca2a608f34369e8317",
+            "resolved": 442,
+            "unresolved": 0
+          },
+          {
+            "pairs": [
+              "ole32.dll!CoTaskMemFree"
+            ],
+            "time": "2026-12-26T22:06:46.8972184Z",
+            "osBuild": "26200.10251",
+            "processArchitecture": "ARM64",
+            "source": "4f720f9bcb8dd0b1cc7ad5bb37f67c721bf416d3",
+            "buildRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/52009490703",
+            "probeRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/52015643462",
+            "binarySha256": "13528e0f7d890aee42aec9349af43e716c17c6800744ab7c51785b9e9c939304",
+            "importReceiptSha256": "75b2887e239b456af1e67202d5b547e55f517b2de88656bdf573a5b88b19eb3f",
+            "probeReceiptArtifactSha256": "13ebcce0091f191a0dae44faec7a92eb2d82ee2d57060228b2d1005edd9ae9a4",
+            "ole32Sha256": "1dace9bbd5c978547237ad9d6e18aa27ea5143e514a5a7b82df221eded73b983",
             "resolved": 442,
             "unresolved": 0
           }
@@ -1670,6 +1706,9 @@
           "NtSetInformationFile",
           "NtWriteFile",
           "RtlNtStatusToDosError"
+        ],
+        "ole32.dll": [
+          "CoTaskMemFree"
         ],
         "oleaut32.dll": [
           "SysFreeString",

@@ -1,9 +1,23 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use codewhale_engine::session_manager::SessionManager;
-use codewhale_runtime::config::Config;
+use anyhow::{Result, anyhow};
+use codewhale_account_cli::{
+    AccountClient, CloudModelChoice, CloudSessionOpenError, is_cloud_session_id,
+};
+use codewhale_config::ProviderKind;
+use codewhale_engine::session_manager::{self, SessionManager};
+use codewhale_localization::{MessageId, tr};
+use codewhale_runtime::config::{
+    Config, explicit_launch_model_override, explicit_launch_provider_override,
+};
 
-use crate::{Cli, exit_refused, tui};
+use crate::{
+    Cli, effective_config_profile, exit_refused, join_prompt_parts,
+    latest_session_id_for_workspace, pick_session_id, prepare_interactive_config,
+    run_interactive_prepared,
+    tui::{self, thread_start::CloudLaunch},
+};
 
 /// Resolve the opt-in auto-resume setting into a session id plus a receipt.
 ///
@@ -55,4 +69,177 @@ pub(crate) async fn refuse_resume_mode_mismatch(
     if let Err(message) = outcome {
         exit_refused("codewhale", &message);
     }
+}
+
+pub fn resumes_from_the_cloud(args: &[String]) -> bool {
+    let id = match args {
+        [flag, ..] if flag == "--cloud" => return true,
+        [flag, id, ..] if flag == "--resume" => id,
+        [id] => id,
+        _ => return false,
+    };
+    is_cloud_session_id(id) && !is_local_session(id)
+}
+
+pub fn names_a_cloud_session(id: &str) -> bool {
+    uuid::Uuid::try_parse(id).is_ok() && resumes_from_the_cloud(&[id.to_string()])
+}
+
+pub fn cloud_flag_refusal(flag: &str) -> String {
+    tr(
+        codewhale_localization::resolve_locale("auto"),
+        MessageId::CloudFlagUnused,
+    )
+    .replace("{flag}", flag)
+}
+
+fn is_local_session(selector: &str) -> bool {
+    selector == "latest"
+        || SessionManager::default_location().map_or(true, |manager| {
+            !matches!(
+                manager.resolve_recoverable_session_id_prefix(selector),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        })
+}
+
+pub(crate) async fn cloud_session(cli: &Cli, selector: Option<&str>) -> Option<CloudLaunch> {
+    let id = selector.filter(|id| is_cloud_session_id(id) && !is_local_session(id))?;
+    let locale = codewhale_localization::resolve_locale("auto");
+    let profile = effective_config_profile(cli);
+    let thread = id.to_string();
+    let opened = tokio::task::spawn_blocking(move || {
+        AccountClient::new(profile.as_deref(), None)
+            .map_err(|_| CloudSessionOpenError::Unreachable)?
+            .open_cloud_session(&thread)
+    })
+    .await
+    .unwrap_or(Err(CloudSessionOpenError::Unreachable));
+    match opened {
+        Ok(session) => Some(CloudLaunch::Session(Box::new(session))),
+        Err(error) => exit_refused(
+            "codewhale",
+            &tr(
+                locale,
+                match error {
+                    CloudSessionOpenError::SignedOut => MessageId::CloudOpenSignedOut,
+                    CloudSessionOpenError::SignInLimited { enrolled: true } => {
+                        MessageId::CloudSignInLimited
+                    }
+                    CloudSessionOpenError::SignInLimited { enrolled: false } => {
+                        MessageId::CloudSignInLimitedSetting
+                    }
+                    CloudSessionOpenError::NotFound => MessageId::CloudOpenNotFound,
+                    CloudSessionOpenError::NoComputer => MessageId::CloudOpenNoComputer,
+                    CloudSessionOpenError::Unreachable => MessageId::CloudOpenUnreachable,
+                },
+            )
+            .replace("{id}", id),
+        ),
+    }
+}
+
+pub(crate) async fn refresh_model_catalogs(cli: &Cli, config: &Config) {
+    // Seed ProviderLake from the secret-free Models.dev disk cache before any
+    // picker/inventory read, then kick a best-effort background refresh (#4187).
+    // Failures are quiet: bundled catalog rows always remain available.
+    codewhale_engine::models_dev_live::maybe_load_persisted_cache();
+    codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
+        config.catalog_auto_refresh_enabled(),
+    );
+    if cli.cloud {
+        return;
+    }
+    let identity = config.active_provider_identity().ok();
+    if cli.agent.is_none()
+        && identity
+            .as_ref()
+            .is_some_and(|route| route.provider == codewhale_config::ProviderKind::OpencodeGo)
+        && codewhale_runtime::config::explicit_launch_model_override()
+            .is_some_and(|model| !model.eq_ignore_ascii_case("auto"))
+    {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+    } else {
+        codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    }
+    // The picker lists every configured route, so the relays this session is
+    // not currently on are probed too; otherwise a relay's roster stays empty
+    // until the user switches to it.
+    codewhale_engine::client::CodewhaleClient::spawn_configured_provider_catalog_refresh(config);
+    codewhale_engine::codex_model_cache::spawn_refresh_if_stale(config);
+}
+
+pub(crate) async fn run_in_the_cloud(
+    cli: &Cli,
+    config: &Config,
+    pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
+    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
+) -> Result<()> {
+    let mut prepared = prepare_interactive_config(cli, config, true)?;
+    prepared.cloud = Some(cloud_task(
+        (!cli.prompt.is_empty()).then(|| join_prompt_parts(&cli.prompt)),
+    ));
+    run_interactive_prepared(
+        cli,
+        prepared,
+        None,
+        None,
+        None,
+        pending_telemetry_notice,
+        plugin_registry,
+    )
+    .await
+}
+
+fn cloud_task(task: Option<String>) -> CloudLaunch {
+    let provider = explicit_launch_provider_override().map(|id| {
+        ProviderKind::parse(&id).unwrap_or_else(|| {
+            exit_refused(
+                "codewhale",
+                &tr(
+                    codewhale_localization::resolve_locale("auto"),
+                    MessageId::CloudKeyNotPortable,
+                )
+                .replace("{provider}", &id),
+            )
+        })
+    });
+    CloudLaunch::Task {
+        task: task.filter(|task| !task.trim().is_empty()),
+        model: CloudModelChoice {
+            provider,
+            model: explicit_launch_model_override(),
+        },
+    }
+}
+
+pub(crate) fn resolve_session_id(
+    session_id: Option<String>,
+    last: bool,
+    workspace: &Path,
+) -> Result<String> {
+    if last {
+        return latest_session_id_for_workspace(workspace)?.ok_or_else(|| {
+            let hint = SessionManager::default_location()
+                .ok()
+                .and_then(|manager| manager.missing_workspace_session_hint(workspace))
+                .map(|missing| {
+                    format!(
+                        " If you renamed {}, preview the move with `codewhale sessions migrate --old-path {} --new-path {} --dry-run`.",
+                        missing.display(),
+                        session_manager::shell_quote_path(&missing),
+                        session_manager::shell_quote_path(workspace),
+                    )
+                })
+                .unwrap_or_default();
+            anyhow!(
+                "No saved sessions found for workspace {}. Use `codewhale sessions` to list all sessions, or `codewhale resume <SESSION_ID>` to resume one explicitly.{hint}",
+                workspace.display()
+            )
+        });
+    }
+    if let Some(id) = session_id {
+        return Ok(id);
+    }
+    pick_session_id()
 }

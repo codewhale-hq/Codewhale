@@ -68,15 +68,18 @@ pub const ONE_SHOT_DEFAULT_MAX_STEPS: u32 = 8;
 /// form of the operator workaround (`--disallowed-tools request_user_input`):
 /// the model reports the tool absent and finishes instead of parking. This
 /// stays unconditional: there is no channel on which a one-shot CLI run
-/// could answer, so advertising the tool cannot work.
+/// could answer, so advertising the tool cannot work; `create_goal` also needs
+/// human confirmation this run cannot give, so withhold it from all access.
 pub(crate) fn exec_disallowed_tools(disallowed_tools: Option<Vec<String>>) -> Option<Vec<String>> {
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     let mut disallowed = disallowed_tools.unwrap_or_default();
-    if !disallowed
-        .iter()
-        .any(|tool| tool.as_str() == REQUEST_USER_INPUT_NAME)
-    {
-        disallowed.push(REQUEST_USER_INPUT_NAME.to_string());
+    for withheld in [
+        REQUEST_USER_INPUT_NAME,
+        codewhale_engine::tools::goal::CREATE_GOAL_NAME,
+    ] {
+        if !disallowed.iter().any(|tool| tool.as_str() == withheld) {
+            disallowed.push(withheld.to_string());
+        }
     }
     Some(disallowed)
 }
@@ -645,20 +648,13 @@ pub async fn run_exec_agent(
     } else {
         max_subagents
     };
-    // A FIXED model with `--reasoning-effort auto` (the exact shape a Fleet
-    // worker subprocess launches with: `--model <exact> --reasoning-effort
-    // auto`) is still Auto. `auto_model` is a *model* decision and is false
-    // here, so deriving the auto flag from it left this path both raw and
-    // non-auto: the literal string `"auto"` travelled to the engine while the
-    // receipt claimed no Auto was in play.
+    // `--reasoning-effort auto` with a fixed model is still Auto; the literal
+    // string must not travel to the engine as a concrete tier.
     let reasoning_effort_auto = route.auto_controls_reasoning;
-    // Resolve Auto against this run's prompt at the CLI boundary, exactly like
-    // the interactive launch path does, so the tier the engine (and the
-    // receipt below) sees is concrete.
+    // Resolve Auto against this run's CLI prompt so the engine sees a concrete tier.
     let effective_reasoning_effort = route.reasoning_effort.and_then(|effort| {
         cli_reasoning_effort_value_for_prompt(&execution_config, &effective_model, effort)
     });
-
     let settings = codewhale_runtime::settings::Settings::load().unwrap_or_default();
     let auto_compact_enabled =
         if codewhale_runtime::settings::Settings::auto_compact_explicitly_configured() {
@@ -670,6 +666,8 @@ pub async fn run_exec_agent(
                 active_route_limits,
             )
         };
+    let (strategy, fold) =
+        codewhale_engine::compaction::fold::FoldConfig::from_runtime_config(&execution_config);
     let compaction = CompactionConfig {
         enabled: auto_compact_enabled,
         model: effective_model.clone(),
@@ -684,6 +682,8 @@ pub async fn run_exec_agent(
             ),
         summary_instructions: execution_config.compaction_summary_instructions(),
         retained_user_message_tokens: execution_config.compaction_retained_user_message_tokens(),
+        strategy,
+        fold,
         ..Default::default()
     };
 
@@ -733,12 +733,12 @@ pub async fn run_exec_agent(
             workspace.clone(),
         ))
     });
-    let exec_allow_shell = codewhale_engine::tools::spec::fleet_exec_shell_enabled(
-        fleet_authority_active,
-        outer_shell_authority,
-        disallowed_tools.as_deref(),
-    ) || (!fleet_authority_active
-        && (auto_approve || execution_config.allow_shell()));
+    let exec_allow_shell = !execution_config.shell_is_managed_off()
+        && (codewhale_engine::tools::spec::fleet_exec_shell_enabled(
+            fleet_authority_active,
+            outer_shell_authority,
+            disallowed_tools.as_deref(),
+        ) || (!fleet_authority_active && execution_config.allow_shell_for_run(auto_approve)));
     let persist_services_enabled = cfg!(unix)
         && !fleet_authority_active
         && exec_allow_shell
@@ -819,8 +819,7 @@ pub async fn run_exec_agent(
         todos: new_shared_todo_list(),
         plan_state: new_shared_plan_state(),
         goal_state: codewhale_engine::tools::goal::new_shared_goal_state(),
-        goal_complete_judge: execution_config.goal_complete_judge(),
-        goal_blocked_judge: execution_config.goal_blocked_judge(),
+        goal_gate: execution_config.goal_gate_options(),
         max_spawn_depth: if fleet_authority_active {
             0
         } else {
@@ -1061,7 +1060,7 @@ pub async fn run_exec_agent(
             reasoning_effort: effective_reasoning_effort,
             reasoning_effort_auto,
             auto_model,
-            allow_shell: auto_approve || execution_config.allow_shell(),
+            allow_shell: execution_config.allow_shell_for_run(auto_approve),
             trust_mode,
             auto_approve,
             translation_enabled: false,
@@ -1905,7 +1904,7 @@ pub async fn run_exec_agent(
                 if output_format == ExecOutputFormat::Text
                     && !json_output
                     && (message.contains("Maximum model steps")
-                        || message.starts_with("Skipped .codewhale/worktrees.toml")) =>
+                        || message.contains("Skipped ")) =>
             {
                 eprintln!("{message}");
             }
@@ -2133,6 +2132,7 @@ mod tests {
     use codewhale_engine::core::engine::mock_engine_handle;
     use codewhale_engine::core::events::{Event, TurnOutcomeStatus};
     use codewhale_engine::core::ops::{Op, SubAgentSettlement};
+    use codewhale_engine::tools::goal::CREATE_GOAL_NAME;
     use codewhale_models::Usage;
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     use std::time::{Duration, Instant};
@@ -2291,26 +2291,22 @@ mod tests {
     }
 
     #[test]
-    fn headless_exec_withholds_request_user_input_without_a_responder() {
-        // No responder exists on a one-shot CLI run, so the tool is
-        // withheld by default rather than offered and stalled on.
+    fn headless_exec_withholds_unanswerable_tools() {
+        // No responder exists on a one-shot CLI run, so both are withheld.
         let disallowed = exec_disallowed_tools(None).expect("withhold list");
         assert!(
             disallowed
                 .iter()
-                .any(|tool| tool.as_str() == REQUEST_USER_INPUT_NAME),
-            "request_user_input must be withheld by default: {disallowed:?}"
+                .any(|t| t.as_str() == REQUEST_USER_INPUT_NAME)
         );
-        // An operator-passed entry is kept exactly once, not duplicated.
-        let disallowed = exec_disallowed_tools(Some(vec![REQUEST_USER_INPUT_NAME.to_string()]))
-            .expect("withhold list");
-        assert_eq!(
-            disallowed
-                .iter()
-                .filter(|tool| tool.as_str() == REQUEST_USER_INPUT_NAME)
-                .count(),
-            1
-        );
+        assert!(disallowed.iter().any(|t| t.as_str() == CREATE_GOAL_NAME));
+        assert_eq!(disallowed.len(), 2);
+        let both = vec![
+            REQUEST_USER_INPUT_NAME.to_string(),
+            CREATE_GOAL_NAME.to_string(),
+        ];
+        let disallowed = exec_disallowed_tools(Some(both)).expect("withhold list");
+        assert_eq!(disallowed.len(), 2);
     }
 
     #[tokio::test]
@@ -3075,6 +3071,15 @@ fn cli_reasoning_effort_value_for_prompt(
     cli_reasoning_effort_value(config, model, resolved)
 }
 
+fn default_exec_reasoning_effort(
+    config: &Config,
+) -> codewhale_engine::reasoning_preference::ReasoningEffort {
+    config
+        .reasoning_effort()
+        .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting)
+        .unwrap_or_default()
+}
+
 pub fn config_for_cli_route(config: &Config, route: &CliAutoRoute) -> Result<Config> {
     let mut execution_config = config.clone();
     execution_config
@@ -3115,12 +3120,16 @@ async fn resolve_cli_auto_route(
                 }),
             )
             .await?;
-        let preference = config
-            .reasoning_effort()
-            .filter(|_| config.reasoning_effort_is_explicit())
-            .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
+        let preference = Some(if config.reasoning_effort_is_explicit() {
+            default_exec_reasoning_effort(config)
+        } else {
+            codewhale_engine::reasoning_preference::ReasoningEffort::Auto
+        });
         let (reasoning_effort, auto_controls_reasoning) =
             model_routing::resolve_auto_model_reasoning(preference, selection.reasoning_effort);
+        let reasoning_effort = reasoning_effort.or(Some(
+            codewhale_engine::reasoning_preference::ReasoningEffort::Auto,
+        ));
         Ok(CliAutoRoute {
             provider: selection.provider,
             model: selection.model,
@@ -3131,14 +3140,17 @@ async fn resolve_cli_auto_route(
     } else {
         if let Some(selection) = model_routing::resolve_explicit_route_with_inventory(config, model)
         {
+            let reasoning_effort = selection
+                .reasoning_effort
+                .or_else(|| Some(default_exec_reasoning_effort(config)));
             let auto_controls_reasoning = matches!(
-                selection.reasoning_effort,
+                reasoning_effort,
                 Some(codewhale_engine::reasoning_preference::ReasoningEffort::Auto)
             );
             return Ok(CliAutoRoute {
                 provider: selection.provider,
                 model: selection.model,
-                reasoning_effort: selection.reasoning_effort,
+                reasoning_effort,
                 auto_controls_reasoning,
                 auto_model: false,
             });
@@ -3164,9 +3176,7 @@ async fn resolve_cli_auto_route(
         // call, which (for example) prevented vllm + Qwen3 users from
         // disabling thinking via `reasoning_effort = "off"` and caused
         // 30+ second SSE idle timeouts on trivial prompts.
-        let reasoning_effort = config
-            .reasoning_effort()
-            .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
+        let reasoning_effort = Some(default_exec_reasoning_effort(config));
         Ok(CliAutoRoute {
             provider: active,
             model: model.to_string(),
@@ -3212,9 +3222,7 @@ pub async fn resolve_cli_exec_route(
     }
     let model = local_default.as_deref().unwrap_or(model);
     if literal_auto || (force_configured_route && !model.trim().eq_ignore_ascii_case("auto")) {
-        let reasoning_effort = config
-            .reasoning_effort()
-            .map(codewhale_engine::reasoning_preference::ReasoningEffort::from_setting);
+        let reasoning_effort = Some(default_exec_reasoning_effort(config));
         return Ok(CliAutoRoute {
             provider: config
                 .active_provider_identity()
@@ -3836,7 +3844,6 @@ fn persist_exec_session(
         .publish_session(&saved)
         .context("could not save exec session")
 }
-
 pub fn stamp_exec_session_metadata(
     saved: &mut session_manager::SavedSession,
     model: &str,
@@ -3912,7 +3919,6 @@ pub struct ExecSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     structured_output: Option<serde_json::Value>,
 }
-
 impl ExecSummary {
     pub fn new(mode: &str, provider: String, model: String, prompt: String) -> Self {
         Self {
@@ -4026,7 +4032,6 @@ impl ExecSummary {
         }
     }
 }
-
 pub fn validate_exec_tool_authority_resume(
     tool_authority_json: Option<&str>,
     resuming: bool,
@@ -4038,7 +4043,6 @@ pub fn validate_exec_tool_authority_resume(
     }
     Ok(())
 }
-
 fn exec_network_policy(
     config: &Config,
     outer_network_access: Option<bool>,
@@ -4066,7 +4070,6 @@ fn exec_network_policy(
         )
     })
 }
-
 fn apply_fleet_engine_feature_caps(
     features: &mut codewhale_runtime::features::Features,
     fleet_authority_active: bool,
@@ -4122,7 +4125,6 @@ pub fn custom_exec_config(active: &str) -> Config {
 }
 
 const TOOL_TEXT_LIMIT: usize = 300;
-
 fn summarize_string_value(text: &str, max_len: usize, count_only: bool) -> String {
     let trimmed = text.trim();
     let len = trimmed.chars().count();
@@ -4131,7 +4133,6 @@ fn summarize_string_value(text: &str, max_len: usize, count_only: bool) -> Strin
     }
     codewhale_tui_kit::ui_text::truncate_line_to_width(trimmed, max_len)
 }
-
 fn summarize_inline_value(value: &Value, max_len: usize, count_only: bool) -> String {
     match value {
         Value::String(s) => summarize_string_value(s, max_len, count_only),
@@ -4142,7 +4143,6 @@ fn summarize_inline_value(value: &Value, max_len: usize, count_only: bool) -> St
         Value::Null => "null".to_string(),
     }
 }
-
 fn is_noisy_tool_arg_key(key: &str) -> bool {
     matches!(
         key,

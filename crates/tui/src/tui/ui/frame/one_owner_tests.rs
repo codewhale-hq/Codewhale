@@ -50,6 +50,7 @@ fn frame_app() -> App {
     // The fixture config carries no key; a keyless launch paints "model not
     // connected" (U3). These rows are about a connected route.
     app.onboarding_needs_api_key = false;
+    app.last_billed_input_tokens = Some(app.effective_context_window() / 25);
     app.low_motion = true;
     app
 }
@@ -169,8 +170,9 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
         let pct = super::info_context_percent(&app);
         let (_, model) = app.effective_route_identity_display();
         let permission = crate::tui::underwater::dial_chip(&app).0.into_owned();
-        // The context reading paints exactly once, at every fullness
-        // (#5950 — it used to go silent below 50%).
+        // The context reading paints exactly once, at every fullness from
+        // 1% up (#5950 — it used to go silent below 50%).
+        assert!(pct > 0, "the fixture carries a real reading");
         let mut facts = vec![
             // Mark 8: the permission in force is marked `●` and followed by
             // what its key does, not a parenthesised chord.
@@ -281,16 +283,16 @@ fn idle_frame_keeps_two_chrome_rows_and_last_turn_metrics() {
     app.is_loading = false;
     app.turn_started_at = None;
     app.subagent_cache.clear();
-    // 120 columns: the labeled readings ("thinking: max", "context 0%",
+    // 120 columns: the labeled readings ("thinking: max", "context 4%",
     // mark 8) are wider than the bare ones, so at 100 columns the output
     // count (shed priority 7, ahead of the help hint) is shed by design.
     let rows = draw(&mut app, 120, 32);
     let composer = app.viewport.last_composer_area.unwrap().bottom() as usize;
     assert!(rows[composer].contains("● "), "{}", rows[composer]);
-    // The idle fixture sits at 0% context and says so: the reading is on
-    // the row at every fullness (#5950), not only once it is a problem.
+    // The idle fixture sits at 4% context and says so: the reading is on
+    // the row from 1% up (#5950), not only once it is a problem.
     assert!(
-        rows[composer + 1].contains("context 0%"),
+        rows[composer + 1].contains("context 4%"),
         "{}",
         rows[composer + 1]
     );
@@ -634,7 +636,7 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
                     );
                     assert!(!composer.intersects(target.area), "{evidence}");
                 }
-                assert_eq!(count_rows_containing(&rows, "context 0%"), 1, "{evidence}");
+                assert_eq!(count_rows_containing(&rows, "context 4%"), 1, "{evidence}");
             }
             if metrics == ChromeRowPreset::Compact {
                 if width >= 60 {
@@ -706,7 +708,8 @@ fn statusline_cost_shows_confirmed_dollars_only() {
         );
         let (rows, _) = draw_into(&mut app, &mut terminal);
         let metrics = rows.last().unwrap();
-        assert!(metrics.contains("context 0%"), "{metrics}");
+        let reading = format!("context {}%", super::info_context_percent(&app));
+        assert!(metrics.contains(&reading), "{metrics}");
         assert!(!metrics.contains('$'), "{width}: {metrics}");
         assert!(!metrics.contains("cost"), "{width}: {metrics}");
 
@@ -758,6 +761,7 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             content: "Keep the context reading visible".to_string(),
         }];
         app.resync_history_revisions();
+        app.last_billed_input_tokens = None;
         app.api_messages = std::sync::Arc::new(vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -791,7 +795,11 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             let evidence = format!("{width}x{height} context-{pct}\n{}", rows.join("\n"));
             eprintln!("{evidence}");
             let label = format!("context {pct}%");
-            assert_eq!(count_rows_containing(&rows, &label), 1, "{evidence}");
+            assert_eq!(
+                count_rows_containing(&rows, &label),
+                usize::from(pct > 0),
+                "{evidence}"
+            );
             assert!(
                 rows.iter()
                     .any(|row| row.contains("Keep the context reading visible")),
@@ -801,9 +809,8 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
                 .viewport
                 .interaction_targets
                 .iter()
-                .find(|target| target.id == InteractionTargetId::HEADER_CONTEXT)
-                .expect("the visible reading stays inspectable");
-            assert_eq!(context.area.y, height - 1, "{evidence}");
+                .find(|target| target.id == InteractionTargetId::HEADER_CONTEXT);
+            assert_eq!(context.is_some(), pct > 0, "{evidence}");
             // Attention, not Failure: the posture bar calls this same >= 80
             // threshold Attention, and the two must not disagree one row apart.
             let value_fg = if pct >= 80 {
@@ -822,14 +829,17 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             } else {
                 app.ui_theme.text_soft
             };
-            let buffer = terminal.backend().buffer();
-            // The value starts after the "context " label.
-            for (x, expected) in [(context.area.x, label_fg), (context.area.x + 8, value_fg)] {
-                assert_eq!(
-                    buffer[(x, context.area.y)].fg,
-                    expected,
-                    "warning ink must also clear after 80%: {evidence}",
-                );
+            if let Some(context) = context {
+                assert_eq!(context.area.y, height - 1, "{evidence}");
+                let buffer = terminal.backend().buffer();
+                // The value starts after the "context " label.
+                for (x, expected) in [(context.area.x, label_fg), (context.area.x + 8, value_fg)] {
+                    assert_eq!(
+                        buffer[(x, context.area.y)].fg,
+                        expected,
+                        "warning ink must also clear after 80%: {evidence}",
+                    );
+                }
             }
             let geometry = (
                 app.viewport.last_transcript_area,
@@ -854,6 +864,33 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             }
         }
     }
+}
+
+#[test]
+fn an_empty_context_paints_nothing_until_there_is_something_to_read() {
+    use crate::tui::infoline::InfoSegmentId;
+
+    let mut app = frame_app();
+    app.api_messages = Default::default();
+    app.last_billed_input_tokens = None;
+    let reading = |app: &App| {
+        super::info_segments(app, 160)
+            .into_iter()
+            .find(|segment| segment.id == InfoSegmentId::Context)
+            .map(|segment| segment.value)
+    };
+    assert_eq!(super::info_context_percent(&app), 0);
+    assert_eq!(reading(&app), None);
+
+    app.context_drop_notice = Some((18_400, Instant::now()));
+    assert!(
+        reading(&app).is_some_and(|value| value.starts_with("0% ") && value.ends_with("18k")),
+        "a fresh drop is still announced"
+    );
+
+    app.context_drop_notice = None;
+    app.last_billed_input_tokens = Some(app.effective_context_window() / 100 + 1);
+    assert_eq!(reading(&app).as_deref(), Some("1%"));
 }
 
 #[test]
@@ -891,5 +928,66 @@ fn conversation_mode_label_shows_creator_and_nothing_for_standard() {
             "{width}x{height}:\n{}",
             rows.join("\n")
         );
+    }
+}
+
+#[test]
+fn a_first_request_shows_the_whole_permission_line_while_it_runs() {
+    use crate::tui::shell_key_routing::{ShellBindingId, binding};
+    use codewhale_localization::{Locale, MessageId, tr};
+    let letters = |text: &str| {
+        text.chars()
+            .filter(|character| character.is_alphanumeric())
+            .collect::<String>()
+    };
+    for &locale in Locale::shipped() {
+        for (edits_in_place, line) in [
+            (true, MessageId::FirstPermissionAcceptEdits),
+            (false, MessageId::FirstPermissionAsk),
+        ] {
+            let line = tr(locale, line).replace(
+                "{key}",
+                binding(ShellBindingId::PermissionCycle).footer_chord,
+            );
+            for (width, request) in [80, 40]
+                .into_iter()
+                .flat_map(|width| [(width, 1), (width, 40)])
+            {
+                let mut app = frame_app();
+                app.ui_locale = locale;
+                app.guidance =
+                    crate::tui::guidance::Guidance::new(true).with_unchosen_permission(true);
+                app.footer_hint_uses.clear();
+                app.launch.saved_sessions = 0;
+                app.launch.edits_in_place = edits_in_place;
+                app.mode = codewhale_config::AppMode::Agent;
+                app.set_agent_runtime_baseline(
+                    true,
+                    false,
+                    codewhale_execpolicy::ApprovalMode::AcceptEdits,
+                );
+                app.is_loading = true;
+                app.turn_started_at = Some(Instant::now());
+                app.add_message(HistoryCell::User {
+                    content: vec!["explain this repo"; request].join("\n"),
+                });
+                app.show_pending_lesson();
+                for reply in [None, Some("Reading the project.")] {
+                    if let Some(reply) = reply {
+                        app.add_message(HistoryCell::Assistant {
+                            content: reply.to_string(),
+                            streaming: false,
+                        });
+                    }
+                    let rows = draw(&mut app, width, 24);
+                    assert_eq!(
+                        letters(&rows.concat()).matches(&letters(&line)).count(),
+                        1,
+                        "{locale:?} {width}x24, {request} lines, reply {reply:?}:\n{}",
+                        rows.join("\n")
+                    );
+                }
+            }
+        }
     }
 }

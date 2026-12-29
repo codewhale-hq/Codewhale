@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAgentEnv, safeEqual, createSession } from "@/lib/community-agent";
 import { MAINTAINER_TOKEN_UNAVAILABLE, MAX_SECRET_CHARS, maintainerTokenUsable } from "@/lib/maintainer-token";
 import { FormBodyError, readBoundedUrlEncodedForm } from "@/lib/bounded-form";
+import { isAllowedSiteOrigin } from "@/lib/same-origin";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,13 @@ function pickLocale(value: string | null | undefined): string {
 }
 
 export async function POST(req: Request) {
+  if (!isAllowedSiteOrigin(req)) {
+    return new NextResponse("Forbidden origin", {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
   const env = await getAgentEnv();
   const url = new URL(req.url);
   const localeFromQuery = pickLocale(url.searchParams.get("locale"));
@@ -22,25 +30,6 @@ export async function POST(req: Request) {
     return new NextResponse(MAINTAINER_TOKEN_UNAVAILABLE, {
       status: 503,
       headers: { "Cache-Control": "no-store" },
-    });
-  }
-
-  // One maintainer principal: key by that account, never by attacker-controlled
-  // headers or submitted tokens. The binding shares counters across isolates
-  // in a Cloudflare location. An unavailable limiter must not disable the gate.
-  try {
-    if (!env.ADMIN_LOGIN_LIMITER) throw new Error("Missing login limiter");
-    const { success } = await env.ADMIN_LOGIN_LIMITER.limit({ key: "codewhale-web:admin-login" });
-    if (!success) {
-      return new NextResponse("Too many login attempts", {
-        status: 429,
-        headers: { "Cache-Control": "no-store", "Retry-After": "60" },
-      });
-    }
-  } catch {
-    return new NextResponse("Login temporarily unavailable", {
-      status: 503,
-      headers: { "Cache-Control": "no-store", "Retry-After": "60" },
     });
   }
 
@@ -67,6 +56,21 @@ export async function POST(req: Request) {
 
   const valid = await safeEqual(submitted, env.MAINTAINER_TOKEN);
   if (!valid) {
+    try {
+      if (!env.ADMIN_LOGIN_LIMITER) throw new Error("Missing login limiter");
+      const { success } = await env.ADMIN_LOGIN_LIMITER.limit({ key: "codewhale-web:admin-login" });
+      if (!success) {
+        return new NextResponse("Too many login attempts", {
+          status: 429,
+          headers: { "Cache-Control": "no-store", "Retry-After": "60" },
+        });
+      }
+    } catch {
+      return new NextResponse("Login temporarily unavailable", {
+        status: 503,
+        headers: { "Cache-Control": "no-store", "Retry-After": "60" },
+      });
+    }
     return NextResponse.redirect(new URL(`/${locale}/admin?err=1`, req.url), {
       status: 303,
       headers: { "Cache-Control": "no-store" },

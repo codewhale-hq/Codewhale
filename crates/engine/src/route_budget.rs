@@ -78,6 +78,64 @@ fn automatic_max_output_tokens(provider: ProviderKind, reasoning_effort: Option<
     }
 }
 
+pub fn canonical_route_limits(
+    provider: ProviderKind,
+    model: &str,
+    route_limits: Option<RouteLimits>,
+) -> Option<RouteLimits> {
+    let mut limits = route_limits?;
+    let wire_model = codewhale_config::route::resolve_model(provider, model, None)
+        .ok()
+        .filter(|resolved| !resolved.is_auto)
+        .map_or_else(|| model.trim().to_string(), |resolved| resolved.wire_id);
+    let Some(transport) =
+        codewhale_config::catalog::reviewed::reviewed_transport(provider.as_str(), &wire_model)
+    else {
+        return Some(limits);
+    };
+    let reviewed = transport.limits;
+    let catalog = crate::provider_lake::bundled_catalog_offering_for_model(provider, &wire_model)
+        .and_then(|offering| offering.limit)
+        .map(|limit| RouteLimits {
+            context_tokens: limit.context.or(limit.input),
+            input_tokens: limit.input,
+            output_tokens: limit.output,
+            ..RouteLimits::default()
+        });
+    let provider_catalog = codewhale_config::catalog::bundled_models_dev_catalog()
+        .providers
+        .get(provider.as_str())
+        .and_then(|provider| provider.models.get(&wire_model))
+        .and_then(|model| model.limit.as_ref())
+        .map(|limit| RouteLimits {
+            context_tokens: limit.context.or(limit.input),
+            input_tokens: limit.input,
+            output_tokens: limit.output,
+            ..RouteLimits::default()
+        });
+    let matches_catalog = |value: Option<u64>, pick: fn(&RouteLimits) -> Option<u64>| {
+        value.is_some()
+            && (value == catalog.as_ref().and_then(pick)
+                || value == provider_catalog.as_ref().and_then(pick))
+    };
+    if reviewed.context_tokens.is_some()
+        && matches_catalog(limits.context_tokens, |limits| limits.context_tokens)
+    {
+        limits.context_tokens = reviewed.context_tokens;
+    }
+    if reviewed.input_tokens.is_some()
+        && matches_catalog(limits.input_tokens, |limits| limits.input_tokens)
+    {
+        limits.input_tokens = reviewed.input_tokens;
+    }
+    if reviewed.output_tokens.is_some()
+        && matches_catalog(limits.output_tokens, |limits| limits.output_tokens)
+    {
+        limits.output_tokens = reviewed.output_tokens;
+    }
+    Some(limits)
+}
+
 /// Context window for a resolved runtime route.
 ///
 /// Route/offering facts win when known; otherwise this falls back to the
@@ -89,7 +147,7 @@ pub fn route_context_window_tokens(
     model: &str,
     route_limits: Option<RouteLimits>,
 ) -> u32 {
-    route_limits
+    canonical_route_limits(provider, model, route_limits)
         .and_then(|limits| limits.context_tokens)
         .and_then(|tokens| u32::try_from(tokens).ok())
         .filter(|tokens| *tokens > 0)
@@ -390,6 +448,7 @@ fn effective_max_output_tokens_for_route_with_cap(
     effective_window: Option<u32>,
     automatic_cap: u32,
 ) -> u32 {
+    let route_limits = canonical_route_limits(provider, model, route_limits);
     let window = effective_window
         .filter(|tokens| *tokens > 0)
         .unwrap_or_else(|| route_context_window_tokens(provider, model, route_limits));
@@ -538,6 +597,23 @@ pub fn route_output_reservation_with_window(
     route_limits: Option<RouteLimits>,
     effective_window: Option<u32>,
 ) -> u32 {
+    route_output_reservation_for_effort_with_window(
+        provider,
+        model,
+        route_limits,
+        effective_window,
+        None,
+    )
+}
+
+pub fn route_output_reservation_for_effort_with_window(
+    provider: ProviderKind,
+    model: &str,
+    route_limits: Option<RouteLimits>,
+    effective_window: Option<u32>,
+    reasoning_effort: Option<&str>,
+) -> u32 {
+    let route_limits = canonical_route_limits(provider, model, route_limits);
     // Use exactly the value that can reach the wire on every window size,
     // except on a route whose published output limit is more than half its
     // window: there the limit is the shared window itself, so a quarter of the
@@ -556,7 +632,7 @@ pub fn route_output_reservation_with_window(
         model,
         route_limits,
         Some(window),
-        API_MAX_OUTPUT_TOKENS,
+        automatic_max_output_tokens(provider, reasoning_effort),
     );
     if shares_context_window(route_limits, window) {
         ceiling.min((window / 4).clamp(1, UNCATALOGUED_COMPAT_MAX_OUTPUT_TOKENS))
@@ -581,6 +657,7 @@ pub fn route_admission_input_ceiling_with_window(
     route_limits: Option<RouteLimits>,
     effective_window: Option<u32>,
 ) -> Option<u64> {
+    let route_limits = canonical_route_limits(provider, model, route_limits);
     let window = effective_window
         .filter(|tokens| *tokens > 0)
         .unwrap_or_else(|| route_context_window_tokens(provider, model, route_limits));
@@ -621,6 +698,7 @@ pub fn request_output_cap_for_input_with_window(
     ceiling: u32,
     estimated_input_tokens: u64,
 ) -> Option<u32> {
+    let route_limits = canonical_route_limits(provider, model, route_limits);
     let window = effective_window
         .filter(|tokens| *tokens > 0)
         .unwrap_or_else(|| route_context_window_tokens(provider, model, route_limits));
@@ -645,6 +723,31 @@ pub fn route_context_budget(
     route_context_budget_with_window(provider, model, route_limits, None, input_tokens)
 }
 
+pub fn summary_output_bounds_with_window(
+    provider: ProviderKind,
+    model: &str,
+    route_limits: Option<RouteLimits>,
+    effective_window: Option<u32>,
+    reasoning_effort: Option<&str>,
+) -> (u32, u32) {
+    let ceiling = effective_max_output_tokens_for_turn_with_window(
+        provider,
+        model,
+        route_limits,
+        effective_window,
+        None,
+        reasoning_effort,
+    );
+    let reservation = route_output_reservation_for_effort_with_window(
+        provider,
+        model,
+        route_limits,
+        effective_window,
+        reasoning_effort,
+    );
+    (ceiling, reservation.min(ceiling) / 2)
+}
+
 pub fn route_context_budget_with_window(
     provider: ProviderKind,
     model: &str,
@@ -652,11 +755,35 @@ pub fn route_context_budget_with_window(
     effective_window: Option<u32>,
     input_tokens: usize,
 ) -> Option<ContextBudget> {
+    route_context_budget_for_effort_with_window(
+        provider,
+        model,
+        route_limits,
+        effective_window,
+        input_tokens,
+        None,
+    )
+}
+
+pub fn route_context_budget_for_effort_with_window(
+    provider: ProviderKind,
+    model: &str,
+    route_limits: Option<RouteLimits>,
+    effective_window: Option<u32>,
+    input_tokens: usize,
+    reasoning_effort: Option<&str>,
+) -> Option<ContextBudget> {
+    let route_limits = canonical_route_limits(provider, model, route_limits);
     let window = effective_window
         .filter(|tokens| *tokens > 0)
         .unwrap_or_else(|| route_context_window_tokens(provider, model, route_limits));
-    let output_cap =
-        route_output_reservation_with_window(provider, model, route_limits, Some(window));
+    let output_cap = route_output_reservation_for_effort_with_window(
+        provider,
+        model,
+        route_limits,
+        Some(window),
+        reasoning_effort,
+    );
     Some(ContextBudget::new_with_input_limit(
         u64::from(window),
         u64::try_from(input_tokens).ok()?,
@@ -689,11 +816,36 @@ pub fn compaction_threshold_for_route_at_percent_with_window(
     effective_window: Option<u32>,
     percent: f64,
 ) -> usize {
-    route_context_budget_with_window(provider, model, route_limits, effective_window, 0)
-        .and_then(|budget| {
-            usize::try_from(budget.compaction_trigger_for_percent(percent.clamp(10.0, 100.0))).ok()
-        })
-        .unwrap_or(DEFAULT_COMPACTION_TOKEN_THRESHOLD)
+    compaction_threshold_for_route_at_percent_with_effort_window(
+        provider,
+        model,
+        route_limits,
+        effective_window,
+        percent,
+        None,
+    )
+}
+
+pub fn compaction_threshold_for_route_at_percent_with_effort_window(
+    provider: ProviderKind,
+    model: &str,
+    route_limits: Option<RouteLimits>,
+    effective_window: Option<u32>,
+    percent: f64,
+    reasoning_effort: Option<&str>,
+) -> usize {
+    route_context_budget_for_effort_with_window(
+        provider,
+        model,
+        route_limits,
+        effective_window,
+        0,
+        reasoning_effort,
+    )
+    .and_then(|budget| {
+        usize::try_from(budget.compaction_trigger_for_percent(percent.clamp(10.0, 100.0))).ok()
+    })
+    .unwrap_or(DEFAULT_COMPACTION_TOKEN_THRESHOLD)
 }
 
 #[must_use]
@@ -1766,5 +1918,127 @@ mod tests {
         assert_eq!(review_visible_text_reserve_percent(unknown), 25);
         assert_eq!(review_visible_text_reserve_tokens(unknown, 65_536), 16_384);
         assert_eq!(review_visible_text_reserve_tokens(unknown, 0), 0);
+    }
+
+    #[test]
+    fn deepseek_max_effort_uses_one_ceiling_for_turn_cap_and_reservation() {
+        let _lock = crate::test_support::lock_test_env();
+        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
+        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
+        let limits = RouteLimits {
+            context_tokens: Some(1_000_000),
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            effective_max_output_tokens_for_turn_with_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(limits),
+                Some(1_000_000),
+                None,
+                Some("max"),
+            ),
+            131_072
+        );
+        assert_eq!(
+            effective_max_output_tokens_for_turn_with_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(limits),
+                Some(1_000_000),
+                None,
+                Some("high"),
+            ),
+            65_536
+        );
+        assert_eq!(
+            route_output_reservation_for_effort_with_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(limits),
+                Some(1_000_000),
+                Some("max"),
+            ),
+            131_072
+        );
+        assert_eq!(
+            route_output_reservation_for_effort_with_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(limits),
+                Some(1_000_000),
+                None,
+            ),
+            65_536
+        );
+        let (ceiling, floor) = summary_output_bounds_with_window(
+            ProviderKind::Deepseek,
+            "deepseek-v4-pro",
+            Some(limits),
+            Some(1_000_000),
+            Some("max"),
+        );
+        assert_eq!((ceiling, floor), (131_072, 65_536));
+        let narrow = RouteLimits {
+            context_tokens: Some(300_000),
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            compaction_threshold_for_route_at_percent_with_effort_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(narrow),
+                Some(300_000),
+                80.0,
+                Some("max"),
+            ),
+            167_904
+        );
+        assert_eq!(
+            compaction_threshold_for_route_at_percent_with_effort_window(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(narrow),
+                Some(300_000),
+                80.0,
+                None,
+            ),
+            233_440
+        );
+    }
+
+    #[test]
+    fn reviewed_transport_window_removes_catalog_drift_but_keeps_explicit_overrides() {
+        let _lock = crate::test_support::lock_test_env();
+        let catalog_limits = RouteLimits {
+            context_tokens: Some(1_048_576),
+            output_tokens: Some(393_216),
+            ..RouteLimits::default()
+        };
+        let explicit = RouteLimits {
+            context_tokens: Some(500_000),
+            output_tokens: Some(393_216),
+            ..RouteLimits::default()
+        };
+        assert_eq!(
+            route_context_window_tokens(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(catalog_limits),
+            ),
+            1_000_000
+        );
+        assert_eq!(
+            route_context_window_tokens(ProviderKind::Deepseek, "deepseek-v4-pro", Some(explicit),),
+            500_000
+        );
+        assert_eq!(
+            effective_max_output_tokens_for_route(
+                ProviderKind::Deepseek,
+                "deepseek-v4-pro",
+                Some(catalog_limits),
+            ),
+            65_536
+        );
     }
 }

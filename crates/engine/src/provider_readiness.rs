@@ -29,19 +29,93 @@ pub fn has_api_key(config: &Config) -> bool {
         .is_ok_and(|identity| has_api_key_for(config, &identity))
 }
 
-/// Check whether the given provider has any usable API key — via env var,
-/// provider/root config. Used by the `/provider` picker to decide whether to
-/// prompt for a key inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderCredentialStatus {
+    pub present: bool,
+    pub source: Option<codewhale_runtime::credentials::CredentialSource>,
+}
+
+impl ProviderCredentialStatus {
+    #[must_use]
+    pub fn source_label(&self) -> Option<String> {
+        self.source.as_ref().map(|source| match source {
+            codewhale_runtime::credentials::CredentialSource::ExternalGrant { cli, .. } => {
+                format!("{cli} credentials")
+            }
+            source => source.label().into_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn route_label(&self) -> &'static str {
+        if !self.present {
+            return "missing";
+        }
+        match self.source {
+            Some(codewhale_runtime::credentials::CredentialSource::CliOverride) => "cli",
+            Some(codewhale_runtime::credentials::CredentialSource::ProviderConfigApiKey {
+                ..
+            }) => "config",
+            Some(codewhale_runtime::credentials::CredentialSource::ProviderConfigEnv {
+                ..
+            })
+            | Some(codewhale_runtime::credentials::CredentialSource::AmbientEnv { .. }) => "env",
+            Some(codewhale_runtime::credentials::CredentialSource::SecretStore { .. }) => "store",
+            Some(codewhale_runtime::credentials::CredentialSource::ExternalGrant { .. })
+            | Some(codewhale_runtime::credentials::CredentialSource::OAuth { .. }) => "oauth",
+            Some(codewhale_runtime::credentials::CredentialSource::AuthModeNone)
+            | Some(codewhale_runtime::credentials::CredentialSource::KeylessRoute { .. }) => {
+                "no-auth"
+            }
+            Some(codewhale_runtime::credentials::CredentialSource::UserGlobalConfig)
+            | Some(codewhale_runtime::credentials::CredentialSource::SessionKey)
+            | Some(codewhale_runtime::credentials::CredentialSource::AccountSession) => "account",
+            Some(codewhale_runtime::credentials::CredentialSource::ClaudeOrgLink) => "config",
+            Some(codewhale_runtime::credentials::CredentialSource::Missing { .. }) | None => {
+                "missing"
+            }
+        }
+    }
+}
+
 #[must_use]
-pub fn has_api_key_for(config: &Config, identity: &ProviderIdentity) -> bool {
+pub fn provider_credential_status(
+    config: &Config,
+    identity: &ProviderIdentity,
+) -> ProviderCredentialStatus {
     if identity.provider == ProviderKind::Custom
         && config
             .provider_config_for(identity)
             .is_some_and(|entry| entry.oauth.is_some())
     {
-        return credential_state_for_provider(config, identity) == CredentialState::Saved;
+        return if credential_state_for_provider(config, identity) == CredentialState::Saved {
+            ProviderCredentialStatus {
+                present: true,
+                source: Some(codewhale_runtime::credentials::CredentialSource::OAuth {
+                    flow: "Plugin".to_string(),
+                    account: None,
+                }),
+            }
+        } else {
+            ProviderCredentialStatus {
+                present: false,
+                source: None,
+            }
+        };
     }
-    resolve_credential_source(config, identity).is_present()
+    let resolution = resolve_credential_source(config, identity);
+    ProviderCredentialStatus {
+        present: resolution.is_present(),
+        source: resolution.is_present().then_some(resolution.source),
+    }
+}
+
+/// Check whether the given provider has any usable API key — via env var,
+/// provider/root config. Used by the `/provider` picker to decide whether to
+/// prompt for a key inline.
+#[must_use]
+pub fn has_api_key_for(config: &Config, identity: &ProviderIdentity) -> bool {
+    provider_credential_status(config, identity).present
 }
 
 /// Convenience wrapper around [`provider_is_configured`] for callers that
@@ -794,6 +868,28 @@ impl ProviderReadinessSnapshot {
         let mut route = route_identity_for_model(config, identity, model);
         route.credential_generation = Some(generation);
         self.replace(route, LastProviderCheck::ModelsEndpointPassed);
+    }
+
+    pub fn record_server_reached(
+        &mut self,
+        config: &codewhale_runtime::config::Config,
+        identity: &ProviderIdentity,
+        model: &str,
+        generation: codewhale_config::credentials::CredentialGeneration,
+    ) {
+        let mut route = route_identity_for_model(config, identity, model);
+        route.credential_generation = Some(generation);
+        self.checks.retain(|(candidate, check)| {
+            candidate != &route
+                || !matches!(
+                    check,
+                    LastProviderCheck::Failed { category, .. }
+                        if !matches!(
+                            category,
+                            ErrorCategory::Authentication | ErrorCategory::Authorization
+                        )
+                )
+        });
     }
 
     pub fn record_failure(

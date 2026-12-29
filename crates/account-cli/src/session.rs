@@ -65,7 +65,7 @@ pub struct AccountModels {
 #[derive(Clone)]
 pub struct AccountClient {
     pub(crate) transport: ReqwestTransport,
-    store: AccountSessionStore,
+    pub(super) store: AccountSessionStore,
     pub(super) profile: String,
     pub(crate) api_base: String,
 }

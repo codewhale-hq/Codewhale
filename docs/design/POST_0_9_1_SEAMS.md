@@ -10,8 +10,8 @@ monoliths without necessity):
 | System | Module |
 |--------|--------|
 | Ambient ocean life | `tui/ambient_life.rs` |
-| Hot tail | `tui/hot_tail.rs` |
-| Hover aura | `tui/hover_hit.rs` + `tui/hover_layer.rs` |
+| Hot tail | `crates/tui-support/src/hot_tail.rs` |
+| Hover aura | `crates/tui-support/src/hover_hit.rs` + `crates/tui-support/src/hover_layer.rs` |
 | Git status cache | `tui/git_status.rs` |
 | Worktree manager UI | `tui/worktree_manager.rs` |
 | Phase rail | `tui/phase_strip.rs` |

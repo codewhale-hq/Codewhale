@@ -16,6 +16,8 @@
 //! kind boundary and account-roster exclusion, so they are left untouched and
 //! replaced only by a newly authenticated refresh into this store.
 
+mod normalize;
+use normalize::normalize_provider_catalog_offerings;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;
@@ -1186,43 +1188,6 @@ fn normalize_google_wire_model_id(wire_model_id: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn normalize_provider_catalog_offerings(
-    kind: ProviderKind,
-    fingerprint: &str,
-    offerings: &mut Vec<codewhale_config::catalog::CatalogOffering>,
-) {
-    if kind == ProviderKind::Openrouter
-        && fingerprint
-            == base_url_fingerprint(
-                codewhale_config::descriptors::defaults::DEFAULT_OPENROUTER_BASE_URL,
-            )
-    {
-        for row in offerings {
-            if row.provider == kind.as_str()
-                && row.wire_model_id == "deepseek/deepseek-v4.1-flash-1214"
-                && row.cost_source.is_none()
-            {
-                row.cost = Some(Default::default());
-            }
-        }
-        return;
-    }
-    if kind != ProviderKind::Google
-        || !codewhale_config::provider_published_pricing_base_urls(kind)
-            .iter()
-            .any(|url| base_url_fingerprint(url) == fingerprint)
-    {
-        return;
-    }
-    let mut seen = std::collections::HashSet::with_capacity(offerings.len());
-    offerings.retain_mut(|row| {
-        if let Some(bare) = normalize_google_wire_model_id(&row.wire_model_id) {
-            row.wire_model_id = bare.to_string();
-        }
-        seen.insert(row.wire_model_id.clone())
-    });
 }
 
 fn provider_cost_source_allowed(row: &codewhale_config::catalog::CatalogOffering) -> bool {
@@ -2595,6 +2560,22 @@ mod tests {
                 .rate_withheld
         );
         assert_eq!(rows[1].cost.as_ref().unwrap().input, Some(0.15));
+        for row in &mut rows {
+            row.limit = Some(codewhale_config::models_dev::ModelsDevLimit {
+                context: Some(131_072),
+                input: Some(131_072),
+                output: Some(4096),
+            });
+        }
+        normalize_provider_catalog_offerings(kind, &fp, &mut rows);
+        assert!(
+            rows[0].limit.is_none(),
+            "a cached one-provider cap is dropped"
+        );
+        assert_eq!(
+            rows[1].limit.as_ref().and_then(|limit| limit.output),
+            Some(4096)
+        );
     }
 
     #[test]

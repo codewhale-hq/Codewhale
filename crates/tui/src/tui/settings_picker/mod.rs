@@ -30,9 +30,8 @@
 //!
 //! See `docs/design/SETTINGS_PICKER_FRAMEWORK.md` for the short integration note.
 
-pub mod controller;
+pub use codewhale_tui_support::settings_picker::{controller, option};
 pub mod layout;
-pub mod option;
 
 pub use controller::{PickerNavResult, SettingsPickerController};
 pub use layout::SettingsPickerLayout;

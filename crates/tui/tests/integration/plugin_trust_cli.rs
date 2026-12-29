@@ -40,7 +40,7 @@ impl Fixture {
 
     fn run_in(&self, workspace: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut command = Command::new(crate::binary::codewhale());
-        command.env_clear();
+        command.env_clear().env("CODEWHALE_TELEMETRY", "0");
         for key in [
             "PATH",
             "TMPDIR",
@@ -365,7 +365,7 @@ fn a_prompt_answered_in_a_pseudo_terminal_is_the_agents_when_marked() {
         ]
         .join(" ");
         let mut command = Command::new("script");
-        command.env_clear();
+        command.env_clear().env("CODEWHALE_TELEMETRY", "0");
         for key in ["PATH", "TMPDIR", "LANG", "LC_ALL"] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);

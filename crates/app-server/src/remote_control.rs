@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -22,18 +23,28 @@ use tokio::sync::mpsc;
 use codewhale_models::{ContentBlock, Message};
 
 use crate::runtime_chat_relay::{
-    RuntimeChatControlScope, RuntimeChatProjection, RuntimeChatPrompt, RuntimeChatRelayHost,
+    RelayJournalBudget, RelayJournalUsage, RuntimeChatControlScope, RuntimeChatProjection,
+    RuntimeChatPrompt, RuntimeChatRelayHost, clamp_runtime_chat_envelope,
 };
 use codewhale_engine::{
     core::events::{Event as EngineEvent, TurnOutcomeStatus},
     git_status::normalize_observed_git_repo,
 };
 
+mod commands;
+mod control_read;
+use commands::{parse_remote_command, refuse_command, refuse_run, refuse_waiting_commands};
+use control_read::{ControlPage, ControlRead};
+pub mod computer;
 mod runner_account;
-use runner_account::{Binding, enroll_device};
+use runner_account::{Binding, delete_persisted_enrollment, enroll_device};
+#[cfg(test)]
+use runner_account::{load_persisted_enrollment, save_persisted_enrollment};
+pub mod threads;
+pub use threads::RemoteHost;
 
 const PRODUCTION_CONTROL_PLANE: &str = "https://api.codewhale.net/";
-const ENROLLMENT_SECRET_SLOT: &str = "cwc-remote-control-enrollment-v1";
+
 /// Machine-stable device identity. It outlives individual enrollments so the
 /// control plane can fold every folder enrolled from this terminal into one
 /// computer instead of one row per `/rc`.
@@ -54,6 +65,7 @@ const MIN_TRUNCATED_MESSAGE_CHARS: usize = 32;
 const MAX_REMOTE_ERROR_MESSAGE_BYTES: usize = 4 * 1024;
 const RUNTIME_UPLOAD_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const RUNTIME_UPLOAD_MAX_BACKOFF: Duration = Duration::from_secs(5);
+const RUNTIME_UPLOAD_MAX_REQUESTED_WAIT: Duration = Duration::from_secs(60);
 const RUNTIME_CHAT_RELAY_PROTOCOL: &str = "codewhale.runtime-chat-relay.v1";
 const RUNTIME_CHAT_CATALOG_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
 const CAPABILITIES: &[&str] = &["evidence-ledger", "fim", "git", "shell"];
@@ -134,6 +146,13 @@ fn runtime_envelope_event(envelope: &Value) -> Option<&str> {
     envelope.get("event").and_then(Value::as_str)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueEnvelopeOutcome {
+    Queued,
+    OrdinaryBackpressure,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteControlAction {
     Start,
@@ -155,11 +174,16 @@ pub struct RemoteStart {
     /// is a Git checkout. This is a display receipt, never a path or GitHub App
     /// grant.
     pub git_remote: Option<String>,
+    pub host: RemoteHost,
 }
 
 #[derive(Debug, Clone)]
 pub enum RemoteEvent {
     Notice(String),
+    Authorize {
+        url: String,
+        code: String,
+    },
     Connected {
         account_ref: String,
         runner_id: String,
@@ -288,6 +312,7 @@ struct PendingRuntimeChatConfiguration {
 
 #[derive(Debug, Default)]
 struct RuntimeTransportOutbox {
+    in_flight: Option<(String, u64, u64)>,
     events: BTreeMap<(String, u64), Value>,
 }
 
@@ -302,6 +327,7 @@ struct PendingRuntimeEnvelope {
     encoded_len: usize,
     integrity: bool,
     handed_off: bool,
+    persisted: bool,
 }
 
 /// Crash-recoverable journal of unacknowledged runtime envelopes.
@@ -711,7 +737,7 @@ impl RuntimeEventJournal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RuntimePostOutcome {
     Accepted(u64),
-    Retryable,
+    Retryable(Option<Duration>),
     AccessTokenExpired,
 }
 
@@ -719,7 +745,7 @@ enum RuntimePostOutcome {
 enum RuntimeFlushOutcome {
     Idle,
     Accepted { run_id: String, cursor: u64 },
-    Retryable,
+    Retryable(Option<Duration>),
     AccessTokenExpired,
 }
 
@@ -858,10 +884,11 @@ pub struct RemoteControlController {
     event_rx: Option<mpsc::UnboundedReceiver<RemoteEvent>>,
     worker: Option<tokio::task::JoinHandle<()>>,
     applying_remote_command: bool,
+    carried_turn: Option<String>,
     ownership_blocked_until: Option<Instant>,
     journal: Option<RuntimeEventJournal>,
     /// At most one deferred (unsent, still coalescible) delta seq per run.
-    deferred_delta: HashMap<String, u64>,
+    deferred_delta: HashMap<String, (u64, Instant)>,
     /// Runs whose deltas were shed under pressure; truth is restored with a
     /// bounded snapshot at the next terminal boundary.
     resync_required: HashSet<String>,
@@ -870,8 +897,7 @@ pub struct RemoteControlController {
     resync_ready: Vec<String>,
     pending_event_count: usize,
     pending_encoded_bytes: usize,
-    /// Separate native Runtime host for account Chat. It is configured by the
-    /// TUI composition root and never points at the current interactive turn.
+    journal_usage: Arc<RelayJournalUsage>,
     runtime_chat: Option<RuntimeChatRelayHost>,
     /// A same-scope reconnect may need the old immutable host long enough to
     /// drain terminal/catalog rows behind the server cursor. New prompts stay
@@ -881,6 +907,19 @@ pub struct RemoteControlController {
     runtime_chat_refresh_release_requested: bool,
     runtime_chat_attachment: Option<RemoteAttachment>,
     uploaded_runtime_catalog_receipt: HashMap<String, String>,
+    deferred_runtime_catalog: bool,
+    deferred_initial_snapshot: Option<(String, Value)>,
+    deferred_classic_lease_recovery: bool,
+    deferred_classic_terminal: Option<DeferredClassicTerminal>,
+    deferred_resync_snapshot: Option<(String, Value)>,
+    recovered_pending_floor: HashMap<String, u64>,
+}
+
+#[derive(Clone)]
+struct DeferredClassicTerminal {
+    run_id: String,
+    turn_id: String,
+    pending_envelopes: Vec<(&'static str, Option<String>, Value)>,
 }
 
 impl Default for RemoteControlController {
@@ -912,11 +951,19 @@ impl Default for RemoteControlController {
             resync_ready: Vec::new(),
             pending_event_count: 0,
             pending_encoded_bytes: 0,
+            journal_usage: Arc::new(RelayJournalUsage::new()),
             runtime_chat: None,
             pending_runtime_chat_configuration: None,
             runtime_chat_refresh_release_requested: false,
             runtime_chat_attachment: None,
             uploaded_runtime_catalog_receipt: HashMap::new(),
+            carried_turn: None,
+            deferred_runtime_catalog: false,
+            deferred_initial_snapshot: None,
+            deferred_classic_lease_recovery: false,
+            deferred_classic_terminal: None,
+            deferred_resync_snapshot: None,
+            recovered_pending_floor: HashMap::new(),
         }
     }
 }
@@ -1093,7 +1140,12 @@ impl RemoteControlController {
                 );
             }
         }
-        if self.has_unacknowledged_integrity_events() {
+        let cold_same_scope = self.runtime_chat.is_none()
+            && self.journal.as_ref().is_some_and(|j| {
+                j.scope_tag
+                    == runtime_journal_scope_tag(&requested.target_ref, &requested.session_id)
+            });
+        if self.has_unacknowledged_integrity_events() && !cold_same_scope {
             return Err(
                 "The current remote-control session still has unacknowledged terminal events; reconnect it before opening another session."
                     .to_string(),
@@ -1118,6 +1170,7 @@ impl RemoteControlController {
             requested.session_id,
         )?;
         self.runtime_chat = Some(host);
+        self.sync_runtime_chat_journaled_sources();
         self.pending_runtime_chat_configuration = None;
         self.runtime_chat_refresh_release_requested = false;
         self.uploaded_runtime_catalog_receipt.clear();
@@ -1271,9 +1324,23 @@ impl RemoteControlController {
                     .to_string(),
             );
         }
-        if self.active_run.is_some() || self.pending_local_turn_run.is_some() {
+        if self.deferred_classic_terminal.is_none()
+            && (self.active_run.is_some() || self.pending_local_turn_run.is_some())
+        {
             return Err(
                 "The local Work turn is still running; wait for its terminal receipt before reconnecting remote control."
+                    .to_string(),
+            );
+        }
+        if self.deferred_classic_terminal.is_some()
+            && !self.journal.as_ref().is_some_and(|journal| {
+                journal.scope_tag == runtime_journal_scope_tag(&start.target_ref, &start.session_id)
+            })
+            && (self.journal.is_some()
+                || self.target_ref.as_deref() != Some(start.target_ref.as_str()))
+        {
+            return Err(
+                "The previous session still has unacknowledged terminal events; reconnect that exact session first."
                     .to_string(),
             );
         }
@@ -1326,17 +1393,21 @@ impl RemoteControlController {
         self.attached_workspace_id = None;
         self.runtime_chat_attachment = None;
         self.uploaded_runtime_catalog_receipt.clear();
-        self.active_run = None;
-        self.pending_local_turn_run = None;
+        if self.deferred_classic_terminal.is_none() {
+            self.active_run = None;
+            self.pending_local_turn_run = None;
+        }
         self.worker_tx = Some(worker_tx);
         self.event_rx = Some(event_rx);
         let runtime_chat = self.runtime_chat.clone();
+        let journal_usage = Arc::clone(&self.journal_usage);
         let runtime = runtime.unwrap_or_else(tokio::runtime::Handle::current);
         self.worker = Some(runtime.spawn(async move {
             let mut phase = RelayPhase::Enrolling;
             if let Err(error) = relay_worker(
                 start,
                 runtime_chat,
+                journal_usage,
                 worker_rx,
                 event_tx.clone(),
                 &mut phase,
@@ -1371,17 +1442,24 @@ impl RemoteControlController {
     }
 
     fn recover_classic_lease_before_worker(&mut self) -> Result<(), String> {
+        if self.deferred_classic_terminal.is_some() {
+            return Ok(());
+        }
         let Some(lease) = self
             .journal
             .as_ref()
             .and_then(RuntimeEventJournal::classic_lease)
         else {
+            self.deferred_classic_lease_recovery = false;
             return Ok(());
         };
         self.event_seq
             .entry(lease.run_id.clone())
             .and_modify(|known| *known = (*known).max(lease.seq_floor))
             .or_insert(lease.seq_floor);
+        if self.carried_turn.is_some() {
+            return Ok(());
+        }
         let recovery_turn_id = lease
             .turn_id
             .clone()
@@ -1412,6 +1490,13 @@ impl RemoteControlController {
                     }
                 }),
             );
+            let encoded_len = serde_json::to_vec(&envelope)
+                .map(|body| body.len())
+                .unwrap_or(usize::MAX);
+            if self.has_other_run_backlog_blocking(&lease.run_id, encoded_len) {
+                self.deferred_classic_lease_recovery = true;
+                return Ok(());
+            }
             if !self.queue_runtime_envelope(&lease.run_id, envelope) {
                 return Err(
                     "Remote control could not recover its interrupted account turn.".to_string(),
@@ -1422,6 +1507,7 @@ impl RemoteControlController {
             .as_ref()
             .ok_or_else(|| "Remote control lost its delivery journal during recovery.".to_string())?
             .set_classic_lease(None, &self.pending_runtime_events)?;
+        self.deferred_classic_lease_recovery = false;
         Ok(())
     }
 
@@ -1544,9 +1630,9 @@ impl RemoteControlController {
                     .to_string();
             self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
         } else if self.status == Status::Connected {
-            // Hand every deferred delta to the transport first so the worker's
-            // pre-heartbeat drain covers the complete unacknowledged set.
-            self.hand_off_all_deferred();
+            for run_id in self.deferred_delta.keys().cloned().collect::<Vec<_>>() {
+                self.hand_off_deferred(&run_id);
+            }
             let queued = self
                 .worker_tx
                 .as_ref()
@@ -1611,11 +1697,12 @@ impl RemoteControlController {
     }
 
     fn has_pending_control_poll(&self) -> bool {
-        !self.deferred_delta.is_empty()
-            || self
-                .event_rx
-                .as_ref()
-                .is_some_and(|events| !events.is_empty())
+        self.deferred_delta.iter().any(|(r, (_, s))| {
+            !self.has_in_flight_upload(r) || s.elapsed() >= Duration::from_millis(250)
+        }) || self
+            .event_rx
+            .as_ref()
+            .is_some_and(|events| !events.is_empty())
             || (self.status == Status::Failed
                 && self
                     .ownership_blocked_until
@@ -1644,9 +1731,7 @@ impl RemoteControlController {
     }
 
     pub fn try_next_event(&mut self) -> Option<RemoteEvent> {
-        // Coalescing ends at the next UI poll: hand any deferred delta to the
-        // transport so live viewers never wait more than one tick.
-        self.hand_off_all_deferred();
+        self.hand_off_idle_deferred();
         if self.status == Status::Failed
             && self
                 .ownership_blocked_until
@@ -1712,20 +1797,28 @@ impl RemoteControlController {
                 {
                     return Some(self.quarantine_rejected_authority(error));
                 }
+                self.status = Status::Connected;
+                self.status_detail = "web mirror connected".to_string();
+                self.ownership_blocked_until = None;
                 self.apply_attachment(attachment);
-                if self.pending_runtime_chat_configuration.is_none()
+                self.links = links.clone();
+                // Journal recovery may hold unacknowledged envelopes for runs
+                // beyond this attachment; resend every pending run now.
+                self.flush_all_pending();
+                self.retry_deferred_classic_terminal();
+                if self.status != Status::Failed
+                    && self.deferred_classic_lease_recovery
+                    && let Err(error) = self.recover_classic_lease_before_worker()
+                {
+                    return Some(self.quarantine_rejected_authority(error));
+                }
+                if self.status != Status::Failed
+                    && self.pending_runtime_chat_configuration.is_none()
                     && self.runtime_chat.is_some()
                     && let Err(error) = self.upload_runtime_chat_catalog(attachment)
                 {
                     return Some(self.quarantine_rejected_authority(error));
                 }
-                self.links = links.clone();
-                // Journal recovery may hold unacknowledged envelopes for runs
-                // beyond this attachment; resend every pending run now.
-                self.flush_all_pending();
-                self.status = Status::Connected;
-                self.status_detail = "web mirror connected".to_string();
-                self.ownership_blocked_until = None;
                 self.account_ref = Some(account_ref.clone());
                 self.target_ref = Some(target_ref.clone());
                 if let Err(error) = self.schedule_runtime_chat_refresh_if_ready() {
@@ -1749,7 +1842,15 @@ impl RemoteControlController {
                     return Some(self.quarantine_rejected_authority(error));
                 }
                 self.apply_attachment(attachment);
-                if self.pending_runtime_chat_configuration.is_none()
+                self.retry_deferred_classic_terminal();
+                if self.status != Status::Failed
+                    && self.deferred_classic_lease_recovery
+                    && let Err(error) = self.recover_classic_lease_before_worker()
+                {
+                    return Some(self.quarantine_rejected_authority(error));
+                }
+                if self.status != Status::Failed
+                    && self.pending_runtime_chat_configuration.is_none()
                     && self.runtime_chat.is_some()
                     && let Err(error) = self.upload_runtime_chat_catalog(attachment)
                 {
@@ -1764,6 +1865,31 @@ impl RemoteControlController {
             }
             RemoteEvent::RuntimeCursor { run_id, cursor } => {
                 self.reconcile_runtime_cursor(run_id, *cursor);
+                self.retry_deferred_classic_terminal();
+                if self.status != Status::Failed
+                    && self.deferred_classic_lease_recovery
+                    && let Err(error) = self.recover_classic_lease_before_worker()
+                {
+                    return Some(self.quarantine_rejected_authority(error));
+                }
+                if self.status != Status::Failed
+                    && self.deferred_runtime_catalog
+                    && self.pending_runtime_chat_configuration.is_none()
+                    && self.runtime_chat.is_some()
+                    && let Some(attachment) = self.runtime_chat_attachment.clone()
+                    && let Err(error) = self.upload_runtime_chat_catalog(&attachment)
+                {
+                    return Some(self.quarantine_rejected_authority(error));
+                }
+                if self.status != Status::Failed
+                    && let Some((snap_run, mut snap_env)) = self.deferred_initial_snapshot.take()
+                    && self.attached_run_id.as_deref() == Some(snap_run.as_str())
+                    && !self.uploaded_snapshots.contains(&snap_run)
+                {
+                    let seq = self.next_runtime_seq(&snap_run);
+                    snap_env["seq"] = json!(seq);
+                    self.try_queue_initial_snapshot(&snap_run, snap_env);
+                }
                 if let Err(error) = self.schedule_runtime_chat_refresh_if_ready() {
                     return Some(self.quarantine_rejected_authority(error));
                 }
@@ -1839,6 +1965,7 @@ impl RemoteControlController {
                 }
             }
             RemoteEvent::Notice(_)
+            | RemoteEvent::Authorize { .. }
             | RemoteEvent::Command { .. }
             | RemoteEvent::OwnershipRestored { .. } => {}
         }
@@ -1975,10 +2102,14 @@ impl RemoteControlController {
     }
 
     fn settle_pending_approval(&mut self, tool_id: &str, decision: &str, decided_by: &str) -> bool {
-        let gate = projected_approval_id(tool_id);
-        if self.pending_approvals.remove(&gate).is_none() {
+        let Some(gate) = self
+            .pending_approvals
+            .iter()
+            .find_map(|(id, entry)| (entry.tool_id == tool_id).then(|| id.clone()))
+        else {
             return false;
-        }
+        };
+        self.pending_approvals.remove(&gate);
         if let Some(active) = self.active_run.clone() {
             self.upload_envelope(
                 &active.run_id,
@@ -2076,6 +2207,15 @@ impl RemoteControlController {
             RemoteCommand::RuntimeChatPrompt(_) if self.has_unacknowledged_integrity_events() => {
                 return Err(
                     "Wait for the current Runtime Chat catalog or terminal event to be acknowledged before starting another turn."
+                        .to_string(),
+                );
+            }
+            RemoteCommand::Prompt { .. }
+                if self.deferred_classic_lease_recovery
+                    || self.deferred_classic_terminal.is_some() =>
+            {
+                return Err(
+                    "Wait for the previous interrupted Work turn to finish recovering before starting another turn."
                         .to_string(),
                 );
             }
@@ -2203,15 +2343,16 @@ impl RemoteControlController {
     /// an existing binding is never replaced and no runtime envelope is
     /// emitted by this method itself.
     pub fn attach_current_local_turn(&mut self, turn_id: Option<&str>) -> bool {
-        if self.status != Status::Connected || self.has_active_run() {
+        let turn_id = turn_id.map(str::trim).filter(|turn_id| !turn_id.is_empty());
+        if self.status != Status::Connected || self.blocks_attach(turn_id) {
             return false;
         }
         let Some(run_id) = self.attached_run_id.clone() else {
             return false;
         };
-        match turn_id.map(str::trim).filter(|turn_id| !turn_id.is_empty()) {
+        match turn_id {
             Some(turn_id) => {
-                if self.activate_prompt(&run_id, turn_id).is_err() {
+                if self.activate_local_turn(&run_id, turn_id).is_err() {
                     return false;
                 }
             }
@@ -2235,7 +2376,7 @@ impl RemoteControlController {
 
     pub async fn attach_current_local_turn_async(&mut self, turn_id: Option<&str>) -> bool {
         if self.status != Status::Connected
-            || self.has_active_run()
+            || self.blocks_attach(turn_id.map(str::trim))
             || self.attached_run_id.is_none()
         {
             return false;
@@ -2273,6 +2414,12 @@ impl RemoteControlController {
     }
 
     fn begin_classic_lease(&mut self, lease: ClassicRunLease) -> Result<(), String> {
+        if self.deferred_classic_lease_recovery || self.deferred_classic_terminal.is_some() {
+            return Err(
+                "Wait for the previous interrupted Work turn to finish recovering before starting another turn."
+                    .to_string(),
+            );
+        }
         let mut lease = lease;
         lease.seq_floor = lease.seq_floor.max(self.runtime_seq_floor(&lease.run_id));
         if let Some(previous) = self
@@ -2346,6 +2493,14 @@ impl RemoteControlController {
         self.attached_run_id = Some(attachment.run_id.clone());
         self.attached_workspace_id = Some(attachment.workspace_id.clone());
         self.runtime_chat_attachment = Some(attachment.clone());
+        self.deferred_runtime_catalog = false;
+        if self
+            .deferred_initial_snapshot
+            .as_ref()
+            .is_some_and(|(run_id, _)| run_id != &attachment.run_id)
+        {
+            self.deferred_initial_snapshot = None;
+        }
         self.reconcile_runtime_cursor(&attachment.run_id, attachment.runtime_cursor);
         let local_cursor = self
             .pending_runtime_events
@@ -2354,6 +2509,7 @@ impl RemoteControlController {
             .unwrap_or(0);
         let cursor = self.event_seq.entry(attachment.run_id.clone()).or_insert(0);
         *cursor = (*cursor).max(attachment.runtime_cursor).max(local_cursor);
+        self.sync_journal_usage();
         self.flush_pending_runtime_events(&attachment.run_id);
         // `snapshot_present` is server history, not proof that this freshly
         // loaded TUI process has uploaded its current saved history. The local
@@ -2406,9 +2562,17 @@ impl RemoteControlController {
             RUNTIME_CHAT_CATALOG_TIMESTAMP.to_string(),
             payload,
         );
+        let encoded_len = serde_json::to_vec(&envelope)
+            .map(|body| body.len())
+            .unwrap_or(usize::MAX);
+        if self.has_other_run_backlog_blocking(&attachment.run_id, encoded_len) {
+            self.deferred_runtime_catalog = true;
+            return Ok(());
+        }
         if !self.queue_runtime_chat_envelope(&attachment.run_id, envelope) {
             return Err("Runtime Chat could not journal its challenge-bound catalog.".to_string());
         }
+        self.deferred_runtime_catalog = false;
         self.uploaded_runtime_catalog_receipt
             .insert(attachment.run_id.clone(), receipt_key);
         Ok(())
@@ -2433,19 +2597,23 @@ impl RemoteControlController {
         &mut self,
         projection: &RuntimeChatProjection,
     ) -> Result<(), String> {
+        let host = self
+            .runtime_chat
+            .clone()
+            .ok_or_else(|| "This Runtime Chat relay is not configured.".to_string())?;
         if self.attached_run_id.as_deref() != Some(projection.run_id.as_str()) {
             // A reconnect can change the single attached run after the worker
             // claimed an event from the previous run. Leave that durable
             // backlog with its rightful run instead of delivering it across
             // authority or poisoning the new attachment.
-            self.runtime_chat
-                .as_ref()
-                .ok_or_else(|| "This Runtime Chat relay is not configured.".to_string())?
-                .release_projection(&projection.native_thread_id, projection.native_seq);
+            host.release_projection(&projection.native_thread_id, projection.native_seq);
+            return Ok(());
+        }
+        if host.is_stale_projection(&projection.native_thread_id, projection.claim_generation) {
             return Ok(());
         }
         let seq = self.next_runtime_seq(&projection.run_id);
-        let envelope = runtime_chat_envelope(
+        let mut envelope = runtime_chat_envelope(
             seq,
             projection.event,
             Some(&projection.virtual_thread_id),
@@ -2454,18 +2622,63 @@ impl RemoteControlController {
             projection.timestamp.clone(),
             projection.payload.clone(),
         );
-        if !self.queue_runtime_chat_envelope(&projection.run_id, envelope) {
-            return Err("Runtime Chat could not journal its native turn event.".to_string());
+        clamp_runtime_chat_envelope(projection, seq, MAX_RUNTIME_ENVELOPE_BYTES, &mut envelope);
+        match self.queue_runtime_chat_envelope_outcome(&projection.run_id, envelope) {
+            QueueEnvelopeOutcome::Queued => {}
+            QueueEnvelopeOutcome::OrdinaryBackpressure => {
+                host.release_projections_from(
+                    &projection.native_thread_id,
+                    projection.native_seq,
+                    projection.claim_generation,
+                );
+                return Ok(());
+            }
+            QueueEnvelopeOutcome::Failed => {
+                return Err("Runtime Chat could not journal its native turn event.".to_string());
+            }
         }
-        self.runtime_chat
-            .as_ref()
-            .ok_or_else(|| "This Runtime Chat relay is not configured.".to_string())?
-            .mark_projected(
-                &projection.native_thread_id,
-                projection.native_seq,
-                &projection.virtual_turn_id,
-                projection.event,
-            )
+        let result = host.mark_projected(
+            &projection.native_thread_id,
+            projection.native_seq,
+            &projection.virtual_turn_id,
+            projection.event,
+        );
+        if result.is_err() {
+            host.record_unpersisted_projection(projection);
+        }
+        result
+    }
+
+    fn has_other_run_backlog_blocking(&self, run_id: &str, encoded_len: usize) -> bool {
+        (self.pending_event_count >= MAX_JOURNAL_EVENTS
+            || self.pending_encoded_bytes.saturating_add(encoded_len) > MAX_JOURNAL_ENCODED_BYTES)
+            && (self
+                .pending_runtime_events
+                .keys()
+                .any(|pending_run| pending_run != run_id)
+                || self.recovered_pending_floor.iter().any(|(r, max_seq)| {
+                    self.pending_runtime_events
+                        .get(r)
+                        .is_some_and(|events| events.range(..=*max_seq).next().is_some())
+                }))
+    }
+
+    fn try_queue_initial_snapshot(&mut self, run_id: &str, envelope: Value) -> bool {
+        if self.uploaded_snapshots.contains(run_id) {
+            return true;
+        }
+        let encoded_len = serde_json::to_vec(&envelope)
+            .map(|body| body.len())
+            .unwrap_or(usize::MAX);
+        if self.has_other_run_backlog_blocking(run_id, encoded_len) {
+            self.deferred_initial_snapshot = Some((run_id.to_string(), envelope));
+            return false;
+        }
+        if self.queue_runtime_envelope(run_id, envelope) {
+            self.uploaded_snapshots.insert(run_id.to_string());
+            return true;
+        }
+        false
     }
 
     pub fn upload_snapshot(&mut self, run_id: &str, messages: &[Message]) {
@@ -2474,9 +2687,7 @@ impl RemoteControlController {
         }
         let seq = self.next_runtime_seq(run_id);
         let envelope = bounded_session_snapshot_envelope(seq, messages);
-        if self.queue_runtime_envelope(run_id, envelope) {
-            self.uploaded_snapshots.insert(run_id.to_string());
-        }
+        self.try_queue_initial_snapshot(run_id, envelope);
     }
 
     pub async fn upload_snapshot_async(&mut self, run_id: &str, messages: &[Message]) {
@@ -2486,15 +2697,11 @@ impl RemoteControlController {
         let seq = self.next_runtime_seq(run_id);
         let envelope = bounded_session_snapshot_envelope(seq, messages);
         let target = run_id.to_string();
-        let queued_run = target.clone();
-        if let Some(true) = self
+        let _ = self
             .run_on_owner(move |controller| {
-                controller.queue_runtime_envelope(&queued_run, envelope)
+                controller.try_queue_initial_snapshot(&target, envelope)
             })
-            .await
-        {
-            self.uploaded_snapshots.insert(target);
-        }
+            .await;
     }
 
     pub fn acknowledge(
@@ -2569,7 +2776,23 @@ impl RemoteControlController {
         _approval_key: &str,
         _intent_summary: Option<&str>,
     ) -> String {
-        let gate = projected_approval_id(tool_id);
+        self.share_pending_approval(
+            tool_id,
+            tool_name,
+            description,
+            true,
+            projected_approval_id(tool_id),
+        )
+    }
+
+    fn share_pending_approval(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
+        description: &str,
+        remote_approvals: bool,
+        gate: String,
+    ) -> String {
         self.pending_approvals.insert(
             gate.clone(),
             PendingRemoteApproval {
@@ -2585,6 +2808,7 @@ impl RemoteControlController {
                     "id": gate,
                     "approval_id": gate,
                     "tool_name": tool_name,
+                    "remote_approvals": remote_approvals,
                     "description": description,
                 }),
             );
@@ -2676,22 +2900,7 @@ impl RemoteControlController {
                     TurnOutcomeStatus::Interrupted => "interrupted",
                     TurnOutcomeStatus::Failed => "failed",
                 };
-                let terminal_durable = self.upload_envelope(
-                    &active.run_id,
-                    "turn.completed",
-                    Some(&active.turn_id),
-                    json!({ "turn": { "status": status, "usage": usage } }),
-                );
-                if terminal_durable && self.finish_classic_lease().is_ok() {
-                    if self.resync_required.remove(&active.run_id) {
-                        // Deltas were shed under pressure during this turn; the UI
-                        // must now upload a bounded current snapshot so account
-                        // truth is restored at the terminal boundary.
-                        self.resync_ready.push(active.run_id.clone());
-                    }
-                    self.active_run = None;
-                    self.pending_local_turn_run = None;
-                }
+                self.complete_active_run(&active, status, json!(usage));
             }
             EngineEvent::Error {
                 envelope,
@@ -2703,35 +2912,275 @@ impl RemoteControlController {
         }
     }
 
+    fn complete_active_run(&mut self, active: &ActiveRelayRun, status: &str, usage: Value) {
+        if self.resync_required.remove(&active.run_id) {
+            // Deltas were shed under pressure during this turn; the UI
+            // must now upload a bounded current snapshot so account
+            // truth is restored at the terminal boundary.
+            self.resync_ready.push(active.run_id.clone());
+        }
+        let payload = json!({ "turn": { "status": status, "usage": usage } });
+        if let Some(prev) = self
+            .deferred_classic_terminal
+            .as_mut()
+            .filter(|d| d.run_id == active.run_id && d.turn_id == active.turn_id)
+        {
+            if let Some(existing) = prev
+                .pending_envelopes
+                .iter_mut()
+                .find(|(event, _, _)| *event == "turn.completed")
+            {
+                existing.2 = payload;
+            }
+            self.retry_deferred_classic_terminal();
+        } else {
+            let terminal_durable = self.upload_envelope(
+                &active.run_id,
+                "turn.completed",
+                Some(&active.turn_id),
+                payload.clone(),
+            );
+            if terminal_durable && self.finish_classic_lease().is_ok() {
+                self.active_run = None;
+                self.pending_local_turn_run = None;
+                self.deferred_classic_terminal = None;
+            } else {
+                let pending_envelopes = if terminal_durable
+                    || self.has_pending_classic_event(
+                        &active.run_id,
+                        &active.turn_id,
+                        "turn.completed",
+                        None,
+                    ) {
+                    Vec::new()
+                } else {
+                    vec![("turn.completed", Some(active.turn_id.clone()), payload)]
+                };
+                self.deferred_classic_terminal = Some(DeferredClassicTerminal {
+                    run_id: active.run_id.clone(),
+                    turn_id: active.turn_id.clone(),
+                    pending_envelopes,
+                });
+            }
+        }
+    }
+
+    fn has_pending_classic_event(
+        &self,
+        run_id: &str,
+        turn_id: &str,
+        event: &str,
+        item_id: Option<&str>,
+    ) -> bool {
+        self.pending_runtime_events
+            .get(run_id)
+            .is_some_and(|events| {
+                events.values().any(|entry| {
+                    runtime_envelope_event(&entry.envelope) == Some(event)
+                        && entry.envelope.get("turn_id").and_then(Value::as_str) == Some(turn_id)
+                        && item_id.is_none_or(|expected| {
+                            entry
+                                .envelope
+                                .pointer("/payload/item/id")
+                                .and_then(Value::as_str)
+                                == Some(expected)
+                        })
+                })
+            })
+    }
+
     fn fail_active_run(&mut self, code: &str, error: &str) {
+        if self.deferred_classic_terminal.is_some() {
+            return;
+        }
         let Some(active) = self.active_run.clone() else {
             return;
         };
+        if self.resync_required.remove(&active.run_id) {
+            self.resync_ready.push(active.run_id.clone());
+        }
         let message = bounded_remote_error_message(error);
         let item_id = projected_error_item_id(&active.run_id, &active.turn_id, code);
+        let item_payload = json!({
+            "item": {
+                "id": item_id,
+                "kind": "error",
+                "status": "failed",
+                "summary": message,
+                "detail": message,
+            }
+        });
         let item_durable = self.upload_envelope(
             &active.run_id,
             "item.failed",
             Some(&active.turn_id),
-            json!({
-                "item": {
-                    "id": item_id,
-                    "kind": "error",
-                    "status": "failed",
-                    "summary": message,
-                    "detail": message,
-                }
-            }),
+            item_payload.clone(),
         );
-        let terminal_durable = self.upload_envelope(
-            &active.run_id,
-            "turn.completed",
-            Some(&active.turn_id),
-            json!({ "turn": { "status": "failed", "usage": {} } }),
-        );
+        let term_payload = json!({ "turn": { "status": "failed", "usage": {} } });
+        let terminal_durable = item_durable
+            && self.upload_envelope(
+                &active.run_id,
+                "turn.completed",
+                Some(&active.turn_id),
+                term_payload.clone(),
+            );
         if item_durable && terminal_durable && self.finish_classic_lease().is_ok() {
             self.active_run = None;
             self.pending_local_turn_run = None;
+            self.deferred_classic_terminal = None;
+        } else {
+            let mut pending_envelopes = Vec::new();
+            if !item_durable
+                && !self.has_pending_classic_event(
+                    &active.run_id,
+                    &active.turn_id,
+                    "item.failed",
+                    Some(item_id.as_str()),
+                )
+            {
+                pending_envelopes.push(("item.failed", Some(active.turn_id.clone()), item_payload));
+            }
+            if !terminal_durable
+                && !self.has_pending_classic_event(
+                    &active.run_id,
+                    &active.turn_id,
+                    "turn.completed",
+                    None,
+                )
+            {
+                pending_envelopes.push((
+                    "turn.completed",
+                    Some(active.turn_id.clone()),
+                    term_payload,
+                ));
+            }
+            self.deferred_classic_terminal = Some(DeferredClassicTerminal {
+                run_id: active.run_id.clone(),
+                turn_id: active.turn_id.clone(),
+                pending_envelopes,
+            });
+        }
+    }
+
+    fn envelope_fits_journal(
+        &self,
+        run_id: &str,
+        event: &str,
+        turn_id: Option<&str>,
+        payload: &Value,
+    ) -> bool {
+        let probe = runtime_envelope(
+            self.next_runtime_seq(run_id),
+            event,
+            turn_id,
+            chrono::Utc::now().to_rfc3339(),
+            payload.clone(),
+        );
+        let encoded_len = serde_json::to_vec(&probe)
+            .map(|body| body.len())
+            .unwrap_or(usize::MAX);
+        self.pending_event_count < MAX_JOURNAL_EVENTS
+            && self.pending_encoded_bytes.saturating_add(encoded_len) <= MAX_JOURNAL_ENCODED_BYTES
+    }
+
+    fn has_unhanded_pending(&self, run_id: &str) -> bool {
+        self.pending_runtime_events
+            .get(run_id)
+            .is_some_and(|events| {
+                events
+                    .values()
+                    .any(|entry| !entry.persisted || !entry.handed_off)
+            })
+    }
+
+    fn ensure_run_pending_flushed(&mut self, run_id: &str) -> bool {
+        if self.has_unhanded_pending(run_id) {
+            self.flush_pending_runtime_events(run_id);
+        }
+        !self.has_unhanded_pending(run_id)
+    }
+
+    fn retry_deferred_classic_terminal(&mut self) {
+        if self.worker_tx.is_none() {
+            return;
+        }
+        if let Some(mut deferred) = self.deferred_classic_terminal.take() {
+            while let Some((event, turn_id, payload)) = deferred.pending_envelopes.first().cloned()
+            {
+                if !self.ensure_run_pending_flushed(&deferred.run_id) {
+                    self.deferred_classic_terminal = Some(deferred);
+                    return;
+                }
+                let item_id = (event == "item.failed")
+                    .then(|| {
+                        payload
+                            .pointer("/item/id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .flatten();
+                if turn_id.as_deref().is_some_and(|tid| {
+                    self.has_pending_classic_event(&deferred.run_id, tid, event, item_id.as_deref())
+                }) {
+                    deferred.pending_envelopes.remove(0);
+                    continue;
+                }
+                if !self.envelope_fits_journal(
+                    &deferred.run_id,
+                    event,
+                    turn_id.as_deref(),
+                    &payload,
+                ) {
+                    self.deferred_classic_terminal = Some(deferred);
+                    return;
+                }
+                if !self.upload_envelope(&deferred.run_id, event, turn_id.as_deref(), payload) {
+                    if turn_id.as_deref().is_some_and(|tid| {
+                        self.has_pending_classic_event(
+                            &deferred.run_id,
+                            tid,
+                            event,
+                            item_id.as_deref(),
+                        )
+                    }) {
+                        deferred.pending_envelopes.remove(0);
+                    }
+                    self.deferred_classic_terminal = Some(deferred);
+                    return;
+                }
+                deferred.pending_envelopes.remove(0);
+            }
+            if !self.ensure_run_pending_flushed(&deferred.run_id) {
+                self.deferred_classic_terminal = Some(deferred);
+                return;
+            }
+            if self.finish_classic_lease().is_err() {
+                self.deferred_classic_terminal = Some(deferred);
+                return;
+            }
+            if self.active_run.as_ref().is_none_or(|active| {
+                active.run_id == deferred.run_id && active.turn_id == deferred.turn_id
+            }) {
+                self.active_run = None;
+                self.pending_local_turn_run = None;
+            }
+        }
+        if let Some((snap_run, snap_payload)) = self.deferred_resync_snapshot.take() {
+            if !self.ensure_run_pending_flushed(&snap_run)
+                || !self.envelope_fits_journal(&snap_run, "session.snapshot", None, &snap_payload)
+            {
+                self.deferred_resync_snapshot = Some((snap_run, snap_payload));
+            } else {
+                let seq = self.next_runtime_seq(&snap_run);
+                if !self.upload_envelope(&snap_run, "session.snapshot", None, snap_payload.clone())
+                    && !self
+                        .pending_runtime_events
+                        .get(&snap_run)
+                        .is_some_and(|events| events.contains_key(&seq))
+                {
+                    self.deferred_resync_snapshot = Some((snap_run, snap_payload));
+                }
+            }
         }
     }
 
@@ -2754,14 +3203,27 @@ impl RemoteControlController {
             payload,
         );
         if self.queue_runtime_envelope(run_id, envelope) {
+            if self.status == Status::Failed
+                && self.status_detail
+                    == "Remote control could not durably journal its account event."
+            {
+                self.status = prior_status;
+                self.status_detail = prior_status_detail;
+                self.ownership_blocked_until = prior_ownership_blocked_until;
+            }
             return true;
         }
         if integrity_critical_event(event)
+            && self
+                .pending_runtime_events
+                .get(run_id)
+                .is_some_and(|events| events.contains_key(&seq))
             && self
                 .journal
                 .as_ref()
                 .is_some_and(|journal| journal.persist(&self.pending_runtime_events).is_ok())
         {
+            self.mark_pending_persisted();
             // Atomic replacement can fail transiently (sharing/AV/power-loss
             // boundary). The exact envelope is still retained in memory;
             // make one immediate durable retry before returning to UI code
@@ -2803,16 +3265,25 @@ impl RemoteControlController {
         // a send may be replayed after an ambiguous crash, but an accepted
         // terminal/approval/failure row is never send-first and then lost.
         self.hand_off_deferred(run_id);
-        self.queue_runtime_envelope_inner(run_id, envelope, false, true, false)
+        self.queue_runtime_envelope_inner(run_id, envelope, false, true, false, true)
+            == QueueEnvelopeOutcome::Queued
     }
 
     fn queue_runtime_chat_envelope(&mut self, run_id: &str, envelope: Value) -> bool {
+        self.queue_runtime_chat_envelope_outcome(run_id, envelope) == QueueEnvelopeOutcome::Queued
+    }
+
+    fn queue_runtime_chat_envelope_outcome(
+        &mut self,
+        run_id: &str,
+        envelope: Value,
+    ) -> QueueEnvelopeOutcome {
         // Native Chat advances its own durable event cursor only after this
         // account-delivery journal is durable. Persist before handing the
         // envelope to transport; a resend after an ambiguous send is safe via
         // the stable source_event_id contract.
         self.hand_off_deferred(run_id);
-        self.queue_runtime_envelope_inner(run_id, envelope, false, true, true)
+        self.queue_runtime_envelope_inner(run_id, envelope, false, true, true, false)
     }
 
     fn queue_runtime_envelope_inner(
@@ -2822,24 +3293,25 @@ impl RemoteControlController {
         defer: bool,
         require_durable_journal: bool,
         rollback_on_journal_failure: bool,
-    ) -> bool {
+        mark_resync_on_shed: bool,
+    ) -> QueueEnvelopeOutcome {
         if require_durable_journal && self.journal.is_none() {
             self.status_detail =
                 "Remote control requires a durable account-delivery journal.".to_string();
             self.status = Status::Failed;
             self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
-            return false;
+            return QueueEnvelopeOutcome::Failed;
         }
         let Some(seq) = runtime_envelope_seq(&envelope) else {
             self.status_detail = "a local runtime event had no valid sequence".to_string();
-            return false;
+            return QueueEnvelopeOutcome::Failed;
         };
         let encoded_len = serde_json::to_vec(&envelope)
             .map(|body| body.len())
             .unwrap_or(usize::MAX);
         if encoded_len > MAX_RUNTIME_ENVELOPE_BYTES {
             self.status_detail = "a local runtime event exceeded the safe relay limit".to_string();
-            return false;
+            return QueueEnvelopeOutcome::Failed;
         }
         let integrity = runtime_envelope_event(&envelope).is_some_and(integrity_critical_event);
         let already_pending = self
@@ -2857,11 +3329,15 @@ impl RemoteControlController {
             if entry.envelope != envelope {
                 self.status_detail =
                     "a local runtime sequence changed before acknowledgement".to_string();
-                return false;
+                return QueueEnvelopeOutcome::Failed;
             }
         } else {
-            if !self.reserve_capacity(run_id, encoded_len, integrity) {
-                return false;
+            if !self.reserve_capacity(run_id, encoded_len, integrity, mark_resync_on_shed) {
+                return if integrity {
+                    QueueEnvelopeOutcome::Failed
+                } else {
+                    QueueEnvelopeOutcome::OrdinaryBackpressure
+                };
             }
             self.pending_runtime_events
                 .entry(run_id.to_string())
@@ -2873,68 +3349,90 @@ impl RemoteControlController {
                         encoded_len,
                         integrity,
                         handed_off: false,
+                        persisted: false,
                     },
                 );
             self.pending_event_count += 1;
             self.pending_encoded_bytes = self.pending_encoded_bytes.saturating_add(encoded_len);
+            self.sync_journal_usage();
         }
         self.event_seq
             .entry(run_id.to_string())
             .and_modify(|cursor| *cursor = (*cursor).max(seq))
             .or_insert(seq);
-        if require_durable_journal
-            && self
+        if require_durable_journal {
+            if self
                 .journal
                 .as_ref()
                 .expect("checked above")
                 .persist(&self.pending_runtime_events)
                 .is_err()
-        {
-            if rollback_on_journal_failure && !already_pending {
-                let remove_run = if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
-                    events.remove(&seq);
-                    events.is_empty()
-                } else {
-                    false
-                };
-                if remove_run {
-                    self.pending_runtime_events.remove(run_id);
-                }
-                self.pending_event_count = self.pending_event_count.saturating_sub(1);
-                self.pending_encoded_bytes = self.pending_encoded_bytes.saturating_sub(encoded_len);
-            }
-            if rollback_on_journal_failure {
-                match previous_event_seq {
-                    Some(cursor) => {
-                        self.event_seq.insert(run_id.to_string(), cursor);
+            {
+                if rollback_on_journal_failure && !already_pending {
+                    let remove_run =
+                        if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
+                            events.remove(&seq);
+                            events.is_empty()
+                        } else {
+                            false
+                        };
+                    if remove_run {
+                        self.pending_runtime_events.remove(run_id);
                     }
-                    None => {
-                        self.event_seq.remove(run_id);
+                    self.pending_event_count = self.pending_event_count.saturating_sub(1);
+                    self.pending_encoded_bytes =
+                        self.pending_encoded_bytes.saturating_sub(encoded_len);
+                    self.sync_journal_usage();
+                }
+                if rollback_on_journal_failure {
+                    match previous_event_seq {
+                        Some(cursor) => {
+                            self.event_seq.insert(run_id.to_string(), cursor);
+                        }
+                        None => {
+                            self.event_seq.remove(run_id);
+                        }
                     }
                 }
+                self.status_detail =
+                    "Remote control could not durably journal its account event.".to_string();
+                self.status = Status::Failed;
+                self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
+                return QueueEnvelopeOutcome::Failed;
             }
-            self.status_detail =
-                "Remote control could not durably journal its account event.".to_string();
-            self.status = Status::Failed;
-            self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
-            return false;
+            self.mark_pending_persisted();
         }
         if defer {
-            self.deferred_delta.insert(run_id.to_string(), seq);
+            self.deferred_delta
+                .insert(run_id.to_string(), (seq, Instant::now()));
         } else {
-            if let Some(entry) = self
-                .pending_runtime_events
-                .get_mut(run_id)
-                .and_then(|events| events.get_mut(&seq))
-            {
-                entry.handed_off = true;
+            if self.deferred_delta.contains_key(run_id) {
+                self.hand_off_deferred(run_id);
+            }
+            let mut to_send = Vec::new();
+            let has_worker = self.worker_tx.is_some();
+            if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
+                if has_worker {
+                    for (&prior_seq, entry) in events.iter_mut() {
+                        if prior_seq < seq && entry.persisted && !entry.handed_off {
+                            entry.handed_off = true;
+                            to_send.push(entry.envelope.clone());
+                        }
+                    }
+                }
+                if let Some(entry) = events.get_mut(&seq) {
+                    entry.handed_off = true;
+                }
+            }
+            for prior in to_send {
+                self.send_runtime_envelope(run_id, prior);
             }
             self.send_runtime_envelope(run_id, envelope);
             if !require_durable_journal {
                 self.persist_journal();
             }
         }
-        true
+        QueueEnvelopeOutcome::Queued
     }
 
     /// Bounded-journal admission control.
@@ -2944,7 +3442,13 @@ impl RemoteControlController {
     /// boundary resynchronization; a shed integrity envelope can never happen
     /// silently — the relay fails closed and local input stays locked through
     /// the server lease expiry.
-    fn reserve_capacity(&mut self, run_id: &str, encoded_len: usize, integrity: bool) -> bool {
+    fn reserve_capacity(
+        &mut self,
+        run_id: &str,
+        encoded_len: usize,
+        integrity: bool,
+        mark_resync_on_shed: bool,
+    ) -> bool {
         let (event_budget, byte_budget) = if integrity {
             (MAX_JOURNAL_EVENTS, MAX_JOURNAL_ENCODED_BYTES)
         } else {
@@ -2964,7 +3468,7 @@ impl RemoteControlController {
                 "the runtime delivery buffer overflowed; waiting for the last server lease to expire safely"
                     .to_string();
             self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
-        } else {
+        } else if mark_resync_on_shed {
             self.resync_required.insert(run_id.to_string());
         }
         false
@@ -2973,11 +3477,15 @@ impl RemoteControlController {
     /// Streams a message delta, coalescing into the run's deferred envelope
     /// while that envelope has provably never been handed to the transport.
     fn upload_delta(&mut self, run_id: &str, turn_id: &str, content: &str) {
-        if let Some(seq) = self.deferred_delta.get(run_id).copied() {
+        if let Some((seq, _)) = self.deferred_delta.get(run_id).copied() {
             if self.try_coalesce_delta(run_id, seq, turn_id, content) {
                 return;
             }
             self.hand_off_deferred(run_id);
+            if self.deferred_delta.contains_key(run_id) {
+                self.resync_required.insert(run_id.to_string());
+                return;
+            }
         }
         let seq = self.next_runtime_seq(run_id);
         let envelope = runtime_envelope(
@@ -2987,7 +3495,7 @@ impl RemoteControlController {
             chrono::Utc::now().to_rfc3339(),
             json!({ "kind": "agent_message", "delta": content }),
         );
-        self.queue_runtime_envelope_inner(run_id, envelope, true, false, false);
+        self.queue_runtime_envelope_inner(run_id, envelope, true, false, false, true);
     }
 
     fn try_coalesce_delta(&mut self, run_id: &str, seq: u64, turn_id: &str, content: &str) -> bool {
@@ -2995,77 +3503,132 @@ impl RemoteControlController {
             .pending_runtime_events
             .get_mut(run_id)
             .and_then(|events| events.get_mut(&seq))
+            .filter(|entry| !entry.handed_off)
         else {
             return false;
         };
-        if entry.handed_off
-            || entry.envelope.get("turn_id").and_then(Value::as_str) != Some(turn_id)
-        {
-            return false;
-        }
-        let Some(existing) = entry
-            .envelope
-            .pointer("/payload/delta")
-            .and_then(Value::as_str)
-        else {
+        let Some((candidate, encoded_len)) = crate::runtime_chat_relay::coalesce_delta_envelope(
+            &entry.envelope,
+            turn_id,
+            content,
+            DELTA_COALESCE_BYTE_CAP,
+        ) else {
             return false;
         };
-        let merged = format!("{existing}{content}");
-        let mut candidate = entry.envelope.clone();
-        candidate["payload"]["delta"] = Value::String(merged);
-        let encoded_len = serde_json::to_vec(&candidate)
-            .map(|body| body.len())
-            .unwrap_or(usize::MAX);
-        if encoded_len > DELTA_COALESCE_BYTE_CAP {
+        let updated_bytes = self
+            .pending_encoded_bytes
+            .saturating_sub(entry.encoded_len)
+            .saturating_add(encoded_len);
+        if updated_bytes > MAX_JOURNAL_ENCODED_BYTES - JOURNAL_RESERVED_INTEGRITY_BYTES {
             return false;
         }
-        let old_len = entry.encoded_len;
         entry.envelope = candidate;
         entry.encoded_len = encoded_len;
-        self.pending_encoded_bytes = self
-            .pending_encoded_bytes
-            .saturating_sub(old_len)
-            .saturating_add(encoded_len);
+        entry.persisted = false;
+        self.pending_encoded_bytes = updated_bytes;
+        self.sync_journal_usage();
         true
     }
 
-    /// Hands the run's deferred delta to the transport. From this point the
-    /// envelope may have reached the server and becomes immutable.
+    fn sync_journal_usage(&self) {
+        let next_seq = self
+            .attached_run_id
+            .as_deref()
+            .map_or(1, |r| self.next_runtime_seq(r));
+        self.journal_usage.store(
+            self.pending_event_count,
+            self.pending_encoded_bytes,
+            next_seq,
+        );
+    }
+
+    fn has_in_flight_upload(&self, run_id: &str) -> bool {
+        self.pending_runtime_events
+            .get(run_id)
+            .is_some_and(|e| e.values().any(|v| v.handed_off))
+    }
+
+    fn sync_runtime_chat_journaled_sources(&self) {
+        if let Some(host) = &self.runtime_chat {
+            host.record_journaled_source_ids(
+                self.pending_runtime_events
+                    .values()
+                    .flat_map(BTreeMap::values)
+                    .filter_map(|e| {
+                        (runtime_envelope_event(&e.envelope) != Some("runtime.catalog"))
+                            .then(|| {
+                                e.envelope
+                                    .get("source_event_id")?
+                                    .as_str()
+                                    .map(str::to_string)
+                            })
+                            .flatten()
+                    }),
+            );
+        }
+    }
+
+    fn mark_pending_persisted(&mut self) {
+        for events in self.pending_runtime_events.values_mut() {
+            for entry in events.values_mut() {
+                entry.persisted = true;
+            }
+        }
+    }
+
+    fn persist_deferred_for_handoff(&mut self) -> bool {
+        let detail = match &self.journal {
+            None => "Remote control requires a durable account-delivery journal.",
+            Some(j) if j.persist(&self.pending_runtime_events).is_err() => {
+                "Remote control could not durably journal its account event."
+            }
+            Some(_) => {
+                self.mark_pending_persisted();
+                return true;
+            }
+        };
+        self.status = Status::Failed;
+        self.status_detail = detail.to_string();
+        self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
+        false
+    }
+
     fn hand_off_deferred(&mut self, run_id: &str) {
-        let Some(seq) = self.deferred_delta.get(run_id).copied() else {
+        let Some((seq, _)) = self.deferred_delta.get(run_id).copied() else {
             return;
         };
-        let Some(journal) = &self.journal else {
-            self.status = Status::Failed;
-            self.status_detail =
-                "Remote control requires a durable account-delivery journal.".to_string();
-            self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
-            return;
-        };
-        if journal.persist(&self.pending_runtime_events).is_err() {
-            self.status = Status::Failed;
-            self.status_detail =
-                "Remote control could not durably journal its account event.".to_string();
-            self.ownership_blocked_until = Some(Instant::now() + OWNERSHIP_LOCK_AFTER_FAILURE);
+        let needs_persist = self
+            .pending_runtime_events
+            .get(run_id)
+            .is_some_and(|events| events.range(..=seq).any(|(_, entry)| !entry.persisted));
+        if needs_persist && !self.persist_deferred_for_handoff() {
             return;
         }
         self.deferred_delta.remove(run_id);
-        let Some(envelope) = self
-            .pending_runtime_events
-            .get_mut(run_id)
-            .and_then(|events| events.get_mut(&seq))
-            .map(|entry| {
-                entry.handed_off = true;
-                entry.envelope.clone()
-            })
-        else {
-            return;
-        };
-        self.send_runtime_envelope(run_id, envelope);
+        let mut to_send = Vec::new();
+        let has_worker = self.worker_tx.is_some();
+        if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
+            for (&prior_seq, entry) in events.range_mut(..=seq) {
+                if entry.persisted && !entry.handed_off && (has_worker || prior_seq == seq) {
+                    entry.handed_off = true;
+                    to_send.push(entry.envelope.clone());
+                }
+            }
+        }
+        for envelope in to_send {
+            self.send_runtime_envelope(run_id, envelope);
+        }
     }
 
-    fn hand_off_all_deferred(&mut self) {
-        let runs: Vec<String> = self.deferred_delta.keys().cloned().collect();
+    fn hand_off_idle_deferred(&mut self) {
+        let runs: Vec<String> = self
+            .deferred_delta
+            .iter()
+            .filter(|(r, (_, s))| {
+                !self.has_in_flight_upload(r) || s.elapsed() >= Duration::from_millis(250)
+            })
+            .map(|(r, _)| r.clone())
+            .collect();
         for run_id in runs {
             self.hand_off_deferred(&run_id);
         }
@@ -3082,14 +3645,48 @@ impl RemoteControlController {
     pub fn upload_resync_snapshot(&mut self, run_id: &str, messages: &[Message]) {
         let seq = self.next_runtime_seq(run_id);
         let envelope = bounded_session_snapshot_envelope(seq, messages);
-        self.queue_runtime_envelope(run_id, envelope);
+        let payload = envelope
+            .get("payload")
+            .cloned()
+            .unwrap_or_else(|| json!({ "messages": [] }));
+        if let Some(deferred) = self
+            .deferred_classic_terminal
+            .as_mut()
+            .filter(|d| d.run_id == run_id)
+        {
+            if let Some(existing) = deferred
+                .pending_envelopes
+                .iter_mut()
+                .find(|(event, _, _)| *event == "session.snapshot")
+            {
+                existing.2 = payload;
+            } else {
+                deferred
+                    .pending_envelopes
+                    .push(("session.snapshot", None, payload));
+            }
+            return;
+        }
+        if self.worker_tx.is_none()
+            || !self.ensure_run_pending_flushed(run_id)
+            || !self.envelope_fits_journal(run_id, "session.snapshot", None, &payload)
+            || (!self.queue_runtime_envelope(run_id, envelope)
+                && !self
+                    .pending_runtime_events
+                    .get(run_id)
+                    .is_some_and(|events| events.contains_key(&seq)))
+        {
+            self.deferred_resync_snapshot = Some((run_id.to_string(), payload));
+        }
     }
 
     fn persist_journal(&mut self) {
         let Some(journal) = &self.journal else {
             return;
         };
-        if journal.persist(&self.pending_runtime_events).is_err() {
+        if journal.persist(&self.pending_runtime_events).is_ok() {
+            self.mark_pending_persisted();
+        } else {
             // Crash durability is degraded, but nothing is lost silently: the
             // live relay keeps every envelope in memory and `/rc stop` still
             // requires the server-confirmed drain.
@@ -3103,6 +3700,10 @@ impl RemoteControlController {
     fn reset_pending_from(&mut self, restored: HashMap<String, BTreeMap<u64, Value>>) {
         self.pending_runtime_events.clear();
         self.deferred_delta.clear();
+        self.deferred_runtime_catalog = false;
+        self.deferred_initial_snapshot = None;
+        self.deferred_classic_lease_recovery = false;
+        self.recovered_pending_floor.clear();
         self.pending_event_count = 0;
         self.pending_encoded_bytes = 0;
         for (run_id, events) in restored {
@@ -3122,11 +3723,13 @@ impl RemoteControlController {
                         encoded_len,
                         integrity,
                         handed_off: false,
+                        persisted: true,
                     },
                 );
             }
             if let Some((top, _)) = pending.last_key_value() {
                 let top = *top;
+                self.recovered_pending_floor.insert(run_id.clone(), top);
                 self.event_seq
                     .entry(run_id.clone())
                     .and_modify(|cursor| *cursor = (*cursor).max(top))
@@ -3136,6 +3739,8 @@ impl RemoteControlController {
                 self.pending_runtime_events.insert(run_id, pending);
             }
         }
+        self.sync_journal_usage();
+        self.sync_runtime_chat_journaled_sources();
     }
 
     fn send_runtime_envelope(&self, run_id: &str, envelope: Value) {
@@ -3152,21 +3757,27 @@ impl RemoteControlController {
     fn flush_pending_runtime_events(&mut self, run_id: &str) {
         // A reconnect resend covers everything, deferred deltas included;
         // after this every envelope may have reached the server.
-        self.deferred_delta.remove(run_id);
-        let mut to_send = Vec::new();
-        if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
-            for entry in events.values_mut() {
-                entry.handed_off = true;
-                to_send.push(entry.envelope.clone());
+        let needs_persist = self.deferred_delta.contains_key(run_id)
+            || self
+                .pending_runtime_events
+                .get(run_id)
+                .is_some_and(|e| e.values().any(|v| !v.persisted));
+        let persisted = !needs_persist || self.persist_deferred_for_handoff();
+        if persisted {
+            self.deferred_delta.remove(run_id);
+        }
+        if self.worker_tx.is_some() {
+            let mut to_send = Vec::new();
+            if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
+                for entry in events.values_mut().filter(|e| persisted || e.persisted) {
+                    entry.handed_off = true;
+                    to_send.push(entry.envelope.clone());
+                }
+            }
+            for envelope in to_send {
+                self.send_runtime_envelope(run_id, envelope);
             }
         }
-        if to_send.is_empty() {
-            return;
-        }
-        for envelope in to_send {
-            self.send_runtime_envelope(run_id, envelope);
-        }
-        self.persist_journal();
     }
 
     fn flush_all_pending(&mut self) {
@@ -3224,12 +3835,37 @@ impl RemoteControlController {
         if covered_classic_terminal {
             self.active_run = None;
             self.pending_local_turn_run = None;
+            if let Some(deferred) = self.deferred_classic_terminal.take()
+                && let Some((_, _, payload)) = deferred
+                    .pending_envelopes
+                    .into_iter()
+                    .find(|(event, _, _)| *event == "session.snapshot")
+            {
+                self.deferred_resync_snapshot = Some((deferred.run_id, payload));
+            }
+        }
+        if let Some(host) = &self.runtime_chat {
+            host.record_acked_cursor(run_id, cursor);
         }
         let mut empty = false;
         let mut retired_any = false;
         if let Some(events) = self.pending_runtime_events.get_mut(run_id) {
             let retired: Vec<u64> = events.range(..=cursor).map(|(seq, _)| *seq).collect();
+            let blocked = self.runtime_chat.as_ref().map_or_else(HashSet::new, |h| {
+                let ids: Vec<&str> = retired
+                    .iter()
+                    .filter_map(|s| events.get(s)?.envelope.get("source_event_id")?.as_str())
+                    .collect();
+                h.ensure_journaled_sources_persisted(run_id, &ids)
+            });
             for seq in retired {
+                if events
+                    .get(&seq)
+                    .and_then(|e| e.envelope.get("source_event_id")?.as_str())
+                    .is_some_and(|id| blocked.contains(id))
+                {
+                    continue;
+                }
                 if let Some(entry) = events.remove(&seq) {
                     retired_any = true;
                     self.pending_event_count = self.pending_event_count.saturating_sub(1);
@@ -3245,7 +3881,7 @@ impl RemoteControlController {
         if self
             .deferred_delta
             .get(run_id)
-            .is_some_and(|seq| *seq <= cursor)
+            .is_some_and(|(seq, _)| *seq <= cursor)
         {
             self.deferred_delta.remove(run_id);
         }
@@ -3253,9 +3889,12 @@ impl RemoteControlController {
             .entry(run_id.to_string())
             .and_modify(|known| *known = (*known).max(cursor))
             .or_insert(cursor);
+        self.sync_journal_usage();
         if retired_any {
-            // Compact the acknowledged prefix out of the journal promptly.
             self.persist_journal();
+        }
+        if !self.has_in_flight_upload(run_id) {
+            self.hand_off_deferred(run_id);
         }
         // Runtime Chat retains the exclusive provider-request lease through
         // local terminal projection *and* this server-confirmed cursor. Only
@@ -3451,20 +4090,22 @@ fn bounded_session_snapshot_envelope(seq: u64, messages: &[Message]) -> Value {
 }
 
 fn project_session_message(message: &Message) -> Option<(String, String)> {
-    let role = match message.role.as_str() {
-        "user" => "user",
-        "assistant" => "assistant",
+    let role = message.role.as_str();
+    let text = match role {
+        "user" if !codewhale_engine::runtime_handoff::is_internal_runtime_handoff(message) => {
+            codewhale_engine::runtime_threads::manager::projected_user_text(message)?
+        }
+        "assistant" => message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => return None,
     };
-    let text = message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     if text.trim().is_empty() {
         return None;
     }
@@ -3532,22 +4173,19 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 async fn relay_worker(
     start: RemoteStart,
     mut runtime_chat: Option<RuntimeChatRelayHost>,
+    journal_usage: Arc<RelayJournalUsage>,
     mut worker_rx: mpsc::UnboundedReceiver<WorkerCommand>,
     event_tx: mpsc::UnboundedSender<RemoteEvent>,
     phase: &mut RelayPhase,
     binding: Binding,
 ) -> Result<(), String> {
     let base = runner_control_plane_base()?;
-    let client = codewhale_net::proxy::install_loopback_proxy(
-        codewhale_release::tls::reqwest_client_builder(),
-    )
-    .https_only(!cfg!(debug_assertions))
-    .redirect(reqwest::redirect::Policy::none())
-    .timeout(Duration::from_secs(20))
-    .build()
-    .map_err(|_| "Remote control could not initialize secure networking.".to_string())?;
+    let client = computer::runner_client()?;
 
     let mut enrollment = runner_account::open(&client, &base, &start, &event_tx, &binding).await?;
+    if !start.host.accepts(&enrollment.persisted.account_ref) {
+        return Err(runner_account::STALE.to_string());
+    }
 
     let connection = connect_runner(&client, &enrollment, &start)
         .await
@@ -3561,6 +4199,20 @@ async fn relay_worker(
     // disconnect that must stay fail-closed.
     *phase = RelayPhase::Leased;
     let mut runner_id = connection.runner_id.clone();
+    let attached_run = connection.attachment.run_id.clone();
+    if start.host.refuses_waiting() {
+        let reason = commands::SENT_WHILE_OFF;
+        if start.host.shares_computer() {
+            refuse_run(&client, &enrollment, &runner_id, &attached_run, reason).await?;
+        } else {
+            refuse_waiting_commands(&client, &enrollment, &runner_id, &attached_run, reason)
+                .await?;
+        }
+    }
+    if let Some(host) = &runtime_chat {
+        host.reconcile_other_run_journaled_terminals_async(&connection.attachment.run_id)
+            .await;
+    }
     event_tx
         .send(RemoteEvent::Connected {
             account_ref: enrollment.persisted.account_ref.clone(),
@@ -3571,25 +4223,35 @@ async fn relay_worker(
         })
         .map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
     let mut last_heartbeat = Instant::now() - HEARTBEAT_INTERVAL;
+    let mut last_sync = SystemTime::now();
+    let patient = start.host != RemoteHost::Terminal;
     let mut command_cursor: HashMap<String, u64> = HashMap::new();
     let mut delivered: HashMap<(String, u64), String> = HashMap::new();
     let mut runtime_outbox = RuntimeTransportOutbox::default();
-    let mut runtime_upload_tick = tokio::time::interval(RUNTIME_UPLOAD_RETRY_INTERVAL);
-    runtime_upload_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut runtime_chat_tick = tokio::time::interval(RUNTIME_UPLOAD_RETRY_INTERVAL);
     runtime_chat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // One deadline across loop iterations. Reconstructing `sleep(SYNC_INTERVAL)`
-    // lets the 250ms Runtime Chat tick reset poll/heartbeat/token refresh.
     let mut sync_tick =
         tokio::time::interval_at(tokio::time::Instant::now() + SYNC_INTERVAL, SYNC_INTERVAL);
     sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut runtime_retry_delay = RUNTIME_UPLOAD_RETRY_INTERVAL;
     let mut runtime_retry_not_before = Instant::now();
-    // One credential refresh per rejection streak (see
-    // `RUNTIME_REFRESHED_CREDENTIAL_REFUSED`).
     let mut runtime_refreshed_since_accept = false;
 
+    let mut control_read = None;
+    let mut pending_runs = std::collections::VecDeque::<String>::new();
+
     loop {
+        if control_read.is_none()
+            && let Some(run_id) = pending_runs.pop_front()
+        {
+            let since = command_cursor.get(&run_id).copied().unwrap_or(0);
+            control_read = Some(ControlRead::Commands(run_id, since).start(
+                &client,
+                &enrollment,
+                &runner_id,
+                false,
+            ));
+        }
         tokio::select! {
             command = worker_rx.recv() => {
                 match command {
@@ -3602,17 +4264,12 @@ async fn relay_worker(
                             continue;
                         }
                         let body = Some(json!({ "acknowledgements": acknowledgements, "envelopes": envelopes }));
-                        let result = runner_request(
-                            &client,
-                            &enrollment,
-                            Method::POST,
-                            &["api", "local-runners", &runner_id, "runs", &run_id, "events"],
-                            &[],
-                            body.clone(),
-                        )
-                        .await;
+                        let segments = ["api", "local-runners", &runner_id, "runs", &run_id, "events"];
+                        let result = commands::acknowledge(&client, &enrollment, &segments, &body, patient).await;
                         if let Err(err) = result {
                             if err == "runner_access_token_expired" {
+                                control_read = None;
+                                pending_runs.clear();
                                 refresh_enrollment_and_reconnect(
                                     &client,
                                     &mut enrollment,
@@ -3651,6 +4308,7 @@ async fn relay_worker(
                         runtime_chat = Some(host);
                     }
                     Some(WorkerCommand::Stop) | None => {
+                        drop(control_read.take());
                         // Do not return local input until the control plane has
                         // durably released this lease. Every queued runtime
                         // envelope must first drain behind the server-confirmed
@@ -3668,6 +4326,14 @@ async fn relay_worker(
                             Instant::now() + STOP_DRAIN_DEADLINE,
                         )
                         .await?;
+                        if matches!(start.host, RemoteHost::App { .. }) {
+                            let refusing = refuse_waiting_commands(&client, &enrollment, &runner_id, &attached_run, commands::SENT_WHILE_OFF);
+                            let _ = tokio::time::timeout(commands::REFUSE_ON_STOP, refusing).await;
+                        }
+                        if start.host.shares_computer() {
+                            let _ = event_tx.send(RemoteEvent::Stopped);
+                            return Ok(());
+                        }
                         let hb = post_heartbeat(&client, &enrollment, &runner_id, &start, "offline").await;
                         if let Err(err) = hb {
                             if err == "runner_access_token_expired" {
@@ -3689,10 +4355,7 @@ async fn relay_worker(
                     }
                 }
             }
-            _ = runtime_upload_tick.tick(), if !runtime_outbox.events.is_empty() => {
-                if Instant::now() < runtime_retry_not_before {
-                    continue;
-                }
+            _ = tokio::time::sleep_until(runtime_retry_not_before.into()), if !runtime_outbox.events.is_empty() => {
                 match runtime_outbox
                     .try_flush_one(&client, &enrollment, &runner_id)
                     .await?
@@ -3701,8 +4364,9 @@ async fn relay_worker(
                         runtime_retry_delay = RUNTIME_UPLOAD_RETRY_INTERVAL;
                         runtime_retry_not_before = Instant::now();
                     }
-                    RuntimeFlushOutcome::Retryable => {
-                        runtime_retry_not_before = Instant::now() + runtime_retry_delay;
+                    RuntimeFlushOutcome::Retryable(wait) => {
+                        runtime_retry_not_before =
+                            Instant::now() + wait.unwrap_or_default().max(runtime_retry_delay);
                         runtime_retry_delay = runtime_retry_delay
                             .saturating_mul(2)
                             .min(RUNTIME_UPLOAD_MAX_BACKOFF);
@@ -3719,6 +4383,8 @@ async fn relay_worker(
                         if std::mem::replace(&mut runtime_refreshed_since_accept, true) {
                             return Err(RUNTIME_REFRESHED_CREDENTIAL_REFUSED.to_string());
                         }
+                        control_read = None;
+                        pending_runs.clear();
                         refresh_enrollment_and_reconnect(
                             &client,
                             &mut enrollment,
@@ -3734,18 +4400,30 @@ async fn relay_worker(
             }
             _ = runtime_chat_tick.tick(), if runtime_chat.is_some() => {
                 let host = runtime_chat.as_ref().expect("select guard requires Runtime Chat host");
-                for projection in host.pending_projections().await? {
-                    event_tx
-                        .send(RemoteEvent::RuntimeChatProjection(projection))
+                let budget = RelayJournalBudget::for_relay(
+                    MAX_JOURNAL_EVENTS, MAX_JOURNAL_ENCODED_BYTES,
+                    JOURNAL_RESERVED_INTEGRITY_EVENTS, JOURNAL_RESERVED_INTEGRITY_BYTES,
+                    &journal_usage, host,
+                );
+                for projection in host.pending_projections_with_budget(budget).await? {
+                    event_tx.send(RemoteEvent::RuntimeChatProjection(projection))
+                        .map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
+                }
+                for (run_id, cursor) in host.take_repaired_acked_cursors() {
+                    event_tx.send(RemoteEvent::RuntimeCursor { run_id, cursor })
                         .map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
                 }
             }
-            _ = sync_tick.tick() => {
+            _ = sync_tick.tick(), if control_read.is_none() => {
+                if patient && threads::lapsed(last_sync) {
+                    return Err(threads::ASLEEP.to_string());
+                }
+                last_sync = SystemTime::now();
                 if enrollment_needs_refresh(&enrollment) {
                     // Proactive refresh before expiry; reconnect to keep runner lease valid.
                     refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
                 }
-                if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                if !start.host.shares_computer() && last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
                     let hb = post_heartbeat(&client, &enrollment, &runner_id, &start, "active").await;
                     if let Err(err) = hb {
                         if err == "runner_access_token_expired" {
@@ -3758,146 +4436,146 @@ async fn relay_worker(
                             )
                             .await?;
                             post_heartbeat(&client, &enrollment, &runner_id, &start, "active").await?;
-                        } else {
+                        } else if !(patient && commands::transient(&err)) {
                             return Err(err);
                         }
                     }
                     last_heartbeat = Instant::now();
                 }
-                let runs = match list_runs(&client, &enrollment, &runner_id).await {
-                    Ok(v) => v,
-                    Err(err) if err == "runner_access_token_expired" => {
-                        refresh_enrollment_and_reconnect(
-                            &client,
-                            &mut enrollment,
-                            &mut runner_id,
-                            &start,
-                            &event_tx,
-                        )
-                        .await?;
-                        list_runs(&client, &enrollment, &runner_id).await?
+                control_read = Some(ControlRead::Runs.start(&client, &enrollment, &runner_id, false));
+            }
+            (request, refreshed, result) = async {
+                control_read.as_mut().expect("active control read").await
+            }, if control_read.is_some() => {
+                control_read = None;
+                if patient && threads::lapsed(last_sync) {
+                    return Err(threads::ASLEEP.to_string());
+                }
+                let (run_id, since, listed_commands) = match result {
+                    Err(err) if !refreshed && err == "runner_access_token_expired" => {
+                        refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
+                        control_read = Some(request.start(&client, &enrollment, &runner_id, true));
+                        continue;
                     }
+                    Err(err) if commands::worth_repolling(&err, patient) => continue,
                     Err(err) => return Err(err),
-                };
-                for run_id in runs {
-                    let since = command_cursor.get(&run_id).copied().unwrap_or(0);
-                    let listed_commands = match list_commands(
-                        &client,
-                        &enrollment,
-                        &runner_id,
-                        &run_id,
-                        since,
-                    )
-                    .await
-                    {
-                        Ok(v) => v,
-                        Err(err) if err == "runner_access_token_expired" => {
-                            refresh_enrollment_and_reconnect(
-                                &client,
-                                &mut enrollment,
-                                &mut runner_id,
-                                &start,
-                                &event_tx,
-                            )
-                            .await?;
-                            list_commands(&client, &enrollment, &runner_id, &run_id, since).await?
+                    Ok(ControlPage::Runs(mut runs)) => {
+                        if start.host.shares_computer() {
+                            runs.retain(|run| *run == attached_run);
+                            if runs.is_empty() {
+                                let _ = event_tx.send(RemoteEvent::Stopped);
+                                return Ok(());
+                            }
                         }
-                        Err(err) => return Err(err),
-                    };
-                    for listed in listed_commands {
-                        let seq = listed.seq;
-                        if !listed.ack_status.is_empty() {
-                            if listed.ack_status == "accepted" {
-                                let rr = recover_run(
-                                    &client,
-                                    &enrollment,
-                                    &runner_id,
-                                    &run_id,
-                                    "accepted command has no terminal acknowledgement after runner restart",
-                                )
-                                .await;
-                                if let Err(err) = rr {
-                                    if err == "runner_access_token_expired" {
-                                        refresh_enrollment_and_reconnect(
-                                            &client,
-                                            &mut enrollment,
-                                            &mut runner_id,
-                                            &start,
-                                            &event_tx,
-                                        )
-                                        .await?;
-                                        recover_run(
-                                            &client,
-                                            &enrollment,
-                                            &runner_id,
-                                            &run_id,
-                                            "accepted command has no terminal acknowledgement after runner restart",
-                                        )
-                                        .await?;
-                                    } else {
-                                        return Err(err);
-                                    }
+                        pending_runs = runs.into();
+                        continue;
+                    }
+                    Ok(ControlPage::Commands(run, since, commands)) => (run, since, commands),
+                };
+                for listed in listed_commands {
+                    let seq = listed.seq;
+                    if !listed.ack_status.is_empty() {
+                        if listed.ack_status == "accepted" {
+                            let rr = recover_run(
+                                &client,
+                                &enrollment,
+                                &runner_id,
+                                &run_id,
+                                "accepted command has no terminal acknowledgement after runner restart",
+                            )
+                            .await;
+                            if let Err(err) = rr {
+                                if err == "runner_access_token_expired" {
+                                    refresh_enrollment_and_reconnect(
+                                        &client,
+                                        &mut enrollment,
+                                        &mut runner_id,
+                                        &start,
+                                        &event_tx,
+                                    )
+                                    .await?;
+                                    recover_run(
+                                        &client,
+                                        &enrollment,
+                                        &runner_id,
+                                        &run_id,
+                                        "accepted command has no terminal acknowledgement after runner restart",
+                                    )
+                                    .await?;
+                                } else {
+                                    return Err(err);
                                 }
+                            }
+                        }
+                        command_cursor.insert(run_id.clone(), seq);
+                        continue;
+                    }
+                    let command = match parse_remote_command(&listed.command, &run_id) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            let refused = refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await;
+                            if refused.as_ref().is_err_and(|err| err == "runner_access_token_expired") {
+                                refresh_enrollment_and_reconnect(&client, &mut enrollment, &mut runner_id, &start, &event_tx).await?;
+                                refuse_command(&client, &enrollment, &runner_id, &run_id, &listed, &error).await?;
+                            } else {
+                                refused?;
                             }
                             command_cursor.insert(run_id.clone(), seq);
                             continue;
                         }
-                        let command = parse_remote_command(&listed.command, &run_id)?;
-                        let fingerprint = command_fingerprint(&command);
-                        let key = (run_id.clone(), seq);
-                        if let Some(existing) = delivered.get(&key) {
-                            if existing != &fingerprint {
-                                return Err("The control plane replayed a changed command sequence.".to_string());
-                            }
-                        } else {
-                            delivered.insert(key, fingerprint);
-                            // Runtime Chat reports `applied` only after the
-                            // durable native thread manager has accepted the
-                            // exact operation key. Leaving the command
-                            // unacknowledged until then makes crash replay
-                            // naturally re-enter the idempotent native path.
-                            if !command.is_runtime_chat() {
-                                let up = upload_command_accepted(
-                                    &client,
-                                    &enrollment,
-                                    &runner_id,
-                                    &run_id,
-                                    seq,
-                                    &command,
-                                )
-                                .await;
-                                if let Err(err) = up {
-                                    if err == "runner_access_token_expired" {
-                                        refresh_enrollment_and_reconnect(
-                                            &client,
-                                            &mut enrollment,
-                                            &mut runner_id,
-                                            &start,
-                                            &event_tx,
-                                        )
-                                        .await?;
-                                        upload_command_accepted(
-                                            &client,
-                                            &enrollment,
-                                            &runner_id,
-                                            &run_id,
-                                            seq,
-                                            &command,
-                                        )
-                                        .await?;
-                                    } else {
-                                        return Err(err);
-                                    }
+                    };
+                    let fingerprint = command_fingerprint(&command);
+                    let key = (run_id.clone(), seq);
+                    if let Some(existing) = delivered.get(&key) {
+                        if existing != &fingerprint {
+                            return Err("The control plane replayed a changed command sequence.".to_string());
+                        }
+                    } else {
+                        delivered.insert(key.clone(), fingerprint);
+                        if !command.is_runtime_chat() {
+                            let up = upload_command_accepted(
+                                &client,
+                                &enrollment,
+                                &runner_id,
+                                &run_id,
+                                seq,
+                                &command,
+                            )
+                            .await;
+                            if let Err(err) = up {
+                                if err == "runner_access_token_expired" {
+                                    refresh_enrollment_and_reconnect(
+                                        &client,
+                                        &mut enrollment,
+                                        &mut runner_id,
+                                        &start,
+                                        &event_tx,
+                                    )
+                                    .await?;
+                                    upload_command_accepted(
+                                        &client,
+                                        &enrollment,
+                                        &runner_id,
+                                        &run_id,
+                                        seq,
+                                        &command,
+                                    )
+                                    .await?;
+                                } else if patient && commands::transient(&err) {
+                                    delivered.remove(&key);
+                                    break;
+                                } else {
+                                    return Err(err);
                                 }
                             }
-                            event_tx.send(RemoteEvent::Command {
-                                run_id: run_id.clone(),
-                                seq,
-                                command,
-                            }).map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
                         }
-                        command_cursor.insert(run_id.clone(), seq.max(since));
+                        event_tx.send(RemoteEvent::Command {
+                            run_id: run_id.clone(),
+                            seq,
+                            command,
+                        }).map_err(|_| "The terminal remote-control owner stopped.".to_string())?;
                     }
+                    command_cursor.insert(run_id.clone(), seq.max(since));
                 }
             }
         }
@@ -3935,17 +4613,38 @@ impl RuntimeTransportOutbox {
         enrollment: &LiveEnrollment,
         runner_id: &str,
     ) -> Result<RuntimeFlushOutcome, String> {
-        let Some(((run_id, seq), envelope)) = self
+        if self.in_flight.is_none() {
+            let Some(((run_id, first), _)) = self.events.first_key_value() else {
+                return Ok(RuntimeFlushOutcome::Idle);
+            };
+            let mut last = *first;
+            let mut bytes = 0;
+            for ((run, seq), event) in self.events.iter().take(16) {
+                if run != run_id || *seq > last.saturating_add(1) {
+                    break;
+                }
+                bytes += serde_json::to_vec(event)
+                    .map_err(|_| "The local runtime could not encode an event.".to_string())?
+                    .len()
+                    + 1;
+                if *seq != *first && bytes > MAX_RUNTIME_ENVELOPE_BYTES {
+                    break;
+                }
+                last = *seq;
+            }
+            self.in_flight = Some((run_id.clone(), *first, last));
+        }
+        let (run_id, first, last) = self.in_flight.clone().expect("selected runtime batch");
+        let envelopes: Vec<_> = self
             .events
-            .first_key_value()
-            .map(|(key, value)| (key.clone(), value.clone()))
-        else {
-            return Ok(RuntimeFlushOutcome::Idle);
-        };
-        match post_runtime_event(client, enrollment, runner_id, &run_id, seq, &envelope).await? {
-            RuntimePostOutcome::Retryable => Ok(RuntimeFlushOutcome::Retryable),
+            .range((run_id.clone(), first)..=(run_id.clone(), last))
+            .map(|(_, event)| event)
+            .collect();
+        match post_runtime_event(client, enrollment, runner_id, &run_id, last, &envelopes).await? {
+            RuntimePostOutcome::Retryable(wait) => Ok(RuntimeFlushOutcome::Retryable(wait)),
             RuntimePostOutcome::AccessTokenExpired => Ok(RuntimeFlushOutcome::AccessTokenExpired),
             RuntimePostOutcome::Accepted(cursor) => {
+                self.in_flight = None;
                 self.events.retain(|(pending_run, pending_seq), _| {
                     pending_run != &run_id || *pending_seq > cursor
                 });
@@ -3992,8 +4691,9 @@ async fn drain_runtime_outbox_for_stop(
                 refreshed_since_accept = false;
                 let _ = event_tx.send(RemoteEvent::RuntimeCursor { run_id, cursor });
             }
-            RuntimeFlushOutcome::Retryable => {
-                tokio::time::sleep(delay).await;
+            RuntimeFlushOutcome::Retryable(wait) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                tokio::time::sleep(wait.unwrap_or_default().max(delay).min(remaining)).await;
                 delay = delay.saturating_mul(2).min(RUNTIME_UPLOAD_MAX_BACKOFF);
             }
             RuntimeFlushOutcome::AccessTokenExpired => {
@@ -4008,13 +4708,25 @@ async fn drain_runtime_outbox_for_stop(
     Ok(())
 }
 
+fn requested_wait(response: &reqwest::Response) -> Option<Duration> {
+    let seconds = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds).min(RUNTIME_UPLOAD_MAX_REQUESTED_WAIT))
+}
+
 async fn post_runtime_event(
     client: &Client,
     enrollment: &LiveEnrollment,
     runner_id: &str,
     run_id: &str,
     seq: u64,
-    envelope: &Value,
+    envelopes: &[&Value],
 ) -> Result<RuntimePostOutcome, String> {
     let url = control_plane_url(
         &enrollment.persisted.control_plane_base,
@@ -4027,13 +4739,13 @@ async fn post_runtime_event(
         .bearer_auth(&enrollment.access_token)
         .json(&json!({
             "acknowledgements": [],
-            "envelopes": [envelope],
+            "envelopes": envelopes,
         }))
         .send()
         .await
     {
         Ok(response) => response,
-        Err(_) => return Ok(RuntimePostOutcome::Retryable),
+        Err(_) => return Ok(RuntimePostOutcome::Retryable(None)),
     };
     let status = response.status();
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -4044,7 +4756,7 @@ async fn post_runtime_event(
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS
     ) || status.is_server_error()
     {
-        return Ok(RuntimePostOutcome::Retryable);
+        return Ok(RuntimePostOutcome::Retryable(requested_wait(&response)));
     }
     if !status.is_success() {
         return Err(format!(
@@ -4053,7 +4765,7 @@ async fn post_runtime_event(
     }
     let value = match read_bounded_json(response).await {
         Ok(value) => value,
-        Err(_) => return Ok(RuntimePostOutcome::Retryable),
+        Err(_) => return Ok(RuntimePostOutcome::Retryable(None)),
     };
     runner_account::verify(enrollment.binding.as_ref()).await?;
     let Some(cursor) = value
@@ -4063,7 +4775,7 @@ async fn post_runtime_event(
     else {
         // A success without a durable cursor is indistinguishable from a lost
         // response. Retain and retry the exact same event body.
-        return Ok(RuntimePostOutcome::Retryable);
+        return Ok(RuntimePostOutcome::Retryable(None));
     };
     Ok(RuntimePostOutcome::Accepted(cursor))
 }
@@ -4073,8 +4785,7 @@ impl PersistedEnrollment {
         self.schema_version == 1
             && self.control_plane_base == base
             && self.target_ref == start.target_ref
-            && self.runtime_version == start.runtime_version
-            && self.runtime_commit == start.runtime_commit
+            && start.host.accepts(&self.account_ref)
             && valid_opaque_ref(&self.runner_enrollment_id)
             && valid_opaque_ref(&self.account_ref)
             && valid_opaque_ref(&self.device_id)
@@ -4168,14 +4879,22 @@ async fn refresh_enrollment(
         .send()
         .await
         .map_err(|_| "Remote-control credential refresh could not reach Codewhale.".to_string())?;
-    if matches!(
-        response.status(),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
-        return Err("runner_enrollment_revoked".to_string());
-    }
     if !response.status().is_success() {
-        return Err("Remote-control credential refresh was rejected.".to_string());
+        let refused = matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        );
+        let body = read_bounded_json(response).await.unwrap_or_default();
+        let removed = refused
+            && matches!(
+                rejection_code(&body),
+                Some("runner_device_inactive" | "runner_enrollment_revoked")
+            );
+        return Err(if removed {
+            runner_account::REVOKED.to_string()
+        } else {
+            "Remote-control credential refresh was rejected.".to_string()
+        });
     }
     let value = read_bounded_json(response).await?;
     let record = value
@@ -4185,10 +4904,6 @@ async fn refresh_enrollment(
     if record.get("id").and_then(Value::as_str) != Some(persisted.runner_enrollment_id.as_str())
         || record.get("userId").and_then(Value::as_str) != Some(persisted.account_ref.as_str())
         || record.get("deviceId").and_then(Value::as_str) != Some(persisted.device_id.as_str())
-        || record.get("runtimeVersion").and_then(Value::as_str)
-            != Some(persisted.runtime_version.as_str())
-        || record.get("runtimeCommit").and_then(Value::as_str)
-            != Some(persisted.runtime_commit.as_str())
         || !exact_capabilities(record.get("capabilities"))
     {
         return Err("Codewhale returned a mismatched refreshed credential.".to_string());
@@ -4242,22 +4957,16 @@ fn connect_runner_body(enrollment: &LiveEnrollment, start: &RemoteStart) -> Valu
     {
         body["gitRemote"] = json!(repo);
     }
+    start.host.address_computer_run(&mut body);
     body
 }
 
-fn parse_runner_connection(
-    value: &Value,
+fn parse_runner_lease<'a>(
+    runner: Option<&'a Value>,
     enrollment: &LiveEnrollment,
     start: &RemoteStart,
-) -> Result<RunnerConnection, String> {
-    let response = value
-        .as_object()
-        .filter(|record| {
-            record.len() == 2 && record.contains_key("runner") && record.contains_key("attachment")
-        })
-        .ok_or_else(|| "Codewhale returned an invalid runner attachment response.".to_string())?;
-    let runner = response
-        .get("runner")
+) -> Result<(&'a serde_json::Map<String, Value>, String), String> {
+    let runner = runner
         .and_then(Value::as_object)
         .ok_or_else(|| "Codewhale returned an invalid runner lease.".to_string())?;
     let runner_id = runner
@@ -4282,6 +4991,21 @@ fn parse_runner_connection(
     if !runner_binding_matches {
         return Err("Codewhale returned a runner lease for a different session.".to_string());
     }
+    Ok((runner, runner_id))
+}
+
+fn parse_runner_connection(
+    value: &Value,
+    enrollment: &LiveEnrollment,
+    start: &RemoteStart,
+) -> Result<RunnerConnection, String> {
+    let response = value
+        .as_object()
+        .filter(|record| {
+            record.len() == 2 && record.contains_key("runner") && record.contains_key("attachment")
+        })
+        .ok_or_else(|| "Codewhale returned an invalid runner attachment response.".to_string())?;
+    let (runner, runner_id) = parse_runner_lease(response.get("runner"), enrollment, start)?;
 
     let attachment = response
         .get("attachment")
@@ -4591,182 +5315,6 @@ async fn recover_run(
     .map(|_| ())
 }
 
-fn parse_remote_command(value: &Value, expected_run_id: &str) -> Result<RemoteCommand, String> {
-    if value.get("runId").and_then(Value::as_str) != Some(expected_run_id) {
-        return Err("A remote command targeted a different run.".to_string());
-    }
-    match value.get("type").and_then(Value::as_str) {
-        Some("prompt.request") => {
-            let watch_fields = [
-                "watchEvent",
-                "watch_event",
-                "inputProvenance",
-                "input_provenance",
-            ];
-            if watch_fields.iter().any(|key| value.get(*key).is_some())
-                || value
-                    .get("metadata")
-                    .and_then(Value::as_object)
-                    .is_some_and(|metadata| {
-                        watch_fields.iter().any(|key| metadata.contains_key(*key))
-                    })
-            {
-                return Err("Automatic watch input is unsupported on this local coordinator; use the attested HTTP owner.".to_string());
-            }
-            if value.get("structuredReview").is_some() && value.get("runtimeBindingId").is_none() {
-                return Err(
-                    "A native review requires the authenticated Runtime binding.".to_string(),
-                );
-            }
-            if value.get("images").is_some() && value.get("runtimeBindingId").is_none() {
-                return Err("Image input is unavailable for legacy remote Work; use native Runtime or Runtime Chat.".to_string());
-            }
-            let exact_legacy_prompt = value.as_object().is_some_and(|record| {
-                record.len() == 4
-                    && ["type", "runId", "turnId", "prompt"]
-                        .iter()
-                        .all(|key| record.contains_key(*key))
-            });
-            if !exact_legacy_prompt {
-                // A managed Chat prompt has a rich deny-unknown schema. Any
-                // field beyond the exact legacy Work shape must satisfy that
-                // schema in full; missing binding/version/route/tool fields can
-                // never downgrade into the permissive Work parser.
-                let prompt: RuntimeChatPrompt =
-                    serde_json::from_value(value.clone()).map_err(|_| {
-                        "Codewhale sent an invalid Runtime Chat prompt contract.".to_string()
-                    })?;
-                prompt.validate_shape()?;
-                if prompt.run_id != expected_run_id {
-                    return Err("A Runtime Chat prompt targeted a different run.".to_string());
-                }
-                return Ok(RemoteCommand::RuntimeChatPrompt(Box::new(prompt)));
-            }
-            let turn_id = value
-                .get("turnId")
-                .and_then(Value::as_str)
-                .filter(|value| valid_opaque_ref(value))
-                .ok_or_else(|| "A remote prompt had no valid turn id.".to_string())?;
-            let prompt = value
-                .get("prompt")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty() && value.len() <= 128 * 1024)
-                .ok_or_else(|| "A remote prompt was empty or oversized.".to_string())?;
-            Ok(RemoteCommand::Prompt {
-                turn_id: turn_id.to_string(),
-                prompt: prompt.to_string(),
-            })
-        }
-        Some("approval.decision") => {
-            let exact_approval = value.as_object().is_some_and(|record| {
-                record.len() == 4
-                    && ["type", "runId", "gate", "decision"]
-                        .iter()
-                        .all(|key| record.contains_key(*key))
-            });
-            if !exact_approval {
-                return Err("Codewhale sent an invalid approval contract.".to_string());
-            }
-            let gate = value
-                .get("gate")
-                .and_then(Value::as_str)
-                .filter(|value| valid_opaque_ref(value))
-                .ok_or_else(|| "A remote approval had no valid gate id.".to_string())?;
-            let approved = match value.get("decision").and_then(Value::as_str) {
-                Some("approved") => true,
-                Some("denied") => false,
-                _ => return Err("A remote approval had an invalid decision.".to_string()),
-            };
-            Ok(RemoteCommand::Approval {
-                gate: gate.to_string(),
-                approved,
-            })
-        }
-        Some("run.control") => {
-            let rich_runtime_control =
-                value.get("runtimeBindingId").is_some() || value.get("runtimeThreadId").is_some();
-            if rich_runtime_control {
-                let record = value
-                    .as_object()
-                    .filter(|record| {
-                        record.len() == 7
-                            && record.contains_key("type")
-                            && record.contains_key("runId")
-                            && record.contains_key("action")
-                            && record.contains_key("reason")
-                            && record.contains_key("turnId")
-                            && record.contains_key("runtimeBindingId")
-                            && record.contains_key("runtimeThreadId")
-                    })
-                    .ok_or_else(|| {
-                        "Codewhale sent an invalid Runtime Chat interrupt contract.".to_string()
-                    })?;
-                if record.get("action").and_then(Value::as_str) != Some("interrupt") {
-                    return Err("Runtime Chat supports only an exact turn interrupt.".to_string());
-                }
-                let reason = record
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .filter(|reason| {
-                        !reason.trim().is_empty() && reason.len() <= 800 && !reason.contains('\0')
-                    })
-                    .ok_or_else(|| "A Runtime Chat interrupt reason is invalid.".to_string())?;
-                let _ = reason;
-                let turn_id = record
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "A Runtime Chat interrupt turn is invalid.".to_string())?
-                    .to_string();
-                let scope = RuntimeChatControlScope {
-                    runtime_binding_id: record
-                        .get("runtimeBindingId")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "A Runtime Chat interrupt binding is invalid.".to_string())?
-                        .to_string(),
-                    runtime_thread_id: record
-                        .get("runtimeThreadId")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "A Runtime Chat interrupt thread is invalid.".to_string())?
-                        .to_string(),
-                };
-                scope.validate_for_turn(&turn_id)?;
-                return Ok(RemoteCommand::Control {
-                    action: RemoteControlRequest::Interrupt,
-                    turn_id: Some(turn_id),
-                    runtime_chat: Some(scope),
-                });
-            }
-            let exact_legacy_control = value.as_object().is_some_and(|record| {
-                record.len() == 4
-                    && ["type", "runId", "action", "turnId"]
-                        .iter()
-                        .all(|key| record.contains_key(*key))
-            });
-            if !exact_legacy_control {
-                return Err("Codewhale sent an invalid run-control contract.".to_string());
-            }
-            let action = match value.get("action").and_then(Value::as_str) {
-                Some("interrupt") => RemoteControlRequest::Interrupt,
-                Some("cancel") => RemoteControlRequest::Cancel,
-                _ => return Err("A remote run-control command had an invalid action.".to_string()),
-            };
-            let turn_id = value
-                .get("turnId")
-                .and_then(Value::as_str)
-                .filter(|turn_id| valid_opaque_ref(turn_id))
-                .map(ToString::to_string)
-                .ok_or_else(|| "A remote run-control command had an invalid turn.".to_string())?;
-            Ok(RemoteCommand::Control {
-                action,
-                turn_id: Some(turn_id),
-                runtime_chat: None,
-            })
-        }
-        _ => Err("Codewhale sent an unsupported remote command.".to_string()),
-    }
-}
-
 async fn runner_request(
     client: &Client,
     enrollment: &LiveEnrollment,
@@ -4843,6 +5391,9 @@ async fn public_request(
 /// rejection-excerpt path.
 async fn rejection_excerpt(response: reqwest::Response) -> Option<String> {
     let status = response.status();
+    if let Some(reason) = build_refusal(status, None) {
+        return Some(reason.to_string());
+    }
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
@@ -4860,21 +5411,28 @@ async fn rejection_excerpt(response: reqwest::Response) -> Option<String> {
     sanitized_rejection_excerpt(&body, status)
 }
 
+fn rejection_code(body: &Value) -> Option<&str> {
+    body.get("code")
+        .or_else(|| body.pointer("/details/code"))
+        .and_then(Value::as_str)
+}
+
 fn sanitized_rejection_excerpt(body: &[u8], status: StatusCode) -> Option<String> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
-    match (
-        status,
-        parsed
-            .get("code")
-            .or_else(|| parsed.pointer("/details/code"))
-            .and_then(Value::as_str),
-    ) {
-        (StatusCode::SERVICE_UNAVAILABLE, Some("runner_runtime_identity_unavailable")) => {
-            Some("Remote control is temporarily unavailable because this service has not been configured for a Codewhale build. Try again later".to_string())
+    build_refusal(status, rejection_code(&parsed)).map(str::to_string)
+}
+
+fn build_refusal(status: StatusCode, code: Option<&str>) -> Option<&'static str> {
+    match (status, code) {
+        (StatusCode::UPGRADE_REQUIRED, _) => {
+            Some("Update Codewhale. This Codewhale build is too old for Remote Control")
         }
-        (StatusCode::UNPROCESSABLE_ENTITY, Some("runner_runtime_identity_unsupported")) => {
-            Some("This Codewhale build is not accepted by the remote-control service. Check your installed version or contact the service administrator".to_string())
-        }
+        (StatusCode::SERVICE_UNAVAILABLE, Some("runner_runtime_identity_unavailable")) => Some(
+            "Remote control is temporarily unavailable because this service has not been configured for a Codewhale build. Try again later",
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("runner_runtime_identity_unsupported")) => Some(
+            "This Codewhale build is not accepted by the remote-control service. Check your installed version or contact the service administrator",
+        ),
         _ => None,
     }
 }
@@ -4954,26 +5512,6 @@ fn control_plane_url(
     Ok(url)
 }
 
-fn load_persisted_enrollment() -> Result<Option<PersistedEnrollment>, String> {
-    let Some(raw) = remote_control_secrets()
-        .get(ENROLLMENT_SECRET_SLOT)
-        .map_err(|error| format!("Could not read the saved remote-control enrollment: {error}"))?
-    else {
-        return Ok(None);
-    };
-    serde_json::from_str(&raw)
-        .map(Some)
-        .map_err(|_| "The saved remote-control enrollment is invalid.".to_string())
-}
-
-fn save_persisted_enrollment(enrollment: &PersistedEnrollment) -> Result<(), String> {
-    let raw = serde_json::to_string(enrollment)
-        .map_err(|_| "Could not encode the remote-control enrollment.".to_string())?;
-    remote_control_secrets()
-        .set(ENROLLMENT_SECRET_SLOT, &raw)
-        .map_err(|error| format!("Could not securely save the remote-control enrollment: {error}"))
-}
-
 fn load_persisted_device_identity() -> Result<Option<PersistedDeviceIdentity>, String> {
     let Some(raw) = remote_control_secrets()
         .get(DEVICE_IDENTITY_SECRET_SLOT)
@@ -5005,12 +5543,6 @@ fn stable_device_id(enrollment_device_id: Option<&str>) -> Result<String, String
         })?;
     }
     Ok(device_id)
-}
-
-fn delete_persisted_enrollment() {
-    if let Err(error) = remote_control_secrets().delete(ENROLLMENT_SECRET_SLOT) {
-        tracing::warn!("could not delete revoked remote-control enrollment: {error}");
-    }
 }
 
 /// Remote-control enrollment/device receipts deliberately use Codewhale's
@@ -5062,6 +5594,9 @@ async fn refresh_enrollment_and_reconnect(
             reconnect_runner(client, enrollment, runner_id, start, event_tx).await
         }
         Err(err) if err == "runner_enrollment_revoked" => {
+            if start.host != RemoteHost::Terminal {
+                return Err(err);
+            }
             if enrollment.binding.as_ref().is_some_and(Binding::scoped) {
                 return Err(runner_account::STALE.into());
             }
@@ -5290,7 +5825,7 @@ mod tests {
         }
     }
 
-    fn fixture_start() -> RemoteStart {
+    pub(super) fn fixture_start() -> RemoteStart {
         RemoteStart {
             workspace_label: "private-project".to_string(),
             target_ref: "target_fixture".to_string(),
@@ -5299,10 +5834,11 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         }
     }
 
-    fn fixture_enrollment(base: &str) -> LiveEnrollment {
+    pub(super) fn fixture_enrollment(base: &str) -> LiveEnrollment {
         LiveEnrollment {
             binding: None,
             persisted: PersistedEnrollment {
@@ -5321,7 +5857,7 @@ mod tests {
         }
     }
 
-    fn fixture_connection_response() -> Value {
+    pub(super) fn fixture_connection_response() -> Value {
         json!({
             "runner": {
                 "id": "runner_fixture",
@@ -6090,7 +6626,17 @@ mod tests {
         let binding = Binding::capture(None, &start.target_ref).unwrap();
         let worker = tokio::spawn(async move {
             let mut phase = RelayPhase::Enrolling;
-            relay_worker(start, Some(host), worker_rx, event_tx, &mut phase, binding).await
+            let usage = Arc::new(RelayJournalUsage::new());
+            relay_worker(
+                start,
+                Some(host),
+                usage,
+                worker_rx,
+                event_tx,
+                &mut phase,
+                binding,
+            )
+            .await
         });
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -7045,7 +7591,7 @@ mod tests {
                 .try_flush_one(&client, &enrollment, "runner_fixture")
                 .await
                 .unwrap(),
-            RuntimeFlushOutcome::Retryable
+            RuntimeFlushOutcome::Retryable(None)
         );
         assert_eq!(outbox.events.len(), 1);
         assert_eq!(
@@ -7062,6 +7608,49 @@ mod tests {
         let bodies = responder.bodies.lock().unwrap();
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0], bodies[1]);
+    }
+
+    #[test]
+    fn remote_snapshot_sends_the_prompt_without_private_runtime_context() {
+        use codewhale_models::turn_classify::{
+            COMPACTION_CHECKPOINT_PROVENANCE, COMPACTION_SUMMARY_MARKER,
+        };
+
+        let pair = |body: &str, metadata: &str| {
+            let mut message = text_message("user", body);
+            message
+                .content
+                .extend(text_message("user", metadata).content);
+            message
+        };
+        let runtime = "<turn_meta>\nInput provenance: runtime (non-authoritative)\n</turn_meta>";
+        let messages = [
+            pair(
+                &format!("{COMPACTION_SUMMARY_MARKER}\nprivate summary"),
+                COMPACTION_CHECKPOINT_PROVENANCE,
+            ),
+            pair(
+                "hello",
+                "<turn_meta>\nCurrent workspace: /private/temp\n</turn_meta>",
+            ),
+            pair(
+                "<codewhale:runtime_event kind=\"project_instructions\" visibility=\"internal\">\nprivate instructions\n</codewhale:runtime_event>",
+                runtime,
+            ),
+            pair(
+                "<codewhale:runtime_event kind=\"skills_context\" visibility=\"internal\">\nprivate skills\n</codewhale:runtime_event>",
+                runtime,
+            ),
+            text_message("assistant", "hi"),
+        ];
+        let snapshot = bounded_session_snapshot_envelope(1, &messages);
+        assert_eq!(
+            snapshot["payload"]["messages"],
+            json!([
+                {"role": "user", "text": "hello"},
+                {"role": "assistant", "text": "hi"},
+            ])
+        );
     }
 
     #[test]
@@ -7596,6 +8185,7 @@ mod tests {
                     envelope,
                     integrity: true,
                     handed_off: true,
+                    persisted: true,
                 },
             )]),
         );
@@ -7682,6 +8272,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         });
         assert!(result.is_ok(), "{result:?}");
     }
@@ -7800,6 +8391,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         };
         assert!(controller.start(start.clone()).is_err());
         assert_eq!(controller.ownership_blocked_until, deadline);
@@ -7853,6 +8445,7 @@ mod tests {
             runtime_commit: "a".repeat(40),
             journal_dir: None,
             git_remote: None,
+            host: RemoteHost::Terminal,
         });
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("previous remote lease"));
@@ -7982,7 +8575,7 @@ mod tests {
         .expect("durable accepted acknowledgement");
     }
 
-    fn wired_controller() -> (
+    pub(super) fn wired_controller() -> (
         RemoteControlController,
         mpsc::UnboundedReceiver<WorkerCommand>,
         mpsc::UnboundedSender<RemoteEvent>,
@@ -8005,7 +8598,7 @@ mod tests {
         (controller, worker_rx, event_tx, journal_root)
     }
 
-    fn turn_complete_event() -> EngineEvent {
+    pub(super) fn turn_complete_event() -> EngineEvent {
         EngineEvent::TurnComplete {
             error_source: None,
             source_accounting: false,
@@ -8374,6 +8967,7 @@ mod tests {
                     encoded_len,
                     integrity,
                     handed_off: true,
+                    persisted: true,
                 },
             );
         }
@@ -8704,634 +9298,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn separate_predispatch_crashes_on_one_run_get_distinct_recovery_turn_ids() {
-        let root = tempfile::tempdir().unwrap();
-        let first_recovery_turn;
-        {
-            let mut first = RemoteControlController::default();
-            first.journal = Some(
-                RuntimeEventJournal::open(root.path(), "target_generation", "session_generation")
-                    .unwrap(),
-            );
-            first
-                .begin_classic_lease(ClassicRunLease {
-                    run_id: "run_generation".to_string(),
-                    turn_id: None,
-                    lease_id: String::new(),
-                    seq_floor: 0,
-                })
-                .unwrap();
-        }
-        {
-            let mut recovered = RemoteControlController::default();
-            let journal =
-                RuntimeEventJournal::open(root.path(), "target_generation", "session_generation")
-                    .unwrap();
-            recovered.reset_pending_from(journal.load().unwrap());
-            recovered.journal = Some(journal);
-            recovered.recover_classic_lease_before_worker().unwrap();
-            first_recovery_turn =
-                recovered.pending_runtime_events["run_generation"][&1].envelope["turn_id"]
-                    .as_str()
-                    .unwrap()
-                    .to_string();
-            recovered.reconcile_runtime_cursor("run_generation", 1);
-            recovered
-                .begin_classic_lease(ClassicRunLease {
-                    run_id: "run_generation".to_string(),
-                    turn_id: None,
-                    lease_id: String::new(),
-                    seq_floor: recovered.runtime_seq_floor("run_generation"),
-                })
-                .unwrap();
-        }
-        let mut recovered_again = RemoteControlController::default();
-        let journal =
-            RuntimeEventJournal::open(root.path(), "target_generation", "session_generation")
-                .unwrap();
-        recovered_again.reset_pending_from(journal.load().unwrap());
-        recovered_again.journal = Some(journal);
-        recovered_again
-            .recover_classic_lease_before_worker()
-            .unwrap();
-        let second_recovery_turn = recovered_again.pending_runtime_events["run_generation"][&2]
-            .envelope["turn_id"]
-            .as_str()
-            .unwrap();
-        assert_ne!(first_recovery_turn, second_recovery_turn);
-    }
-
-    /// #6698: a process spawned between fork and exec while a journal is open
-    /// holds a duplicate of the lock descriptor. Dropping the journal must
-    /// still release the session lock, or the next same-process reopen fails
-    /// with the unfinished-account-turn error.
-    #[cfg(unix)]
-    #[test]
-    fn classic_session_lock_releases_while_a_duplicated_descriptor_survives() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("active_classic_fixture.lock");
-        let lock = ClassicSessionOwnerLock::acquire(&path).unwrap();
-        let inherited = lock._file.try_clone().unwrap();
-        drop(lock);
-        let reopened = ClassicSessionOwnerLock::acquire(&path)
-            .expect("dropping the owner releases the lock despite a surviving duplicate");
-        drop(reopened);
-        drop(inherited);
-    }
-
-    #[test]
-    fn classic_terminal_cursor_repairs_failed_canonical_clear_before_compaction() {
-        let (mut controller, _worker_rx, _event_tx, journal_root) = wired_controller();
-        controller.status = Status::Connected;
-        controller
-            .activate_prompt("run_fixture", "turn_fixture")
-            .unwrap();
-        let state_path = controller
-            .journal
-            .as_ref()
-            .unwrap()
-            .active_index_path
-            .clone();
-        inject_journal_persist_failures(&state_path, 1);
-
-        controller.observe_engine_event(&turn_complete_event());
-        assert!(controller.has_durable_classic_lease());
-        assert!(controller.has_active_run());
-        let terminal_seq = *controller.pending_runtime_events["run_fixture"]
-            .last_key_value()
-            .unwrap()
-            .0;
-        controller.reconcile_runtime_cursor("run_fixture", terminal_seq);
-        assert!(!controller.has_durable_classic_lease());
-        assert!(!controller.has_active_run());
-        assert!(controller.pending_runtime_events.is_empty());
-        drop(controller);
-
-        let journal = RuntimeEventJournal::open(
-            journal_root.path(),
-            "target_wired_fixture",
-            "session_wired_fixture",
-        )
-        .unwrap();
-        assert!(journal.classic_lease().is_none());
-        assert!(journal.load().unwrap().is_empty());
-    }
-
-    #[test]
-    fn classic_lease_persist_failure_does_not_advance_active_index_and_surfaces_rollback_failure() {
-        let (mut controller, _worker_rx, _event_tx, journal_root) = wired_controller();
-        controller.status = Status::Connected;
-        let journal_path = controller.journal.as_ref().unwrap().path.clone();
-        let active_index_path = controller
-            .journal
-            .as_ref()
-            .unwrap()
-            .active_index_path
-            .clone();
-        inject_journal_persist_failures(&journal_path, 1);
-        inject_journal_persist_failures(&active_index_path, 1);
-
-        let err = controller
-            .begin_classic_lease(ClassicRunLease {
-                run_id: "run_fixture".to_string(),
-                turn_id: Some("turn_fixture".to_string()),
-                lease_id: String::new(),
-                seq_floor: 0,
-            })
-            .unwrap_err();
-        assert_eq!(err, JOURNAL_SETUP_ERROR);
-        assert_eq!(controller.status, Status::Failed);
-        assert!(!controller.has_durable_classic_lease());
-        assert!(
-            !take_journal_persist_failure(&journal_path),
-            "journal persist must fail before active_index is touched"
-        );
-        assert!(
-            take_journal_persist_failure(&active_index_path),
-            "active_index write must not be attempted after persist fails"
-        );
-        assert!(
-            controller
-                .journal
-                .as_ref()
-                .unwrap()
-                .read_active_index()
-                .unwrap()
-                .is_none()
-        );
-        drop(controller);
-
-        let reopened = RuntimeEventJournal::open(
-            journal_root.path(),
-            "target_wired_fixture",
-            "session_wired_fixture",
-        )
-        .unwrap();
-        assert!(reopened.classic_lease().is_none());
-    }
-
-    #[test]
-    fn classic_lease_active_index_rollback_failure_is_surfaced_in_status_detail() {
-        let (mut controller, _worker_rx, _event_tx, _journal_root) = wired_controller();
-        controller.status = Status::Connected;
-        controller
-            .activate_prompt("run_fixture", "turn_fixture")
-            .unwrap();
-        let active_index_path = controller
-            .journal
-            .as_ref()
-            .unwrap()
-            .active_index_path
-            .clone();
-        inject_journal_persist_failures(&active_index_path, 2);
-
-        let err = controller.finish_classic_lease().unwrap_err();
-        assert_eq!(controller.status, Status::Failed);
-        assert_eq!(controller.status_detail, err);
-        assert!(
-            controller.status_detail.contains("rollback"),
-            "status_detail must surface rollback failure: {}",
-            controller.status_detail
-        );
-        assert!(controller.has_durable_classic_lease());
-    }
-
-    #[test]
-    fn classic_lease_active_index_failure_rolls_back_persisted_journal() {
-        let (mut controller, _worker_rx, _event_tx, journal_root) = wired_controller();
-        controller.status = Status::Connected;
-        controller
-            .activate_prompt("run_fixture", "turn_fixture")
-            .unwrap();
-        let active_index_path = controller
-            .journal
-            .as_ref()
-            .unwrap()
-            .active_index_path
-            .clone();
-        inject_journal_persist_failures(&active_index_path, 1);
-
-        let err = controller.finish_classic_lease().unwrap_err();
-        assert_eq!(err, JOURNAL_SETUP_ERROR);
-        assert_eq!(controller.status, Status::Failed);
-        assert!(controller.has_durable_classic_lease());
-        drop(controller);
-
-        let reopened = RuntimeEventJournal::open(
-            journal_root.path(),
-            "target_wired_fixture",
-            "session_wired_fixture",
-        )
-        .unwrap();
-        assert_eq!(
-            reopened
-                .classic_lease()
-                .as_ref()
-                .map(|lease| lease.run_id.as_str()),
-            Some("run_fixture"),
-            "on-disk journal must be rolled back to previous lease when active_index write fails"
-        );
-        assert_eq!(
-            reopened
-                .read_active_index()
-                .unwrap()
-                .as_ref()
-                .map(|lease| lease.run_id.as_str()),
-            Some("run_fixture")
-        );
-    }
-
-    #[test]
-    fn saved_session_is_permanently_bound_to_its_first_remote_target() {
-        let dir = tempfile::tempdir().expect("journal tempdir");
-        let first = RuntimeEventJournal::open(dir.path(), "target_a", "session_shared")
-            .expect("first target journal");
-        assert_eq!(
-            RuntimeEventJournal::open(dir.path(), "target_b", "session_shared")
-                .err()
-                .expect("a second target must fail closed"),
-            CLASSIC_LEASE_SCOPE_ERROR
-        );
-
-        let pending_for = |run_id: &str, marker: &str| {
-            let envelope = runtime_envelope(
-                1,
-                "turn.completed",
-                None,
-                "2026-08-08T12:00:00Z".to_string(),
-                json!({ "turn": { "status": "completed" }, "marker": marker }),
-            );
-            let encoded_len = serde_json::to_vec(&envelope).unwrap().len();
-            HashMap::from([(
-                run_id.to_string(),
-                BTreeMap::from([(
-                    1,
-                    PendingRuntimeEnvelope {
-                        envelope,
-                        encoded_len,
-                        integrity: true,
-                        handed_off: true,
-                    },
-                )]),
-            )])
-        };
-        first.persist(&pending_for("run_a", "a")).unwrap();
-        assert_eq!(
-            first.load().unwrap().keys().collect::<Vec<_>>(),
-            vec!["run_a"]
-        );
-        drop(first);
-        assert_eq!(
-            RuntimeEventJournal::open(dir.path(), "target_b", "session_shared")
-                .err()
-                .expect("the permanent target binding must fail closed"),
-            CLASSIC_LEASE_SCOPE_ERROR,
-            "the target binding survives terminal settlement and process restart"
-        );
-        RuntimeEventJournal::open(dir.path(), "target_a", "session_shared")
-            .expect("the original target can reopen its saved session");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn journal_directory_and_file_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let base = tempfile::tempdir().expect("journal tempdir");
-        let dir = base.path().join("journal");
-        let journal = RuntimeEventJournal::open(&dir, "target:fixture@01", "session:fixture@01")
-            .expect("journal setup");
-        let mut pending: HashMap<String, BTreeMap<u64, PendingRuntimeEnvelope>> = HashMap::new();
-        let envelope = runtime_envelope(
-            1,
-            "turn.completed",
-            None,
-            "2026-08-08T12:00:00Z".to_string(),
-            json!({ "turn": { "status": "completed", "usage": {} } }),
-        );
-        let encoded_len = serde_json::to_vec(&envelope).unwrap().len();
-        pending.insert(
-            "run_fixture".to_string(),
-            BTreeMap::from([(
-                1,
-                PendingRuntimeEnvelope {
-                    envelope,
-                    encoded_len,
-                    integrity: true,
-                    handed_off: true,
-                },
-            )]),
-        );
-        journal.persist(&pending).expect("atomic persist");
-        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700, "journal directory must be private");
-        let file_mode = std::fs::metadata(&journal.path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(file_mode, 0o600, "journal file must be owner-only");
-    }
-
-    #[test]
-    fn corrupt_journal_fails_closed_and_start_quarantines_it() {
-        let dir = tempfile::tempdir().expect("journal tempdir");
-        let probe = RuntimeEventJournal::open(dir.path(), "target_fixture", "session:fixture@01")
-            .expect("journal setup");
-        std::fs::write(&probe.path, b"{ not json").expect("plant corrupt journal");
-        let corrupt_path = probe.path.clone();
-        drop(probe);
-
-        let mut controller = RemoteControlController::default();
-        let error = controller
-            .start(RemoteStart {
-                journal_dir: Some(dir.path().to_path_buf()),
-                ..fixture_start()
-            })
-            .expect_err("a corrupt journal must fail closed");
-        assert_eq!(error, JOURNAL_UNTRUSTED_ERROR);
-        assert_eq!(controller.status, Status::Failed);
-        assert!(controller.status_line().contains(&error));
-        assert!(controller.worker.is_none(), "no relay may start");
-        assert!(
-            !corrupt_path.exists(),
-            "the untrusted journal must not stay in place"
-        );
-        assert!(
-            corrupt_path.with_extension("corrupt").exists(),
-            "the untrusted journal is quarantined, not silently discarded"
-        );
-
-        // A mismatched session tag is equally untrusted.
-        let other =
-            RuntimeEventJournal::open(dir.path(), "target:fixture@01", "session:fixture@02")
-                .expect("journal setup");
-        std::fs::write(
-            &other.path,
-            serde_json::to_vec(&json!({
-                "schemaVersion": JOURNAL_SCHEMA_VERSION,
-                "scope": "00000000000000000000000000000000",
-                "runs": {},
-            }))
-            .unwrap(),
-        )
-        .expect("plant mismatched journal");
-        assert_eq!(other.load().unwrap_err(), JOURNAL_UNTRUSTED_ERROR);
-    }
-
-    #[test]
-    fn start_recovers_journaled_envelopes_and_resends_on_connect() {
-        let dir = tempfile::tempdir().expect("journal tempdir");
-        {
-            let journal =
-                RuntimeEventJournal::open(dir.path(), "target:fixture@01", "session:fixture@01")
-                    .expect("journal setup");
-            let envelope = runtime_envelope(
-                3,
-                "turn.completed",
-                Some("turn_fixture"),
-                "2026-08-08T12:00:00Z".to_string(),
-                json!({ "turn": { "status": "completed", "usage": {} } }),
-            );
-            let encoded_len = serde_json::to_vec(&envelope).unwrap().len();
-            let pending = HashMap::from([(
-                "run_fixture".to_string(),
-                BTreeMap::from([(
-                    3,
-                    PendingRuntimeEnvelope {
-                        envelope,
-                        encoded_len,
-                        integrity: true,
-                        handed_off: true,
-                    },
-                )]),
-            )]);
-            journal
-                .persist(&pending)
-                .expect("previous process persisted");
-        }
-
-        let mut controller = RemoteControlController::default();
-        let journal =
-            RuntimeEventJournal::open(dir.path(), "target:fixture@01", "session:fixture@01")
-                .expect("journal setup");
-        controller.reset_pending_from(journal.load().expect("clean recovery"));
-        controller.journal = Some(journal);
-        assert!(
-            controller.has_unacknowledged_integrity_events(),
-            "recovered terminal state must gate /rc stop until acknowledged"
-        );
-        assert!(controller.stop_refusal().is_some());
-
-        let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        controller.worker_tx = Some(worker_tx);
-        controller.event_rx = Some(event_rx);
-        event_tx
-            .send(RemoteEvent::Connected {
-                account_ref: "account_fixture".to_string(),
-                runner_id: "runner_fixture".to_string(),
-                target_ref: "target_fixture".to_string(),
-                attachment: RemoteAttachment {
-                    run_id: "run_other".to_string(),
-                    workspace_id: "workspace_fixture".to_string(),
-                    runtime_cursor: 0,
-                    snapshot_present: false,
-                    runtime_chat_relay_protocol: RUNTIME_CHAT_RELAY_PROTOCOL.to_string(),
-                    runtime_chat_relay_challenge: "a".repeat(32),
-                },
-                links: RemoteLinks::default(),
-            })
-            .unwrap();
-        controller.try_next_event().unwrap();
-        let WorkerCommand::Upload { envelopes, .. } = worker_rx.try_recv().unwrap() else {
-            panic!("recovered envelopes must resend on connect");
-        };
-        assert_eq!(envelopes[0]["seq"], 3);
-        assert_eq!(envelopes[0]["event"], "turn.completed");
-    }
-
-    #[test]
-    fn delta_pressure_sheds_to_resync_and_preserves_integrity_capacity() {
-        let (mut controller, _worker_rx, _event_tx, _journal_root) = wired_controller();
-        let delta_budget = MAX_JOURNAL_EVENTS - JOURNAL_RESERVED_INTEGRITY_EVENTS;
-        for index in 0..delta_budget {
-            assert!(
-                controller.queue_runtime_envelope(
-                    "run_fixture",
-                    runtime_envelope(
-                        (index + 1) as u64,
-                        "item.delta",
-                        Some("turn_fixture"),
-                        "2026-08-08T12:00:00Z".to_string(),
-                        json!({ "kind": "agent_message", "delta": index.to_string() }),
-                    ),
-                ),
-                "delta {index} fits the unreserved budget"
-            );
-        }
-        assert_eq!(controller.pending_event_count, delta_budget);
-
-        let shed_seq = (delta_budget + 1) as u64;
-        assert!(
-            !controller.queue_runtime_envelope(
-                "run_fixture",
-                runtime_envelope(
-                    shed_seq,
-                    "item.delta",
-                    Some("turn_fixture"),
-                    "2026-08-08T12:00:00Z".to_string(),
-                    json!({ "kind": "agent_message", "delta": "over budget" }),
-                ),
-            ),
-            "a delta beyond the unreserved budget is shed"
-        );
-        assert_eq!(controller.pending_event_count, delta_budget);
-        assert!(controller.resync_required.contains("run_fixture"));
-        assert_ne!(
-            controller.status,
-            Status::Failed,
-            "delta pressure is ordinary and must not fail the relay"
-        );
-
-        // Reserved capacity keeps the terminal boundary deliverable, and the
-        // terminal boundary schedules the resynchronization snapshot.
-        controller
-            .activate_prompt("run_fixture", "turn_fixture")
-            .unwrap();
-        controller.observe_engine_event(&turn_complete_event());
-        assert!(
-            controller.has_unacknowledged_integrity_events(),
-            "the terminal envelope must use the reserved capacity"
-        );
-        assert_eq!(
-            controller.take_pending_resync().as_deref(),
-            Some("run_fixture"),
-            "the shed run resynchronizes at its terminal boundary"
-        );
-        controller.upload_resync_snapshot("run_fixture", &[]);
-        assert!(
-            controller
-                .pending_runtime_events
-                .get("run_fixture")
-                .is_some_and(|events| events.values().any(|entry| runtime_envelope_event(
-                    &entry.envelope
-                ) == Some("session.snapshot"))),
-            "the bounded snapshot restores account truth"
-        );
-    }
-
-    #[test]
-    fn integrity_overflow_fails_closed_without_restoring_input() {
-        let (mut controller, _worker_rx, _event_tx, _journal_root) = wired_controller();
-        controller.status = Status::Connected;
-        for index in 0..MAX_JOURNAL_EVENTS {
-            assert!(controller.queue_runtime_envelope(
-                "run_fixture",
-                runtime_envelope(
-                    (index + 1) as u64,
-                    "item.failed",
-                    Some("turn_fixture"),
-                    "2026-08-08T12:00:00Z".to_string(),
-                    json!({ "item": { "id": index.to_string(), "kind": "error" } }),
-                ),
-            ));
-        }
-
-        assert!(!controller.queue_runtime_envelope(
-            "run_fixture",
-            runtime_envelope(
-                (MAX_JOURNAL_EVENTS + 1) as u64,
-                "turn.completed",
-                Some("turn_fixture"),
-                "2026-08-08T12:00:00Z".to_string(),
-                json!({ "turn": { "status": "failed", "usage": {} } }),
-            ),
-        ));
-        assert_eq!(
-            controller.status,
-            Status::Failed,
-            "losing integrity state can never be silent"
-        );
-        assert!(
-            !controller.can_share_approval_with_web(),
-            "a failed-closed relay keeps the shared-decision channel closed"
-        );
-    }
-
-    #[test]
-    fn message_deltas_coalesce_until_a_handoff_boundary() {
-        let (mut controller, mut worker_rx, _event_tx, _journal_root) = wired_controller();
-        controller
-            .activate_prompt("run_fixture", "turn_fixture")
-            .unwrap();
-        controller.observe_engine_event(&EngineEvent::MessageDelta {
-            index: 0,
-            content: "Hello ".to_string(),
-        });
-        controller.observe_engine_event(&EngineEvent::MessageDelta {
-            index: 0,
-            content: "world".to_string(),
-        });
-        assert!(
-            worker_rx.try_recv().is_err(),
-            "deferred deltas coalesce before any transport handoff"
-        );
-        let events = controller
-            .pending_runtime_events
-            .get("run_fixture")
-            .unwrap();
-        assert_eq!(events.len(), 1, "both deltas share one envelope");
-        assert_eq!(
-            events.values().next().unwrap().envelope["payload"]["delta"],
-            "Hello world"
-        );
-
-        controller.observe_engine_event(&EngineEvent::ToolCallStarted {
-            model_call: None,
-            id: "tool_fixture".to_string(),
-            name: "shell".to_string(),
-            input: json!({}),
-        });
-        let WorkerCommand::Upload { envelopes, .. } = worker_rx.try_recv().unwrap() else {
-            panic!("the coalesced delta must hand off before a later event");
-        };
-        assert_eq!(envelopes[0]["event"], "item.delta");
-        assert_eq!(envelopes[0]["payload"]["delta"], "Hello world");
-        let WorkerCommand::Upload { envelopes, .. } = worker_rx.try_recv().unwrap() else {
-            panic!("the tool event follows the coalesced delta");
-        };
-        assert_eq!(envelopes[0]["event"], "item.started");
-
-        // Once handed off an envelope is immutable; new deltas open a fresh
-        // envelope that flushes on the next UI poll.
-        controller.observe_engine_event(&EngineEvent::MessageDelta {
-            index: 0,
-            content: "again".to_string(),
-        });
-        assert!(worker_rx.try_recv().is_err());
-        assert!(controller.try_next_event().is_none());
-        let WorkerCommand::Upload { envelopes, .. } = worker_rx.try_recv().unwrap() else {
-            panic!("the UI poll hands the deferred delta to the transport");
-        };
-        assert_eq!(envelopes[0]["payload"]["delta"], "again");
-    }
-    #[test]
-    fn runtime_image_legacy_work_never_downgrades_to_text() {
-        let image = codewhale_engine::image_attach::test_support::runtime_image_fixture(1);
-        let command = json!({"type":"prompt.request","runId":"run_fixture","turnId":"turn_fixture","prompt":"look","images":[image]});
-        assert!(
-            parse_remote_command(&command, "run_fixture")
-                .unwrap_err()
-                .contains("legacy remote Work")
-        );
-        let mut text = command;
-        text.as_object_mut().unwrap().remove("images");
-        assert!(matches!(
-            parse_remote_command(&text, "run_fixture").unwrap(),
-            RemoteCommand::Prompt { .. }
-        ));
-    }
+    mod relay_throughput_tests;
 
     #[tokio::test]
     async fn runtime_image_command_response_has_bounded_larger_budget() {

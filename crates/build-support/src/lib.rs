@@ -97,6 +97,7 @@ pub fn declare_rerun_conditions(_manifest_dir: &Path) {
 /// `CODEWHALE_LOCAL_BUILD_SHA`).
 /// Unstamped Cargo source packages show the plain package version; unpackaged
 /// checkouts retain `(dev)`. `CODEWHALE_BUILD_COMMIT` is emitted only when stamped.
+/// `CODEWHALE_DEVELOPER_BUILD` is always emitted, as `true` or `false`.
 ///
 /// `package_version` is the calling build script's `CARGO_PKG_VERSION`;
 /// Cargo writes `Cargo.toml.orig` when normalizing a distributable package.
@@ -104,12 +105,11 @@ pub fn declare_rerun_conditions(_manifest_dir: &Path) {
 /// metadata is read and no additional commit value is emitted.
 pub fn emit_build_version(manifest_dir: &Path, package_version: &str) {
     let commit = build_commit();
-    let build_version = format_build_version(
-        package_version,
-        commit.as_deref(),
-        manifest_dir.join("Cargo.toml.orig").is_file(),
-    );
+    let packaged_source = manifest_dir.join("Cargo.toml.orig").is_file();
+    let build_version = format_build_version(package_version, commit.as_deref(), packaged_source);
+    let developer_build = is_developer_build(|name| std::env::var(name).ok(), packaged_source);
 
+    println!("cargo:rustc-env=CODEWHALE_DEVELOPER_BUILD={developer_build}");
     println!("cargo:rustc-env=CODEWHALE_BUILD_VERSION={build_version}");
     // Keep the pre-rebrand compile-time name through the 0.9.x compatibility
     // window for downstream crates that still use `env!` with it.
@@ -117,6 +117,10 @@ pub fn emit_build_version(manifest_dir: &Path, package_version: &str) {
     if let Some(commit) = commit {
         println!("cargo:rustc-env=CODEWHALE_BUILD_COMMIT={commit}");
     }
+}
+
+fn is_developer_build(read_env: impl Fn(&str) -> Option<String>, packaged_source: bool) -> bool {
+    !packaged_source && release_build_sha(read_env).is_none()
 }
 
 fn format_build_version(
@@ -224,7 +228,7 @@ fn short_sha(value: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        WINDOWS_MAIN_STACK_BYTES, full_sha, release_build_sha, short_sha,
+        WINDOWS_MAIN_STACK_BYTES, full_sha, is_developer_build, release_build_sha, short_sha,
         windows_main_stack_link_arg,
     };
 
@@ -298,6 +302,21 @@ mod tests {
         }
         // Source packaging must not create a telemetry/release provenance SHA.
         assert_eq!(release_build_sha(|_| None), None);
+    }
+
+    #[test]
+    fn only_release_provenance_or_packaged_source_ends_a_developer_build() {
+        for (stamp, developer) in [
+            (None, true),
+            (Some("CODEWHALE_LOCAL_BUILD_SHA"), true),
+            (Some("GITHUB_SHA"), true),
+            (Some("DEEPSEEK_BUILD_SHA"), false),
+            (Some("CODEWHALE_BUILD_SHA"), false),
+        ] {
+            let read_env = |name: &str| (Some(name) == stamp).then(|| "c".repeat(40));
+            assert_eq!(is_developer_build(read_env, false), developer, "{stamp:?}");
+            assert!(!is_developer_build(read_env, true), "{stamp:?}");
+        }
     }
 
     #[test]

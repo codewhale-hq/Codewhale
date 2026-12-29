@@ -202,6 +202,13 @@ The complete list, generated from the manifests, is in
 - **`crates/state`** - SQLite thread/session persistence layer.
 - **`crates/telemetry`** - User-disableable aggregate usage counting; the only
   crate allowed to build or send a telemetry payload (`docs/TELEMETRY.md`).
+- **`crates/tui-clipboard`** - Clipboard transports for the terminal UI: native,
+  Linux PRIMARY, OSC 52 and tmux, plus rich paste and pasted-image storage.
+- **`crates/integrations`** - The external DeepSeek Harness launcher behind
+  `codewhale integrations dsh` (`docs/INTEGRATIONS_DSH.md`).
+- **`crates/tui-support`** - Terminal UI modules that do not need the app state:
+  approval previews, motion policy, hover targets, file mentions, LaTeX
+  rendering, the settings-picker controller and the pet simulation.
 - **`crates/workflow`** / **`crates/workflow-py`** - Fleet role/router primitives and the pure-Rust Monty Python sandbox for Dynamic Workflows and `execute_tools` (Code Mode).
 - **`crates/lane`** - Lane runtime: durable, attachable running instances of
   Fleet/Workflow work (`codewhale lane list/status/attach/logs/stop`).
@@ -293,8 +300,11 @@ drives turns through Chat Completions.
   - `app.rs` - Application state and message handling
   - `ui.rs` - Event handling, streaming state, and rendering logic
   - `approval.rs` - Tool approval dialog
-  - `clipboard.rs` - Clipboard handling
   - `underwater.rs` - Main shell chrome: status chips, mode labels, phase rail
+- **`crates/tui-clipboard/`** - Clipboard text, rich paste and images
+- **`crates/tui-support/`** - Shared helpers for motion, hover, approval previews, pickers and display refresh
+- **`crates/integrations/`** - DeepSeek Harness integration
+- **`crates/tui-persistence/`** - Background session saves and checkpoints
 
 ### LSP Integration
 
@@ -463,9 +473,9 @@ command = "echo 'Running tool: $TOOL_NAME'"
 
 ## Configuration Files
 
-- `~/.codewhale/config.toml` - Main configuration (`~/.deepseek/config.toml` is still read as a legacy fallback)
-- `/etc/deepseek/managed_config.toml` - Optional managed defaults layer (Unix)
-- `/etc/deepseek/requirements.toml` - Optional allowed-policy constraints (Unix)
+- `~/.codewhale/config.toml` - Main configuration (the startup migration moves a legacy `~/.deepseek/config.toml` here once)
+- `/etc/codewhale/managed_config.toml` - Optional managed defaults layer (Unix; `%ProgramData%\Codewhale` on Windows)
+- `/etc/codewhale/requirements.toml` - Optional allowed-policy constraints (Unix; `%ProgramData%\Codewhale` on Windows)
 - `~/.codewhale/mcp.json` - MCP server configuration
 - `~/.codewhale/skills/` - User skills directory
 - `~/.codewhale/sessions/` - Session history

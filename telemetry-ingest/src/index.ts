@@ -26,8 +26,11 @@
  *     set grows.
  *   - Do not log the request. Structured logs in Workers are queryable, and a
  *     log line is storage. Nothing in this file logs a payload or a header.
- *   - Analytics Engine rows are built in `datapoint.ts` from the *validated
- *     batch body only*. The request object is not in scope there.
+ *   - Analytics Engine rows are built in `datapoint.ts` and daily totals in
+ *     `tally.ts`, both from the *validated batch body only*. Ingest health
+ *     counts are built in `health.ts` from a closed outcome, a closed reject
+ *     class and the schema version integer. The request object is not in scope
+ *     in any of them.
  *
  * Debugging without an IP is a solved problem: the schema carries `os`, `arch`,
  * `libc`, `surface`, `app_version`, and `git_sha`, which is what a crash triage
@@ -37,18 +40,24 @@
  * ======================================================================
  *
  * Shape of the service: write-only. One POST route, no GET that returns data,
- * no response body on any path, ever. The client
- * (`crates/telemetry/src/client.rs`) reads only the status class and drops the
- * batch on anything that is not 2xx — no retry, no backoff, no re-queue — so a
- * rejection here is invisible to the user by construction, and a 5xx can never
- * become a client-visible error. That is what lets this endpoint fail closed:
- * when in doubt, refuse the batch.
+ * no response body on any path, ever. Storage is Analytics Engine rows plus
+ * additive daily totals in D1, and this Worker never reads either:
+ * `test/write-only.test.ts` fails if the source gains a query that returns
+ * rows. The client (`crates/telemetry/src/client.rs`) reads only the status
+ * class and drops a schema 1 to 6 batch on anything that is not 2xx — no retry,
+ * no backoff, no re-queue — so a rejection here is invisible to the user by
+ * construction, and a 5xx can never become a client-visible error. That is what
+ * lets this endpoint fail closed: when in doubt, refuse the batch. A schema 7
+ * batch is answered only after its totals are written, so a 503 means nothing
+ * was stored and the device may send its day facts again.
  */
 
-import { writeBatch, type DataPointSink } from "./datapoint";
+import { writeBatch, writePickerRows, type DataPointSink } from "./datapoint";
+import { writeHealth } from "./health";
 import { deliverPostHog, type PostHogConfig } from "./posthog";
 import { INGEST_PATH } from "./route";
-import { MAX_BODY_BYTES, validateBatch } from "./schema";
+import { MAX_BODY_BYTES, isLocalBatch, knownSchemaVersion, validateBatch } from "./schema";
+import { parseVersionLines, tallyIncrements, utcDay, writeTally, type D1Like } from "./tally";
 
 /**
  * Rate-limit binding shape (`ratelimits` in `wrangler.jsonc`).
@@ -65,6 +74,9 @@ export interface RateLimiter {
 export interface Env extends PostHogConfig {
   /** `analytics_engine_datasets` binding. */
   TELEMETRY: DataPointSink;
+  HEALTH?: DataPointSink;
+  TALLY?: D1Like;
+  LOCAL_VERSION_LINES?: string;
   /**
    * Optional per-location ingest rate limiter keyed on the server-controlled
    * route path (`INGEST_PATH`) before body reading, parsing, or downstream
@@ -149,6 +161,7 @@ async function ingest(request: Request, env: Env): Promise<Response> {
   if (declared !== null) {
     const length = Number(declared);
     if (!Number.isFinite(length) || length > MAX_BODY_BYTES) {
+      writeHealth(env.HEALTH, "rejected", null, "too_large");
       return status(413);
     }
   }
@@ -157,16 +170,23 @@ async function ingest(request: Request, env: Env): Promise<Response> {
     const { success } = await env.INGEST_RATE_LIMITER.limit({
       key: INGEST_PATH,
     });
-    if (!success) return status(429);
+    if (!success) {
+      writeHealth(env.HEALTH, "rate_limited", null);
+      return status(429);
+    }
   }
 
   const raw = await readBounded(request.body, MAX_BODY_BYTES);
-  if (raw === null) return status(413);
+  if (raw === null) {
+    writeHealth(env.HEALTH, "rejected", null, "too_large");
+    return status(413);
+  }
 
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
   } catch {
+    writeHealth(env.HEALTH, "rejected", null, "not_json");
     return status(400);
   }
 
@@ -174,6 +194,7 @@ async function ingest(request: Request, env: Env): Promise<Response> {
   try {
     parsed = JSON.parse(text);
   } catch {
+    writeHealth(env.HEALTH, "rejected", null, "not_json");
     return status(400);
   }
 
@@ -181,25 +202,61 @@ async function ingest(request: Request, env: Env): Promise<Response> {
   // batch: a future client bug that starts attaching a path or a prompt must be
   // refused by the server rather than quietly stored. The reason string stays
   // here — the response carries no body, because a parse error echoed back is a
-  // way to learn what this endpoint keeps.
+  // way to learn what this endpoint keeps. The health count gets the closed
+  // reject kind and never the reason.
+  const schema = knownSchemaVersion(parsed);
   const result = validateBatch(parsed);
-  if (!result.ok) return status(400);
+  if (!result.ok) {
+    writeHealth(env.HEALTH, "rejected", schema, result.kind);
+    return status(400);
+  }
+
+  const batch = result.batch;
+  if (isLocalBatch(batch)) {
+    const tally = env.TALLY;
+    if (tally === undefined || env.INGEST_RATE_LIMITER === undefined) {
+      writeHealth(env.HEALTH, "tally_failed", schema);
+      return status(503);
+    }
+    const increments = tallyIncrements(
+      batch,
+      utcDay(new Date()),
+      parseVersionLines(env.LOCAL_VERSION_LINES),
+    );
+    const tallied = await writeTally(tally, increments).then(
+      () => true,
+      () => false,
+    );
+    if (!tallied) {
+      writeHealth(env.HEALTH, "tally_failed", schema);
+      return status(503);
+    }
+    writePickerRows(env.TELEMETRY, batch);
+    writeHealth(env.HEALTH, "accepted", schema);
+    return status(204);
+  }
 
   // Rate limiting is keyed on the install id the batch already carries. It runs
   // after validation because that is the only way to have a non-network key.
+  // Schema 7 never reaches it: its install id is a throwaway value that must
+  // not leave this isolate.
   if (env.RATE_LIMITER !== undefined) {
     const { success } = await env.RATE_LIMITER.limit({
-      key: result.batch.install_id,
+      key: batch.install_id,
     });
-    if (!success) return status(429);
+    if (!success) {
+      writeHealth(env.HEALTH, "rate_limited", schema);
+      return status(429);
+    }
   }
 
   // `writeDataPoint` is non-blocking and returns void; it is never awaited.
-  writeBatch(env.TELEMETRY, result.batch);
+  writeBatch(env.TELEMETRY, batch);
+  writeHealth(env.HEALTH, "accepted", schema);
 
   // The optional processor sees only the same validated batch, never the
   // incoming request. Its bounded, best-effort failure cannot reject AE data.
-  await deliverPostHog(result.batch, env);
+  await deliverPostHog(batch, env);
 
   return status(204);
 }

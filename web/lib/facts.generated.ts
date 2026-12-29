@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-22T19:04:10.640Z",
+  "generatedAt": "2026-12-27T18:45:41.567Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.6",
@@ -63,6 +63,7 @@ export const FACTS: RepoFacts = {
     "error-taxonomy",
     "execpolicy",
     "hooks",
+    "integrations",
     "lane",
     "localization",
     "lsp",
@@ -88,8 +89,10 @@ export const FACTS: RepoFacts = {
     "telemetry",
     "tools",
     "tui",
+    "tui-clipboard",
     "tui-kit",
     "tui-persistence",
+    "tui-support",
     "util",
     "workflow",
     "workflow-py"
@@ -352,7 +355,7 @@ export const FACTS: RepoFacts = {
   ],
   "models": [
     {
-      "id": "meta/muse-ember-1.1:free",
+      "id": "meta/muse-ember-1.1",
       "provider": "OpenRouter",
       "contextWindow": 1048576,
       "maxOutput": 524288,
@@ -1218,8 +1221,8 @@ export const FACTS: RepoFacts = {
   ],
   "defaultModel": "deepseek-flash",
   "nodeEngines": ">=22",
-  "toolCount": 81,
-  "contributorCount": 488,
+  "toolCount": 82,
+  "contributorCount": 501,
   "license": "MIT",
   "latestPublishedRelease": {
     "tag": "v0.10.5",

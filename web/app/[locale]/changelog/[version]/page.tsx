@@ -84,6 +84,7 @@ export default async function ReleaseNotesPage({ params }: { params: PageParams 
       <div className="page-body">
         <div className="page-body-narrow changelog-list">
           <article id={`v${release.version}`} className="changelog-release">
+            {release.summary && <p className="changelog-summary">{release.summary}</p>}
             <div className="changelog-sections">
               {release.sections.map((section, i) => (
                 <section key={`${section.heading}-${i}`}>

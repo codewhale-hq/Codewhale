@@ -77,7 +77,8 @@ pub(crate) async fn drain_remote_control_events(
                     .upload_snapshot_async(&attachment.run_id, &app.api_messages)
                     .await;
             }
-            codewhale_app_server::remote_control::RemoteEvent::RuntimeCursor { .. } => {
+            codewhale_app_server::remote_control::RemoteEvent::Authorize { .. }
+            | codewhale_app_server::remote_control::RemoteEvent::RuntimeCursor { .. } => {
                 // The controller has already retired the acknowledged prefix.
             }
             codewhale_app_server::remote_control::RemoteEvent::RuntimeChatHostReleased => {
@@ -409,9 +410,6 @@ fn local_turn_is_active(app: &App) -> bool {
 /// Attach `/rc` to the current local turn only after the server has supplied
 /// a real run id and no pre-attachment approval card still owns the decision.
 async fn try_attach_active_local_turn_to_remote(app: &mut App) -> bool {
-    if app.remote_control.runtime_chat_blocks_local_dispatch() {
-        return false;
-    }
     if !local_turn_is_active(app) {
         // A dispatch can fail before its typed TurnStarted receipt. In that
         // case there is no turn to hand off and the connected attachment is
@@ -420,6 +418,9 @@ async fn try_attach_active_local_turn_to_remote(app: &mut App) -> bool {
             .remote_control
             .release_unstarted_local_turn_async()
             .await;
+    }
+    if app.remote_control.runtime_chat_blocks_local_dispatch() {
+        return false;
     }
     if app
         .view_stack
@@ -540,6 +541,7 @@ pub(crate) async fn start_remote_control_session(app: &mut App, config: &Config)
                 runtime_commit,
                 journal_dir: Some(journal_dir),
                 git_remote,
+                host: codewhale_app_server::remote_control::RemoteHost::Terminal,
             },
             config.account_profile.as_deref(),
         )

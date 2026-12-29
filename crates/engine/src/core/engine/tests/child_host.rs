@@ -78,7 +78,6 @@ fn fixture(
     .unwrap();
     (engine, handle, authority, route)
 }
-
 fn admitted_child(workspace: &Path, api: &Config, authority: Arc<ChildAuthority>) -> Engine {
     Engine::new_child_admitted(
         EngineConfig {
@@ -146,6 +145,8 @@ async fn child_constructor_reuses_captured_manager_services_namespace_and_live_a
             .unwrap()
             .state,
     ));
+    assert!(!engine.scratch_available());
+    assert!(context.scratch_session.is_none());
     assert_eq!(context.owner_agent_id.as_deref(), Some("child-a"));
     assert_eq!(context.state_namespace, "origin-session");
     assert_eq!(context.shell_policy, authority.grant.shell_policy());
@@ -496,7 +497,6 @@ async fn child_role_prompt_is_retained_by_the_existing_route_refresh_composer() 
     }
     assert!(engine.host_managed_turns());
 }
-
 fn activate_fixture_control(engine: &mut Engine) -> u64 {
     let mut controls = engine.turn_controls.lock().unwrap();
     let control = controls.fresh();
@@ -666,7 +666,6 @@ async fn future_control_lookahead_stays_bounded_and_never_retargets_input() {
     assert!(engine.cancel_token.is_cancelled());
     assert!(engine.session.messages.is_empty());
 }
-
 fn save_origin_session(workspace: &Path) {
     let sessions = crate::session_manager::SessionManager::default_location().unwrap();
     sessions
@@ -683,7 +682,6 @@ fn save_origin_session(workspace: &Path) {
         )
         .unwrap();
 }
-
 async fn actor_fixture(
     workspace: &Path,
     scripts: Vec<Vec<StreamEvent>>,
@@ -698,7 +696,6 @@ async fn actor_fixture(
         fixture(workspace, Some(vec!["read".into()]));
     actor_fixture_from_authority(workspace, authority, scripts, max_steps).await
 }
-
 async fn actor_fixture_from_authority(
     workspace: &Path,
     authority: Arc<ChildAuthority>,
@@ -714,7 +711,6 @@ async fn actor_fixture_from_authority(
         actor_fixture_with_input(workspace, authority, scripts, max_steps).await;
     (engine, handle, job, mock)
 }
-
 async fn actor_fixture_with_input(
     workspace: &Path,
     authority: Arc<ChildAuthority>,
@@ -847,6 +843,101 @@ async fn parent_message_to_running_child_reaches_its_next_model_request() {
         carries(&requests[1], DURING),
         "the parent message must reach the child's next model request"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fleet_worker_is_reminded_once_after_ten_quiet_steps_and_other_children_never() {
+    use crate::llm_client::mock::canned;
+    use crate::tools::subagent::FleetBoardMemberState;
+    use crate::tools::subagent::engine::drive_child_actor;
+    for on_board in [true, false] {
+        let dir = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        let mut scripts = Vec::new();
+        for step in 0..12 {
+            std::fs::write(
+                dir.path().join(format!("file{step}.txt")),
+                format!("evidence {step}"),
+            )
+            .unwrap();
+            scripts.push(canned::tool_call_turn(
+                &format!("read-{step}"),
+                "read",
+                &format!(r#"{{"path":"file{step}.txt"}}"#),
+            ));
+        }
+        scripts.push(canned::simple_text_turn("Read every file."));
+        let (_old, _old_handle, captured, _) = fixture(dir.path(), None);
+        let authority = ChildAuthority::capture(
+            captured.runtime.clone().with_fleet_coordination(on_board),
+            FleetRole::Scout,
+            "child-board".into(),
+            "inspect".into(),
+            None,
+        );
+        assert_eq!(authority.agent_action_permitted("post_board"), on_board);
+        let (core, handle, job, mock, input_rx) =
+            actor_fixture_with_input(dir.path(), authority, scripts, 40).await;
+        if on_board {
+            job.authority
+                .runtime
+                .manager
+                .write()
+                .await
+                .fleet_board_set_member_state(
+                    "origin-session",
+                    "core-child",
+                    Some(job.authority.owner_agent_id.clone()),
+                    None,
+                    None,
+                    None,
+                    FleetBoardMemberState::Working,
+                    None,
+                );
+        }
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            drive_child_actor(core, handle.clone(), job.clone(), input_rx),
+        )
+        .await
+        .expect("child settles")
+        .unwrap();
+
+        let requests = mock.captured_requests();
+        assert_eq!(requests.len(), 13);
+        let reminders = |request: &codewhale_models::MessageRequest| {
+            request
+                .messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| {
+                    crate::runtime_handoff::harness_notice_text(message).is_some_and(|notice| {
+                        notice.contains(crate::tools::subagent::board::POST_REMINDER)
+                    })
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>()
+        };
+        if !on_board {
+            assert!(requests.iter().all(|request| reminders(request).is_empty()));
+            continue;
+        }
+        assert!(reminders(&requests[9]).is_empty());
+        let positions = reminders(&requests[10]);
+        assert_eq!(positions.len(), 1);
+        let messages = &requests[10].messages;
+        assert!(
+            messages[positions[0] - 1]
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. })),
+            "the note follows the finished tool results"
+        );
+        assert!(crate::runtime_handoff::is_internal_runtime_handoff(
+            &messages[positions[0]]
+        ));
+        assert_eq!(reminders(&requests[12]), positions);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1192,7 +1283,6 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         );
     }
 }
-
 struct ChildTimeoutClient {
     successful: Arc<crate::llm_client::mock::MockLlmClient>,
     attempts: std::sync::atomic::AtomicUsize,
@@ -1964,6 +2054,7 @@ async fn child_gate_observation_is_owned_once_and_full_channel_respects_original
             decision: ToolGateVerdict::Denied,
             risk: Some("high".into()),
             reviewer_model: Some("claude-sonnet-5-5".into()),
+            reviewer_evidence: None,
             reason: "actual reviewer held the call".into(),
             rule: Some("guardian".into()),
             receipt_id: Some("child-receipt".into()),
@@ -2291,7 +2382,6 @@ async fn child_subagent_inherits_parent_person_messages_never_child_brief() {
     result.unwrap();
     assert_eq!(mock.call_count(), 3);
 }
-
 #[tokio::test]
 async fn detached_background_subagent_receives_no_parent_person_intent() {
     use crate::llm_client::mock::{MockLlmClient, canned};
@@ -3069,7 +3159,6 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
         .await
         .unwrap_or_else(|error| panic!("write: {error}"));
 }
-
 #[test]
 fn saved_child_posture_caps_live_switches_without_changing_the_parent() {
     let parent = LivePosture::for_tests(std::path::Path::new("."), ApprovalMode::Bypass);
@@ -3422,7 +3511,6 @@ pub(super) struct SearchSession {
     policy: TurnAuthority,
     _handle: EngineHandle,
 }
-
 impl SearchSession {
     pub(super) fn open(dir: &Path, api: Config) -> Self {
         use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
@@ -3658,4 +3746,245 @@ async fn sub_agents_use_the_session_mcp_configuration() {
     let nested = child.child_tool_context(child.build_tool_context(AppMode::Agent, false));
     assert!(nested.runtime.mcp_read_scope.withholds(&live));
     assert_eq!(nested.runtime.session_mcp_config_path, Some(live));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_tool_scope_rejects_unknown_only_before_dispatch_and_preserves_tool_free_requests() {
+    use crate::llm_client::mock::canned;
+    use crate::tools::subagent::SubAgentStatus;
+
+    for (requested, should_dispatch) in [
+        (vec!["unregistered_widget"], false),
+        (vec!["mcp_missing_*"], false),
+        (vec!["unregistered_widget", "read"], true),
+        (vec![], true),
+    ] {
+        let dir = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        let (_old, _handle, authority, _route) = fixture(
+            dir.path(),
+            Some(requested.iter().map(|name| name.to_string()).collect()),
+        );
+        let (engine, handle, _job, mock) = actor_fixture_from_authority(
+            dir.path(),
+            authority,
+            vec![canned::simple_text_turn("Finished.")],
+            2,
+        )
+        .await;
+        let collect = async {
+            let mut events = handle.rx_event.write().await;
+            while events.recv().await.is_some() {}
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(Box::pin(engine.run_child()), collect)
+        })
+        .await
+        .unwrap();
+        let result = result.unwrap();
+        assert_eq!(
+            mock.call_count(),
+            usize::from(should_dispatch),
+            "{requested:?}"
+        );
+        if should_dispatch {
+            assert_eq!(result.status, SubAgentStatus::Completed);
+            let requests = mock.captured_requests();
+            let tools = requests[0].tools.as_deref().unwrap_or_default();
+            if requested.is_empty() {
+                assert!(tools.is_empty());
+            } else {
+                assert!(tools.iter().any(|tool| tool.name == "read"));
+            }
+        } else {
+            let SubAgentStatus::Failed(reason) = result.status else {
+                panic!("expected a failed child")
+            };
+            assert!(reason.contains("would start with no tools"), "{reason}");
+            assert!(reason.contains(requested[0]), "{reason}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_tool_scope_considers_deferred_dynamic_and_mcp_catalog_entries() {
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    for (name, rule) in [
+        ("mcp_fixture_echo", "mcp_fixture_*"),
+        ("dynamic_fixture", "dynamic_*"),
+    ] {
+        let (mut engine, _handle, _authority, _route) =
+            fixture(dir.path(), Some(vec![rule.into()]));
+        engine.config.allowed_tools = Some(vec![rule.into()]);
+        let mut tool = api_tool(name);
+        tool.defer_loading = Some(true);
+        let mut surface = test_tool_surface(
+            &engine,
+            crate::tools::ToolRegistry::new(crate::tools::ToolContext::new(dir.path())),
+            Some(vec![tool]),
+            AppMode::Agent,
+        );
+        assert!(surface.catalog.iter().any(|tool| tool.name == name));
+        assert!(engine.child_tool_scope_error(&surface).is_none());
+        surface.catalog.retain(|tool| tool.name != name);
+        surface.catalog.push(api_tool("retrieve_tool_result"));
+        assert!(engine.child_tool_scope_error(&surface).is_some());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_compaction_rebinds_to_its_route_and_captures_the_summary_request() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::subagent::engine::{ChildAuthority, ChildJob, drive_child_actor};
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let mut config: Config = Default::default();
+    config.provider = Some("deepseek".into());
+    config.custom_models = Some(vec![
+        toml::from_str(
+            r#"
+                provider = "deepseek"
+                base_url = "https://api.deepseek.com"
+                id = "deepseek-v4pro"
+                modalities = { input = ["text"], output = ["text"] }
+                limit = { context = 131072, output = 64 }
+            "#,
+        )
+        .unwrap(),
+    ]);
+    let mut config = config.with_legacy_root(Some("fixture-key".into()), None);
+    config
+        .set_provider_base_url_override(
+            &config.test_identity_for_kind(ProviderKind::Deepseek),
+            Some("https://api.deepseek.com".into()),
+        )
+        .unwrap();
+    let client = CodewhaleClient::new(&config).unwrap();
+    let candidate = client.resolve_model_route("deepseek-v4pro").unwrap();
+    let route_window = u32::try_from(candidate.limits().context_tokens.expect("route window"))
+        .expect("route window fits u32");
+    let route_limits = crate::route_budget::known_route_limits(candidate.limits());
+    let expected_threshold =
+        crate::route_budget::compaction_threshold_for_route_at_percent_with_window(
+            ProviderKind::Deepseek,
+            candidate.wire_model_id().as_str(),
+            route_limits,
+            Some(route_window),
+            25.0,
+        );
+    let manager = crate::tools::subagent::new_shared_subagent_manager(dir.path().to_path_buf(), 4);
+    let session = "origin-session";
+    let (agent_id, input_rx) = {
+        let mut guard = manager.write().await;
+        let (id, rx) = guard.insert_test_running_agent_with_input("compact-child", dir.path());
+        guard.assign_test_session_owner(&id, session);
+        (id, rx)
+    };
+    let context = ToolContext::new(dir.path().to_path_buf()).with_state_namespace(session);
+    let mut runtime = SubAgentRuntime::new(
+        client,
+        "deepseek-v4pro".into(),
+        context,
+        false,
+        None,
+        manager.clone(),
+    );
+    runtime.compaction = CompactionConfig {
+        enabled: true,
+        effective_context_window: Some(route_window.saturating_mul(4)),
+        token_threshold: route_window as usize,
+        retained_user_message_tokens: 500,
+        ..CompactionConfig::default()
+    };
+    let authority =
+        ChildAuthority::capture(runtime, FleetRole::Scout, agent_id, "inspect".into(), None);
+    let objective = crate::tools::subagent::SubAgentAssignment {
+        objective: "inspect the history".into(),
+        role: None,
+        native_preset: None,
+    };
+    let job = ChildJob::admitted(authority.clone(), objective, Instant::now(), 8, false, None)
+        .await
+        .unwrap();
+    let (mut engine, handle) = Engine::new_child_admitted(
+        EngineConfig {
+            workspace: dir.path().into(),
+            model: "deepseek-v4pro".into(),
+            max_steps: job.max_steps,
+            ..Default::default()
+        },
+        &config,
+        authority,
+        SystemPrompt::Text("captured child role".into()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.config.compaction.effective_context_window,
+        Some(route_window)
+    );
+    assert_eq!(engine.config.compaction.token_threshold, expected_threshold);
+    assert_eq!(engine.config.compaction.model, "deepseek-v4pro");
+    engine.install_child_job(job.clone(), Vec::new()).unwrap();
+    engine.session.messages = (0..12)
+        .map(|index| Message {
+            role: if index % 2 == 0 {
+                codewhale_models::Role::User
+            } else {
+                codewhale_models::Role::Assistant
+            },
+            content: vec![ContentBlock::Text {
+                text: format!("HISTORY_{index} {}", "evidence ".repeat(2400)),
+                cache_control: None,
+            }],
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let mock = Arc::new(MockLlmClient::new(Vec::new()).with_model("deepseek-v4pro"));
+    mock.push_message_response(
+        serde_json::from_value(json!({
+            "id": "summary", "type": "message", "role": "assistant", "model": "deepseek-v4pro",
+            "content": [{"type": "text", "text": "Summary checkpoint from the child route."}],
+            "usage": {"input_tokens": 800, "output_tokens": 50}
+        }))
+        .unwrap(),
+    );
+    mock.push_turn(canned::simple_text_turn("Compaction finished."));
+    let model_client: Arc<dyn crate::core::model_client::ModelClient> = mock.clone();
+    engine.model_client = Some(mock.clone());
+    engine.compaction_test_client = Some(model_client);
+    let scope = job.authority.grant.scope.clone();
+    let spec = engine
+        .child_turn_spec("continue the task".into(), scope)
+        .unwrap();
+    handle.send(Op::SendMessage(spec)).await.unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        drive_child_actor(engine, handle, job, input_rx),
+    )
+    .await
+    .expect("child settles")
+    .unwrap();
+    assert!(
+        matches!(
+            result.status,
+            crate::tools::subagent::SubAgentStatus::Completed
+        ),
+        "{:?}",
+        result.status
+    );
+    let requests = mock.captured_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "one child compaction summary then the turn"
+    );
+    assert_eq!(requests[0].model, "deepseek-v4pro");
+    assert_eq!(requests[0].stream, Some(false));
+    assert!(
+        serde_json::to_string(&requests[0].messages)
+            .unwrap()
+            .contains("HISTORY_0")
+    );
 }

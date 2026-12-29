@@ -120,6 +120,20 @@ or deny, and a reason.
 - **Which model.** `auto_review.reviewer_model` when set. Otherwise a capable
   model on the session's active provider route when one matches, or the
   session model. It never switches provider or account.
+- **Decision-model guardian (opt-in).** Setting `[auto_review.decision]` uses
+  the System One decision transport instead of a chat model for the same
+  review document, sent as `state`. It requires `provider` (`openrouter` or
+  `typesafe` for a compatible endpoint) and `model`; optional `base_url`,
+  `api_key_env` (the reviewer's own key), `min_confidence` (default 0.75) and
+  `timeout_secs` (default 90, max 300) shape the route. It asks typed `decision`
+  (`allow`/`deny`) and `risk_level` (`low`/`medium`/`high`/`critical`) choices
+  plus `uncertain` and `outside_request` `noul` gates in one request. Missing,
+  malformed, abstained, low-confidence or failed answers are review failures
+  (fail closed or open the approval card as above); high or critical risk still
+  needs your approved one-use retry, and a high uncertainty or outside-request
+  gate or an explicit denial requires manual review. The text reviewer remains
+  the default, and audit events and receipts then also carry `confidence`,
+  `usage`, and `provider_cost_usd`.
 - **What it has.** No tools and no memory of earlier rules. It makes one
   request and retries once after a timeout or transport failure, both inside
   one 90-second budget. A review that still cannot finish (timeout, transport
@@ -206,7 +220,8 @@ prompt-only tools such as Computer Use consent and script cards, and
 repository-rule holds that need a person. The exception is a hard block
 (`hidden_unicode` or a configured `auto_review.block` rule). On a runtime
 thread only the owner's surface (`desktop`, `tui` or `web`) may answer such a
-card.
+card, or a linked device signed in to the owner's account. A linked device can
+deny it, or allow it once while remote approvals are on.
 
 **When you are not present.** No approval card is ever opened. A forced
 prompt is refused, naming the rule, without registering a pending approval,
@@ -260,9 +275,9 @@ How children behave under the other permission settings is in
 ## Configure it
 
 The `[auto_review]` table (allow and block rules, `reviewer_model`,
-`environment`, `review_all_shell`, and the managed `disabled` switch) is
-documented in [Configuration](CONFIGURATION.md). A project config file cannot
-set it.
+`decision`, `environment`, `review_all_shell`, and the managed `disabled`
+switch) is documented in [Configuration](CONFIGURATION.md). A project config
+file cannot set it.
 
 ## Design references
 

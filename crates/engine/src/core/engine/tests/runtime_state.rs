@@ -965,6 +965,58 @@ async fn malformed_mcp_config_is_reported_instead_of_silently_empty() {
     assert!(reported, "a malformed MCP config must not fail silently");
 }
 
+#[tokio::test]
+async fn skipped_mcp_servers_are_announced_when_the_config_loads_or_changes() {
+    let workspace = tempdir().unwrap();
+    let config_path = workspace.path().join("mcp.json");
+    let bad = json!({"command": "node"});
+    let off = json!({"command": "node", "disabled": true});
+    let write = |servers: Value| {
+        fs::write(&config_path, json!({ "servers": servers }).to_string()).unwrap();
+    };
+    write(json!({"Brave Search": bad, "good": off}));
+    let (mut engine, handle) = quiet_engine(deterministic_engine_config(workspace.path()));
+    engine.session.mcp_config_path = config_path.clone();
+    let mut rx = handle.rx_event.write().await;
+    let mut announced = || -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::Status { message } if message.contains("Skipped MCP server") => {
+                    Some(message)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    engine
+        .start_mcp_session_boot(McpConnectRefresh::IfChanged)
+        .await
+        .unwrap();
+    let first = announced();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].contains("\"Brave Search\"")
+            && first[0].contains(&codewhale_config::quote_os_path(&config_path)),
+        "{first:?}"
+    );
+
+    engine.mcp_tools().await;
+    let unchanged = announced();
+    assert!(unchanged.is_empty(), "{unchanged:?}");
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    write(json!({"Brave Search": bad, "a:b": bad, "good": off}));
+    engine.mcp_tools().await;
+    let changed = announced();
+    assert!(
+        changed.len() == 1
+            && changed[0].contains("\"Brave Search\"")
+            && changed[0].contains("\"a:b\""),
+        "{changed:?}"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn approved_project_mcp_servers_load_without_a_home_directory() {
     use crate::mcp::project_authority::{approve_project_mcp, review_project_mcp};

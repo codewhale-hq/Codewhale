@@ -57,7 +57,7 @@ use super::wire::{
 use super::wire::{extract_sse_data_value, flush_sse_line, push_sse_event_data, take_sse_line};
 use codewhale_config::route::RouteLimits;
 use codewhale_models::Role;
-
+mod cache_markers;
 fn apply_provider_token_limit(
     body: &mut Value,
     provider: ProviderKind,
@@ -1748,6 +1748,7 @@ pub fn build_chat_wire_body_with_window_and_options(
         None
     };
     mirror_minimax_reasoning_details_for_body(&mut body, provider, base_url);
+    cache_markers::apply_openrouter_cache_markers(&mut body, base_url, &model);
 
     Ok(ChatWireBody {
         body,
@@ -1791,7 +1792,6 @@ impl CodewhaleClient {
         let response = self.send_json_with_retry(url, body).await?;
 
         let status = response.status();
-        crate::client::record_provider_response(self.api_provider, status.as_u16());
         if !status.is_success() {
             let raw_error_text = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
             let error_text = self.disclosed_http_error_body(
@@ -1872,7 +1872,6 @@ impl CodewhaleClient {
         };
 
         let status = response.status();
-        crate::client::record_provider_response(self.api_provider, status.as_u16());
         if !status.is_success() {
             let raw_error_text = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
             let error_text = self.disclosed_http_error_body(

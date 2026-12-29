@@ -358,8 +358,12 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
             ["doctor", "--full"] => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    stdout.contains("default_mode=plan (settings)"),
-                    "doctor must report the legacy default mode\nstdout:\n{stdout}"
+                    stdout.contains("default_mode=agent (settings)"),
+                    "doctor must ignore legacy-root settings and report defaults\nstdout:\n{stdout}"
+                );
+                assert!(
+                    !stdout.contains("default_mode=plan (settings)"),
+                    "doctor must not read legacy-root settings\nstdout:\n{stdout}"
                 );
                 assert!(
                     !stdout.contains("prefer_external_pdftotext"),
@@ -371,7 +375,7 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
                     serde_json::from_slice(&output.stdout).expect("machine-readable doctor report");
                 assert_eq!(
                     report["setup"]["runtime_posture"]["default_mode"]["value"],
-                    "plan"
+                    "agent"
                 );
                 assert_eq!(
                     report["setup"]["runtime_posture"]["default_mode"]["source"],
@@ -381,8 +385,12 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
             ["setup", "--status"] => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    stdout.contains("default_mode: plan (settings)"),
-                    "setup status must report the legacy default mode\nstdout:\n{stdout}"
+                    stdout.contains("default_mode: agent (settings)"),
+                    "setup status must report defaults instead of legacy-root settings\nstdout:\n{stdout}"
+                );
+                assert!(
+                    !stdout.contains("default_mode: plan (settings)"),
+                    "setup status must not read legacy-root settings\nstdout:\n{stdout}"
                 );
             }
             _ => unreachable!("fixed diagnostic command list"),
@@ -418,6 +426,7 @@ fn doctor_json_does_not_inherit_an_ambient_legacy_secret_from_an_explicit_home()
         .current_dir(&workspace)
         .args(["doctor", "--json"])
         .env_clear()
+        .env("CODEWHALE_TELEMETRY", "0")
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", &home)
         .env("USERPROFILE", &home)
@@ -564,7 +573,7 @@ fn doctor_text_probe_uses_a_legacy_key_without_migrating_it() {
             "doctor",
             "--probe-local",
         ])
-        .env("CODEWHALE_DISABLE_LOCAL_OLLAMA_PROBE", "1")
+        .env("OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
         .env("CODEWHALE_DISABLE_MODELS_DEV_FETCH", "1")
         .env("CODEWHALE_DISABLE_CLOUD_FACTS", "1")
         .env("CODEWHALE_NO_UPDATE_CHECK", "1")
@@ -851,6 +860,7 @@ fn run_sealed_diagnostic<const N: usize>(args: [&str; N]) -> Output {
         .current_dir(&workspace)
         .args(args)
         .env_clear()
+        .env("CODEWHALE_TELEMETRY", "0")
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", &sealed_home)
         .env("USERPROFILE", &sealed_home)
@@ -891,6 +901,7 @@ fn diagnostic_command(workspace: &std::path::Path, home: &std::path::Path) -> Co
     command
         .current_dir(workspace)
         .env_clear()
+        .env("CODEWHALE_TELEMETRY", "0")
         .env("PATH", std::env::var_os("PATH").expect("PATH"))
         .env("HOME", home)
         .env("USERPROFILE", home)

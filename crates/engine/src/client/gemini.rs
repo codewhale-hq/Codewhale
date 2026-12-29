@@ -18,11 +18,29 @@ use crate::llm_client::{LlmError, StreamEventBox};
 
 const GEMINI_REJECTED_SCHEMA_KEYS: &[&str] = &["$schema", "additionalProperties"];
 
-pub fn build_generate_content_body(request: &MessageRequest) -> Value {
-    generate_content_wire_body(request).0
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativeThinking {
+    Level(&'static str),
+    Disabled,
 }
 
-pub(super) fn generate_content_wire_body(request: &MessageRequest) -> (Value, Vec<String>) {
+pub fn build_generate_content_body(request: &MessageRequest) -> Value {
+    let thinking = native_thinking_for(&request.model, request.reasoning_effort.as_deref())
+        .ok()
+        .flatten();
+    build_generate_content_body_with_thinking(request, thinking).0
+}
+
+pub(super) fn generate_content_wire_body(request: &MessageRequest) -> Result<(Value, Vec<String>)> {
+    let thinking = native_thinking_for(&request.model, request.reasoning_effort.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    Ok(build_generate_content_body_with_thinking(request, thinking))
+}
+
+fn build_generate_content_body_with_thinking(
+    request: &MessageRequest,
+    thinking: Option<NativeThinking>,
+) -> (Value, Vec<String>) {
     let mut body = Map::new();
 
     if let Some(system) = system_instruction(request.system.as_ref()) {
@@ -46,6 +64,13 @@ pub(super) fn generate_content_wire_body(request: &MessageRequest) -> (Value, Ve
     if request.max_tokens > 0 {
         generation.insert("maxOutputTokens".into(), json!(request.max_tokens));
     }
+    if let Some(thinking) = thinking {
+        let config = match thinking {
+            NativeThinking::Level(level) => json!({ "thinkingLevel": level }),
+            NativeThinking::Disabled => json!({ "thinkingBudget": 0 }),
+        };
+        generation.insert("thinkingConfig".into(), config);
+    }
     if let Some(temperature) = request.temperature {
         generation.insert("temperature".into(), json!(temperature));
     }
@@ -57,6 +82,155 @@ pub(super) fn generate_content_wire_body(request: &MessageRequest) -> (Value, Ve
     }
 
     (Value::Object(body), omitted)
+}
+
+fn resolve_native_model(model: &str) -> String {
+    codewhale_config::route::resolve_model(codewhale_config::ProviderKind::Google, model, None)
+        .ok()
+        .filter(|resolved| !resolved.is_auto)
+        .map_or_else(
+            || {
+                let trimmed = model.trim().trim_start_matches("models/");
+                trimmed
+                    .strip_prefix("google/")
+                    .unwrap_or(trimmed)
+                    .to_string()
+            },
+            |resolved| resolved.wire_id,
+        )
+}
+
+fn thinking_level_token(
+    effort: crate::reasoning_preference::ReasoningEffort,
+) -> Option<&'static str> {
+    use crate::reasoning_preference::ReasoningEffort as Effort;
+    match effort {
+        Effort::Minimal => Some("minimal"),
+        Effort::Low => Some("low"),
+        Effort::Medium => Some("medium"),
+        Effort::High => Some("high"),
+        Effort::XHigh => Some("xhigh"),
+        _ => None,
+    }
+}
+
+fn supported_thinking_levels(
+    wire_model: &str,
+) -> Option<Vec<crate::reasoning_preference::ReasoningEffort>> {
+    use crate::reasoning_preference::ReasoningEffort as Effort;
+    let offering = crate::provider_lake::bundled_catalog_offering_for_model(
+        codewhale_config::ProviderKind::Google,
+        wire_model,
+    )?;
+    let values = offering
+        .reasoning_options
+        .iter()
+        .find(|option| {
+            option
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("effort"))
+        })?
+        .get("values")?
+        .as_array()?;
+    let levels: Vec<Effort> = values
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(Effort::from_catalog_token)
+        .filter(|effort| thinking_level_token(*effort).is_some())
+        .collect();
+    (!levels.is_empty()).then_some(levels)
+}
+
+fn default_thinking_levels(
+    wire_model: &str,
+) -> Option<Vec<crate::reasoning_preference::ReasoningEffort>> {
+    use crate::reasoning_preference::ReasoningEffort as Effort;
+    let lower = wire_model
+        .trim_start_matches("models/")
+        .to_ascii_lowercase();
+    (lower.starts_with("gemini-3") || lower.starts_with("gemini-4"))
+        .then(|| vec![Effort::Low, Effort::Medium, Effort::High])
+}
+
+fn select_thinking_level(
+    effort: crate::reasoning_preference::ReasoningEffort,
+    available: &[crate::reasoning_preference::ReasoningEffort],
+) -> Option<&'static str> {
+    use crate::reasoning_preference::ReasoningEffort as Effort;
+    let chosen = if available.contains(&effort) {
+        effort
+    } else {
+        let aliased = match effort {
+            Effort::Minimal if available.contains(&Effort::Low) => Effort::Low,
+            Effort::Max | Effort::Ultra if available.contains(&Effort::XHigh) => Effort::XHigh,
+            other => other,
+        };
+        if available.contains(&aliased) {
+            aliased
+        } else if available.contains(&Effort::High) {
+            Effort::High
+        } else {
+            effort.nearest_in(available).unwrap_or(Effort::High)
+        }
+    };
+    thinking_level_token(chosen)
+}
+
+pub(super) fn native_thinking_for(
+    model: &str,
+    effort: Option<&str>,
+) -> Result<Option<NativeThinking>, String> {
+    use crate::reasoning_preference::ReasoningEffort as Effort;
+    let Some(raw) = effort.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = raw.to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "auto" | "automatic" | "adaptive" | "default"
+    ) {
+        return Ok(None);
+    }
+    let wire_model = resolve_native_model(model);
+    if matches!(normalized.as_str(), "off" | "disabled" | "none" | "false") {
+        if codewhale_models::model_can_disable_thinking(&wire_model) {
+            return Ok(Some(NativeThinking::Disabled));
+        }
+        return Err(format!(
+            "Gemini model `{model}` cannot disable thinking on the GenerateContent route; choose a supported thinking level or Auto"
+        ));
+    }
+    let Some(effort) = Effort::from_catalog_token(&normalized) else {
+        return Err(format!(
+            "Gemini model `{model}` does not support reasoning effort `{raw}` on the GenerateContent route"
+        ));
+    };
+    if matches!(effort, Effort::Auto) {
+        return Ok(None);
+    }
+    if matches!(effort, Effort::Off) {
+        if codewhale_models::model_can_disable_thinking(&wire_model) {
+            return Ok(Some(NativeThinking::Disabled));
+        }
+        return Err(format!(
+            "Gemini model `{model}` cannot disable thinking on the GenerateContent route; choose a supported thinking level or Auto"
+        ));
+    }
+    let levels =
+        supported_thinking_levels(&wire_model).or_else(|| default_thinking_levels(&wire_model));
+    let Some(levels) = levels else {
+        return Err(format!(
+            "Gemini model `{model}` does not publish thinking levels on the GenerateContent route; use Auto or a supported Gemini 3/4 model"
+        ));
+    };
+    select_thinking_level(effort, &levels)
+        .map(|level| Some(NativeThinking::Level(level)))
+        .ok_or_else(|| {
+            format!(
+                "Gemini model `{model}` publishes no supported native thinking level for `{raw}`"
+            )
+        })
 }
 
 fn system_instruction(system: Option<&SystemPrompt>) -> Option<Value> {
@@ -196,11 +370,7 @@ fn function_declarations(request: &MessageRequest) -> (Vec<Value>, Vec<String>) 
         .iter()
         .flatten()
         .filter_map(|tool| {
-            if tool
-                .tool_type
-                .as_deref()
-                .is_some_and(|kind| kind != "function")
-            {
+            if !is_gemini_function_tool(tool) {
                 omitted.push(to_api_tool_name(&tool.name));
                 return None;
             }
@@ -220,6 +390,18 @@ fn function_declarations(request: &MessageRequest) -> (Vec<Value>, Vec<String>) 
         })
         .collect();
     (declarations, omitted)
+}
+
+fn is_gemini_function_tool(tool: &codewhale_models::Tool) -> bool {
+    match tool.tool_type.as_deref() {
+        None | Some("function") => true,
+        Some(kind) => match tool.name.as_str() {
+            "tool_search" => kind.starts_with("tool_search_"),
+            "execute_tools" => kind.starts_with("execute_tools_"),
+            "code_execution" => kind.starts_with("code_execution_"),
+            _ => false,
+        },
+    }
 }
 
 fn strip_rejected_schema_keys(schema: &mut Value) {
@@ -580,7 +762,7 @@ pub fn gemini_generate_content_url(base_url: &str, model: &str) -> String {
 }
 
 impl CodewhaleClient {
-    async fn open_gemini_stream_response(
+    pub(super) async fn open_gemini_stream_response(
         &self,
         url: &str,
         body: &Value,

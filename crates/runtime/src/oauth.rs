@@ -324,470 +324,6 @@ pub fn oauth_provider_params(provider: OAuthProvider) -> &'static OAuthProviderP
     }
 }
 
-/// OrcaRouter's public authentication origin. Inference lives on a different
-/// host (`https://api.orcarouter.ai/v1`); neither origin is derived from the
-/// other.
-pub const ORCAROUTER_AUTH_BASE: &str = "https://www.orcarouter.ai";
-/// OrcaRouter's public inference/catalog origin.
-pub const ORCAROUTER_API_BASE: &str = "https://api.orcarouter.ai/v1";
-/// OrcaRouter's authorize contract carries no client id: this public label is
-/// a constant, not a secret. PKCE — not a client secret — binds the auth code
-/// to this process.
-pub const ORCAROUTER_CLIENT_ID: &str = "codewhale";
-/// Shown on the OrcaRouter consent screen.
-pub const ORCAROUTER_APP_NAME: &str = "Codewhale";
-/// Consent endpoint path. Not an API route: the browser is pointed at it.
-pub const ORCAROUTER_AUTHORIZE_PATH: &str = "auth";
-/// Code-for-key exchange path under the **auth** origin. The relay's
-/// `/v1/auth/keys` is a different route and a 404; the auth API lives at
-/// `/api/v1/auth/keys`.
-pub const ORCAROUTER_EXCHANGE_PATH: &str = "/api/v1/auth/keys";
-/// The scope this client asks for, and the only scope it accepts back.
-pub const ORCAROUTER_SCOPE: &str = "api";
-pub const ORCAROUTER_REF: &str = "ref_df843907ad10d887b867";
-pub const ORCAROUTER_APP_ID: Option<&str> = None;
-
-pub const ORCAROUTER_OAUTH_PARAMS: OAuthProviderParams<'static> = OAuthProviderParams {
-    display_name: "OrcaRouter",
-    default_issuer: ORCAROUTER_AUTH_BASE,
-    default_client_id: ORCAROUTER_CLIENT_ID,
-    default_scopes: ORCAROUTER_SCOPE,
-    env: OAuthEnvOverrides {
-        // Loopback HTTP fixtures only. See [`resolve_orcarouter_auth_base`].
-        issuer_vars: &["ORCA_AUTH_BASE_URL", "ORCAROUTER_AUTH_BASE_URL"],
-        client_id_vars: &["ORCAROUTER_OAUTH_CLIENT_ID"],
-        scope_vars: &["ORCAROUTER_OAUTH_SCOPE"],
-        no_browser_var: "CODEWHALE_ORCAROUTER_OAUTH_NO_BROWSER",
-        no_account_prompt_var: None,
-    },
-    device_code_path: None,
-    // Empty so the generic builder emits no `client_id`/`redirect_uri`;
-    // OrcaRouter's authorize contract is built by
-    // [`build_orcarouter_authorize_url`] instead.
-    authorize_path: Some(""),
-    // Unused: the exchange is form-encoded by
-    // [`exchange_orcarouter_code`]. Kept empty so a future generic caller
-    // cannot silently hit the wrong path.
-    token_path: "",
-    discover_endpoints: false,
-    device_poll_floor_secs: 30,
-    authorize_extras: &[],
-    account_choice_extras: &[],
-    revoke_path: None,
-    callback_path: "/callback",
-    // OrcaRouter validates `callback_url` per request and accepts any
-    // loopback port, so ask the OS for a free one rather than guessing.
-    loopback_ports: &[0],
-    relogin_hint: "codewhale auth orcarouter",
-    session_login_hint: "/auth orcarouter",
-    callback_conflict_hint: "Close the process holding the OrcaRouter callback port and retry `codewhale auth orcarouter`.",
-};
-
-/// Resolve the OrcaRouter **authentication** origin.
-///
-/// An override moves the origin only to plain HTTP on a loopback host, for
-/// local fixtures; any other value, HTTPS included, is ignored and the public
-/// default is used. The inference origin is never derived from this value.
-#[must_use]
-pub fn resolve_orcarouter_auth_base() -> String {
-    ORCAROUTER_OAUTH_PARAMS
-        .env
-        .issuer_vars
-        .iter()
-        .filter_map(|var| std::env::var(var).ok())
-        .map(|value| value.trim().to_string())
-        .find(|value| {
-            reqwest::Url::parse(value).is_ok_and(|url| {
-                url.scheme() == "http"
-                    && codewhale_config::device_code::validate_browser_verification_uri(
-                        url.as_str(),
-                        "OrcaRouter auth base",
-                    )
-                    .is_ok()
-            })
-        })
-        .unwrap_or_else(|| ORCAROUTER_AUTH_BASE.to_string())
-}
-
-/// Resolve the OrcaRouter **inference/catalog** origin.
-///
-/// Precedence: an explicit API override, then the shared self-hosted
-/// fallback, then the public default. The auth origin is never derived from
-/// this value.
-#[must_use]
-pub fn resolve_orcarouter_api_base() -> String {
-    let first_set = |vars: &[&str]| {
-        vars.iter()
-            .filter_map(|var| std::env::var(var).ok())
-            .find(|value| !value.trim().is_empty())
-    };
-    first_set(&["ORCA_API_BASE_URL", "ORCA_BASE_URL", "ORCAROUTER_BASE_URL"])
-        .unwrap_or_else(|| ORCAROUTER_API_BASE.to_string())
-}
-
-/// The credential the rest of Codewhale consumes for OrcaRouter.
-///
-/// Both authentication adapters produce **this same value**: the hand-typed
-/// API-key adapter wraps the pasted `sk-orca-…` string, and the PKCE adapter
-/// wraps the key the exchange returned. Downstream code — the secret-store
-/// write, the route binding, model discovery, and every AI entry point — must
-/// read only this type and never branch on how the key was obtained.
-///
-/// No `Debug`: the key must not reach a log, an error, or a snapshot.
-#[derive(Clone)]
-pub struct OrcaCredential {
-    key: String,
-    /// The scope OrcaRouter actually granted, read back from the response.
-    /// Never the scope this client requested.
-    granted_scope: String,
-    source: OrcaCredentialSource,
-}
-
-/// How an [`OrcaCredential`] was obtained. Presentation only: it selects copy,
-/// never behaviour. Nothing downstream of the credential seam may read it to
-/// decide whether the key is usable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OrcaCredentialSource {
-    /// Pasted by the user through the API-key path.
-    ApiKey,
-    /// Issued by the OrcaRouter PKCE exchange.
-    Pkce,
-}
-
-impl OrcaCredentialSource {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ApiKey => "api_key",
-            Self::Pkce => "pkce",
-        }
-    }
-}
-
-impl OrcaCredential {
-    /// The API-key adapter: a key the user already holds.
-    ///
-    /// Prefix checking is deliberately only a shape check — an `sk-orca-`
-    /// prefix is not proof the credential is valid, and no billing request is
-    /// sent from a settings form to find out.
-    pub fn from_api_key(raw: &str) -> Result<Self> {
-        let key = codewhale_secrets::normalize_api_key(raw);
-        anyhow::ensure!(!key.is_empty(), "OrcaRouter API key must not be empty");
-        anyhow::ensure!(
-            key.starts_with("sk-orca-"),
-            "OrcaRouter API keys start with `sk-orca-`; paste the full key from the OrcaRouter console"
-        );
-        Ok(Self {
-            key,
-            // A pasted key carries no response scope; the API-key path asks
-            // for `api` and accepts it.
-            granted_scope: ORCAROUTER_SCOPE.to_string(),
-            source: OrcaCredentialSource::ApiKey,
-        })
-    }
-
-    pub(crate) fn from_exchange(
-        key: String,
-        granted_scope: String,
-        source: OrcaCredentialSource,
-    ) -> Self {
-        Self {
-            key,
-            granted_scope,
-            source,
-        }
-    }
-
-    /// The key material. Callers must not log, echo, or embed this value.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.key
-    }
-
-    #[must_use]
-    pub fn granted_scope(&self) -> &str {
-        &self.granted_scope
-    }
-
-    #[must_use]
-    pub const fn source(&self) -> OrcaCredentialSource {
-        self.source
-    }
-
-    /// Whether the granted scope satisfies this client's purpose. A
-    /// downgraded grant must be surfaced, not assumed away.
-    #[must_use]
-    pub fn scope_satisfies_purpose(&self) -> bool {
-        self.granted_scope == ORCAROUTER_SCOPE
-    }
-}
-
-/// Where an injected OrcaRouter login reads its inputs from. Tests override
-/// this so the whole adapter — bind, authorize URL, callback, exchange — runs
-/// against a local fake auth server with no network egress.
-pub struct OrcaLoginInputs {
-    pub auth_base: String,
-    pub api_base: String,
-    pub app_name: String,
-    pub open_browser: bool,
-}
-
-impl OrcaLoginInputs {
-    /// Production inputs: env-resolved origins, the real app name, and the
-    /// browser open flag (off when the no-browser var is set).
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self {
-            auth_base: resolve_orcarouter_auth_base(),
-            api_base: resolve_orcarouter_api_base(),
-            app_name: ORCAROUTER_APP_NAME.to_string(),
-            open_browser: std::env::var_os(ORCAROUTER_OAUTH_PARAMS.env.no_browser_var).is_none(),
-        }
-    }
-}
-
-/// The OrcaRouter authorize URL.
-///
-/// Deliberately NOT [`build_authorize_url`]: OrcaRouter's contract is
-/// `GET {auth}/auth?callback_url=…&code_challenge=…&code_challenge_method=S256&state=…&app_name=…&scope=api[&app_id=…]&ref=…`.
-/// There is no `client_id`, no `response_type`, and the redirect parameter is
-/// named `callback_url` — three facts the generic builder gets wrong.
-pub fn build_orcarouter_authorize_url(
-    inputs: &OrcaLoginInputs,
-    callback_url: &str,
-    state: &str,
-    pkce: &PkceChallenge,
-) -> Result<String> {
-    let mut url = oauth_endpoint_url(&format!(
-        "{}/{}",
-        inputs.auth_base.trim_end_matches('/'),
-        ORCAROUTER_AUTHORIZE_PATH
-    ))
-    .with_context(|| "OrcaRouter auth base is not a valid secure URL — check ORCA_AUTH_BASE_URL")?;
-    url.query_pairs_mut()
-        .append_pair("callback_url", callback_url)
-        .append_pair("code_challenge", &pkce.challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
-        .append_pair("app_name", &inputs.app_name)
-        .append_pair("scope", ORCAROUTER_SCOPE);
-    if let Some(app_id) = ORCAROUTER_APP_ID {
-        url.query_pairs_mut().append_pair("app_id", app_id);
-    }
-    url.query_pairs_mut().append_pair("ref", ORCAROUTER_REF);
-    Ok(url.to_string())
-}
-
-/// The OrcaRouter code-for-key exchange endpoint, always on the **auth**
-/// origin.
-pub fn orcarouter_exchange_url(auth_base: &str) -> String {
-    format!(
-        "{}{}",
-        auth_base.trim_end_matches('/'),
-        ORCAROUTER_EXCHANGE_PATH
-    )
-}
-
-/// The response body shape of a successful exchange:
-/// `{ "key": "sk-orca-…", "user_id": "…", "scope": "api" }`.
-#[derive(Deserialize)]
-struct OrcaExchangeResponse {
-    #[serde(default, alias = "access_token")]
-    key: Option<String>,
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    scope: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-/// Exchange an OrcaRouter auth code for a durable API key.
-///
-/// A PKCE-issued key is **not** a refresh token; there is no refresh grant and
-/// no long-lived secret is stored. The response's granted `scope` is read back
-/// and returned, never the scope this client asked for.
-pub fn exchange_orcarouter_code(
-    client: &dyn OAuthFormClient,
-    auth_base: &str,
-    code: &str,
-    verifier: &str,
-) -> Result<OrcaCredential> {
-    let url = orcarouter_exchange_url(auth_base);
-    let (status, body) = client.post_form(
-        &url,
-        &[
-            ("code", code),
-            ("code_verifier", verifier),
-            ("code_challenge_method", "S256"),
-        ],
-    )?;
-    let parsed: OrcaExchangeResponse = serde_json::from_str(&body).map_err(|_| {
-        // Never echo the body: it carries the freshly minted key.
-        anyhow::anyhow!(
-            "OrcaRouter code exchange returned HTTP {status} that was not exchange JSON"
-        )
-    })?;
-    if !(200..300).contains(&status) {
-        // The server may reflect credentials or control text in `error` too.
-        // Only fixed protocol codes may cross the display/log boundary.
-        let err = match parsed.error.as_deref() {
-            Some("invalid_grant") => "invalid_grant",
-            Some("invalid_request") => "invalid_request",
-            Some("access_denied") => "access_denied",
-            Some("server_error") => "server_error",
-            Some("temporarily_unavailable") => "temporarily_unavailable",
-            _ => "exchange_failed",
-        };
-        // 400 = method mismatch / downgrade defence; 403 = code unknown,
-        // expired, or already used, or verifier mismatch. Both are terminal
-        // for this attempt; neither is retried.
-        bail!(
-            "OrcaRouter sign-in could not exchange the authorization code (HTTP {status}, {err}). Run `codewhale auth orcarouter` again."
-        );
-    }
-    let key = parsed
-        .key
-        .filter(|key| !key.trim().is_empty())
-        .context("OrcaRouter sign-in returned no API key")?;
-    let key = codewhale_secrets::normalize_api_key(&key);
-    anyhow::ensure!(
-        key.starts_with("sk-orca-"),
-        "OrcaRouter sign-in returned a key this client cannot use"
-    );
-    let granted_scope = parsed
-        .scope
-        .filter(|scope| !scope.trim().is_empty())
-        .unwrap_or_else(|| ORCAROUTER_SCOPE.to_string());
-    let _ = parsed.user_id;
-    Ok(OrcaCredential::from_exchange(
-        key,
-        granted_scope,
-        OrcaCredentialSource::Pkce,
-    ))
-}
-
-/// Bind the OrcaRouter loopback callback: always `127.0.0.1`, ephemeral port.
-///
-/// OrcaRouter validates `http://127.0.0.1:<port>` (and `localhost`/`[::1]`)
-/// per request, and a registered loopback callback matches any port, so a
-/// fresh port per attempt is correct rather than a conflict.
-pub fn bind_orcarouter_callback() -> Result<Vec<TcpListener>> {
-    let params = &ORCAROUTER_OAUTH_PARAMS;
-    let mut listeners = Vec::new();
-    let listener = TcpListener::bind(("127.0.0.1", 0)).with_context(|| {
-        format!(
-            "{} callback could not bind 127.0.0.1; {}",
-            params.display_name, params.callback_conflict_hint
-        )
-    })?;
-    listener
-        .set_nonblocking(true)
-        .with_context(|| format!("{} callback listener is not pollable", params.display_name))?;
-    listeners.push(listener);
-    Ok(listeners)
-}
-
-/// One interactive OrcaRouter PKCE login.
-///
-/// Protocol-identical to the ChatGPT flow — the crypto, the loopback listener,
-/// the callback handling, the timeout and the terminal gate are the same code
-/// paths — but it produces an [`OrcaCredential`] instead of refreshable token
-/// material, because what OrcaRouter hands back is a durable API key.
-pub fn orcarouter_pkce_login(
-    inputs: &OrcaLoginInputs,
-    challenge: &mut dyn std::io::Write,
-) -> Result<OrcaCredential> {
-    let params = &ORCAROUTER_OAUTH_PARAMS;
-    let listeners = bind_orcarouter_callback()?;
-    let request = start_orcarouter_auth_request(&listeners, inputs)?;
-    writeln!(
-        challenge,
-        "{} sign-in (OAuth 2.0 + PKCE)",
-        params.display_name
-    )?;
-    writeln!(challenge, "  Open:  {}", request.authorize_url)?;
-    if inputs.open_browser && crate::browser::open_url(&request.authorize_url).is_err() {
-        writeln!(
-            challenge,
-            "  Browser could not be opened; copy the URL above into a browser."
-        )?;
-    }
-    let code = wait_for_callback(&listeners, params, &request.state)?;
-    let client = ReqwestOAuthFormClient;
-    let credential =
-        exchange_orcarouter_code(&client, &inputs.auth_base, &code.0, &request.pkce.verifier)?;
-    if !credential.scope_satisfies_purpose() {
-        writeln!(
-            challenge,
-            "  Note: OrcaRouter granted scope \"{}\" while this client asked for \"{}\"; continuing with the narrower grant.",
-            credential.granted_scope(),
-            ORCAROUTER_SCOPE
-        )?;
-    }
-    Ok(credential)
-}
-
-/// Persist an [`OrcaCredential`] through the host's ordinary, transactional
-/// provider-credential path.
-///
-/// This is the single activation seam for **both** OrcaRouter adapters: the
-/// pasted API key and the PKCE exchange both arrive here and are stored
-/// identically, under the existing `orcarouter` secret-store slot with
-/// `auth_mode = "api_key"` metadata. Nothing downstream can tell which adapter
-/// produced the key, and nothing here treats it as refreshable OAuth material.
-///
-/// Live-config mirroring is the caller's job, exactly as it is for the other
-/// owned logins: a shell command reloads config, while the in-session path
-/// mutates the running `Config`.
-pub fn activate_orcarouter_credential(
-    credential: &OrcaCredential,
-    route_config: &Config,
-) -> Result<crate::config::SavedCredential> {
-    let identity = route_config
-        .builtin_provider_identity(codewhale_config::ProviderKind::Orcarouter)
-        .map_err(anyhow::Error::msg)?;
-    // Audit only the adapter, never the key: `api_key` or `pkce`. Both
-    // adapters reach this seam and nothing downstream distinguishes them.
-    tracing::info!(
-        target: "codewhale::oauth",
-        source = credential.source().as_str(),
-        "OrcaRouter credential activated"
-    );
-    crate::config::save_api_key_for_identity(&identity, route_config, credential.expose())
-}
-
-/// Build the loopback callback URL + authorize URL for one OrcaRouter attempt.
-///
-/// `redirect_uri` uses the literal `127.0.0.1` the listener bound, so the
-/// value the user's browser is sent cannot disagree with the socket that is
-/// waiting for it.
-pub fn start_orcarouter_auth_request(
-    listeners: &[TcpListener],
-    inputs: &OrcaLoginInputs,
-) -> Result<BrowserAuthRequest> {
-    let port = listeners
-        .first()
-        .context("OrcaRouter OAuth callback has no bound listener")?
-        .local_addr()
-        .context("OrcaRouter OAuth callback listener has no local address")?
-        .port();
-    let redirect_uri = format!(
-        "http://127.0.0.1:{port}{}",
-        ORCAROUTER_OAUTH_PARAMS.callback_path
-    );
-    let pkce = generate_pkce();
-    let state = generate_state();
-    let authorize_url = build_orcarouter_authorize_url(inputs, &redirect_uri, &state, &pkce)?;
-    Ok(BrowserAuthRequest {
-        state,
-        nonce: String::new(),
-        pkce,
-        redirect_uri,
-        authorize_url,
-    })
-}
-
 /// Resolved login inputs: schema defaults, environment-tested in order.
 #[derive(Clone)]
 pub struct ResolvedOAuthInputs {
@@ -893,11 +429,20 @@ fn oauth_endpoint_url(raw: &str) -> Result<reqwest::Url> {
 }
 
 fn oauth_http_client(endpoint: &reqwest::Url, purpose: &str) -> Result<reqwest::blocking::Client> {
+    let limit = Duration::from_secs(OAUTH_REQUEST_TIMEOUT_SECS);
+    oauth_http_client_within(endpoint, purpose, limit)
+}
+
+fn oauth_http_client_within(
+    endpoint: &reqwest::Url,
+    purpose: &str,
+    limit: Duration,
+) -> Result<reqwest::blocking::Client> {
     let builder = codewhale_release::tls::reqwest_blocking_client_builder()
         // An issuer-approved endpoint cannot delegate credential-bearing forms
         // to a redirect destination, including HTTPS-to-HTTP downgrades.
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(OAUTH_REQUEST_TIMEOUT_SECS));
+        .timeout(limit);
     // Every caller admits this URL through oauth_endpoint_url. Its HTTP
     // exception authorizes only a local exchange, never forwarding the form
     // through an ambient system or environment proxy.
@@ -911,30 +456,14 @@ fn oauth_http_client(endpoint: &reqwest::Url, purpose: &str) -> Result<reqwest::
         .with_context(|| format!("Failed to build OAuth {purpose} client"))
 }
 
-fn parse_oauth_json<T: serde::de::DeserializeOwned>(
-    response: reqwest::blocking::Response,
-    operation: &str,
-) -> Result<(reqwest::StatusCode, T)> {
-    let status = response.status();
-    let mut reader = response.take(OAUTH_RESPONSE_BODY_LIMIT + 1);
-    let mut body = Vec::new();
-    reader
-        .read_to_end(&mut body)
-        .with_context(|| format!("reading {operation} response"))?;
-    let truncated = body.len() as u64 > OAUTH_RESPONSE_BODY_LIMIT;
-    if truncated {
-        body.truncate(OAUTH_RESPONSE_BODY_LIMIT as usize);
-    }
-    let parsed = serde_json::from_slice(&body).map_err(|_| {
-        let limit = if truncated {
-            " (body exceeded the 64 KiB diagnostic limit)"
-        } else {
-            ""
-        };
-        anyhow::anyhow!("{operation} returned HTTP {status}; expected JSON{limit}")
-    })?;
-    Ok((status, parsed))
-}
+mod failure;
+mod revoke;
+
+pub use failure::{RemoteRevocationUnconfirmed, oauth_failure_is_temporary};
+use failure::{TemporaryOAuthFailure, oauth_status_failure, parse_oauth_json};
+pub(crate) use revoke::revoke_remote_token_via;
+pub use revoke::sign_out_of_chatgpt;
+use revoke::{SIGN_OUT_REQUEST_TIMEOUT, parse_whole_auth_file, post_oauth_form};
 
 fn bounded_oauth_error_text(raw: &str) -> String {
     let mut output = String::with_capacity(raw.len().min(OAUTH_ERROR_DETAIL_LIMIT));
@@ -1420,6 +949,9 @@ pub async fn login_with_config_mode(
 
 pub trait OAuthFormClient {
     fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)>;
+    fn post_revocation(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
+        self.post_form(url, form)
+    }
     fn chatgpt_jwks(&self, issuer: &str) -> Result<ChatgptKeys> {
         fetch_chatgpt_jwks(issuer)
     }
@@ -1442,10 +974,14 @@ impl OAuthFormClient for ReqwestOAuthFormClient {
         );
         let discovery_url =
             oauth_endpoint_url(&format!("{issuer}/.well-known/openid-configuration"))?;
-        let response = oauth_http_client(&discovery_url, "revocation discovery")?
-            .get(discovery_url)
-            .send()
-            .context("ChatGPT revocation discovery failed")?;
+        let response = oauth_http_client_within(
+            &discovery_url,
+            "revocation discovery",
+            SIGN_OUT_REQUEST_TIMEOUT,
+        )?
+        .get(discovery_url)
+        .send()
+        .context("ChatGPT revocation discovery failed")?;
         let (status, document): (_, Value) =
             parse_oauth_json(response, "ChatGPT revocation discovery")?;
         anyhow::ensure!(
@@ -1466,22 +1002,11 @@ impl OAuthFormClient for ReqwestOAuthFormClient {
         Ok(url.to_string())
     }
     fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
-        let url = oauth_endpoint_url(url)?;
-        #[cfg(any(test, feature = "test-support"))]
-        crate::external_credentials::record_oauth_network();
-        let client = oauth_http_client(&url, "form")?;
-        let request = client.post(url).form(form);
-        let response = request.send().context("OAuth token request failed")?;
-        let status = response.status().as_u16();
-        let mut reader = response.take(OAUTH_RESPONSE_BODY_LIMIT + 1);
-        let mut body = Vec::new();
-        reader
-            .read_to_end(&mut body)
-            .context("reading OAuth form response")?;
-        if body.len() as u64 > OAUTH_RESPONSE_BODY_LIMIT {
-            body.truncate(OAUTH_RESPONSE_BODY_LIMIT as usize);
-        }
-        Ok((status, String::from_utf8(body).unwrap_or_default()))
+        let limit = Duration::from_secs(OAUTH_REQUEST_TIMEOUT_SECS);
+        post_oauth_form(url, form, limit)
+    }
+    fn post_revocation(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
+        post_oauth_form(url, form, SIGN_OUT_REQUEST_TIMEOUT)
     }
 }
 
@@ -1508,7 +1033,10 @@ pub(crate) fn parse_oauth_form_response(
 ) -> Result<OAuthTokenMaterial> {
     let name = params.display_name;
     let parsed: OAuthTokenMaterial = serde_json::from_str(body).map_err(|_| {
-        anyhow::anyhow!("{name} OAuth {operation} returned HTTP {status} that was not token JSON")
+        oauth_status_failure(
+            status,
+            format!("{name} OAuth {operation} returned HTTP {status} that was not token JSON"),
+        )
     })?;
     if !(200..300).contains(&status) || parsed.error.is_some() {
         let err = parsed.error.as_deref().unwrap_or("token_error");
@@ -1525,7 +1053,10 @@ pub(crate) fn parse_oauth_form_response(
                 params.relogin_hint
             );
         }
-        bail!("{name} OAuth {operation} failed ({err})");
+        return Err(oauth_status_failure(
+            status,
+            format!("{name} OAuth {operation} failed ({err})"),
+        ));
     }
     anyhow::ensure!(
         parsed
@@ -1564,29 +1095,6 @@ pub(crate) fn refresh_access_token_via(
     }
     let (status, body) = client.post_form(token_url, &fields)?;
     parse_oauth_form_response(status, &body, "refresh", params)
-}
-
-/// Best-effort remote revoke through the seam. Callers clear local
-/// credentials regardless of this outcome.
-pub(crate) fn revoke_remote_token_via(
-    client: &dyn OAuthFormClient,
-    params: &OAuthProviderParams,
-    issuer: &str,
-    client_id: &str,
-    token: &str,
-) -> Result<()> {
-    let revoke_url = client.revocation_endpoint(params, issuer)?;
-    let mut fields = vec![("token", token), ("client_id", client_id)];
-    if params.display_name == "ChatGPT" {
-        fields.push(("token_type_hint", "refresh_token"));
-    }
-    let (status, _) = client.post_form(&revoke_url, &fields)?;
-    anyhow::ensure!(
-        (200..300).contains(&status),
-        "{} OAuth revoke failed with HTTP {status}",
-        params.display_name
-    );
-    Ok(())
 }
 
 // ── PKCE browser login ────────────────────────────────────────────────
@@ -1994,38 +1502,6 @@ pub fn wait_for_callback_validated(
         );
     };
     accept_callback_with_client(expected_state, outcome)
-}
-
-pub enum OrcaCallback {
-    Code(String),
-    Declined,
-    Refused,
-    Stopped,
-}
-
-pub fn wait_for_orcarouter_callback(
-    listeners: &[TcpListener],
-    expected_state: &str,
-    deadline: Instant,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<OrcaCallback> {
-    Ok(
-        match wait_for_callback_outcome(
-            listeners,
-            &ORCAROUTER_OAUTH_PARAMS,
-            expected_state,
-            None,
-            deadline,
-            cancelled,
-        )? {
-            None => OrcaCallback::Stopped,
-            Some(CallbackOutcome::Success { code, .. }) => OrcaCallback::Code(code),
-            Some(CallbackOutcome::Error { error, .. }) if error == "access_denied" => {
-                OrcaCallback::Declined
-            }
-            Some(CallbackOutcome::Error { .. }) => OrcaCallback::Refused,
-        },
-    )
 }
 
 fn wait_for_callback_outcome(
@@ -2515,10 +1991,12 @@ fn fetch_chatgpt_jwks(issuer: &str) -> Result<ChatgptKeys> {
         .zip(now_unix_secs())
         .map(|(issuer_now, local_now)| issuer_now.timestamp().saturating_sub(local_now));
     let (status, set) = parse_oauth_json(response, "ChatGPT verification keys")?;
-    anyhow::ensure!(
-        status.is_success(),
-        "ChatGPT identity verification keys are unavailable"
-    );
+    if !status.is_success() {
+        return Err(oauth_status_failure(
+            status.as_u16(),
+            "ChatGPT identity verification keys are unavailable".to_string(),
+        ));
+    }
     Ok(ChatgptKeys {
         set,
         issuer_clock_offset,
@@ -3899,12 +3377,14 @@ where
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| client_id_from_scope(provider, &scope));
 
-    if let Some(value) = entry.extra.get("siwc_earliest_refresh_at") {
-        anyhow::ensure!(
-            chatgpt_refresh_not_before(value)?
-                <= now_unix_secs().context("System clock is unavailable for ChatGPT refresh")?,
-            "ChatGPT refresh window has not opened; retry later"
-        );
+    if let Some(value) = entry.extra.get("siwc_earliest_refresh_at")
+        && chatgpt_refresh_not_before(value)?
+            > now_unix_secs().context("System clock is unavailable for ChatGPT refresh")?
+    {
+        return Err(TemporaryOAuthFailure(
+            "ChatGPT refresh window has not opened; retry later".to_string(),
+        )
+        .into());
     }
     let mut refreshed = refresh_access(&issuer, &client_id, refresh)?;
     if let Some(registration) = registration {
@@ -4168,7 +3648,7 @@ pub fn revoke_owned_login(
     live_config: Option<&mut Config>,
 ) -> Result<()> {
     codewhale_config::with_xai_oauth_lifecycle_lock(|store| {
-        revoke_owned_login_locked(provider, config_path, live_config, store)
+        revoke_owned_login_locked(provider, config_path, live_config, store).map(|_| ())
     })
 }
 
@@ -4177,7 +3657,7 @@ fn revoke_owned_login_locked(
     config_path: Option<&Path>,
     live_config: Option<&mut Config>,
     store: &codewhale_config::XaiOAuthCredentialStore,
-) -> Result<()> {
+) -> Result<bool> {
     revoke_owned_login_locked_with(
         provider,
         config_path,
@@ -4193,7 +3673,7 @@ fn revoke_owned_login_locked_with(
     live_config: Option<&mut Config>,
     store: &codewhale_config::XaiOAuthCredentialStore,
     client: &dyn OAuthFormClient,
-) -> Result<()> {
+) -> Result<bool> {
     let config_path = crate::config_persistence::config_toml_path(config_path)?;
     let key_inside = provider.config_key();
     let previous = codewhale_config::mutate_config_document(&config_path, |document| {
@@ -4238,10 +3718,17 @@ fn revoke_owned_login_locked_with(
         _ => vec![provider.legacy_file_name().to_string()],
     };
     let mut remote_unconfirmed = false;
+    let mut was_saved = false;
     for name in names {
-        if let Ok(Some(raw)) = store.read_to_string(&name)
-            && let Ok(file) = parse_auth_file(&raw, &store.path_for(&name)?)
-        {
+        let path = store.path_for(&name)?;
+        let saved = store.read_to_string(&name).and_then(|raw| {
+            raw.map(|raw| parse_whole_auth_file(&raw, &path))
+                .transpose()
+        });
+        was_saved |= !matches!(&saved, Ok(None));
+        remote_unconfirmed |=
+            provider == OAuthProvider::Chatgpt && !matches!(&saved, Ok(None) | Ok(Some((_, true))));
+        if let Ok(Some((file, _))) = saved {
             for entry in file.values() {
                 if let Some(token) = entry
                     .refresh_token
@@ -4297,12 +3784,10 @@ fn revoke_owned_login_locked_with(
     if remote_unconfirmed {
         return live_config_clear.context(
             "Signed out locally, but the live route could not be refreshed and remote revocation was not confirmed.",
-        ).and_then(|()| anyhow::bail!(
-            "Signed out locally, but remote revocation was not confirmed. Disconnect Codewhale in ChatGPT Settings to end the renewable session."
-        ));
+        ).and_then(|()| Err(RemoteRevocationUnconfirmed.into()));
     }
     live_config_clear.context("Signed out locally, but the live route could not be refreshed")?;
-    Ok(())
+    Ok(was_saved)
 }
 
 /// Detect the [#5032] bricked-launch state: the provider's config selects
@@ -4433,7 +3918,7 @@ pub fn missing_auth_message(provider: OAuthProvider) -> String {
         ),
         OAuthProvider::Chatgpt => "Official ChatGPT credentials are unavailable.
 \
-             Run `codewhale auth chatgpt` or /provider setup openai-codex.
+             Run `codewhale auth chatgpt` or /connect openai-codex.
 \
              Authorize ChatGPT plan usage to use your plan allowance.
 \
@@ -6053,37 +5538,6 @@ mod tests {
         let message = format!("{error:#}");
         assert!(message.contains("not valid credential JSON"), "{message}");
         assert!(!message.contains(sentinel), "{message}");
-    }
-
-    struct MockFormClient {
-        responses: Mutex<Vec<(u16, String)>>,
-        posts: Mutex<Vec<MockPost>>,
-    }
-
-    impl MockFormClient {
-        fn new(responses: Vec<(u16, String)>) -> Self {
-            Self {
-                responses: Mutex::new(responses),
-                posts: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl OAuthFormClient for MockFormClient {
-        fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String)> {
-            self.posts.lock().expect("posts").push((
-                url.to_string(),
-                form.iter()
-                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                    .collect(),
-            ));
-            let mut responses = self.responses.lock().expect("responses");
-            anyhow::ensure!(
-                !responses.is_empty(),
-                "mock issuer has no remaining responses"
-            );
-            Ok(responses.remove(0))
-        }
     }
 
     fn jwt_with_account(account: &str) -> String {
@@ -8754,646 +8208,6 @@ consent_version = 1
         entry.access_token = Some("unverified-replacement".to_string());
         assert!(registration_from_entry(&entry).is_err());
     }
-
-    // === OrcaRouter: API-key + PKCE adapters over one credential seam =======
-
-    fn orca_inputs(auth_base: &str) -> OrcaLoginInputs {
-        OrcaLoginInputs {
-            auth_base: auth_base.to_string(),
-            api_base: "https://api.orcarouter.ai/v1".to_string(),
-            app_name: ORCAROUTER_APP_NAME.to_string(),
-            open_browser: false,
-        }
-    }
-
-    const ORCA_FAKE_KEY: &str = "sk-orca-test-key-not-a-real-credential";
-
-    #[test]
-    fn orcarouter_api_key_adapter_shapes_and_rejects() {
-        let from_key = OrcaCredential::from_api_key(&format!("  {ORCA_FAKE_KEY}  ")).unwrap();
-        assert_eq!(
-            from_key.expose(),
-            ORCA_FAKE_KEY,
-            "outer whitespace is trimmed"
-        );
-        assert_eq!(from_key.source(), OrcaCredentialSource::ApiKey);
-        assert_eq!(from_key.granted_scope(), ORCAROUTER_SCOPE);
-        assert!(from_key.scope_satisfies_purpose());
-
-        for bad in ["", "   ", "sk-openai-not-orca", "orca-key"] {
-            let err = match OrcaCredential::from_api_key(bad) {
-                Ok(_) => panic!("non-OrcaRouter key must be refused: {bad:?}"),
-                Err(err) => err.to_string(),
-            };
-            assert!(!err.contains(bad) || bad.trim().is_empty(), "{err}");
-        }
-    }
-
-    /// Both adapters must produce the same credential type, and nothing about
-    /// the adapter may be observable downstream beyond the presentation label.
-    #[test]
-    fn orcarouter_adapters_produce_the_same_credential_result() {
-        let api_key = OrcaCredential::from_api_key(ORCA_FAKE_KEY).unwrap();
-        let exchanged = exchange_orcarouter_code(
-            &MockFormClient::new(vec![(
-                200,
-                serde_json::json!({"key": ORCA_FAKE_KEY, "user_id": "u-1", "scope": "api"})
-                    .to_string(),
-            )]),
-            ORCAROUTER_AUTH_BASE,
-            "auth-code",
-            "verifier-value",
-        )
-        .unwrap();
-        assert_eq!(api_key.expose(), exchanged.expose());
-        assert_eq!(api_key.granted_scope(), exchanged.granted_scope());
-        assert!(api_key.scope_satisfies_purpose() && exchanged.scope_satisfies_purpose());
-        assert_ne!(
-            api_key.source(),
-            exchanged.source(),
-            "the source is presentation only and never changes the key"
-        );
-        assert_eq!(exchanged.source(), OrcaCredentialSource::Pkce);
-        assert_eq!(api_key.source().as_str(), "api_key");
-        assert_eq!(exchanged.source().as_str(), "pkce");
-    }
-
-    #[test]
-    fn orcarouter_authorize_url_is_the_documented_contract() {
-        let inputs = orca_inputs("https://www.orcarouter.ai");
-        let pkce = PkceChallenge {
-            verifier: "verifier".into(),
-            challenge: "challenge-abc".into(),
-        };
-        let url = build_orcarouter_authorize_url(
-            &inputs,
-            "http://127.0.0.1:41234/callback",
-            "state-1",
-            &pkce,
-        )
-        .unwrap();
-        assert!(
-            url.starts_with("https://www.orcarouter.ai/auth?"),
-            "authorize path is fixed at /auth: {url}"
-        );
-        let parsed = reqwest::Url::parse(&url).unwrap();
-        let form: std::collections::BTreeMap<_, _> = parsed.query_pairs().collect();
-        assert_eq!(form["callback_url"], "http://127.0.0.1:41234/callback");
-        assert_eq!(form["code_challenge"], "challenge-abc");
-        assert_eq!(form["code_challenge_method"], "S256");
-        assert_eq!(form["state"], "state-1");
-        assert_eq!(form["app_name"], ORCAROUTER_APP_NAME);
-        assert_eq!(form["scope"], ORCAROUTER_SCOPE);
-        assert_eq!(form["ref"], ORCAROUTER_REF);
-        assert_eq!(form.get("app_id").map(|value| &**value), ORCAROUTER_APP_ID);
-        assert!(!form.contains_key("client_id"), "no client id in the URL");
-        assert!(
-            !form.contains_key("client_secret"),
-            "PKCE never carries a client secret"
-        );
-        assert!(!form.contains_key("response_type"));
-        assert!(
-            !url.contains(&pkce.verifier),
-            "the verifier must never reach the browser"
-        );
-    }
-
-    #[test]
-    fn orcarouter_exchange_uses_the_auth_origin_path_and_body() {
-        let client = MockFormClient::new(vec![(
-            200,
-            serde_json::json!({"key": ORCA_FAKE_KEY, "user_id": "u", "scope": "api"}).to_string(),
-        )]);
-        exchange_orcarouter_code(&client, ORCAROUTER_AUTH_BASE, "code-1", "verifier-1").unwrap();
-        let posts = client.posts.lock().unwrap();
-        assert_eq!(posts.len(), 1);
-        assert_eq!(
-            posts[0].0, "https://www.orcarouter.ai/api/v1/auth/keys",
-            "the exchange is on the auth origin at /api/v1/auth/keys"
-        );
-        assert!(
-            !posts[0].0.contains("api.orcarouter.ai"),
-            "the exchange must never target the inference origin"
-        );
-        let form: std::collections::BTreeMap<_, _> = posts[0].1.iter().cloned().collect();
-        assert_eq!(form["code"], "code-1");
-        assert_eq!(form["code_verifier"], "verifier-1");
-        assert_eq!(form["code_challenge_method"], "S256");
-        assert!(
-            !form.contains_key("client_secret"),
-            "no client secret is ever sent"
-        );
-    }
-
-    #[test]
-    fn orcarouter_exchange_error_does_not_echo_the_response_body() {
-        let client = MockFormClient::new(vec![(
-            403,
-            serde_json::json!({
-                "error": "invalid_grant",
-                "error_description": "secret-must-not-leak"
-            })
-            .to_string(),
-        )]);
-        let err = match exchange_orcarouter_code(&client, ORCAROUTER_AUTH_BASE, "used", "verifier")
-        {
-            Ok(_) => panic!("a rejected code must fail"),
-            Err(err) => err.to_string(),
-        };
-        assert!(err.contains("invalid_grant"), "{err}");
-        assert!(err.contains("codewhale auth orcarouter"), "{err}");
-        assert!(!err.contains("secret-must-not-leak"), "{err}");
-        assert!(!err.contains(ORCA_FAKE_KEY), "{err}");
-    }
-
-    #[test]
-    fn orcarouter_exchange_error_field_never_discloses_untrusted_text() {
-        let code = "authorization-code-sentinel";
-        let verifier = "verifier-sentinel";
-        for server_error in [
-            ORCA_FAKE_KEY.to_string(),
-            format!("invalid_grant\r\n{code} {verifier}\u{1b}[2J"),
-        ] {
-            let client = MockFormClient::new(vec![(
-                403,
-                serde_json::json!({"error": server_error, "key": ORCA_FAKE_KEY}).to_string(),
-            )]);
-            let error = exchange_orcarouter_code(&client, ORCAROUTER_AUTH_BASE, code, verifier)
-                .err()
-                .expect("a rejected exchange must fail")
-                .to_string();
-            assert!(!error.contains(ORCA_FAKE_KEY));
-            assert!(!error.contains(code));
-            assert!(!error.contains(verifier));
-            assert!(!error.chars().any(char::is_control));
-            assert!(error.contains("HTTP 403"));
-            assert!(error.contains("exchange_failed"));
-            assert_eq!(client.posts.lock().unwrap().len(), 1);
-        }
-    }
-
-    /// 400 is the method-mismatch / downgrade defence; it is terminal for the
-    /// attempt, never retried, and never prints the code or verifier.
-    #[test]
-    fn orcarouter_exchange_400_is_terminal_and_leaks_nothing() {
-        let client = MockFormClient::new(vec![(
-            400,
-            serde_json::json!({"error": "invalid_request", "error_description": "downgrade"})
-                .to_string(),
-        )]);
-        let err = match exchange_orcarouter_code(&client, ORCAROUTER_AUTH_BASE, "c", "v") {
-            Ok(_) => panic!("400 must fail"),
-            Err(err) => err.to_string(),
-        };
-        assert!(err.contains("invalid_request"), "{err}");
-        assert!(!err.contains("downgrade"), "{err}");
-        assert_eq!(client.posts.lock().unwrap().len(), 1, "no retry");
-    }
-
-    /// A granted scope other than the requested one is surfaced, not assumed.
-    #[test]
-    fn orcarouter_exchange_records_the_granted_scope_not_the_requested_one() {
-        let narrowed = exchange_orcarouter_code(
-            &MockFormClient::new(vec![(
-                200,
-                serde_json::json!({"key": ORCA_FAKE_KEY, "scope": "read"}).to_string(),
-            )]),
-            ORCAROUTER_AUTH_BASE,
-            "c",
-            "v",
-        )
-        .unwrap();
-        assert_eq!(narrowed.granted_scope(), "read");
-        assert!(
-            !narrowed.scope_satisfies_purpose(),
-            "a downgraded grant must not be treated as satisfying the purpose"
-        );
-
-        let silent = exchange_orcarouter_code(
-            &MockFormClient::new(vec![(
-                200,
-                serde_json::json!({"key": ORCA_FAKE_KEY}).to_string(),
-            )]),
-            ORCAROUTER_AUTH_BASE,
-            "c",
-            "v",
-        )
-        .unwrap();
-        assert_eq!(silent.granted_scope(), ORCAROUTER_SCOPE);
-    }
-
-    #[test]
-    fn orcarouter_exchange_rejects_non_orca_and_empty_keys() {
-        for body in [
-            serde_json::json!({"key": "sk-not-orca", "scope": "api"}),
-            serde_json::json!({"key": "   ", "scope": "api"}),
-            serde_json::json!({"user_id": "u", "scope": "api"}),
-        ] {
-            assert!(
-                exchange_orcarouter_code(
-                    &MockFormClient::new(vec![(200, body.to_string())]),
-                    ORCAROUTER_AUTH_BASE,
-                    "c",
-                    "v",
-                )
-                .is_err(),
-                "a key this client cannot use must be refused"
-            );
-        }
-    }
-
-    /// Flow A state handling: the callback state is compared before the code is
-    /// accepted, a denial is terminal, and a reused code is not retried.
-    #[test]
-    fn orcarouter_callback_state_mismatch_and_denial_are_terminal() {
-        let params = &ORCAROUTER_OAUTH_PARAMS;
-
-        let success = parse_callback_query(params, "code=code-1&state=state-1").unwrap();
-        assert_eq!(
-            accept_callback_with_client("state-1", success).unwrap().0,
-            "code-1"
-        );
-
-        let mismatched = parse_callback_query(params, "code=code-1&state=other").unwrap();
-        let err = accept_callback_with_client("state-1", mismatched)
-            .expect_err("state mismatch must be refused")
-            .to_string();
-        assert!(err.contains("state did not match"), "{err}");
-
-        let denied = parse_callback_query(
-            params,
-            "error=access_denied&error_description=nope&state=state-1",
-        )
-        .unwrap();
-        let err = accept_callback_with_client("state-1", denied)
-            .expect_err("a denial must be terminal")
-            .to_string();
-        assert!(err.contains("access_denied"), "{err}");
-        assert!(
-            !err.contains("nope"),
-            "the description is not echoed: {err}"
-        );
-
-        let duplicated = parse_callback_query(params, "code=a&code=b&state=s");
-        assert!(duplicated.is_err(), "a duplicate code is refused");
-    }
-
-    #[test]
-    fn orcarouter_pkce_pair_is_s256_and_ephemeral() {
-        let pkce = generate_pkce();
-        assert!(pkce.verifier.len() >= 43);
-        assert_eq!(
-            pkce.challenge,
-            URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()))
-        );
-        assert!(!pkce.challenge.contains('='), "challenge is unpadded");
-        assert_ne!(generate_state(), generate_state());
-    }
-
-    /// Both origins are explicit and independently overridable; a remote plain
-    /// HTTP auth origin is refused because PKCE must not run in the clear.
-    #[test]
-    fn orcarouter_origins_are_separate_and_enforce_https() {
-        assert_eq!(ORCAROUTER_AUTH_BASE, "https://www.orcarouter.ai");
-        assert_eq!(ORCAROUTER_API_BASE, "https://api.orcarouter.ai/v1");
-        assert!(
-            !ORCAROUTER_API_BASE.contains("www.orcarouter.ai"),
-            "the inference origin is not derived from the auth origin"
-        );
-        assert_eq!(
-            orcarouter_exchange_url("https://www.orcarouter.ai/"),
-            "https://www.orcarouter.ai/api/v1/auth/keys"
-        );
-        let exchange = orcarouter_exchange_url(ORCAROUTER_AUTH_BASE);
-        assert_eq!(exchange, "https://www.orcarouter.ai/api/v1/auth/keys");
-        assert!(
-            !exchange.starts_with("https://api.orcarouter.ai"),
-            "the exchange runs on the auth origin, not the inference origin"
-        );
-        let inputs = orca_inputs("http://evil.example");
-        let pkce = PkceChallenge {
-            verifier: "v".into(),
-            challenge: "c".into(),
-        };
-        assert!(
-            build_orcarouter_authorize_url(&inputs, "http://127.0.0.1:1/callback", "s", &pkce)
-                .is_err(),
-            "a remote plain-HTTP auth origin must be refused"
-        );
-    }
-
-    /// OrcaRouter has no owned OAuth generation: PKCE hands back a durable API
-    /// key, not refreshable token material. It therefore never appears in
-    /// `OAuthProvider` and is driven by its own [`orcarouter_pkce_login`] path.
-    #[test]
-    fn orcarouter_is_not_an_owned_generation_provider() {
-        for provider in [OAuthProvider::Xai, OAuthProvider::Chatgpt] {
-            assert!(provider.is_valid_generation(&provider.new_generation()));
-        }
-        assert_eq!(ORCAROUTER_EXCHANGE_PATH, "/api/v1/auth/keys");
-        assert!(
-            !ORCAROUTER_EXCHANGE_PATH.starts_with("/v1/auth/keys"),
-            "the exchange path is not the relay model route"
-        );
-    }
-
-    /// The loopback listener binds an ephemeral port on 127.0.0.1 and the
-    /// authorize URL's callback matches that exact port.
-    #[test]
-    fn orcarouter_loopback_request_matches_the_bound_port() {
-        let listeners = bind_orcarouter_callback().unwrap();
-        let inputs = orca_inputs(ORCAROUTER_AUTH_BASE);
-        let request = start_orcarouter_auth_request(&listeners, &inputs).unwrap();
-        assert!(request.redirect_uri.starts_with("http://127.0.0.1:"));
-        assert!(request.redirect_uri.ends_with("/callback"));
-        let port = listeners[0].local_addr().unwrap().port();
-        assert!(request.redirect_uri.contains(&port.to_string()));
-        assert!(request.authorize_url.contains(&request.state));
-        assert!(request.authorize_url.contains(&request.pkce.challenge));
-        assert!(!request.authorize_url.contains(&request.pkce.verifier));
-        assert!(
-            !format!("{request:?}").contains(&request.pkce.verifier),
-            "Debug output must not print the verifier"
-        );
-    }
-
-    #[test]
-    fn orcarouter_credential_debug_never_prints_the_key() {
-        let credential = OrcaCredential::from_api_key(ORCA_FAKE_KEY).unwrap();
-        // OrcaCredential is deliberately Debug-free; prove the key does not
-        // leak through the presentation label or the scope accessors.
-        assert!(!credential.source().as_str().contains(ORCA_FAKE_KEY));
-        assert!(!credential.granted_scope().contains(ORCA_FAKE_KEY));
-        assert_eq!(credential.source().as_str(), "api_key");
-    }
-
-    /// One local fake auth server that plays both the browser and the
-    /// exchange endpoint over real sockets. It answers `GET {auth}/auth` with a
-    /// 302 to the `callback_url` the client sent — carrying the client's own
-    /// `state`, which is the only way the callback is accepted — and answers
-    /// `POST {auth}/api/v1/auth/keys` with the minted key. The PKCE verifier
-    /// never reaches this server: only the S256 challenge does.
-    struct FakeOrcaAuthServer {
-        port: u16,
-        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    }
-
-    impl FakeOrcaAuthServer {
-        fn start() -> Self {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let seen = requests.clone();
-            std::thread::spawn(move || {
-                let deadline = std::time::Instant::now() + Duration::from_secs(25);
-                while std::time::Instant::now() < deadline {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let head = read_fixture_request(&mut stream);
-                            seen.lock().unwrap().push(head.clone());
-                            let request_line = head.lines().next().unwrap_or_default();
-                            let mut parts = request_line.split_whitespace();
-                            let method = parts.next().unwrap_or("");
-                            let target = parts.next().unwrap_or("");
-                            let url = reqwest::Url::parse("http://127.0.0.1")
-                                .and_then(|base| base.join(target))
-                                .ok();
-                            let query = |name: &str| -> Option<String> {
-                                url.as_ref().and_then(|url| {
-                                    url.query_pairs()
-                                        .find(|(key, _)| key == name)
-                                        .map(|(_, value)| value.into_owned())
-                                })
-                            };
-                            let reply = if method == "GET" {
-                                match (query("callback_url"), query("state")) {
-                                    (Some(callback), Some(state)) => format!(
-                                        "HTTP/1.1 302 Found\r\nLocation: {callback}?code=local-flows-code&state={state}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                                    ),
-                                    _ => "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                                        .to_string(),
-                                }
-                            } else if method == "POST"
-                                && url
-                                    .as_ref()
-                                    .is_some_and(|url| url.path() == ORCAROUTER_EXCHANGE_PATH)
-                            {
-                                let body = serde_json::json!({
-                                    "key": ORCA_FAKE_KEY,
-                                    "user_id": "u",
-                                    "scope": "api"
-                                })
-                                .to_string();
-                                format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                    body.len()
-                                )
-                            } else {
-                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                                    .to_string()
-                            };
-                            let _ = stream.write_all(reply.as_bytes());
-                        }
-                        Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-            Self { port, requests }
-        }
-
-        fn port(&self) -> u16 {
-            self.port
-        }
-
-        fn urls(&self) -> String {
-            self.requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter_map(|head| head.lines().next().map(str::to_string))
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-    }
-
-    /// Read one whole request for the fake auth server: the head, then the
-    /// `Content-Length` bytes of body. The fixture's listener is non-blocking
-    /// and Windows and BSD sockets hand that mode to the accepted stream, so a
-    /// single `read` can return `WouldBlock` before the client has written a
-    /// byte. Answering that empty read puts a response on the wire ahead of
-    /// the request, which the client reports as "received unexpected message
-    /// from connection"; closing with the body still unread resets the
-    /// connection under the reply.
-    fn read_fixture_request(stream: &mut TcpStream) -> String {
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut raw = Vec::new();
-        let mut chunk = [0u8; 4096];
-        while raw.len() < 64 * 1024 {
-            if let Some(head_end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&raw[..head_end]);
-                let body_len = header_value(&head, "content-length")
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .unwrap_or(0);
-                if raw.len() >= head_end + 4 + body_len {
-                    break;
-                }
-            }
-            match stream.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(read) => raw.extend_from_slice(&chunk[..read]),
-            }
-        }
-        String::from_utf8_lossy(&raw).to_string()
-    }
-
-    /// The full connect adapter over a local fake auth server: the adapter
-    /// binds its own loopback callback, the fake server redirects the code to
-    /// exactly that callback with the adapter's own state, and the exchange
-    /// POST returns the key. Nothing here fakes the flow for the adapter — it
-    /// runs `orcarouter_pkce_login` end to end over real sockets.
-    /// Captures the `Open: <url>` line the login prints, so the test can play
-    /// the browser leg. The PKCE verifier is never part of that line.
-    struct AuthorizeUrlCapture {
-        seen: String,
-        sent: std::sync::mpsc::Sender<String>,
-        done: bool,
-    }
-
-    impl std::io::Write for AuthorizeUrlCapture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.seen.push_str(&String::from_utf8_lossy(buf));
-            if !self.done
-                && let Some(start) = self.seen.find("http")
-            {
-                let url: String = self.seen[start..]
-                    .chars()
-                    .take_while(|c| !c.is_whitespace())
-                    .collect();
-                if url.contains("/auth?") {
-                    self.done = true;
-                    let _ = self.sent.send(url);
-                }
-            }
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// One raw HTTP/1.1 GET over a fresh socket. The fake server speaks plain
-    /// loopback HTTP, so the browser leg needs no client library.
-    fn raw_get(url: &str) -> String {
-        let parsed = reqwest::Url::parse(url).expect("callback url");
-        let host = parsed.host_str().expect("host").to_string();
-        let port = parsed.port_or_known_default().expect("port");
-        let target = match parsed.query() {
-            Some(query) => format!("{}?{query}", parsed.path()),
-            None => parsed.path().to_string(),
-        };
-        let mut stream = TcpStream::connect((host.as_str(), port)).expect("connect");
-        write!(
-            stream,
-            "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        )
-        .expect("write request");
-        let mut response = String::new();
-        stream.read_to_string(&mut response).expect("read response");
-        response
-    }
-
-    fn header_value(response: &str, name: &str) -> Option<String> {
-        response.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| value.trim().to_string())
-        })
-    }
-
-    /// The fake auth server must answer the request, not the accept: a client
-    /// that connects, pauses, and then sends its head and body in separate
-    /// segments still gets the exchange reply, and the server saw the body.
-    #[test]
-    fn fake_orca_auth_server_waits_for_a_late_fragmented_request() {
-        let auth = FakeOrcaAuthServer::start();
-        let mut stream = TcpStream::connect(("127.0.0.1", auth.port())).expect("connect");
-        // Longer than the fixture's accept poll, so it accepts an empty socket.
-        std::thread::sleep(Duration::from_millis(100));
-        let body = r#"{"code":"late-fragment"}"#;
-        write!(
-            stream,
-            "POST {ORCAROUTER_EXCHANGE_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        )
-        .expect("write head");
-        std::thread::sleep(Duration::from_millis(100));
-        stream.write_all(body.as_bytes()).expect("write body");
-        let mut response = String::new();
-        stream.read_to_string(&mut response).expect("read response");
-        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
-        let recorded = auth.requests.lock().unwrap().join("\n");
-        assert!(recorded.contains("late-fragment"), "{recorded}");
-    }
-
-    #[test]
-    fn orcarouter_connect_adapter_runs_authorize_callback_exchange_end_to_end() {
-        let auth = FakeOrcaAuthServer::start();
-        let auth_base = format!("http://127.0.0.1:{}", auth.port());
-        let inputs = OrcaLoginInputs {
-            auth_base: auth_base.clone(),
-            api_base: ORCAROUTER_API_BASE.to_string(),
-            app_name: ORCAROUTER_APP_NAME.to_string(),
-            open_browser: false,
-        };
-        let (url_tx, url_rx) = std::sync::mpsc::channel();
-        let login = std::thread::spawn(move || {
-            let mut capture = AuthorizeUrlCapture {
-                seen: String::new(),
-                sent: url_tx,
-                done: false,
-            };
-            orcarouter_pkce_login(&inputs, &mut capture)
-        });
-
-        let authorize_url = url_rx
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the adapter prints the authorize URL before it waits for the callback");
-        assert!(
-            authorize_url.starts_with(&format!("{auth_base}/auth?")),
-            "{authorize_url}"
-        );
-
-        // Browser leg 1: the authorize endpoint redirects to the adapter's own
-        // loopback callback, carrying the code and the adapter's own state.
-        let redirect = raw_get(&authorize_url);
-        let callback = header_value(&redirect, "location")
-            .expect("the authorize endpoint returns a loopback redirect");
-        assert!(callback.starts_with("http://127.0.0.1:"), "{callback}");
-
-        // Browser leg 2: the loopback callback receives it; the login thread
-        // then POSTs the code and the S256 verifier to the exchange endpoint.
-        let _ = raw_get(&callback);
-
-        let credential = login.join().expect("login worker").expect("login");
-        assert_eq!(credential.expose(), ORCA_FAKE_KEY);
-        assert_eq!(credential.source(), OrcaCredentialSource::Pkce);
-        assert!(credential.scope_satisfies_purpose());
-
-        // The auth server saw the authorize GET and the exchange POST, both on
-        // the auth origin, and never the verifier or the minted key.
-        let seen = auth.urls();
-        let expected_post = format!("POST {ORCAROUTER_EXCHANGE_PATH}");
-        assert!(seen.contains("GET /auth?"), "{seen}");
-        assert!(seen.contains(&expected_post), "{seen}");
-        assert!(!seen.contains("code_verifier"), "{seen}");
-        assert!(!seen.contains(ORCA_FAKE_KEY), "{seen}");
-    }
 }
 
 #[cfg(test)]
@@ -9762,6 +8576,9 @@ pub fn owned_oauth_account_label(
     };
     owned_account_label_for_generation(provider, generation)
 }
+
+pub mod key_sign_in;
+pub use key_sign_in::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

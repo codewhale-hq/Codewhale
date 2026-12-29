@@ -23,8 +23,11 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::tui::{
     app::App,
-    underwater::{LiveActivity, ShellPhase, ShellTier, phase_marker_with_activity},
+    underwater::{
+        LiveActivity, LiveActivityKind, ShellPhase, ShellTier, phase_marker_with_activity,
+    },
 };
+use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_localization::{MessageId, tr};
 use codewhale_palette::ChromeInk;
 
@@ -58,6 +61,7 @@ pub(crate) fn route_identity_fields(
     // Labeled, so a bare "max" never sits on the row unexplained (mark 8).
     let effort = app
         .provable_reasoning_effort_label()
+        .filter(|level| level != ReasoningEffort::Auto.short_label())
         .map(|level| {
             app.tr(MessageId::InfoLineThinking)
                 .replace("{level}", &level)
@@ -615,6 +619,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolved_auto_effort_paints_nothing_while_a_chosen_level_shows() {
+        let mut app = test_app();
+        app.ui_locale = codewhale_localization::Locale::En;
+        app.set_provider_identity(codewhale_config::ProviderKind::Openai, "openai");
+        app.active_route_base_url = "https://api.openai.com/v1".to_string();
+        app.model = "gpt-5.6".to_string();
+        app.auto_model = false;
+        app.last_effective_reasoning_effort = None;
+        let effort = |app: &App| {
+            route_identity_fields(app, ShellTier::for_chrome_width(160), 100)
+                .unwrap()
+                .into_iter()
+                .find(|field| field.kind == RouteFieldKind::Effort)
+                .map(|field| field.text)
+        };
+        app.reasoning_effort = ReasoningEffort::Auto;
+        assert_eq!(app.reasoning_effort_display_label(), "auto");
+        assert_eq!(effort(&app), None);
+        app.reasoning_effort = ReasoningEffort::High;
+        assert_eq!(effort(&app).as_deref(), Some("thinking: high"));
+    }
+
+    #[test]
     fn long_custom_route_names_shed_whole_fields_across_width_tiers() {
         let model = "deepseek-v4-flash-vision-preview-2026-08-01";
         let mut app = test_app();
@@ -948,6 +975,7 @@ impl TidelineFooterFacts {
 /// A fresh launch that says `worked 4s` is furniture, not information; the
 /// classic footer's `worked` chip used the same floor (#448).
 const CLOCK_SESSION_FLOOR_SECS: u64 = 60;
+const WAITING_CLOCK_SPARE: usize = 14;
 
 /// One half of the working clock: its text and the ink that says whether the
 /// clock is running. `None` when that half has nothing true to say.
@@ -1113,11 +1141,33 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     let activity = LiveActivity::from_app(app);
     let phase = ShellPhase::from_app_with_activity(app, activity);
     let (_, phase_label) = phase_marker_with_activity(app, phase, activity);
+    let model_wait = crate::tui::model_wait::elapsed(app)
+        .filter(|_| phase == ShellPhase::Working && activity.kind() == LiveActivityKind::Working)
+        .filter(|waited| *waited >= crate::tui::model_wait::SHOW_AFTER);
     let tier = ShellTier::for_chrome_width(width);
     let focus = app.focus();
 
     let (dial_text, dial_ink) = crate::tui::underwater::dial_chip(app);
-    let permission_chip = (dial_text.into_owned(), dial_ink);
+    let in_cloud = app.cloud_thread.is_some();
+    let permission_chip = if in_cloud {
+        (
+            tr(app.ui_locale, MessageId::CloudPlace).into_owned(),
+            ChromeInk::Metadata,
+        )
+    } else {
+        (dial_text.into_owned(), dial_ink)
+    };
+    let waiting_clock = model_wait
+        .map(|waited| (tr(app.ui_locale, MessageId::PhaseWaitingForModel), waited))
+        .filter(|(label, _)| {
+            permission_chip.0.width() + label.width() + WAITING_CLOCK_SPARE <= usize::from(width)
+        })
+        .map(|(label, waited)| {
+            format!(
+                "{label} {}",
+                codewhale_command_contract::elapsed::format_elapsed_secs(waited.as_secs())
+            )
+        });
     // Cycle keys come from the binding table and only when that binding is
     // live for the current focus.
     let live_chord = |id: ShellBindingId| -> Option<&'static str> {
@@ -1129,9 +1179,17 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     // running, else the arrow keys the empty composer lends to the agent
     // roster. Each hint retires once its binding has been used enough times
     // (`footer_hints::retired`): a taught binding renders the bare state,
-    // never more chrome.
+    // never more chrome. A long wait for the model names the way out instead,
+    // however well the interrupt key is known.
     let learned = |key| crate::tui::footer_hints::retired(&app.footer_hint_uses, key);
-    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
+    let hint = if model_wait.is_some_and(|waited| waited >= crate::tui::model_wait::OFFER_AFTER)
+        && crate::tui::composer_ui::esc_interrupts(app)
+    {
+        Some((
+            tr(app.ui_locale, MessageId::FooterHintSwitchModel).into_owned(),
+            ChromeInk::MetadataHint,
+        ))
+    } else if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
         && !learned(crate::tui::footer_hints::ESC_INTERRUPT)
         && crate::tui::composer_ui::esc_interrupts(app)
     {
@@ -1158,6 +1216,19 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
         .max(8)
         .min(usize::from(width).saturating_sub(permission_chip.0.width() + 5));
     let (turn_clock, session_clock) = working_clock(app, phase, &phase_label);
+    let wait = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
+        && !matches!(
+            activity.kind(),
+            LiveActivityKind::Compacting | LiveActivityKind::AutoCompacting
+        ) {
+        crate::tui::model_wait::shell_clock(
+            app,
+            usize::from(width).saturating_sub(permission_chip.0.width() + 8),
+        )
+    } else {
+        None
+    };
+    let turn_clock = turn_clock.map(|(clock, ink)| (wait.or(waiting_clock).unwrap_or(clock), ink));
     let beside_clock = turn_clock.as_ref().map(|(clock, _)| {
         usize::from(width).saturating_sub(permission_chip.0.width() + clock.width() + 8)
     });
@@ -1222,21 +1293,23 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     let (counts, count_actions) = live_counts(app, tier);
     TidelineFooterFacts {
         permission_chip,
-        permission_key: live_chord(ShellBindingId::PermissionCycle).map(|chord| {
-            let learned = !matches!(
-                app.approval_mode,
-                codewhale_execpolicy::ApprovalMode::Auto
-                    | codewhale_execpolicy::ApprovalMode::Bypass
-            ) && crate::tui::footer_hints::retired(
-                &app.footer_hint_uses,
-                crate::tui::footer_hints::PERMISSION_CYCLE,
-            );
-            if learned || turn_clock.is_some() {
-                chord.to_string()
-            } else {
-                tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
-            }
-        }),
+        permission_key: live_chord(ShellBindingId::PermissionCycle)
+            .filter(|_| !in_cloud)
+            .map(|chord| {
+                let learned = !matches!(
+                    app.approval_mode,
+                    codewhale_execpolicy::ApprovalMode::Auto
+                        | codewhale_execpolicy::ApprovalMode::Bypass
+                ) && crate::tui::footer_hints::retired(
+                    &app.footer_hint_uses,
+                    crate::tui::footer_hints::PERMISSION_CYCLE,
+                );
+                if learned || turn_clock.is_some() {
+                    chord.to_string()
+                } else {
+                    tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
+                }
+            }),
         turn_clock,
         counts,
         session_clock,

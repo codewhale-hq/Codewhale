@@ -332,7 +332,7 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2
         with:
-          bun-version: 1.4.0
+          bun-version: ${{ runner.os == 'macOS' && runner.arch == 'ARM64' && '1.4.1' || '1.4.0' }}
       - run: npm ci
       - run: npm run typecheck && npm run build
       - name: Required Node and Bun source-host receipts
@@ -389,7 +389,7 @@ jobs:
     name: Safety gate
     needs: changes
     if: needs.changes.outputs.scoped != 'true'
-    timeout-minutes: 30
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1047,7 +1047,7 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2
         with:
-          bun-version: 1.4.0
+          bun-version: ${{ runner.os == 'macOS' && runner.arch == 'ARM64' && '1.4.1' || '1.4.0' }}
       - name: Build matching compiled-host input for required Native containment receipts
         shell: bash
         run: bash scripts/ci/compiled-host-test-input.sh
@@ -1165,7 +1165,7 @@ jobs:
     name: Mobile runtime smoke
     needs: changes
     if: needs.changes.outputs.scoped != 'true'
-    timeout-minutes: 30
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

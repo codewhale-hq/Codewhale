@@ -1123,6 +1123,30 @@ impl ChildAuthority {
                     .as_str()
                     .is_some_and(|action| self.agent_action_permitted(action))
             });
+            let permitted: Vec<String> = actions
+                .iter()
+                .filter_map(|action| action.as_str().map(str::to_string))
+                .collect();
+            let permitted_refs: Vec<&str> = permitted.iter().map(String::as_str).collect();
+            tool.description = agent_tool_description_for(&permitted_refs);
+            if let Some(description) = tool
+                .input_schema
+                .pointer_mut("/properties/action/description")
+            {
+                *description = Value::String(agent_action_description_for(&permitted_refs));
+            }
+            if let Some(branches) = tool
+                .input_schema
+                .pointer_mut("/dependentSchemas/action/anyOf")
+                .and_then(Value::as_array_mut)
+            {
+                branches.retain(|branch| {
+                    branch
+                        .pointer("/properties/action/const")
+                        .and_then(Value::as_str)
+                        .is_some_and(|action| permitted_refs.contains(&action))
+                });
+            }
         }
         tools.retain(|tool| {
             tool.input_schema["properties"]["action"]["enum"]
@@ -1131,6 +1155,156 @@ impl ChildAuthority {
         });
         tools
     }
+}
+
+pub(super) struct AgentActionGuide {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub example: &'static str,
+}
+
+pub(super) const AGENT_ACTION_GUIDES: &[AgentActionGuide] = &[
+    AgentActionGuide {
+        name: "start",
+        description: "start launches a worker and returns immediately; verbose=true returns the full receipt. Healthy workers continue after an ordinary parent response.",
+        example: r#"{"action":"start","prompt":"<complete brief>","type":"<role>"}"#,
+    },
+    AgentActionGuide {
+        name: "roster",
+        description: "roster lists roles with their resolved routes and capability/cost evidence.",
+        example: r#"{"action":"roster"}"#,
+    },
+    AgentActionGuide {
+        name: "status",
+        description: "status inspects running or retained workers; unscoped status stays compact.",
+        example: r#"{"action":"status"}"#,
+    },
+    AgentActionGuide {
+        name: "peek",
+        description: "peek inspects a worker with agent_id and also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason.",
+        example: r#"{"action":"peek","agent_id":"<agent_id>"}"#,
+    },
+    AgentActionGuide {
+        name: "message",
+        description: "message delivers a note to a running child at its next step boundary without interrupting it (queued when the child has no live input channel).",
+        example: r#"{"action":"message","agent_id":"<agent_id>","message":"<note>"}"#,
+    },
+    AgentActionGuide {
+        name: "followup",
+        description: "followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors.",
+        example: r#"{"action":"followup","agent_id":"<agent_id>","message":"<note>"}"#,
+    },
+    AgentActionGuide {
+        name: "interrupt",
+        description: "interrupt stops the current turn while preserving the child checkpoint; an optional reason string is recorded.",
+        example: r#"{"action":"interrupt","agent_id":"<agent_id>","reason":"<why>"}"#,
+    },
+    AgentActionGuide {
+        name: "wait",
+        description: "wait only observes; see until.",
+        example: r#"{"action":"wait","until":"all"}"#,
+    },
+    AgentActionGuide {
+        name: "claim",
+        description: "claim widens your own enforced write scope (see write_roots).",
+        example: r#"{"action":"claim","write_roots":["<dir>"]}"#,
+    },
+    AgentActionGuide {
+        name: "release",
+        description: "release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep.",
+        example: r#"{"action":"release"}"#,
+    },
+    AgentActionGuide {
+        name: "post_board",
+        description: "post_board coordinates on the shared session Fleet board; post_board also accepts mentions (array of extra @names beyond those in body).",
+        example: r#"{"action":"post_board","body":"<post>"}"#,
+    },
+    AgentActionGuide {
+        name: "read_board",
+        description: "read_board reads the shared session Fleet board.",
+        example: r#"{"action":"read_board"}"#,
+    },
+    AgentActionGuide {
+        name: "wait_board",
+        description: "wait_board blocks on the shared session Fleet board; wait_board blocks up to timeout_secs (integer, default 30, max 120).",
+        example: r#"{"action":"wait_board"}"#,
+    },
+    AgentActionGuide {
+        name: "plan",
+        description: "plan publishes the mission plan to the shared session Fleet board.",
+        example: r#"{"action":"plan","title":"<title>","goal":{"title":"<goal>","line":"<line>"}}"#,
+    },
+    AgentActionGuide {
+        name: "switch_model",
+        description: "switch_model resumes a worker on a new model keeping history, with an optional reason string.",
+        example: r#"{"action":"switch_model","agent_id":"<agent_id>","model":"<provider/model>"}"#,
+    },
+    AgentActionGuide {
+        name: "cancel",
+        description: "cancel permanently cancels a running child.",
+        example: r#"{"action":"cancel","agent_id":"<agent_id>"}"#,
+    },
+];
+
+const AGENT_ACTION_PREAMBLE: &str = "Each action accepts only the fields documented for it; other fields are rejected with the closest accepted spelling.";
+
+pub(super) fn agent_action_names() -> Vec<&'static str> {
+    AGENT_ACTION_GUIDES.iter().map(|guide| guide.name).collect()
+}
+
+pub(super) fn agent_action_description_for(allowed: &[&str]) -> String {
+    let mut sections = vec![AGENT_ACTION_PREAMBLE.to_string()];
+    for guide in AGENT_ACTION_GUIDES {
+        if allowed.contains(&guide.name) {
+            sections.push(guide.description.to_string());
+        }
+    }
+    sections.join(" ")
+}
+
+pub(super) fn agent_action_description() -> String {
+    agent_action_description_for(&agent_action_names())
+}
+
+pub(super) fn agent_tool_description_for(allowed: &[&str]) -> String {
+    let has = |name: &str| allowed.contains(&name);
+    let mut text = String::new();
+    if has("start") {
+        text.push_str("Delegate focused work and keep working. Start early; one agent per independent part, same message. Start with action=start and prompt; it returns an agent_id immediately and results arrive automatically, so continue other work or end your turn instead of polling. Read-only roles need no extra fields. Use multiple starts for independent tasks and `workflow` when steps need order or gates. type selects the Fleet role: general (multi-step work with full tools), explore (find and read code, read-only), planner (plan a change with read-only probes), reviewer (grade a diff or design), implement (make a scoped code change), test (run checks and report evidence), advisor (read-only design counsel), or custom (allowed_tools on the parent's posture). ");
+        if has("roster") {
+            text.push_str("Roster, profile, model and thinking are optional. Call action=roster to inspect the selected Fleet's exact model routes, capability badges, provenance and readiness; a configured route is not proof of live access. ");
+        }
+        text.push_str("Workers have no default turn, wall-clock, or token budget; only configured operator, role and inherited limits apply. Give write work to type=implement and verify it with type=test or `Run` action=\"verifiers\" after writes settle. ");
+        if has("claim") {
+            text.push_str("action=claim widens your own enforced write scope when a write refusal names a path. ");
+        }
+        text.push_str("Write each prompt as a complete brief: the goal, the files the child owns and must not touch, how to verify, and what to return.");
+    } else {
+        text.push_str("Use only the permitted actions listed in the schema; delegation is not part of this worker's authority. ");
+        if has("roster") {
+            text.push_str("Call action=roster to inspect roles and their resolved routes. ");
+        }
+        if has("read_board") || has("post_board") || has("wait_board") || has("plan") {
+            text.push_str(
+                "Use the permitted board actions to coordinate on the shared session Fleet board. ",
+            );
+        }
+        text.push_str("Report what only the parent can do as a BLOCKER.");
+    }
+    if has("followup") {
+        text.push(' ');
+        text.push_str(&subagent_followup_recovery("<agent_id>"));
+    }
+    let examples: Vec<&str> = AGENT_ACTION_GUIDES
+        .iter()
+        .filter(|guide| has(guide.name))
+        .map(|guide| guide.example)
+        .collect();
+    if !examples.is_empty() {
+        text.push_str(" Examples: ");
+        text.push_str(&examples.join(" "));
+    }
+    text
 }
 
 /// Worker metadata and its existing transcript projection. Core Session remains
@@ -1981,6 +2155,69 @@ impl Drop for InputSettlement {
     }
 }
 
+/// The parent session's compaction policy, re-resolved for the route this
+/// child actually dispatches on: the parent's trigger rides the same fraction
+/// of the child's window, and window, image support and summary route follow
+/// the child's exact route. The opt-out, summarizer instructions, retention
+/// budget and cost ownership are inherited unchanged.
+pub(crate) fn bind_child_compaction_config(
+    runtime: &SubAgentRuntime,
+) -> crate::compaction::CompactionConfig {
+    let parent = &runtime.compaction;
+    let route = runtime
+        .client
+        .effective_route_envelope(&runtime.model, chrono::Utc::now());
+    let candidate = runtime.client.resolve_model_route(&runtime.model).ok();
+    let route_limits = candidate
+        .as_ref()
+        .and_then(|candidate| crate::route_budget::known_route_limits(candidate.limits()))
+        .or_else(|| runtime.client.route_limits());
+    let window = crate::route_budget::route_context_window_tokens(
+        route.provider,
+        &route.model,
+        route_limits,
+    );
+    let parent_window = parent.effective_context_window.filter(|window| *window > 0);
+    let token_threshold = match parent_window {
+        Some(parent_window) if parent_window == window => parent.token_threshold,
+        parent_window => {
+            crate::route_budget::compaction_threshold_for_route_at_percent_with_window(
+                route.provider,
+                &route.model,
+                route_limits,
+                Some(window),
+                parent_window.map_or(
+                    codewhale_runtime::context_budget::DEFAULT_COMPACTION_TRIGGER_PERCENT,
+                    |parent_window| {
+                        parent.token_threshold as f64 * 100.0 / f64::from(parent_window)
+                    },
+                ),
+            )
+        }
+    };
+    let image_input = candidate
+        .as_ref()
+        .map_or(crate::model_profile::SupportState::Unknown, |candidate| {
+            candidate.capabilities().image_input
+        });
+    crate::compaction::CompactionConfig {
+        token_threshold,
+        model: runtime.model.clone(),
+        image_input,
+        effective_context_window: Some(window),
+        focus: None,
+        runtime_cost_owner: parent.runtime_cost_owner.clone(),
+        workspace: Some(runtime.context.workspace.clone()),
+        ..parent.clone()
+    }
+}
+
+pub(super) fn response_schema_contract(schema: &Value) -> String {
+    format!(
+        "\n\nFor this read-only Workflow task, return exactly one JSON value matching the following response schema. This replaces the default report sections and Markdown format. Include the requested findings and evidence in that JSON value, with no surrounding fences or prose.\n{schema}"
+    )
+}
+
 /// One transport adapter into the same Core actor and its run_turn pipeline.
 /// It owns no provider, tool planning, approval decision, or request history.
 #[allow(clippy::too_many_arguments)]
@@ -2039,10 +2276,18 @@ pub(super) async fn run_child_agent(
     {
         auth.executed_actions = actions;
     }
-    let mut system =
-        build_subagent_system_prompt_with_memory(&agent_type, &assignment, &runtime.context);
-    if runtime.fleet_coordination_active() && authority.is_tool_allowed("agent") {
-        system.push_str(&board::worker_board_section(&owner_agent_name));
+    let response_schema = runtime.workflow_response_schema.as_ref();
+    let mut system = build_subagent_system_prompt_with_memory_for_contract(
+        &agent_type,
+        &assignment,
+        &runtime.context,
+        response_schema.is_none(),
+    );
+    let board_access = runtime.fleet_coordination_active()
+        && authority.is_tool_allowed("agent")
+        && !tool_denied(Some(&runtime.context.disallowed_tools), "agent");
+    if board_access {
+        system.push_str(&board::worker_board_section());
     }
     if let Some(persona) = runtime
         .activation
@@ -2056,13 +2301,8 @@ pub(super) async fn run_child_agent(
         system.push_str("\n\n");
         system.push_str(persona);
     }
-    if let Some(schema) = runtime.workflow_response_schema.as_ref() {
-        system = system
-            .replace(SUBAGENT_OUTPUT_FORMAT, "")
-            .replace(WRITE_CHILD_VERIFY_CONTRACT, "");
-        system.push_str(&format!(
-            "\n\nFor this read-only Workflow task, return exactly one JSON value matching the following response schema. This replaces the default report sections and Markdown format. Include the requested findings and evidence in that JSON value, with no surrounding fences or prose.\n{schema}"
-        ));
+    if let Some(schema) = response_schema {
+        system.push_str(&response_schema_contract(schema));
     }
     let prompt = format!(
         "{prompt}\n\n{}\n\n{identity}",
@@ -2088,6 +2328,17 @@ pub(super) async fn run_child_agent(
     let initial = seed
         .pop()
         .ok_or_else(|| anyhow!("child assignment has no task message"))?;
+    if board_access
+        && let Some(preview) = runtime
+            .manager
+            .read()
+            .await
+            .fleet_worker_handoff(&runtime.context.state_namespace, &agent_id)
+    {
+        seed.push(crate::runtime_handoff::harness_notice_runtime_message(
+            &runtime.client.redact_model_bound_text(&preview),
+        ));
+    }
     if let Some(section) =
         subagent_inherited_instructions_section(&runtime.parent_pinned_project_instructions)
     {
@@ -2161,7 +2412,7 @@ pub(super) async fn run_child_agent(
         workspace: runtime.context.workspace.clone(),
         model: runtime.model.clone(),
         max_steps: codewhale_runtime::turn_budget::resolve_max_model_steps(Some(max_steps)),
-        compaction: runtime.compaction.clone(),
+        compaction: bind_child_compaction_config(&runtime),
         subagent_api_timeout: runtime.step_api_timeout,
         stream_retry_limits: api.stream_retry_limits(),
         stream_open_timeout: api.stream_open_timeout(),
@@ -2874,6 +3125,133 @@ pub fn approved_first_request_replacement(
             "no approved replacement route could take the task: {}",
             skipped.join("; ")
         ))
+    }
+}
+
+pub(super) struct ModelSwitchTarget {
+    pub(super) agent_id: String,
+    pub(super) agent_type: FleetRole,
+    pub(super) running: bool,
+}
+
+pub struct VerifiedModelSwitch {
+    pub(super) provider_id: Option<String>,
+    pub(super) model: String,
+    pub(super) reasoning_effort: Option<String>,
+    pub(super) requested_reasoning: String,
+}
+
+impl SubAgentManager {
+    pub(super) fn verify_model_switch_target_for_session(
+        &self,
+        active_session_id: &str,
+        agent_ref: &str,
+        caller_agent_id: Option<&str>,
+    ) -> Result<ModelSwitchTarget> {
+        let source = self.ensure_caller_controls_descendant_for_session(
+            active_session_id,
+            agent_ref,
+            caller_agent_id,
+            "agent action=switch_model",
+        )?;
+        let target = self.continuation_target(&source)?;
+        self.ensure_caller_controls_descendant_for_session(
+            active_session_id,
+            &target,
+            caller_agent_id,
+            "agent action=switch_model",
+        )?;
+        let agent = self
+            .agents
+            .get(&target)
+            .ok_or_else(|| anyhow!("Agent {target} not found"))?;
+        let running = matches!(agent.status, SubAgentStatus::Running);
+        let continuable = agent
+            .checkpoint
+            .as_ref()
+            .is_some_and(checkpoint_has_continuable_history);
+        match &agent.status {
+            SubAgentStatus::Running if !continuable => anyhow::bail!(
+                "Cannot switch model for agent {target}: it is still running and has no continuable checkpoint yet. Wait for its next step before switching so the running worker is not interrupted without history."
+            ),
+            SubAgentStatus::Interrupted(_) | SubAgentStatus::Completed if !continuable => {
+                anyhow::bail!(
+                    "Cannot switch model for agent {target}: its status is {} and it has no continuable checkpoint to resume from",
+                    subagent_status_name(&agent.status)
+                )
+            }
+            SubAgentStatus::Failed(_)
+            | SubAgentStatus::Cancelled
+            | SubAgentStatus::BudgetExhausted => anyhow::bail!(
+                "Cannot switch model for agent {target}: status is {} ({})",
+                subagent_status_name(&agent.status),
+                ResumePolicy::InterruptedOrCompleted.describe()
+            ),
+            _ => {}
+        }
+        Ok(ModelSwitchTarget {
+            agent_id: target,
+            agent_type: agent.agent_type.clone(),
+            running,
+        })
+    }
+}
+
+pub(super) async fn verify_model_switch_route(
+    runtime: &SubAgentRuntime,
+    target: &ModelSwitchTarget,
+    raw_model: &str,
+    thinking: Option<&str>,
+) -> Result<VerifiedModelSwitch, ToolError> {
+    let mut input = json!({
+        "prompt": "Validate the replacement model route.",
+        "type": target.agent_type.as_str(),
+        "model": raw_model,
+    });
+    if let Some(thinking) = thinking {
+        input["thinking"] = json!(thinking);
+    }
+    let request = parse_spawn_request(&input)?;
+    let mut candidate = runtime.clone();
+    bind_spawn_model_route(&mut candidate, &request, None, false, false).await?;
+    let provider_id = (candidate.client.admitted_provider_identity()
+        != runtime.client.admitted_provider_identity())
+    .then(|| runtime_provider_id(&candidate));
+    Ok(VerifiedModelSwitch {
+        provider_id,
+        model: candidate.model,
+        reasoning_effort: candidate.reasoning_effort,
+        requested_reasoning: subagent_thinking_label(request.thinking).to_string(),
+    })
+}
+
+pub(super) fn switched_child_route(
+    previous: Option<&ChildRouteReceipt>,
+    runtime: &SubAgentRuntime,
+    verified: &VerifiedModelSwitch,
+) -> ChildRouteReceipt {
+    ChildRouteReceipt {
+        requested_type: previous.map_or_else(
+            || runtime.worker_profile.role.as_str().to_string(),
+            |route| route.requested_type.clone(),
+        ),
+        requested_profile: previous.and_then(|route| route.requested_profile.clone()),
+        resolved_profile_id: previous.and_then(|route| route.resolved_profile_id.clone()),
+        profile_origin: previous.and_then(|route| route.profile_origin.clone()),
+        canonical_role: previous.map_or_else(
+            || runtime.worker_profile.role.as_str().to_string(),
+            |route| route.canonical_role.clone(),
+        ),
+        provider_id: runtime_provider_id(runtime),
+        model_id: verified.model.clone(),
+        route_source: SpawnRouteSource::TaskModel.as_str().to_string(),
+        fallback_note: None,
+        requested_reasoning: verified.requested_reasoning.clone(),
+        effective_reasoning: runtime.reasoning_effort.clone(),
+        runtime_version: env!("CARGO_PKG_VERSION").to_string(),
+        runtime_build_sha: option_env!("CODEWHALE_BUILD_COMMIT")
+            .map(|sha| sha.get(..12).unwrap_or(sha).to_string())
+            .unwrap_or_else(|| "unknown".to_string()),
     }
 }
 

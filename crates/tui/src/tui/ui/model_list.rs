@@ -1,0 +1,270 @@
+use super::*;
+use codewhale_engine::models_dev_live::{self, ModelsDevRefreshError, ModelsDevRefreshReport};
+use codewhale_localization::Locale;
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub(crate) struct ModelListWatch {
+    picker_revision: Option<(u64, u64)>,
+    refresh: Option<oneshot::Receiver<ModelListRefresh>>,
+    report_in_transcript: bool,
+}
+
+impl ModelListWatch {
+    pub(crate) fn is_checking(&self) -> bool {
+        self.refresh.is_some()
+    }
+}
+
+struct ModelListRefresh {
+    list: Result<ModelsDevRefreshReport, ModelsDevRefreshError>,
+    cloud: Option<String>,
+}
+
+pub(super) fn start_model_list_refresh(app: &mut App, config: &Config) {
+    app.show_command_result(
+        tr(app.ui_locale, MessageId::ModelListChecking).to_string(),
+        StatusToastLevel::Info,
+    );
+    app.model_list.report_in_transcript = true;
+    begin_refresh(app, config);
+}
+
+pub(super) fn refresh_from_picker(app: &mut App, config: &mut Config) {
+    sync_config_provider_from_app(config, app);
+    crate::tui::external_agent::start_external_agent_discovery(app);
+    codewhale_engine::client::CodewhaleClient::spawn_local_provider_catalog_refresh(config);
+    begin_refresh(app, config);
+    refresh_open_model_picker(app, config, None);
+    app.needs_redraw = true;
+}
+
+fn begin_refresh(app: &mut App, config: &Config) {
+    if app.model_list.refresh.is_some() {
+        return;
+    }
+    let (tx, rx) = oneshot::channel();
+    app.model_list.refresh = Some(rx);
+    let cloud_settings = config.cloud_facts_config().settings();
+    codewhale_cloud_facts::configure(&cloud_settings);
+    tokio::spawn(async move {
+        let list = models_dev_live::refresh_report(true).await;
+        let cloud = provider_refresh::refresh(&cloud_settings).await;
+        let _ = tx.send(ModelListRefresh { list, cloud });
+    });
+}
+
+pub(super) async fn poll_model_list(
+    app: &mut App,
+    config: &Config,
+    engine_handle: &EngineHandle,
+) -> bool {
+    let finished = poll_model_list_refresh(app, config);
+    if finished && sync_active_session_after_catalog_refresh(app, config) {
+        apply_model_and_compaction_update(
+            engine_handle,
+            app.compaction_config(),
+            app.mode,
+            app.active_route_limits,
+        )
+        .await;
+    }
+    poll_open_model_picker(app, config) || finished
+}
+
+fn poll_model_list_refresh(app: &mut App, config: &Config) -> bool {
+    let Some(rx) = app.model_list.refresh.as_mut() else {
+        return false;
+    };
+    let refreshed = match rx.try_recv() {
+        Ok(refreshed) => Some(refreshed),
+        Err(oneshot::error::TryRecvError::Empty) => return false,
+        Err(oneshot::error::TryRecvError::Closed) => None,
+    };
+    app.model_list.refresh = None;
+    let (message, level, cloud) = match refreshed {
+        Some(ModelListRefresh { list, cloud }) => (
+            model_list_refresh_message(app.ui_locale, &list),
+            if list.is_ok() {
+                StatusToastLevel::Success
+            } else {
+                StatusToastLevel::Warning
+            },
+            cloud,
+        ),
+        None => (
+            app.tr(MessageId::ModelListRefreshStopped).into_owned(),
+            StatusToastLevel::Warning,
+            None,
+        ),
+    };
+    if std::mem::take(&mut app.model_list.report_in_transcript) {
+        app.add_message(HistoryCell::System {
+            content: message.clone(),
+        });
+        if let Some(cloud) = cloud {
+            app.add_message(HistoryCell::System { content: cloud });
+        }
+    } else if let Some(cloud) = cloud {
+        tracing::debug!(target: "model_list", %cloud, "provider facts refresh settled");
+    }
+    app.show_command_result(message.clone(), level);
+    refresh_open_model_picker(app, config, Some((message, level)));
+    true
+}
+
+pub(super) fn model_list_refresh_message(
+    locale: Locale,
+    result: &Result<ModelsDevRefreshReport, ModelsDevRefreshError>,
+) -> String {
+    match result {
+        Ok(report) => tr(
+            locale,
+            if report.changed {
+                MessageId::ModelListUpdated
+            } else {
+                MessageId::ModelListUnchanged
+            },
+        )
+        .replace("{source}", &report.source),
+        Err(ModelsDevRefreshError::Disabled) => tr(locale, MessageId::ModelListRefreshOff)
+            .replace("{variable}", models_dev_live::ENV_DISABLE_FETCH),
+        Err(err) => {
+            tr(locale, MessageId::ModelListRefreshFailed).replace("{error}", &err.to_string())
+        }
+    }
+}
+
+pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
+    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
+        app.model_list.picker_revision = None;
+        return false;
+    }
+    let checking = app.model_list.is_checking();
+    let check_changed = app
+        .view_stack
+        .top_model_picker()
+        .is_some_and(|picker| picker.show_list_check(checking));
+    let revision = codewhale_engine::provider_lake::catalog_revision();
+    match app.model_list.picker_revision.replace(revision) {
+        None => {
+            models_dev_live::spawn_picker_refresh(config.catalog_auto_refresh_enabled());
+            codewhale_engine::client::CodewhaleClient::spawn_local_provider_catalog_refresh(config);
+            check_changed
+        }
+        Some(previous) if previous == revision => check_changed,
+        Some(_) => refresh_open_model_picker(app, config, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    fn screen(app: &App) -> String {
+        let area = Rect::new(0, 0, 140, 40);
+        let mut buf = Buffer::empty(area);
+        app.view_stack.render(area, &mut buf);
+        buf.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    fn open_picker(root: &Path) -> (App, Config) {
+        let config = Config::default();
+        let mut app = App::new(crate::tui::test_support::test_tui_options(root), &config);
+        app.ui_locale = Locale::En;
+        app.view_stack
+            .push(crate::tui::model_picker::ModelPickerView::new(
+                &app, &config,
+            ));
+        (app, config)
+    }
+
+    #[tokio::test]
+    async fn ctrl_r_checks_for_new_models_and_shows_progress_and_the_result() {
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let _offline =
+            crate::test_support::EnvVarGuard::set(models_dev_live::ENV_DISABLE_FETCH, "1");
+        for (list, shown) in [
+            (
+                Err(ModelsDevRefreshError::Network("fixture outage".to_string())),
+                "outage",
+            ),
+            (
+                Ok(ModelsDevRefreshReport {
+                    offering_count: 1,
+                    source: "fixture list".to_string(),
+                    changed: false,
+                }),
+                "Checked fixture list.",
+            ),
+        ] {
+            let (mut app, mut config) = open_picker(root.path());
+            let events = app
+                .view_stack
+                .handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+            assert!(matches!(events.as_slice(), [ViewEvent::ModelPickerRefresh]));
+            assert!(!app.model_list.is_checking());
+            refresh_from_picker(&mut app, &mut config);
+            assert!(app.model_list.is_checking(), "Ctrl+R starts a real check");
+            let text = screen(&app);
+            assert!(text.contains("Checking for new models"), "{text}");
+
+            app.view_stack
+                .handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+            let text = screen(&app);
+            assert!(text.contains("Checking for new models"), "{text}");
+
+            let (tx, rx) = oneshot::channel();
+            app.model_list.refresh = Some(rx);
+            assert!(!poll_model_list_refresh(&mut app, &config));
+            assert!(tx.send(ModelListRefresh { list, cloud: None }).is_ok());
+            let lines = app.history.len();
+            assert!(poll_model_list_refresh(&mut app, &config));
+            let text = screen(&app);
+            assert!(text.contains(shown), "{text}");
+            assert!(!text.contains("Checking for new models"), "{text}");
+            assert_eq!(app.history.len(), lines);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_check_that_stops_early_says_so() {
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        for in_transcript in [false, true] {
+            let (mut app, config) = open_picker(root.path());
+            let (tx, rx) = oneshot::channel();
+            app.model_list.refresh = Some(rx);
+            app.model_list.report_in_transcript = in_transcript;
+            let lines = app.history.len();
+            drop(tx);
+            assert!(poll_model_list_refresh(&mut app, &config));
+            assert!(!app.model_list.is_checking());
+            let text = screen(&app);
+            assert!(text.contains("check for new models stopped"), "{text}");
+            assert_eq!(app.history.len(), lines + usize::from(in_transcript));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picker_opened_during_a_check_follows_it() {
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().expect("home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let _offline =
+            crate::test_support::EnvVarGuard::set(models_dev_live::ENV_DISABLE_FETCH, "1");
+        let (mut app, config) = open_picker(root.path());
+        let (_tx, rx) = oneshot::channel();
+        app.model_list.refresh = Some(rx);
+        assert!(poll_open_model_picker(&mut app, &config));
+        assert!(screen(&app).contains("Checking for new models"));
+        app.model_list.refresh = None;
+        assert!(poll_open_model_picker(&mut app, &config));
+        assert!(!screen(&app).contains("Checking for new models"));
+    }
+}

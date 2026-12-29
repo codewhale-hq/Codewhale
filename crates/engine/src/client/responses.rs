@@ -373,7 +373,6 @@ impl CodewhaleClient {
             .context("Responses API request failed")?;
 
         let status = response.status();
-        crate::client::record_provider_response(self.api_provider, status.as_u16());
         if !status.is_success() {
             let raw = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
             let raw = self.redact_model_bound_text(&raw);

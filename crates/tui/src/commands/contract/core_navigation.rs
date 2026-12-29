@@ -98,7 +98,7 @@ impl CommandNavigationContext for NavigationAdapter<'_> {
 
     fn open_help(&mut self) {
         let mut app = self.host.app.borrow_mut();
-        let help = HelpView::new_for_app(&app, false).with_groups_expanded(app.help_expand_groups);
+        let help = HelpView::new_for_app(&app).with_groups_expanded(app.help_expand_groups);
         app.view_stack.push(help);
     }
 
@@ -206,11 +206,7 @@ impl codewhale_command_contract::navigation::CommandVoiceInputContext for VoiceI
 }
 
 pub(super) fn anchors_path(workspace: &std::path::Path) -> std::path::PathBuf {
-    let primary = workspace.join(".codewhale").join("anchors.md");
-    if primary.symlink_metadata().is_ok() || workspace.join(".codewhale").is_symlink() {
-        return primary;
-    }
-    workspace.join(".deepseek").join("anchors.md")
+    codewhale_config::migrate_project_legacy_entry(workspace, "anchors.md")
 }
 
 pub(super) fn read_anchor_document(workspace: &std::path::Path) -> Result<Option<String>, String> {

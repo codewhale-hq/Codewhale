@@ -100,7 +100,7 @@ pub(super) fn ensure_github_repo(context: &ToolContext) -> Result<(), ToolError>
 pub(super) fn git_status_porcelain(context: &ToolContext) -> Result<String, ToolError> {
     let out = codewhale_dependencies::Git::status_command(&context.workspace)
         .map_err(|e| ToolError::execution_failed(format!("failed to prepare git status: {e}")))?
-        .arg("--porcelain")
+        .args(["--porcelain=v1", "--untracked-files=normal"])
         .output()
         .map_err(|e| ToolError::execution_failed(format!("failed to run git status: {e}")))?;
     if !out.status.success() {
@@ -114,7 +114,7 @@ pub(super) fn git_status_porcelain(context: &ToolContext) -> Result<String, Tool
 
 /// One captured Core repo selection, reused for every step (including comment-before-close).
 pub(super) struct HostTarget {
-    repo: String,
+    pub(super) repo: String,
     host: String,
 }
 pub(super) async fn host_target(
@@ -227,9 +227,11 @@ pub(super) async fn host_gh(
             .ok_or_else(|| ToolError::not_available("gh CLI is unavailable"))?
     };
     codewhale_util::utils::suppress_tokio_console_window(&mut command);
+    command.args(args);
+    if args.first() != Some(&"api") {
+        command.args(["--repo", &target.repo]);
+    }
     command
-        .args(args)
-        .args(["--repo", &target.repo])
         .env("GH_HOST", &target.host)
         .env_remove("GH_REPO")
         .env("GH_PROMPT_DISABLED", "1")
@@ -255,7 +257,7 @@ pub(super) async fn host_git_status(
     let command = codewhale_dependencies::Git::status_command(&context.workspace)
         .map_err(|error| ToolError::not_available(format!("git is unavailable: {error}")))?;
     let mut command = tokio::process::Command::from(command);
-    command.arg("--porcelain=v1");
+    command.args(["--porcelain=v1", "--untracked-files=normal"]);
     host_output(&mut command, &[], cancel, "Git repository inspection").await
 }
 async fn host_output(

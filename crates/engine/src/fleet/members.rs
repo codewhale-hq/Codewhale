@@ -11,7 +11,8 @@ use std::path::Path;
 
 use super::store::{
     FleetFile, FleetMember, FleetScope, FleetStoreError, load_fleet_at, load_fleet_in_scope,
-    member_pins, provider_ids_match, resolve_selected_fleet, save_fleet, set_selected, slugify,
+    member_pins, provider_ids_match, resolve_selected_fleet, save_fleet, save_fleet_checked,
+    set_selected, slugify,
 };
 use codewhale_agent_contract::role::public_role_label;
 use codewhale_localization::{Locale, MessageId, tr};
@@ -225,10 +226,25 @@ pub fn add_fleet_model(
     model: &str,
     roles: &[String],
 ) -> Result<FleetModelChange, FleetModelError> {
+    add_fleet_model_checked(workspace, provider, model, roles, None)
+}
+
+/// Add `provider/model` only when the selected Fleet still matches
+/// `expected_source`. With `None`, behaves exactly like [`add_fleet_model`].
+pub fn add_fleet_model_checked(
+    workspace: &Path,
+    provider: &str,
+    model: &str,
+    roles: &[String],
+    expected_source: Option<&str>,
+) -> Result<FleetModelChange, FleetModelError> {
     let provider = provider.trim();
     let model = model.trim();
     if provider.is_empty() || model.is_empty() {
         return Err(FleetModelError::NeedsRoute);
+    }
+    if expected_source.is_some() && resolve_selected_fleet(workspace)?.is_none() {
+        return Err(FleetModelError::NoSelection);
     }
     let target = selected_or_default(workspace)?;
     let SelectedOrDefault {
@@ -309,7 +325,7 @@ pub fn add_fleet_model(
             reason: UnchangedReason::AlreadyPresent,
         });
     }
-    save_fleet(&fleet, scope, workspace)?;
+    save_fleet_checked(&fleet, scope, workspace, expected_source)?;
     select(needs_select)?;
     Ok(FleetModelChange::Added {
         fleet: fleet.name,
@@ -317,6 +333,61 @@ pub fn add_fleet_model(
         selected_fleet: needs_select,
         roles,
     })
+}
+
+/// Persist the exact route a worker actually ran on into its role in the
+/// selected Fleet file, with no second store and no saved-profile overwrite.
+///
+/// Refuses a stale Fleet source or a role that already pins a different route:
+/// a save-in-role must not create an ambiguous specialist identity or clobber
+/// another editor's saved role. Existing `/fleet setup` role assignment and
+/// manual `/fleet add` behavior are unchanged.
+pub fn save_worker_model_in_role(
+    workspace: &Path,
+    provider: &str,
+    model: &str,
+    role: &str,
+    expected_source: Option<&str>,
+) -> Result<FleetModelChange, FleetModelError> {
+    let provider = provider.trim();
+    let model = model.trim();
+    let role = role.trim();
+    if provider.is_empty() || model.is_empty() || role.is_empty() {
+        return Err(FleetModelError::NeedsRoute);
+    }
+    let Some(selected) = resolve_selected_fleet(workspace)? else {
+        return Err(FleetModelError::NoSelection);
+    };
+    let (fleet, _) = load_fleet_at(&selected.path)?;
+    for member in &fleet.members {
+        if member.shortlist || !member.role_label().eq_ignore_ascii_case(role) {
+            continue;
+        }
+        let same_route = match (member.provider.as_deref(), member.model.as_deref()) {
+            (Some(member_provider), Some(member_model)) => {
+                provider_ids_match(member_provider, provider) && member_model == model
+            }
+            // An inheriting member follows the operator route; treat it as a
+            // conflict unless the requested route is that operator route.
+            (None, None) => fleet.operator.as_ref().is_some_and(|operator| {
+                provider_ids_match(&operator.provider, provider) && operator.model == model
+            }),
+            _ => false,
+        };
+        if !same_route {
+            return Err(FleetModelError::Store(FleetStoreError::Invalid(format!(
+                "role `{role}` is already pinned to a different model in `{}`; remove or change that pin first",
+                fleet.name
+            ))));
+        }
+    }
+    add_fleet_model_checked(
+        workspace,
+        provider,
+        model,
+        &[role.to_string()],
+        expected_source,
+    )
 }
 
 /// Remove every member row pinning `provider/model` from the selected fleet.
@@ -1490,5 +1561,152 @@ provider = "custom-a"
         let (fleet, _) = selected_file(&workspace);
         let ids: Vec<_> = fleet.members.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["scout", "scout-atwo"]);
+    }
+
+    #[test]
+    fn save_in_role_persists_exact_provider_and_reloads() {
+        let _lock = crate::test_support::lock_test_env();
+        let (_temp, _home, workspace) = isolated_workspace();
+        let fleet = fleet_with(Some(("deepseek", "deepseek-v4-flash")), &[]);
+        let path = save_fleet(&fleet, FleetScope::Workspace, &workspace).expect("save");
+        crate::test_support::trust_workspace(&workspace);
+        set_selected(&fleet.name, FleetScope::Workspace, &workspace).expect("select");
+        let source = std::fs::read_to_string(&path).expect("source");
+
+        let change = save_worker_model_in_role(
+            &workspace,
+            "openrouter",
+            "qwen/qwen3.7-plus",
+            "reviewer",
+            Some(&source),
+        )
+        .expect("save in role");
+        assert_eq!(
+            change,
+            FleetModelChange::Added {
+                fleet: fleet.name.clone(),
+                created_fleet: false,
+                selected_fleet: false,
+                roles: vec!["reviewer".to_string()],
+            }
+        );
+        let (reloaded, _) = selected_file(&workspace);
+        let member = reloaded.member("reviewer").expect("role member");
+        assert_eq!(member.provider.as_deref(), Some("openrouter"));
+        assert_eq!(member.model.as_deref(), Some("qwen/qwen3.7-plus"));
+        assert!(
+            fleet_models(&workspace)
+                .expect("models")
+                .iter()
+                .any(|model| model.matches("openrouter", "qwen/qwen3.7-plus")
+                    && model.roles.iter().any(|role| role == "reviewer"))
+        );
+        assert_eq!(
+            save_worker_model_in_role(
+                &workspace,
+                "openrouter",
+                "qwen/qwen3.7-plus",
+                "reviewer",
+                Some(&std::fs::read_to_string(&path).expect("current")),
+            )
+            .expect("idempotent"),
+            FleetModelChange::Unchanged {
+                fleet: fleet.name,
+                reason: UnchangedReason::AlreadyPresent,
+            }
+        );
+    }
+
+    #[test]
+    fn save_in_role_rejects_stale_source_and_conflicting_role_pin() {
+        let _lock = crate::test_support::lock_test_env();
+        let (_temp, _home, workspace) = isolated_workspace();
+        let fleet = fleet_with(Some(("deepseek", "deepseek-v4-flash")), &[]);
+        let path = save_fleet(&fleet, FleetScope::Workspace, &workspace).expect("save");
+        crate::test_support::trust_workspace(&workspace);
+        set_selected(&fleet.name, FleetScope::Workspace, &workspace).expect("select");
+        let stale = std::fs::read_to_string(&path).expect("source");
+
+        let changed = format!("{stale}\n# another editor\n");
+        std::fs::write(&path, &changed).expect("external edit");
+        let error = save_worker_model_in_role(
+            &workspace,
+            "openrouter",
+            "qwen/qwen3.7-plus",
+            "reviewer",
+            Some(&stale),
+        )
+        .expect_err("stale source must be refused");
+        assert!(error.to_string().contains("changed on disk"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), changed);
+
+        add_fleet_model(
+            &workspace,
+            "openrouter",
+            "other-model",
+            &["reviewer".to_string()],
+        )
+        .expect("existing pin");
+        let current = std::fs::read_to_string(&path).expect("current");
+        let error = save_worker_model_in_role(
+            &workspace,
+            "openrouter",
+            "qwen/qwen3.7-plus",
+            "reviewer",
+            Some(&current),
+        )
+        .expect_err("conflicting role pin must be refused");
+        assert!(error.to_string().contains("already pinned"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), current);
+    }
+
+    #[test]
+    fn save_in_role_keeps_same_model_on_two_providers_and_shortlist_untouched() {
+        let _lock = crate::test_support::lock_test_env();
+        let (_temp, _home, workspace) = isolated_workspace();
+        let mut fleet = fleet_with(Some(("deepseek", "deepseek-v4-flash")), &[]);
+        fleet.members.push(FleetMember {
+            id: "shortlist-same".to_string(),
+            display_name: None,
+            shortlist: true,
+            role: String::new(),
+            model: Some("shared-wire-model".to_string()),
+            provider: Some("openrouter".to_string()),
+            reasoning: None,
+            instructions: None,
+            requires: Vec::new(),
+        });
+        let path = save_fleet(&fleet, FleetScope::Workspace, &workspace).expect("save");
+        crate::test_support::trust_workspace(&workspace);
+        set_selected(&fleet.name, FleetScope::Workspace, &workspace).expect("select");
+
+        for (provider, role) in [("openrouter", "reviewer"), ("openai", "explorer")] {
+            let source = std::fs::read_to_string(&path).expect("source");
+            save_worker_model_in_role(
+                &workspace,
+                provider,
+                "shared-wire-model",
+                role,
+                Some(&source),
+            )
+            .expect("save in role");
+        }
+        let (reloaded, _) = selected_file(&workspace);
+        assert!(reloaded.members.iter().any(|member| member.shortlist
+            && member.provider.as_deref() == Some("openrouter")
+            && member.model.as_deref() == Some("shared-wire-model")
+            && member.role.is_empty()));
+        assert_eq!(
+            reloaded.member("reviewer").unwrap().provider.as_deref(),
+            Some("openrouter")
+        );
+        assert_eq!(
+            reloaded.member("explorer").unwrap().provider.as_deref(),
+            Some("openai")
+        );
+        assert_eq!(
+            reloaded.member("explorer").unwrap().model.as_deref(),
+            Some("shared-wire-model")
+        );
     }
 }

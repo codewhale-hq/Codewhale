@@ -44,7 +44,7 @@ If the editor cannot find `codewhale`, give the full path that
 - Start a conversation, list saved conversations and load one. Loading replays
   the saved user and agent text and each tool call with its final status.
 - Send a prompt and cancel it.
-- Choose the model from the models your configured provider offers.
+- Choose a model from your configured providers in the editor’s model picker.
 - Switch between Work and Plan. Plan is read-only.
 - Approve or deny a tool call when Codewhale asks.
 
@@ -53,6 +53,26 @@ editor provides a terminal and you set `allow_shell = true` in your user
 configuration, run foreground shell commands. Full Access alone does not
 enable the shell. The agent can also use reviewed plugin tools and the MCP
 servers you configured in Codewhale.
+
+## Choose a model
+
+Open the model picker when the conversation is idle. If you have several
+providers, look for the provider name beside the model. For example,
+`llama-swap · org/model` selects the model served by your `llama-swap` endpoint.
+A provider change applies only to this conversation. Your next prompt can
+send earlier messages and tool results to that provider. Start a new
+conversation if you want to leave the history behind.
+
+The picker uses models Codewhale already knows about. For a custom endpoint
+that has no cached model list, set `model` in its
+[provider configuration](CONFIGURATION.md). For endpoints that accept exact
+model IDs, Codewhale can also show the IDs in that provider’s
+`model_context_windows` table. A listed model can still need a sign-in or
+account access.
+
+ACP clients use the [session configuration](https://agentclientprotocol.com/protocol/v1/session-config-options)
+entry with ID `model`. Send the selected option’s `value` unchanged to
+`session/set_config_option` and replace the picker with the returned options.
 
 ## Permissions
 

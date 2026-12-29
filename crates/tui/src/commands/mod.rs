@@ -35,6 +35,7 @@ mod workflow_host_tests;
 // to `codewhale-commands`.
 mod session_export_host;
 pub mod traits;
+pub(crate) mod trust_note;
 pub mod user_commands;
 pub mod user_registry;
 
@@ -79,7 +80,7 @@ pub(crate) use session_lifecycle_regression_tests::acknowledge_new_session;
 
 use std::sync::OnceLock;
 
-pub(crate) use config_main_host::{observed_preference, set_workspace_trust, trust_change_note};
+pub(crate) use config_main_host::{observed_preference, set_workspace_trust};
 pub(crate) use contract::constitution::open_manager as open_constitution_manager;
 pub(crate) use contract::debug_operations::{
     plan_undo_range, restore_undo_range, undo_range_input,
@@ -942,7 +943,7 @@ mod tests {
         );
         let key = execute("/login key", &mut app);
         assert!(!key.is_error);
-        assert_eq!(key.action, Some(AppAction::OpenProviderPicker));
+        assert_eq!(key.action, Some(AppAction::OpenProviderKeys));
 
         let daytona = execute("/login daytona", &mut app);
         assert!(daytona.is_error);
@@ -958,6 +959,30 @@ mod tests {
         assert_eq!(
             execute("/connect", &mut app).action,
             Some(AppAction::OpenModelConnectionSetup)
+        );
+        assert_eq!(
+            execute("/connect anthropic", &mut app).action,
+            Some(AppAction::OpenProviderSetup {
+                provider: Some("anthropic".into()),
+            })
+        );
+        app.provider_models
+            .insert("my-server".to_string(), "local-model".to_string());
+        assert_eq!(
+            execute("/connect my-server", &mut app).action,
+            Some(AppAction::OpenProviderSetup {
+                provider: Some("my-server".into()),
+            })
+        );
+        let config = toml::from_str(
+            "[providers.no-model-server]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:18181/v1\"\n",
+        )
+        .expect("custom provider config");
+        assert_eq!(
+            execute_with_config("/connect no-model-server", &mut app, &config).action,
+            Some(AppAction::OpenProviderSetup {
+                provider: Some("no-model-server".into()),
+            })
         );
         let connect = execute("/connect nothing-enabled", &mut app);
         assert!(connect.is_error);
@@ -995,6 +1020,21 @@ mod tests {
             result.action,
             Some(AppAction::StartChatgptPkceLogin)
         ));
+    }
+
+    #[test]
+    fn orcarouter_auth_slash_command_opens_the_same_setup_as_connect() {
+        let mut app = create_test_app();
+        let connect = execute("/connect orcarouter", &mut app).action;
+        assert_eq!(
+            connect,
+            Some(AppAction::OpenProviderSetup {
+                provider: Some("orcarouter".into()),
+            })
+        );
+        for command in ["/auth orcarouter", "/auth orca"] {
+            assert_eq!(execute(command, &mut app).action, connect, "{command}");
+        }
     }
 
     #[test]
@@ -3054,7 +3094,7 @@ mod tests {
                 .is_some_and(|msg| msg.contains("Note appended to")),
             "{appended:?}"
         );
-        let notes = tmpdir.path().join(".deepseek").join("notes.md");
+        let notes = tmpdir.path().join(".codewhale").join("notes.md");
         assert!(notes.exists(), "notes file written under the workspace");
         let content = std::fs::read_to_string(&notes).unwrap();
         assert!(content.contains("hello from dispatch"));
@@ -3641,6 +3681,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod config_external_paths_tests;
 #[cfg(test)]
 mod config_policy_host_tests;
 #[cfg(test)]

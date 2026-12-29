@@ -53,7 +53,9 @@ specific provider/model, choose where the profile lives (**This project** →
 same-id project profile remains the higher-priority override), then review the
 exact file, permissions/tools/route posture, and save. The save control names
 its effect ("Save to this project" / "Save as Personal profile"), and
-replacing an existing file always asks for a second confirmation. fleet task
+replacing an existing file always asks for a second confirmation. **This
+project** needs a trusted folder (`/trust on --save`); profiles kept in a folder
+you have not trusted are not loaded. fleet task
 specs can reference either resolved profile with `worker.agent_profile` or the
 shorter `worker.profile` alias.
 
@@ -86,9 +88,8 @@ trust; fleet identity carries neither.
       "worker": {
         "role": "reviewer",
         "tools": [
-          "rg",
-          "sed",
-          "git"
+          "read",
+          "grep_files"
         ]
       },
       "workspace": {
@@ -121,12 +122,12 @@ trust; fleet identity carries neither.
       "id": "draft-gap-note",
       "name": "Draft gap note",
       "objective": "Draft a short local note for any missing tutorial steps.",
-      "instructions": "Write a concise Markdown note with the missing fleet + Workflow tutorial steps. Do not edit public docs unless explicitly asked.",
+      "instructions": "Read docs/FLEET.md and write the missing Fleet and Workflow tutorial steps to fleet-gap-note.md only.",
       "worker": {
         "role": "builder",
         "tools": [
-          "rg",
-          "sed"
+          "read",
+          "write"
         ]
       },
       "workspace": {
@@ -134,7 +135,7 @@ trust; fleet identity carries neither.
           "docs/FLEET.md"
         ],
         "writable_paths": [
-          ".codewhale/fleet"
+          "fleet-gap-note.md"
         ],
         "environment": {
           "allowlist": []
@@ -165,7 +166,7 @@ Common task fields:
 | `objective`, `instructions` | The worker goal and exact operating instructions. |
 | `worker.role` | Role intent: a built-in name such as `reviewer`, `builder`, `read-only`, or `smoke-runner`, or the role of a member defined in `[fleet.profiles]`. |
 | `worker.profile` / `worker.agent_profile` | Saved fleet roster profile resolved from project `.codewhale/agents/`, personal `$CODEWHALE_HOME/agents/`, or `[fleet.profiles]`. |
-| `worker.tools` | Tool names the task expects the worker to use. |
+| `worker.tools` | Limit a local worker to these Codewhale tools, such as `read` and `grep_files`. Program names like `rg` match no tool. Runtime permissions still apply. |
 | `worker.model` | Preferred explicit model pin. Route resolution still owns provider/model validation. |
 | `worker.model_class`, `worker.loadout` | Compatibility routing hints for older task specs; prefer `worker.profile` plus saved profile route pins for new specs. |
 | `workspace.required_files` | Files that must exist before the task starts. |

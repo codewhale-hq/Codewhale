@@ -2989,6 +2989,20 @@ fn project_skills_require_workspace_trust() {
     let registry = super::discover_in_workspace(workspace);
     assert!(registry.get("repo-skill").is_none());
     assert!(registry.get("owned-project-skill").is_none());
+    let warning = registry
+        .warnings()
+        .iter()
+        .find(|warning| warning.contains("not trusted"))
+        .expect("trust warning");
+    let shown = super::truncate_for_prompt(warning, super::MAX_SKILL_WARNING_CHARS);
+    for fact in [
+        "/trust on --save",
+        ".env keys, Fleet, project skills, commands and context",
+        "files outside this folder for this session",
+        "hooks and MCP servers still need /hooks approve and /mcp approve",
+    ] {
+        assert!(shown.contains(fact), "missing {fact:?}: {shown}");
+    }
     assert!(
         registry
             .warnings()

@@ -685,6 +685,28 @@ fn inline_diffs_default_full_and_persist_exactly_one_mode() {
 }
 
 #[test]
+fn inline_diff_external_paths_defaults_off_and_persists() {
+    let mut settings = Settings::default();
+    assert!(!settings.inline_diff_external_paths);
+
+    settings
+        .set("inline_diff_external_paths", "true")
+        .expect("valid external paths opt-in");
+    assert!(settings.inline_diff_external_paths);
+    let restored: Settings =
+        toml::from_str(&toml::to_string(&settings).expect("serialize settings"))
+            .expect("restore settings");
+    assert!(restored.inline_diff_external_paths);
+
+    settings
+        .set("external_paths", "false")
+        .expect("alias accepts false");
+    assert!(!settings.inline_diff_external_paths);
+    assert!(settings.set("inline_diff_external_paths", "maybe").is_err());
+    assert!(!settings.inline_diff_external_paths);
+}
+
+#[test]
 fn thinking_highlight_is_independently_configurable_and_persisted() {
     let mut settings = Settings::default();
     assert!(settings.thinking_highlight);
@@ -809,23 +831,41 @@ fn density_hints_match_selectable_values() {
 }
 
 #[test]
-fn behavioral_tip_impressions_are_backward_compatible_and_persist_when_seen() {
-    let default_body = toml::to_string_pretty(&Settings::default()).expect("serialize");
-    assert!(!default_body.contains("behavioral_tip_impressions"));
+fn retired_tip_counts_load_and_are_dropped_on_the_next_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        concat!(
+            "# my notes\n",
+            "theme = \"terminal\"\n",
+            "contextual_tips = false\n",
+            "\n",
+            "[behavioral_tip_impressions]\n",
+            "cleared_input_restore = 2\n",
+            "\n",
+            "[footer_hint_uses]\n",
+            "help_route = 1\n",
+        ),
+    )
+    .unwrap();
+    let mut settings =
+        Settings::load_persisted_from_candidates(Some(path.clone()), None, None).unwrap();
+    assert!(settings.load_error.is_none());
+    assert_eq!(settings.theme, "terminal");
+    assert!(!settings.contextual_tips);
 
-    let mut settings = Settings::default();
-    settings
-        .behavioral_tip_impressions
-        .insert("planning_mode".to_string(), 1);
-    let body = toml::to_string_pretty(&settings).expect("serialize");
-    let restored: Settings = toml::from_str(&body).expect("restore settings");
-    assert_eq!(
-        restored
-            .behavioral_tip_impressions
-            .get("planning_mode")
-            .copied(),
-        Some(1)
-    );
+    settings.set("contextual_tips", "on").unwrap();
+    settings.save_to_path(&path).unwrap();
+
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("behavioral_tip_impressions"), "{saved}");
+    assert!(!saved.contains("cleared_input_restore"), "{saved}");
+    assert!(saved.contains("# my notes"), "{saved}");
+    let restored: Settings = toml::from_str(&saved).unwrap();
+    assert_eq!(restored.theme, "terminal");
+    assert!(restored.contextual_tips);
+    assert_eq!(restored.footer_hint_uses.get("help_route"), Some(&1));
 }
 
 #[test]
@@ -847,10 +887,8 @@ fn settings_save_preserves_malformed_document_instead_of_fallback_defaults() {
     let mut settings =
         Settings::load_persisted_from_candidates(Some(path.clone()), None, None).unwrap();
     assert!(settings.load_error.is_some());
-    // Impression writers use this same save boundary as the opt-out.
-    settings
-        .behavioral_tip_impressions
-        .insert("planning_mode".into(), 1);
+    // Hint-use writers use this same save boundary as the opt-out.
+    settings.footer_hint_uses.insert("help_route".into(), 1);
     let error = settings.save_to_path(&path).unwrap_err().to_string();
     assert_eq!(std::fs::read_to_string(path).unwrap(), malformed);
     assert!(!error.contains("private_fixture_payload"));
@@ -2547,6 +2585,26 @@ fn unrelated_settings_save_preserves_inherited_default_mode() -> Result<()> {
 }
 
 #[test]
+fn a_single_setting_edit_also_drops_retired_tip_counts() {
+    let _lock = config_path_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = EnvVarRestore::set("CODEWHALE_HOME", tmp.path());
+    let _config = EnvVarRestore::set("CODEWHALE_CONFIG_PATH", tmp.path().join("demo.toml"));
+    let path = tmp.path().join("demo.toml.settings.toml");
+    std::fs::write(
+        &path,
+        "# mine\nfuture_field = 'keep'\n\n[behavioral_tip_impressions]\nplanning_mode = 1\n",
+    )
+    .unwrap();
+    Settings::edit_persisted_key("contextual_tips", Some("off")).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("behavioral_tip_impressions"), "{saved}");
+    assert!(!saved.contains("planning_mode"), "{saved}");
+    assert!(saved.contains("# mine\nfuture_field = 'keep'"), "{saved}");
+    assert!(!Settings::load_persisted().unwrap().contextual_tips);
+}
+
+#[test]
 fn named_config_edits_only_its_companion_and_unsets_persisted_aliases() {
     let _lock = config_path_test_guard();
     let tmp = tempfile::tempdir().unwrap();
@@ -2687,7 +2745,7 @@ fn settings_path_prefers_codewhale_home_even_when_legacy_exists() {
 }
 
 #[test]
-fn settings_load_migrates_legacy_deepseek_home_into_codewhale_home_without_explicit_home() {
+fn settings_load_ignores_legacy_deepseek_home_without_explicit_home() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
     let primary = tmp.path().join(".codewhale").join("settings.toml");
@@ -2701,20 +2759,22 @@ fn settings_load_migrates_legacy_deepseek_home_into_codewhale_home_without_expli
 
     let loaded = Settings::load_persisted().expect("load persisted settings");
 
-    assert!(loaded.low_motion, "legacy settings should still be read");
     assert!(
-        primary.exists(),
-        "settings load should migrate to primary path"
+        !loaded.low_motion,
+        "the legacy ~/.deepseek root is migrated at startup, not read directly"
     );
-    let display = loaded.display(codewhale_localization::Locale::En);
     assert!(
-        display.contains(&format!("Config file: {}", primary.display())),
-        "settings display should surface the canonical codewhale path:\n{display}"
+        !primary.exists(),
+        "settings load must not copy legacy-root settings into the primary path"
+    );
+    assert!(
+        legacy_home.is_file(),
+        "legacy settings stay for startup migration"
     );
 }
 
 #[test]
-fn settings_load_read_only_reads_legacy_home_without_creating_primary() {
+fn settings_load_read_only_ignores_legacy_home_without_creating_primary() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
     let primary = tmp.path().join(".codewhale").join("settings.toml");
@@ -2729,11 +2789,13 @@ fn settings_load_read_only_reads_legacy_home_without_creating_primary() {
 
     let loaded = Settings::load_read_only().expect("read-only settings load");
 
-    assert_eq!(loaded.default_mode, "plan");
-    assert!(loaded.low_motion, "environment overlays still apply");
+    assert_ne!(
+        loaded.default_mode, "plan",
+        "the legacy ~/.deepseek root is not read by diagnostics"
+    );
     assert!(
         !loaded.fancy_animations,
-        "environment overlays still apply to parsed legacy settings"
+        "environment overlays still apply to default settings"
     );
     assert!(
         !primary.exists(),
@@ -3147,6 +3209,14 @@ fn set_marks_session_provenance_for_every_spelling() {
         (&["pin_last_prompt", "pin_prompt"], "true"),
         (&["show_tool_details", "tool_details"], "true"),
         (&["inline_diffs", "inline_diff", "diffs"], "off"),
+        (
+            &[
+                "inline_diff_external_paths",
+                "inline_diff_external",
+                "external_paths",
+            ],
+            "true",
+        ),
         (&["locale", "language"], "en"),
         (&["theme", "ui_theme"], "terminal"),
         (&["background_color", "background", "bg"], "#1a1b26"),

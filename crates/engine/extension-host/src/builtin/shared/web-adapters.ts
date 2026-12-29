@@ -91,6 +91,7 @@ function provider(input: Row): Json {
       })
       snippetKeys=['snippet']; break
     }
+    case 'tinyfish': items=array(parsed.results); snippetKeys=['snippet']; break
     case 'volcengine': {
       if (own(parsed,'error')) {
         const value = parsed.error && typeof parsed.error==='object' && !Array.isArray(parsed.error) ? row(parsed.error) : {}
@@ -177,6 +178,10 @@ function request(input: Row): Json {
     case 'volcengine':payload={input:[{role:'user',content:[{type:'input_text',text:`Search the web for: ${query}\n\nCRITICAL: Respond ONLY with a valid JSON object. No markdown, no explanation.\nSchema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}\n- results: 1-${max} most relevant pages\n- title: page title (required)\n- url: full URL starting with https:// (required)\n- snippet: 1-2 sentence factual summary (required)\n- If zero results: {"results":[]}\n- Your entire response must be valid, parseable JSON.`}]}]};break
     case 'serply':pairs=[['q',query],['num',String(max)],...(language===undefined?[]:[['hl',language]]),...(region===undefined?[]:[['gl',region.toLowerCase()]])];break
     case 'specstream':pairs=[['q',query],['num',String(max)],['speed','fast'],...(language===undefined||language.length!==2?[]:[['language',language]]),...(region===undefined?[]:[['country',region]])];break
+    case 'tinyfish': {
+      const minutes=window===undefined?undefined:({day:'1440',week:'10080',month:'44640',year:'525600'} as Record<string,string>)[window]
+      pairs=[['query',query],...(minutes===undefined?[]:[['recency_minutes',minutes]]),...(language===undefined||language.length!==2?[]:[['language',language]]),...(region===undefined?[]:[['location',region]])];break
+    }
     case 'searchapi':pairs=[['q',query],['engine','google'],['num',String(max)],...(window===undefined?[]:[['time_period',`last_${window}`]]),...(language===undefined?[]:[['hl',language]]),...(region===undefined?[]:[['gl',region.toLowerCase()]])];break
     case 'searxng':pairs=[['q',query],['format','json'],...(window===undefined?[]:[['time_range',window]]),...(locale===undefined?[]:[['language',locale]])];break
     case 'bing':case 'duckduckgo':pairs=[['q',query]];break

@@ -1515,9 +1515,11 @@ async fn a_replayed_expired_or_malformed_link_is_refused_alike() -> Result<()> {
     expired_state.mobile = Some(short_mobile.clone());
     let expired_bootstrap = short_mobile.issue_session();
     assert_eq!(expired_bootstrap.session_ttl_seconds, 0);
+    let expired_host = format!("{}:{}", expired_state.bind_host, expired_state.bind_port);
     let expired_req = Request::builder()
         .method(Method::GET)
         .uri(format!("/v1/threads/{thread_id}"))
+        .header(header::HOST, &expired_host)
         .header(
             header::COOKIE,
             format!(
@@ -1556,9 +1558,11 @@ async fn a_link_opened_from_a_non_loopback_peer_is_refused() -> Result<()> {
         .to_string();
 
     let non_loopback: SocketAddr = "198.51.100.9:4444".parse().unwrap();
+    let host_header = format!("{}:{}", harness.state.bind_host, harness.state.bind_port);
     let mut req = Request::builder()
         .method(Method::GET)
         .uri(&path)
+        .header(header::HOST, &host_header)
         .header("x-forwarded-for", "127.0.0.1")
         .body(Body::empty())?;
     req.extensions_mut().insert(ConnectInfo(non_loopback));
@@ -1654,10 +1658,12 @@ async fn the_device_token_appears_in_no_cookie_url_body_or_log() -> Result<()> {
     let _log_guard = tracing::subscriber::set_default(subscriber);
 
     let router = build_router(harness.state.clone());
+    let host_header = format!("{}:{}", harness.state.bind_host, harness.state.bind_port);
 
     let list_req = Request::builder()
         .method(Method::GET)
         .uri("/v1/dsh/remote/pairings")
+        .header(header::HOST, &host_header)
         .header(header::AUTHORIZATION, format!("Bearer {}", harness.token))
         .body(Body::empty())?;
     let list_resp = router.clone().oneshot(list_req).await?;
@@ -1673,6 +1679,7 @@ async fn the_device_token_appears_in_no_cookie_url_body_or_log() -> Result<()> {
     let present_req = Request::builder()
         .method(Method::POST)
         .uri(format!("/v1/dsh/remote/pairings/{grant}/present"))
+        .header(header::HOST, &host_header)
         .header(header::AUTHORIZATION, format!("Bearer {}", harness.token))
         .body(Body::empty())?;
     let present_resp = router.clone().oneshot(present_req).await?;
@@ -1693,6 +1700,7 @@ async fn the_device_token_appears_in_no_cookie_url_body_or_log() -> Result<()> {
     let mut redeem_req = Request::builder()
         .method(Method::GET)
         .uri(format!("/__codewhale/mobile/pair/{secret}"))
+        .header(header::HOST, &host_header)
         .body(Body::empty())?;
     redeem_req.extensions_mut().insert(ConnectInfo(loopback));
     let redeem_resp = router.clone().oneshot(redeem_req).await?;
@@ -1734,6 +1742,7 @@ async fn the_device_token_appears_in_no_cookie_url_body_or_log() -> Result<()> {
     let thread_req = Request::builder()
         .method(Method::GET)
         .uri(format!("/v1/threads/{thread_id}"))
+        .header(header::HOST, &host_header)
         .header(header::COOKIE, &cookie_pair)
         .header(mobile::MOBILE_REQUEST_HEADER, &proof)
         .header(header::ORIGIN, &harness.origin)
@@ -1752,6 +1761,7 @@ async fn the_device_token_appears_in_no_cookie_url_body_or_log() -> Result<()> {
     let forbidden_req = Request::builder()
         .method(Method::POST)
         .uri("/v1/approvals/any")
+        .header(header::HOST, &host_header)
         .header(header::COOKIE, &cookie_pair)
         .header(mobile::MOBILE_REQUEST_HEADER, &proof)
         .header(header::ORIGIN, &harness.origin)
@@ -1916,10 +1926,12 @@ async fn present_refuses_when_mobile_control_is_off() -> Result<()> {
         return Ok(());
     };
     let other_state = other_state_rx.await.context("capture other state")?;
+    let other_host = format!("{}:{}", other_state.bind_host, other_state.bind_port);
     let other_router = build_router(other_state);
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/v1/dsh/remote/pairings/{grant}/present"))
+        .header(header::HOST, &other_host)
         .header(header::AUTHORIZATION, format!("Bearer {}", harness.token))
         .body(Body::empty())?;
     let resp = other_router.oneshot(req).await?;
@@ -2355,7 +2367,7 @@ async fn insecure_no_auth_rejects_invalid_or_wrong_origin_credentials() -> Resul
             .send()
             .await?
             .status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     assert_eq!(
         client
@@ -2372,7 +2384,7 @@ async fn insecure_no_auth_rejects_invalid_or_wrong_origin_credentials() -> Resul
             .get(&threads_url)
             .header(header::COOKIE, "codewhale_mobile_session=cwms_revoked")
             .header(mobile::MOBILE_REQUEST_HEADER, "cwmr_revoked")
-            .header(header::ORIGIN, "http://127.0.0.1:3000")
+            .header(header::ORIGIN, &origin)
             .header("sec-fetch-site", "same-origin")
             .send()
             .await?

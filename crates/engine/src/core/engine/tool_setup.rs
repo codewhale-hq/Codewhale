@@ -26,6 +26,14 @@ impl Engine {
         }
     }
 
+    pub(super) async fn report_skipped_mcp_servers(&self, pool: &AsyncMutex<McpPool>) {
+        let warnings = pool.lock().await.skipped_server_warnings();
+        if !warnings.is_empty() {
+            let message = format!("Warning: {}", warnings.join(". "));
+            let _ = self.send_event(Event::status(message)).await;
+        }
+    }
+
     pub(super) fn agent_tool_surface_options(
         &self,
         shell_policy: ShellPolicy,
@@ -44,8 +52,7 @@ impl Engine {
         };
         options.speech_output_dir = self.config.speech_output_dir.clone();
         options.goal_state = Some(self.config.goal_state.clone());
-        options.goal_complete_judge = self.config.goal_complete_judge;
-        options.goal_blocked_judge = self.config.goal_blocked_judge;
+        options.goal_gate = self.config.goal_gate.clone();
         options.user_input_limits = self.config.user_input_limits;
         options.request_plugin_install_enabled = self.request_plugin_install_allowed();
         options
@@ -133,17 +140,14 @@ impl Engine {
             .with_git_history_tools()
             .with_read_media_tool()
             .with_skill_tools()
+            .with_codewhale_info_tool()
             .with_validation_tools()
             .with_handle_tools()
             .with_runtime_read_only_task_tools()
             .with_todo_tool(todo_list)
             .with_goal_tools(
                 self.config.goal_state.clone(),
-                crate::tools::goal::GoalGate::from_flags(
-                    self.config.goal_complete_judge,
-                    self.config.goal_blocked_judge,
-                    None,
-                ),
+                crate::tools::goal::GoalGate::from_options(self.config.goal_gate.clone(), None),
             );
 
         if self.shell_tool_enabled() {

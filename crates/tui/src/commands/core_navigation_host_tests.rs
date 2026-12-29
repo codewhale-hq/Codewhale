@@ -749,25 +749,39 @@ mod anchor {
                     std::fs::create_dir_all(&parent).unwrap();
                     symlink(&target, parent.join("anchors.md")).unwrap();
                 }
-                for command in ["list", "next anchor", "remove 1"] {
-                    assert!(anchor(&mut app, Some(command)).is_error);
-                    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
-                }
-                // Exercise the truncate path independently of the read refusal.
-                {
-                    let mut bundle = app.command_contexts();
-                    let parts = bundle
-                        .contexts(
-                            codewhale_command_contract::handler::CommandCapabilities::WORKSPACE,
-                        )
-                        .into_parts();
+                if directory == ".codewhale" {
+                    for command in ["list", "next anchor", "remove 1"] {
+                        assert!(anchor(&mut app, Some(command)).is_error);
+                        assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+                    }
+                    // Exercise the truncate path independently of the read refusal.
+                    {
+                        let mut bundle = app.command_contexts();
+                        let parts = bundle
+                            .contexts(
+                                codewhale_command_contract::handler::CommandCapabilities::WORKSPACE,
+                            )
+                            .into_parts();
+                        assert!(
+                            parts
+                                .workspace
+                                .unwrap()
+                                .replace_anchor_document(&[])
+                                .is_err()
+                        );
+                    }
+                } else {
+                    let listed = anchor(&mut app, Some("list"));
+                    assert!(!listed.is_error, "{:?}", listed.message);
                     assert!(
-                        parts
-                            .workspace
-                            .unwrap()
-                            .replace_anchor_document(&[])
-                            .is_err()
+                        !listed.message.unwrap_or_default().contains("first anchor"),
+                        "legacy linked anchors must not be read"
                     );
+                    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+                    let pinned = anchor(&mut app, Some("canonical anchor"));
+                    assert!(!pinned.is_error, "{:?}", pinned.message);
+                    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+                    assert!(workspace.path().join(".codewhale/anchors.md").is_file());
                 }
                 assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
             }
@@ -785,19 +799,32 @@ mod anchor {
             let parent = workspace.path().join(directory);
             std::fs::create_dir_all(&parent).unwrap();
             std::os::unix::fs::symlink(&target, parent.join("anchors.md")).unwrap();
-            assert!(anchor(&mut app, Some("list")).is_error);
-            assert!(anchor(&mut app, Some("next anchor")).is_error);
-            {
-                let mut bundle = app.command_contexts();
-                let parts = bundle
-                    .contexts(codewhale_command_contract::handler::CommandCapabilities::WORKSPACE)
-                    .into_parts();
+            if directory == ".codewhale" {
+                assert!(anchor(&mut app, Some("list")).is_error);
+                assert!(anchor(&mut app, Some("next anchor")).is_error);
+                {
+                    let mut bundle = app.command_contexts();
+                    let parts = bundle
+                        .contexts(
+                            codewhale_command_contract::handler::CommandCapabilities::WORKSPACE,
+                        )
+                        .into_parts();
+                    assert!(
+                        parts
+                            .workspace
+                            .unwrap()
+                            .replace_anchor_document(&[])
+                            .is_err()
+                    );
+                }
+            } else {
+                let listed = anchor(&mut app, Some("list"));
+                assert!(!listed.is_error, "{:?}", listed.message);
                 assert!(
-                    parts
-                        .workspace
-                        .unwrap()
-                        .replace_anchor_document(&[])
-                        .is_err()
+                    listed
+                        .message
+                        .unwrap_or_default()
+                        .contains("No anchors set")
                 );
             }
             assert!(!target.exists());
@@ -830,7 +857,7 @@ mod anchor {
         assert!(!result.is_error);
         assert!(result.message.unwrap().contains("Anchor pinned"));
 
-        let path = tmpdir.path().join(".deepseek").join("anchors.md");
+        let path = tmpdir.path().join(".codewhale").join("anchors.md");
         assert!(path.exists());
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("API status field is unreliable"));

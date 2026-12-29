@@ -55,9 +55,11 @@ old review is never silently upgraded.
 ## Connect inside Codewhale
 
 After installation, review and enable the bundle, then start a new session.
-Run `/connect` to open the provider picker, or `/connect <provider-id>` to authorize
-an enabled plugin directly. The host runs its existing PKCE flow and then
-refreshes the provider’s standard `/models` roster. Choose the model explicitly;
+Run `/connect` to choose how to connect, or `/connect <provider-id>` to authorize
+an enabled plugin directly. A built-in or saved provider name opens that
+provider's setup; when a plugin uses the same name, the plugin is used. The host
+runs its existing PKCE flow and then refreshes the provider’s standard
+`/models` roster. Choose the model explicitly;
 login never chooses the first model, changes billing groups, or copies another
 application’s credentials. A provider selected from `/provider` uses the same
 flow instead of asking for an API key.

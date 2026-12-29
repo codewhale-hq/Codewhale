@@ -5,9 +5,9 @@
 //! enforced it, so a green `check` meant nothing. The live policy surface is
 //! the TOML `execpolicy.toml` rules here plus this crate's permission engine.
 //!
-//! Where the file lives is the caller's business — the TUI resolves
-//! `~/.deepseek/execpolicy.toml` and hands the parsed [`ExecPolicyConfig`]
-//! to its shell tool.
+//! Where the file lives is the caller's business — the shell tool resolves
+//! `~/.codewhale/execpolicy.toml` and hands the parsed [`ExecPolicyConfig`]
+//! to the engine.
 
 use std::collections::BTreeMap;
 use std::path::Path;

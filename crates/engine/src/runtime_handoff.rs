@@ -349,8 +349,13 @@ const FLEET_COORDINATION_EVENT_PREFIX: &str =
     "<codewhale:runtime_event kind=\"fleet_coordination\" visibility=\"internal\">\n";
 const FLEET_COORDINATION_EVENT_SUFFIX: &str = "\n</codewhale:runtime_event>";
 
-fn fleet_coordination_event_body(enabled: bool) -> &'static str {
-    if enabled {
+fn fleet_coordination_event_body(enabled: bool, agent_available: bool) -> &'static str {
+    if enabled && !agent_available {
+        concat!(
+            "Fleet mode is active in this conversation. The `agent` delegation tool is not available in this turn's tool surface; ",
+            "answer directly or ask the person to enable the agent tool before delegating or using the Fleet board.",
+        )
+    } else if enabled {
         concat!(
             "Fleet mode is active in this conversation. You are the selected coordinator for this chat, ",
             "keeping the prior conversation, model, and current permissions and approvals. ",
@@ -379,10 +384,17 @@ fn fleet_coordination_event_body(enabled: bool) -> &'static str {
 }
 
 pub fn fleet_coordination_runtime_message(enabled: bool) -> Message {
+    fleet_coordination_runtime_message_with_surface(enabled, true)
+}
+
+pub fn fleet_coordination_runtime_message_with_surface(
+    enabled: bool,
+    agent_available: bool,
+) -> Message {
     runtime_handoff_message_with_meta(
         format!(
             "{FLEET_COORDINATION_EVENT_PREFIX}{}{FLEET_COORDINATION_EVENT_SUFFIX}",
-            fleet_coordination_event_body(enabled)
+            fleet_coordination_event_body(enabled, agent_available)
         ),
         RUNTIME_TURN_META,
     )

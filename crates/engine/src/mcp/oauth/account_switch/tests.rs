@@ -1,5 +1,6 @@
 use super::*;
-use crate::mcp::{McpPool, process_mcp_auth_context};
+use crate::core::engine::Engine;
+use crate::mcp::{McpCallBinding, McpPool, McpToolCallStep, process_mcp_auth_context};
 use codewhale_mcp::config::{McpConfig, McpServerConfig};
 use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
 use serde_json::{Value, json};
@@ -18,6 +19,8 @@ struct FixtureState {
     id_token_claims: HashMap<String, Value>,
     tools_by_token: HashMap<String, Vec<String>>,
     default_tools: Vec<String>,
+    calls: Vec<String>,
+    resources: Vec<String>,
 }
 
 struct MockServer {
@@ -241,11 +244,24 @@ async fn handle_connection(
             return;
         }
         let id = frame["id"].clone();
+        let resources = state.lock().unwrap().resources.clone();
         let result = match rpc_method {
-            "initialize" => json!({
-                "protocolVersion": "2024-11-05",
-                "serverInfo": {"name": "fixture-oauth", "version": "1.0.0"},
-                "capabilities": {"tools": {}}
+            "initialize" => {
+                let mut capabilities = json!({"tools": {}});
+                if !resources.is_empty() {
+                    capabilities["resources"] = json!({});
+                }
+                json!({
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": {"name": "fixture-oauth", "version": "1.0.0"},
+                    "capabilities": capabilities
+                })
+            }
+            "resources/list" => json!({
+                "resources": resources
+                    .iter()
+                    .map(|uri| json!({"uri": uri, "name": uri}))
+                    .collect::<Vec<_>>()
             }),
             "tools/list" => json!({
                 "tools": tools.iter().map(|name| json!({
@@ -254,6 +270,10 @@ async fn handle_connection(
                     "inputSchema": {"type": "object"}
                 })).collect::<Vec<_>>()
             }),
+            "tools/call" | "resources/read" => {
+                state.lock().unwrap().calls.extend(token);
+                json!({})
+            }
             _ => json!({}),
         };
         write_mcp_sse(socket, id, result).await;
@@ -1160,4 +1180,198 @@ async fn switch_reports_when_no_stored_grant_was_cleared() {
     .unwrap();
     assert!(!begin.previous_grant_cleared);
     assert!(!cleared.load(Ordering::SeqCst));
+}
+
+async fn sign_in(mock: &MockServer, server: &McpServerConfig, code: &str) {
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "books",
+        server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state_value, redirect_uri) = flow_parts(&login);
+    let flow = tokio::spawn(login.finish());
+    let params = [
+        ("code", code),
+        ("state", &state_value),
+        ("iss", &mock.issuer()),
+    ];
+    let callback = callback_url(&redirect_uri, &params);
+    http().get(callback).send().await.unwrap();
+    flow.await.unwrap().expect("sign-in completes");
+}
+
+async fn pool_signed_in_as_account_a() -> (MockServer, McpServerConfig, McpPool) {
+    let mut state = FixtureState {
+        resources: vec!["books://ledger".to_string()],
+        ..FixtureState::default()
+    };
+    for token in ["access-account-a", "access-account-b"] {
+        state
+            .tools_by_token
+            .insert(token.to_string(), vec!["send".to_string()]);
+    }
+    let mock = MockServer::spawn(state).await;
+    let server = server_config(&mock.url());
+    sign_in(&mock, &server, "account-a").await;
+    let mut config = McpConfig::default();
+    config.servers.insert("books".to_string(), server.clone());
+    let mut pool = McpPool::new(config)
+        .with_backend(codewhale_config::McpBackend::Rust)
+        .with_network_policy(allow_policy());
+    pool.get_or_connect("books").await.unwrap();
+    (mock, server, pool)
+}
+
+async fn log_out_and_sign_in_as_account_b(mock: &MockServer, server: &McpServerConfig) {
+    assert!(delete_oauth_tokens_for_server("books", server).unwrap());
+    sign_in(mock, server, "account-b").await;
+}
+
+fn accepted_calls(mock: &MockServer) -> Vec<String> {
+    mock.state.lock().unwrap().calls.clone()
+}
+
+#[tokio::test]
+async fn a_resolved_call_is_refused_after_another_account_signs_in() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
+    let route = pool.resolve_tool_call("mcp_books_send").await.unwrap();
+    pool.retry_connection("books").await.unwrap();
+    assert!(
+        route.permits(&pool.connections["books"], pool.config.timeouts),
+        "a reconnect under the same sign-in keeps the call"
+    );
+
+    log_out_and_sign_in_as_account_b(&mock, &server).await;
+    pool.retry_connection("books").await.unwrap();
+
+    let step = pool.lease_route(route, &json!({}), None, None, true).await;
+    assert!(step.is_err(), "account A's call must not run as account B");
+}
+
+#[tokio::test]
+async fn a_queued_call_is_refused_after_another_account_signs_in() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
+    let running = pool.connections.get_mut("books").unwrap();
+    let Ok(running) = running.lease_for_call(None).await else {
+        panic!("an idle connection is leased");
+    };
+    let input = json!({});
+    let step = pool
+        .begin_tool_call("mcp_books_send", &input, &[], None, None, None)
+        .await
+        .unwrap();
+    let McpToolCallStep::Wait(queue) = step else {
+        panic!("the second call waits behind the first");
+    };
+
+    log_out_and_sign_in_as_account_b(&mock, &server).await;
+    pool.retry_connection("books").await.unwrap();
+    drop(running);
+    let (turn, retry) = queue.wait().await;
+
+    let step = pool
+        .begin_tool_call("mcp_books_send", &input, &[], None, Some(turn), retry)
+        .await;
+    assert!(step.is_err(), "account A's call must not run as account B");
+}
+
+#[tokio::test]
+async fn an_approved_call_is_refused_after_another_account_signs_in() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
+    let binding = McpCallBinding {
+        always: None,
+        sign_in: pool.sign_in_of("mcp_books_send", None),
+    };
+    assert!(binding.sign_in.is_some());
+    assert_eq!(
+        pool.sign_in_of("mcp_read_resource", Some("books")),
+        binding.sign_in,
+        "a helper tool is bound to the server it names"
+    );
+
+    log_out_and_sign_in_as_account_b(&mock, &server).await;
+    pool.retry_connection("books").await.unwrap();
+
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let (tx_event, _events) = tokio::sync::mpsc::channel(8);
+    let result = Engine::execute_mcp_tool_with_pool(
+        pool,
+        &tx_event,
+        "mcp_books_send",
+        json!({}),
+        &[],
+        None,
+        None,
+        binding,
+        None,
+    )
+    .await;
+    let error = result.expect_err("an approval given to account A must not run as account B");
+    assert!(error.to_string().contains("sign-in changed"), "{error}");
+    assert!(accepted_calls(&mock).is_empty());
+}
+
+#[tokio::test]
+async fn an_open_connection_never_sends_another_sign_ins_token() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
+    log_out_and_sign_in_as_account_b(&mock, &server).await;
+    mock.state
+        .lock()
+        .unwrap()
+        .tools_by_token
+        .remove("access-account-a");
+
+    let result = pool.call_tool("mcp_books_send", json!({})).await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(accepted_calls(&mock).is_empty());
+    let stored = load_oauth_tokens("books", &mock.url()).unwrap().unwrap();
+    assert_eq!(
+        stored.token_response.0.access_token().secret(),
+        "access-account-b"
+    );
+
+    pool.call_tool("mcp_books_send", json!({})).await.unwrap();
+    assert_eq!(accepted_calls(&mock), ["access-account-b"]);
+}
+
+#[tokio::test]
+async fn an_approved_resource_read_is_refused_when_its_reconnect_is_another_sign_in() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
+    let binding = McpCallBinding {
+        always: None,
+        sign_in: pool.sign_in_of("mcp_read_resource", Some("books")),
+    };
+    assert!(binding.sign_in.is_some());
+
+    pool.connections.get_mut("books").unwrap().close();
+    log_out_and_sign_in_as_account_b(&mock, &server).await;
+
+    let pool = Arc::new(tokio::sync::Mutex::new(pool));
+    let (tx_event, _events) = tokio::sync::mpsc::channel(8);
+    let result = Engine::execute_mcp_tool_with_pool(
+        pool,
+        &tx_event,
+        "mcp_read_resource",
+        json!({"server": "books", "uri": "books://ledger"}),
+        &[],
+        None,
+        None,
+        binding,
+        None,
+    )
+    .await;
+    let error = result.expect_err("a read approved for account A must not run as account B");
+    assert!(error.to_string().contains("sign-in changed"), "{error}");
+    assert!(accepted_calls(&mock).is_empty());
 }

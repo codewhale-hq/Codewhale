@@ -61,11 +61,14 @@ codewhale voice setup --tts os --asr local-whisper --yes
 
 每次录音只由一个后端处理。Codewhale 按以下顺序选择后端，且不会更改你的聊天提供商：
 
-1. 已设置 `CODEWHALE_ASR_MODEL` 时，用它指定的后端。
-2. 已显式设置 `[voice].asr` 时，用该选择。
-3. 已安装 `whisper-cli`、`whisper.cpp` 或 `whisper-cpp`，并且模型文件就绪时，用本地 whisper.cpp。音频留在你的机器上。默认读 Codewhale 主目录下的 `models/ggml-tiny.bin`；也可以把 `CODEWHALE_WHISPER_MODEL` 或 `[voice].asr_model` 设为绝对路径。
-4. 已设置 `GROQ_API_KEY` 时用 Groq，默认 `whisper-large-v3-turbo`。
-5. 先用已认证的当前激活 Xiaomi MiMo，再用 DeepSeek，最后用官方路由上的 Xiaomi MiMo。若没有可用的选择，setup 会报告缺少本地 Whisper 依赖。不会自动安装或下载任何模型。
+1. 已设置 `CODEWHALE_ASR_MODEL` 时，使用其中指定的后端。
+2. 配置中显式设置了 `[voice].asr` 时，使用该后端。
+3. 已安装的 `whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 与模型文件同时可用时，使用本地 whisper.cpp。音频留在你的本机。程序必须位于系统目录中，仅在 `PATH` 中并不够：macOS 和 Linux 上使用 `/usr/bin`、`/usr/local/bin` 或 Homebrew 的 `bin` 等目录；Windows 上使用 `%LOCALAPPDATA%\Microsoft\WinGet\Links`、`%USERPROFILE%\scoop\shims` 或 `%ProgramData%\chocolatey\bin`。模型使用 Codewhale 主目录下的 `models/ggml-tiny.bin`，也可以将 `CODEWHALE_WHISPER_MODEL` 或 `[voice].asr_model` 设为绝对路径。
+4. 已设置 `GROQ_API_KEY` 时，使用 Groq（默认 `whisper-large-v3-turbo`）。
+5. 当前激活提供商（即你的聊天提供商）运行在本机或使用自定义端点时，录音发送到该端点，使用 `mimo-v2.5-asr` 或 `[voice].asr_model` 指定的模型。DeepSeek 提供商或位于 `api.deepseek.com` 的端点改用 DeepSeek 语音识别。录音不会发送给任何其他服务。
+6. 否则依次尝试：已认证且当前激活的 Xiaomi MiMo、DeepSeek、官方路由上的 Xiaomi MiMo。即使该提供商不是你的聊天提供商，也会使用你已保存的密钥。没有可用的选择时，设置向导会报告缺少本地 Whisper 依赖。不会自动安装或下载任何模型。
+
+如果 `PATH` 中有 `whisper`、`faster-whisper`、`whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 程序，但第 3 步无法运行（没有模型文件；程序是 `whisper` 或 `faster-whisper`，而 Codewhale 只运行 whisper.cpp；或 whisper.cpp 不在系统目录中），则跳过第 4 至 6 步。此时 Codewhale 会停止并说明缺少什么，既不上传录音，也不会运行该程序来探测。如仍要使用云端后端，请在 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 中指定。
 
 `CODEWHALE_ASR_MODEL` 接受的值如下：
 
@@ -73,10 +76,10 @@ codewhale voice setup --tts os --asr local-whisper --yes
 | --- | --- |
 | `local-whisper` | 本地 whisper.cpp。可执行文件与模型必须已提前安装。 |
 | `groq` | Groq。需要 `GROQ_API_KEY`。 |
-| `deepseek` | DeepSeek Tools 语音识别，需要一条可用的 DeepSeek 路由及其密钥。 |
-| `mimo` | 当前激活提供商的端点，使用 `mimo-v2.5-asr`。 |
+| `deepseek` | DeepSeek Tools 语音识别。需要 DeepSeek 密钥；聊天提供商可以是另一个。 |
+| `mimo` | 当前激活提供商端点配合 `mimo-v2.5-asr`。 |
 
-未知的后端，或不兼容的覆盖设置，会在上传之前就终止口述。DeepSeek 的[语音识别](https://api-docs.deepseek.com/guides/asr/)在录音结束后接收整段录音。PCM16 WAV 或 Ogg Opus 的上限是 8 MiB、120 秒。只有转写出的文字会进入输入框。既没有流式识别，也不会把麦克风原始输入发给 DeepSeek 对话。
+`auto` 或空值等同于未设置。未知的后端或不兼容的覆盖值会在上传前停止口述。DeepSeek 的[语音识别](https://api-docs.deepseek.com/guides/asr/)在录音结束后接收整段录音。PCM16 WAV 或 Ogg Opus 的上限是 8 MiB、120 秒。只有转写出的文字会进入输入框。既没有流式识别，也不会把麦克风原始输入发给 DeepSeek 对话。
 
 ## 朗读
 

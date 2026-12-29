@@ -586,6 +586,10 @@ fn scoped_login_links_models_with_the_approved_bearer_and_keeps_consent_across_l
     let saved = store.snapshot().unwrap();
     assert!(saved.requires_device_enrollment());
     assert_eq!(
+        client.sign_in_refusal(),
+        Some(CloudRefusalReason::SignInLimited { enrolled: true })
+    );
+    assert_eq!(
         saved.load().unwrap().unwrap().bundle.access_token,
         "approved-access"
     );

@@ -2267,7 +2267,7 @@ fn normalized_file_link_target(target: &str) -> Option<String> {
 /// arbitrary schemes here would still turn untrusted model output into a
 /// `javascript:` or application-protocol link. Normalize the scheme and reject
 /// whitespace/control characters before metadata reaches a frame.
-fn normalized_http_link_target(target: &str) -> Option<String> {
+pub fn normalized_http_link_target(target: &str) -> Option<String> {
     let (scheme, rest) = if target
         .get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
@@ -2290,7 +2290,7 @@ fn normalized_http_link_target(target: &str) -> Option<String> {
     Some(format!("{scheme}{rest}"))
 }
 
-fn trailing_url_end(candidate: &str) -> usize {
+pub fn trailing_url_end(candidate: &str) -> usize {
     let mut end = candidate.len();
     while end > 0 {
         let remaining = &candidate[..end];

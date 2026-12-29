@@ -39,7 +39,24 @@ impl Engine {
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
-        self.record_current_skills_context().await;
+        let visible =
+            super::super::tool_catalog::mode_visible_catalog(&progress.tool_catalog, progress.mode);
+        let active = super::super::tool_catalog::active_tools_for_request(
+            visible.as_ref(),
+            &progress.active_tool_names,
+            strict_tool_mode,
+        );
+        let surface_offers = |name: &str| {
+            active
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|tool| tool.name == name)
+                || visible.iter().any(|tool| tool.name == name)
+        };
+        let skills_visible = surface_offers("load_skill");
+        let agent_visible = surface_offers("agent");
+        self.record_current_skills_context(skills_visible).await;
 
         // R1: the cumulative per-turn wall-clock budget. Checked at the
         // provider-request boundary so a turn that runs out of time stops
@@ -91,7 +108,8 @@ impl Engine {
             turn.stop_diagnostics
                 .permission_denial_rounds_without_progress = 0;
         }
-        if self.record_fleet_coordination_context(self.turn_fleet_coordination) {
+        self.start_queued_fleet_mission().await;
+        if self.record_fleet_coordination_context(self.turn_fleet_coordination, agent_visible) {
             self.emit_session_updated().await;
         }
 
@@ -135,6 +153,7 @@ impl Engine {
                 ));
             }
         }
+        self.remind_fleet_worker_to_post(turn).await;
         if turn.at_max_steps() {
             turn.stop_diagnostics.reason = Some(TurnStopReason::StepBudgetExhausted);
             if self.child_host.is_none()
@@ -220,8 +239,10 @@ impl Engine {
                 guard_effort.as_deref(),
             );
         if turn.max_output_tokens.is_some() {
-            output_tokens =
-                output_tokens.min(client.effective_max_output_tokens(&self.session.model));
+            output_tokens = output_tokens.min(client.effective_max_output_tokens_for_effort(
+                &self.session.model,
+                guard_effort.as_deref(),
+            ));
         }
         if let Err(error) = self
             .apply_instruction_budget_notices(
@@ -266,6 +287,12 @@ impl Engine {
         // the honest budget — could never satisfy it (#6374). A request
         // the estimate still undercounts is rejected by the provider and
         // takes the bounded context-length recovery below.
+        let rendered_input =
+            turn.calibrated_input_tokens(crate::compaction::estimate_request_input_tokens(
+                &self.session.messages,
+                self.session.system_prompt.as_ref(),
+                active_tools.as_deref(),
+            ));
         let estimated_input = turn
             .live_input_tokens_for_compaction(
                 &self.session.messages,
@@ -273,16 +300,18 @@ impl Engine {
                 self.session.latest_parent_input_tokens,
             )
             .and_then(|tokens| usize::try_from(tokens).ok())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(rendered_input);
         let mut route_window_tokens = self
             .active_context_window
             .map(|window| u64::from(window.tokens));
-        if let Some(budget) = crate::route_budget::route_context_budget_with_window(
+        if let Some(budget) = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
             &self.session.model,
             self.active_route_limits,
             self.active_context_window.map(|window| window.tokens),
             estimated_input,
+            guard_effort.as_deref(),
         ) {
             route_window_tokens = Some(budget.window_tokens);
             let input_budget = usize::try_from(
@@ -614,9 +643,13 @@ impl Engine {
             reasoning_effort: effective_reasoning_effort,
         });
         if turn.max_output_tokens.is_some() {
-            request.max_tokens = request
-                .max_tokens
-                .min(client.effective_max_output_tokens(&self.session.model));
+            request.max_tokens =
+                request
+                    .max_tokens
+                    .min(client.effective_max_output_tokens_for_effort(
+                        &self.session.model,
+                        request.reasoning_effort.as_deref(),
+                    ));
         }
         // Normalize images against the route this request is actually
         // going to. Session history keeps the real image so that switching
@@ -664,6 +697,31 @@ impl Engine {
         let request_input = turn
             .calibrated_input_tokens(request_input)
             .max(estimated_input);
+        let input_ceiling = crate::route_budget::route_context_budget_for_effort_with_window(
+            self.api_provider,
+            &self.session.model,
+            self.active_route_limits,
+            self.active_context_window.map(|window| window.tokens),
+            0,
+            request.reasoning_effort.as_deref(),
+        )
+        .map(|budget| budget.input_budget_ceiling);
+        if let Some(ceiling) = input_ceiling
+            && u64::try_from(request_input).unwrap_or(u64::MAX) > ceiling
+        {
+            progress.reasoning_only_nudge = request_nudge;
+            let input_budget = usize::try_from(ceiling).unwrap_or(usize::MAX);
+            return self
+                .context_budget_overflow(
+                    turn,
+                    progress,
+                    client,
+                    active_tools.as_deref(),
+                    request_input,
+                    input_budget,
+                )
+                .await;
+        }
         let output_cap = crate::route_budget::request_output_cap_for_input_with_window(
             self.api_provider,
             &self.session.model,
@@ -885,7 +943,7 @@ impl Engine {
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
-        self.record_current_skills_context().await;
+        self.record_current_skills_context(true).await;
         let reasoning_effort = resolve_auto_effort(
             self.session.reasoning_effort.as_deref(),
             self.api_provider,
@@ -903,7 +961,10 @@ impl Engine {
             );
         if turn.max_output_tokens.is_some() {
             planned_output_tokens =
-                planned_output_tokens.min(client.effective_max_output_tokens(&self.session.model));
+                planned_output_tokens.min(client.effective_max_output_tokens_for_effort(
+                    &self.session.model,
+                    reasoning_effort.as_deref(),
+                ));
         }
         if let Err(error) = self
             .apply_instruction_budget_notices(&[], planned_output_tokens)
@@ -912,19 +973,29 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
+        let rendered_round = u64::try_from(turn.calibrated_input_tokens(
+            crate::compaction::estimate_request_input_tokens(
+                &self.session.messages,
+                self.session.system_prompt.as_ref(),
+                None,
+            ),
+        ))
+        .unwrap_or(u64::MAX);
         let estimated = turn
             .live_input_tokens_for_compaction(
                 &self.session.messages,
                 self.session.system_prompt.as_ref(),
                 self.session.latest_parent_input_tokens,
             )
-            .unwrap_or(0);
-        if crate::route_budget::route_context_budget_with_window(
+            .unwrap_or(0)
+            .max(rendered_round);
+        if crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
             &self.session.model,
             self.active_route_limits,
             self.active_context_window.map(|window| window.tokens),
             usize::try_from(estimated).unwrap_or(usize::MAX),
+            reasoning_effort.as_deref(),
         )
         .is_some_and(|budget| {
             estimated
@@ -966,8 +1037,10 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some("RLM whole round history leaves no output room in the captured route context window; history was not truncated".into())));
         };
-        request.max_tokens =
-            output_cap.min(client.effective_max_output_tokens(&self.session.model));
+        request.max_tokens = output_cap.min(client.effective_max_output_tokens_for_effort(
+            &self.session.model,
+            request.reasoning_effort.as_deref(),
+        ));
         let snapshot =
             crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request_with_surface(
                 &turn.id,
@@ -1001,8 +1074,12 @@ impl Engine {
         }
         let mut notices = Vec::new();
         notices.extend(self.due_rate_limit_notice());
-        if can_prune
-            && let Some(notice) = high_context_notice(estimated_input as u64, window_tokens)
+        let compaction = &self.config.compaction;
+        let trigger = compaction
+            .enabled
+            .then_some(compaction.token_threshold as u64);
+        if let Some(notice) =
+            high_context_notice(estimated_input as u64, window_tokens, trigger, can_prune)
             && !self
                 .session
                 .messages
@@ -1056,15 +1133,30 @@ fn harness_notices_disabled() -> bool {
     std::env::var("CODEWHALE_HARNESS_METER").is_ok_and(|raw| is_disabled_env_value(&raw))
 }
 
-fn high_context_notice(estimated_input: u64, window_tokens: Option<u64>) -> Option<String> {
+fn high_context_notice(
+    estimated_input: u64,
+    window_tokens: Option<u64>,
+    trigger: Option<u64>,
+    can_prune: bool,
+) -> Option<String> {
     let window = window_tokens.filter(|&window| window > 0)?;
     let percent = (estimated_input.saturating_mul(100) / window).min(100);
-    (percent >= HIGH_CONTEXT_NOTICE_PERCENT).then(|| {
-        format!(
-            "{}{percent}% full ({estimated_input} / {window} tokens). The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.",
-            crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
-        )
-    })
+    let near_trigger = trigger
+        .is_some_and(|tokens| tokens > 0 && estimated_input >= tokens.saturating_sub(tokens / 10));
+    if !near_trigger && (!can_prune || percent < HIGH_CONTEXT_NOTICE_PERCENT) {
+        return None;
+    }
+    let mut notice = format!(
+        "{}{percent}% full ({estimated_input} / {window} tokens).",
+        crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
+    );
+    if trigger.is_some() {
+        notice.push_str(" Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.");
+    }
+    if can_prune {
+        notice.push_str(" The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.");
+    }
+    Some(notice)
 }
 
 #[cfg(test)]
@@ -1073,12 +1165,25 @@ mod harness_notice_tests {
 
     #[test]
     fn high_context_notice_starts_at_half_the_window() {
-        assert_eq!(high_context_notice(99_999, Some(200_000)), None);
-        assert_eq!(high_context_notice(99_999, None), None);
-        let notice = high_context_notice(110_000, Some(200_000)).unwrap();
+        assert_eq!(high_context_notice(99_999, Some(200_000), None, true), None);
+        assert_eq!(high_context_notice(99_999, None, None, true), None);
+        let notice = high_context_notice(110_000, Some(200_000), None, true).unwrap();
         assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
         assert!(notice.contains("`prune_context`"));
         assert!(notice.contains("without provider cache reuse"));
+    }
+
+    #[test]
+    fn early_compaction_warning_does_not_advertise_an_unavailable_tool() {
+        let warning = |used| high_context_notice(used, Some(200_000), Some(40_000), false);
+        assert!(warning(35_999).is_none());
+        let notice = warning(36_000).unwrap();
+        assert!(notice.starts_with("Context is 18% full"));
+        assert!(notice.contains("Automatic compaction"));
+        assert!(!notice.contains("prune_context"));
+        assert!(high_context_notice(120_000, Some(200_000), None, false).is_none());
+        let message = crate::runtime_handoff::harness_notice_runtime_message(&notice);
+        assert!(crate::runtime_handoff::is_high_context_notice(&message));
     }
 
     #[test]

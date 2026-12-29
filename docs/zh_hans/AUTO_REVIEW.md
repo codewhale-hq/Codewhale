@@ -63,6 +63,7 @@ Auto-Review 是一种权限姿态：Codewhale 自己审核每一次工具调用�
 被拦下的调用交给一次性的守护者模型。它返回风险级别、允许或拒绝，以及理由。
 
 - **用哪个模型。** 设置了 `auto_review.reviewer_model` 时用它。否则在会话当前启用的提供商路由上选择有能力的模型（若匹配），再否则用会话模型。它从不切换提供商或账号。
+- **决策模型守护者（可选启用）。** 设置 `[auto_review.decision]` 后，同一份审核文档会作为 `state` 通过 System One 决策传输发送给决策模型，而不是聊天模型。它需要 `provider`（`openrouter`，或用 `typesafe` 接入兼容端点）和 `model`；可选的 `base_url`、`api_key_env`（该审核者自己的密钥）、`min_confidence`（默认 0.75）和 `timeout_secs`（默认 90，最大 300）决定路由与限制。它在一次请求中提出类型化的 `decision`（`allow`/`deny`）与 `risk_level`（`low`/`medium`/`high`/`critical`）选择题，以及 `uncertain` 和 `outside_request` 两个 `noul` 门。缺失、格式错误、弃权、低置信度或失败的答案属于审核失败（按上述方式失败关闭或打开审批卡片）；高风险或严重风险仍需你批准的一次性重试；不确定或超出请求的门或明确的拒绝需要人工审核。文本审核者仍是默认；审计事件与回执此时还会带上 `confidence`、`usage` 和 `provider_cost_usd`。
 - **它有什么。** 没有工具，也不记此前的规则。它发出一次请求，在超时或传输失败后重试一次，两者都在 90 秒预算之内。一次仍然无法完成的审核属于审核失败，而不是安全拒绝。触发条件有四个：超时、传输失败、输出格式错误或不完整、上下文超出预算。若该回合有所有者在场、且所有者可被提示，审批卡片会由会话按常规为这次确切的调用弹出，且不计为一次阻断，也不计为一次不可用检查。子智能体 worker 不适用这条，直接走失败关闭。其余情形下，该调用以失败关闭的方式被拒绝，并给出审核失败的消息。取消总是失败关闭。
 - **高风险或严重风险**不能自动运行，除非你批准对这次确切调用的一次性重试。即使有这次批准，守护者明确的拒绝仍会阻断。
 - **软规则拦截**会在拦截、阻断原因和回执中写出规则名称。它们需要你对该操作提出明确请求，而不是一句宽泛的指示。
@@ -110,7 +111,7 @@ Auto-Review 是一种权限姿态：Codewhale 自己审核每一次工具调用�
 
 本页中的“无人值守”指 `Background`、`Headless`，或任何 `owner_present` 为假的回合。
 
-**你在场时。** 由别的东西强制产生的提示会弹出正常的审批卡片，而不是被跳过或失败关闭：带类型的 `permissions.toml` `ask` 规则、回答 `ask` 的 `tool_call_before` 钩子、Computer Use 同意与脚本卡片这类仅限提示的工具，以及需要人参与的仓库保护规则拦截。例外是硬阻断（`hidden_unicode` 或配置的 `auto_review.block` 规则）。在运行时线程上，只有所有者的界面（`desktop`、`tui` 或 `web`）可以回答这类卡片。
+**你在场时。** 由别的东西强制产生的提示会弹出正常的审批卡片，而不是被跳过或失败关闭：带类型的 `permissions.toml` `ask` 规则、回答 `ask` 的 `tool_call_before` 钩子、Computer Use 同意与脚本卡片这类仅限提示的工具，以及需要人参与的仓库保护规则拦截。例外是硬阻断（`hidden_unicode` 或配置的 `auto_review.block` 规则）。在运行时线程上，只有所有者的界面（`desktop`、`tui` 或 `web`）或登录了所有者账号的已关联设备可以回答这类卡片。已关联设备可以拒绝；远程审批开启时，也可以仅允许本次。
 
 **你不在场时。** 绝不弹出审批卡片。强制提示会点名该规则被拒绝，且不登记待决审批；需要人参与的仓库保护规则拦截则直接阻断。
 
@@ -140,7 +141,7 @@ Auto-Review 父级下的 worker 遵循同一策略：
 
 ## 配置
 
-`[auto_review]` 表（allow 与 block 规则、`reviewer_model`、`environment`、`review_all_shell`，以及受管的 `disabled` 开关）记录在[配置](CONFIGURATION.md)中。项目配置文件不能设置它。
+`[auto_review]` 表（allow 与 block 规则、`reviewer_model`、`decision`、`environment`、`review_all_shell`，以及受管的 `disabled` 开关）记录在[配置](CONFIGURATION.md)中。项目配置文件不能设置它。
 
 ## 设计参考
 

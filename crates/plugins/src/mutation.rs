@@ -11,12 +11,26 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use thiserror::Error;
 
 use codewhale_net::network_policy::NetworkPolicy;
 
 use super::install::{self, PluginInstallOutcome, PluginInstallSource, PluginUpdateResult};
 use super::registry::PluginRegistry;
-use super::types::PluginScope;
+use super::types::{LoadedPlugin, PluginScope};
+
+#[derive(Debug, Error)]
+#[error("plugin `{0}` was replaced after it was read; refresh plugin state before changing it")]
+pub struct PluginInstallationChanged(pub String);
+
+fn ensure_same_installation(plugin: &LoadedPlugin) -> Result<()> {
+    let installed =
+        super::discovery::read_install_nonce(&plugin.canonical_root).map_err(anyhow::Error::msg)?;
+    if installed != plugin.install_nonce {
+        return Err(PluginInstallationChanged(plugin.name().to_string()).into());
+    }
+    Ok(())
+}
 
 /// A single plugin write operation.
 #[derive(Debug, Clone)]
@@ -303,6 +317,7 @@ async fn update_plugin(
         );
     }
     let plugins_dir = user_plugins_dir(registry)?;
+    ensure_same_installation(&plugin)?;
     let outcome = install::update(plugin.name(), &plugins_dir, ctx.max_size, ctx.network).await?;
     Ok(match outcome {
         PluginUpdateResult::NoChange => PluginMutationReceipt {
@@ -342,6 +357,7 @@ fn uninstall_plugin(
         bail!("plugin `{selector}` is enabled; disable it first with /plugin disable {selector}");
     }
     let plugins_dir = user_plugins_dir(registry)?;
+    ensure_same_installation(&plugin)?;
     install::uninstall(plugin.name(), &plugins_dir)?;
     registry
         .prune_state_entry(selector)

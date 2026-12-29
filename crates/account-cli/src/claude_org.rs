@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use codewhale_config::credentials::CLAUDE_ORG_LINK_COMMAND;
+use codewhale_secrets::account::AccountSessionState;
 
 use super::*;
 
@@ -309,6 +310,40 @@ fn expect_claude_org_json<T: DeserializeOwned>(response: CloudResponse) -> Resul
         return Err(error.into());
     }
     parse_json_body(&response.body)
+}
+
+pub fn claude_org_account(
+    profile: Option<&str>,
+) -> std::result::Result<Option<(String, String)>, ClaudeOrgError> {
+    let api_base = account_api_base(None).map_err(|error| {
+        ClaudeOrgError::with_message(ClaudeOrgErrorKind::NotSignedIn, error.to_string())
+    })?;
+    let unavailable = || ClaudeOrgError::new(ClaudeOrgErrorKind::Unavailable);
+    let secrets = cloud_session_secrets().map_err(|_| unavailable())?;
+    let snapshot = AccountSessionStore::new(secrets, Some(&normalized_profile(profile)), &api_base)
+        .snapshot()
+        .map_err(|_| unavailable())?;
+    let stored = snapshot
+        .load()
+        .map_err(|_| unavailable())?
+        .ok_or_else(|| ClaudeOrgError::new(ClaudeOrgErrorKind::NotSignedIn))?;
+    let state = snapshot
+        .runtime_info_at(Utc::now())
+        .map_err(|_| unavailable())?
+        .state;
+    if matches!(
+        state,
+        AccountSessionState::SignedOut
+            | AccountSessionState::Expired
+            | AccountSessionState::Revoked
+    ) {
+        return Err(ClaudeOrgError::new(ClaudeOrgErrorKind::NotSignedIn));
+    }
+    Ok(stored
+        .bundle
+        .user
+        .filter(|user| !user.id.trim().is_empty())
+        .map(|user| (api_base, user.id)))
 }
 
 impl AccountClient {

@@ -3,6 +3,16 @@
 Reviewed against the 0.9.13 Core dependency graph on September 8, 2026.
 This records maintenance decisions, not a security clearance or release test.
 
+For 0.10.6 the opt-in Linux system keyring uses the synchronous
+`dbus-secret-service-keyring-store` directly with `crypto-rust`. The former
+`keyring` 3 feature selection also locked the unused async Secret Service
+backend and its `zbus` 4 dependency, covered by
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+The direct store keeps the service name, username and `target=default`
+attributes so an existing entry can be read, updated or deleted by either
+version. Verify both directions on an isolated Secret Service when changing
+this selection. macOS and Windows retain their native backends.
+
 The terminal Markdown renderer uses Syntect's embedded syntax and theme dumps
 with the existing fancy-regex backend. It does not load external syntax YAML,
 theme plists, or emit Syntect HTML. Selecting those features explicitly removes

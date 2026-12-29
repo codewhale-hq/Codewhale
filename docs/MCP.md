@@ -202,7 +202,7 @@ Supported in-TUI actions:
 /mcp init
 /mcp init --force
 /mcp import
-/mcp recommendations
+/mcp recommendations [id]
 /mcp add recommended <id>
 /mcp add stdio <name> <command> [args...]
 /mcp add http <name> <url>
@@ -225,6 +225,10 @@ provenance, but `/mcp add recommended <id>` still writes only the named MCP
 server component. Viewing recommendations never fetches, installs, trusts, or
 enables anything. Adding one writes configuration; the server is first started
 only after an explicit `/mcp restart`.
+
+`/mcp recommendations playwright` and `/mcp recommendations chrome-devtools`
+show what that connector does, the exact program it starts and what it can
+access, then ask before adding it. The Plugins screen opens the same page.
 
 The built-in product suggestions use these reviewed, pinned definitions. The
 Plugins view is the product/install surface; MCP, Skills, and sandbox adapters
@@ -527,7 +531,8 @@ tool-offering exec runs are saved with either plain-text or streaming output.
 
 Default path:
 
-- `~/.codewhale/mcp.json` (`~/.deepseek/mcp.json` is still read when the Codewhale file is absent)
+- `~/.codewhale/mcp.json` (a legacy `~/.deepseek/mcp.json` is moved into the
+  canonical home by startup migration)
 
 Overrides:
 
@@ -661,9 +666,17 @@ to external servers.
 ### Client configuration vs server configuration
 
 `mcp.json` tells a client which servers to launch or contact. The native
-`codewhale serve --mcp` process separately reads `[server]` from the retained
-legacy path `~/.deepseek/mcp_server.toml`. By default it exposes only
-`file_read` and `search`. Writing files or running commands requires naming
+`codewhale serve --mcp` process separately reads `[server]` from
+`~/.codewhale/mcp_server.toml`; a legacy `~/.deepseek/mcp_server.toml` is moved
+there by startup migration. By default it exposes only
+the read-only `file_read`, `search` and
+[`codewhale_info`](TOOL_SURFACE.md#looking-up-this-install-codewhale_info).
+Another agent can call `codewhale_info` to find out which providers and models
+this install can use. It reports whether each provider has a credential, never
+its value. There is no session behind this server, so `overview` returns
+`session: null` and routes are described from the saved configuration. A server
+file with its own `expose_tools` list must add `codewhale_info` to serve it, and
+a list without it withholds the tool. Writing files or running commands requires naming
 those tools in `expose_tools` and explicitly setting `require_approval = false`
 in that server file. This stdio server has no interactive approval channel;
 with approval required, writing/executing tools are withheld and refused.
@@ -974,9 +987,15 @@ MCP tools go through approval (skipped in Full Access, except Computer Use conse
 `permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
 the server. Read-only MCP helpers (resource/prompt listing and reads) can run
 without prompts in Ask and Auto-Review when policy permits, while side-effectful
-MCP tools require approval. Auto-Review approves an MCP tool without the
-reviewer when the tool declares `readOnlyHint: true` and not
-`destructiveHint: true`; explicit `deny` and `ask` rules still win. In Full
+MCP tools require approval. Auto-Review sends calls from unverified
+MCP servers to the reviewer even when the server marks its tool as read-only.
+A reviewed, enabled plugin or the desktop side browser can supply read-only
+tools that run without a prompt in Ask when policy permits. In Auto-Review, a
+plugin's read-only tools still go to the reviewer, and the desktop browser's
+do not. ACP turns have no reviewer, so they refuse calls that need one. The Engine verifies the
+browser's signed registration for this listener. The server name alone grants
+no trust. This exception requires `readOnlyHint: true` and excludes tools with
+`destructiveHint: true`. Explicit `deny` and `ask` rules still take priority. In Full
 Access, explicit `deny` rules and `disabled_tools` still block an MCP tool,
 while repository law does not apply to MCP tools.
 

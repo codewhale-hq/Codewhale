@@ -80,12 +80,27 @@ pub(super) fn handle_tool_call_started(
         return;
     }
 
-    if semantic_name == "task_shell_wait"
-        && let Some(task_id) = plain_shell_poll_task_id(input)
-        && has_shell_origin_row(app, task_id)
-    {
-        app.ignored_tool_calls.insert(id, input.clone());
-        return;
+    if semantic_name == "task_shell_wait" {
+        let origin =
+            plain_shell_poll_task_id(input).and_then(|task| shell_origin_command(app, task));
+        let folded = origin.is_some();
+        let target = origin
+            .or_else(|| {
+                let task = input.get("task_id")?.as_str()?;
+                let summary = &app
+                    .task_panel
+                    .iter()
+                    .find(|entry| entry.id == task)?
+                    .prompt_summary;
+                Some(summary.strip_prefix("shell: ").unwrap_or(summary))
+            })
+            .and_then(super::model_wait::shell_target);
+        app.model_wait
+            .queue_shell_poll(&id, app.turn_started_at, input, target);
+        if folded {
+            app.ignored_tool_calls.insert(id, input.clone());
+            return;
+        }
     }
 
     if is_exec_tool(semantic_name) {
@@ -414,6 +429,9 @@ pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, act
 }
 
 pub(crate) fn handle_tool_execution_started(app: &mut App, tool_id: &str) {
+    if app.model_wait.begin_shell_poll(tool_id) {
+        app.needs_redraw = true;
+    }
     if let Some(&(virtual_index, entry_idx)) = app.exploring_entries.get(tool_id) {
         let changed = if let Some(HistoryCell::Tool(ToolCell::Exploring(explore))) =
             app.cell_at_virtual_index_mut(virtual_index)
@@ -870,6 +888,7 @@ pub(super) fn handle_tool_call_complete(
     name: &str,
     result: &Result<ToolResult, ToolError>,
 ) {
+    app.model_wait.finish_shell_poll(id);
     let ignored_input = app.ignored_tool_calls.remove(id);
     if let Some(input) = ignored_input.as_ref()
         && tool_status_from_result(result) != ToolStatus::Failed
@@ -1834,14 +1853,17 @@ fn plain_shell_poll_task_id(input: &serde_json::Value) -> Option<&str> {
         .filter(|task_id| !task_id.trim().is_empty())
 }
 
-fn has_shell_origin_row(app: &App, task_id: &str) -> bool {
-    (0..app.virtual_cell_count()).any(|index| {
-        matches!(
-            app.cell_at_virtual_index(index),
+fn shell_origin_command<'a>(app: &'a App, task_id: &str) -> Option<&'a str> {
+    (0..app.virtual_cell_count())
+        .rev()
+        .find_map(|index| match app.cell_at_virtual_index(index) {
             Some(HistoryCell::Tool(ToolCell::Exec(exec)))
-                if exec.interaction.is_none() && exec.shell_task_id.as_deref() == Some(task_id)
-        )
-    })
+                if exec.interaction.is_none() && exec.shell_task_id.as_deref() == Some(task_id) =>
+            {
+                Some(exec.command.as_str())
+            }
+            _ => None,
+        })
 }
 
 pub(super) fn refreshes_workspace_context_on_completion(name: &str) -> bool {
@@ -2193,6 +2215,18 @@ pub(super) struct RestoredToolResult<'a> {
 /// `show_data` used to survive. A restored call reaches this function with
 /// whatever result was saved; a call whose result never made it to disk is
 /// drawn as stopped rather than invented as a success.
+fn without_terminal_feedback(content: &str) -> &str {
+    match content.rsplit_once("\nTool terminal feedback: ") {
+        Some((message, feedback))
+            if serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(feedback)
+                .is_ok() =>
+        {
+            message
+        }
+        _ => content,
+    }
+}
+
 pub(super) fn restored_tool_cell(
     name: &str,
     input: &serde_json::Value,
@@ -2206,7 +2240,10 @@ pub(super) fn restored_tool_cell(
         Some(_) => ToolStatus::Success,
         None => ToolStatus::Stopped,
     };
-    let content = result.map(|result| result.content);
+    let content = result.map(|result| match status {
+        ToolStatus::Failed => without_terminal_feedback(result.content),
+        _ => result.content,
+    });
     let output = content.and_then(visible_tool_output);
 
     if is_exploring_tool(semantic_name) {
@@ -2341,6 +2378,46 @@ mod tests {
     use super::*;
     use codewhale_engine::tools::plan::StepStatus;
     use serde_json::json;
+
+    #[test]
+    fn restored_failures_hide_the_feedback_written_for_the_model() {
+        let feedback = "\nTool terminal feedback: {\"terminal_status\":\"failed\"}";
+        for (name, input) in [
+            ("read_file", serde_json::json!({"path": "missing.txt"})),
+            ("exec_shell", serde_json::json!({"command": "false"})),
+        ] {
+            for (is_error, shown) in [(true, false), (false, true)] {
+                let content = format!("could not finish{feedback}");
+                let cell = restored_tool_cell(
+                    name,
+                    &input,
+                    Some(RestoredToolResult {
+                        content: &content,
+                        is_error: Some(is_error),
+                        execution: None,
+                    }),
+                    std::path::Path::new("/project"),
+                    codewhale_localization::Locale::En,
+                );
+                let text = cell
+                    .transcript_lines(100)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(
+                    text.contains("could not finish"),
+                    is_error || name == "exec_shell",
+                    "{name}: {text}"
+                );
+                assert_eq!(
+                    text.contains("Tool terminal feedback"),
+                    shown && name == "exec_shell",
+                    "{name}: {text}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn concurrent_runs_keep_their_own_events() {

@@ -87,7 +87,7 @@ codewhale mcp logout <server>`,
       title: "Edit the config file",
       blocks: [
         {
-          p: "Global servers live in `~/.codewhale/mcp.json`; the legacy `~/.deepseek/mcp.json` is read when the Codewhale file is absent. `codewhale mcp init` writes a starter file. Use an absolute `mcp_config_path` or `CODEWHALE_MCP_CONFIG` to override it. The environment also accepts `DEEPSEEK_MCP_CONFIG`; the Codewhale name wins when both are set.",
+          p: "Global servers live in `~/.codewhale/mcp.json`. On startup, 0.10.6 migrates a legacy `~/.deepseek/mcp.json` without overwriting your current file. `codewhale mcp init` writes a starter file. Use an absolute `mcp_config_path` or `CODEWHALE_MCP_CONFIG` to override it. The environment also accepts `DEEPSEEK_MCP_CONFIG`; the Codewhale name wins when both are set.",
         },
         {
           code: `{
@@ -143,7 +143,7 @@ codewhale mcp logout <server>`,
       title: "Run Codewhale as an MCP server",
       blocks: [
         {
-          p: "A client supporting Codewhale's advertised MCP protocol revisions can launch it as a stdio tool server. By default, it exposes only read-only `file_read` and `search` tools.",
+          p: "A client supporting Codewhale's advertised MCP protocol revisions can launch it as a stdio tool server. By default, it exposes only read-only `file_read`, `search` and `codewhale_info` tools.",
         },
         {
           code: `codewhale mcp add-self
@@ -151,7 +151,10 @@ codewhale mcp tools codewhale`,
           lang: "Terminal",
         },
         {
-          p: "`add-self` registers `codewhale serve --mcp`; `codewhale mcp-server` is the equivalent entry point. This server reads its separate `[server]` settings from the legacy `~/.deepseek/mcp_server.toml`, not the client `mcp.json`. Write or shell tools require explicit exposure and `require_approval = false`; there is no interactive approval channel. [Runtime API](/docs/runtime-api) HTTP is separate from MCP.",
+          p: "`add-self` registers `codewhale serve --mcp`; `codewhale mcp-server` is the equivalent entry point. This server reads its separate `[server]` settings from `~/.codewhale/mcp_server.toml`, not the client `mcp.json`; a legacy `~/.deepseek/mcp_server.toml` is moved there by startup migration. Write or shell tools require explicit exposure and `require_approval = false`; there is no interactive approval channel. [Runtime API](/docs/runtime-api) HTTP is separate from MCP.",
+        },
+        {
+          p: "In 0.10.6, `codewhale_info` reports configured providers, model limits and available routes without revealing keys. If Codewhale cannot move a legacy server configuration to its new location, startup stops so your tool list stays in effect.",
         },
       ],
     },

@@ -64,7 +64,7 @@ unsafe fn restore_var(name: &str, value: Option<OsString>) {
 }
 
 #[test]
-fn whitespace_override_uses_home_before_userprofile_and_allows_legacy_fallback() {
+fn whitespace_override_uses_home_before_userprofile_and_canonical_paths() {
     let tmp = tempfile::tempdir().expect("temporary root");
     let home = tmp.path().join("home");
     let userprofile = tmp.path().join("userprofile");
@@ -76,17 +76,15 @@ fn whitespace_override_uses_home_before_userprofile_and_allows_legacy_fallback()
 
     let _env = ProcessEnv::install(tmp.path(), &home, &userprofile, &OsString::from(" \t "));
 
-    assert_eq!(
-        codewhale_home().expect("config home"),
-        home.join(CODEWHALE_APP_DIR)
-    );
+    let canonical = home.join(CODEWHALE_APP_DIR);
+    assert_eq!(codewhale_home().expect("config home"), canonical);
     assert_eq!(
         default_config_path().expect("config path"),
-        legacy.join(CONFIG_FILE_NAME)
+        canonical.join(CONFIG_FILE_NAME)
     );
 
     let state = StateStore::open(None).expect("default state store");
-    assert_eq!(state.db_path(), legacy.join("state.db"));
+    assert_eq!(state.db_path(), canonical.join("state.db"));
 
     let (primary_secrets, legacy_secrets) =
         FileKeyringStore::default_paths_read_only().expect("secret paths");

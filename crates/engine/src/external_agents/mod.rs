@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod cli_agent;
+pub mod sign_in;
 
 pub fn valid_agent_id(id: &str) -> bool {
     !id.is_empty()

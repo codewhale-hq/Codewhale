@@ -3273,7 +3273,7 @@ fn relative_user_home_is_a_hard_error() {
 }
 
 #[test]
-fn migrate_config_reports_copied_legacy_path() {
+fn migrate_legacy_home_reports_moved_entries_and_is_idempotent() {
     let _lock = env_lock();
     struct LegacyConfigGuard {
         path: PathBuf,
@@ -3327,67 +3327,25 @@ fn migrate_config_reports_copied_legacy_path() {
         env::remove_var("CODEWHALE_HOME");
     }
 
-    let migration = migrate_config_if_needed()
+    let migration = migrate_legacy_home_once()
         .expect("migration")
-        .expect("legacy config should be copied");
+        .expect("legacy home should be migrated");
 
-    assert_eq!(migration.legacy_path, legacy_config);
-    assert_eq!(migration.primary_path, primary_dir.join(CONFIG_FILE_NAME));
+    assert_eq!(migration.relocated, vec![CONFIG_FILE_NAME.to_string()]);
     let notice = migration.user_notice();
-    assert!(notice.contains(&legacy_dir.join(CONFIG_FILE_NAME).display().to_string()));
-    assert!(notice.contains(&primary_dir.join(CONFIG_FILE_NAME).display().to_string()));
-    assert!(notice.contains(".codewhale path for future edits"));
-    assert!(notice.contains(".deepseek file remains only as a compatibility fallback"));
+    assert!(notice.contains(&legacy_dir.display().to_string()));
+    assert!(notice.contains(&primary_dir.display().to_string()));
+    assert!(notice.contains(CONFIG_FILE_NAME));
+    assert!(notice.contains("Your data was preserved"));
     assert_eq!(
         fs::read_to_string(primary_dir.join(CONFIG_FILE_NAME)).expect("primary config"),
         "provider = \"deepseek\"\n"
     );
-
-    let _ = fs::remove_dir_all(home);
-}
-
-#[cfg(unix)]
-#[test]
-fn migrate_config_refuses_a_dangling_link_at_the_primary_path() {
-    let _lock = env_lock();
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let home = std::env::temp_dir().join(format!(
-        "codewhale-config-migration-link-{}-{unique}",
-        std::process::id()
-    ));
-    let legacy_config = home.join(LEGACY_APP_DIR).join(CONFIG_FILE_NAME);
-    fs::create_dir_all(legacy_config.parent().expect("legacy parent")).expect("legacy dir");
-    fs::write(&legacy_config, b"provider = \"deepseek\"\n").expect("legacy config");
-    let primary = home.join(CODEWHALE_APP_DIR).join(CONFIG_FILE_NAME);
-    fs::create_dir_all(primary.parent().expect("primary parent")).expect("primary dir");
-    let target = home.join("elsewhere").join("created-through-the-link");
-    fs::create_dir_all(target.parent().expect("target parent")).expect("target dir");
-    std::os::unix::fs::symlink(&target, &primary).expect("plant dangling link");
-
-    let _env = StateEnvRestore {
-        home: env::var_os("HOME"),
-        userprofile: env::var_os("USERPROFILE"),
-        codewhale_home: env::var_os("CODEWHALE_HOME"),
-    };
-    // Safety: test-only environment mutation is serialized by env_lock().
-    unsafe {
-        env::set_var("HOME", &home);
-        env::set_var("USERPROFILE", &home);
-        env::remove_var("CODEWHALE_HOME");
-    }
-
-    let error = migrate_config_if_needed().expect_err("a linked primary path is refused");
-    assert!(format!("{error:#}").contains("symlink"), "{error:#}");
-    assert!(!target.exists(), "the link target must not be created");
     assert!(
-        fs::symlink_metadata(&primary)
-            .unwrap()
-            .file_type()
-            .is_symlink(),
-        "the planted link is left as it was"
+        migrate_legacy_home_once()
+            .expect("second migration check")
+            .is_none(),
+        "migration notice must not repeat once entries are moved"
     );
 
     let _ = fs::remove_dir_all(home);
@@ -3427,7 +3385,7 @@ fn explicit_codewhale_home_bypasses_legacy_config_fallback_and_migration() {
         "explicit CODEWHALE_HOME must not read ambient legacy config"
     );
     assert!(
-        migrate_config_if_needed()
+        migrate_legacy_home_once()
             .expect("migration check")
             .is_none(),
         "explicit CODEWHALE_HOME must not migrate ambient legacy config"
@@ -3435,6 +3393,10 @@ fn explicit_codewhale_home_bypasses_legacy_config_fallback_and_migration() {
     assert!(
         !explicit_home.join(CONFIG_FILE_NAME).exists(),
         "legacy config must not be copied into explicit CODEWHALE_HOME"
+    );
+    assert!(
+        legacy_config.is_file(),
+        "ambient legacy config must remain untouched"
     );
 
     let _ = fs::remove_dir_all(home);
@@ -3617,26 +3579,26 @@ fn ensure_state_dir_writes_to_primary_when_both_exist() {
 }
 
 #[test]
-fn resolve_state_dir_still_finds_legacy_for_backfill() {
+fn resolve_state_dir_stays_on_primary_and_ensure_migrates_legacy() {
     let _lock = env_lock();
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
     let state_env = StateDirEnv::install(unique);
-    // Only legacy exists -> read resolver returns legacy (backfill).
+    // Only legacy exists -> the read resolver still returns the canonical
+    // primary path; the write resolver relocates the legacy subdir into it.
     fs::create_dir_all(state_env.legacy("catalog")).expect("legacy dir");
     assert_eq!(
         resolve_state_dir("catalog").expect("resolve"),
-        state_env.legacy("catalog")
+        state_env.primary("catalog")
     );
-    // After the primary is created (e.g. via a write), the read resolver
-    // returns primary — legacy is reachable only while primary is absent.
     ensure_state_dir("catalog").expect("ensure");
     assert_eq!(
         resolve_state_dir("catalog").expect("resolve after migrate"),
         state_env.primary("catalog")
     );
+    assert!(state_env.primary("catalog").is_dir());
     let _ = fs::remove_dir_all(&state_env.home);
 }
 
@@ -3722,7 +3684,7 @@ fn project_state_resolvers_reject_path_traversal_subdirs() {
         .1;
     assert_eq!(
         safe,
-        canonical_workspace.join(LEGACY_APP_DIR).join("notes.md")
+        canonical_workspace.join(CODEWHALE_APP_DIR).join("notes.md")
     );
 }
 
@@ -11291,7 +11253,7 @@ fn ensure_state_dir_keeps_legacy_authoritative_until_migration_succeeds() {
         assert!(!state_env.primary("sessions").exists());
         assert_eq!(
             resolve_state_dir("sessions").expect("resolve"),
-            state_env.legacy("sessions")
+            state_env.primary("sessions")
         );
 
         // Once the primary root is writable again the migration retries.

@@ -71,6 +71,7 @@ env \
   KIMI_CODE_HOME="$test_home_root/kimi-code" \
   KIMI_SHARE_DIR="$test_home_root/kimi-share" \
   CLAUDE_CONFIG_DIR="$test_home_root/claude" \
+  CODEWHALE_TELEMETRY_ENDPOINT= \
   DEEPSEEK_API_KEY= \
   OPENAI_API_KEY= \
   ANTHROPIC_API_KEY= \

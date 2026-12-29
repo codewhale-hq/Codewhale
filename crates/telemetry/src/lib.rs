@@ -1,6 +1,6 @@
 //! Default-on, user-disableable aggregate product usage counting for Codewhale.
 //!
-//! The whole of what this crate may ever send is [`event`]. The whole of what
+//! Payloads are defined in [`event`] and [`local::schema`]. The whole of what
 //! decides whether it may send anything is [`decision`]. Nothing else in the
 //! tree is permitted to construct a payload or to reach the wire, and nothing in
 //! here reads a prompt, a completion, a tool argument, a file, a path, a git
@@ -40,6 +40,8 @@ pub mod counters;
 pub mod decision;
 pub mod envelope;
 pub mod event;
+pub mod local;
+mod managed;
 pub mod notice;
 pub mod spool;
 
@@ -62,6 +64,8 @@ pub use event::{
     Libc, ModelCounters, NOTICE_VERSION, Os, ProductCounters, SCHEMA_VERSION, SessionSource,
     Surface, TurnWall,
 };
+pub use local::{FailureClass, Feature, ToolEnd, TurnReport};
+pub use managed::{managed_telemetry_off, telemetry_off_for_run};
 
 /// How long the shutdown flush may hold the process.
 ///
@@ -85,12 +89,15 @@ static COLD_START_MS: AtomicU64 = AtomicU64::new(COLD_START_UNSET);
 /// Everything a write path needs once the process is armed.
 struct Armed {
     handle: actor::Handle,
+    context: actor::Context,
     root: std::path::PathBuf,
     spool: std::path::PathBuf,
     surface: Surface,
     started: Instant,
     exit_class: AtomicU8,
     session_end_recorded: AtomicBool,
+    preexisting: bool,
+    suppressed: AtomicBool,
 }
 
 /// The one gate. Unset means every write path is a hard no-op.
@@ -122,6 +129,8 @@ pub fn init(consent: TelemetryConsent) {
         return;
     }
 
+    let preexisting = local::store::had_prior_state(&root);
+
     notice::show_startup_disclosure(consent.surface());
 
     let header = spool::SpoolContext::new(
@@ -146,13 +155,16 @@ pub fn init(consent: TelemetryConsent) {
     actor::spawn_recovery(context.clone());
 
     let _ = ARMED.set(Armed {
-        handle: actor::Handle::spawn(context),
+        handle: actor::Handle::spawn(context.clone()),
+        context,
         root: root.clone(),
         spool: spool_path,
         surface: consent.surface(),
         started: Instant::now(),
         exit_class: AtomicU8::new(ExitClass::Clean.as_u8()),
         session_end_recorded: AtomicBool::new(false),
+        preexisting,
+        suppressed: AtomicBool::new(false),
     });
 
     record_install_or_upgrade(&root);
@@ -181,6 +193,7 @@ fn record_install_or_upgrade(root: &std::path::Path) {
         Some(_) => InstallKind::Downgrade,
     };
     let previous_version = state.last_version.clone();
+    state.ledger_aware |= previous_version.is_none();
     state.schema_version = SCHEMA_VERSION;
     state.last_version = Some(current.to_string());
     if envelope::write_state(root, &state).is_err() {
@@ -337,11 +350,29 @@ pub fn session_end_event() -> Event {
 /// Whichever of the clean path, the signal path or a broken pipe gets here
 /// first reports; later callers do nothing, so one session never ends twice.
 /// A no-op when unarmed.
+///
+/// Once local aggregates are started, a service process that is
+/// restart-looping reports nothing: once three runs
+/// within an hour have each exited with an error inside a minute of starting,
+/// a further such run discards its own spool and is only counted locally.
 pub fn record_session_end() {
     let Some(armed) = ARMED.get() else {
         return;
     };
     if armed.session_end_recorded.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if local::is_active()
+        && local::restart_loop_suppresses(
+            &armed.root,
+            armed.surface,
+            armed.preexisting,
+            exit_class(),
+            armed.started.elapsed(),
+        )
+    {
+        armed.suppressed.store(true, Ordering::Release);
+        let _ = spool::take_own(&armed.root, &armed.spool);
         return;
     }
     for event in session_counters().usage_events() {
@@ -384,6 +415,9 @@ pub fn flush_for_termination(deadline: Duration) -> FlushOutcome {
     if armed.surface == Surface::Cli {
         return FlushOutcome::Buffered;
     }
+    if armed.suppressed.load(Ordering::Acquire) {
+        return FlushOutcome::Suppressed;
+    }
     armed.handle.shutdown(deadline)
 }
 
@@ -399,9 +433,12 @@ pub fn report_termination(class: ExitClass, deadline: Duration) -> FlushOutcome 
 ///
 /// Returns [`FlushOutcome::Empty`] when unarmed.
 pub fn shutdown_blocking(deadline: Duration) -> FlushOutcome {
-    ARMED
-        .get()
-        .map_or(FlushOutcome::Empty, |armed| armed.handle.shutdown(deadline))
+    ARMED.get().map_or(FlushOutcome::Empty, |armed| {
+        if armed.suppressed.load(Ordering::Acquire) {
+            return FlushOutcome::Suppressed;
+        }
+        armed.handle.shutdown(deadline)
+    })
 }
 
 /// Persist every queued event locally, then stop the writer without networking.

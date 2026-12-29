@@ -420,7 +420,8 @@ pub(super) async fn terminal_input(
     let policy = state
         .runtime_threads
         .thread_job_sandbox_policy(&thread)
-        .await;
+        .await
+        .map_err(super::map_thread_err)?;
     let written = bytes.len();
     with_terminal(workspace, thread_id, terminal_id.clone(), move |session| {
         terminal_session::write_human_input(session, &bytes, &policy).map_err(input_error)

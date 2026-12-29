@@ -1,6 +1,6 @@
 {
  "generated_by": "scripts/release/contributor-wall.py refresh",
- "github_contributor_list": 254,
+ "github_contributor_list": 265,
  "people": [
   {
    "login": "0gl20shk0sbt36",
@@ -16,6 +16,15 @@
     "commit",
     "contributor record",
     "harvested pull request"
+   ]
+  },
+  {
+   "login": "1RB",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
    ]
   },
   {
@@ -55,6 +64,15 @@
    "login": "A-Corner",
    "credited_for": [
     "changelog credit"
+   ]
+  },
+  {
+   "login": "abdelrahmanwesamgad",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
    ]
   },
   {
@@ -139,6 +157,15 @@
    ]
   },
   {
+   "login": "akzarma",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "al-global-tech",
    "credited_for": [
     "commit",
@@ -215,6 +242,15 @@
   {
    "login": "angziii",
    "credited_for": [
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "Anirban-Majumder",
+   "credited_for": [
+    "changelog credit",
     "commit",
     "contributor record",
     "merged pull request"
@@ -615,6 +651,16 @@
    ]
   },
   {
+   "login": "Ciastekbatak",
+   "credited_for": [
+    "changelog credit",
+    "co-author",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "cmdcorp6534",
    "credited_for": [
     "changelog credit",
@@ -645,6 +691,15 @@
    "credited_for": [
     "changelog credit",
     "commit",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "Cowboy9110",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
     "merged pull request"
    ]
   },
@@ -709,6 +764,12 @@
     "contributor record",
     "harvested pull request",
     "merged pull request"
+   ]
+  },
+  {
+   "login": "dattani-harsh",
+   "credited_for": [
+    "contributor record"
    ]
   },
   {
@@ -842,6 +903,13 @@
   },
   {
    "login": "DracheTek",
+   "credited_for": [
+    "changelog credit",
+    "contributor record"
+   ]
+  },
+  {
+   "login": "drdixit",
    "credited_for": [
     "changelog credit",
     "contributor record"
@@ -1679,6 +1747,14 @@
    ]
   },
   {
+   "login": "KeithZhai",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record"
+   ]
+  },
+  {
    "login": "kevinWangSheng",
    "credited_for": [
     "changelog credit",
@@ -1743,6 +1819,15 @@
    "credited_for": [
     "changelog credit",
     "co-author"
+   ]
+  },
+  {
+   "login": "ksuvar",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
    ]
   },
   {
@@ -3162,6 +3247,15 @@
    ]
   },
   {
+   "login": "toarchkumar",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "toi500",
    "credited_for": [
     "contributor record"
@@ -3170,6 +3264,15 @@
   {
    "login": "tuohai666",
    "credited_for": [
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
+   "login": "twohappy",
+   "credited_for": [
+    "changelog credit",
     "commit",
     "contributor record",
     "merged pull request"
@@ -3212,13 +3315,6 @@
     "commit",
     "contributor record",
     "harvested pull request"
-   ]
-  },
-  {
-   "login": "vibecoding-skills",
-   "credited_for": [
-    "changelog credit",
-    "contributor record"
    ]
   },
   {
@@ -3633,6 +3729,15 @@
    ]
   },
   {
+   "login": "yunshu0909",
+   "credited_for": [
+    "changelog credit",
+    "commit",
+    "contributor record",
+    "merged pull request"
+   ]
+  },
+  {
    "login": "yusufgurdogan",
    "credited_for": [
     "changelog credit",
@@ -3771,6 +3876,7 @@
   "chatman-media",
   "codgo",
   "dajiaohuang",
+  "Dixit",
   "douglarek",
   "kurise",
   "LeHaiDang",

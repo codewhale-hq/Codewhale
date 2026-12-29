@@ -34,7 +34,7 @@ fn offline_queue_late_unbracketed_submit_keeps_composer_and_commands_responsive(
                 .spawn()
                 .expect("start offline TUI");
 
-            wait_or_panic(&mut tui, "New session", STARTUP_WAIT, "launch card");
+            super::launch_card_pty::wait_for_home(&mut tui);
             super::launch_card_pty::explore_offline_from_composer(&mut tui);
 
             tui.send(keys::key::text("late queue draft"))

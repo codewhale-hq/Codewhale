@@ -1,7 +1,7 @@
 # MCP（外部工具服务器）
 
 > 英文原文：[MCP.md](../MCP.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 
 > 本页描述 main 候选版本的行为。最新公开发布的 CLI 见 [GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest)。基本 stdio、HTTP/SSE、直接配置的远程 OAuth 和插件 MCP 已在已发布版本中提供；与 main 候选版本的差异见下文[版本范围](#版本范围)。
 
@@ -121,7 +121,7 @@ TUI 内支持的操作：
 /mcp init
 /mcp init --force
 /mcp import
-/mcp recommendations
+/mcp recommendations [id]
 /mcp add recommended <id>
 /mcp add stdio <name> <command> [args...]
 /mcp add http <name> <url>
@@ -137,6 +137,8 @@ TUI 内支持的操作：
 ### 推荐插件与配套集成
 
 `/mcp recommendations` 是 Codewhale 原生的精选建议界面。条目被描述为产品插件，带有其组件类型和来源，但 `/mcp add recommended <id>` 仍然只写入指定的 MCP 服务器组件。查看推荐绝不会获取、安装、信任或启用任何内容。添加一条推荐会写入配置；服务器只有在显式执行 `/mcp restart` 之后才会首次启动。
+
+`/mcp recommendations playwright` 和 `/mcp recommendations chrome-devtools` 会显示该连接器做什么、启动的完整程序命令以及能访问什么，添加前会先询问你。Plugins 界面打开的是同一个页面。
 
 v0.9.10 的产品建议使用这些经过审查的固定版本定义。Plugins 视图是产品/安装界面；MCP、Skills 和沙箱适配器是透明的组件类型，它们各自的标签页仍然是可操作和可诊断的界面：
 
@@ -332,7 +334,7 @@ id 取自 `session_capture` 事件的 `saved_session_id` 字段；结尾的 `met
 
 默认路径：
 
-- `~/.codewhale/mcp.json`（当 Codewhale 文件不存在时，仍会读取 `~/.deepseek/mcp.json`）
+- `~/.codewhale/mcp.json`（旧的 `~/.deepseek/mcp.json` 由启动迁移移动到规范主目录）
 
 覆盖方式：
 
@@ -444,7 +446,7 @@ PYTHON
 
 ### 客户端配置与服务器配置
 
-`mcp.json` 告诉客户端启动或连接哪些服务器。原生 `codewhale serve --mcp` 则从保留的旧版路径 `~/.deepseek/mcp_server.toml` 读取 `[server]` 配置，默认仅暴露 `file_read` 和 `search`。写入文件或执行命令，需要在 `expose_tools` 中列出对应工具，并显式设置 `require_approval = false`。这个 stdio 服务器没有交互式审批通道；要求审批时，写入和执行工具会被隐藏并拒绝调用。
+`mcp.json` 告诉客户端启动或连接哪些服务器。原生 `codewhale serve --mcp` 则从 `~/.codewhale/mcp_server.toml` 读取 `[server]` 配置；旧的 `~/.deepseek/mcp_server.toml` 由启动迁移移动到那里。默认仅暴露只读的 `file_read`、`search` 和 [`codewhale_info`](TOOL_SURFACE.md)。另一个智能体可以调用 `codewhale_info` 了解此安装可用的提供商和模型。它会报告每个提供商是否有凭据，但绝不返回凭据值。这个服务器背后没有会话，因此 `overview` 返回 `session: null`，路由根据已保存的配置描述。自带 `expose_tools` 列表的服务器文件必须加入 `codewhale_info` 才会提供它，不含它的列表会隐藏该工具。写入文件或执行命令，需要在 `expose_tools` 中列出对应工具，并显式设置 `require_approval = false`。这个 stdio 服务器没有交互式审批通道；要求审批时，写入和执行工具会被隐藏并拒绝调用。
 
 ### 快速设置
 
@@ -642,7 +644,7 @@ Codewhale 作为对外 MCP 服务器（`codewhale serve --mcp`）时不会声明
 
 ## 安全说明
 
-MCP 工具要经过审批（Full Access 中跳过，Computer Use 的授权、注册与脚本卡片除外）、`permissions.toml` 中不带 `path` 的精确名称规则，以及服务器上的 `enabled_tools` / `disabled_tools`。只读的 MCP 辅助工具（资源/提示的列出与读取）在策略允许时，可以在 Ask 和 Auto-Review 中无提示地运行，而会产生副作用的 MCP 工具则需要审批。Auto-Review 只在工具声明 `readOnlyHint: true` 且未声明 `destructiveHint: true` 时才不经审核者批准该 MCP 工具；显式的 `deny` 和 `ask` 规则仍然优先。没有任何注解的工具**绝不**走这条放宽。在 Full Access 中，显式的 `deny` 规则和 `disabled_tools` 仍然会拦住 MCP 工具，而仓库规则不适用于 MCP 工具。
+MCP 工具要经过审批（Full Access 中跳过，Computer Use 的授权、注册与脚本卡片除外）、`permissions.toml` 中不带 `path` 的精确名称规则，以及服务器上的 `enabled_tools` / `disabled_tools`。只读的 MCP 辅助工具（资源/提示的列出与读取）在策略允许时，可以在 Ask 和 Auto-Review 中无提示地运行，而会产生副作用的 MCP 工具则需要审批。即使未经验证的 MCP 服务器将工具标为只读，Auto-Review 也会把调用交给审核者。对于已审查且已启用的插件，以及桌面应用自带的侧边浏览器，如果工具声明了 `readOnlyHint: true` 且未声明 `destructiveHint: true`，在 Ask 中，策略允许时就可以直接运行。在 Auto-Review 中，插件的只读工具仍会交给审核者，侧边浏览器的则不会。ACP 回合没有审核者，因此会拒绝需要审核的调用。Engine 会验证侧边浏览器在当前监听器上的签名注册，单凭服务器名称无法获得信任。显式的 `deny` 和 `ask` 规则仍然优先。在 Full Access 中，显式的 `deny` 规则和 `disabled_tools` 仍然会拦住 MCP 工具，而仓库规则不适用于 MCP 工具。
 
 MCP 服务器名限 1–128 个 ASCII 字母、数字、`.`、`_` 和 `-`，必须以字母、数字或 `_` 开头；除非服务器由经过审查的插件提供，否则不得使用保留的 `plugin-` 前缀。服务器提供的工具，其名称必须通过同样的规则，不安全的条目会被跳过。MCP 工具结果中的保留字段 `_meta` 和 `resultType` 会在模型看到之前被递归剥离。
 

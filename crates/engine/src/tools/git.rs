@@ -223,6 +223,7 @@ impl ToolSpec for GitStatusTool {
 }
 
 async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, ToolError> {
+    let session = codewhale_paths::stable_hex(Path::new(&context.state_namespace));
     let path = optional_str(&input, "path")?.map(str::to_string);
     let requested = path.clone();
     let git_ctx =
@@ -295,8 +296,23 @@ async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, To
     let header = branch
         .map(|branch| format!("## {branch}\n"))
         .unwrap_or_default();
+    let inventory = if path.is_none() {
+        super::git_writer::status(
+            git_ctx.working_dir.clone(),
+            !clean,
+            branch.is_some_and(|name| name.contains("behind ")),
+            session,
+        )
+        .await
+    } else {
+        None
+    };
+    let details = inventory
+        .as_ref()
+        .map(|data| format!("Worktree inventory: {data}\n"))
+        .unwrap_or_default();
     let content = format!(
-        "{header}head: {head}\nstatus: {state}{scope} ({staged} staged, {modified} modified, {untracked} untracked, {conflicts} conflicted{submodules})\n{entries}"
+        "{header}head: {head}\nstatus: {state}{scope} ({staged} staged, {modified} modified, {untracked} untracked, {conflicts} conflicted{submodules})\n{details}{entries}"
     );
 
     Ok(ToolResult::success(content).with_metadata(json!({
@@ -313,6 +329,7 @@ async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, To
         "untracked": untracked,
         "conflicted": conflicts,
         "entries": entry_count,
+        "inventory": inventory,
     })))
 }
 
@@ -1612,6 +1629,91 @@ mod tests {
             "git_status ran a nested repository filter: {}",
             fs::read_to_string(&marker).unwrap_or_default()
         );
+    }
+
+    #[tokio::test]
+    async fn git_tools_refuse_a_repository_whose_files_are_elsewhere() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempdir().expect("tempdir");
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).expect("mkdir");
+        fs::write(elsewhere.join("note.txt"), "before\n").expect("write");
+        init_git_repo(&elsewhere);
+        commit_all(&elsewhere, "note");
+        fs::write(elsewhere.join("note.txt"), "kept-elsewhere\n").expect("write");
+
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("mkdir");
+        init_git_repo(&repo);
+        for (folder, git_dir) in [("plain.git", "plain.git"), ("nested", "nested/.git")] {
+            fs::create_dir_all(repo.join(folder)).expect("mkdir");
+            fs::rename(elsewhere.join(".git"), repo.join(git_dir)).expect("move");
+            let run = |args: &[&str]| {
+                codewhale_dependencies::Git::output(args, &repo.join(folder)).expect("git")
+            };
+            let target = elsewhere.to_string_lossy().into_owned();
+            assert!(run(&["config", "core.worktree", &target]).status.success());
+            let control = run(&["diff"]);
+            assert!(
+                String::from_utf8_lossy(&control.stdout).contains("kept-elsewhere"),
+                "positive control for {folder}"
+            );
+            for tool in [&GitDiffTool as &dyn ToolSpec, &GitStatusTool] {
+                let answer = tool
+                    .execute(json!({ "path": folder }), &ToolContext::new(&repo))
+                    .await;
+                let text = match answer {
+                    Ok(result) => {
+                        assert!(!result.success, "{folder}: {}", result.content);
+                        result.content
+                    }
+                    Err(error) => error.to_string(),
+                };
+                assert!(!text.contains("kept-elsewhere"), "{folder}: {text}");
+            }
+            assert!(
+                run(&["config", "--unset", "core.worktree"])
+                    .status
+                    .success()
+            );
+            fs::rename(repo.join(git_dir), elsewhere.join(".git")).expect("move back");
+        }
+    }
+
+    #[tokio::test]
+    async fn git_tools_refuse_a_nested_folder_that_opens_another_repository() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempdir().expect("tempdir");
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).expect("mkdir");
+        fs::write(elsewhere.join("note.txt"), "kept-elsewhere\n").expect("write");
+        init_git_repo(&elsewhere);
+        commit_all(&elsewhere, "note");
+
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("nested")).expect("mkdir");
+        init_git_repo(&repo);
+        fs::write(repo.join("nested/.git"), "gitdir: ../../elsewhere/.git\n").expect("write");
+        let control =
+            codewhale_dependencies::Git::output(&["diff"], &repo.join("nested")).expect("git");
+        assert!(String::from_utf8_lossy(&control.stdout).contains("kept-elsewhere"));
+        for tool in [
+            &GitDiffTool as &dyn ToolSpec,
+            &GitStatusTool,
+            &super::super::git_history::GitLogTool,
+        ] {
+            let error = tool
+                .execute(json!({ "path": "nested" }), &ToolContext::new(&repo))
+                .await
+                .expect_err("the nested folder belongs to another repository");
+            let text = error.to_string();
+            assert!(text.contains("does not name this folder"), "{text}");
+            assert!(!text.contains("kept-elsewhere"), "{text}");
+        }
     }
 
     /// The read-only git tools must not run programs named by the

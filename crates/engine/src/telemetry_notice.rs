@@ -366,11 +366,7 @@ fn bounded_failure_detail(detail: String) -> String {
 }
 
 fn write_config_preference(config_path: Option<PathBuf>, enabled: bool) -> Result<()> {
-    let mut store = codewhale_config::ConfigStore::load(config_path)?;
-    store
-        .config
-        .set_value("telemetry", if enabled { "true" } else { "false" })?;
-    store.save()
+    codewhale_config::ConfigStore::load(config_path)?.save_telemetry(enabled)
 }
 
 /// Load a missing sidecar as a fresh state, but distinguish it from an

@@ -299,6 +299,124 @@ test("telegramMarkdownV2 keeps link examples inside inline code literal", () => 
   );
 });
 
+test("telegramMarkdownV2 restores inline code and links nested inside bold text", () => {
+  const cases = [
+    ["**`cargo test`** passed", "`cargo test` passed"],
+    [
+      "Run **`npm test`** and check **[CI](https://example.com/ci)**.",
+      "Run `npm test` and check *[CI](https://example.com/ci)*\\."
+    ],
+    [
+      "**See [Docs](https://example.com/a_(b)) for `foo_bar` & a_b!**",
+      "*See [Docs](https://example.com/a_(b\\)) for* `foo_bar` *& a\\_b\\!*"
+    ],
+    ["**`a*b`** works", "`a*b` works"],
+    [
+      "**[Example: `[literal]() [Docs](https://example.com)`]**",
+      "*\\[Example:* `[literal]() [Docs](https://example.com)`*\\]*"
+    ],
+    [
+      "**[Example: `[Docs](https://example.com)`]**",
+      "*\\[Example:* `[Docs](https://example.com)`*\\]*"
+    ],
+    [
+      "**[Example: ``[Docs](https://example.com)``]**",
+      "*\\[Example:* `[Docs](https://example.com)`*\\]*"
+    ],
+    [
+      "**``a` [Docs](https://example.com)``**",
+      "`a\\` [Docs](https://example.com)`"
+    ],
+    [
+      "[x \\\\`a](https://example.com)`",
+      "\\[x \\\\\\\\`a](https://example.com)`"
+    ],
+    [
+      "[x `` unmatched `a](https://example.com)`",
+      "\\[x \\`\\` unmatched `a](https://example.com)`"
+    ],
+    [
+      "[Use \\` literally](https://example.com) then `npm test`",
+      "[Use \\\\\\` literally](https://example.com) then `npm test`"
+    ],
+    [
+      "`x`mdv2:inline:0**D**",
+      "`x`mdv2:inline:0*D*"
+    ],
+    [
+      "[Docs](https://example.com/?q=`id) then `pwd`",
+      "[Docs](https://example.com/?q=`id) then `pwd`"
+    ],
+    [
+      "[Note](`cargo test`)",
+      "\\[Note\\]\\(`cargo test`\\)"
+    ],
+    [
+      "[Docs](https://example.com/``a\\(b\\)``)",
+      "[Docs](https://example.com/``a(b\\)``)"
+    ]
+  ];
+  for (const [input, expected] of cases) {
+    const rendered = telegramMarkdownV2(input);
+    assert.equal(rendered, expected);
+    assert.equal(rendered.includes("\u0000"), false);
+    assert.equal(rendered.includes("\u0002"), false);
+    assert.equal(rendered.includes("\u0003"), false);
+    assert.deepEqual(telegramMessageBody(input), {
+      text: expected,
+      parse_mode: "MarkdownV2"
+    });
+  }
+  assert.equal(
+    telegramMarkdownV2("A\u0000mdv2:code:0\u0000B `x`"),
+    "A\u0000mdv2:code:0\u0000B `x`"
+  );
+  assert.equal(
+    telegramMarkdownV2("A\u0002mdv2:code:0\u0003B `x`"),
+    "A\u0002mdv2:code:0\u0003B `x`"
+  );
+  assert.equal(
+    plainTelegramText("A\u0002md*v2:code:0\u0003B `x`"),
+    "A\u0002mdv2:code:0\u0003B x"
+  );
+  assert.equal(
+    plainTelegramText("A\u0002md*v2:block:0\u0003B\n```\nx\n```"),
+    "A\u0002mdv2:block:0\u0003B\nx\n"
+  );
+  assert.equal(
+    plainTelegramText("[\u0002md`v2`:code:0\u0003](https://example.com) `x`"),
+    "\u0002mdv2:code:0\u0003 (https://example.com) x"
+  );
+  assert.equal(
+    telegramMarkdownV2("``a`b\r```\nc\n```\rd``"),
+    "\\`\\`a\\`b\r```\nc\n```\rd\\`\\`"
+  );
+  assert.equal(
+    plainTelegramText("**``a` [Docs](https://example.com)``**"),
+    "a` [Docs](https://example.com)"
+  );
+  assert.equal(
+    plainTelegramText("[See `foo_bar`](https://example.com)"),
+    "See foo_bar (https://example.com)"
+  );
+  const mixed = "**See [Docs](https://example.com/a_(b)) for `foo_bar` & check!**";
+  const fallback = telegramMessageBody(mixed, { maxChars: mixed.length });
+  assert.deepEqual(fallback, {
+    text: "See Docs (https://example.com/a_(b)) for foo_bar & check!"
+  });
+  assert.equal(fallback.text.includes("\u0000"), false);
+  assert.equal(fallback.text.includes("\u0002"), false);
+  assert.equal(fallback.text.includes("\u0003"), false);
+  assert.equal(
+    telegramMarkdownV2("[".repeat(4096) + "x]()"),
+    "\\[".repeat(4096) + "x\\]\\(\\)"
+  );
+  assert.equal(
+    telegramMarkdownV2("**x" + " ".repeat(4096) + "y**"),
+    "*x" + " ".repeat(4096) + "y*"
+  );
+});
+
 test("telegramMarkdownV2 rewrites pipe tables into phone-readable bullets", () => {
   assert.equal(
     telegramMarkdownV2("| Gate | Result |\n| --- | --- |\n| Lint | Pass |\n| Tests | Fail |"),

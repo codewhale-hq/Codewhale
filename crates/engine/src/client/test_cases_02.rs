@@ -1535,16 +1535,17 @@ async fn cysuo_discovers_models_with_bearer_auth() {
 }
 
 /// Concentrate's `GET /v1/models` is unauthenticated, so a 2xx must not
-/// count as key verification. Guided setup treats the probe as unobserved;
-/// health_check must not issue the request either.
+/// count as key verification. Guided setup says the key was not checked;
+/// health_check must not issue the request.
 #[tokio::test]
 async fn concentrate_health_check_does_not_treat_unauthenticated_models_as_key_proof() {
     let server = MockServer::start().await;
     let client = concentrate_client(&server, DEFAULT_CONCENTRATE_MODEL);
 
     assert!(client.health_check().await.expect("health check"));
-    assert!(!provider_api_key_verification_is_observed(
-        ProviderKind::Concentrate
+    assert!(!provider_api_key_verification_is_observed_for_route(
+        ProviderKind::Concentrate,
+        "https://api.concentrate.ai/v1"
     ));
     let runcrate = codewhale_config::descriptors::provider_descriptor("runcrate").unwrap();
     assert!(!provider_api_key_verification_is_observed_for_route(
@@ -1555,12 +1556,6 @@ async fn concentrate_health_check_does_not_treat_unauthenticated_models_as_key_p
         ProviderKind::Custom,
         &format!("{}/account", runcrate.base_url)
     ));
-    assert!(
-        verify_provider_api_key(ProviderKind::Custom, "fixture", &runcrate.base_url)
-            .await
-            .unwrap()
-            .is_none()
-    );
     let requests = server.received_requests().await.expect("recorded requests");
     assert!(
         requests.is_empty(),

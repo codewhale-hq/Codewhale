@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 pub mod base_preview;
+#[cfg(test)]
+mod handoff_tests;
 pub mod text;
 
 #[derive(Debug, Clone)]
@@ -84,22 +86,19 @@ impl Default for PromptSessionContext<'_> {
 /// it back on startup and prepends it to the system prompt so a fresh agent
 /// doesn't have to re-discover open blockers from scratch.
 pub const HANDOFF_RELATIVE_PATH: &str = ".codewhale/handoff.md";
-/// Legacy handoff path for reading from existing installs.
-const LEGACY_HANDOFF_RELATIVE_PATH: &str = ".deepseek/handoff.md";
 
-/// The relay artifact a new session reads: the primary path when a file
-/// exists there, otherwise the legacy fallback. Returns the file to read and
-/// its workspace-relative name, so every caller names the path actually read.
-pub fn resolve_handoff_path(workspace: &Path) -> (PathBuf, &'static str) {
-    let primary = workspace.join(HANDOFF_RELATIVE_PATH);
-    if primary.exists() {
-        (primary, HANDOFF_RELATIVE_PATH)
-    } else {
-        (
-            workspace.join(LEGACY_HANDOFF_RELATIVE_PATH),
-            LEGACY_HANDOFF_RELATIVE_PATH,
-        )
+/// Open the relay artifact a new session reads from the canonical
+/// `.codewhale/handoff.md`. A legacy `.deepseek/handoff.md` copy is migrated
+/// into the primary path first. Links below the workspace are refused.
+pub fn open_handoff_file(workspace: &Path) -> Option<(std::fs::File, &'static str)> {
+    use codewhale_util::{files::workspace_state_path, fs_confined::open_read};
+    let _ = codewhale_config::migrate_project_legacy_entry(workspace, "handoff.md");
+    let (root, primary) = workspace_state_path(workspace, Path::new("handoff.md"));
+    if primary.symlink_metadata().is_err() && !primary.parent().is_some_and(Path::is_symlink) {
+        return None;
     }
+    let file = open_read(&root, &primary).ok()?;
+    Some((file, HANDOFF_RELATIVE_PATH))
 }
 
 /// Per-file size cap for the workspace relay artifact (`/relay`, compaction).
@@ -109,10 +108,6 @@ pub fn resolve_handoff_path(workspace: &Path) -> (PathBuf, &'static str) {
 /// `[instruction_budget] policy = "refuse"` must not change how the relay is
 /// read.
 const RELAY_ARTIFACT_MAX_BYTES: usize = 3 * 1024;
-
-fn read_prompt_file_bounded(path: &Path, cap: usize) -> std::io::Result<(String, usize)> {
-    read_prompt_text_bounded(std::fs::File::open(path)?, cap)
-}
 
 /// Read at most `cap` bytes of a prompt file plus slack for the leading
 /// whitespace the renderers trim, so an oversized file is never read whole
@@ -434,11 +429,11 @@ impl From<&PathBuf> for InstructionSource {
 }
 
 /// Read the workspace-local relay artifact, if present, and format it as a
-/// system-prompt block. Returns `None` when the file is absent or empty so
+/// system-prompt block. Returns `None` when it is absent, refused or empty so
 /// callers can keep the default-uncluttered prompt for fresh workspaces.
 fn load_handoff_block(workspace: &Path) -> Option<String> {
-    let (path, shown) = resolve_handoff_path(workspace);
-    let (raw, full_len) = read_prompt_file_bounded(&path, RELAY_ARTIFACT_MAX_BYTES).ok()?;
+    let (file, shown) = open_handoff_file(workspace)?;
+    let (raw, full_len) = read_prompt_text_bounded(file, RELAY_ARTIFACT_MAX_BYTES).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -2469,7 +2464,7 @@ mod tests {
 
         assert!(!text.contains("workspace-skill"));
         assert!(!text.contains("configured-skill"));
-        assert!(text.contains("load_skill"));
+        assert!(!text.contains("load_skill"));
     }
 
     struct ScopedHome {
@@ -3252,10 +3247,9 @@ mod tests {
         assert!(prompt.contains(HANDOFF_BLOCK_MARKER));
         assert!(prompt.contains("Finish #32."));
         assert!(prompt.contains("write the basic version"));
-        // Only the legacy file exists, so the block must name it rather
-        // than send the model to a primary file that is not there.
-        assert!(prompt.contains("left a relay artifact at `.deepseek/handoff.md`"));
-        assert!(!prompt.contains("left a relay artifact at `.codewhale/handoff.md`"));
+        assert!(workspace.join(".codewhale").join("handoff.md").is_file());
+        assert!(prompt.contains("left a relay artifact at `.codewhale/handoff.md`"));
+        assert!(!prompt.contains("left a relay artifact at `.deepseek/handoff.md`"));
     }
 
     #[test]
@@ -3890,7 +3884,7 @@ mod tests {
 
     #[test]
     fn system_prompt_with_handoff_file_is_byte_stable_when_file_is_unchanged() {
-        // If `.deepseek/handoff.md` hasn't moved between two builds, the
+        // If `.codewhale/handoff.md` hasn't moved between two builds, the
         // rendered prompt must produce identical bytes. The relay block
         // lands below the static boundary in
         // `system_prompt_for_mode_with_context_and_skills`.

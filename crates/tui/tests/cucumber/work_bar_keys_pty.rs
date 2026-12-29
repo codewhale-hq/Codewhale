@@ -31,8 +31,7 @@ fn work_bar_opens_from_launch_with_legacy_and_enhanced_keys() {
             .size(rows, cols)
             .spawn()
             .expect("start TUI");
-        tui.wait_for_text("New session", Duration::from_secs(15))
-            .unwrap();
+        super::launch_card_pty::wait_for_home(&mut tui);
         tui.wait_for_idle(Duration::from_millis(250), Duration::from_secs(5))
             .unwrap();
 

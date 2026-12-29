@@ -19,7 +19,7 @@ use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -47,9 +47,15 @@ use windows::core::PCWSTR;
 #[cfg(not(target_env = "ohos"))]
 use portable_pty::{PtySize, native_pty_system};
 
+mod activity;
 mod git_reads;
 mod guidance;
+mod manager_debug;
 mod output;
+mod runner;
+
+pub use output::{running_sandbox_notice, sandbox_notices_in};
+pub use runner::{SandboxedCommand, error_with_notice, sandboxed_runner_command};
 
 use super::shell_output::{
     kill_outcome_note, output_phase_hint, summarize_output, truncate_with_meta,
@@ -1559,6 +1565,7 @@ pub struct BackgroundShell {
     wait_failed: bool,
     terminal_exit_confirmed: bool,
     hold: Option<JobHoldState>,
+    activity: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -1714,6 +1721,7 @@ impl BackgroundShell {
 
     /// Check if the process has completed and update status
     fn poll(&mut self) -> bool {
+        let was_running = self.status == ShellStatus::Running;
         self.refresh_output_activity();
         if self.status != ShellStatus::Running {
             if self.has_unsettled_child()
@@ -1744,7 +1752,7 @@ impl BackgroundShell {
                     };
                     self.heavy_permit.take();
                     self.finish_child();
-                    self.scratch.take();
+                    self.finish_sandbox();
                     true
                 }
                 Ok(None) => false, // Still running
@@ -1753,7 +1761,7 @@ impl BackgroundShell {
                     self.wait_failed = true;
                     self.heavy_permit.take();
                     self.finish_child();
-                    self.scratch.take();
+                    self.finish_sandbox();
                     true
                 }
             }
@@ -1766,6 +1774,7 @@ impl BackgroundShell {
         }
         self.mark_finished();
         self.publish_lifecycle_best_effort();
+        self.note_status_transition(was_running);
         completed
     }
 
@@ -2053,6 +2062,7 @@ impl BackgroundShell {
         if self.poll() && self.status != ShellStatus::Running {
             return Ok(());
         }
+        let was_running = self.status == ShellStatus::Running;
         #[cfg(unix)]
         if self.ownership == ShellOwnership::PersistPending
             && let Some(process_group_id) = self.child.as_ref().and_then(ShellChild::process_id)
@@ -2092,10 +2102,11 @@ impl BackgroundShell {
             }
         }
         self.status = ShellStatus::Killed;
+        self.note_status_transition(was_running);
         self.mark_finished();
         self.heavy_permit.take();
         self.finish_child();
-        self.scratch.take();
+        self.finish_sandbox();
         self.publish_lifecycle_best_effort();
         Ok(())
     }
@@ -2556,6 +2567,7 @@ pub fn inherited_interactive_terminal_refusal() -> Option<&'static str> {
 pub struct ShellManager {
     processes: HashMap<String, BackgroundShell>,
     stale_jobs: HashMap<String, ShellJobSnapshot>,
+    job_activity: Arc<AtomicU64>,
     receipt_pins: HashSet<String>,
     receipt_witnesses: HashMap<String, ShellReceiptWitness>,
     default_workspace: PathBuf,
@@ -2568,25 +2580,6 @@ pub struct ShellManager {
     /// (`None` = process temp dir). Overridable so tests can fault-inject a
     /// missing/unwritable spill location.
     output_spill_dir: Option<PathBuf>,
-}
-
-impl std::fmt::Debug for ShellManager {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShellManager")
-            .field("processes", &self.processes.len())
-            .field("stale_jobs", &self.stale_jobs.len())
-            .field("default_workspace", &self.default_workspace)
-            .field("sandbox_policy", &self.sandbox_policy)
-            .field(
-                "active_waits",
-                &self
-                    .active_waits
-                    .iter()
-                    .filter(|(_, wait)| wait.strong_count() > 0)
-                    .count(),
-            )
-            .finish()
-    }
 }
 
 impl ShellManager {
@@ -2631,6 +2624,7 @@ impl ShellManager {
         Self {
             processes: HashMap::new(),
             stale_jobs: HashMap::new(),
+            job_activity: Arc::new(AtomicU64::new(0)),
             receipt_pins: HashSet::new(),
             receipt_witnesses: HashMap::new(),
             default_workspace: workspace,
@@ -2662,6 +2656,7 @@ impl ShellManager {
             .and_then(|age| finished_at_utc.checked_sub_signed(age))
             .unwrap_or(finished_at_utc);
         let id = id.into();
+        self.note_job_started();
         self.processes.insert(
             id.clone(),
             BackgroundShell {
@@ -2716,6 +2711,7 @@ impl ShellManager {
                 wait_failed: false,
                 terminal_exit_confirmed: false,
                 hold: None,
+                activity: Arc::clone(&self.job_activity),
             },
         );
     }
@@ -2742,9 +2738,9 @@ impl ShellManager {
         self.sandbox_manager.tool_launcher_active()
     }
 
-    /// Move the fallback working directory. Callers that pass an explicit
-    /// `working_dir` are unaffected; this only keeps `None` honest when a
-    /// thread's workspace changes while its jobs are still tracked here.
+    /// Move the session's workspace: the fallback working directory, and a
+    /// folder whose sandbox rules every command keeps. Called when a thread's
+    /// workspace changes while its jobs are still tracked here.
     pub fn set_default_workspace(&mut self, workspace: PathBuf) {
         self.default_workspace = workspace;
     }
@@ -2780,8 +2776,10 @@ impl ShellManager {
         policy_override: Option<ExecutionSandboxPolicy>,
     ) -> ExecEnv {
         let policy = policy_override.unwrap_or_else(|| self.sandbox_policy.clone());
-        let spec =
-            CommandSpec::program(program, args, cwd.to_path_buf(), timeout).with_policy(policy);
+        let spec = CommandSpec::program(program, args, cwd.to_path_buf(), timeout)
+            .with_workspace_root(project.to_path_buf())
+            .with_session_root(self.default_workspace.clone())
+            .with_policy(policy);
         let mut exec_env = self.sandbox_manager.prepare(&spec);
         exec_env.env.insert(
             AGENT_PROJECT_ENV.to_string(),
@@ -2804,6 +2802,7 @@ impl ShellManager {
             cwd.to_path_buf(),
             Duration::from_millis(timeout_ms.clamp(1_000, 600_000)),
         )
+        .with_workspace_root(self.default_workspace.clone())
         .with_policy(policy.clone())
         .with_env(env.clone());
         let prepared = self
@@ -3010,7 +3009,7 @@ impl ShellManager {
         origin_tool_call_id: Option<String>,
         origin_turn_id: Option<String>,
         work_lifecycle: Option<ShellWorkLifecycle>,
-        readonly_workspace: Option<&std::path::Path>,
+        workspace: Option<&Path>,
         persist_pending: bool,
         timeout_bounds_ms: (u64, u64),
     ) -> Result<ShellResult> {
@@ -3018,6 +3017,7 @@ impl ShellManager {
             command,
             program_args,
             None,
+            workspace,
             working_dir,
             timeout_ms,
             background,
@@ -3030,10 +3030,7 @@ impl ShellManager {
             origin_tool_call_id,
             origin_turn_id,
             work_lifecycle,
-            readonly_workspace.map_or(
-                ReadonlyCommandHardening::None,
-                ReadonlyCommandHardening::StrictReadOnly,
-            ),
+            ReadonlyCommandHardening::None,
             persist_pending,
             timeout_bounds_ms,
         )
@@ -3045,6 +3042,7 @@ impl ShellManager {
         command: &str,
         program_args: Option<(&str, &[String])>,
         skill_witness: Option<super::skill::script::LaunchWitness>,
+        workspace: Option<&Path>,
         working_dir: Option<&str>,
         timeout_ms: u64,
         background: bool,
@@ -3142,7 +3140,11 @@ impl ShellManager {
                 }
             }
         };
-        let spec = spec.with_policy(policy).with_env(extra_env);
+        let spec = spec
+            .with_workspace_root(workspace.unwrap_or(&self.default_workspace).to_path_buf())
+            .with_session_root(self.default_workspace.clone())
+            .with_policy(policy)
+            .with_env(extra_env);
         let spec = if matches!(spec.sandbox_policy, ExecutionSandboxPolicy::ReadOnly { .. }) {
             spec.with_private_tmp()
         } else {
@@ -3200,7 +3202,9 @@ impl ShellManager {
                     "TTY mode requires background execution (set background: true)."
                 ));
             }
-            Self::execute_sync_sandboxed(command, &work_dir, timeout_ms, stdin_data, &exec_env)
+            let result =
+                Self::execute_sync_sandboxed(command, &work_dir, timeout_ms, stdin_data, &exec_env);
+            output::with_sandbox_notices(result, &mut exec_env)
         }
     }
 
@@ -3208,6 +3212,7 @@ impl ShellManager {
     pub fn execute_interactive_with_policy_env(
         &mut self,
         command: &str,
+        workspace: Option<&Path>,
         working_dir: Option<&str>,
         timeout_ms: u64,
         policy_override: Option<ExecutionSandboxPolicy>,
@@ -3233,9 +3238,11 @@ impl ShellManager {
         let policy = policy_override.unwrap_or_else(|| self.sandbox_policy.clone());
 
         let spec = CommandSpec::shell(command, work_dir.clone(), Duration::from_millis(timeout_ms))
+            .with_workspace_root(workspace.unwrap_or(&self.default_workspace).to_path_buf())
+            .with_session_root(self.default_workspace.clone())
             .with_policy(policy)
             .with_env(extra_env);
-        let exec_env = self
+        let mut exec_env = self
             .sandbox_manager
             .try_prepare(&spec)
             .map_err(anyhow::Error::msg)?;
@@ -3243,7 +3250,8 @@ impl ShellManager {
             require_native_readonly_execution(&exec_env)?;
         }
 
-        Self::execute_interactive_sandboxed(command, &work_dir, timeout_ms, &exec_env)
+        let result = Self::execute_interactive_sandboxed(command, &work_dir, timeout_ms, &exec_env);
+        output::with_sandbox_notices(result, &mut exec_env)
     }
 
     /// Execute command synchronously with timeout (sandboxed).
@@ -3792,6 +3800,7 @@ impl ShellManager {
             wait_failed: false,
             terminal_exit_confirmed: false,
             hold: None,
+            activity: Arc::clone(&self.job_activity),
         };
 
         #[cfg(unix)]
@@ -3815,6 +3824,7 @@ impl ShellManager {
         // now must not kill a command that already started (#6435).
         bg_shell.publish_lifecycle_best_effort();
 
+        self.note_job_started();
         self.processes.insert(task_id.clone(), bg_shell);
         spawn_guard.disarm();
         // Evict here, not only from `list_jobs()`: retention must not depend on
@@ -4922,7 +4932,10 @@ use serde_json::json;
 /// The TOML execpolicy file lives in the user config home; the rule engine
 /// itself is `codewhale_execpolicy::toml_rules`.
 fn default_execpolicy_path() -> Option<std::path::PathBuf> {
-    codewhale_paths::user_home().map(|home| home.join(".deepseek").join("execpolicy.toml"))
+    codewhale_paths::codewhale_home()
+        .ok()
+        .flatten()
+        .map(|home| home.join("execpolicy.toml"))
 }
 
 fn load_default_policy() -> anyhow::Result<Option<ExecPolicyConfig>> {
@@ -5543,60 +5556,6 @@ fn is_native_readonly_sandbox(sandbox_type: SandboxType) -> bool {
         SandboxType::LinuxBubblewrap => true,
         _ => false,
     }
-}
-
-/// Build the child for a tool that runs workspace code outside `exec_shell`
-/// (gate commands, the cargo test runner). It gets exactly the confinement a
-/// shell command gets in this session: the same policy, the same OS sandbox
-/// wrapper, and the sanitized child environment. Callers keep their own
-/// process-tree containment, timeout and cancellation.
-///
-/// Known limitations: where the platform has no enforcing sandbox configured
-/// (Linux without bubblewrap, Windows) a workspace-write policy runs
-/// unsandboxed, as it does for `exec_shell`; a read-only policy refuses there.
-/// A session whose commands run in an external sandbox backend cannot run
-/// these local children at all.
-pub fn sandboxed_runner_command(
-    context: &crate::tools::spec::ToolContext,
-    program: &str,
-    args: Vec<String>,
-    cwd: &Path,
-    timeout: Duration,
-) -> std::result::Result<tokio::process::Command, crate::tools::spec::ToolError> {
-    use crate::tools::spec::ToolError;
-    if context.sandbox_backend.is_some() {
-        return Err(ToolError::not_available(
-            "this tool starts a local process, and this session runs commands in an external sandbox; run the command through the shell tool instead",
-        ));
-    }
-    let exec_env = context
-        .shell_manager
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .prepare_runner(
-            program,
-            args,
-            cwd,
-            &context.workspace,
-            timeout,
-            context.elevated_sandbox_policy.clone(),
-        );
-    if matches!(exec_env.policy, ExecutionSandboxPolicy::ReadOnly { .. }) {
-        require_native_readonly_execution(&exec_env)
-            .map_err(|error| ToolError::permission_denied(error.to_string()))?;
-    }
-    let mut cmd = tokio::process::Command::new(exec_env.program());
-    codewhale_util::utils::suppress_tokio_console_window(&mut cmd);
-    cmd.args(exec_env.args())
-        .current_dir(&exec_env.cwd)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    // Workspace code never inherits parent credentials.
-    codewhale_runtime::child_env::apply_to_tokio_command(
-        &mut cmd,
-        codewhale_runtime::child_env::string_map_env(&exec_env.env),
-    );
-    Ok(cmd)
 }
 
 fn require_native_readonly_execution(exec_env: &ExecEnv) -> Result<()> {
@@ -6262,6 +6221,7 @@ async fn execute_foreground_via_background(
             command,
             script_launch.map(|script| (script.program.as_str(), script.args.as_slice())),
             script_launch.map(|script| script.witness.clone()),
+            Some(&context.workspace),
             working_dir.as_deref(),
             spawn_timeout_ms,
             true,
@@ -7995,6 +7955,7 @@ impl ToolSpec for BashTool {
             let work_lifecycle = spawn_guard.lifecycle.clone();
             let result = manager.execute_interactive_with_policy_env(
                 git_read_script.as_deref().unwrap_or(command),
+                Some(&context.workspace),
                 working_dir.as_deref(),
                 timeout_value_ms,
                 policy_override,
@@ -8027,6 +7988,7 @@ impl ToolSpec for BashTool {
                 command,
                 None,
                 None,
+                Some(&context.workspace),
                 working_dir.as_deref(),
                 timeout_value_ms,
                 true,
@@ -9254,6 +9216,10 @@ mod enforced_readonly_tests;
 mod git_config_hardening_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "shell/tests/workspace_rules.rs"]
+mod workspace_rules_tests;
 
 pub fn foreground_command_requests_detach(command: &str) -> bool {
     let mut single_quoted = false;

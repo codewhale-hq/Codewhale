@@ -35,6 +35,13 @@ use std::sync::{Arc, Mutex};
 
 use codewhale_paths::codewhale_home_is_explicit;
 
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(target_env = "musl")
+))]
+use keyring_core as keyring;
+
 const MAX_SECRETS_FILE_BYTES: u64 = 4 * 1024 * 1024;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -168,6 +175,23 @@ impl Default for DefaultKeyringStore {
 }
 
 impl DefaultKeyringStore {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn system_entry(&self, key: &str) -> keyring::Result<keyring::Entry> {
+        keyring::Entry::new(&self.service, key)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        not(target_env = "ohos"),
+        not(target_env = "musl")
+    ))]
+    fn system_entry(&self, key: &str) -> keyring::Result<keyring::Entry> {
+        use keyring::api::CredentialStoreApi;
+
+        let modifiers = HashMap::from([("target", "default")]);
+        dbus_secret_service_keyring_store::Store::new()?.build(&self.service, key, Some(&modifiers))
+    }
+
     /// Build a new store with the given service name.
     #[must_use]
     pub fn new(service: impl Into<String>) -> Self {
@@ -199,7 +223,8 @@ impl DefaultKeyringStore {
             )
         ))]
         {
-            let entry = keyring::Entry::new(&self.service, "__probe__")
+            let entry = self
+                .system_entry("__probe__")
                 .map_err(|err| SecretsError::Keyring(err.to_string()))?;
             match entry.get_password() {
                 Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -240,7 +265,8 @@ impl DefaultKeyringStore {
             )
         ))]
         {
-            let entry = keyring::Entry::new(&self.service, key)
+            let entry = self
+                .system_entry(key)
                 .map_err(|err| SecretsError::Keyring(err.to_string()))?;
             match entry.get_password() {
                 Ok(value) => Ok(Some(value)),
@@ -274,7 +300,8 @@ impl DefaultKeyringStore {
             )
         ))]
         {
-            let entry = keyring::Entry::new(&self.service, key)
+            let entry = self
+                .system_entry(key)
                 .map_err(|err| SecretsError::Keyring(err.to_string()))?;
             entry
                 .set_password(value)
@@ -306,7 +333,8 @@ impl DefaultKeyringStore {
             )
         ))]
         {
-            let entry = keyring::Entry::new(&self.service, key)
+            let entry = self
+                .system_entry(key)
                 .map_err(|err| SecretsError::Keyring(err.to_string()))?;
             match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -1244,6 +1272,16 @@ impl Secrets {
                 Self::read_only_empty_store()
             }
         }
+    }
+
+    /// Read another Codewhale folder's saved keys without any write capability.
+    #[must_use]
+    pub fn borrowed_file_read_only(codewhale_home: &Path) -> Self {
+        if !codewhale_home.is_absolute() {
+            return Self::read_only_empty_store();
+        }
+        let path = codewhale_home.join("secrets").join("secrets.json");
+        Self::new(Arc::new(ReadOnlyFileKeyringStore::new(path, None)))
     }
 
     /// Construct the file-backed default backend directly.

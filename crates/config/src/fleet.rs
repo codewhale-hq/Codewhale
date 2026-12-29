@@ -5,14 +5,11 @@ use std::collections::BTreeMap;
 /// and `docs/FLEET.md` for documentation.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FleetConfigToml {
-    /// User-defined and built-in role presets.
-    ///
-    /// Each role defines default tool profiles, capabilities, and execution
-    /// requests that task specs can reference by name. Built-in roles
-    /// (`smoke-runner`, `reviewer`, `builder`, `read-only`) are always
-    /// available; user-defined roles in config override or extend them.
-    #[serde(default)]
-    pub roles: BTreeMap<String, FleetRolePreset>,
+    /// Retired role presets. Nothing reads them; the table is kept so existing
+    /// config files still load and keep their contents on save. Custom roles
+    /// belong in `profiles`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, toml::Value>,
     /// Fleet profile vocabulary (#3167). Profiles group role semantics,
     /// loadout hints, route identity, and delegation bounds. Runtime authority
     /// is intentionally not a profile property.
@@ -392,93 +389,28 @@ pub struct FleetDelegationHints {
     pub max_concurrency: Option<usize>,
 }
 
-/// A named role preset that bundles common worker settings.
-///
-/// Task specs reference a role name (e.g. `"role": "reviewer"`), and the
-/// fleet manager fills in any missing fields from the preset. User-defined
-/// roles in `[fleet.roles]` override built-in defaults with the same name.
-///
-/// Token budgets and tool-call limits are task-level decisions — they don't
-/// belong on role presets. Use `timeout_seconds` as the safety bound.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FleetRolePreset {
-    /// Short description of what this role is for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Default tool profile (`"read-only"`, `"read-write"`, or `"custom"`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_profile: Option<String>,
-    /// Default set of tool names available to this role.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<String>,
-    /// Default capability tags (e.g. `"rust"`, `"git"`, `"gh"`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
-    /// Default timeout in seconds for tasks using this role.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_seconds: Option<u64>,
-}
+#[cfg(test)]
+mod tests {
+    use crate::ConfigToml;
 
-impl FleetConfigToml {
-    /// Resolve a role preset by name. Checks user-defined roles first,
-    /// then falls back to built-in role defaults.
-    #[must_use]
-    pub fn resolve_role(&self, name: &str) -> Option<FleetRolePreset> {
-        self.roles
-            .get(name)
-            .cloned()
-            .or_else(|| built_in_role_presets().get(name).cloned())
+    /// `[fleet.roles]` presets are retired, but a config that has them must
+    /// load and keep them when it is written back.
+    #[test]
+    fn retired_fleet_roles_load_and_survive_a_round_trip() {
+        let config: ConfigToml = toml::from_str(
+            r#"
+[fleet.roles.auditor]
+description = "Audits changes"
+tool_profile = "read-only"
+tools = ["rg"]
+timeout_seconds = 900
+"#,
+        )
+        .expect("retired fleet roles must still parse");
+        let saved = toml::to_string(&config).expect("serialize config");
+        let saved: toml::Value = toml::from_str(&saved).expect("reparse");
+        let auditor = &saved["fleet"]["roles"]["auditor"];
+        assert_eq!(auditor["tool_profile"].as_str(), Some("read-only"));
+        assert_eq!(auditor["timeout_seconds"].as_integer(), Some(900));
     }
-}
-
-/// Built-in role presets that are always available without config.
-#[must_use]
-pub fn built_in_role_presets() -> BTreeMap<String, FleetRolePreset> {
-    [
-        (
-            "smoke-runner".to_string(),
-            FleetRolePreset {
-                description: Some("Lightweight read-only smoke check worker".to_string()),
-                tool_profile: Some("read-only".to_string()),
-                tools: vec![],
-                capabilities: vec![],
-                timeout_seconds: Some(300),
-            },
-        ),
-        (
-            "reviewer".to_string(),
-            FleetRolePreset {
-                description: Some("Read-only code and documentation review".to_string()),
-                tool_profile: Some("read-only".to_string()),
-                tools: vec![],
-                capabilities: vec![],
-                timeout_seconds: Some(600),
-            },
-        ),
-        (
-            "builder".to_string(),
-            FleetRolePreset {
-                description: Some(
-                    "Read-write builder with compilation and test access".to_string(),
-                ),
-                tool_profile: Some("read-write".to_string()),
-                tools: vec![],
-                capabilities: vec![],
-                timeout_seconds: Some(1800),
-            },
-        ),
-        (
-            "read-only".to_string(),
-            FleetRolePreset {
-                description: Some(
-                    "Minimal read-only observer with no writes or secrets".to_string(),
-                ),
-                tool_profile: Some("read-only".to_string()),
-                tools: vec![],
-                capabilities: vec![],
-                timeout_seconds: Some(300),
-            },
-        ),
-    ]
-    .into()
 }

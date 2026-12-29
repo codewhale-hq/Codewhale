@@ -31,7 +31,9 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::views::rounded::{render_rounded_footer, render_rounded_surface};
+use crate::tui::views::rounded::{
+    render_rounded_footer, render_rounded_surface, rounded_surface_title_width,
+};
 use crate::tui::views::{
     ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, action_footer_lines,
     render_panel_scroll_rail,
@@ -650,10 +652,18 @@ impl PagerPage {
     }
 }
 
+fn details_title(title: &str, locale: Locale) -> String {
+    format!(
+        "{title} · {}",
+        tr(locale, MessageId::CmdPluginPageDetailsTitle)
+    )
+}
+
 pub struct PagerView {
     locale: Locale,
     pages: Vec<PagerPage>,
     page_index: usize,
+    names_other_page: bool,
     /// First visible row. A cell because a resize re-wraps the rows during
     /// render, which remaps it to keep the same source line on top.
     scroll: Cell<usize>,
@@ -691,6 +701,7 @@ impl PagerView {
             pages,
             locale: Locale::En,
             page_index,
+            names_other_page: false,
             scroll: Cell::new(0),
             search_input: String::new(),
             search_index: Cell::new(0),
@@ -920,6 +931,41 @@ impl PagerView {
                     action: crate::tui::views::CommandPaletteAction::ExecuteCommand { command },
                 },
             );
+        view.locale = locale;
+        view
+    }
+
+    pub(crate) fn command_review_pages(
+        title: String,
+        text: &str,
+        details: Option<&str>,
+        width: u16,
+        command: String,
+        locale: Locale,
+    ) -> Self {
+        let details_page = details.map(|details| {
+            PagerPage::from_text(details_title(&title, locale), details, width)
+                .with_copy_text(command.clone())
+        });
+        let mut view = Self::command_review(title, text, width, command, locale);
+        view.names_other_page = details_page.is_some();
+        view.pages.extend(details_page);
+        view
+    }
+
+    pub(crate) fn overview_pages(
+        title: String,
+        overview: &str,
+        details: &str,
+        width: u16,
+        locale: Locale,
+    ) -> Self {
+        let details_page = PagerPage::from_text(details_title(&title, locale), details, width);
+        let mut view = Self::from_pages(
+            vec![PagerPage::from_text(title, overview, width), details_page],
+            0,
+        );
+        view.names_other_page = true;
         view.locale = locale;
         view
     }
@@ -1534,11 +1580,11 @@ impl ModalView for PagerView {
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let page = self.current_page();
         let title = if self.pages.len() > 1 {
-            format!(
-                "{} · {}/{} · ←/→",
-                page.title,
-                self.page_index + 1,
-                self.pages.len()
+            codewhale_tui_kit::ui_text::semantic_truncate_with_affixes(
+                "",
+                &page.title,
+                &format!(" · {}/{} · ←/→", self.page_index + 1, self.pages.len()),
+                rounded_surface_title_width(area),
             )
         } else {
             page.title.clone()
@@ -1574,6 +1620,14 @@ impl ModalView for PagerView {
                 "Ctrl+Home/End",
                 tr(self.locale, MessageId::PagerActionFirstLastBytes),
             ));
+        }
+        if self.names_other_page {
+            let (key, label) = if self.page_index == 0 {
+                ("→", MessageId::CmdPluginPageDetailsTitle)
+            } else {
+                ("←", MessageId::CmdPluginPageWhatItDoes)
+            };
+            hints.insert(0, ActionHint::new(key, tr(self.locale, label)));
         }
         if page.export_markdown.is_some() {
             hints.push(ActionHint::new(
@@ -2073,6 +2127,136 @@ mod tests {
             };
             assert_eq!(actual, command);
         }
+    }
+
+    #[test]
+    fn both_review_pages_copy_and_confirm_the_same_command() {
+        let command = format!(
+            "/plugin trust fixture {}.{}",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        for locale in Locale::shipped_complete() {
+            for width in [40, 60, 80] {
+                for on_details in [false, true] {
+                    let mut pager = PagerView::command_review_pages(
+                        "Fixture".to_string(),
+                        "What it can access",
+                        Some("Content hash: aaaa"),
+                        width - 2,
+                        command.clone(),
+                        *locale,
+                    );
+                    assert_eq!(pager.pages.len(), 2);
+                    assert!(matches!(
+                        pager.handle_key(key(KeyCode::Char('y'))),
+                        ViewAction::None
+                    ));
+                    if on_details {
+                        let _ = pager.handle_key(key(KeyCode::Right));
+                        assert!(pager.body_text().contains("Content hash"));
+                    } else {
+                        assert!(pager.body_text().contains("What it can access"));
+                    }
+                    let area = Rect::new(0, 0, width, 12);
+                    let mut buffer = Buffer::empty(area);
+                    pager.render(area, &mut buffer);
+                    assert!(pager.action_area.get().is_some(), "{}", locale.tag());
+                    let ViewAction::Emit(ViewEvent::CopyToClipboard { text, .. }) =
+                        pager.handle_key(key(KeyCode::Char('c')))
+                    else {
+                        panic!("copy exposes the pinned command");
+                    };
+                    assert_eq!(text, command);
+                    let ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
+                        action:
+                            crate::tui::views::CommandPaletteAction::ExecuteCommand { command: actual },
+                    }) = pager.handle_key(key(KeyCode::Char('y')))
+                    else {
+                        panic!("the second press confirms the reviewed command");
+                    };
+                    assert_eq!(actual, command);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_review_names_the_other_page_and_its_key() {
+        let compact = |text: &str| {
+            text.chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>()
+        };
+        for locale in Locale::shipped_complete() {
+            for title in [
+                "BTW Side Questions (DSH)",
+                "Web Artifacts Builder",
+                "插件审查工具与市场浏览器扩展包",
+            ] {
+                let mut review = PagerView::command_review_pages(
+                    title.to_string(),
+                    "What it can access",
+                    Some("Content hash: aaaa"),
+                    38,
+                    "/plugin trust fixture token".to_string(),
+                    *locale,
+                );
+                let mut shown = PagerView::overview_pages(
+                    title.to_string(),
+                    "What it can access",
+                    "Content hash: aaaa",
+                    38,
+                    *locale,
+                );
+                for pager in [&mut review, &mut shown] {
+                    for (page, key_code, arrow, label) in [
+                        (
+                            "1/2",
+                            KeyCode::Right,
+                            "→",
+                            MessageId::CmdPluginPageDetailsTitle,
+                        ),
+                        (
+                            "2/2",
+                            KeyCode::Left,
+                            "←",
+                            MessageId::CmdPluginPageWhatItDoes,
+                        ),
+                    ] {
+                        let screen = render_screen(pager, 40, 12);
+                        let title_row = screen.lines().next().unwrap_or_default();
+                        assert!(
+                            title_row.contains(&format!("{page} · ←/→")),
+                            "{}: {screen}",
+                            locale.tag()
+                        );
+                        let hint = compact(&format!("{arrow} {}", tr(*locale, label)));
+                        assert!(
+                            compact(&screen).contains(&hint),
+                            "{}: {screen}",
+                            locale.tag()
+                        );
+                        let _ = pager.handle_key(key(key_code));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plugin_pages_carry_no_confirmation() {
+        let mut pager = PagerView::overview_pages(
+            "Fixture".to_string(),
+            "What it does",
+            "Content hash: aaaa",
+            78,
+            Locale::En,
+        );
+        assert!(pager.destructive_action.is_none());
+        assert!(pager.body_text().contains("What it does"));
+        let _ = pager.handle_key(key(KeyCode::Right));
+        assert!(pager.body_text().contains("Content hash"));
     }
 
     /// Drive a render once so `last_visible_height` is populated and paging

@@ -35,9 +35,8 @@ describe("rollupDaily", () => {
 
   it("backfills in chunks and writes each one, so a failing later chunk keeps the earlier days", async () => {
     const db = new FakeD1();
-    let calls = 0;
     const runner = fakeRunner((sql) => {
-      if (++calls > 10 * 2) throw new Error("boom");
+      if (sql.includes("2026-08-21T00:00:00Z' AND timestamp <")) throw new Error("boom");
       return answer(sql);
     }).runner;
     await expect(rollupDaily(runner, db, new Date("2026-11-12T02:17:00Z"))).rejects.toThrow("boom");
@@ -50,4 +49,22 @@ describe("rollupDaily", () => {
     expect(result.rows).toBe(0);
     expect(db.rows.size).toBe(0);
   });
+});
+
+it("does not skip missing legacy days after old rollups or a failed legacy chunk", async () => {
+  const db = new FakeD1();
+  db.rows.set("old", { day: "2026-11-11", metric: "sessions", dim: "all", key: "all", value: 90 });
+  const now = new Date("2026-11-12T02:17:00Z");
+  const runner = (fail: boolean) => fakeRunner((sql) => {
+    const day = sql.match(/timestamp >= '(\d{4}-\d\d-\d\d)/)?.[1];
+    if (!sql.includes("AS ids, ") || !sql.includes("AS starts")) return [];
+    if (day === "2026-08-21" && fail) throw new Error("missing legacy chunk");
+    return [{ day, ids: "100", starts: "200" }];
+  });
+  await expect(rollupDaily(runner(true).runner, db, now)).rejects.toThrow("missing legacy chunk");
+  expect(db.rows.has("2026-08-14|legacy_all_starts|all|all")).toBe(true);
+  expect(db.rows.has("2026-08-21|legacy_all_starts|all|all")).toBe(false);
+  const retry = await rollupDaily(runner(false).runner, db, now);
+  expect(retry.from).toBe("2026-08-14");
+  expect(db.rows.get("2026-08-21|legacy_all_starts|all|all")?.value).toBe(200);
 });

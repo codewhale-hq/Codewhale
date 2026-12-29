@@ -579,6 +579,21 @@ impl Engine {
             },
         );
         messages.push(hypothetical_user_message);
+        let planned_goal_active = prompt_context
+            .goal_objective
+            .as_deref()
+            .is_some_and(|objective| !objective.trim().is_empty());
+        if let Some(guidance) = super::recorded_guidance::tool_guidance_message_for_surface(
+            self,
+            surface,
+            &surface.catalog,
+            &surface.active_names,
+            surface.mode,
+            &messages,
+            Some(planned_goal_active),
+        ) {
+            messages.push(guidance);
+        }
         messages.extend(Self::planned_session_role_message(
             self.session.session_role.as_ref(),
             &messages,
@@ -688,25 +703,15 @@ impl Engine {
                 prepared.with_route_id(route.identity.persisted_id().map(str::to_string))
             }
             Err(error) => {
-                let detail = super::turn_loop::preview_request_error_user_message(
-                    &self.config.locale_tag,
-                    &error,
-                );
                 // Route identity is read *off the prepared request*, so a
                 // preparation failure leaves the endpoint, wire model, and
                 // dialect unknown too. The tool surface survives: it was built
                 // before the body and does not depend on it.
                 return RequestManifest::build(ManifestDraft {
                     session,
-                    route: Availability::unavailable_with(
-                        UnavailableReason::RequestPreparationFailed,
-                        detail.clone(),
-                    ),
+                    route: preparation_failure(&self.config.locale_tag, &model, &error),
                     tools,
-                    body: Availability::unavailable_with(
-                        UnavailableReason::RequestPreparationFailed,
-                        detail,
-                    ),
+                    body: preparation_failure(&self.config.locale_tag, &model, &error),
                 });
             }
         };
@@ -940,6 +945,25 @@ impl Engine {
             effective_system_sha256: view.system_sha256.clone(),
         }
     }
+}
+
+fn preparation_failure<T>(locale_tag: &str, model: &str, error: &anyhow::Error) -> Availability<T> {
+    use crate::llm_client::tool_support::{KnownToolsUnsupported, lead_with_next_step};
+
+    let reason = UnavailableReason::RequestPreparationFailed;
+    let detail = super::turn_loop::preview_request_error_user_message(locale_tag, error);
+    if error.downcast_ref::<KnownToolsUnsupported>().is_none() {
+        return Availability::unavailable_with(reason, detail);
+    }
+    Availability::unavailable_with_translated(
+        reason,
+        lead_with_next_step(
+            detail,
+            error,
+            SafeLabel::catalog_model(model).as_str(),
+            codewhale_localization::resolve_locale(locale_tag),
+        ),
+    )
 }
 
 /// Typed billing facts for the planned route, from the same helper the footer

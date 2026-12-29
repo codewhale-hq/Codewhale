@@ -1576,6 +1576,7 @@ impl AutomationManager {
         };
 
         self.save_automation(&record)?;
+        codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Automations);
         self.emit_automation_event("automation.created", &record);
         Ok(record)
     }
@@ -3170,17 +3171,10 @@ fn bind_run_dispatch(
     if automation.execution_scope.is_none() {
         bail!("Automation execution ownership is unverified");
     }
-    let request = automation_task_request(automation);
-    let min_version = if request.disallowed_tools.is_empty() {
-        CURRENT_RUN_SCHEMA_VERSION
-    } else {
-        DENY_RULES_RUN_SCHEMA_VERSION
-    };
-    run.schema_version = run.schema_version.max(min_version);
     run.task_id = Some(crate::task_manager::TaskManager::new_task_id());
     run.dispatch = Some(AutomationDispatch {
         execution_scope: automation.execution_scope.clone(),
-        request,
+        request: automation_task_request(automation),
         task_data_dir: task_data_dir
             .canonicalize()
             .context("resolve task store before automation admission")?,
@@ -3192,6 +3186,8 @@ fn bind_run_dispatch(
             rrule: automation.rrule.clone(),
         }),
     });
+    let min_version = required_run_schema_version(run.dispatch.as_ref());
+    run.schema_version = run.schema_version.max(min_version);
     Ok(())
 }
 
@@ -3235,6 +3231,7 @@ async fn dispatch_bound_task(
 
 /// Caller owns dispatch.lock and has already persisted this exact binding.
 async fn enqueue_run_task(run: &mut AutomationRunRecord, tasks: &SharedTaskManager) {
+    let newly_bound = matches!(&run.dispatch, Some(d) if !d.accepted);
     let result = match (&mut run.dispatch, &run.task_id) {
         (Some(dispatch), Some(task_id)) => dispatch_bound_task(dispatch, task_id, tasks).await,
         _ => Err(anyhow::anyhow!(
@@ -3243,6 +3240,9 @@ async fn enqueue_run_task(run: &mut AutomationRunRecord, tasks: &SharedTaskManag
     };
     match result {
         Ok(task) => {
+            if newly_bound {
+                codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Automations);
+            }
             run.error = None;
             apply_task_status(run, &task);
         }
@@ -4011,21 +4011,14 @@ pub fn default_automations_dir() -> PathBuf {
     }
     // $CODEWHALE_HOME is a hard override of the base data directory
     // (docs/CONFIGURATION.md): when SET, automations live under it and we do
-    // NOT fall back to the legacy ~/.deepseek path — silent fallback would
-    // defeat the isolation the override promises. Check the env var directly
-    // (not codewhale_home()'s Ok/Err, which succeeds for the default home too).
+    // NOT read the legacy ~/.deepseek path — silent fallback would defeat the
+    // isolation the override promises. Check the env var directly (not
+    // codewhale_home()'s Ok/Err, which succeeds for the default home too).
     if let Some(home) = codewhale_paths::codewhale_home_override().ok().flatten() {
         return home.join("automations");
     }
     codewhale_paths::user_home()
-        .map(|home| {
-            let primary = home.join(".codewhale").join("automations");
-            let legacy = home.join(".deepseek").join("automations");
-            if primary.exists() || !legacy.exists() {
-                return primary;
-            }
-            legacy
-        })
+        .map(|home| home.join(".codewhale").join("automations"))
         .unwrap_or_else(|| PathBuf::from(".codewhale").join("automations"))
 }
 

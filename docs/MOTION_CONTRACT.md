@@ -1,7 +1,7 @@
 # Motion contract
 
 Central motion policy for the underwater TUI lives in
-`crates/tui/src/tui/motion/`.
+`crates/tui-support/src/motion/`.
 
 ## Modes
 

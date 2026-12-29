@@ -88,6 +88,30 @@ pub(crate) fn collect_pending_terminal_events(
     Ok(())
 }
 
+pub(crate) fn text_follows(
+    input: &TerminalInputPump,
+    pending: &mut VecDeque<ObservedTerminalEvent>,
+    until: Instant,
+) -> io::Result<bool> {
+    loop {
+        collect_pending_terminal_events(input, pending)?;
+        if pending.iter().any(|next| {
+            next.observed_at < until
+                && matches!(&next.event, Event::Key(key) if super::trust_step::is_text(key))
+        }) {
+            return Ok(true);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        if let Some(next) = input.recv_timeout(left)? {
+            observe_terminal_attention(&next.event);
+            pending.push_back(next);
+        }
+    }
+}
+
 fn observe_terminal_attention(event: &Event) {
     match event {
         Event::FocusGained => crate::tui::notifications::set_terminal_focused(true),

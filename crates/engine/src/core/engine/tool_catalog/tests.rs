@@ -132,6 +132,8 @@ fn first_turn_surface_is_stable_across_plan_work_and_operate() {
             "bash",
             "agent",
             "todo_write",
+            "task_shell_wait",
+            "retrieve_tool_result",
             "create_goal",
             "present",
             "load_skill"
@@ -148,6 +150,8 @@ fn first_turn_surface_is_stable_across_plan_work_and_operate() {
         "load_skill",
         "present",
         "read",
+        "retrieve_tool_result",
+        "task_shell_wait",
         "todo_write",
         "tool_search",
         "write",
@@ -172,6 +176,7 @@ fn first_turn_surface_is_stable_across_plan_work_and_operate() {
             "get_goal",
             "update_goal",
             "task_shell_wait",
+            "retrieve_tool_result",
             "present",
             "Git",
             "Run",
@@ -493,6 +498,8 @@ fn compact_surface_budget_defers_secondary_eager_tools_and_keeps_core_loop_eager
             "present",
             "list_dir",
             "file_search",
+            "task_shell_wait",
+            "retrieve_tool_result",
         ]
         .into_iter()
         .map(tool)
@@ -513,7 +520,14 @@ fn compact_surface_budget_defers_secondary_eager_tools_and_keeps_core_loop_eager
             "{name} should stay eager in Compact"
         );
     }
-    for name in ["create_goal", "present", "list_dir", "file_search"] {
+    for name in [
+        "create_goal",
+        "present",
+        "list_dir",
+        "file_search",
+        "task_shell_wait",
+        "retrieve_tool_result",
+    ] {
         assert_eq!(
             catalog
                 .iter()
@@ -1054,9 +1068,19 @@ fn activate_result_dependencies_skips_when_already_active_or_eager() {
 }
 
 #[test]
-fn task_shell_wait_defers_by_default_and_auto_activates_on_background_shell_job() {
+fn task_shell_wait_is_eager_by_default_and_auto_activates_when_compact_defers_it() {
+    let mut standard = vec![tool("bash"), tool("task_shell_wait")];
+    apply_native_tool_deferral(&mut standard, &HashSet::new());
+    assert_eq!(standard[0].defer_loading, Some(false));
+    assert_eq!(standard[1].defer_loading, Some(false));
+
     let mut catalog = vec![tool("bash"), tool("task_shell_wait")];
     apply_native_tool_deferral(&mut catalog, &HashSet::new());
+    super::apply_tool_surface_budget(
+        &mut catalog,
+        crate::model_profile::ToolSurfaceBudget::Compact,
+        &HashSet::new(),
+    );
     assert_eq!(catalog[0].defer_loading, Some(false));
     assert_eq!(catalog[1].defer_loading, Some(true));
 
@@ -1099,6 +1123,191 @@ fn task_shell_wait_defers_by_default_and_auto_activates_on_background_shell_job(
     .expect("exec_shell running task activates task_shell_wait");
     assert!(activated_exec);
     assert!(active_exec.contains("task_shell_wait"));
+}
+
+#[test]
+fn named_tool_allowlist_keeps_retrieval_deferred_unless_listed() {
+    let catalog = build_model_tool_catalog_with_surface(
+        ["read", "bash", "task_shell_wait", "retrieve_tool_result"]
+            .into_iter()
+            .map(tool)
+            .collect(),
+        Vec::new(),
+        AppMode::Agent,
+        &HashSet::new(),
+        crate::model_profile::ToolSurfaceBudget::Standard,
+    );
+    let policy = super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog.clone()),
+        AppMode::Agent,
+        &HashSet::new(),
+        false,
+        Some(vec!["read".to_string()]),
+        None,
+        None,
+        ToolMode::Direct,
+    );
+    let active = policy.active.expect("tools field");
+    assert_eq!(
+        active
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["read"]
+    );
+    assert!(
+        policy
+            .catalog
+            .iter()
+            .any(|tool| tool.name == "retrieve_tool_result" && tool.defer_loading == Some(true))
+    );
+
+    let named = super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog),
+        AppMode::Agent,
+        &HashSet::new(),
+        false,
+        Some(vec!["read".to_string(), "retrieve_tool_result".to_string()]),
+        None,
+        None,
+        ToolMode::Direct,
+    );
+    assert!(
+        named
+            .active
+            .expect("tools field")
+            .iter()
+            .any(|tool| tool.name == "retrieve_tool_result")
+    );
+}
+
+#[test]
+fn standard_surface_keeps_the_tool_list_after_background_shell_and_shortened_result() {
+    let mut catalog = vec![
+        tool("bash"),
+        tool("task_shell_wait"),
+        tool("retrieve_tool_result"),
+    ];
+    apply_native_tool_deferral(&mut catalog, &HashSet::new());
+    let mut active = initial_active_tools(&catalog);
+    let before =
+        serde_json::to_string(&super::active_tools_for_step(&catalog, &active)).expect("prefix");
+    let mut cache = ToolActivationCache::default();
+    let background = crate::tools::spec::ToolResult::success("Background task started")
+        .with_metadata(json!({"status": "Running", "backgrounded": true, "task_id": "shell_1"}));
+    assert!(
+        !super::activate_result_dependencies(
+            &catalog,
+            &mut active,
+            &mut cache,
+            &background,
+            &mut |_| panic!("eager task_shell_wait must not be measured or added"),
+        )
+        .expect("background shell is a no-op")
+    );
+    let shortened = crate::tools::spec::ToolResult::success("preview")
+        .with_metadata(json!({"evidence_available": true}));
+    assert!(
+        !super::activate_result_dependencies(
+            &catalog,
+            &mut active,
+            &mut cache,
+            &shortened,
+            &mut |_| panic!("eager retrieve_tool_result must not be measured or added"),
+        )
+        .expect("shortened result is a no-op")
+    );
+    assert_eq!(
+        serde_json::to_string(&super::active_tools_for_step(&catalog, &active)).expect("prefix"),
+        before
+    );
+}
+
+#[test]
+fn deferred_tool_baseline_is_measured_once_per_route_and_catalog() {
+    struct CountingMeasureClient {
+        calls: std::sync::atomic::AtomicUsize,
+        baseline_calls: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl crate::core::model_client::ModelClient for CountingMeasureClient {
+        fn provider_name(&self) -> &str {
+            "count-measure-7912"
+        }
+        fn model(&self) -> &str {
+            "count-measure-model-7912"
+        }
+        fn measure_outbound_tools(
+            &self,
+            request: codewhale_models::MessageRequest,
+        ) -> anyhow::Result<Option<crate::llm_client::ToolWireMeasurement>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let count = request.tools.as_ref().map_or(0, Vec::len);
+            if count == 1 {
+                self.baseline_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(Some(crate::llm_client::ToolWireMeasurement {
+                tool_schema_bytes: count * 100,
+                tool_schema_sha256: format!("{count}"),
+                tool_count: count,
+                omitted_tool_names: Vec::new(),
+                omitted_tool_count: 0,
+            }))
+        }
+        async fn create_message(
+            &self,
+            _request: codewhale_models::MessageRequest,
+        ) -> anyhow::Result<codewhale_models::MessageResponse> {
+            anyhow::bail!("measurement only")
+        }
+        async fn create_message_stream(
+            &self,
+            _request: codewhale_models::MessageRequest,
+        ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
+            anyhow::bail!("measurement only")
+        }
+        async fn health_check(&self) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+    }
+    let client = CountingMeasureClient {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        baseline_calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let mut deferred = tool("deferred_tool");
+    deferred.defer_loading = Some(true);
+    let catalog = vec![tool("read"), deferred];
+    let names = vec!["deferred_tool".to_string()];
+    let first = super::measure_deferred_tools(
+        &client,
+        "count-measure-model-7912",
+        None,
+        false,
+        &catalog,
+        &names,
+    )
+    .expect("first measurement");
+    let second = super::measure_deferred_tools(
+        &client,
+        "count-measure-model-7912",
+        None,
+        false,
+        &catalog,
+        &names,
+    )
+    .expect("second measurement");
+    assert_eq!(first.schema_bytes, Some(100));
+    assert_eq!(second.schema_bytes, Some(100));
+    assert_eq!(
+        client
+            .baseline_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(client.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -1368,4 +1577,401 @@ fn codemode_suggestions_suppress_unrelated_filler_matches_and_keep_real_typos() 
         super::suggest_tools_for_codemode(&catalog, "grep_file", 3),
         vec!["grep_files".to_string()]
     );
+}
+
+#[test]
+fn discovery_uses_live_examples_without_changing_the_pinned_head() {
+    use crate::tools::{
+        ToolContext, ToolRegistry, automation::AutomationTool, github::GithubTool,
+        terminal_session::TerminalRunTool, web_tool::WebTool,
+    };
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = ToolContext::new(dir.path());
+    context
+        .features
+        .enable(codewhale_runtime::features::Feature::ShellTool);
+    let mut registry = ToolRegistry::new(context);
+    registry.register(Arc::new(WebTool::new("Web")));
+    registry.register(Arc::new(GithubTool::new("github")));
+    registry.register(Arc::new(AutomationTool::new("automation")));
+    registry.register(Arc::new(TerminalRunTool));
+    let mut catalog = registry.to_api_tools_with_cache(true);
+    apply_native_tool_deferral(&mut catalog, &HashSet::new());
+    catalog.push(super::tool_search_tool());
+    let initial = initial_active_tools(&catalog);
+    let head = super::active_tools_for_step(&catalog, &initial);
+    let before = serde_json::to_vec(&head).unwrap();
+    assert_eq!(head.len(), 1);
+    for (query, name) in [
+        ("search the web", "Web"),
+        ("github issue", "github"),
+        ("schedule automation", "automation"),
+        ("terminal", "terminal_run"),
+    ] {
+        let mut cache = ToolActivationCache::default();
+        let mut active = initial.clone();
+        let result = super::execute_tool_search_measured_for_mode(
+            Some(&registry),
+            &json!({"query": query}),
+            &catalog,
+            AppMode::Agent,
+            &mut active,
+            &mut cache,
+            &mut |names| ToolActivationCache::test_measure(&catalog, names),
+        )
+        .unwrap();
+        let content: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        let detail = content["details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == name)
+            .unwrap_or_else(|| panic!("{query}: {content}"));
+        let definition = catalog.iter().find(|tool| tool.name == name).unwrap();
+        assert!(super::deferred_first_call_matches_schema(
+            definition,
+            &detail["example"]
+        ));
+        assert!(detail["estimated_schema_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(detail["surface"], "Work catalog");
+        assert!(detail["purpose"].is_string());
+        assert!(detail["capabilities"].is_array());
+        let spec = registry.get(name).unwrap();
+        assert_eq!(
+            detail["example_approval"],
+            format!("{:?}", spec.approval_requirement_for(&detail["example"]))
+        );
+        if name == "automation" {
+            assert_eq!(detail["default_approval"], "Required");
+            assert_eq!(detail["example_approval"], "Auto");
+        }
+        let after = super::active_tools_for_step(&catalog, &active);
+        assert_eq!(before, serde_json::to_vec(&after[..head.len()]).unwrap());
+        assert!(after.iter().any(|entry| entry.name == name));
+    }
+}
+
+#[test]
+fn discovery_explains_missing_tools_and_respects_the_mode_and_child_surface() {
+    use crate::tools::{ToolContext, ToolRegistry};
+    let mut catalog = vec![tool("read"), tool("terminal_run")];
+    catalog[1].defer_loading = Some(true);
+    let mut active = initial_active_tools(&catalog);
+    let mut cache = ToolActivationCache::default();
+    for (query, reason) in [
+        ("terminal", "Plan"),
+        ("mcp_missing", "/mcp"),
+        ("scratch", "scratch path"),
+    ] {
+        let result = super::execute_tool_search_measured_for_mode(
+            None,
+            &json!({"query":query}),
+            &catalog,
+            AppMode::Plan,
+            &mut active,
+            &mut cache,
+            &mut |names| ToolActivationCache::test_measure(&catalog, names),
+        )
+        .unwrap();
+        let content: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(content["tool_references"], json!([]));
+        assert!(
+            content["note"].as_str().unwrap().contains(reason),
+            "{content}"
+        );
+        assert_eq!(cache.names().count(), 0);
+        assert!(!active.contains("terminal_run"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = ToolContext::new(dir.path());
+    context.tool_authority = Some(std::sync::Arc::new(
+        serde_json::from_value(json!({
+            "schema_version":1,"owner":"scout","authority":"read_only"
+        }))
+        .unwrap(),
+    ));
+    let registry = ToolRegistry::new(context);
+    let result = super::describe_tools_in_session(
+        &json!({"mode":"search","query":"read"}),
+        &catalog[..1],
+        Some(&registry),
+        Some(AppMode::Agent),
+    )
+    .unwrap();
+    let content: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(
+        content["tools"][0]["details"]["surface"],
+        "Read-only worker catalog"
+    );
+    assert!(!result.content.contains("terminal_run"));
+    let mut mcp = tool("mcp_public_read");
+    mcp.input_schema = json!({"type":"object","properties":{"path":{"type":"string","default":"private value"}},"required":["path"]});
+    let result = super::describe_tools_for_program(
+        &json!({"mode":"search","query":"mcp_public_read"}),
+        &[mcp],
+    )
+    .unwrap();
+    assert!(result.content.contains("untrusted"));
+    assert!(!result.content.contains("private value"));
+}
+
+fn policy_for(
+    tools: Vec<Tool>,
+    allowed: Option<Vec<String>>,
+    denied: Option<Vec<String>>,
+    tool_mode: ToolMode,
+) -> super::ToolSurfacePolicy {
+    let always_load = HashSet::new();
+    let catalog = build_model_tool_catalog_with_surface(
+        tools,
+        Vec::new(),
+        AppMode::Agent,
+        &always_load,
+        crate::model_profile::ToolSurfaceBudget::Standard,
+    );
+    super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog),
+        AppMode::Agent,
+        &always_load,
+        false,
+        allowed,
+        denied,
+        None,
+        tool_mode,
+    )
+}
+
+fn active_names(policy: &super::ToolSurfacePolicy) -> Vec<String> {
+    policy
+        .active
+        .as_ref()
+        .map(|tools| tools.iter().map(|tool| tool.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn every_discovery_surface_keeps_a_callable_internal_entry_point() {
+    let mut deferred = tool("deferred_report");
+    deferred.defer_loading = Some(true);
+    let tools = || {
+        vec![
+            tool("read"),
+            tool("write"),
+            tool("bash"),
+            tool("agent"),
+            deferred.clone(),
+        ]
+    };
+
+    let direct = policy_for(tools(), None, None, ToolMode::Direct);
+    let direct_active = active_names(&direct);
+    assert!(direct_active.iter().any(|name| name == "tool_search"));
+    assert!(!direct_active.iter().any(|name| name == "execute_tools"));
+    assert!(
+        direct
+            .catalog
+            .iter()
+            .any(|entry| entry.name == "execute_tools" && entry.defer_loading == Some(true))
+    );
+    assert!(
+        direct
+            .catalog
+            .iter()
+            .any(|entry| entry.name == "deferred_report")
+    );
+
+    let code = policy_for(tools(), None, None, ToolMode::CodeMode);
+    let code_active = active_names(&code);
+    assert!(code_active.iter().any(|name| name == "execute_tools"));
+    assert!(!code.catalog.iter().any(|entry| entry.name == "tool_search"));
+    assert!(
+        code.catalog
+            .iter()
+            .any(|entry| entry.name == "deferred_report")
+    );
+}
+
+#[test]
+fn allowed_tools_keep_their_discovery_entry_point_and_denied_tools_stay_inaccessible() {
+    let tools = || {
+        vec![
+            tool("read"),
+            tool("bash"),
+            tool("deferred_report"),
+            tool("denied_report"),
+        ]
+    };
+
+    let execute_only = policy_for(
+        tools(),
+        Some(vec!["execute_tools".to_string()]),
+        None,
+        ToolMode::Direct,
+    );
+    assert_eq!(
+        active_names(&execute_only),
+        vec!["execute_tools".to_string()]
+    );
+    assert!(
+        execute_only
+            .catalog
+            .iter()
+            .all(|entry| entry.name != "tool_search")
+    );
+
+    let search_only = policy_for(
+        tools(),
+        Some(vec!["tool_search".to_string()]),
+        None,
+        ToolMode::Direct,
+    );
+    assert_eq!(active_names(&search_only), vec!["tool_search".to_string()]);
+    assert!(
+        search_only
+            .catalog
+            .iter()
+            .all(|entry| entry.name != "execute_tools")
+    );
+
+    let read_only = policy_for(
+        tools(),
+        Some(vec!["read".to_string()]),
+        None,
+        ToolMode::Direct,
+    );
+    assert_eq!(active_names(&read_only), vec!["read".to_string()]);
+
+    let no_tools = policy_for(tools(), Some(Vec::new()), None, ToolMode::Direct);
+    assert!(no_tools.active.is_none(), "--no-tools sends no tools field");
+    assert!(no_tools.catalog.is_empty());
+
+    let denied = policy_for(
+        tools(),
+        None,
+        Some(vec!["denied_report".to_string()]),
+        ToolMode::Direct,
+    );
+    assert!(
+        denied
+            .catalog
+            .iter()
+            .all(|entry| entry.name != "denied_report"),
+        "a denied tool must leave the catalog and discovery index"
+    );
+    assert!(
+        active_names(&denied)
+            .iter()
+            .any(|name| name == "tool_search")
+    );
+}
+
+#[test]
+fn permitted_deferred_tool_is_discovered_activated_and_returned_for_next_step() {
+    let mut report = tool("deferred_report");
+    report.description = "Summarize deferred quarterly reports".to_string();
+    report.defer_loading = Some(true);
+    let denied = tool("denied_report");
+    let policy = policy_for(
+        vec![tool("read"), report, denied],
+        None,
+        Some(vec!["denied_report".to_string()]),
+        ToolMode::Direct,
+    );
+    let catalog = policy.catalog.clone();
+    let mut active: HashSet<String> = active_names(&policy).into_iter().collect();
+    let mut cache = ToolActivationCache::default();
+    let result = execute_tool_search_with_cache(
+        codewhale_tools::names::TOOL_SEARCH_NAME,
+        &json!({"query": "deferred quarterly report", "match": "bm25"}),
+        &catalog,
+        &mut active,
+        &mut cache,
+    )
+    .expect("permitted deferred tool is discoverable");
+    let references = result.metadata.expect("search metadata")["tool_references"].clone();
+    assert_eq!(references, json!(["deferred_report"]));
+    let next = super::active_tools_for_request(&catalog, &active, false).expect("next tools");
+    assert!(next.iter().any(|entry| entry.name == "deferred_report"));
+    assert!(next.iter().all(|entry| entry.name != "denied_report"));
+}
+
+#[test]
+fn compact_surface_compacts_oversized_schema_detail_and_keeps_discovery_paths() {
+    let mut agent = tool("agent");
+    agent.description = "A detailed delegation tool. ".repeat(120);
+    agent.input_schema = json!({
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["start", "status", "cancel"],
+                "description": "Very long action guidance. ".repeat(120)
+            },
+            "prompt": {
+                "type": "string",
+                "description": "Long prompt guidance. ".repeat(120)
+            }
+        },
+        "required": ["action"]
+    });
+    let before = serde_json::to_string(&agent).unwrap().len();
+    let catalog = build_model_tool_catalog_with_surface(
+        vec![tool("read"), agent, tool("deferred_report")],
+        Vec::new(),
+        AppMode::Agent,
+        &HashSet::new(),
+        crate::model_profile::ToolSurfaceBudget::Compact,
+    );
+    let compacted = catalog.iter().find(|entry| entry.name == "agent").unwrap();
+    let after = serde_json::to_string(compacted).unwrap().len();
+    assert!(after < before / 2, "before={before}, after={after}");
+    assert_eq!(compacted.input_schema["required"], json!(["action"]));
+    assert_eq!(
+        compacted.input_schema["properties"]["action"]["enum"],
+        json!(["start", "status", "cancel"])
+    );
+
+    let policy = super::ToolSurfacePolicy::new(
+        crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+        Some(catalog.clone()),
+        AppMode::Agent,
+        &HashSet::new(),
+        false,
+        None,
+        None,
+        None,
+        ToolMode::Direct,
+    );
+    assert!(
+        active_names(&policy)
+            .iter()
+            .any(|name| name == "tool_search")
+    );
+    assert!(
+        policy
+            .catalog
+            .iter()
+            .any(|entry| entry.name == "deferred_report")
+    );
+
+    let mut code_catalog = vec![
+        crate::tools::codemode::execute_tools_tool_definition(),
+        tool("deferred_report"),
+    ];
+    super::ensure_advanced_tooling(
+        &mut code_catalog,
+        AppMode::Agent,
+        &HashSet::new(),
+        ToolMode::CodeMode,
+    );
+    super::settle_discovery_surface(&mut code_catalog, false, false);
+    assert!(
+        code_catalog
+            .iter()
+            .any(|entry| entry.name == "execute_tools")
+    );
+    assert!(code_catalog.iter().all(|entry| entry.name != "tool_search"));
 }

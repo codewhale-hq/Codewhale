@@ -4,23 +4,23 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use codewhale_app_server::exec_agent::{
-    ExecOutputFormat, ExecSummary, ONE_SHOT_DEFAULT_MAX_STEPS, exec_max_steps,
-    parse_exec_json_schema, run_exec_agent, validate_exec_tool_authority_resume,
-    write_exec_failure_receipt, write_exec_json_receipt,
+    ExecOutputFormat, ExecStreamEvent, ExecSummary, ONE_SHOT_DEFAULT_MAX_STEPS,
+    emit_exec_stream_event, exec_max_steps, parse_exec_json_schema, run_exec_agent,
+    validate_exec_tool_authority_resume, write_exec_failure_receipt, write_exec_json_receipt,
 };
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 use codewhale_runtime::config::{Config, MAX_SUBAGENTS, initialize_cloud_facts};
 use codewhale_runtime::logging;
 
 use crate::{
-    Cli, ExecArgs, apply_exec_provider_override, apply_selected_fleet_operator_for_launch,
-    exec_resume_route_overrides, exec_tool_flags_without_grant, exec_tool_surface_from_env,
-    exit_refused, install_configured_system_skills, load_config_from_cli, load_exec_resume_session,
+    Cli, ExecArgs, NO_MODEL_CONNECTED, apply_exec_provider_override,
+    apply_selected_fleet_operator_for_launch, exec_posture, exec_resume_route_overrides,
+    exec_tool_flags_without_grant, exec_tool_surface_from_env, exit_refused,
+    install_configured_system_skills, load_config_from_cli, load_exec_resume_session,
     merge_user_workspace_config, normalize_cli_reasoning_effort, normalize_exec_tool_names,
     parse_sandbox_policy, policy_current_registry, resolve_exec_allowed_tools, resolve_exec_model,
     resolve_exec_prompt, resolve_exec_resume_route, resolve_exec_resume_session_id,
     should_force_configured_exec_route, spawn_parent_death_watch, tui,
-    validate_cli_permission_mode,
 };
 
 pub(crate) fn exec_receipt_mode(args: &ExecArgs) -> &'static str {
@@ -49,7 +49,18 @@ pub(crate) async fn run_exec_command(
     }
     if let Some(sandbox) = args.sandbox.as_deref() {
         let _ = parse_sandbox_policy(sandbox, true, Vec::new(), false, false)?;
-        config.sandbox_mode = Some(sandbox.to_ascii_lowercase());
+    }
+    let posture = exec_posture::resolve_exec_posture(
+        &mut config,
+        exec_posture::ExecPostureRequest::from_launch(cli, &args),
+    )?;
+    for notice in &posture.notices {
+        eprintln!("codewhale exec: {notice}");
+        if args.output_format == ExecOutputFormat::StreamJson {
+            emit_exec_stream_event(&ExecStreamEvent::Status {
+                message: notice.clone(),
+            })?;
+        }
     }
     // Honour CODEWHALE_BASE_URL (forwarded by the CLI dispatcher
     // from --base-url) or the user-set legacy DEEPSEEK_BASE_URL.
@@ -159,24 +170,13 @@ pub(crate) async fn run_exec_command(
         if args.parent_death_watch {
             spawn_parent_death_watch();
         }
-        let yolo = cli.yolo || config.yolo.unwrap_or(false);
-        validate_cli_permission_mode(
-            cli.permission_mode,
-            &config,
-            args.auto || yolo,
-            "--permission-mode cannot be combined with --auto, --full-access, or --yolo",
-        )?;
-        let auto_mode = if let Some(permission_mode) = cli.permission_mode {
-            permission_mode == codewhale_engine::runtime_options::PermissionMode::FullAccess
-        } else {
-            args.auto || yolo
-        };
+        let auto_mode = posture.auto_mode;
         let (posture, mode) = tui::external_agent::resolve_external_agent_posture(
-            cli.permission_mode,
+            posture.permission_mode,
             auto_mode,
             &config,
         );
-        let launch_model_override = codewhale_runtime::config::explicit_launch_model_override();
+        let launch_model_override = tui::external_agent::launch_model();
         let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
             model: args
                 .model
@@ -261,13 +261,9 @@ pub(crate) async fn run_exec_command(
         )?;
         if !explicit_route_override
             && !fleet_route_applied
-            && let Some(tag) =
-                codewhale_engine::local_ollama::adopt_live_local_ollama_for_run(&mut config, false)
-                    .await
+            && !codewhale_engine::route_choice::route_is_chosen(&config)
         {
-            eprintln!(
-                "codewhale exec: no cloud API key, so this run uses local Ollama {tag}; no configuration was changed."
-            );
+            bail!(NO_MODEL_CONNECTED);
         }
     }
     // The `codewhale` dispatcher refuses `--provider`/`--model`
@@ -297,16 +293,6 @@ pub(crate) async fn run_exec_command(
         explicit_provider,
         explicit_model,
     );
-    // A launcher can forward `--yolo` to this binary via the
-    // CODEWHALE_YOLO env var (which the config loader folds into
-    // `config.yolo`), not as a CLI flag. Honour either source.
-    let yolo = cli.yolo || config.yolo.unwrap_or(false);
-    validate_cli_permission_mode(
-        cli.permission_mode,
-        &config,
-        args.auto || yolo,
-        "--permission-mode cannot be combined with --auto, --full-access, or --yolo",
-    )?;
     let env_tool_surface = exec_tool_surface_from_env();
     // #6510: every exec runs on the Engine — one turn loop, one
     // prompt authority (BASE_PROMPT, AGENTS.md, skills). Without
@@ -324,10 +310,6 @@ pub(crate) async fn run_exec_command(
             || config.max_subagents_for_provider(&identity),
             |value| value.clamp(1, MAX_SUBAGENTS),
         );
-        let auto_mode = args.auto
-            || yolo
-            || cli.permission_mode
-                == Some(codewhale_engine::runtime_options::PermissionMode::FullAccess);
         // A zero-tool run only spends model steps on output-limit
         // continuations; without `--max-turns` those would run to
         // the turn wall clock, so it gets a small default ceiling.
@@ -378,9 +360,9 @@ pub(crate) async fn run_exec_command(
             &prompt,
             workspace,
             max_subagents,
-            auto_mode,
-            args.allow_sandbox_elevation,
-            args.sandbox.as_deref(),
+            posture.auto_mode,
+            posture.allow_sandbox_elevation,
+            posture.sandbox.as_deref(),
             args.json,
             resume_session,
             resume_explicit_provider || resume_explicit_model.is_some(),
@@ -394,7 +376,7 @@ pub(crate) async fn run_exec_command(
             args.tool_authority_json.clone(),
             args.hooks,
             std::sync::Arc::clone(&plugin_registry),
-            cli.permission_mode,
+            posture.permission_mode,
             !tool_surface_requested,
             exec_conversation_mode,
             exec_session_role,

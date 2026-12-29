@@ -4391,7 +4391,7 @@ pub fn install_plugin_settings(
 }
 
 /// What the user configured for `plugin_name` (keys only, or the reason it is
-/// refused), for `/plugin show`. `None` with the flag off or nothing configured.
+/// refused), for `/plugin show <name> details`. `None` with the flag off or nothing configured.
 #[must_use]
 pub fn plugin_config_summary(plugin_name: &str) -> Option<Result<Vec<String>, String>> {
     if !activation::extension_host_policy_enabled() {

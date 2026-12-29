@@ -82,7 +82,9 @@ fn run_pointer_submit_case(rows: u16, cols: u16) {
     tui.wait_for(
         |frame| {
             let text = frame.text();
-            text.contains("New session") && text.contains('❯') && !text.contains("You're ready.")
+            super::launch_card_pty::home_is_painted(&text)
+                && text.contains('❯')
+                && !text.contains("You're ready.")
         },
         STARTUP_WAIT,
     )
@@ -90,6 +92,10 @@ fn run_pointer_submit_case(rows: u16, cols: u16) {
     tui.pump();
     assert_startup_contract(tui.frame(), rows, cols, &size);
     super::launch_card_pty::explore_offline_from_composer(&mut tui);
+    tui.type_line("/settings").expect("start a session");
+    tui.wait_for(|frame| frame.contains("Settings"), SETTLE_WAIT)
+        .unwrap_or_else(|error| panic!("{size}: open settings: {error}"));
+    tui.send(keys::key::esc()).expect("close settings");
     tui.wait_for_idle(Duration::from_millis(300), SETTLE_WAIT)
         .expect("session shell settles");
     // Prove the steady shell before clearing the onboarding seed. The clear
@@ -267,8 +273,8 @@ fn normalized_text(frame: &Frame) -> String {
 
 fn assert_startup_contract(frame: &Frame, rows: u16, cols: u16, size: &str) {
     let text = frame.text();
-    // The launch card's own truth: the wordmark + version, the prominent
-    // new-session entry, and the focused composer. The posture bar and
+    // The launch card's own truth: the wordmark + version, a way to start,
+    // and the focused composer. The posture bar and
     // metrics line appear only once a session exists, so `context` is NOT
     // asserted here any more (SHELL-DESIGN-20260901 Round 5).
     for needle in ["codewhale", "❯"] {
@@ -280,7 +286,7 @@ fn assert_startup_contract(frame: &Frame, rows: u16, cols: u16, size: &str) {
     }
     // Empty workspaces keep the invitation without an empty history section.
     assert!(
-        text.contains("New session"),
+        super::launch_card_pty::home_is_painted(&text),
         "{size}: startup misses invitation\n{}",
         frame.debug_dump()
     );

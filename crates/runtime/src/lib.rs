@@ -24,6 +24,7 @@ pub mod dsh_credentials;
 pub mod external_credentials;
 pub mod fast_hash;
 pub mod features;
+pub mod goal_gates;
 pub mod goal_loop;
 pub mod hashing;
 pub mod host_terminal;

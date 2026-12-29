@@ -193,7 +193,7 @@ describe("cloud facts transport", () => {
     expect(parsed.pathname).toBe("/rest/v1/facts_current");
     expect(Object.fromEntries(parsed.searchParams)).toMatchObject({ channel: "eq.stable", scope: "eq.global", limit: "1" });
     expect(init?.headers).toMatchObject({ apikey: env.SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${env.SUPABASE_PUBLISHABLE_KEY}` });
-    expect(init?.redirect).toBe("error");
+    expect(init?.redirect).toBe("manual");
     if (result.kind !== "ok") throw new Error("expected verified result");
     expect(kv.store.get("facts:cloud:stable")).toBe(result.body);
     expect(result.etag).toBe(`"${createHash("sha256").update(result.body).digest("hex")}"`);

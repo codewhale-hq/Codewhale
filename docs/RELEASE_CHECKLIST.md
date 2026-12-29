@@ -249,6 +249,9 @@ known limitations and publication approval. These proofs are separate.
       disclose an explicitly accepted limitation as such.
 - [ ] A `ci/*` release-candidate run counts only when its SHA equals the tag SHA.
 - [ ] The `ci.yml` npm wrapper smoke on Windows runs with sccache off.
+- [ ] The first-run suite (`first_run_pty`) passed in the Parity job for this exact
+      commit: no model, Ollama running, a wrong key, no network and a small
+      window.
 - [ ] A real Windows Terminal check on the candidate build is recorded with who
       ran it: Ctrl+V pastes text once each into the composer and the `/provider`
       API key field, Ctrl+V pastes an image as one attachment, and Chinese

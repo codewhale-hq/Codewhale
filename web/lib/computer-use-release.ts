@@ -1,3 +1,4 @@
+import { fetchWithoutRedirects } from "./bounded-body";
 import { withPublicFallback } from "./github-auth";
 
 /** The helper has its own release lifecycle, independent of the Codewhale CLI. */
@@ -150,18 +151,61 @@ function parseChecksumsLine(text: string, expectedFile: string): string | null {
   return matches.length === 1 ? matches[0] : null;
 }
 
+const RECEIPT_CACHE_TTL_MS = 300_000;
+const RECEIPT_CACHE_MAX_ENTRIES = 16;
+const receiptCache = new Map<string, { value: unknown; expiresAt: number }>();
+
+export function resetComputerUseReceiptCache(): void {
+  receiptCache.clear();
+}
+
+function getCachedReceipt(key: string, now: number): unknown | undefined {
+  const entry = receiptCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    receiptCache.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function setCachedReceipt(key: string, value: unknown, now: number): void {
+  for (const [k, entry] of receiptCache) {
+    if (entry.expiresAt <= now) receiptCache.delete(k);
+  }
+  if (receiptCache.has(key)) receiptCache.delete(key);
+  while (receiptCache.size >= RECEIPT_CACHE_MAX_ENTRIES) {
+    const oldest = receiptCache.keys().next().value;
+    if (oldest === undefined) break;
+    receiptCache.delete(oldest);
+  }
+  receiptCache.set(key, { value, expiresAt: now + RECEIPT_CACHE_TTL_MS });
+}
+
+function isAllowedReleaseUrl(url: URL): boolean {
+  return (
+    url.protocol === "https:" &&
+    RELEASE_HOSTS.has(url.hostname) &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === ""
+  );
+}
+
 const WEB_HEADERS = { "User-Agent": "codewhale-web" };
 
 /** Request a release web endpoint, following at most three 302s and only onto GitHub's release hosts over https. */
 async function fetchReleaseWeb(url: string, method: "GET" | "HEAD" = "GET"): Promise<Response> {
+  const initial = new URL(url);
+  if (!isAllowedReleaseUrl(initial)) throw new Error(`Release host refused: ${initial.hostname}`);
   for (let hops = 0; ; hops++) {
-    const response = await fetch(url, { method, redirect: "manual", headers: WEB_HEADERS, signal: AbortSignal.timeout(5000) });
+    const response = await fetch(url, { method, cache: "no-store", redirect: "manual", headers: WEB_HEADERS, signal: AbortSignal.timeout(5000) });
     if (![301, 302, 307, 308].includes(response.status)) return response;
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     const location = response.headers.get("location");
     if (!location) throw new Error("Release redirect without a location");
     const target = new URL(location, url);
-    if (hops >= 3 || target.protocol !== "https:" || !RELEASE_HOSTS.has(target.hostname)) {
+    if (hops >= 3 || !isAllowedReleaseUrl(target)) {
       throw new Error(`Release redirect refused: ${target.hostname}`);
     }
     url = target.href;
@@ -204,8 +248,10 @@ async function receiptQualifiedWindows(version: string) {
 async function receiptQualifiedRelease(): Promise<ComputerUseRelease> {
   try {
     const response = await fetchReleaseWeb(`${COMPUTER_USE_REPO}/releases/latest/download/release.json`);
-    if (response.status === 404) return { status: "pending" };
-    if (!response.ok) return { status: "unavailable" };
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status === 404 ? "pending" : "unavailable" };
+    }
     const receipt = record(await boundedJson(response, 16 * 1024));
     const version = typeof receipt.version === "string" && /^\d+\.\d+\.\d+$/.test(receipt.version) ? receipt.version : null;
     const archive = `Codewhale-Computer-Use-${version}-macos-universal.zip`;
@@ -214,7 +260,7 @@ async function receiptQualifiedRelease(): Promise<ComputerUseRelease> {
       || !Number.isSafeInteger(receipt.size) || (receipt.size as number) <= 0
       || (receipt.size as number) > 256 * 1024 * 1024) return { status: "unavailable" };
     const served = async (name: string) => {
-      const head = await fetch(`${COMPUTER_USE_REPO}/releases/download/v${version}/${name}`, { method: "HEAD", redirect: "manual", headers: WEB_HEADERS, signal: AbortSignal.timeout(5000) });
+      const head = await fetch(`${COMPUTER_USE_REPO}/releases/download/v${version}/${name}`, { method: "HEAD", cache: "no-store", redirect: "manual", headers: WEB_HEADERS, signal: AbortSignal.timeout(5000) });
       await head.body?.cancel();
       return head.status === 302 || head.status === 200;
     };
@@ -243,33 +289,52 @@ export async function getComputerUseRelease(token?: string): Promise<ComputerUse
   if (process.env.NEXT_PHASE === "phase-production-build") return { status: "unavailable" };
   try {
     const options = { next: { revalidate: 300 }, signal: AbortSignal.timeout(5000) };
-    const response = await withPublicFallback(token, (auth) => fetch(`${API}/releases/latest`, {
+    const response = await withPublicFallback(token, (auth) => fetchWithoutRedirects(`${API}/releases/latest`, {
       ...options,
       headers: { Accept: "application/vnd.github+json", "User-Agent": "codewhale-web", "X-GitHub-Api-Version": "2022-11-28", ...auth },
     }));
-    if (response.status === 404) return { status: "pending" };
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 404) return { status: "pending" };
       console.error("computer-use release check", response.status);
       return receiptQualifiedRelease();
     }
     const release = await boundedJson(response, 128 * 1024);
     const assets = releaseAssets(release);
     if (!assets) return { status: "pending" };
-    const receipt = await fetch(assets.receipt.browser_download_url as string, {
-      headers: WEB_HEADERS, next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
-    });
-    if (!receipt.ok) return { status: "unavailable" };
+    const receiptUrl = assets.receipt.browser_download_url as string;
+    const cacheKey = JSON.stringify([assets.version, receiptUrl, assets.zip.digest, assets.receipt.size, assets.receipt.digest, assets.dmg?.digest]);
+    let parsed = getCachedReceipt(cacheKey, Date.now());
+    if (parsed === undefined) {
+      try {
+        const receipt = await fetchReleaseWeb(receiptUrl);
+        if (!receipt.ok) {
+          await receipt.body?.cancel().catch(() => undefined);
+          return { status: "unavailable" };
+        }
+        parsed = await boundedJson(receipt, 16 * 1024);
+      } catch {
+        return { status: "unavailable" };
+      }
+      const qualified = qualifiedComputerUseRelease(release, parsed);
+      if (qualified.status !== "ready") return qualified;
+      setCachedReceipt(cacheKey, parsed, Date.now());
+    }
     let windowsReceipt: unknown;
     if (assets.windows && assets.windowsReceipt) {
-      try {
-        const winRes = await fetch(assets.windowsReceipt.browser_download_url as string, {
-          headers: WEB_HEADERS, next: { revalidate: 300 }, signal: AbortSignal.timeout(5000),
-        });
-        if (winRes.ok) windowsReceipt = await boundedJson(winRes, 16 * 1024);
-        else await winRes.body?.cancel();
-      } catch {}
+      const windowsUrl = assets.windowsReceipt.browser_download_url as string;
+      const windowsKey = JSON.stringify([assets.version, windowsUrl, assets.windows.digest, assets.windowsReceipt.size, assets.windowsReceipt.digest]);
+      windowsReceipt = getCachedReceipt(windowsKey, Date.now());
+      if (windowsReceipt === undefined) {
+        try {
+          const winRes = await fetchReleaseWeb(windowsUrl);
+          if (winRes.ok) windowsReceipt = await boundedJson(winRes, 16 * 1024);
+          else await winRes.body?.cancel().catch(() => undefined);
+          if (receiptWindows(windowsReceipt, assets.version)) setCachedReceipt(windowsKey, windowsReceipt, Date.now());
+        } catch {}
+      }
     }
-    return qualifiedComputerUseRelease(release, await boundedJson(receipt, 16 * 1024), windowsReceipt);
+    return qualifiedComputerUseRelease(release, parsed, windowsReceipt);
   } catch (error) {
     console.error("computer-use release check failed", error instanceof Error ? error.message : String(error));
     return receiptQualifiedRelease();

@@ -123,7 +123,7 @@ the inventory.
 
 ## System starter skills
 
-A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Find optional workflow, Office, consumer, and Cordis packs in the [Codewhale plugin marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills). User and trusted project skills with the same name take precedence.
+A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to look up providers, models, agent routes, commands and settings, `forget` to manage memory, and `review` to review changes. Find optional workflow, Office, consumer, and Cordis packs in the [Codewhale plugin marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills). User and trusted project skills with the same name take precedence.
 
 The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
 The maintainer and release-operator skills have been retired.
@@ -231,7 +231,7 @@ write does not give that old binary the new identity semantics.
 
 ### Starter names and aliases
 
-`create-skill` selects `skill-creator`. `code-review` selects `review`. Invoke `help` explicitly for directions to commands and settings. Optional packs declare their own names and aliases.
+`create-skill` selects `skill-creator`. `code-review` selects `review`. `help` is listed to the model, so a question about Codewhale itself can load it. It routes to the `codewhale_info` tool, `codewhale auth list`, `codewhale doctor --json`, `/fleet models` and the website index (`https://codewhale.net/llms.txt`), and tells the model never to read `config.toml` or credential files to find providers. To keep it out of the listing, add `help` to `[skills.bundled] explicit_only`. Optional packs declare their own names and aliases.
 
 ### Catalog fixture matrix (provider-free)
 
@@ -358,7 +358,7 @@ does not run readiness probes and does not block mutations on readiness.
 
 ## Config knobs
 
-Installed skills from trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots (excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in a bounded 3-tier `<codewhale:runtime_event kind="skills_context">` history message. Putting the index in a session history event keeps the static system prompt cache-stable and re-injects automatically after `/compact`. Sub-agents continue loading skills on demand through `load_skill`. `[skills] listing_max_description_chars` sets the per-entry description ceiling (1–40,000, default 120), and `listing_budget_fraction` sets the listing's share of the resolved route window (greater than 0 and at most 1, default 0.002), estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling. `/context` and `codewhale doctor --context-json` use the same preview settings and record zero static-prompt tokens for it. Explicit profile values override inherited values independently.
+Installed skills from trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots (excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in a bounded 3-tier `<codewhale:runtime_event kind="skills_context">` history message. Putting the index in a session history event keeps the static system prompt cache-stable and re-injects automatically after `/compact`. Sub-agents continue loading skills on demand through `load_skill`. `[skills] listing_max_description_chars` sets the per-entry description ceiling (1–40,000, default 120), and `listing_budget_fraction` sets the listing's share of the resolved route window (greater than 0 and at most 1). The budget starts at 0.002 of the window when unset and can grow to fit previews. An explicit value fixes the share. Codewhale estimates four characters per token and limits the budget to 2,400–40,000 characters. `/context` and `codewhale doctor --context-json` use the same preview settings and record zero static-prompt tokens for it. Explicit profile values override inherited values independently.
 
 `[skills] always_load = ["<skill-name>"]` (default `[]`, mirroring `[tools] always_load`) preloads the full body of each named skill into the session's `skills_context` message at session start. An entry that cannot be preloaded is reported rather than dropped silently, and the warning names the cause: a name `[skills.bundled]` policy excludes, a skill whose `invocation` forbids model loading, or one that matches nothing at all. Warnings are status events — visible in the TUI but not on `exec` stdout — and the model also sees them in its skills block.
 

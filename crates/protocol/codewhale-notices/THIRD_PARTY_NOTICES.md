@@ -40,7 +40,7 @@ SOFTWARE.
 
 ## OpenAI Codex (`codex-rs`) — Apache-2.0
 
-`crates/tui/src/tui/frame_rate_limiter.rs` is adapted from Codex's TUI draw-rate
+`crates/tui-support/src/frame_rate_limiter.rs` is adapted from Codex's TUI draw-rate
 limiter, `codex-rs/tui/src/tui/frame_rate_limiter.rs`. It was simplified for a
 poll-based render loop; the file header records the change.
 

@@ -65,6 +65,8 @@ const CANCEL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);
 const CANCEL_SENTINEL_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 #[cfg(unix)]
 const CANCEL_INTERRUPT_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+#[cfg(unix)]
+const EXIT_GRACE: Duration = Duration::from_millis(500);
 
 #[cfg(unix)]
 pub struct TerminalSession {
@@ -87,6 +89,7 @@ pub struct TerminalSession {
     sandbox_confined: bool,
     /// A running process cannot adopt changed roots or network restrictions.
     sandbox_policy: codewhale_sandbox::SandboxPolicy,
+    sandbox: Option<codewhale_sandbox::ScratchDir>,
 }
 
 #[cfg(unix)]
@@ -433,7 +436,7 @@ fn create_session(
         })
         .map_err(|e| format!("failed to open PTY: {e}"))?;
 
-    let (prepared, sandbox_confined) =
+    let (mut prepared, sandbox_confined) =
         prepare_pty_shell(&shell, &workspace, &project, policy.clone(), shell_manager)?;
     let child = prepared
         .spawn_pty(pair.slave, &prepared.cwd)
@@ -501,6 +504,7 @@ fn create_session(
         durable_path,
         sandbox_confined,
         sandbox_policy: policy,
+        sandbox: prepared.scratch.take(),
     })))
 }
 
@@ -705,9 +709,23 @@ pub fn session_exit_status(
 }
 
 /// Terminate the shell. The caller still observes the exit through
-/// [`session_exit_status`].
+/// [`session_exit_status`]. What the shell did to Git metadata is added to its
+/// output, which stays readable.
 #[cfg(unix)]
 pub fn kill_session(session: &mut TerminalSession) -> Result<(), String> {
+    kill_shell(session)?;
+    if let Some(notice) = ended_notice(session) {
+        session
+            .output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .append(notice.replace('\n', "\r\n").as_bytes());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn kill_shell(session: &mut TerminalSession) -> Result<(), String> {
     if matches!(session_exit_status(session), Ok(Some(_))) {
         return Ok(());
     }
@@ -715,6 +733,16 @@ pub fn kill_session(session: &mut TerminalSession) -> Result<(), String> {
         .child
         .kill()
         .map_err(|e| format!("PTY kill failed: {e}"))
+}
+
+/// Give a killed shell a moment to end, then say what it did to Git metadata.
+#[cfg(unix)]
+fn ended_notice(session: &mut TerminalSession) -> Option<String> {
+    let deadline = Instant::now() + EXIT_GRACE;
+    while matches!(session.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    super::shell::running_sandbox_notice(&mut session.sandbox)
 }
 
 #[cfg(unix)]
@@ -736,7 +764,7 @@ fn kill_matching_sessions(mut matches: impl FnMut(&SessionKey) -> bool) -> Resul
             .session
             .lock()
             .map_err(|_| "terminal session lock poisoned".to_string())?;
-        let killed = kill_session(&mut session)
+        let killed = kill_shell(&mut session)
             .inspect_err(|error| {
                 tracing::warn!(owner = %key.owner, name = %key.name, "terminal PTY kill failed during thread cleanup: {error}");
             })
@@ -1502,6 +1530,9 @@ fn session_result_with_status(
         });
         content["signal"] = json!(exit.signal());
     }
+    if let Some(notice) = super::shell::running_sandbox_notice(&mut session.sandbox) {
+        content["sandbox_notice"] = json!(notice.trim());
+    }
     ToolResult {
         content: content.to_string(),
         // A successful send while the command is still running is itself a
@@ -1815,8 +1846,10 @@ impl ToolSpec for TerminalResetTool {
             let shell_manager = context.shell_manager.clone();
             return tokio::task::spawn_blocking(move || {
                 let mut previous = None;
+                let mut notice = None;
                 if let Ok(mut old) = old.lock() {
-                    let _ = kill_session(&mut old);
+                    let _ = kill_shell(&mut old);
+                    notice = ended_notice(&mut old);
                     old.durable.state = DurableTerminalState::Reset;
                     old.durable.updated_at = chrono::Utc::now().to_rfc3339();
                     let _ = persist_durable(&old.durable_path, &old.durable);
@@ -1828,7 +1861,8 @@ impl ToolSpec for TerminalResetTool {
                     .map_err(ToolError::execution_failed)?;
                 Ok(ToolResult {
                     content: format!(
-                        "Reset terminal session '{name}'. Lost shell state and any running command."
+                        "Reset terminal session '{name}'. Lost shell state and any running command.{}",
+                        notice.unwrap_or_default()
                     ),
                     success: true,
                     metadata: Some(json!({
@@ -3094,6 +3128,76 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    #[tokio::test]
+    #[allow(clippy::print_stderr)]
+    async fn a_reset_or_killed_terminal_says_what_it_did_to_git_metadata() {
+        let temp = tempfile::tempdir().expect("temporary folder");
+        let root = temp.path().canonicalize().expect("canonical");
+        let policy = codewhale_sandbox::SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![root.clone()],
+            network_access: false,
+            exclude_tmpdir: true,
+            exclude_slash_tmp: true,
+        };
+        let context = ToolContext::new(root.clone()).with_elevated_sandbox_policy(policy.clone());
+        context.shell_manager.lock().unwrap().set_prefer_bwrap(true);
+        let opened = |name: &str| {
+            get_or_create(
+                &context.state_namespace,
+                name,
+                &root,
+                policy.clone(),
+                &context.shell_manager,
+            )
+        };
+        let start = |session: &SharedSession, folder: &str| {
+            let mut session = session.lock().unwrap();
+            let git_dir = root.join(folder).join(".git");
+            let command = format!(
+                "mkdir -p '{0}/hooks' && echo x > '{0}/HEAD' && printf '[core]\\n fsmonitor = ./go\\n' > '{0}/config' && sleep 60",
+                git_dir.display()
+            );
+            start_command(&mut session, &command).unwrap();
+            drop(session);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !std::fs::read_to_string(git_dir.join("config"))
+                .is_ok_and(|text| text.contains("fsmonitor"))
+            {
+                assert!(Instant::now() < deadline, "the command must start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let session = match opened("notice-reset") {
+            Err(error) if error.contains("cannot run unsandboxed") => {
+                eprintln!("skipped: this computer has no sandbox");
+                return;
+            }
+            session => session.unwrap(),
+        };
+        start(&session, "first");
+        let result = TerminalResetTool
+            .execute(json!({"session": "notice-reset"}), &context)
+            .await
+            .unwrap();
+        assert!(
+            result.content.contains("can start programs"),
+            "{}",
+            result.content
+        );
+        let session = opened("notice-kill").unwrap();
+        start(&session, "second");
+        let mut session = session.lock().unwrap();
+        kill_session(&mut session).unwrap();
+        let output = session.output.lock().unwrap().text();
+        assert!(output.contains("can start programs"), "{output}");
+        drop(session);
+        kill_owner_sessions(&root, &context.state_namespace).unwrap();
     }
 
     #[test]

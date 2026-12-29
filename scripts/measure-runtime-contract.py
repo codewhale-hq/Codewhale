@@ -7,7 +7,9 @@ single reproducible receipt. No API keys or live providers are required.
 
 from __future__ import annotations
 
+import argparse
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -63,7 +65,52 @@ def run_metric(test_name: str, marker: str) -> dict:
     )
 
 
+def write_tool_facts(metrics: dict, root: Path) -> None:
+    inputs = metrics["public_inputs"]
+    schemas = inputs["schemas"]
+    defaults = inputs["schemaDefaults"]
+    expected = set(metrics["modes"]["act"]["active"]["tool_names"]) | {
+        "get_goal", "update_goal", "task_shell_wait", "tool_search"
+    }
+    if set(schemas) != expected:
+        raise ValueError("incomplete runtime schema measurement")
+    facts_path = root / "docs/public-surface-facts.json"
+    doc_path = root / "docs/TOOL_SURFACE.md"
+    facts = json.loads(facts_path.read_text())
+    surface = facts["toolSurface"]
+    surface["schemas"] = dict(sorted(schemas.items()))
+    surface["schemaDefaults"] = dict(sorted(defaults.items()))
+    doc = doc_path.read_text()
+    for name, fields in schemas.items():
+        values = defaults.get(name, {})
+        parts = []
+        for field in fields:
+            key = field.removesuffix("?")
+            suffix = f" = {json.dumps(values[key])}" if key in values else ""
+            parts.append(f"`{field}{suffix}`")
+        summary = ", ".join(parts) or "none"
+        doc, count = re.subn(
+            rf"^\| `{re.escape(name)}` \| [^|\n]* \|",
+            lambda _: f"| `{name}` | {summary} |",
+            doc, flags=re.MULTILINE,
+        )
+        if count != 1:
+            raise ValueError(f"expected one input row for {name}, found {count}")
+    web_path = root / "web/data/tool-schemas.generated.json"
+    web = {
+        "version": facts["sourceCandidate"]["version"],
+        "schemas": {name: schemas[name] for name in ("read", "write", "edit", "bash")},
+    }
+    web_path.write_text(json.dumps(web, indent=2, ensure_ascii=False) + "\n")
+    facts_path.write_text(json.dumps(facts, indent=2, ensure_ascii=False) + "\n")
+    doc_path.write_text(doc)
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write-tool-facts", action="store_true",
+                        help="Refresh the source tool facts, reference table and website inputs")
+    args = parser.parse_args()
     tool_metrics = run_metric(
         "print_mode_tool_catalog_metrics",
         "TOOL_CATALOG_METRICS ",
@@ -89,6 +136,8 @@ def main() -> int:
         "tool_catalog": tool_metrics,
         "system_prompt": prompt_metrics,
     }
+    if args.write_tool_facts:
+        write_tool_facts(tool_metrics, Path(__file__).resolve().parents[1])
     print(json.dumps(receipt, indent=2, sort_keys=True))
     return 0
 

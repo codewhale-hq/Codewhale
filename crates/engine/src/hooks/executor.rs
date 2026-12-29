@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
-use codewhale_runtime::process_tree::ProcessTree;
+use codewhale_runtime::process_tree::{ProcessTree, spawn_contained_std};
 
 /// Core-only caller receipt. Not exported as an environment value or accepted from JS.
 #[derive(Debug, Clone)]
@@ -1171,16 +1171,15 @@ fn kill_and_reap_immediate_child(child: &mut Child, timeout: Duration) -> bool {
 /// user-visible "hook could not answer" receipt, and on Windows a raw spawn
 /// error echoes the whole command line back. The detail is logged instead.
 fn spawn_hook_child(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
-    codewhale_runtime::process_tree::spawn_contained_std(command).map_err(|error| {
+    let child = spawn_contained_std(command).map_err(|error| {
         tracing::warn!(target: "hooks", %error, "failed to start contained hook process");
         std::io::Error::new(error.kind(), "failed to contain hook process tree")
-    })
+    })?;
+    codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Hooks);
+    Ok(child)
 }
 
 /// A spawn failure rendered without the command, the path, or the OS message.
-///
-/// The error kind is the useful, non-identifying part (`NotFound`,
-/// `PermissionDenied`, …); everything else is logged, not surfaced.
 fn spawn_failure_message(error: &std::io::Error) -> String {
     format!("hook process could not be started ({:?})", error.kind())
 }
@@ -2906,7 +2905,9 @@ fn tool_category_for(tool_name: &str, tool_args: Option<&str>) -> &'static str {
         // `shell.rs` still stamps it for the `shell_env` hook event.
         name if is_shell_tool_name(name) => "shell",
         "terminal_run" | "terminal_send" | "terminal_reset" | "task_shell_start"
-        | "task_gate_run" | "code_execution" | "js_execution" | "rlm_eval" => "shell",
+        | "task_shell_wait" | "task_gate_run" | "code_execution" | "js_execution" | "rlm_eval" => {
+            "shell"
+        }
         // The lowercase primitives ship without an action envelope.
         "read" | "read_file" | "todo_write" => "safe",
         "write" | "edit" | "write_file" | "edit_file" | "fim_edit" => "file_write",
@@ -6870,14 +6871,14 @@ command = "echo project"
             ("write", "file_write"),
             ("edit", "file_write"),
             ("list_dir", "other"),
-            // Searches the workspace without caller-named write targets, so it
-            // keeps the classification it already had as a deferred tool.
             ("file_search", "other"),
             ("grep_files", "other"),
             ("bash", "shell"),
             // The router itself touches nothing a hook needs to gate.
             ("agent", "other"),
             ("todo_write", "safe"),
+            ("task_shell_wait", "shell"),
+            ("retrieve_tool_result", "other"),
             // Goal controls retain their existing hook classification when
             // promoted from deferred discovery to the eager catalog.
             ("create_goal", "other"),
@@ -6968,7 +6969,6 @@ command = "echo project"
         );
     }
 }
-
 pub fn shell_env_keys(stdout: &str) -> Vec<String> {
     parse_env_lines(stdout).into_keys().collect()
 }

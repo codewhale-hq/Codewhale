@@ -104,7 +104,7 @@ create a Python file primes.py that prints the first 10 primes, run it, and show
 
 Codewhale 会写出文件、给你看 diff，然后询问 **APPROVAL: bash python3 primes.py – Do you want to proceed?**。按 `y` 允许本次执行。它会运行该命令并报告输出。（输入框为空时）按 `Ctrl-D` 退出，它会打印出之后恢复该会话的命令。
 
-> **如果发送第一条消息后没有任何反应，** 说明你还没有连接模型。首屏会显示 `no model connected · run /provider`，并把你的第一条消息放回输入框。输入 `/provider`，选择一个提供商或粘贴自定义端点（Custom endpoint），然后重新发送。如果连接之后消息提示已保存、稍后发送，按 Ctrl+D 退出，再重新运行 `codewhale`。
+> **如果发送第一条消息后没有任何反应，** 说明你还没有连接模型。首屏会显示“连接模型”，你的消息会保留在输入框中。按 Enter 或输入 `/connect`，选择连接方式，然后重新发送。如果连接之后消息提示已保存、稍后发送，按 Ctrl+D 退出，再重新运行 `codewhale`。
 
 ---
 
@@ -661,7 +661,7 @@ printf '%s\n' "$KEY" | codewhale auth set --provider deepseek --api-key-stdin   
 
 在 Linux 上，密钥以**明文**存放在 `~/.codewhale/secrets/secrets.json` 中，权限为 0600，不在操作系统的钥匙串（keyring）里。请注意，在 v0.10.0 中，`auth set` 还会往你的配置里写入 `default_text_model = "deepseek-v4-pro"`，把你从默认的 `deepseek-flash` 切换到更贵的 Pro 模型。可以在 TUI 里用 `/model` 改回去，或者编辑 `~/.codewhale/config.toml`。
 
-**在 TUI 里。** 按 **F3**（或输入 `/provider`），选择 DeepSeek，按 Enter，粘贴密钥（会被遮蔽），选择模型并确认。这同样会写入密钥存储，并保持使用 `deepseek-flash`。
+**在 TUI 里。** 输入 `/connect deepseek`，粘贴密钥（会被遮蔽），选择模型并确认。这同样会写入密钥存储，并保持使用 `deepseek-flash`。
 
 **配置文件。** `~/.codewhale/config.toml`：
 ```toml
@@ -911,7 +911,7 @@ reqwest 在创建客户端时读取 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`
 
 现在，Codewhale 会在下面列出的路径上监视该端口。端口拒绝连接时，这些路径上的请求改为直连；端口恢复响应后，重新通过代理服务器。检测在后台运行，在端口开始拒绝连接后的几秒内生效，因此在这段间隔内发出的请求仍可能失败一次。丢弃数据包而不是拒绝连接的端口不会被视为已关闭。
 
-启用监视的路径：模型客户端和 API 密钥验证探测、模型列表和目录客户端、HTTP/1.1 回退、网页搜索、web run、视觉、MCP 注册表、`models.dev`、配置方案宪章检查、TUI 余额轮询，以及远程控制中继。`doctor --probe-api` 和 `doctor --probe-local` 通过模型客户端发出请求，因此也包括在内。
+启用监视的路径：模型客户端和 API 密钥验证探测、模型列表和目录客户端、HTTP/1.1 回退、网页搜索、web run、视觉、MCP 注册表、公开的模型列表（`codewhale.net` 和 `models.dev`）、配置方案宪章检查、TUI 余额轮询，以及远程控制中继。`doctor --probe-api` 和 `doctor --probe-local` 通过模型客户端发出请求，因此也包括在内。
 
 其他探测保持原有行为，本地代理服务器关闭时仍可能失败：`doctor` 的搜索探测和运行时 API 的 runtime-info 探测会自行读取代理服务器环境变量，`cloud-facts` 的刷新方式相同，沙箱客户端也不在范围内。开发服务器就绪探测始终直连，因此完全不受影响。
 

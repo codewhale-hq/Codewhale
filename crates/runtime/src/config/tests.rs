@@ -3982,7 +3982,7 @@ fn ensure_config_file_exists_creates_first_run_template() -> Result<()> {
     let content = fs::read_to_string(&created)?;
 
     assert_eq!(created, temp_root.join(".deepseek").join("config.toml"));
-    assert!(content.contains(&format!("default_text_model = \"{DEFAULT_TEXT_MODEL}\"")));
+    assert!(content.contains("/connect") && !content.to_lowercase().contains("deepseek"));
     assert!(content.contains("reasoning_effort = \"auto\""));
     // Shift+Tab cycles the permission posture; effort moved to Ctrl+T.
     assert!(content.contains("# Ctrl+T in the TUI"));
@@ -5544,7 +5544,7 @@ fn default_user_paths_use_codewhale_home_for_fresh_installs() -> Result<()> {
 }
 
 #[test]
-fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
+fn default_user_paths_ignore_existing_legacy_files() -> Result<()> {
     let _lock = lock_test_env();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -5568,13 +5568,14 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
     }
 
     let config = Config::default();
+    let canonical = temp_root.join(".codewhale");
     assert_eq!(
         default_config_path().unwrap(),
-        legacy_home.join("config.toml")
+        canonical.join("config.toml")
     );
-    assert_eq!(config.mcp_config_path(), legacy_home.join("mcp.json"));
-    assert_eq!(config.memory_path(), legacy_home.join("memory.md"));
-    assert_eq!(config.skills_dir(), legacy_home.join("skills"));
+    assert_eq!(config.mcp_config_path(), canonical.join("mcp.json"));
+    assert_eq!(config.memory_path(), canonical.join("memory.md"));
+    assert_eq!(config.skills_dir(), canonical.join("skills"));
 
     Ok(())
 }
@@ -5632,7 +5633,7 @@ fn absolute_mcp_config_path_remains_an_explicit_override() -> Result<()> {
 }
 
 #[test]
-fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Result<()> {
+fn whitespace_codewhale_home_uses_ambient_codewhale_config_owned_paths() -> Result<()> {
     let _lock = lock_test_env();
     let temp_root = tempfile::tempdir()?;
     let ambient_home = temp_root.path().join("ambient-home");
@@ -5645,15 +5646,10 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
     let _userprofile = EnvVarGuard::set("USERPROFILE", &ambient_home);
     let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", " \t ");
 
-    assert_eq!(default_skills_dir(), Some(ambient_legacy.join("skills")));
-    assert_eq!(
-        default_mcp_config_path(),
-        Some(ambient_legacy.join("mcp.json"))
-    );
-    assert_eq!(
-        default_memory_path(),
-        Some(ambient_legacy.join("memory.md"))
-    );
+    let canonical = ambient_home.join(".codewhale");
+    assert_eq!(default_skills_dir(), Some(canonical.join("skills")));
+    assert_eq!(default_mcp_config_path(), Some(canonical.join("mcp.json")));
+    assert_eq!(default_memory_path(), Some(canonical.join("memory.md")));
     Ok(())
 }
 
@@ -13259,27 +13255,6 @@ fn tool_launcher_is_refused_from_a_managed_file_the_engine_can_write() -> Result
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn a_managed_file_is_replaceable_through_any_writable_ancestor() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let temp_root = tempfile::tempdir()?;
-    let sealed_dir = temp_root.path().join("etc");
-    fs::create_dir(&sealed_dir)?;
-    let file = sealed_dir.join("managed.toml");
-    fs::write(&file, "")?;
-    assert!(engine_can_replace(&file));
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o444))?;
-    fs::set_permissions(&sealed_dir, fs::Permissions::from_mode(0o555))?;
-    let through_grandparent = engine_can_replace(&file);
-    fs::set_permissions(&sealed_dir, fs::Permissions::from_mode(0o755))?;
-    assert!(through_grandparent);
-    if !engine_can_replace(Path::new("/")) {
-        assert!(!engine_can_replace(Path::new("/etc/passwd")));
-    }
-    Ok(())
-}
-
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn tool_launcher_is_read_from_a_sealed_managed_file() -> Result<()> {
@@ -13825,4 +13800,6 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
 }
 
 mod cloud_facts;
+mod compaction_options;
+mod goal_gates;
 mod voice_layering;

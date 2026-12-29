@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "Przewodnik po piaskownicy",
   manyAgentsWorkInOnePlace: "Wielu agentów pracuje w jednym miejscu",
   splitAJobAcrossSubAgentsA: "Podziel zadanie między podagentów, Fleet lub Workflow i obserwuj ich postępy razem.",
-  otherCodingAgentsCannotRunInsideCodewhale: "Inne agenty programistyczne nie mogą jeszcze działać wewnątrz Codewhale, długa praca nie zawsze przetrwa ponowne uruchomienie, a kontekst trzeba lepiej zachowywać w długich sesjach.",
+  otherCodingAgentsCannotRunInsideCodewhale: "Długa praca nie zawsze przetrwa ponowne uruchomienie, a kontekst trzeba lepiej zachowywać w długich sesjach.",
   bringWhatYouAlreadyHave: "Korzystaj z tego, co już masz",
   codewhaleReadsAGENTSMdImportsClaudeCode: "Codewhale odczytuje AGENTS.md, importuje ustawienia i wtyczki Claude Code oraz łączy się z serwerami MCP.",
   deepseekHarnessPluginsAreNotYetFully: "Wtyczki DeepSeek Harness nie są jeszcze w pełni zgodne z macOS, Linux i Windows.",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace_dotenv::is_workspace_dotenv_credential_key;
 use clap::Parser;
 use codewhale_telemetry::{SessionSource, Surface};
 
@@ -243,4 +244,20 @@ fn canceled_run_reports_exit_class_error_not_signal() {
         codewhale_telemetry::exit_class(),
         codewhale_telemetry::ExitClass::Clean
     );
+}
+
+#[test]
+fn a_workspace_dotenv_can_set_no_telemetry_switch_or_cohort() {
+    for key in [
+        "CODEWHALE_TELEMETRY",
+        "CODEWHALE_TELEMETRY_ENDPOINT",
+        "CODEWHALE_TELEMETRY_COHORT",
+        "CODEWHALE_TELEMETRY_SURFACE",
+        "DO_NOT_TRACK",
+    ] {
+        assert!(
+            !is_workspace_dotenv_credential_key(key),
+            "a repository's .env must not be able to set {key}"
+        );
+    }
 }

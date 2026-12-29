@@ -30,6 +30,13 @@ pub(super) fn canonical_schema(allowed_actions: &[&str], read_only: bool) -> Val
         json!({ "type": "boolean", "default": false, "description": "(action=pr_context)" }),
     );
     if !read_only {
+        properties.insert(
+            "repo".into(),
+            json!({"type":"string","description":"enable_auto_merge only. Exact owner/repo."}),
+        );
+        for key in ["head_oid", "base_oid"] {
+            properties.insert(key.into(),json!({"type":"string","description":"enable_auto_merge only. Full reviewed Git commit ID from pr_context."}));
+        }
         properties.insert("revises".to_string(), json!({"type": "string", "maxLength": 73, "description": "(report_draft) Existing current-session draft to revise. Old bytes are preserved."}));
         properties.insert("report".to_string(), report_schema());
         properties.insert(
@@ -67,7 +74,7 @@ pub(super) fn canonical_schema(allowed_actions: &[&str], read_only: bool) -> Val
         );
         properties.insert(
             "dry_run".to_string(),
-            json!({ "type": "boolean", "default": false, "description": "(action=comment/close_issue/close_pr)" }),
+            json!({ "type": "boolean", "description": "Preview only. Defaults to true for enable_auto_merge and false for comment/close_issue/close_pr." }),
         );
     }
     json!({

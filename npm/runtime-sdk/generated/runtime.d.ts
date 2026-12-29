@@ -57,6 +57,8 @@ export type FleetProfileDocumentKind = 'profile' | 'fleet'
 export type RuntimeCapabilities = {
   client_token_intents: boolean
   account_session: boolean
+  thread_remote_control: boolean
+  computer_remote_control: boolean
   account_model_owner: boolean
   session_provider_keys: boolean
   threads: boolean
@@ -122,6 +124,8 @@ export type RuntimeCapabilities = {
   worker_wake_and_revive: boolean
   fleet_worker_model_hotswitch: boolean
   fleet_saved_whale_revision_check: boolean
+  fleet_worker_expected_assignment: boolean
+  plugin_expected_installation: boolean
   [key: string]: Json | undefined
 }
 

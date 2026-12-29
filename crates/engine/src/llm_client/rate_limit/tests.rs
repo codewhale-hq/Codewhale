@@ -360,10 +360,7 @@ async fn mixed_transport_failure_cannot_restart_expired_rate_recovery() {
                 Err(refused(None))
             } else {
                 tokio::time::sleep(Duration::from_secs(601)).await;
-                Err(LlmError::ServerError {
-                    status: 503,
-                    message: "fixture".into(),
-                })
+                Err(LlmError::from_http_response(503, "fixture"))
             }
         },
         None,

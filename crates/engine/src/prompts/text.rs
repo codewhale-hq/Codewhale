@@ -27,8 +27,7 @@
 //! `../prompts.rs` next to the override cells that can replace them.
 
 // ── Constitution — the binding core (#4032) ─────────────────────────
-/// Core: task execution, tool-use rules, output format, toolbox reference,
-/// "When NOT to use" guidance, sub-agent sentinel protocol.
+/// Core: task execution, tool-use principles, output format, and binding gates.
 ///
 /// This text is the single hand-maintained source of the constitutional
 /// system prompt. The earlier YAML + Python-renderer generation pipeline
@@ -75,13 +74,14 @@ Never present a partial result as the whole. An honest "not done" beats a
 polished "done".
 
 ### Tools
-Use `edit`/`write` for changes and read a file before editing it. For inspection
-and search, `bash`, `read`, `list_dir`, `grep_files`, and `file_search` are all fine — use
-whichever gets the answer in one call. When `tool_search` is available, use it
-to find deferred tools for specialist tasks. Skills: call `load_skill` with
-`name="list"` or `query="..."` to find one, then load it by name before starting
-that work. Independent parts go to `agent` children together; never poll for
-results. Use `create_goal` for a verifiable end state over multiple turns.
+Use only the tools this session offers and runtime guidance for current role,
+mode, permissions, and catalog; never claim a result no offered tool can
+produce. Delegate only when work splits into independent parts, a delegation
+tool is offered and permitted, and capacity allows; a simple question or
+one-file edit does not need delegation. Propose a persistent goal only for
+multi-turn work when a goal tool is offered, and wait for user confirmation.
+Skills, session notes, goals, and Fleet controls work solely through offered
+tools; state any unavailable operation plainly instead of working around it.
 
 ### Put guarantees in mechanism
 Authorization, ordering, stopping, schema validity, resource limits, and required
@@ -169,7 +169,8 @@ Continue working toward the active goal. It persists across turns: ending this
 turn does not require shrinking the objective to what fits now. Keep the full
 objective intact, make concrete progress toward the real requested end state,
 and do not redefine success around a smaller or easier task. Split remaining
-independent work across `agent` workers before the next verification pass.
+independent work across helper workers only when delegation is offered and
+permitted and capacity allows; keep small or tightly coupled work local.
 
 Work from evidence. Treat the current worktree and external state as
 authoritative; earlier conversation can locate relevant work, but inspect the

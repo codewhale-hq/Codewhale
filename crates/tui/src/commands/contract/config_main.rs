@@ -251,8 +251,13 @@ pub(crate) struct TrustAdapter<'a> {
 }
 
 impl CommandTrustContext for TrustAdapter<'_> {
-    fn trust_mode(&self) -> bool {
-        self.host.app.borrow().trust_mode
+    fn status_lines(&self) -> Vec<String> {
+        let app = self.host.app.borrow();
+        crate::commands::trust_note::trust_status_lines(
+            crate::commands::trust_note::FolderTrust::of(&app.workspace),
+            app.trust_mode,
+            app.ui_locale,
+        )
     }
 
     fn trusted_paths(&self) -> Vec<PathBuf> {
@@ -299,6 +304,31 @@ fn is_enabled_plugin_provider(app: &crate::tui::app::App, provider: &str) -> boo
         .active_plugins()
         .into_iter()
         .any(|plugin| plugin.manifest.providers.contains_key(provider))
+}
+
+fn connectable_provider(
+    app: &crate::tui::app::App,
+    config: Option<&codewhale_runtime::config::Config>,
+    name: &str,
+) -> Option<String> {
+    let saved = config.is_some_and(|config| {
+        config.provider_identities().iter().any(|identity| {
+            identity.provider == codewhale_config::ProviderKind::Custom
+                && identity.key.as_str() == name
+        })
+    });
+    if saved || app.provider_models.contains_key(name) {
+        return Some(name.to_owned());
+    }
+    codewhale_config::descriptors::compatibility_for_selector(name)
+        .filter(|row| {
+            !matches!(
+                row.kind,
+                codewhale_config::ProviderKind::Custom
+                    | codewhale_config::ProviderKind::Antigravity
+            )
+        })
+        .map(|row| row.id.to_owned())
 }
 
 impl CommandLoginContext for LoginAdapter<'_> {
@@ -358,14 +388,21 @@ impl CommandLoginContext for LoginAdapter<'_> {
                     provider: provider.to_owned(),
                 },
             ),
-            Some(other) => ConfigReply::error(format!(
-                "Usage: /connect [account|<provider>]\nUnknown or inactive plugin provider: {other}{}",
-                if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED {
-                    "\nCodewhale account sign-in is `/login`."
-                } else {
-                    ""
-                }
-            )),
+            Some(name) => match connectable_provider(&app, self.host.config, name) {
+                Some(provider) => ConfigReply::action(
+                    codewhale_command_contract::outcome::ConfigAction::OpenProviderSetup {
+                        provider: super::to_provider_id(&provider),
+                    },
+                ),
+                None => ConfigReply::error(format!(
+                    "Usage: /connect [account|<provider>]\nUnknown provider, or its plugin is not enabled: {name}{}",
+                    if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED {
+                        "\nCodewhale account sign-in is `/login`."
+                    } else {
+                        ""
+                    }
+                )),
+            },
         }
     }
 

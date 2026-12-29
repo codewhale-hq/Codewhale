@@ -204,6 +204,318 @@ fn missing_preference_defaults_on_without_inventing_acceptance() {
     }
 }
 
+struct Layers {
+    fixture: TempDir,
+    managed_by_env: bool,
+}
+
+impl Layers {
+    fn new(config: &str, managed: Option<&str>) -> Self {
+        let fixture = TempDir::new().expect("fixture root");
+        for dir in ["home", "codewhale-home", "workspace"] {
+            fs::create_dir_all(fixture.path().join(dir)).expect("create fixture dir");
+        }
+        let managed_path = fixture.path().join("managed.toml");
+        if let Some(managed) = managed {
+            fs::write(&managed_path, managed).expect("write managed config");
+        }
+        let layers = Self {
+            managed_by_env: managed.is_some() && !config.contains("MANAGED"),
+            fixture,
+        };
+        layers.write_config(&format!(
+            "telemetry_endpoint = \"\"\n{}",
+            config.replace("MANAGED", &managed_path.display().to_string())
+        ));
+        layers
+    }
+
+    fn write_config(&self, config: &str) {
+        fs::write(self.fixture.path().join("config.toml"), config).expect("write config");
+    }
+
+    fn telemetry(&self, name: &str) -> std::path::PathBuf {
+        self.fixture
+            .path()
+            .join("codewhale-home/telemetry")
+            .join(name)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let root = self.fixture.path();
+        let mut command = Command::new(codewhale_binary());
+        command
+            .current_dir(root.join("workspace"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("PATH"))
+            .env("HOME", root.join("home"))
+            .env("USERPROFILE", root.join("home"))
+            .env("CODEWHALE_HOME", root.join("codewhale-home"))
+            .env("CODEWHALE_SECRET_BACKEND", "file")
+            .arg("--config")
+            .arg(root.join("config.toml"))
+            .args(args)
+            .stdin(std::process::Stdio::null());
+        if self.managed_by_env {
+            command.env("CODEWHALE_MANAGED_CONFIG_PATH", root.join("managed.toml"));
+        }
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command(args).output().expect("run codewhale")
+    }
+
+    fn first_line(&self, args: &[&str]) -> String {
+        String::from_utf8_lossy(&self.run(args).stdout)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+#[test]
+fn reporting_turned_off_in_a_managed_file_or_the_selected_profile_reaches_the_runtime() {
+    let profile = "[profiles.quiet]\ntelemetry = false\n[profiles.loud]\ntelemetry = true\n";
+    let named = "managed_config_path = \"MANAGED\"\n";
+    let named_in_profile = "[profiles.work]\nmanaged_config_path = \"MANAGED\"\n";
+    let off = "telemetry = false\n";
+    let managed_off = "Off (managed configuration)";
+    let run_off = "Off (environment, flag or selected profile)";
+    let default_on = "On (default)";
+    for (label, config, managed, args, source, status) in [
+        ("no other layer", "", None, vec![], "default", default_on),
+        (
+            "profile not selected",
+            profile,
+            None,
+            vec![],
+            "default",
+            default_on,
+        ),
+        (
+            "managed on",
+            "",
+            Some("telemetry = true\n"),
+            vec![],
+            "",
+            default_on,
+        ),
+        (
+            "profile on",
+            profile,
+            None,
+            vec!["--profile", "loud"],
+            "",
+            default_on,
+        ),
+        (
+            "managed off from the environment",
+            "",
+            Some(off),
+            vec![],
+            "config",
+            managed_off,
+        ),
+        (
+            "managed off named by the config",
+            named,
+            Some(off),
+            vec![],
+            "config",
+            managed_off,
+        ),
+        (
+            "managed off named by the selected profile",
+            named_in_profile,
+            Some(off),
+            vec!["--profile", "work"],
+            "config",
+            run_off,
+        ),
+        (
+            "managed off beats the flag",
+            "",
+            Some(off),
+            vec!["--telemetry", "true"],
+            "config",
+            managed_off,
+        ),
+        (
+            "profile off",
+            profile,
+            None,
+            vec!["--profile", "quiet"],
+            "config",
+            run_off,
+        ),
+        (
+            "profile off beats the flag",
+            profile,
+            None,
+            vec!["--profile", "quiet", "--telemetry", "true"],
+            "config",
+            run_off,
+        ),
+        (
+            "the flag alone",
+            "",
+            None,
+            vec!["--telemetry", "false"],
+            "cli",
+            run_off,
+        ),
+    ] {
+        let on = status == default_on;
+        let layers = Layers::new(config, managed);
+        let with = |command: &[&'static str]| [args.as_slice(), command].concat();
+        let features = layers.run(&with(&["features", "list"]));
+        let stderr = String::from_utf8_lossy(&features.stderr);
+        assert!(features.status.success(), "{label}: {stderr}");
+        assert_eq!(layers.telemetry("").exists(), on, "{label}");
+        assert_eq!(stderr.contains("on by default"), on, "{label}");
+        let doctor = layers.run(&with(&["doctor", "--json"]));
+        let doctor: serde_json::Value =
+            serde_json::from_slice(&doctor.stdout).expect("doctor JSON");
+        let doctor = find_key(&doctor, "telemetry").expect("doctor telemetry row");
+        assert_eq!(doctor["value"], on, "{label}");
+        if !source.is_empty() {
+            assert_eq!(doctor["source"], source, "{label}");
+        }
+        let status = format!("Usage reporting: {status}");
+        let pending = layers.first_line(&with(&["config", "telemetry", "--show-pending"]));
+        assert_eq!(pending, status, "{label}");
+        let get = layers.first_line(&with(&["config", "get", "telemetry"]));
+        assert_eq!(get, status, "{label}");
+    }
+}
+
+#[test]
+fn a_profile_named_after_the_subcommand_is_honored_by_the_runtime() {
+    let config = "[profiles.quiet]\ntelemetry = false\n[profiles.loud]\ntelemetry = true\n";
+    for (profile, reports) in [("loud", true), ("quiet", false)] {
+        let layers = Layers::new(config, None);
+        layers.run(&["rc", "--profile", profile]);
+        assert_eq!(layers.telemetry("").exists(), reports, "{profile}");
+    }
+}
+
+#[test]
+fn a_blank_managed_path_variable_changes_nothing() {
+    for name in [
+        "CODEWHALE_MANAGED_CONFIG_PATH",
+        "DEEPSEEK_MANAGED_CONFIG_PATH",
+    ] {
+        let layers = Layers::new("", None);
+        let output = layers
+            .command(&["features", "list"])
+            .env(name, " ")
+            .output()
+            .expect("run codewhale");
+        assert!(output.status.success());
+        assert!(layers.telemetry("").exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_managed_or_profile_off_never_skips_the_erase_of_a_personal_opt_out() {
+    let profile = "[profiles.quiet]\ntelemetry = false\n";
+    for (label, managed, args) in [
+        ("no other layer", None, vec![]),
+        ("managed off", Some("telemetry = false\n"), vec![]),
+        ("profile off", None, vec!["--profile", "quiet"]),
+    ] {
+        let mut layers = Layers::new(profile, managed);
+        let managed_by_env = std::mem::replace(&mut layers.managed_by_env, false);
+        layers.run(&["features", "list"]);
+        assert!(layers.telemetry("install_id.json").exists(), "{label}");
+        let state_path = layers
+            .fixture
+            .path()
+            .join("codewhale-home/setup_state.json");
+        SetupState::update_at(&state_path, |state| {
+            state.record_telemetry_notice(TELEMETRY_NOTICE_VERSION, false);
+        })
+        .expect("record a decline");
+        layers.managed_by_env = managed_by_env;
+        layers.run(&[args.as_slice(), &["features", "list"]].concat());
+        assert!(!layers.telemetry("install_id.json").exists(), "{label}");
+        assert!(layers.telemetry("disabled").exists(), "{label}");
+    }
+}
+
+#[test]
+fn a_project_config_command_keeps_a_personal_opt_out() {
+    let layers = Layers::new("telemetry = false\n", None);
+    fs::create_dir_all(layers.telemetry("")).expect("telemetry folder");
+    layers.run(&["features", "list"]);
+    assert!(layers.telemetry("disabled").exists());
+    layers.run(&["config", "export", "--project", "--portable"]);
+    assert!(layers.telemetry("disabled").exists());
+    assert!(!layers.telemetry("install_id.json").exists());
+}
+
+#[test]
+fn turning_reporting_on_where_policy_keeps_it_off_says_so() {
+    let quiet = "[profiles.quiet]\ntelemetry = false\n";
+    let named = "[profiles.work]\nmanaged_config_path = \"MANAGED\"\n";
+    let off = Some("telemetry = false\n");
+    let accept = [
+        "config",
+        "telemetry",
+        "--accept-notice",
+        TELEMETRY_NOTICE_VERSION,
+    ];
+    let set = ["config", "set", "telemetry", "true"];
+    for (label, config, managed, args, stays_off) in [
+        ("no policy", "", None, vec![], false),
+        ("managed off", "", off, vec![], true),
+        (
+            "quiet profile",
+            quiet,
+            None,
+            vec!["--profile", "quiet"],
+            true,
+        ),
+        (
+            "managed off named by the profile",
+            named,
+            off,
+            vec!["--profile", "work"],
+            true,
+        ),
+    ] {
+        for command in [&set, &accept] {
+            let layers = Layers::new(config, managed);
+            let output = layers.run(&[args.as_slice(), command.as_slice()].concat());
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{label}");
+            assert_eq!(
+                text.contains("stays off here"),
+                stays_off,
+                "{label}: {text}"
+            );
+            assert_eq!(
+                text.contains("on next launch"),
+                !stays_off,
+                "{label}: {text}"
+            );
+        }
+    }
+}
+
+fn find_key<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .get(key)
+            .filter(|found| found.get("value").is_some())
+            .or_else(|| map.values().find_map(|child| find_key(child, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|child| find_key(child, key)),
+        _ => None,
+    }
+}
+
 struct DispatchEvidence {
     telemetry_dir_exists: bool,
     dry_run: Option<String>,

@@ -14,8 +14,12 @@
       "allow": 2,
       "expect": 0
     },
+    "sandbox": {
+      "allow": 3,
+      "expect": 0
+    },
     "tui": {
-      "allow": 7,
+      "allow": 4,
       "expect": 0
     }
   }

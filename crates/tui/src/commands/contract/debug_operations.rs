@@ -551,7 +551,7 @@ pub(crate) fn plan_undo_range(input: UndoRangeInput) -> anyhow::Result<UndoRange
             );
             window = Some((before, after));
         }
-        let (oldest, newest) = window.ok_or_else(|| anyhow::anyhow!("The request has no owned file-writer receipt; nothing was undone. Use conversation backtracking, or /restore for an explicit file restore."))?;
+        let (oldest, newest) = window.ok_or_else(|| anyhow::anyhow!("That request has no recorded file edits, so there was nothing to undo. If a command changed files, use /restore. To go back in the conversation, use conversation backtracking."))?;
         let before = &snapshots[oldest];
         let after = &snapshots[newest];
         let pre = parse_snapshot_label(&before.label);

@@ -92,8 +92,8 @@ The same toggles are reachable from the command palette:
 * `/config status_indicator off --save`
 
 Settings written this way persist to `~/.codewhale/settings.toml` on new
-installs, with legacy `~/.deepseek/settings.toml` and platform config-dir
-settings kept as compatibility fallbacks.
+installs; startup migration moves a legacy `~/.deepseek/settings.toml` here,
+and a platform config-dir `deepseek/settings.toml` is migrated on first load.
 The `NO_ANIMATIONS` env var still wins at startup if it's set, so
 unsetting the env var is the way to honor your saved choice.
 
@@ -113,6 +113,10 @@ version renders cleanly.
   any terminal that integrates with the platform's accessibility
   service (e.g. macOS Terminal.app, iTerm2, Ghostty, Windows
   Terminal) will pass the rendered content straight through.
+* Notes, notices and errors in the transcript start with a word that says what
+  they are: Done, Note, Needs you, Info, Warn or Error. The word follows your
+  language, and any mark or color beside it only repeats it. Automation and
+  approval records use their own wording.
 * If you find a UI surface that still produces motion when
   `low_motion = true`, please file an issue against
   [`PRIOR: Screen-reader / accessibility flag`](https://github.com/codewhale-hq/Codewhale/issues/450)

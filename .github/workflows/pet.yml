@@ -33,7 +33,7 @@ jobs:
       # sync step produces these, so `git diff` cannot catch the drift.
       - name: One whale body across every surface
         run: |
-          canonical=crates/tui/src/tui/ambient_life/whale-points.tsv
+          canonical=crates/tui-support/src/whale-points.tsv
           for copy in pet/whale-points.tsv pet/public/whale-points.tsv pet/rs/whale-points.tsv; do
             diff -q "$canonical" "$copy" || {
               echo "::error file=$copy::diverged from $canonical; the Rust core is canonical"

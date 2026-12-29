@@ -1,6 +1,6 @@
 //! Bounded provider-native/configured web search with explicit fallback receipts.
 //! Adapters include Firecrawl, Tavily, Bocha, Metaso, SearXNG, Baidu,
-//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, and SpecStream; browsing remains a separate `web.run` workflow.
+//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, and TinyFish; browsing remains a separate `web.run` workflow.
 //! `[search]` example:
 //!   provider = "firecrawl"  # keyless on Firecrawl Cloud; optional api_key
 //!   base_url = `"https://search.example/"`  # DDG-compatible URL or SearXNG instance
@@ -25,9 +25,7 @@ use super::web::contract::{
     HonoredQueryCapabilities, MAX_SEARCH_RESULTS, MAX_SEARCH_TIMEOUT_MS, QueryKnob, Recency,
     SearchQuery, SearchReceipt, SearchResponse, SearchResult,
 };
-use super::web::deepseek::{
-    self, SEARCH_ENDPOINT as DEEPSEEK_ENDPOINT, search_key as deepseek_search_key,
-};
+use super::web::deepseek::{self, search_key as deepseek_search_key};
 use super::web::scrape::{
     BROWSER_USER_AGENT as USER_AGENT, ScrapedSearchResult, is_baidu_challenge,
     is_duckduckgo_challenge, parse_baidu_html_results as scrape_baidu_html_results,
@@ -36,9 +34,12 @@ use super::web::scrape::{
 };
 
 mod filters;
+mod probe;
 pub(crate) mod specstream;
+pub(crate) mod tinyfish;
 
 use filters::{PreparedFilters, QueryFilters};
+pub use probe::{SearchProbeTarget, SearchProbeTargetError, search_probe_target};
 
 const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 const BING_HOST: &str = "www.bing.com";
@@ -120,6 +121,9 @@ async fn host_request(
                         ) || (backend == "searchapi"
                             && ((key == "engine" && value == "google") || key == "time_period"))
                     })
+            }
+            "tinyfish" => {
+                proposal.payload.is_null() && tinyfish::valid_plan(&proposal.pairs, query, filters)
             }
             "volcengine" => {
                 proposal.pairs.is_empty()
@@ -388,93 +392,6 @@ pub async fn normalize_captured_entries(
         .collect()
 }
 
-/// Credential-free endpoint selected for an explicit doctor reachability
-/// probe. The ordinary search request builders remain the source of truth for
-/// provider endpoints; doctor borrows those endpoints without constructing a
-/// query or reading an API key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchProbeTarget {
-    pub url: reqwest::Url,
-    pub host: String,
-}
-
-/// Safe configuration failures for a search reachability probe.
-///
-/// These variants deliberately carry no configured URL: userinfo, paths, and
-/// query strings may contain credentials and must never be echoed by doctor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchProbeTargetError {
-    Missing,
-    Unsupported,
-    Invalid,
-}
-
-/// Resolve the configured provider's transport endpoint for doctor.
-///
-/// Built-in endpoints keep their known request path. User-configured
-/// DuckDuckGo-compatible and SearXNG URLs are reduced to their HTTP(S)
-/// authority so the probe cannot transmit userinfo, path/query credentials,
-/// or a real search query.
-pub fn search_probe_target(
-    provider: SearchProvider,
-    base_url: Option<&str>,
-) -> Result<SearchProbeTarget, SearchProbeTargetError> {
-    let configured_base_url = configured_search_base_url(base_url);
-    if configured_base_url.is_some()
-        && !matches!(
-            provider,
-            SearchProvider::DuckDuckGo | SearchProvider::Searxng
-        )
-    {
-        return Err(SearchProbeTargetError::Unsupported);
-    }
-
-    let (raw, configured) = match provider {
-        SearchProvider::Bing => (BING_ENDPOINT, false),
-        SearchProvider::DuckDuckGo => (
-            configured_base_url.unwrap_or(DUCKDUCKGO_ENDPOINT),
-            configured_base_url.is_some(),
-        ),
-        SearchProvider::Firecrawl => (FIRECRAWL_ENDPOINT, false),
-        SearchProvider::Tavily => (TAVILY_ENDPOINT, false),
-        SearchProvider::Bocha => (BOCHA_ENDPOINT, false),
-        SearchProvider::Metaso => (METASO_ENDPOINT, false),
-        SearchProvider::Searxng => (
-            configured_base_url.ok_or(SearchProbeTargetError::Missing)?,
-            true,
-        ),
-        SearchProvider::Baidu => (BAIDU_ENDPOINT, false),
-        SearchProvider::BaiduHtml => (BAIDU_HTML_ENDPOINT, false),
-        SearchProvider::Volcengine => (VOLCENGINE_RESPONSES_ENDPOINT, false),
-        SearchProvider::Sofya => (SOFYA_ENDPOINT, false),
-        SearchProvider::Serply => (SERPLY_ENDPOINT, false),
-        SearchProvider::DeepSeek => (DEEPSEEK_ENDPOINT, false),
-        SearchProvider::SearchApi => (SEARCHAPI_ENDPOINT, false),
-        SearchProvider::SpecStream => (specstream::ENDPOINT, false),
-    };
-
-    let mut url = reqwest::Url::parse(raw).map_err(|_| SearchProbeTargetError::Invalid)?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err(SearchProbeTargetError::Invalid);
-    }
-
-    url.set_fragment(None);
-    url.set_query(None);
-    if configured {
-        url.set_username("")
-            .map_err(|_| SearchProbeTargetError::Invalid)?;
-        url.set_password(None)
-            .map_err(|_| SearchProbeTargetError::Invalid)?;
-        url.set_path("/");
-    }
-    let host = url
-        .host_str()
-        .ok_or(SearchProbeTargetError::Invalid)?
-        .to_string();
-
-    Ok(SearchProbeTarget { url, host })
-}
-
 /// Returns `Ok(())` if the policy allows the call, or a `ToolError` otherwise.
 /// Falls through silently when no policy is attached (back-compat).
 pub fn check_policy(decider: Option<&NetworkPolicyDecider>, host: &str) -> Result<(), ToolError> {
@@ -524,7 +441,7 @@ impl ToolSpec for WebSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
+        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\" | \"tinyfish\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
     }
 
     fn input_schema(&self) -> Value {
@@ -1949,6 +1866,9 @@ fn preflight_search_provider(context: &ToolContext) -> Result<(), ToolError> {
         SearchProvider::SpecStream if specstream::search_key(context).is_none() => {
             not_configured(specstream::NOT_CONFIGURED)
         }
+        SearchProvider::TinyFish if tinyfish::search_key(context).is_none() => {
+            not_configured(tinyfish::NOT_CONFIGURED)
+        }
         SearchProvider::DeepSeek if deepseek_search_key(context).is_none() => not_configured(
             "DeepSeek search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the DEEPSEEK_API_KEY env var.",
         ),
@@ -2005,6 +1925,7 @@ const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
         BackendId::DeepSeek => Some("api.deepseek.com"),
         BackendId::SearchApi => Some("www.searchapi.io"),
         BackendId::SpecStream => Some("api.specstream.ai"),
+        BackendId::TinyFish => Some("api.search.tinyfish.ai"),
     }
 }
 
@@ -2328,7 +2249,7 @@ pub async fn run_backend_search(
     )
     .unwrap_or(u64::MAX);
     let max_results = usize::from(query.max_results);
-    let prepared = if adapter::search_selected(context) {
+    let prepared = if provider != SearchProvider::TinyFish && adapter::search_selected(context) {
         let value: PreparedFilters = adapter::transform(
             crate::extension_host::StockOperation::WebFilters,
             json!({"recency_days":query.recency.map(Recency::days),"locale":query.locale}),
@@ -2477,6 +2398,17 @@ pub async fn run_backend_search(
                 BackendId::SpecStream,
                 specstream::search(&query.query, filters, max_results, timeout_ms, context).await?,
             ))
+        }
+        SearchProvider::TinyFish => {
+            check_policy(context.network_policy.as_ref(), "api.search.tinyfish.ai")?;
+            let entries =
+                tinyfish::search(&query.query, filters, max_results, timeout_ms, context).await?;
+            let (degraded, note) = tinyfish::locale_report(filters);
+            Ok(BackendSearch {
+                degraded,
+                note,
+                ..simple(BackendId::TinyFish, entries)
+            })
         }
         SearchProvider::DeepSeek => Ok(BackendSearch {
             backend: BackendId::DeepSeek,
@@ -4100,6 +4032,7 @@ mod tests {
                 SearchProvider::SpecStream,
                 "https://api.specstream.ai/v1/web-search",
             ),
+            (SearchProvider::TinyFish, "https://api.search.tinyfish.ai/"),
         ];
 
         for (provider, expected) in cases {

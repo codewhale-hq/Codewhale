@@ -3225,6 +3225,71 @@ async fn a_role_reaches_saves_acp_documents_and_both_history_sources() -> Result
 }
 
 #[tokio::test]
+async fn a_saved_document_can_lower_its_conversation_to_plan_but_not_raise_it() -> Result<()> {
+    use codewhale_engine::runtime_threads::manager::CreateThreadRequest;
+    use codewhale_protocol::{CanonicalHistorySource, CanonicalThreadMutation};
+    let _env = lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
+    let fixture = HistoryOperationFixture::new(&root).await?;
+    let manager =
+        codewhale_engine::session_manager::SessionManager::new(fixture.sessions_dir.clone())?;
+    for (held, saved, expected) in [
+        ("agent", "plan", "plan"),
+        ("plan", "agent", "plan"),
+        ("agent", "yolo", "agent"),
+    ] {
+        let session = format!("{held}-{saved}");
+        let thread = fixture
+            .runtime
+            .create_thread(CreateThreadRequest {
+                workspace: Some(fixture.workspace.clone()),
+                mode: Some(held.into()),
+                ..Default::default()
+            })
+            .await?;
+        crate::runtime_api::sessions::initialize_empty_session(
+            &fixture.runtime,
+            &fixture.sessions_dir,
+            &thread.id,
+            &session,
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+        let mut document = fixture.saved(&session)?;
+        document.metadata.mode = Some(saved.into());
+        document.metadata.updated_at = chrono::Utc::now();
+        manager.save_session(&document)?;
+        let document = fixture.saved(&session)?;
+        fixture
+            .submit(&fixture.mutation(
+                &format!("resume-{session}"),
+                CanonicalThreadMutation::Resume {
+                    source: CanonicalHistorySource::SavedSession {
+                        session: serde_json::to_value(&document)?,
+                        expected_document_digest:
+                            codewhale_engine::runtime_threads::manager::history::saved_document_digest(
+                                &document,
+                            )?,
+                    },
+                    options: Default::default(),
+                },
+            ))
+            .await?;
+        let resumed = fixture.runtime.get_thread(&thread.id).await?;
+        assert_eq!(resumed.mode, expected, "{session}");
+        assert_eq!(resumed.permission_posture, thread.permission_posture);
+        assert!(!resumed.auto_approve);
+        assert_eq!(
+            fixture.saved(&session)?.metadata.mode.as_deref(),
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_saved_history_fork_of_a_worker_chat_keeps_the_parents_limit() -> Result<()> {
     use codewhale_engine::runtime_threads::manager::CreateThreadRequest;
     use codewhale_protocol::{CanonicalHistorySource, CanonicalThreadMutation};

@@ -34,8 +34,8 @@ export const INTEGRATIONS: Integration[] = [
     name: "MCP (Model Context Protocol)",
     icon: "plug",
     desc: {
-      en: "Connect Codewhale to external tools and services through configured MCP servers over stdio or HTTP/SSE, or expose read-only file_read and search to another MCP client by default.",
-      zh: "通过已配置的 MCP 服务器（stdio 或 HTTP/SSE）将 Codewhale 连接到外部工具和服务，或默认向其他 MCP 客户端提供只读 file_read 与 search。",
+      en: "Connect Codewhale to external tools and services through configured MCP servers over stdio or HTTP/SSE, or expose read-only file_read, search and codewhale_info to another MCP client by default.",
+      zh: "通过已配置的 MCP 服务器（stdio 或 HTTP/SSE）将 Codewhale 连接到外部工具和服务，或默认向其他 MCP 客户端提供只读 file_read、search 与 codewhale_info。",
     },
     href: `${REPO_BLOB_BASE}/docs/MCP.md`,
   },

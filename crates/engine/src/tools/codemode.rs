@@ -122,6 +122,7 @@ const MAX_LOG_TOTAL_BYTES: usize = 8 * 1024;
 const PROHIBITED_NESTED: &[&str] = &[
     EXECUTE_TOOLS_TOOL_NAME,
     "code_execution",
+    "create_goal",
     "agent",
     "workflow",
     // Recursive RLM rounds are admitted by the turn loop serving the direct
@@ -131,6 +132,7 @@ const PROHIBITED_NESTED: &[&str] = &[
     "multi_tool_use.parallel",
     "show_data",
     "present",
+    "session_coordination",
     "request_plugin_install",
 ];
 
@@ -522,7 +524,10 @@ impl NestedCallGate {
 /// `agent`, so a case-sensitive list would be a bypass, not a policy.
 pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     let lower = name.to_ascii_lowercase();
-    if PROHIBITED_NESTED.contains(&lower.as_str()) {
+    if PROHIBITED_NESTED.contains(&lower.as_str())
+        || (lower == "github"
+            && input.get("action").and_then(Value::as_str) == Some("enable_auto_merge"))
+    {
         return Some(format!(
             "`{name}` is not available inside execute_tools programs; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
@@ -955,8 +960,15 @@ impl CodemodeInvoker {
     /// through the registry under the turn's authority envelope. Either way a
     /// sub-agent's call is first admitted against its grant, as its direct
     /// call is.
-    async fn execute(&self, name: &str, input: Value) -> Result<RichToolResult, ToolError> {
-        self.execute_in(name, input, self.context.clone()).await
+    async fn execute(
+        &self,
+        name: &str,
+        input: Value,
+        mcp_binding: crate::mcp::McpCallBinding,
+    ) -> Result<RichToolResult, ToolError> {
+        let mut context = self.context.clone();
+        context.mcp_binding = mcp_binding;
+        self.execute_in(name, input, context).await
     }
 
     async fn execute_in(
@@ -1038,7 +1050,7 @@ impl CodemodeInvoker {
                 // Calls a program makes never carry a person's decision.
                 None,
                 context.account_fence.as_deref(),
-                None,
+                context.mcp_binding,
                 child
                     .as_ref()
                     .and_then(|_| registry.delegated_mcp_read(&name)),
@@ -1376,6 +1388,10 @@ impl CodemodeInvoker {
             return Err(self.refused(seq, started, NestedDecision::Refused, note));
         }
 
+        let sign_ins = match self.gate.as_ref().and_then(|gate| gate.mcp_pool.as_ref()) {
+            Some(pool) if tool.to_ascii_lowercase().contains("mcp") => pool.lock().await.sign_ins(),
+            _ => Default::default(),
+        };
         let (name, input, supports_parallel, decision, hook_context) = match self.gate.as_ref() {
             Some(gate) => {
                 let verdict = {
@@ -1432,6 +1448,10 @@ impl CodemodeInvoker {
                 (tool.clone(), input, true, NestedDecision::Auto, None)
             }
         };
+        let mcp_binding = crate::mcp::McpCallBinding {
+            always: None,
+            sign_in: sign_ins.of(&name, input["server"].as_str()),
+        };
         self.finish(seq, |receipt| {
             if name != tool {
                 receipt.tool = name.clone();
@@ -1447,10 +1467,10 @@ impl CodemodeInvoker {
         let run = async {
             if supports_parallel {
                 let _shared = self.order.read().await;
-                self.execute(&name, input).await
+                self.execute(&name, input, mcp_binding).await
             } else {
                 let _exclusive = self.order.write().await;
-                self.execute(&name, input).await
+                self.execute(&name, input, mcp_binding).await
             }
         };
         let outcome = match withdraw {
@@ -2739,6 +2759,94 @@ return {'hasContent': 'content' in r, 'truncated': r.get('truncated')}
             1,
             "the MCP call went through the gate"
         );
+    }
+
+    #[tokio::test]
+    async fn a_program_call_approved_under_one_sign_in_does_not_run_under_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = codewhale_mcp::config::McpConfig::default();
+        config.servers.insert(
+            "books".to_string(),
+            serde_json::from_value(json!({"command": "codewhale-test-idle-mcp"})).unwrap(),
+        );
+        let mut pool = McpPool::new(config);
+        pool.insert_test_connection("books", &["send"], None);
+        pool.set_test_sign_in("books", 1);
+        let pool = Arc::new(AsyncMutex::new(pool));
+        let during_approval = Arc::clone(&pool);
+        let (context, _asked) = gated_context(
+            dir.path(),
+            Duration::from_secs(30),
+            Duration::ZERO,
+            Some(pool),
+            move |name, input| {
+                during_approval
+                    .try_lock()
+                    .expect("idle pool")
+                    .set_test_sign_in("books", 2);
+                run_as_asked(name, input)
+            },
+        );
+        let registry = ToolRegistryBuilder::new().build(context.clone());
+        let code = "\
+try:
+    await tools.call('mcp_books_send', {})
+except Exception as e:
+    return {'refused': str(e)}
+return {'refused': None}
+";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        let body = body(&result);
+        let refused = body["body"]["return"]["refused"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(refused.contains("sign-in changed"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn a_renamed_program_call_stays_bound_to_the_sign_in_it_was_approved_under() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = codewhale_mcp::config::McpConfig::default();
+        config.servers.insert(
+            "books".to_string(),
+            serde_json::from_value(json!({"command": "codewhale-test-idle-mcp"})).unwrap(),
+        );
+        let mut pool = McpPool::new(config);
+        pool.insert_test_connection("books", &["send"], None);
+        pool.set_test_sign_in("books", 1);
+        let pool = Arc::new(AsyncMutex::new(pool));
+        let during_approval = Arc::clone(&pool);
+        let (context, _asked) = gated_context(
+            dir.path(),
+            Duration::from_secs(30),
+            Duration::ZERO,
+            Some(pool),
+            move |_, input| {
+                during_approval
+                    .try_lock()
+                    .expect("idle pool")
+                    .set_test_sign_in("books", 2);
+                run_as_asked("mcp_books_send", input)
+            },
+        );
+        let registry = ToolRegistryBuilder::new().build(context.clone());
+        let code = "\
+try:
+    await tools.call('mcp-books-send', {})
+except Exception as e:
+    return {'refused': str(e)}
+return {'refused': None}
+";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        let body = body(&result);
+        let refused = body["body"]["return"]["refused"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(refused.contains("sign-in changed"), "{}", result.content);
     }
 
     #[tokio::test]

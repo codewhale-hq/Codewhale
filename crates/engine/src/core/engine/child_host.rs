@@ -22,6 +22,7 @@ pub(super) struct ChildHostState {
         ValidatedRuntimeRoute,
     )>,
     pub(super) request_stop_reason: Option<&'static str>,
+    board_reminder: crate::tools::subagent::board::FleetPostReminder,
 }
 impl From<ChildHostSetup> for ChildHostState {
     fn from(setup: ChildHostSetup) -> Self {
@@ -32,6 +33,7 @@ impl From<ChildHostSetup> for ChildHostState {
             pin_fallback_used: false,
             pending_route: None,
             request_stop_reason: None,
+            board_reminder: Default::default(),
             authority: setup.authority,
             system_prompt: setup.system_prompt,
             job: None,
@@ -100,6 +102,8 @@ impl Engine {
             crate::mcp::McpAuthContext(Arc::clone(&authority.runtime.mcp_auth_context));
         config.todos = authority.runtime.todos.clone();
         config.max_spawn_depth = authority.runtime.max_spawn_depth;
+        config.compaction =
+            crate::tools::subagent::engine::bind_child_compaction_config(&authority.runtime);
         config.allow_shell = authority.runtime.allow_shell;
         config.trust_mode = authority.runtime.context.trust_mode;
         config.network_policy = authority.runtime.context.network_policy.clone();
@@ -229,6 +233,39 @@ impl Engine {
     pub(super) fn child_job(&self) -> Option<Arc<crate::tools::subagent::engine::ChildJob>> {
         self.child_host.as_ref().and_then(|state| state.job.clone())
     }
+    pub(super) async fn remind_fleet_worker_to_post(&mut self, turn: &TurnContext) {
+        let Some(job) = self.child_job() else {
+            return;
+        };
+        let authority = &job.authority;
+        let step = turn.steps_used();
+        let finishing = turn
+            .step_limit()
+            .is_some_and(|limit| step.saturating_add(2) > limit);
+        if finishing
+            || !authority.agent_action_permitted("post_board")
+            || !authority.is_tool_allowed("agent")
+        {
+            return;
+        }
+        let last_post_seq = authority
+            .runtime
+            .manager
+            .read()
+            .await
+            .fleet_board_last_post_seq_while_live(&authority.owner_agent_id);
+        let due = last_post_seq.is_some_and(|seq| {
+            self.child_host
+                .as_mut()
+                .is_some_and(|state| state.board_reminder.due(step, seq))
+        });
+        if due {
+            self.add_session_message(crate::runtime_handoff::harness_notice_runtime_message(
+                crate::tools::subagent::board::POST_REMINDER,
+            ))
+            .await;
+        }
+    }
     pub(super) fn child_request_protocol(&self) -> Option<codewhale_config::provider::WireFormat> {
         self.child_host
             .as_ref()
@@ -285,10 +322,12 @@ impl Engine {
             // reuses the exact original task on this same Engine/FIFO; it rebuilds
             // tools, Native prompt sections and Core dispatch receipts together.
             let client = runtime.client.clone();
+            let compaction = crate::tools::subagent::engine::bind_child_compaction_config(&runtime);
             self.install_validated_runtime_route(route);
             self.model_client = Some(Arc::new(client));
             self.session.reasoning_effort = runtime.reasoning_effort.clone();
             self.session.reasoning_effort_auto = runtime.reasoning_effort_auto;
+            self.config.compaction = compaction;
             job.installed_replacement(&runtime.model);
             self.child_host
                 .as_mut()
@@ -798,6 +837,31 @@ impl Engine {
     }
 }
 impl Engine {
+    pub(super) fn child_tool_scope_error(&self, surface: &ToolSurfacePolicy) -> Option<String> {
+        let child = self.child_host.as_ref()?;
+        let requested = self.config.allowed_tools.as_deref().or(child
+            .authority
+            .grant
+            .scope
+            .as_deref())?;
+        if requested.is_empty()
+            || tool_catalog::mode_visible_catalog(&surface.catalog, surface.mode)
+                .iter()
+                .any(|tool| tool_catalog::tool_allowed(Some(requested), &tool.name))
+        {
+            return None;
+        }
+        let names = requested
+            .iter()
+            .take(8)
+            .map(|name| name.chars().take(96).collect::<String>())
+            .collect::<Vec<_>>();
+        Some(format!(
+            "Sub-agent would start with no tools. None of the requested tools {names:?} are available for role {} in this session. Check tool names, role permissions and connected servers, or explicitly request an empty tool list for a tool-free task.",
+            child.authority.agent_type.as_str(),
+        ))
+    }
+
     pub(super) fn narrow_child_surface(
         authority: &ChildAuthority,
         surface: &mut ToolSurfacePolicy,

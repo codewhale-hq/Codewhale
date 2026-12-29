@@ -91,10 +91,19 @@ fn cached_build_scripts_classify_the_current_manifest_and_require_it() {
         std::fs::create_dir(&original).unwrap();
         let executable = fixture.compile(name, source, &original);
         let initial = checked(&mut run_script(&executable, &original, fixture.0.path()));
-        assert!(
-            String::from_utf8_lossy(&initial.stdout)
-                .contains("cargo:rustc-env=CODEWHALE_BUILD_VERSION=1.2.3 (dev)\n")
+        let directives = String::from_utf8_lossy(&initial.stdout);
+        assert!(directives.contains("cargo:rustc-env=CODEWHALE_BUILD_VERSION=1.2.3 (dev)\n"));
+        assert!(directives.contains("cargo:rustc-env=CODEWHALE_DEVELOPER_BUILD=true\n"));
+
+        let stamped = checked(
+            run_script(&executable, &original, fixture.0.path())
+                .env("CODEWHALE_LOCAL_BUILD_SHA", "c".repeat(40)),
         );
+        let directives = String::from_utf8_lossy(&stamped.stdout);
+        assert!(
+            directives.contains("cargo:rustc-env=CODEWHALE_BUILD_VERSION=1.2.3 (cccccccccccc)\n")
+        );
+        assert!(directives.contains("cargo:rustc-env=CODEWHALE_DEVELOPER_BUILD=true\n"));
 
         // Reuse the same executable after the path baked in at compilation is gone.
         std::fs::rename(&original, &relocated).unwrap();
@@ -102,6 +111,7 @@ fn cached_build_scripts_classify_the_current_manifest_and_require_it() {
         let output = checked(&mut run_script(&executable, &relocated, fixture.0.path()));
         let directives = String::from_utf8_lossy(&output.stdout);
         assert!(directives.contains("cargo:rustc-env=CODEWHALE_BUILD_VERSION=1.2.3\n"));
+        assert!(directives.contains("cargo:rustc-env=CODEWHALE_DEVELOPER_BUILD=false\n"));
         assert!(directives.contains("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR\n"));
 
         // Do not guess the current directory or fall back to the removed checkout.

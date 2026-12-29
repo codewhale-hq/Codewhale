@@ -15,6 +15,29 @@ use codewhale_engine::tools::subagent::AgentWorkerRecord;
 use super::jobs::operation_error;
 use super::{ApiError, RuntimeApiState, map_thread_err};
 
+pub(super) async fn followup_engine(
+    state: &RuntimeApiState,
+    owner: &str,
+    run_id: &str,
+) -> Result<codewhale_engine::core::engine::EngineHandle, ApiError> {
+    let engine = state
+        .runtime_threads
+        .loaded_engine(owner)
+        .await
+        .ok_or_else(|| {
+            ApiError::conflict(format!(
+                "agent run '{run_id}' belongs to a session this runtime is not hosting"
+            ))
+            .with_code("worker_unprovable")
+        })?;
+    state
+        .runtime_threads
+        .prepare_worker_policy(owner, &engine)
+        .await
+        .map_err(map_thread_err)?;
+    Ok(engine)
+}
+
 const MEMBER_START_WAIT: Duration = Duration::from_secs(20);
 pub(super) const MAX_MEMBER_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MEMBER_PROMPT_CHARS: usize = 256_000;
@@ -319,6 +342,14 @@ pub(super) async fn start_thread_member(
             return Err(map_thread_err(error));
         }
     };
+    if let Err(error) = state
+        .runtime_threads
+        .prepare_worker_policy(&thread_id, &engine)
+        .await
+    {
+        settle_outcome(state.clone(), &record.operation, Some(Err(String::new()))).await?;
+        return Err(map_thread_err(error));
+    }
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     if let Err(error) = engine
         .send(codewhale_engine::core::ops::Op::StartFleetMember {

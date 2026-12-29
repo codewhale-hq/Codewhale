@@ -369,7 +369,7 @@ pub enum TrustPathError {
 
 /// Workspace trust and the per-path allow-list for `/trust`.
 pub trait CommandTrustContext {
-    fn trust_mode(&self) -> bool;
+    fn status_lines(&self) -> Vec<String>;
     fn trusted_paths(&self) -> Vec<PathBuf>;
     /// Add a path (the host expands `~` and validates existence).
     fn add_trusted_path(&mut self, raw: &str) -> Result<PathBuf, TrustPathError>;
@@ -409,6 +409,11 @@ pub struct CommandCompactionConfig {
     pub workspace: Option<PathBuf>,
     pub summary_instructions: Option<String>,
     pub retained_user_message_tokens: usize,
+    pub strategy: String,
+    pub fold_trigger_percent: u32,
+    pub fold_growth_tokens: usize,
+    pub fold_recent_workspace_tokens: usize,
+    pub fold_summary_block_budget: usize,
 }
 
 /// Subagent runtime configuration carried by `ConfigAction::SubagentRuntimeChanged`.
@@ -440,6 +445,7 @@ pub enum CommandSearchProvider {
     DeepSeek,
     SearchApi,
     SpecStream,
+    TinyFish,
 }
 
 /// Operator-notification delivery method.

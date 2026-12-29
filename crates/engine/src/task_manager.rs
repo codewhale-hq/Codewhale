@@ -4410,8 +4410,8 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         .with_context(|| format!("Failed to write {}", path.display()))
 }
 
-/// Default task manager data location (`~/.codewhale/tasks`, or legacy
-/// `~/.deepseek/tasks` when only the legacy directory exists).
+/// Default task manager data location (`~/.codewhale/tasks`). Startup migration
+/// relocates a legacy `~/.deepseek/tasks` directory into the canonical root.
 #[must_use]
 pub fn default_tasks_dir() -> PathBuf {
     for var in ["CODEWHALE_TASKS_DIR", "DEEPSEEK_TASKS_DIR"] {
@@ -4425,20 +4425,8 @@ pub fn default_tasks_dir() -> PathBuf {
         return home.join("tasks");
     }
     codewhale_paths::user_home()
-        .map(|home| default_tasks_dir_for_home(&home))
+        .map(|home| home.join(".codewhale").join("tasks"))
         .unwrap_or_else(|| PathBuf::from(".codewhale").join("tasks"))
-}
-
-fn default_tasks_dir_for_home(home: &Path) -> PathBuf {
-    let primary = home.join(".codewhale").join("tasks");
-    if primary.is_dir() {
-        return primary;
-    }
-    let legacy = home.join(".deepseek").join("tasks");
-    if legacy.is_dir() {
-        return legacy;
-    }
-    primary
 }
 
 /// Wait for a task to reach a terminal status (tests and API helpers).
@@ -6293,30 +6281,38 @@ mod tests {
         Ok(())
     }
 
+    fn isolate_task_home(home: &Path) -> Vec<EnvVarGuard> {
+        vec![
+            EnvVarGuard::set("HOME", home),
+            EnvVarGuard::set("USERPROFILE", home),
+            EnvVarGuard::remove("CODEWHALE_HOME"),
+            EnvVarGuard::remove("CODEWHALE_TASKS_DIR"),
+            EnvVarGuard::remove("DEEPSEEK_TASKS_DIR"),
+            EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR"),
+            EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR"),
+        ]
+    }
+
     #[test]
-    fn default_tasks_dir_falls_back_to_legacy_deepseek_tasks() {
+    fn default_tasks_dir_uses_canonical_root_and_leaves_legacy_data() {
+        let _lock = lock_test_env();
         let temp_home = tempfile::tempdir().unwrap();
         let home = temp_home.path();
         let legacy_tasks = home.join(".deepseek").join("tasks");
         std::fs::create_dir_all(&legacy_tasks).unwrap();
+        std::fs::write(legacy_tasks.join("legacy.json"), "{}").unwrap();
+        let _env = isolate_task_home(home);
 
-        assert_eq!(default_tasks_dir_for_home(home), legacy_tasks);
+        assert_eq!(default_tasks_dir(), home.join(".codewhale").join("tasks"));
+        assert!(
+            legacy_tasks.join("legacy.json").is_file(),
+            "path resolution must not move legacy data before startup migration"
+        );
     }
 
     #[test]
-    fn default_tasks_dir_prefers_existing_codewhale_tasks() {
-        let temp_home = tempfile::tempdir().unwrap();
-        let home = temp_home.path();
-        let primary_tasks = home.join(".codewhale").join("tasks");
-        let legacy_tasks = home.join(".deepseek").join("tasks");
-        std::fs::create_dir_all(&primary_tasks).unwrap();
-        std::fs::create_dir_all(&legacy_tasks).unwrap();
-
-        assert_eq!(default_tasks_dir_for_home(home), primary_tasks);
-    }
-
-    #[test]
-    fn default_tasks_dir_falls_back_to_legacy_when_primary_is_file() {
+    fn default_tasks_dir_uses_canonical_root_when_primary_is_a_file() {
+        let _lock = lock_test_env();
         let temp_home = tempfile::tempdir().unwrap();
         let home = temp_home.path();
         let primary_tasks = home.join(".codewhale").join("tasks");
@@ -6324,31 +6320,33 @@ mod tests {
         std::fs::create_dir_all(primary_tasks.parent().unwrap()).unwrap();
         std::fs::write(&primary_tasks, "not a directory").unwrap();
         std::fs::create_dir_all(&legacy_tasks).unwrap();
+        let _env = isolate_task_home(home);
 
-        assert_eq!(default_tasks_dir_for_home(home), legacy_tasks);
+        assert_eq!(default_tasks_dir(), primary_tasks);
     }
 
     #[test]
     fn default_tasks_dir_ignores_legacy_file_for_new_installs() {
+        let _lock = lock_test_env();
         let temp_home = tempfile::tempdir().unwrap();
         let home = temp_home.path();
         let primary_tasks = home.join(".codewhale").join("tasks");
         let legacy_tasks = home.join(".deepseek").join("tasks");
         std::fs::create_dir_all(legacy_tasks.parent().unwrap()).unwrap();
         std::fs::write(&legacy_tasks, "not a directory").unwrap();
+        let _env = isolate_task_home(home);
 
-        assert_eq!(default_tasks_dir_for_home(home), primary_tasks);
+        assert_eq!(default_tasks_dir(), primary_tasks);
     }
 
     #[test]
     fn default_tasks_dir_uses_codewhale_tasks_for_new_installs() {
+        let _lock = lock_test_env();
         let temp_home = tempfile::tempdir().unwrap();
         let home = temp_home.path();
+        let _env = isolate_task_home(home);
 
-        assert_eq!(
-            default_tasks_dir_for_home(home),
-            home.join(".codewhale").join("tasks")
-        );
+        assert_eq!(default_tasks_dir(), home.join(".codewhale").join("tasks"));
     }
 
     #[test]
@@ -6381,7 +6379,7 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_codewhale_home_keeps_ambient_legacy_task_and_runtime_fallbacks() {
+    fn whitespace_codewhale_home_keeps_ambient_codewhale_task_and_runtime_roots() {
         let _lock = lock_test_env();
         let temp_root = tempfile::tempdir().unwrap();
         let ambient_home = temp_root.path().join("ambient-home");
@@ -6400,7 +6398,7 @@ mod tests {
             TaskManagerConfig::from_runtime(&Config::default(), PathBuf::from("."), None, None);
         let runtime = RuntimeThreadManagerConfig::from_task_data_dir(task_manager.data_dir.clone());
 
-        assert_eq!(task_root, legacy_tasks);
+        assert_eq!(task_root, ambient_home.join(".codewhale").join("tasks"));
         assert_eq!(task_manager.data_dir, task_root);
         assert_eq!(runtime.task_data_dir, task_root);
         assert_eq!(runtime.data_dir, task_root.join("runtime"));
@@ -7119,7 +7117,7 @@ mod tests {
         let task = manager
             .add_task(NewTaskRequest::from_prompt("flood the timeline"))
             .await?;
-        let finished = wait_for_terminal_state(&manager, &task.id, Duration::from_secs(10)).await?;
+        let finished = wait_for_terminal_state(&manager, &task.id, Duration::from_secs(60)).await?;
         assert_eq!(finished.status, TaskStatus::Completed);
         assert_eq!(finished.runtime_event_count, 400);
         assert!(

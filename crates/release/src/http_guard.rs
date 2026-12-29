@@ -24,7 +24,7 @@ impl reqwest::dns::Resolve for PublicAddressResolver {
             .collect();
             if let Some(addr) = addrs.iter().find(|addr| is_restricted_ip(&addr.ip())) {
                 return Err(format!(
-                    "{host} resolved to restricted address {} (private/loopback/link-local/metadata); registry-admitted providers must resolve to public addresses",
+                    "{host} resolved to restricted address {} (private/loopback/link-local/metadata); public API hosts must resolve to public addresses",
                     addr.ip()
                 )
                 .into());

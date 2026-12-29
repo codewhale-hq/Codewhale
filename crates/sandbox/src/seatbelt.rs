@@ -18,10 +18,13 @@
 
 // Note: cfg(target_os = "macos") is already applied at the module level in mod.rs
 
+mod git_rules;
+
 use super::policy::{
-    DEFAULT_DENY_GLOBS, ResolvedSandboxOverlay, SandboxOverlay, SandboxPolicy,
-    env_placeholder_sbpl_regex, env_sbpl_prefix, glob_to_sbpl_regex,
+    DEFAULT_DENY_GLOBS, SandboxPolicy, WritableRoot, env_placeholder_sbpl_regex, env_sbpl_prefix,
+    glob_to_sbpl_regex,
 };
+use super::workspace_rules::RuleRoots;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -152,57 +155,28 @@ pub fn is_available() -> bool {
 
 /// Create the command-line arguments for sandbox-exec.
 ///
-/// Returns a Vec of arguments that should be prepended to the command.
+/// Returns a Vec of arguments that should be prepended to the command, or why
+/// the sandbox settings of `rules` cannot be used.
 /// The format is: `sandbox-exec -p <policy> -D KEY=VALUE ... -- <original command>`
-pub fn create_seatbelt_args(
+pub(crate) fn create_seatbelt_args_with_rules(
     command: Vec<String>,
     policy: &SandboxPolicy,
     sandbox_cwd: &Path,
+    rules: &RuleRoots,
     denied_read_subpaths: &[std::path::PathBuf],
     scratch: Option<&Path>,
-) -> Vec<String> {
-    let overlay = SandboxOverlay::load_from_workspace(sandbox_cwd)
-        .ok()
-        .flatten()
-        .map(|raw| policy.apply_workspace_overlay(&raw, sandbox_cwd));
-    create_seatbelt_args_with_overlay(
-        command,
-        policy,
-        sandbox_cwd,
-        denied_read_subpaths,
-        scratch,
-        overlay.as_ref(),
-    )
-}
-
-pub fn create_seatbelt_args_with_overlay(
-    command: Vec<String>,
-    policy: &SandboxPolicy,
-    sandbox_cwd: &Path,
-    denied_read_subpaths: &[std::path::PathBuf],
-    scratch: Option<&Path>,
-    overlay: Option<&ResolvedSandboxOverlay>,
-) -> Vec<String> {
-    let effective_policy = overlay.map_or(policy, |resolved| &resolved.policy);
-    let read_only_paths: &[PathBuf] = overlay.map_or(&[], |resolved| &resolved.read_only_paths);
-    let default_globs: Vec<String> = if effective_policy.should_sandbox() {
-        DEFAULT_DENY_GLOBS
-            .iter()
-            .map(|glob| (*glob).to_string())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let deny_globs: &[String] = overlay.map_or(&default_globs, |resolved| &resolved.deny_globs);
+) -> Result<Vec<String>, String> {
+    let rules = rules.load(policy)?;
+    let writable_roots = rules.policy.get_writable_roots(sandbox_cwd);
     let full_policy = generate_policy_with_scratch_and_overlay(
-        effective_policy,
-        sandbox_cwd,
+        &rules.policy,
+        &writable_roots,
         denied_read_subpaths,
-        read_only_paths,
-        deny_globs,
+        &rules.read_only_paths,
+        &rules.deny_globs,
         scratch.is_some(),
     );
-    let mut params = generate_params(effective_policy, sandbox_cwd);
+    let mut params = root_params(&writable_roots);
     if let Some(scratch) = scratch {
         params.push(("PRIVATE_TMPDIR".to_string(), scratch.to_path_buf()));
     }
@@ -218,7 +192,26 @@ pub fn create_seatbelt_args_with_overlay(
     args.push("--".to_string());
     args.extend(command);
 
-    args
+    Ok(args)
+}
+
+#[cfg(test)]
+fn create_seatbelt_args(
+    command: Vec<String>,
+    policy: &SandboxPolicy,
+    workspace: &Path,
+    denied_read_subpaths: &[std::path::PathBuf],
+    scratch: Option<&Path>,
+) -> Vec<String> {
+    create_seatbelt_args_with_rules(
+        command,
+        policy,
+        workspace,
+        &RuleRoots::find(Some(workspace), workspace),
+        denied_read_subpaths,
+        scratch,
+    )
+    .expect("sandbox settings")
 }
 
 fn append_env_denial(profile: &mut String, root: &Path) {
@@ -282,15 +275,27 @@ fn generate_policy(
     cwd: &Path,
     denied_read_subpaths: &[std::path::PathBuf],
 ) -> String {
-    generate_policy_with_scratch_and_overlay(policy, cwd, denied_read_subpaths, &[], &[], false)
+    generate_policy_with_scratch_and_overlay(
+        policy,
+        &policy.get_writable_roots(cwd),
+        denied_read_subpaths,
+        &[],
+        &[],
+        false,
+    )
+}
+
+#[cfg(test)]
+fn generate_params(policy: &SandboxPolicy, cwd: &Path) -> Vec<(String, PathBuf)> {
+    root_params(&policy.get_writable_roots(cwd))
 }
 
 fn generate_policy_with_scratch_and_overlay(
     policy: &SandboxPolicy,
-    cwd: &Path,
+    writable_roots: &[WritableRoot],
     denied_read_subpaths: &[std::path::PathBuf],
     read_only_paths: &[PathBuf],
-    deny_globs: &[String],
+    deny_globs: &[(PathBuf, Vec<String>)],
     has_scratch: bool,
 ) -> String {
     let mut full_policy = SEATBELT_BASE_POLICY.to_string();
@@ -303,7 +308,7 @@ fn generate_policy_with_scratch_and_overlay(
     full_policy.push_str("\n; Full filesystem read access\n(allow file-read*)");
 
     // Add write access policy
-    let file_write_policy = generate_write_policy(policy, cwd);
+    let file_write_policy = generate_write_policy(policy, writable_roots);
     if !file_write_policy.is_empty() {
         full_policy.push_str("\n\n; Write access policy\n");
         full_policy.push_str(&file_write_policy);
@@ -396,21 +401,17 @@ fn generate_policy_with_scratch_and_overlay(
         }
     }
 
-    let default_globs: Vec<&String> = deny_globs
+    let (default_globs, custom_globs): (Vec<_>, Vec<_>) = deny_globs
         .iter()
-        .filter(|pattern| DEFAULT_DENY_GLOBS.contains(&pattern.trim()))
-        .collect();
-    let custom_globs: Vec<&String> = deny_globs
-        .iter()
-        .filter(|pattern| !DEFAULT_DENY_GLOBS.contains(&pattern.trim()))
-        .collect();
+        .flat_map(|(root, globs)| globs.iter().map(move |glob| (root, glob)))
+        .partition(|(_, glob)| DEFAULT_DENY_GLOBS.contains(&glob.trim()));
 
     if !default_globs.is_empty() {
         full_policy.push_str("\n\n; Kernel-enforced default deny globs\n");
-        for pattern in default_globs {
+        for (root, pattern) in default_globs {
             if pattern.trim() == ".env.*" {
-                append_env_denial(&mut full_policy, cwd);
-            } else if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
+                append_env_denial(&mut full_policy, root);
+            } else if let Some(regex) = glob_to_sbpl_regex(pattern, root) {
                 let escaped = regex.replace('"', "\\\"");
                 full_policy.push_str(&format!(
                     "(deny file-read* file-write* (regex #\"{escaped}\"))\n"
@@ -454,10 +455,12 @@ fn generate_policy_with_scratch_and_overlay(
         }
     }
 
+    full_policy.push_str(&git_rules::denial(writable_roots));
+
     if !custom_globs.is_empty() {
         full_policy.push_str("\n\n; Kernel-enforced deny globs\n");
-        for pattern in custom_globs {
-            if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
+        for (root, pattern) in custom_globs {
+            if let Some(regex) = glob_to_sbpl_regex(pattern, root) {
                 let escaped = regex.replace('"', "\\\"");
                 full_policy.push_str(&format!(
                     "(deny file-read* file-write* (regex #\"{escaped}\"))\n"
@@ -528,7 +531,7 @@ fn loopback_proxy_ports() -> Vec<u16> {
 }
 
 /// Generate the write access portion of the Seatbelt policy.
-fn generate_write_policy(policy: &SandboxPolicy, cwd: &Path) -> String {
+fn generate_write_policy(policy: &SandboxPolicy, writable_roots: &[WritableRoot]) -> String {
     // Full disk write access
     if policy.has_full_disk_write_access() {
         return r#"(allow file-write* (regex #"^/"))"#.to_string();
@@ -540,7 +543,6 @@ fn generate_write_policy(policy: &SandboxPolicy, cwd: &Path) -> String {
     }
 
     // Workspace write - enumerate allowed paths
-    let writable_roots = policy.get_writable_roots(cwd);
     if writable_roots.is_empty() {
         return String::new();
     }
@@ -584,11 +586,10 @@ fn generate_write_policy(policy: &SandboxPolicy, cwd: &Path) -> String {
 /// Generate parameter definitions for variable substitution in the policy.
 ///
 /// sandbox-exec allows -DKEY=VALUE to substitute `(param "KEY")` in the policy.
-fn generate_params(policy: &SandboxPolicy, cwd: &Path) -> Vec<(String, PathBuf)> {
+fn root_params(writable_roots: &[WritableRoot]) -> Vec<(String, PathBuf)> {
     let mut params = Vec::new();
 
     // Add writable root parameters
-    let writable_roots = policy.get_writable_roots(cwd);
 
     for (index, root) in writable_roots.iter().enumerate() {
         let canonical = root

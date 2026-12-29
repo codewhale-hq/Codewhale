@@ -1083,7 +1083,7 @@ mod tests {
                     display: body.to_string(),
                     skill_instruction: None,
                     fleet_coordination: false,
-                    skill_provenance: None,
+                    ..QueuedSessionMessage::default()
                 }],
                 ..OfflineQueueState::default()
             };
@@ -1141,7 +1141,7 @@ mod tests {
                 display: "queued from enter".to_string(),
                 skill_instruction: None,
                 fleet_coordination: false,
-                skill_provenance: None,
+                ..QueuedSessionMessage::default()
             }],
             ..OfflineQueueState::default()
         };
@@ -1918,7 +1918,7 @@ mod tests {
                     display: "last edited draft".into(),
                     skill_instruction: None,
                     fleet_coordination: false,
-                    skill_provenance: None,
+                    ..QueuedSessionMessage::default()
                 }),
                 ..OfflineQueueState::default()
             },

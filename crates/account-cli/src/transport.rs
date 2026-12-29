@@ -6,10 +6,13 @@ use reqwest::Url;
 
 use super::{
     CloudRequest, CloudResponse, CloudTransport, CloudTransportError, HttpMethod,
-    MAX_FILE_DOWNLOAD_BYTES, validate_account_file_id, validate_resource_id,
+    MAX_FILE_DOWNLOAD_BYTES,
+    settings_sync::{ENGINE_SETTINGS_PATH, MAX_ANSWER_BYTES, Precondition},
+    validate_account_file_id, validate_resource_id,
 };
 
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024;
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn waits_for_a_computer(request: &CloudRequest) -> bool {
     let computer = request.path.strip_prefix("/api/computers/");
@@ -77,6 +80,8 @@ impl ReqwestTransport {
                 .is_some_and(|id| validate_resource_id(id, "Conversation").is_ok())
         {
             16 * 1024 * 1024 + 64 * 1024
+        } else if request.path == ENGINE_SETTINGS_PATH {
+            MAX_ANSWER_BYTES as u64
         } else {
             MAX_RESPONSE_BYTES
         };
@@ -100,6 +105,8 @@ impl ReqwestTransport {
         // trial runtime.
         if waits_for_a_computer(&request) {
             builder = builder.timeout(Duration::from_secs(600));
+        } else if request.path == ENGINE_SETTINGS_PATH {
+            builder = builder.timeout(SETTINGS_TIMEOUT);
         }
         if let Some(token) = request.bearer {
             builder = builder.bearer_auth(token);
@@ -117,15 +124,12 @@ impl ReqwestTransport {
             .context("failed to build the Codewhale account request")?;
         Ok((request, max_response_bytes))
     }
-}
 
-impl CloudTransport for ReqwestTransport {
-    fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
-        self.execute_with_key(request, None)
-    }
-
-    fn execute_with_key(&self, request: CloudRequest, key: Option<&str>) -> Result<CloudResponse> {
-        let (request, max_response_bytes) = self.prepare(request, key)?;
+    fn send(
+        &self,
+        request: reqwest::blocking::Request,
+        max_response_bytes: u64,
+    ) -> Result<CloudResponse> {
         let response = self.client.execute(request).map_err(|source| {
             CloudTransportError::new("could not reach the Codewhale service", source)
         })?;
@@ -154,5 +158,32 @@ impl CloudTransport for ReqwestTransport {
             body,
             retry_after,
         })
+    }
+}
+
+impl CloudTransport for ReqwestTransport {
+    fn execute(&self, request: CloudRequest) -> Result<CloudResponse> {
+        self.execute_with_key(request, None)
+    }
+
+    fn execute_with_key(&self, request: CloudRequest, key: Option<&str>) -> Result<CloudResponse> {
+        let (request, max_response_bytes) = self.prepare(request, key)?;
+        self.send(request, max_response_bytes)
+    }
+
+    fn execute_if(
+        &self,
+        request: CloudRequest,
+        precondition: Precondition,
+    ) -> Result<CloudResponse> {
+        let (mut request, max_response_bytes) = self.prepare(request, None)?;
+        let (name, value) = match precondition {
+            Precondition::Revision(revision) => {
+                (reqwest::header::IF_MATCH, format!("\"{revision}\""))
+            }
+            Precondition::NothingSaved => (reqwest::header::IF_NONE_MATCH, "*".to_string()),
+        };
+        request.headers_mut().insert(name, value.parse()?);
+        self.send(request, max_response_bytes)
     }
 }

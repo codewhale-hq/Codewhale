@@ -12,6 +12,8 @@
 //! | `dryrun.jsonl` | the sink when the endpoint resolves empty, same ring policy |
 //! | `state.json` | last version seen and last flush attempt |
 //! | `install_id.json` | the random install id |
+//! | `ledger.json` | which days and milestones were already reported, and the facts still waiting; no identifier |
+//! | `sent.jsonl` | the last request bodies sent or written to the dry-run sink, for inspection |
 //! | `disabled` | the tombstone: present ⇒ nothing is appended, drained, or sent |
 //!
 //! Appends, compaction, delivery, identity/state writes, startup arming, and
@@ -109,7 +111,11 @@ pub fn state_path(root: &Path) -> PathBuf {
 /// another process — observable to a session that is already running.
 #[must_use]
 pub fn tombstone_present(root: &Path) -> bool {
-    tombstone_path(root).exists()
+    tombstone_path(root).try_exists().unwrap_or(true)
+        || crate::ARMED.get().is_some_and(|armed| {
+            armed.root == root
+                && !crate::spool::lock_file_path(root, &armed.context.nonce).is_file()
+        })
 }
 
 /// Read the exact tombstone generation, or `None` when collection has never
@@ -270,7 +276,7 @@ fn keep_spool_header(path: &Path, mut lines: Vec<String>) -> Vec<String> {
 /// compaction lock. On lock contention this cycle is skipped: the next append
 /// tries again, and the cap is a ceiling on disk footprint, not an invariant
 /// that must hold at every instant.
-fn enforce_ring(root: &Path, path: &Path) {
+pub(crate) fn enforce_ring(root: &Path, path: &Path) {
     let Ok(meta) = fs::metadata(path) else {
         return;
     };
@@ -393,7 +399,7 @@ fn persist_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Replace `path` atomically through a sibling temp file in the same directory.
-fn rewrite(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn rewrite(path: &Path, bytes: &[u8]) -> Result<()> {
     persist_atomic(path, bytes)
 }
 
@@ -515,7 +521,7 @@ pub fn read_lines(path: &Path) -> Vec<String> {
 /// Truncate a file to zero length, leaving the inode in place. A missing file
 /// is not an error.
 pub fn truncate(path: &Path) -> Result<()> {
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(());
     }
     let file = OpenOptions::new()
@@ -535,7 +541,7 @@ pub fn truncate(path: &Path) -> Result<()> {
 /// 2. write the tombstone and keep it for the rest of this opted-out period;
 /// 3. truncate `buffer.jsonl` and `dryrun.jsonl` — do **not** unlink them, and
 ///    never unlink the privacy lock file — and delete every spool;
-/// 4. remove `install_id.json` and `state.json`.
+/// 4. remove `install_id.json`, `state.json`, `ledger.json` and `sent.jsonl`.
 ///
 /// If any step after the tombstone fails, the error is returned and the caller
 /// logs it — but the tombstone alone already makes the buffer permanently
@@ -554,37 +560,45 @@ fn wipe_with_timeout(root: &Path, timeout: Option<Duration>) -> Result<()> {
     match with_flock(root, timeout, || {
         write_tombstone(root)?;
 
-        let mut failure: Option<anyhow::Error> = None;
-        for path in [buffer_path(root), dryrun_path(root)] {
-            if let Err(error) = truncate(&path) {
-                failure.get_or_insert(error);
-            }
-        }
-        for path in [install_id_path(root), state_path(root)] {
-            if path.exists()
-                && let Err(error) = fs::remove_file(&path)
-            {
-                failure.get_or_insert(
-                    anyhow::Error::new(error)
-                        .context(format!("failed to remove {}", path.display())),
-                );
-            }
-        }
-        if let Err(error) = fs::remove_dir_all(crate::spool::dir(root))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            failure.get_or_insert(anyhow::Error::new(error).context("failed to remove the spools"));
-        }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        erase_under_lock(root)
     }) {
         Ok(()) => Ok(()),
         Err(error) => {
             write_tombstone(root)?;
             Err(error)
         }
+    }
+}
+
+fn erase_under_lock(root: &Path) -> Result<()> {
+    let mut failure: Option<anyhow::Error> = None;
+    for path in [buffer_path(root), dryrun_path(root)] {
+        if let Err(error) = truncate(&path) {
+            failure.get_or_insert(error);
+        }
+    }
+    for path in [
+        install_id_path(root),
+        state_path(root),
+        crate::local::store::ledger_path(root),
+        crate::local::sent::sent_path(root),
+    ] {
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            failure.get_or_insert(
+                anyhow::Error::new(error).context(format!("failed to remove {}", path.display())),
+            );
+        }
+    }
+    if let Err(error) = fs::remove_dir_all(crate::spool::dir(root))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        failure.get_or_insert(anyhow::Error::new(error).context("failed to remove the spools"));
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
@@ -603,7 +617,7 @@ fn write_tombstone(root: &Path) -> Result<()> {
     persist_atomic(&tombstone, generation.as_bytes())
 }
 
-/// Clear the tombstone, deleting every spool when there was one, and truncate
+/// Retry the full wipe before clearing a tombstone and truncate
 /// the pre-spool buffer.
 ///
 /// Called by `init` on every arming. Both the exact tombstone generation and a
@@ -629,7 +643,7 @@ pub(crate) fn arm(
             if tombstone_generation(root)?.as_ref() != observed_generation {
                 anyhow::bail!("telemetry permission changed before arming");
             }
-            let _ = fs::remove_dir_all(crate::spool::dir(root));
+            erase_under_lock(root)?;
             fs::remove_file(&tombstone)
                 .with_context(|| format!("failed to remove {}", tombstone.display()))?;
             if !permission_still_enabled() {

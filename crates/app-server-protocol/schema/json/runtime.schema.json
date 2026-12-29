@@ -262,6 +262,14 @@
           "type": "boolean",
           "default": false
         },
+        "thread_remote_control": {
+          "type": "boolean",
+          "default": false
+        },
+        "computer_remote_control": {
+          "type": "boolean",
+          "default": false
+        },
         "account_model_owner": {
           "type": "boolean",
           "default": false
@@ -539,11 +547,21 @@
         "fleet_saved_whale_revision_check": {
           "type": "boolean",
           "default": false
+        },
+        "fleet_worker_expected_assignment": {
+          "type": "boolean",
+          "default": false
+        },
+        "plugin_expected_installation": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
         "client_token_intents",
         "account_session",
+        "thread_remote_control",
+        "computer_remote_control",
         "account_model_owner",
         "session_provider_keys",
         "threads",
@@ -608,7 +626,9 @@
         "search_consent",
         "worker_wake_and_revive",
         "fleet_worker_model_hotswitch",
-        "fleet_saved_whale_revision_check"
+        "fleet_saved_whale_revision_check",
+        "fleet_worker_expected_assignment",
+        "plugin_expected_installation"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
     },

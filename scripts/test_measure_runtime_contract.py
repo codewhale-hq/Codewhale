@@ -8,6 +8,7 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -63,6 +64,33 @@ class RuntimeContractMeasurementTests(unittest.TestCase):
                 "--test-threads=1",
             ],
         )
+
+    def test_tool_facts_round_trip_preserves_release_and_defaults(self) -> None:
+        paths = [
+            "docs/public-surface-facts.json",
+            "docs/TOOL_SURFACE.md",
+            "web/data/tool-schemas.generated.json",
+        ]
+        surface = json.loads((ROOT / paths[0]).read_text())["toolSurface"]
+        active = [*surface["defaultActive"], "execute_tools"]
+        metrics = {
+            "modes": {"act": {"active": {"tool_names": active}}},
+            "public_inputs": {
+                "schemas": surface["schemas"],
+                "schemaDefaults": surface["schemaDefaults"],
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in paths:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text((ROOT / path).read_text())
+            mod.write_tool_facts(metrics, root)
+            for path in paths:
+                self.assertEqual((root / path).read_text(), (ROOT / path).read_text(), path)
+            del surface["schemas"]["bash"]
+            with self.assertRaisesRegex(ValueError, "incomplete runtime schema"):
+                mod.write_tool_facts(metrics, root)
 
     def test_successful_zero_test_run_is_rejected(self) -> None:
         completed = subprocess.CompletedProcess(

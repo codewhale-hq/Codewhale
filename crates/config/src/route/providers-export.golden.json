@@ -1047,6 +1047,10 @@
         {
           "kind": "api-key",
           "label": "API key"
+        },
+        {
+          "kind": "oauth",
+          "label": "OAuth"
         }
       ],
       "models": [
@@ -1064,7 +1068,7 @@
           "canonical": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
-          "id": "meta/muse-ember-1.1:free",
+          "id": "meta/muse-ember-1.1",
           "canonical": "meta/muse-ember-1.1"
         },
         {

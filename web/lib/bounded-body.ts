@@ -55,19 +55,28 @@ export interface OutboundBudget {
 export const OUTBOUND_TIMEOUT_MS = 15_000;
 export const OUTBOUND_MAX_BYTES = 2 * 1024 * 1024;
 
+export async function fetchWithoutRedirects(url: string | URL, init: RequestInit = {}, send: typeof fetch = fetch): Promise<Response> {
+  const response = await send(url, { ...init, redirect: "manual" });
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`Redirect refused: ${response.status}`);
+  }
+  return response;
+}
+
 /**
  * One outbound GET-style read under a deadline and a byte cap. A slow or
  * endless peer cannot hold a cron invocation until the platform kills it, and
  * a huge body cannot exhaust isolate memory. Non-2xx answers return
- * `{ ok: false }` with the body discarded; transport, timeout and size
- * failures throw, so callers keep their own fallbacks.
+ * `{ ok: false }` with the body discarded; redirects and transport, timeout
+ * and size failures throw, so callers keep their own fallbacks.
  */
 export async function fetchBoundedText(
   url: string,
   init: RequestInit = {},
   { timeoutMs = OUTBOUND_TIMEOUT_MS, maxBytes = OUTBOUND_MAX_BYTES }: OutboundBudget = {},
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  const response = await fetchWithoutRedirects(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
     try { await response.body?.cancel(); } catch { /* The status is the answer. */ }
     return { ok: false, status: response.status, text: "" };

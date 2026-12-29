@@ -15,8 +15,8 @@ use codewhale_app_server_protocol::runtime::{FleetProfileDocument, FleetProfileD
 use codewhale_engine::fleet::NativeFleetExecutor;
 use codewhale_engine::fleet::executor::FleetExecutor;
 use codewhale_engine::fleet::ledger::{
-    FleetEventReplayError, FleetLedgerState, FleetTaskLedgerStatus, fleet_ledger_path,
-    subscribe_fleet_ledger_appends,
+    FleetEventReplayError, FleetEventReplayTail, FleetLedger, FleetLedgerState,
+    FleetTaskLedgerStatus, fleet_ledger_path, subscribe_fleet_ledger_appends,
 };
 use codewhale_engine::fleet::manager::{
     FleetManager, FleetStatusSnapshot, FleetWorkerInspection, FleetWorkerRuntimeProjection,
@@ -89,6 +89,30 @@ struct ManagedFleetWorkflowRequest {
 pub(super) struct FleetEventsQuery {
     after: Option<String>,
     limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FleetWorkerActionRequest {
+    #[serde(default)]
+    expected_run_id: Option<String>,
+    #[serde(default)]
+    expected_task_id: Option<String>,
+    #[serde(default)]
+    expected_attempt: Option<u32>,
+}
+
+impl FleetWorkerActionRequest {
+    fn expectation(
+        body: Option<Json<Self>>,
+    ) -> codewhale_engine::fleet::manager::FleetWorkerExpectation {
+        let request = body.map(|Json(request)| request).unwrap_or_default();
+        codewhale_engine::fleet::manager::FleetWorkerExpectation {
+            run_id: request.expected_run_id,
+            task_id: request.expected_task_id,
+            attempt: request.expected_attempt,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -891,11 +915,18 @@ pub(super) async fn stream_fleet_events(
     // first wait is missed for longer than the fallback poll (#6211 R7b).
     let appends = subscribe_fleet_ledger_appends(&fleet_ledger_path(&state.workspace));
     let wake = Box::pin(appends.clone().notified_owned());
-    let initial = load_fleet_event_replay(state.clone(), run_id.clone(), after.clone(), limit)
-        .await
-        .map_err(map_fleet_replay_error)?;
-    let event_stream =
-        replay_live_fleet_events(state, run_id, after, limit, initial, appends, wake);
+    let (initial, tail) = load_fleet_event_replay_incremental(
+        state.clone(),
+        FleetEventReplayTail::default(),
+        run_id.clone(),
+        after.clone(),
+        limit,
+    )
+    .await
+    .map_err(map_fleet_replay_error)?;
+    let event_stream = replay_live_fleet_events_with_tail(
+        state, run_id, after, limit, initial, tail, appends, wake,
+    );
     Ok(Sse::new(event_stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -908,17 +939,42 @@ pub(super) async fn stream_fleet_events(
 /// writers, and ledger compaction, which replaces rather than appends.
 pub(super) const FLEET_SSE_FALLBACK_POLL: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
 pub(super) fn replay_live_fleet_events(
+    state: RuntimeApiState,
+    run_id: FleetRunId,
+    after: Option<String>,
+    limit: usize,
+    initial: FleetEventReplay,
+    appends: std::sync::Arc<tokio::sync::Notify>,
+    wake: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
+) -> impl futures_util::Stream<Item = Result<SseEvent, Infallible>> {
+    replay_live_fleet_events_with_tail(
+        state,
+        run_id,
+        after,
+        limit,
+        initial,
+        FleetEventReplayTail::default(),
+        appends,
+        wake,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn replay_live_fleet_events_with_tail(
     state: RuntimeApiState,
     run_id: FleetRunId,
     mut after: Option<String>,
     limit: usize,
     initial: FleetEventReplay,
+    tail: FleetEventReplayTail,
     appends: std::sync::Arc<tokio::sync::Notify>,
     mut wake: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>,
 ) -> impl futures_util::Stream<Item = Result<SseEvent, Infallible>> {
     stream! {
         let mut page = initial;
+        let mut tail = Some(tail);
         loop {
             if page.history_truncated {
                 yield Ok(sse_json(
@@ -942,15 +998,20 @@ pub(super) fn replay_live_fleet_events(
             // Register interest before each read so an append racing it
             // still wakes the next wait (#6211 R7b).
             wake = Box::pin(appends.clone().notified_owned());
-            match load_fleet_event_replay(
+            let current_tail = tail.take().unwrap_or_default();
+            match load_fleet_event_replay_incremental(
                 state.clone(),
+                current_tail,
                 run_id.clone(),
                 after.clone(),
                 limit,
             )
             .await
             {
-                Ok(next) => page = next,
+                Ok((next, next_tail)) => {
+                    page = next;
+                    tail = Some(next_tail);
+                }
                 Err(FleetEventReplayError::CursorUnavailable { .. }) => {
                     yield Ok(sse_json(
                         "fleet.replay.cursor_unavailable",
@@ -990,6 +1051,29 @@ pub(super) async fn load_fleet_event_replay(
                 message: error.message,
             })?;
         manager.replay_events(&run_id, after.as_deref(), limit)
+    })
+    .await
+    .map_err(|error| FleetEventReplayError::Storage {
+        message: format!("Fleet replay worker failed: {error}"),
+    })?
+}
+
+pub(super) async fn load_fleet_event_replay_incremental(
+    state: RuntimeApiState,
+    mut tail: FleetEventReplayTail,
+    run_id: FleetRunId,
+    after: Option<String>,
+    limit: usize,
+) -> std::result::Result<(FleetEventReplay, FleetEventReplayTail), FleetEventReplayError> {
+    tokio::task::spawn_blocking(move || {
+        let ledger = FleetLedger::open(&state.workspace).map_err(|error| {
+            FleetEventReplayError::Storage {
+                message: format!("Failed to open Fleet ledger: {error}"),
+            }
+        })?;
+        let replay =
+            ledger.replay_events_incremental(&mut tail, &run_id, after.as_deref(), limit)?;
+        Ok((replay, tail))
     })
     .await
     .map_err(|error| FleetEventReplayError::Storage {
@@ -1589,6 +1673,9 @@ pub(super) fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::
 
     let message = format!("Failed to {action} Fleet worker '{worker_id}': {err}");
     match err.downcast_ref::<FleetControlError>() {
+        Some(FleetControlError::AssignmentChanged { .. }) => {
+            ApiError::conflict(message).with_code("worker_assignment_changed")
+        }
         Some(FleetControlError::NoActiveTask { .. } | FleetControlError::LeaseChanged { .. }) => {
             ApiError::conflict(message)
         }
@@ -1599,11 +1686,13 @@ pub(super) fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::
 pub(super) async fn interrupt_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
+    body: Option<Json<FleetWorkerActionRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    let expected = FleetWorkerActionRequest::expectation(body);
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
         let inspection = manager
-            .interrupt_worker(&worker_id)
+            .interrupt_worker_expecting(&worker_id, &expected)
             .map_err(|err| fleet_interrupt_error("interrupt", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
@@ -1621,11 +1710,13 @@ pub(super) async fn interrupt_fleet_worker(
 pub(super) async fn stop_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
+    body: Option<Json<FleetWorkerActionRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    let expected = FleetWorkerActionRequest::expectation(body);
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
         let inspection = manager
-            .interrupt_worker(&worker_id)
+            .interrupt_worker_expecting(&worker_id, &expected)
             .map_err(|err| fleet_interrupt_error("stop", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
@@ -1866,7 +1957,9 @@ pub(super) async fn patch_fleet_worker(
 pub(super) async fn restart_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
+    body: Option<Json<FleetWorkerActionRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    let expected = FleetWorkerActionRequest::expectation(body);
     require_fleet_trust(&state).await?;
     let open_state = state.clone();
     let manager = tokio::task::spawn_blocking(move || open_fleet_manager(&open_state))
@@ -1877,14 +1970,19 @@ pub(super) async fn restart_fleet_worker(
     let restart_manager = manager.clone();
     let restart_worker = worker_id.clone();
     let (report, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-        let report = restart_manager.restart_worker(&restart_worker)?;
+        let report = restart_manager.restart_worker_expecting(&restart_worker, &expected)?;
         let ledger_state = restart_manager.rebuild_state().ok();
         Ok::<_, anyhow::Error>((report, ledger_state))
     })
     .await
     .map_err(|err| {
         let message = format!("Failed to restart Fleet worker '{worker_id}': {err}");
-        if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
+        if matches!(
+            err.downcast_ref::<codewhale_engine::fleet::manager::FleetControlError>(),
+            Some(codewhale_engine::fleet::manager::FleetControlError::AssignmentChanged { .. })
+        ) {
+            ApiError::conflict(message).with_code("worker_assignment_changed")
+        } else if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
             ApiError::conflict(message)
         } else {
             ApiError::bad_request(message)

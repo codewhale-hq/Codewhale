@@ -707,7 +707,8 @@ pub(crate) fn upsert_roster_from_mailbox(
         | MailboxMessage::WorkState { .. }
         | MailboxMessage::FleetBoardPost { .. }
         | MailboxMessage::FleetPlanUpdated { .. }
-        | MailboxMessage::FleetMemberState { .. } => {}
+        | MailboxMessage::FleetMemberState { .. }
+        | MailboxMessage::FleetMissionStarted { .. } => {}
     }
 }
 
@@ -1256,6 +1257,7 @@ fn record_agent_current_activity(app: &mut App, message: &MailboxMessage) {
         MailboxMessage::FleetBoardPost { .. }
             | MailboxMessage::FleetPlanUpdated { .. }
             | MailboxMessage::FleetMemberState { .. }
+            | MailboxMessage::FleetMissionStarted { .. }
     ) {
         return;
     }
@@ -1375,7 +1377,8 @@ fn record_agent_current_activity(app: &mut App, message: &MailboxMessage) {
         MailboxMessage::WorkState { .. }
         | MailboxMessage::FleetBoardPost { .. }
         | MailboxMessage::FleetPlanUpdated { .. }
-        | MailboxMessage::FleetMemberState { .. } => unreachable!("handled above"),
+        | MailboxMessage::FleetMemberState { .. }
+        | MailboxMessage::FleetMissionStarted { .. } => unreachable!("handled above"),
     };
 
     // A settled agent is final, as on its transcript card (U05-04): mailbox

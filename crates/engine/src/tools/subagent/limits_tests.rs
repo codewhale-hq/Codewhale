@@ -132,17 +132,129 @@ fn child_runtime_budget_context_tells_the_child_it_compacts_like_the_parent() {
     assert!(!context.contains("compacts it automatically"), "{context}");
 }
 
-#[test]
-fn child_compaction_config_inherits_the_parent_policy_for_the_child_route() {
-    let mut runtime = stub_runtime();
+fn child_route_window(runtime: &SubAgentRuntime) -> u32 {
     let route = runtime
         .client
         .effective_route_envelope(&runtime.model, chrono::Utc::now());
-    let window = crate::route_budget::route_context_window_tokens(
-        route.provider,
-        &route.model,
-        runtime.client.route_limits(),
+    let limits = runtime
+        .client
+        .resolve_model_route(&runtime.model)
+        .ok()
+        .and_then(|candidate| crate::route_budget::known_route_limits(candidate.limits()))
+        .or_else(|| runtime.client.route_limits());
+    crate::route_budget::route_context_window_tokens(route.provider, &route.model, limits)
+}
+
+fn provider_runtime(provider: &str, model: &str, root: &std::path::Path) -> SubAgentRuntime {
+    let mut runtime = super::tests::stub_runtime_for_provider(provider);
+    runtime.model = model.to_string();
+    runtime.context = ToolContext::new(root.to_path_buf());
+    runtime
+}
+
+#[test]
+fn child_compaction_config_recomputes_window_trigger_image_and_summary_route() {
+    let tmp = tempdir().unwrap();
+    let _live = crate::provider_lake::lock_live_snapshot();
+    crate::provider_lake::clear_live_snapshot();
+    let parent_large = provider_runtime("zai", "glm-5.2", tmp.path());
+    let child_small = provider_runtime("ollama", "qwen3:8b", tmp.path());
+    let large_window = child_route_window(&parent_large);
+    let small_window = child_route_window(&child_small);
+    assert!(
+        large_window > small_window,
+        "fixture needs a large parent route and a small child route: {large_window} vs {small_window}"
     );
+
+    let route = child_small
+        .client
+        .effective_route_envelope(&child_small.model, chrono::Utc::now());
+    let route_limits = child_small
+        .client
+        .resolve_model_route(&child_small.model)
+        .ok()
+        .and_then(|candidate| crate::route_budget::known_route_limits(candidate.limits()))
+        .or_else(|| child_small.client.route_limits());
+    let parent_threshold = (u64::from(large_window) * 85 / 100) as usize;
+    let mut runtime = child_small.clone();
+    runtime.compaction = crate::compaction::CompactionConfig {
+        enabled: true,
+        token_threshold: parent_threshold,
+        effective_context_window: Some(large_window),
+        summary_instructions: Some("keep file paths".to_string()),
+        retained_user_message_tokens: 777,
+        focus: Some("manual focus never leaks into auto passes".to_string()),
+        runtime_cost_owner: Some("parent-lease".to_string()),
+        ..crate::compaction::CompactionConfig::default()
+    };
+    let config = engine::bind_child_compaction_config(&runtime);
+    assert!(config.enabled);
+    assert_eq!(config.effective_context_window, Some(small_window));
+    assert_eq!(config.model, child_small.model);
+    assert_eq!(
+        config.image_input,
+        child_small
+            .client
+            .resolve_model_route(&child_small.model)
+            .unwrap()
+            .capabilities()
+            .image_input
+    );
+    assert_eq!(
+        config.token_threshold,
+        crate::route_budget::compaction_threshold_for_route_at_percent_with_window(
+            route.provider,
+            &route.model,
+            route_limits,
+            Some(small_window),
+            85.0,
+        )
+    );
+    assert!(config.token_threshold < small_window as usize);
+    assert_ne!(config.token_threshold, parent_threshold);
+    assert_eq!(
+        config.summary_instructions.as_deref(),
+        Some("keep file paths")
+    );
+    assert_eq!(config.retained_user_message_tokens, 777);
+    assert_eq!(config.focus, None);
+    assert_eq!(config.runtime_cost_owner.as_deref(), Some("parent-lease"));
+    assert_eq!(config.workspace, Some(runtime.context.workspace.clone()));
+
+    let route = parent_large
+        .client
+        .effective_route_envelope(&parent_large.model, chrono::Utc::now());
+    let route_limits = parent_large
+        .client
+        .resolve_model_route(&parent_large.model)
+        .ok()
+        .and_then(|candidate| crate::route_budget::known_route_limits(candidate.limits()))
+        .or_else(|| parent_large.client.route_limits());
+    let small_parent_threshold = (u64::from(small_window) * 80 / 100) as usize;
+    let mut runtime = parent_large.clone();
+    runtime.compaction = crate::compaction::CompactionConfig {
+        enabled: true,
+        token_threshold: small_parent_threshold,
+        effective_context_window: Some(small_window),
+        ..crate::compaction::CompactionConfig::default()
+    };
+    let config = engine::bind_child_compaction_config(&runtime);
+    assert_eq!(config.effective_context_window, Some(large_window));
+    assert_eq!(config.model, parent_large.model);
+    assert_eq!(
+        config.token_threshold,
+        crate::route_budget::compaction_threshold_for_route_at_percent_with_window(
+            route.provider,
+            &route.model,
+            route_limits,
+            Some(large_window),
+            small_parent_threshold as f64 * 100.0 / f64::from(small_window),
+        )
+    );
+    assert!(config.token_threshold > small_parent_threshold);
+
+    let mut runtime = stub_runtime();
+    let window = child_route_window(&runtime);
     runtime.compaction = crate::compaction::CompactionConfig {
         enabled: false,
         token_threshold: 12_345,
@@ -150,50 +262,22 @@ fn child_compaction_config_inherits_the_parent_policy_for_the_child_route() {
         summary_instructions: Some("keep file paths".to_string()),
         retained_user_message_tokens: 777,
         focus: Some("manual focus never leaks into auto passes".to_string()),
+        runtime_cost_owner: Some("parent-lease".to_string()),
         ..crate::compaction::CompactionConfig::default()
     };
-
-    let config = child_compaction_config(
-        &runtime,
-        &route,
-        crate::model_profile::SupportState::Supported,
-    );
+    let config = engine::bind_child_compaction_config(&runtime);
     assert!(!config.enabled, "the parent's opt-out holds for children");
     assert_eq!(config.token_threshold, 12_345, "same window, same trigger");
     assert_eq!(config.effective_context_window, Some(window));
     assert_eq!(config.model, runtime.model);
-    assert_eq!(
-        config.image_input,
-        crate::model_profile::SupportState::Supported
-    );
+    assert_eq!(config.focus, None);
     assert_eq!(
         config.summary_instructions.as_deref(),
         Some("keep file paths")
     );
     assert_eq!(config.retained_user_message_tokens, 777);
-    assert_eq!(config.focus, None);
+    assert_eq!(config.runtime_cost_owner.as_deref(), Some("parent-lease"));
     assert_eq!(config.workspace, Some(runtime.context.workspace.clone()));
-
-    // A parent on a different window carries its trigger as the same
-    // fraction of the child's window, through the shared route helper.
-    runtime.compaction.enabled = true;
-    runtime.compaction.effective_context_window = Some(window.saturating_mul(2));
-    runtime.compaction.token_threshold = usize::try_from(window).unwrap();
-    let config = child_compaction_config(
-        &runtime,
-        &route,
-        crate::model_profile::SupportState::Unknown,
-    );
-    assert!(config.enabled);
-    assert_eq!(
-        config.token_threshold,
-        crate::route_budget::compaction_threshold_for_route_at_percent(
-            route.provider,
-            &route.model,
-            runtime.client.route_limits(),
-            50.0,
-        )
-    );
 }
 
 #[test]
@@ -576,4 +660,363 @@ fn hard_cap_min_token_value_produces_three_byte_cap() {
     let capped = hard_cap_tool_result(content, std::num::NonZeroU32::MIN);
     assert!(capped.len() <= 3 + "\n[truncated: true]".len());
     assert!(capped.ends_with("\n[truncated: true]"));
+}
+
+fn switch_test_runtime(workspace: &std::path::Path, session: &str) -> SubAgentRuntime {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let provider = |key: &str| codewhale_runtime::config::ProviderConfig {
+        api_key: Some(key.to_string()),
+        ..Default::default()
+    };
+    let providers = codewhale_runtime::config::ProvidersConfig {
+        deepseek: provider("deepseek-key"),
+        zai: provider("zai-key"),
+        openrouter: provider("openrouter-key"),
+        ..Default::default()
+    };
+    let mut config: codewhale_runtime::config::Config = Default::default();
+    config.provider = Some("deepseek".to_string());
+    config.providers = Some(providers);
+    let config = config.with_legacy_root(Some("deepseek-key".to_string()), None);
+    let client = CodewhaleClient::new(&config).expect("multi-provider fixture client");
+    let context = ToolContext::new(workspace.to_path_buf()).with_state_namespace(session);
+    SubAgentRuntime::new(
+        client,
+        "deepseek-v4-flash".to_string(),
+        context,
+        false,
+        None,
+        Arc::new(RwLock::new(SubAgentManager::new(
+            workspace.to_path_buf(),
+            4,
+        ))),
+    )
+    .with_api_config(config)
+}
+
+async fn running_worker_with_checkpoint(
+    runtime: &mut SubAgentRuntime,
+    workspace: &std::path::Path,
+) -> String {
+    runtime.cancel_token.cancel();
+    let manager = runtime.manager.clone();
+    let session = runtime.context.state_namespace.clone();
+    let mut guard = manager.write().await;
+    let id = guard
+        .insert_test_running_direct_child_in_origin(
+            "running-worker",
+            workspace,
+            workspace,
+            &session,
+        )
+        .unwrap();
+    guard.assign_test_session_owner(&id, &session);
+    let messages = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "HISTORY_CANARY prior work must survive the switch".to_string(),
+            cache_control: None,
+        }],
+    }];
+    guard.agents.get_mut(&id).unwrap().checkpoint = Some(build_subagent_checkpoint(
+        &id,
+        "step checkpoint",
+        &messages,
+        1,
+        true,
+    ));
+    id
+}
+
+#[tokio::test]
+async fn switch_model_rejects_invalid_provider_and_leaves_the_running_worker_alive() {
+    let tmp = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(tmp.path());
+    let _live = crate::provider_lake::lock_live_snapshot();
+    crate::provider_lake::clear_live_snapshot();
+    let mut runtime = switch_test_runtime(tmp.path(), "switch-reject");
+    let worker_id = running_worker_with_checkpoint(&mut runtime, tmp.path()).await;
+    let manager = runtime.manager.clone();
+    let context = runtime.context.clone();
+    let tool = AgentTool::new(manager.clone(), runtime);
+    let before = {
+        let guard = manager.read().await;
+        (
+            guard.agents.len(),
+            guard.worker_records.len(),
+            guard.agents.get(&worker_id).unwrap().status.clone(),
+        )
+    };
+    for (model, thinking) in [("not-a-provider/glm-5.2", "low"), ("z-ai/glm-5.2", "bogus")] {
+        let error = tool
+            .execute(
+                json!({
+                    "action": "switch_model",
+                    "agent_id": worker_id,
+                    "model": model,
+                    "thinking": thinking,
+                    "reason": "route validation"
+                }),
+                &context,
+            )
+            .await
+            .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
+    manager
+        .write()
+        .await
+        .agents
+        .get_mut(&worker_id)
+        .unwrap()
+        .checkpoint = None;
+    let error = tool
+        .execute(
+            json!({
+                "action": "switch_model",
+                "agent_id": worker_id,
+                "model": "z-ai/glm-5.2"
+            }),
+            &context,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no continuable checkpoint"),
+        "{error}"
+    );
+    let guard = manager.read().await;
+    assert_eq!(
+        guard.agents.get(&worker_id).unwrap().status,
+        SubAgentStatus::Running
+    );
+    assert_eq!(guard.agents.len(), before.0);
+    assert_eq!(guard.worker_records.len(), before.1);
+    assert_eq!(guard.agents.get(&worker_id).unwrap().status, before.2);
+}
+
+#[tokio::test]
+async fn switch_model_keeps_history_and_exact_wire_id_for_both_model_spellings() {
+    for (target, expected_provider, expected_wire) in [
+        ("z-ai/glm-5.2", "zai", "GLM-5.2"),
+        ("openrouter/z-ai/glm-5.2", "openrouter", "z-ai/glm-5.2"),
+    ] {
+        let tmp = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(tmp.path());
+        let _live = crate::provider_lake::lock_live_snapshot();
+        crate::provider_lake::clear_live_snapshot();
+        let mut runtime = switch_test_runtime(tmp.path(), "switch-accept");
+        let worker_id = running_worker_with_checkpoint(&mut runtime, tmp.path()).await;
+        let manager = runtime.manager.clone();
+        let context = runtime.context.clone();
+        let tool = AgentTool::new(manager.clone(), runtime);
+        let result = tool
+            .execute(
+                json!({
+                    "action": "switch_model",
+                    "agent_id": worker_id,
+                    "model": target,
+                    "thinking": "low",
+                    "reason": "provider 429"
+                }),
+                &context,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{target} switch failed: {error}"));
+        let payload: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(payload["continued_from_checkpoint"], true, "{payload}");
+        let new_id = payload["agent_id"].as_str().unwrap().to_string();
+        assert_ne!(new_id, worker_id);
+        let guard = manager.read().await;
+        assert!(matches!(
+            guard.agents.get(&worker_id).unwrap().status,
+            SubAgentStatus::Interrupted(_)
+        ));
+        let record = guard
+            .worker_records
+            .get(&new_id)
+            .expect("resumed worker record");
+        assert_eq!(record.spec.model, expected_wire);
+        let receipt = record
+            .spec
+            .child_route
+            .as_ref()
+            .expect("switched route receipt");
+        assert_eq!(receipt.provider_id, expected_provider);
+        assert_eq!(receipt.model_id, expected_wire);
+        assert!(receipt.effective_reasoning.is_some(), "{receipt:?}");
+        let manifest = record
+            .spec
+            .launch_manifest
+            .as_ref()
+            .expect("resume manifest");
+        assert_eq!(
+            manifest.resume_from_agent_id.as_deref(),
+            Some(worker_id.as_str())
+        );
+        assert!(
+            manifest.prompt.contains("HISTORY_CANARY"),
+            "{}",
+            manifest.prompt
+        );
+    }
+}
+
+fn test_agent_schema() -> Value {
+    let tmp = tempdir().unwrap();
+    let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 1);
+    AgentTool::new(manager, stub_runtime()).input_schema()
+}
+
+#[test]
+fn workflow_explore_response_schema_replaces_the_scout_contract() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"summary": {"type": "string"}},
+        "required": ["summary"]
+    });
+    let assignment = SubAgentAssignment::new("inspect the parser".into(), None);
+    let context = ToolContext::new(std::env::temp_dir());
+    let prompt = build_subagent_system_prompt_with_memory_for_contract(
+        &FleetRole::Scout,
+        &assignment,
+        &context,
+        false,
+    );
+    assert!(prompt.contains("Fleet scout"));
+    assert!(!prompt.contains("## Output contract"));
+    assert!(!prompt.contains("### SUMMARY"));
+    assert!(!prompt.contains("### EVIDENCE"));
+    assert!(!prompt.contains("<codewhale:subagent.done>"));
+    assert!(!prompt.contains("Verify-before-return"));
+    let json_contract = format!("{prompt}{}", engine::response_schema_contract(&schema));
+    assert!(
+        json_contract
+            .contains("return exactly one JSON value matching the following response schema")
+    );
+    assert!(json_contract.contains("\"summary\""));
+    assert_eq!(json_contract.matches("## Output contract").count(), 0);
+
+    let ordinary =
+        build_subagent_system_prompt_with_memory(&FleetRole::Scout, &assignment, &context);
+    assert!(ordinary.contains("## Output contract (scout)"));
+    assert!(ordinary.contains("<codewhale:subagent.done>"));
+    assert!(!ordinary.contains("For this read-only Workflow task"));
+}
+
+#[tokio::test]
+async fn maximum_depth_read_only_worker_never_advertises_starting_children() {
+    let tmp = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(tmp.path());
+    let mut runtime = stub_runtime();
+    runtime.context = ToolContext::new(tmp.path().to_path_buf()).with_state_namespace("depth-max");
+    runtime.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    runtime.spawn_depth = runtime.max_spawn_depth;
+    runtime = runtime.with_fleet_coordination(true);
+    let probe = ChildCoreProbe::new(
+        runtime,
+        FleetRole::Scout,
+        None,
+        crate::tools::todo::new_shared_todo_list(),
+        crate::tools::plan::new_shared_plan_state(),
+    );
+    let tool = probe
+        .tools_for_model(&FleetRole::Scout)
+        .into_iter()
+        .find(|tool| tool.name == "agent")
+        .expect("fleet-coordinating leaf keeps the agent tool");
+    let actions: Vec<&str> = tool.input_schema["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(!actions.contains(&"start"), "{actions:?}");
+    assert!(actions.contains(&"post_board") && actions.contains(&"read_board"));
+    assert!(!tool.description.contains("action=start"));
+    assert!(!tool.description.contains("Start with action"));
+    assert!(tool.description.contains("post_board"));
+    let action_description = tool.input_schema["properties"]["action"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(!action_description.contains("start launches"));
+    assert!(action_description.contains("post_board"));
+    assert!(
+        !tool.input_schema["dependentSchemas"]["action"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["properties"]["action"]["const"] == "start")
+    );
+
+    let mut coordinator = stub_runtime().with_fleet_coordination(true);
+    coordinator.context = ToolContext::new(tmp.path().to_path_buf()).with_state_namespace("coord");
+    coordinator.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Worker);
+    let coordinator_probe = ChildCoreProbe::new(
+        coordinator,
+        FleetRole::Worker,
+        None,
+        crate::tools::todo::new_shared_todo_list(),
+        crate::tools::plan::new_shared_plan_state(),
+    );
+    let coordinator_tool = coordinator_probe
+        .tools_for_model(&FleetRole::Worker)
+        .into_iter()
+        .find(|tool| tool.name == "agent")
+        .expect("coordinator keeps the agent tool");
+    let coordinator_actions: Vec<&str> =
+        coordinator_tool.input_schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+    for expected in [
+        "start",
+        "roster",
+        "status",
+        "peek",
+        "message",
+        "followup",
+        "interrupt",
+        "wait",
+        "claim",
+        "release",
+        "post_board",
+        "read_board",
+        "wait_board",
+        "plan",
+        "switch_model",
+        "cancel",
+    ] {
+        assert!(
+            coordinator_actions.contains(&expected),
+            "missing {expected}"
+        );
+    }
+    assert!(
+        coordinator_tool
+            .description
+            .contains("Start with action=start and prompt")
+    );
+    assert!(coordinator_tool.description.contains("Examples:"));
+    let coordinator_action_description =
+        coordinator_tool.input_schema["properties"]["action"]["description"]
+            .as_str()
+            .unwrap();
+    assert!(coordinator_action_description.contains("start launches a worker"));
+    assert!(coordinator_action_description.contains("switch_model resumes a worker"));
+    let schema = test_agent_schema();
+    assert_eq!(
+        schema["properties"]["action"]["enum"],
+        json!(coordinator_actions)
+    );
+    assert!(
+        AgentTool::new(
+            new_shared_subagent_manager(tmp.path().to_path_buf(), 1),
+            stub_runtime()
+        )
+        .description()
+        .contains("Start with action=start and prompt")
+    );
 }

@@ -1,7 +1,7 @@
 # Skills 管理器
 
 > 英文原文：[SKILLS.md](../SKILLS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > 2026-10-06 补齐平铺根目录、冲突优先级与 Codewhale 专用扫描范围。
 
 在终端中，`/skills` 会打开 **Plugins → Skills**。在某个 skill 上按 Enter 会打开专用管理器（也可直接用 `/skills manage` 打开），用于现有 skill 的安装、更新、移除和信任操作。`/skill <name>` 仍然用于激活 skill，显式的检查、远程、同步和建议子命令也仍然可用。
@@ -121,7 +121,7 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 ## 系统预置技能
 
-首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审核改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
+首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找提供商、模型、智能体路由、命令和设置，`forget` 管理记忆、`review` 审核改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
 
 仓库保留了[贡献者引导与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
 
@@ -182,7 +182,7 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 ### 预置技能的名称和别名
 
-`create-skill` 指向 `skill-creator`，`code-review` 指向 `review`。显式调用 `help` 可查找命令和设置。可选技能包自行声明名称和别名。
+`create-skill` 指向 `skill-creator`，`code-review` 指向 `review`。`help` 会列给模型，因此关于 Codewhale 本身的问题可以加载它。它路由到 `codewhale_info` 工具、`codewhale auth list`、`codewhale doctor --json`、`/fleet models` 和网站索引（`https://codewhale.net/llms.txt`），并告知模型绝不要读取 `config.toml` 或凭据文件来查找提供商。若不想让它出现在列表中，把 `help` 加入 `[skills.bundled] explicit_only`。可选技能包自行声明名称和别名。
 
 ### 目录夹具矩阵（无需提供商）
 
@@ -277,9 +277,9 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 ## 配置项
 
-父智能体和子智能体均通过 `load_skill` 按需发现技能。`/context` 和 `codewhale doctor --context-json` 会估算技能目录预览的大小，并将该预览占用的提示词 token 数记为零。`[skills] listing_max_description_chars` 设置预览中单条描述的上限（1–40,000，默认 120）。`listing_budget_fraction` 设置预览占当前路由上下文窗口的比例（大于 0 且不大于 1，默认 0.002），按每 token 四个字符估算，最低 2,400 字符，最高 40,000 字符。显式配置方案中的两个值分别覆盖继承值。
+父会话会在 `skills_context` 历史消息中收到技能目录，执行 `/compact` 后会重新注入该目录。子智能体通过 `load_skill` 按需加载技能。`/context` 和 `codewhale doctor --context-json` 会估算技能目录预览的大小。该预览不占用静态系统提示词的 token。`[skills] listing_max_description_chars` 设置预览中单条描述的上限（1–40,000，默认 120）。`listing_budget_fraction` 设置预览占当前路由上下文窗口的比例（大于 0 且不大于 1，未设置时从 0.002 起算），按每 token 四个字符估算，最低 2,400 字符，最高 40,000 字符。显式配置方案中的两个值分别覆盖继承值。
 
-技能目录较大时，请同时调整这两项设置。只提高描述上限，仍可能没有足够空间容纳完整列表。例如，上限设为 `400`、比例设为 `0.05` 时，在 128,000 token 的路由上，整个索引最多可用 25,600 个字符。用 `codewhale doctor --context-json` 检查结果。完整列表超出预算时，渲染器会先为每条描述最多保留 40 个字符，再分配剩余空间。如果连这些预览也放不下，则只列出名称。自动压缩会保留最新的目录或其撤回记录。
+技能目录较大时，请同时调整这两项设置。只提高描述上限，仍可能没有足够空间容纳完整列表。例如，上限设为 `400`、比例设为 `0.05` 时，在 128,000 token 的路由上，整个索引最多可用 25,600 个字符。用 `codewhale doctor --context-json` 检查结果。完整列表超出预算时，渲染器会先为每条描述最多保留 40 个字符，再分配剩余空间。如果未设置 `listing_budget_fraction`，预算会按需增加，最多可达 40,000 个字符。显式设置比例（包括 `0.002`）会固定该比例。如果仍然放不下这些预览，则只列出名称。自动压缩会保留最新的目录或其撤回记录。
 
 预览优先保留触发条件（`Use when:` 以及本地化标记，如 `Триггеры:`、`触发条件：`），先缩短描述，再退到仅显示名称。如果描述被缩短，上下文报告会在预览详情中显示条目数量。描述超过配置上限且没有可识别的触发条件时会产生加载警告。`/skills inspect` 会显示包含实际上限的本地化提示。
 

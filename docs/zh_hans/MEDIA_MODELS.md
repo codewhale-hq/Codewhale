@@ -14,14 +14,12 @@
 | 视频理解 | 媒体附件/读取及适用提供商能力 | 读取视频、翻译字幕与生成视频是不同任务。 |
 | 视频生成 | 本次核查未发现一等生成工具/客户端 | 远程目录列出模型不等于有可执行生成路由。 |
 
-用 `codewhale voice setup` 可以发现或选择同一套后端，供终端里的 **Read this message**、口述和 Runtime 语音 API 共用。系统语音合成器不需要 API 密钥，返回 WAV。本地 Whisper 需要已安装的可执行文件与模型。选定的后端失败时，不会悄悄换用另一个提供商。
-
-`local-whisper` 需要事先安装本地可执行文件与模型。`groq` 需 `GROQ_API_KEY`；`deepseek` 使用 DeepSeek Tools
-`/v1/tools/asr`（`deepseek-asr`）；`mimo` 使用当前配置的提供商端点。
-`[voice].asr` 可以显式指定后端，`[voice].asr_model` 可设后端默认模型，`CODEWHALE_WHISPER_MODEL`
-可指定 whisper.cpp 模型文件的绝对路径。未设置时按优先级探测：本地 Whisper → Groq →
-已认证的 Xiaomi MiMo → DeepSeek。选定本地、Groq 或 DeepSeek 后失败，不会静默上传给另一提供商；
-把变量设为 Qwen/Index 模型名也不会安装后端。
+运行 `codewhale voice setup` 可查找或选择终端朗读、听写和 Runtime 语音 API 共用的后端。系统语音合成器无需 API 密钥，返回 WAV。
+`CODEWHALE_ASR_MODEL=local-whisper` 显式选择离线识别，需先安装本地程序/模型。
+`groq` 需 `GROQ_API_KEY`；`deepseek` 使用 DeepSeek Tools `/v1/tools/asr`（`deepseek-asr`）；
+`mimo` 使用当前配置的提供商端点。配置文件中可用 `[voice].asr` 选择后端；自动选择的顺序见
+[语音输入](VOICE_INPUT.md)。选定本地/Groq/DeepSeek 后失败，
+不会静默上传给另一提供商；把变量设为 Qwen/Index 模型名也不会安装后端。
 
 源码 owner：[语音工具](../../crates/engine/src/tools/speech.rs)、
 [合成客户端](../../crates/engine/src/client.rs)、[DeepSeek 媒体客户端](../../crates/engine/src/deepseek_media.rs)、

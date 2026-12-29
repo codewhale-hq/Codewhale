@@ -13,7 +13,7 @@
     "sandboxGuide": "Sandbox guide",
     "manyAgentsWorkInOnePlace": "Many agents work in one place",
     "splitAJobAcrossSubAgentsA": "Split a job across sub-agents, a Fleet or a Workflow, and follow their progress together.",
-    "otherCodingAgentsCannotRunInsideCodewhale": "Other coding agents cannot run inside Codewhale yet, long work does not always survive a restart, and context needs to hold up better in long sessions.",
+    "otherCodingAgentsCannotRunInsideCodewhale": "With 0.10.6, you can start an installed Mistral Vibe agent from /connect. Long tasks still need better recovery after a restart.",
     "bringWhatYouAlreadyHave": "Bring what you already have",
     "codewhaleReadsAGENTSMdImportsClaudeCode": "Codewhale reads AGENTS.md, imports Claude Code settings and plugins, and connects MCP servers.",
     "deepseekHarnessPluginsAreNotYetFully": "DeepSeek Harness plugins are not yet fully compatible on macOS, Linux and Windows.",
@@ -847,7 +847,10 @@
             "lang": "Terminal"
           },
           {
-            "p": "To use a different file, pass `--config <path>` or set `CODEWHALE_CONFIG_PATH`; the flag wins when both are set. Codewhale was once called DeepSeek-TUI: if only an old `~/.deepseek/` folder exists, it is still read, and new settings are always written to `~/.codewhale/`."
+            "p": "Pass `--config <path>` to use a different file. The flag takes precedence over `CODEWHALE_CONFIG_PATH`."
+          },
+          {
+            "p": "On first launch, 0.10.6 moves legacy state from `~/.deepseek/` to `~/.codewhale/` and preserves existing files. Remove the old registry channel or registry URL from `[cloud_facts]` before starting."
           }
         ]
       },
@@ -963,6 +966,9 @@
           },
           {
             "p": "`/fleet setup` saves one role profile at a time. Choose its model or inherit the session route, then choose this project or your personal profiles. Review the exact file before saving. `/fleet` shows the selected team; `/fleet saved` switches among named teams that already exist. Ask for a task and use `/fleet workers` to watch its session agents."
+          },
+          {
+            "p": "In 0.10.6, select a worker in `/fleet workers` and press `S` to save its provider and model for that role. Codewhale skips fallback models and leaves a different saved choice in place."
           },
           {
             "p": "A Fleet only chooses who does the work. What a worker may read, write, or run still comes from your workspace trust, [approval setting](/docs/modes), and sandbox."
@@ -1161,7 +1167,7 @@
         "title": "Edit the config file",
         "blocks": [
           {
-            "p": "Global servers live in `~/.codewhale/mcp.json`; the legacy `~/.deepseek/mcp.json` is read when the Codewhale file is absent. `codewhale mcp init` writes a starter file. Use an absolute `mcp_config_path` or `CODEWHALE_MCP_CONFIG` to override it. The environment also accepts `DEEPSEEK_MCP_CONFIG`; the Codewhale name wins when both are set."
+            "p": "Global servers live in `~/.codewhale/mcp.json`. On startup, 0.10.6 migrates a legacy `~/.deepseek/mcp.json` without overwriting your current file. `codewhale mcp init` writes a starter file. Use an absolute `mcp_config_path` or `CODEWHALE_MCP_CONFIG` to override it. The environment also accepts `DEEPSEEK_MCP_CONFIG`; the Codewhale name wins when both are set."
           },
           {
             "code": "{\n  \"servers\": {\n    \"cloudflare-docs\": {\n      \"url\": \"https://docs.mcp.cloudflare.com/mcp\"\n    }\n  }\n}",
@@ -1229,14 +1235,17 @@
         "title": "Run Codewhale as an MCP server",
         "blocks": [
           {
-            "p": "A client supporting Codewhale's advertised MCP protocol revisions can launch it as a stdio tool server. By default, it exposes only read-only `file_read` and `search` tools."
+            "p": "A client supporting Codewhale's advertised MCP protocol revisions can launch it as a stdio tool server. By default, it exposes only read-only `file_read`, `search` and `codewhale_info` tools."
           },
           {
             "code": "codewhale mcp add-self\ncodewhale mcp tools codewhale",
             "lang": "Terminal"
           },
           {
-            "p": "`add-self` registers `codewhale serve --mcp`; `codewhale mcp-server` is the equivalent entry point. This server reads its separate `[server]` settings from the legacy `~/.deepseek/mcp_server.toml`, not the client `mcp.json`. Write or shell tools require explicit exposure and `require_approval = false`; there is no interactive approval channel. [Runtime API](/docs/runtime-api) HTTP is separate from MCP."
+            "p": "`add-self` registers `codewhale serve --mcp`; `codewhale mcp-server` is the equivalent entry point. This server reads its separate `[server]` settings from `~/.codewhale/mcp_server.toml`, not the client `mcp.json`; a legacy `~/.deepseek/mcp_server.toml` is moved there by startup migration. Write or shell tools require explicit exposure and `require_approval = false`; there is no interactive approval channel. [Runtime API](/docs/runtime-api) HTTP is separate from MCP."
+          },
+          {
+            "p": "In 0.10.6, `codewhale_info` reports configured providers, model limits and available routes without revealing keys. If Codewhale cannot move a legacy server configuration to its new location, startup stops so your tool list stays in effect."
           }
         ]
       },
@@ -1397,35 +1406,10 @@
         "title": "Answer an approval prompt",
         "blocks": [
           {
-            "p": "Read the proposed tool call and the options on its card before answering. Ordinary tool approval cards support these keys when the matching option is offered:"
+            "p": "Read the action and the choices shown on the card. Allow the call once, choose a wider scope if offered, or deny it."
           },
           {
-            "rows": [
-              [
-                "y",
-                "Allow this call once."
-              ],
-              [
-                "a",
-                "Choose the displayed session approval option when it is offered."
-              ],
-              [
-                "p",
-                "Save the displayed exact repository allow rule when it is offered."
-              ],
-              [
-                "n",
-                "Deny the call and tell Codewhale it was refused."
-              ],
-              [
-                "Esc",
-                "Stop the current turn on its own approval card. On a child agent's card, hide the card while its approval remains pending."
-              ]
-            ],
-            "codeTerms": true
-          },
-          {
-            "p": "Workflow plan cards have different options, including editing or canceling the plan. Follow the labels on that card rather than the ordinary tool shortcuts above."
+            "p": "Workflow plan cards have different options, including editing or canceling the plan. Follow the labels on that card."
           },
           {
             "p": "A new approval card highlights Allow by default, so Enter allows the one action shown, once. Set `default_selection = \"deny\"` to make Enter refuse the call instead. Approval prompts wait indefinitely by default; set a timeout in your user configuration to deny unanswered prompts after 300 seconds:"
@@ -1518,6 +1502,44 @@
               },
               {
                 "note": "Use [Review what changed](/docs/review) to inspect edits and available restore points."
+              }
+            ]
+          },
+          {
+            "id": "tool-shortcuts",
+            "title": "Tool approval shortcuts",
+            "blocks": [
+              {
+                "p": "In 0.10.6, pause and read the action before you answer. The card ignores keys while opening. Use these shortcuts when offered. An agent still needs your confirmation to save a goal, even with Full Access."
+              },
+              {
+                "rows": [
+                  [
+                    "y",
+                    "Allow this call once."
+                  ],
+                  [
+                    "a",
+                    "Highlight approval for this conversation. Press Enter to confirm or Esc to go back."
+                  ],
+                  [
+                    "m",
+                    "Choose a scope. Allow once, for this conversation, or always in this repository when offered."
+                  ],
+                  [
+                    "d / Tab",
+                    "Show or hide details."
+                  ],
+                  [
+                    "n",
+                    "Deny the call and tell Codewhale it was refused."
+                  ],
+                  [
+                    "Esc",
+                    "Stop the current turn on its own approval card. On a child agent's card, hide the card while its approval remains pending."
+                  ]
+                ],
+                "codeTerms": true
               }
             ]
           }
@@ -1945,6 +1967,9 @@
             "p": "`/subagents` (the same view as `/fleet workers`) lists the agents attached to this session and what each one is doing. Select one to read its transcript."
           },
           {
+            "p": "In 0.10.6, press `F6` or type `/view` to open Agent View. Follow conversations, sub-agents and Fleet workers side by side."
+          },
+          {
             "p": "Sub-agents follow your [approval setting](/docs/modes) and may be more restricted. In Ask, a call that needs approval appears in your session while the agent waits. Auto-Review handles tool approvals through policy and eligible independent review; blocked calls or failed reviews are refused. Check the child transcript for decisions and refusal reasons. OS and connected-service permissions may still need your action."
           }
         ]
@@ -1996,7 +2021,7 @@
   },
   "docs-web": {
     "metaTitle": "Open the browser client · Codewhale Docs",
-    "metaDescription": "Work with Codewhale in a browser tab on your own machine, or continue a running terminal session from the Codewhale web app with /rc.",
+    "metaDescription": "Open Codewhale in a browser on this computer. Check the requirements for sharing a conversation with another device.",
     "bodyClassName": "text-ink-soft leading-relaxed",
     "title": "Open the browser client",
     "lede": "Prefer a browser window to a terminal? Codewhale can serve its own client on your machine. It shows the same local session, with the same approvals and the same sandbox.",
@@ -2041,17 +2066,20 @@
       },
       {
         "id": "remote",
-        "title": "Continue a session from the web app",
+        "title": "Remote Control preview",
         "blocks": [
           {
-            "p": "This is different: it hands a session already running in your terminal to the signed-in Codewhale web app, so you can keep going from another device. It needs a [Codewhale account](/docs/auth#account)."
+            "p": "`codewhale web` works locally. Remote Control is off by default. It requires a [Codewhale account](/docs/account) and the service must accept your exact build. Check `/rc status`. If the service refuses the build, continue locally."
           },
           {
-            "code": "/rc          # in the running session; approve the one-time code in your browser\n/rc status   # who controls the session now\n/rc link     # print the session link\n/rc stop     # hand control back to the terminal",
+            "code": "/rc status\n/rc link\n/rc open\n/rc stop",
             "lang": "Codewhale"
           },
           {
-            "p": "While the web app holds the session, new prompts and approvals come from the browser, and the terminal stays readable. Either side can interrupt. You can also start a session this way with `codewhale rc`."
+            "p": "When available, `/rc` requests sharing. Linked devices can see messages and approval requests, including task descriptions. Shared snapshots omit internal project instructions, skill lists and turn metadata. The session keeps its permissions, including Full Access. Check the action on the host before allowing it. Remote approvals allow one call at a time."
+          },
+          {
+            "p": "A follow-up in the terminal can wait for the previous remote turn to sync. A draft for a worker stays editable. Check the transcript before sending the same prompt again. Use `/rc stop` to stop sharing."
           }
         ]
       },
@@ -2113,17 +2141,17 @@
         "title": "Save a provider key",
         "blocks": [
           {
-            "p": "Get an API key from your provider, then save it. Codewhale asks for the key and does not echo it. DeepSeek is the default provider, so it is the example here."
+            "p": "Get a key from your provider. This example uses DeepSeek. Paste the key at the hidden prompt."
           },
           {
             "code": "codewhale auth set --provider deepseek\ncodewhale auth status --provider deepseek",
             "lang": "Terminal"
           },
           {
-            "p": "`auth status` names the source in use — config file, secret store, or environment variable — and shows only the last four characters. In a script, pipe the key in with `--api-key-stdin` instead of typing it."
+            "p": "`auth status` shows which source is in use. For a script, pass the key on standard input with `--api-key-stdin`."
           },
           {
-            "p": "You can also connect from inside Codewhale: press F3 (or type `/provider`), choose a provider, paste the key, then pick a model."
+            "p": "In the terminal app, type `/connect` and choose a provider. Follow the prompt to sign in or save a key. Use `/model` to pick a model. In 0.10.6, search for `vibe` in the provider list or type `/connect mistral` to enter a Mistral API key or start a new session with the installed Vibe agent. Vibe handles its own sign-in."
           }
         ]
       },
@@ -2132,18 +2160,19 @@
         "title": "Know which key is used",
         "blocks": [
           {
-            "p": "When a key is set in more than one place, the first match in this order wins:"
+            "p": "For a built-in provider that uses an API key at its official address, the first match wins. OAuth and local routes have their own rules."
           },
           {
             "steps": [
               "`--api-key` on the command line, for one run.",
-              "`api_key` in `~/.codewhale/config.toml`.",
+              "`api_key` under `[providers.<name>]` in `~/.codewhale/config.toml`.",
+              "The variable named by `api_key_env` in that provider’s settings.",
               "The secret store written by `codewhale auth set`.",
               "The provider's environment variable, such as `DEEPSEEK_API_KEY`."
             ]
           },
           {
-            "p": "Exporting a new environment variable therefore does not replace a key you saved earlier. If a rotated key keeps failing, run `auth status` to see which source is active, then save the new key or clear the stored one:"
+            "p": "If a rotated key fails, check `auth status` first. Change the active source or clear the old saved key. A provider’s default environment variable comes last."
           },
           {
             "code": "codewhale auth clear --provider deepseek",
@@ -2153,7 +2182,7 @@
             "note": "A reported credential source is not proof that a key is accepted by the provider. `doctor --json` is an offline structural report; `doctor --probe-api` explicitly contacts the selected service and may incur provider usage."
           },
           {
-            "p": "On Linux the secret store is a private file (mode 0600) under `~/.codewhale/secrets/`, not an OS keyring. `codewhale doctor --probe-api` makes one test call to confirm that the key and the network both work."
+            "p": "By default, `auth set` uses a private file with mode 0600 under `~/.codewhale/secrets/`. The official Linux downloads use this file store. To use the system keyring on Linux, use a GNU build with Secret Service and set `CODEWHALE_SECRET_BACKEND=system`. Check the `secret store` line in `codewhale auth status --provider deepseek`."
           }
         ]
       },
@@ -2188,7 +2217,7 @@
         "title": "Codewhale accounts",
         "blocks": [
           {
-            "p": "A provider key and a Codewhale account are different things. Cloud computers are invite-only. Provider keys stay on your machine with `codewhale auth set`."
+            "p": "In 0.10.6, sign in to your Codewhale account separately from your model provider. Cloud computers require an invitation. A local key stays on this machine unless you explicitly share it."
           },
           {
             "rows": [
@@ -2208,7 +2237,7 @@
             "codeTerms": true
           },
           {
-            "p": "`codewhale login` does not accept provider keys; those always go through `codewhale auth set`. The private Codewhale secrets file stores the session by profile and service. [Sign in to Codewhale](/docs/account) covers each surface step by step."
+            "p": "The session is saved for this profile and service in Codewhale’s private secrets file. See [Sign in to Codewhale](/docs/account) for Desktop and older terminal versions."
           }
         ]
       }
@@ -2495,16 +2524,16 @@
         "title": "Choose the folder to work in",
         "blocks": [
           {
-            "p": "Codewhale works in the folder your terminal is in when you start it. That folder is its workspace: Codewhale reads and changes files there, and its file tools cannot reach other folders unless you allow it."
+            "p": "Start Codewhale in the folder you want it to work in. Its file tools use that folder as the workspace. Check permissions before you give it access to other folders."
           },
           {
-            "p": "On a Mac, an operating-system sandbox also stops its commands from writing outside the workspace, apart from temporary files. Linux gets the same sandbox when bubblewrap is installed. Windows has no such sandbox yet, so Codewhale relies on asking you first."
+            "p": "On macOS, Seatbelt can restrict command writes. On Linux this requires bubblewrap. Windows has no Codewhale OS sandbox. Review commands carefully on every platform."
           },
           {
             "rows": [
               [
                 "A folder for one project",
-                "The best choice for most work. Codewhale sees only that project, and `/undo` can take back what it changed."
+                "Start here. A small folder makes it easier to review changes and use `/undo`."
               ],
               [
                 "A new, empty folder",
@@ -2524,10 +2553,10 @@
             "note": "Snapshots are Codewhale's own copies of the files it changes. It keeps them in its settings folder, not in your project, and they work without git."
           },
           {
-            "p": "To let Codewhale reach one more folder, type `/trust add` and that folder's path in Codewhale. Full Access mode reaches every folder and runs commands without the sandbox, so use it only when you want Codewhale to work across your whole computer."
+            "p": "Use `/trust` to check the current folder. To add one more folder, type `/trust add` followed by its path. Full Access can give commands access to the whole computer."
           },
           {
-            "p": "By default, Codewhale makes file edits in a git repository without asking and shows you what changed. In a folder without git, it asks before each edit."
+            "p": "In the 0.10.6 terminal, new profiles normally allow ordinary edits inside the workspace’s Git repository. Sensitive files and folders without Git still require approval."
           }
         ]
       },
@@ -2597,10 +2626,10 @@
             "lang": "Terminal"
           },
           {
-            "p": "Codewhale opens a message box right away. When you send your first message, it asks where your model runs: pick a hosted provider and paste its API key, or pick Ollama when it is running on your computer."
+            "p": "Type `/connect` and choose where to run your model. Sign in or enter a key when prompted. If you run Ollama locally, pick Ollama and choose a model you installed."
           },
           {
-            "p": "Keys you enter stay on your computer, in Codewhale's settings folder `~/.codewhale`. Change the provider later with `/provider`."
+            "p": "Saved provider keys stay on this computer unless you choose to share them with cloud computers. Use `/model` to switch models."
           },
           {
             "p": "If Codewhale asks whether to work with the instructions and files in this folder, answer yes for a folder you made yourself."
@@ -2618,7 +2647,7 @@
             "p": "Then try one that makes a file, for example: `Make a file called packing-list.md with a packing list for a weekend trip.`"
           },
           {
-            "p": "By default, Codewhale asks before it runs a command that is not read-only. Read what the approval says will run before you allow it."
+            "p": "Check [modes and approvals](/docs/modes) before you start. Some settings allow file edits without asking. Read each proposed command before you allow it."
           }
         ]
       },
@@ -2635,11 +2664,15 @@
               ],
               [
                 "/undo",
-                "Takes back your last request and the file changes it made."
+                "Restore a snapshot when available. In 0.10.6, undo stops if it would overwrite a later edit."
               ],
               [
                 "/diff",
                 "Shows what changed in this folder."
+              ],
+              [
+                "/compact",
+                "In 0.10.6, Make room keeps the original chat if a summary saves no space. The request still counts toward usage. Add a focus, as in `/compact keep test results`, to request a specific summary even if it takes more space."
               ],
               [
                 "/receipts",
@@ -2662,7 +2695,7 @@
         "title": "Get help",
         "blocks": [
           {
-            "p": "Type `/help` in the terminal app to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)."
+            "p": "Type `/help` in the terminal app to list its commands. In 0.10.6, choosing `/provider`, `/view`, `/role` or `/rc` in Help fills the input box. You can edit the command before sending it. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting)."
           }
         ]
       }
@@ -2727,7 +2760,7 @@
     "candidateMatches": "{version} · matches the published release",
     "releasesLink": "GitHub Releases ↗",
     "unreleasedHeading": "Unreleased",
-    "unreleasedNote": "Changes merged to the main branch since the last tag. They are part of the source candidate, not of any published package.",
+    "unreleasedNote": "These changes are in the source candidate. Check GitHub Releases for available downloads.",
     "compareLink": "Compare on GitHub ↗",
     "releasePageLink": "Release page ↗",
     "moreEntries": "{shown} of {total} entries shown",

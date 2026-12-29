@@ -1040,14 +1040,11 @@ fn route_and_provider_picker_strings_are_translated_in_complete_locales() {
         MessageId::StatusFleetDrifted,
         MessageId::StatusModelNotInRoster,
         MessageId::PickerActionSetStartupDefault,
-        MessageId::PickerActionPin,
-        MessageId::PickerActionFleet,
         MessageId::PickerActionCancel,
         MessageId::PickerActionClear,
         MessageId::PickerActionClearSearch,
         MessageId::PickerActionBrowseAll,
         MessageId::PickerActionCustom,
-        MessageId::PickerActionEditKey,
         MessageId::PickerActionModels,
         MessageId::PickerActionConfigured,
         MessageId::RouteNoModels,
@@ -2107,6 +2104,31 @@ fn config_action_verbs_never_duplicate_enter_key_and_telemetry_avoids_repo_path(
                 "{} {:?} must be non-empty",
                 locale.tag(),
                 id
+            );
+        }
+    }
+}
+
+#[test]
+fn every_message_about_a_missing_connection_names_connect() {
+    for locale in Locale::shipped() {
+        for id in [
+            MessageId::ComposerHintOfflineConnect,
+            MessageId::OnboardOfflineNotice,
+            MessageId::NoticeConnectModelHint,
+            MessageId::NoticeUpdateKeyHint,
+            MessageId::NoticeTryProviderHint,
+            MessageId::FleetProfileProviderUnconfigured,
+            MessageId::FleetModelRowBlockedNotice,
+            MessageId::SetupReportNextActionProvider,
+            MessageId::AccountSignInClosed,
+        ] {
+            let text = tr(*locale, id);
+            assert!(text.contains("/connect"), "{} {id:?}: {text}", locale.tag());
+            assert!(
+                !text.contains("F3") && !text.contains("/provider"),
+                "{} {id:?}: {text}",
+                locale.tag()
             );
         }
     }

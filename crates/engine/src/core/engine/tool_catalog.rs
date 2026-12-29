@@ -5,6 +5,8 @@
 //! tool suggestions, and the small set of built-in advanced tools that are not
 //! registered by the normal runtime tool registry.
 
+mod discovery;
+
 use crate::tools::execution_envelope::{holds_bounded_verification, tool_call_denied_for};
 use codewhale_tools::names::{
     PRUNE_CONTEXT_NAME, TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME,
@@ -44,12 +46,13 @@ const TOOL_SEARCH_MAX_RESULTS_LIMIT: usize = 8;
 pub const DEFAULT_ACTIVE_NATIVE_TOOLS: &[&str] = &[
     // Core work controls are eager; specialized tools stay searchable.
     "read", "write", "edit", "list_dir", "file_search", "grep_files", "bash", "agent", "todo_write",
-    // Starting a goal stays eager; follow-up goal and background-shell controls auto-activate on demand.
+    "task_shell_wait",
+    "retrieve_tool_result",
+    // Starting a goal stays eager; follow-up goal controls auto-activate on demand.
     "create_goal",
     "present",
-    // The prompt core tells the model to discover skills through
-    // `load_skill`, so the tool has to be on the wire for that instruction
-    // to be true.
+    // Skill loading stays eager so the ambient skill index remains directly
+    // callable when offered.
     "load_skill",
 ];
 
@@ -239,6 +242,10 @@ pub(super) fn build_model_tool_catalog_with_surface(
 // `bash`. The Registry instruction in `Engine::new` is the single prompt
 // authority for this decision; a per-tool copy of it is not revived here.
 
+const COMPACT_TOOL_SCHEMA_TOKEN_BUDGET: usize = 800;
+const COMPACT_TOOL_DESCRIPTION_CHAR_LIMIT: usize = 240;
+const COMPACT_SCHEMA_DESCRIPTION_CHAR_LIMIT: usize = 120;
+
 pub(super) fn apply_tool_surface_budget(
     catalog: &mut [Tool],
     surface_budget: ToolSurfaceBudget,
@@ -248,16 +255,101 @@ pub(super) fn apply_tool_surface_budget(
         return;
     }
     for tool in catalog {
+        compact_tool_schema_detail(tool);
         if always_load_matches(always_load, &tool.name) {
             continue;
         }
         if matches!(
             tool.name.as_str(),
-            "create_goal" | "present" | "list_dir" | "file_search"
+            "create_goal"
+                | "present"
+                | "list_dir"
+                | "file_search"
+                | "task_shell_wait"
+                | "retrieve_tool_result"
         ) {
             tool.defer_loading = Some(true);
         }
     }
+}
+
+fn rendered_tool_tokens(tool: &Tool) -> usize {
+    serde_json::to_string(tool).map_or(0, |json| {
+        crate::compaction::estimate_text_tokens_conservative(&json)
+    })
+}
+
+fn truncate_description_text(text: &mut String, limit: usize) {
+    if text.chars().count() <= limit {
+        return;
+    }
+    if limit == 0 {
+        text.clear();
+        return;
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    *text = out;
+}
+
+fn truncate_schema_descriptions(schema: &mut Value, limit: usize) {
+    match schema {
+        Value::Object(object) => {
+            for (key, value) in object.iter_mut() {
+                if key == "description" {
+                    if let Value::String(text) = value {
+                        truncate_description_text(text, limit);
+                    }
+                } else {
+                    truncate_schema_descriptions(value, limit);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                truncate_schema_descriptions(item, limit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn remove_nonessential_schema_keys(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            for key in ["examples", "example", "$comment", "title", "default"] {
+                object.remove(key);
+            }
+            for value in object.values_mut() {
+                remove_nonessential_schema_keys(value);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                remove_nonessential_schema_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compact_tool_schema_detail(tool: &mut Tool) {
+    if rendered_tool_tokens(tool) <= COMPACT_TOOL_SCHEMA_TOKEN_BUDGET {
+        return;
+    }
+    truncate_description_text(&mut tool.description, COMPACT_TOOL_DESCRIPTION_CHAR_LIMIT);
+    truncate_schema_descriptions(
+        &mut tool.input_schema,
+        COMPACT_SCHEMA_DESCRIPTION_CHAR_LIMIT,
+    );
+    if rendered_tool_tokens(tool) <= COMPACT_TOOL_SCHEMA_TOKEN_BUDGET {
+        return;
+    }
+    truncate_schema_descriptions(&mut tool.input_schema, 0);
+    if rendered_tool_tokens(tool) <= COMPACT_TOOL_SCHEMA_TOKEN_BUDGET {
+        return;
+    }
+    remove_nonessential_schema_keys(&mut tool.input_schema);
 }
 
 /// Whether two tool-surface budgets currently produce the same catalog.
@@ -424,6 +516,30 @@ fn prune_context_tool() -> Tool {
         }),
         allowed_callers: Some(vec!["direct".to_string()]),
         defer_loading: Some(true),
+        input_examples: None,
+        strict: None,
+        cache_control: None,
+    }
+}
+
+pub fn self_compact_tool() -> Tool {
+    Tool {
+        tool_type: None,
+        name: codewhale_tools::names::SELF_COMPACT_TOOL_NAME.to_string(),
+        description: "Compress earlier conversation into a handoff checkpoint at a coherent milestone and optionally attach a short note-to-self for the summarizer. The note is a model handoff intent, not a user instruction, and does not create a separate memory store. Best-effort: the engine's automatic and emergency compaction remain in force. Redundant calls while a compaction is in progress are rejected.".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "note": {
+                    "type": "string",
+                    "maxLength": 400,
+                    "description": "Short note-to-self for the handoff summary; distinct from user instructions."
+                }
+            },
+            "additionalProperties": false
+        }),
+        allowed_callers: Some(vec!["direct".to_string()]),
+        defer_loading: Some(false),
         input_examples: None,
         strict: None,
         cache_control: None,
@@ -901,6 +1017,17 @@ impl ToolSurfacePolicy {
                 }
             }
         }
+        if allowed_tools
+            .as_deref()
+            .is_some_and(|rules| !tool_matches_any_rule(rules, TOOL_RESULT_RETRIEVAL_NAME))
+            && !always_load_matches(always_load, TOOL_RESULT_RETRIEVAL_NAME)
+        {
+            for tool in &mut catalog {
+                if tool.name == TOOL_RESULT_RETRIEVAL_NAME {
+                    tool.defer_loading = Some(true);
+                }
+            }
+        }
         settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
         active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
@@ -1073,6 +1200,12 @@ pub fn default_tool_choice(strict_tool_mode: bool) -> Value {
     }
 }
 
+const DEFERRED_TOOL_BASELINE_CACHE_ENTRIES: usize = 4;
+type DeferredToolBaselineEntry = (String, Option<crate::llm_client::ToolWireMeasurement>);
+static DEFERRED_TOOL_BASELINES: std::sync::OnceLock<
+    std::sync::Mutex<Vec<DeferredToolBaselineEntry>>,
+> = std::sync::OnceLock::new();
+
 pub fn measure_deferred_tools(
     client: &dyn crate::core::model_client::ModelClient,
     model: &str,
@@ -1086,6 +1219,11 @@ pub fn measure_deferred_tools(
         .filter(|tool| !tool.defer_loading.unwrap_or(false))
         .map(|tool| tool.name.clone())
         .collect::<HashSet<_>>();
+    let server_tool_error = || {
+        ToolError::not_available(
+            "Unable to measure the provider tool surface; toolbox admission was not changed",
+        )
+    };
     let prepare = |active: &HashSet<String>| {
         let tools = active_tools_for_request(catalog, active, strict_tool_mode);
         let tool_choice = tools
@@ -1103,22 +1241,50 @@ pub fn measure_deferred_tools(
             },
         )
     };
-    let baseline = client
-        .measure_outbound_tools(prepare(&eager))
-        .map_err(|_| {
-            ToolError::not_available(
-                "Unable to measure the provider tool surface; toolbox admission was not changed",
-            )
-        })?;
+    let baseline_tools = active_tools_for_request(catalog, &eager, strict_tool_mode);
+    let baseline_digest = codewhale_runtime::hashing::sha256_hex(
+        serde_json::to_vec(&baseline_tools).unwrap_or_default(),
+    );
+    let baseline_key = format!(
+        "{:p}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        client as *const dyn crate::core::model_client::ModelClient as *const (),
+        client.provider_name(),
+        client.billing_base_url().unwrap_or(""),
+        client.effective_max_output_tokens(model),
+        model,
+        reasoning_effort.unwrap_or(""),
+        strict_tool_mode,
+        baseline_digest
+    );
+    let baseline = {
+        let cache = DEFERRED_TOOL_BASELINES.get_or_init(Default::default);
+        let cached = cache.lock().ok().and_then(|entries| {
+            entries
+                .iter()
+                .find(|(key, _)| key == &baseline_key)
+                .map(|(_, value)| value.clone())
+        });
+        match cached {
+            Some(measured) => measured,
+            None => {
+                let measured = client
+                    .measure_outbound_tools(prepare(&eager))
+                    .map_err(|_| server_tool_error())?;
+                if let Ok(mut entries) = cache.lock() {
+                    if entries.len() >= DEFERRED_TOOL_BASELINE_CACHE_ENTRIES {
+                        entries.remove(0);
+                    }
+                    entries.push((baseline_key, measured.clone()));
+                }
+                measured
+            }
+        }
+    };
     let mut active = eager;
     active.extend(names.iter().cloned());
     let measured = client
         .measure_outbound_tools(prepare(&active))
-        .map_err(|_| {
-            ToolError::not_available(
-                "Unable to measure the provider tool surface; toolbox admission was not changed",
-            )
-        })?;
+        .map_err(|_| server_tool_error())?;
     Ok(crate::core::session::ToolActivationMeasurement {
         schema_bytes: baseline
             .as_ref()
@@ -1384,7 +1550,10 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
     ),
     (&["patch", "hunk", "diff"], &["apply_patch"]),
     (&["review", "audit", "critique"], &["review"]),
-    (&["schedule", "scheduled", "cron", "recurring"], &["cron"]),
+    (
+        &["schedule", "scheduled", "cron", "recurring", "automation"],
+        &["cron", "automation"],
+    ),
     (&["github", "issues", "pull", "pr"], &["github"]),
     (
         &[
@@ -1767,6 +1936,7 @@ pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
     let mut names: Vec<String> = vec![
         TOOL_SEARCH_NAME.to_string(),
         PRUNE_CONTEXT_NAME.to_string(),
+        codewhale_tools::names::SELF_COMPACT_TOOL_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
         EXECUTE_TOOLS_TOOL_NAME.to_string(),
     ];
@@ -1780,7 +1950,10 @@ fn is_synthetic_catalog_tool(name: &str) -> bool {
     is_tool_search_tool(name)
         || matches!(
             name,
-            PRUNE_CONTEXT_NAME | CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+            PRUNE_CONTEXT_NAME
+                | codewhale_tools::names::SELF_COMPACT_TOOL_NAME
+                | CODE_EXECUTION_TOOL_NAME
+                | EXECUTE_TOOLS_TOOL_NAME
         )
         || McpPool::is_mcp_tool(name)
 }
@@ -2295,13 +2468,13 @@ fn likely_field_corrections(
 
 #[cfg(test)]
 pub(super) fn execute_tool_search(
-    tool_name: &str,
+    _tool_name: &str,
     input: &serde_json::Value,
     catalog: &[Tool],
     active_tools: &mut HashSet<String>,
 ) -> Result<ToolResult, ToolError> {
     execute_tool_search_inner(
-        tool_name,
+        None,
         input,
         catalog,
         AppMode::Agent,
@@ -2315,7 +2488,7 @@ pub(super) fn execute_tool_search(
 /// conversation cache. Kept separate from the test-only pure search helper so existing
 /// pure catalog tests and compatibility callers do not need an engine session.
 pub fn execute_tool_search_measured(
-    tool_name: &str,
+    _tool_name: &str,
     input: &serde_json::Value,
     catalog: &[Tool],
     active_tools: &mut HashSet<String>,
@@ -2323,7 +2496,7 @@ pub fn execute_tool_search_measured(
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
 ) -> Result<ToolResult, ToolError> {
     execute_tool_search_measured_for_mode(
-        tool_name,
+        None,
         input,
         catalog,
         AppMode::Agent,
@@ -2334,7 +2507,7 @@ pub fn execute_tool_search_measured(
 }
 
 pub(super) fn execute_tool_search_measured_for_mode(
-    tool_name: &str,
+    registry: Option<&crate::tools::ToolRegistry>,
     input: &serde_json::Value,
     catalog: &[Tool],
     mode: AppMode,
@@ -2343,7 +2516,7 @@ pub(super) fn execute_tool_search_measured_for_mode(
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
 ) -> Result<ToolResult, ToolError> {
     execute_tool_search_inner(
-        tool_name,
+        registry,
         input,
         catalog,
         mode,
@@ -2372,7 +2545,7 @@ pub fn execute_tool_search_with_cache(
 }
 
 fn execute_tool_search_inner(
-    _tool_name: &str,
+    registry: Option<&crate::tools::ToolRegistry>,
     input: &serde_json::Value,
     catalog: &[Tool],
     mode: AppMode,
@@ -2422,7 +2595,7 @@ fn execute_tool_search_inner(
             })
         })
         .collect();
-    let (payload, metadata) = admit_deferred_tools(
+    let (mut payload, metadata) = admit_deferred_tools(
         Admission::Search,
         catalog,
         (mode == AppMode::Plan).then_some(&*visible),
@@ -2432,6 +2605,35 @@ fn execute_tool_search_inner(
         discovered,
         unavailable_references,
     )?;
+    if match_kind == "bm25" {
+        let details = metadata["tool_references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|name| visible.iter().find(|tool| tool.name == name))
+            .map(|tool| {
+                let mut detail = discovery::describe(tool, registry, Some(mode));
+                detail["name"] = json!(tool.name);
+                detail["purpose"] = json!(summarize_tool_description(&tool.description));
+                detail
+            })
+            .collect::<Vec<_>>();
+        if !details.is_empty() {
+            payload["details"] = json!(details);
+        } else if visible.iter().any(|tool| {
+            tool.name.eq_ignore_ascii_case(query.trim()) && active_tools.contains(&tool.name)
+        }) {
+            payload["note"] = json!("This tool is already active. Use its current schema.");
+        } else if payload["unavailable_tool_references"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+            || mode == AppMode::Plan
+            || query.to_ascii_lowercase().contains("mcp")
+        {
+            payload["note"] = json!(discovery::missing(query, Some(mode)));
+        }
+    }
     Ok(admission_result(&payload, metadata))
 }
 
@@ -2946,6 +3148,15 @@ pub(crate) fn describe_tools_for_program(
     input: &serde_json::Value,
     catalog: &[Tool],
 ) -> Result<ToolResult, ToolError> {
+    describe_tools_in_session(input, catalog, None, None)
+}
+
+pub(super) fn describe_tools_in_session(
+    input: &Value,
+    catalog: &[Tool],
+    registry: Option<&crate::tools::ToolRegistry>,
+    mode: Option<AppMode>,
+) -> Result<ToolResult, ToolError> {
     let include_schema = optional_bool(input, "include_schema", false)?;
     let discoverable: Vec<&Tool> = catalog
         .iter()
@@ -2975,6 +3186,7 @@ pub(crate) fn describe_tools_for_program(
                     None => json!({
                         "name": name,
                         "missing": true,
+                        "reason": discovery::missing(name, mode),
                         "suggestions": suggested_signatures(catalog, name),
                     }),
                 })
@@ -2999,8 +3211,19 @@ pub(crate) fn describe_tools_for_program(
                 .iter()
                 .take(limit)
                 .filter_map(|name| find_program_tool(&scoped, name))
-                .map(|tool| program_tool_entry(tool, true, false, include_schema))
+                .map(|tool| {
+                    let mut entry = program_tool_entry(tool, true, false, include_schema);
+                    if !regex && !query.trim().is_empty() {
+                        entry["details"] = discovery::describe(tool, registry, mode);
+                    }
+                    entry
+                })
                 .collect();
+            if names.is_empty() && !query.trim().is_empty() && !regex {
+                return ToolResult::json(&json!({
+                    "tools": [], "total": 0, "truncated": false, "reason": discovery::missing(query, mode),
+                })).map_err(|error| ToolError::execution_failed(error.to_string()));
+            }
             program_tools_result(&tools, names.len())
         }
         ProgramDiscovery::Resolve { namespace, op } => {
@@ -3044,10 +3267,14 @@ pub(super) async fn execute_code_execution_tool(
     .map_err(|_| ToolError::Timeout {
         seconds: budget.as_secs(),
     })
-    .and_then(|res| res.map_err(|e| ToolError::execution_failed(e.to_string())))?;
+    .and_then(|res| res.map_err(|e| ToolError::execution_failed(e.to_string())));
+    let notice = cmd.sandbox_notice();
+    let output =
+        output.map_err(|error| crate::tools::shell::error_with_notice(error, notice.as_deref()))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let mut stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    stderr.push_str(notice.as_deref().unwrap_or(""));
     let return_code = output.status.code().unwrap_or(-1);
     let success = output.status.success();
     let payload = json!({
@@ -3129,7 +3356,7 @@ fn plan_visibility_keeps_work_catalog_available() {
     let mut cache = ToolActivationCache::default();
     let mut measure = |names: &[String]| ToolActivationCache::test_measure(&catalog, names);
     execute_tool_search_measured_for_mode(
-        TOOL_SEARCH_NAME,
+        None,
         &query,
         &catalog,
         AppMode::Agent,
@@ -3139,7 +3366,7 @@ fn plan_visibility_keeps_work_catalog_available() {
     )
     .expect("cache a Work tool");
     let result = execute_tool_search_measured_for_mode(
-        TOOL_SEARCH_NAME,
+        None,
         &query,
         &catalog,
         AppMode::Plan,

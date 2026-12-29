@@ -23,8 +23,8 @@
 //!   lower-precedence file for the same id, the roster keeps a
 //!   [`ShadowedProfile`] receipt (logged at load, badged in the roster view)
 //!   so an edit in the losing layer is visibly ignored rather than dropped.
-//! - Project-scope profiles (`.codewhale/agents/*.toml`) join the roster only
-//!   when project-level config is trusted for the launch; `--no-project-config`
+//! - Project-scope profiles (`.codewhale/agents` and `.claude/agents`) join the
+//!   roster only when the person has trusted the folder; `--no-project-config`
 //!   opts the whole layer out, same as `.codewhale/config.toml` (#485).
 
 use std::collections::HashMap;
@@ -39,9 +39,9 @@ use codewhale_config::{
 
 use super::profile::{
     AgentProfile, AgentProfileLoadIssue, CLAUDE_AGENT_DIR, claude_user_agent_dir,
-    load_claude_agent_profiles_from_dir_in, load_personal_agent_profiles,
-    load_plugin_agent_profiles_from_component, load_workspace_agent_profiles_tolerant,
-    personal_agent_profile_dir,
+    folder_has_agent_profiles, load_claude_agent_profiles_from_dir_in,
+    load_personal_agent_profiles, load_plugin_agent_profiles_from_component,
+    load_workspace_agent_profiles_tolerant, personal_agent_profile_dir,
 };
 
 /// Which layer a roster member came from. Higher layers override lower ones
@@ -138,21 +138,30 @@ fn origin_precedence(origin: ProfileOrigin) -> u8 {
 /// Process-launch decision: whether project-scope agent profiles
 /// (`.codewhale/agents/*.toml`) may join the dispatch roster (#5098). Set
 /// once from `--no-project-config` at launch so every roster re-read (spawn
-/// refresh, dispatch, views) honors the same trust decision other
+/// refresh, dispatch, views) honors the same launch decision other
 /// project-level config already has (#485). Defaults to enabled, matching
-/// project config itself.
+/// project config itself. Folder trust is a separate, additional condition.
 static PROJECT_AGENT_PROFILES_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
-/// Record the launch-time trust decision for project-scope agent profiles.
+/// Record the `--no-project-config` launch decision for project-scope agent
+/// profiles.
 pub fn set_project_agent_profiles_enabled(enabled: bool) {
     PROJECT_AGENT_PROFILES_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether project-scope agent profiles join the roster in this process.
+/// Whether this launch allows project-scope agent profiles at all. The folder
+/// must also be trusted before they join the roster.
 #[must_use]
 pub fn project_agent_profiles_enabled() -> bool {
     PROJECT_AGENT_PROFILES_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[must_use]
+pub fn untrusted_folder_has_agent_profiles(workspace: &Path) -> bool {
+    project_agent_profiles_enabled()
+        && !codewhale_runtime::config::is_workspace_trusted(workspace)
+        && folder_has_agent_profiles(workspace)
 }
 
 impl FleetRoster {
@@ -203,8 +212,9 @@ impl FleetRoster {
     ///
     /// Config members come from `[fleet.profiles]` (id = map key). Personal
     /// members come from `$CODEWHALE_HOME/agents/*.toml`, and workspace members
-    /// come from `.codewhale/agents/*.toml`. A load failure is logged and
-    /// skipped so one broken profile layer cannot take down the session.
+    /// come from `.codewhale/agents/*.toml` in a trusted folder. A load failure
+    /// is logged and skipped so one broken profile layer cannot take down the
+    /// session.
     #[must_use]
     pub fn load(fleet_config: &FleetConfigToml, workspace: &Path) -> Self {
         let personal_dir = personal_agent_profile_dir().ok();
@@ -213,7 +223,7 @@ impl FleetRoster {
             workspace,
             personal_dir.as_deref(),
             claude_user_agent_dir().as_deref(),
-            project_agent_profiles_enabled(),
+            super::store::workspace_fleet_files_allowed(workspace),
             None,
             false,
         )
@@ -232,7 +242,7 @@ impl FleetRoster {
             workspace,
             personal_dir.as_deref(),
             claude_user_agent_dir().as_deref(),
-            project_agent_profiles_enabled(),
+            super::store::workspace_fleet_files_allowed(workspace),
             Some(plugins),
             false,
         )
@@ -248,8 +258,7 @@ impl FleetRoster {
             workspace,
             personal_agent_profile_dir().ok().as_deref(),
             claude_user_agent_dir().as_deref(),
-            project_agent_profiles_enabled()
-                && codewhale_runtime::config::is_workspace_trusted(workspace),
+            super::store::workspace_fleet_files_allowed(workspace),
             Some(plugins),
             true,
         )
@@ -408,8 +417,9 @@ impl FleetRoster {
         }
 
         // #5098: project-scope profiles join the dispatch roster only when the
-        // launch trusted project-level config (`--no-project-config` opts the
-        // whole layer out, same as `.codewhale/config.toml`).
+        // folder is trusted and the launch allows project-level config
+        // (`--no-project-config` opts the whole layer out, same as
+        // `.codewhale/config.toml`).
         if include_workspace_profiles {
             match load_workspace_agent_profiles_tolerant(workspace) {
                 Ok((profiles, issues)) => {
@@ -434,10 +444,15 @@ impl FleetRoster {
                     );
                 }
             }
+        } else if untrusted_folder_has_agent_profiles(workspace) {
+            tracing::warn!(
+                workspace = %workspace.display(),
+                "fleet roster: this folder's agent profiles are not used because the folder is not trusted; `/trust on --save` trusts it"
+            );
         }
 
         // Claude Code agent files come last and only fill ids nobody else
-        // defined. The project copy (trusted project config only) is read
+        // defined. The project copy (trusted folder only) is read
         // before `~/.claude/agents`, matching Claude Code's own precedence.
         // Only the project copy is workspace content, so only it is confined
         // to the workspace; `~/.claude/agents` is the user's own directory.
@@ -1149,7 +1164,9 @@ mod tests {
 
     #[test]
     fn workspace_member_wins_over_config_and_built_in() {
+        let _env = crate::test_support::lock_test_env();
         let tmp = TempDir::new().unwrap();
+        crate::test_support::trust_workspace(tmp.path());
         write_workspace_profile(
             tmp.path(),
             "reviewer.toml",
@@ -1285,6 +1302,7 @@ mod tests {
         let _codewhale_home =
             crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", isolated_home.path());
         let tmp = TempDir::new().unwrap();
+        crate::test_support::trust_workspace(tmp.path());
         // A malformed provider token is still a load failure (#4093 / #3965):
         // profile pins may name built-ins or simple custom ids like
         // `lm-studio`, but whitespace/punctuation is rejected so a broken
@@ -1301,6 +1319,10 @@ mod tests {
 
         let roster = FleetRoster::load(&config, tmp.path());
 
+        assert!(
+            !roster.profile_load_issues().is_empty(),
+            "the broken profile must have been read"
+        );
         assert!(roster.get("extra").is_some());
         assert_eq!(
             roster.members().len(),

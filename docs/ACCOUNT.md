@@ -72,13 +72,77 @@ terminal.
 | --- | --- |
 | Account session | The private Codewhale secrets file (mode `0600`), scoped to the profile and the account service address. It is not written to `config.toml` and does not use the operating-system keychain. |
 | Provider keys you set locally | Your local configuration and secret store. Sign-in never uploads them. |
-| Conversations, settings, memory | Local, unless you start a conversation on a cloud computer. |
+| Conversations, memory | Local, unless you start a conversation on a cloud computer. |
+| Settings | Local. Four choices can follow your account if you turn on [settings sync](#settings-sync). |
 
-Nothing is copied to the account automatically. `codewhale account push` is
-never automatic and currently requires `--dry-run`, which shows what would be
-pushed without writing it. `codewhale account pull --dry-run` shows the
-account's copy without writing local files; importing it into local settings
-is not available yet.
+## Settings sync
+
+> Settings sync is not available yet: the account service does not offer it.
+> When the service answers that it is missing or unavailable, the commands below
+> say so and change nothing, and Codewhale does not ask about it.
+
+Settings sync is off until you say yes. It covers four choices: your theme,
+your language, your default model with its provider, and your pinned models.
+It never sends permission settings, provider keys, browser sign-ins, folder
+trust, `.env` values, file paths, provider addresses or headers, or motion and
+accessibility settings.
+
+```sh
+codewhale account pull --dry-run   # show what your account would change here
+codewhale account pull             # bring those choices to this computer
+codewhale account push --dry-run   # show what would change in your account
+codewhale account push             # save this computer's choices
+codewhale account sync on          # keep both in step
+codewhale account sync off         # stop
+```
+
+`pull`, `push` and `sync on` show the changes and ask first. `--yes` skips
+that question, but not the one about a new provider or a different account.
+You can also answer the one question Codewhale may ask in the terminal app
+after you sign in and finish a request. "Not now" is remembered;
+`codewhale account sync on` turns it on later.
+
+Until you answer that question, and while sync is on, a signed-in terminal asks
+the account service for your synced settings once each time it opens, and again
+after you sign in there. It does not ask after "Not now" or `sync off`. The
+check does not renew your sign-in: if that has expired, the check is skipped and
+is not tried again until you sign in or open Codewhale again.
+
+While sync is on:
+
+- Changes from your account wait until the next time you start Codewhale. They
+  do not change a session that is running. They keep waiting when you start
+  Codewhale to continue a saved conversation, with `--resume`, `--continue`,
+  `codewhale resume` or the `session_auto_resume` setting. Once they are used,
+  they are this computer's settings: a saved conversation you open later from
+  inside Codewhale uses them too, as it would after you change them yourself.
+- Codewhale sends only what it knows you chose. A default is not sent. Neither
+  is a default model you did not pick with "Set startup" in the model
+  picker, `/model save-default`, `codewhale model set` or
+  `codewhale config set model`, or a theme that was the default in an earlier
+  version. Going back to a default here does not change your account.
+- To save one of those values anyway, run `codewhale account push` without
+  `--yes`. It asks about each one.
+- When the same setting changed in both places, both are left alone and
+  Codewhale tells you. A value here that Codewhale does not know you chose does
+  not count as a change, so your account's choice is used instead.
+- A different provider is only offered. Run `codewhale account pull` to accept.
+- A model stays on this computer when its provider has a custom address or
+  headers here. Your account's theme is not used over your own
+  `background_color`, and theme files are not sent.
+- If the settings file cannot be read, nothing is synced.
+- `codewhale account sync off` also stops a pull, a push or a check that is
+  still going. A save that was already sent cannot be taken back.
+
+A settings file belongs to one account. After you sign in to another account,
+nothing is synced until you see the changes and agree. The record of this is
+`settings.sync.json`, next to `settings.toml`; it holds the last synced
+choices, the last default model you picked and a hash of the account ID, not
+the ID. If that file is damaged, `codewhale account sync off` replaces it, and
+the next pull or push asks before it uses the account you are signed in to.
+
+Settings sync needs your own sign-in on the standard Codewhale service. It does
+not run with `CODEWHALE_API_KEY`, another service address or a device sign-in.
 
 ## Keys for cloud computers
 

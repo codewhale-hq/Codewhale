@@ -125,3 +125,49 @@ provider = "anthropic"
     assert!(!stdout.contains("profile-switch-secret"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("profile-switch-secret"));
 }
+
+#[test]
+fn full_access_follows_a_managed_approval_policy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("config.toml");
+    let managed = dir.path().join("managed.toml");
+    std::fs::write(&managed, "approval_policy = \"on-request\"\n").expect("write managed config");
+    let run = |saved: &str, launched: Option<&str>| {
+        std::fs::write(
+            &config,
+            format!(
+                "provider = \"deepseek\"\n{saved}\n[features]\nmcp = false\n[profiles.anthropic]\nprovider = \"anthropic\"\n"
+            ),
+        )
+        .expect("write config");
+        let mut command = Command::new(crate::binary::codewhale());
+        command
+            .arg("--config")
+            .arg(&config)
+            .args([
+                "--profile",
+                "anthropic",
+                "workflow-tool",
+                "--approval-source",
+                "explicit-workflow-command",
+                "--input-json",
+                r#"{"action":"run","script":"phase('offline')\nreturn {'ok': True}"}"#,
+            ])
+            .env("CODEWHALE_HOME", dir.path().join("codewhale-home"))
+            .env("CODEWHALE_MANAGED_CONFIG_PATH", &managed)
+            .env("DEEPSEEK_API_KEY_SOURCE", "cli")
+            .env("CODEWHALE_CLI_API_KEY", "fixture-key-not-real")
+            .env_remove("CODEWHALE_YOLO")
+            .env_remove("DEEPSEEK_YOLO");
+        if let Some(yolo) = launched {
+            command.env("CODEWHALE_YOLO", yolo);
+        }
+        command.output().expect("run workflow-tool")
+    };
+    assert_terminal_stream_error(run("", Some("1")), "CODEWHALE_YOLO");
+
+    let saved = run("yolo = true", None);
+    let stderr = String::from_utf8_lossy(&saved.stderr);
+    assert!(saved.status.success(), "{stderr}");
+    assert!(stderr.contains("yolo = true"), "{stderr}");
+}

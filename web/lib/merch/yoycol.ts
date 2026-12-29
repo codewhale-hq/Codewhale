@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { MerchError, object } from "./model";
 import type { MerchEnv } from "./types";
-import { readBoundedBody } from "../bounded-body";
+import { fetchWithoutRedirects, readBoundedBody } from "../bounded-body";
 
 const API = "https://www.yoycol.com";
 export function yoycolHeaders(method: string, path: string, query: Record<string, string>, accessKey: string, secretKey: string, timestamp = String(Date.now()), nonce = randomBytes(16).toString("hex")) {
@@ -14,7 +14,7 @@ export function yoycolHeaders(method: string, path: string, query: Record<string
 export async function yoycolRequest(env: MerchEnv, method: "GET" | "POST", path: string, query: Record<string, string> = {}, body?: unknown, send: typeof fetch = fetch): Promise<unknown> {
   if (!env.YOYCOL_ACCESS_KEY || !env.YOYCOL_SECRET_KEY || !/^\/api\/2025\/open\/v4\/(shipping\/(sku_quotes|levels)|orders(\/\d+(\/tracking)?)?)$/.test(path) || (method === "POST" && path !== "/api/2025/open/v4/orders")) throw new MerchError(503, "vendor_unavailable", "Fulfillment is not configured yet.");
   const url = new URL(path, API); Object.entries(query).forEach(([k,v]) => url.searchParams.set(k,v));
-  const response = await send(url, { method, headers: { ...yoycolHeaders(method, path, query, env.YOYCOL_ACCESS_KEY, env.YOYCOL_SECRET_KEY), "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(12000), redirect: "error" });
+  const response = await fetchWithoutRedirects(url, { method, headers: { ...yoycolHeaders(method, path, query, env.YOYCOL_ACCESS_KEY, env.YOYCOL_SECRET_KEY), "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(12000) }, send);
   if (!response.ok) throw new MerchError(503, "vendor_unavailable", "Fulfillment prices are temporarily unavailable.");
   const envelope = object(JSON.parse(new TextDecoder().decode(await readBoundedBody(response, 262144))));
   if (String(envelope.code) !== "100000") throw new MerchError(503, "vendor_unavailable", "The supplier could not confirm this request.");

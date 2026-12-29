@@ -328,10 +328,7 @@
         assert_eq!(codewhale_paths::user_home(), Some(home.clone()));
         assert_eq!(
             codewhale_runtime::config::workspace_trust_config_candidate_paths(),
-            vec![
-                primary.join("config.toml"),
-                home.join(".deepseek").join("config.toml")
-            ]
+            vec![primary.join("config.toml")]
         );
         assert_eq!(
             codewhale_runtime::runtime_log::log_directory(),
@@ -650,6 +647,7 @@
             agent_preset: None,
             pull_request: None,
             session_role: None,
+            automatic_turns_ask: false,
         }
     }
 
@@ -865,6 +863,7 @@
             repeated_gap_count: 0,
             last_gap_pass: None,
             progress: None,
+            ..Default::default()
         };
         let durable = SessionGoalState::from_runtime(&runtime)
             .expect("valid runtime goal")

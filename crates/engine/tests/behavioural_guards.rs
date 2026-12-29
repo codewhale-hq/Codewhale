@@ -194,3 +194,25 @@ fn dsh_tools_guard_denies_reason_objects_without_requiring_kind_deny() {
         "ToolsShim.guard must not fail open on ToolGuardDenial objects without kind='deny'"
     );
 }
+
+#[test]
+fn first_run_suite_keeps_its_five_cases() {
+    let main = read("crates/tui/tests/cucumber/main.rs");
+    assert!(
+        main.contains("mod first_run_pty;"),
+        "the first-run suite is no longer part of the cucumber test binary"
+    );
+    let suite = read("crates/tui/tests/cucumber/first_run_pty.rs");
+    for case in [
+        "a_new_profile_keeps_the_message_and_returns_to_the_first_screen",
+        "a_running_ollama_is_never_used_on_its_own",
+        "a_wrong_key_is_explained_and_a_second_paste_connects",
+        "a_first_run_without_a_network_says_so_and_stays_usable",
+        "a_first_run_fits_a_small_window",
+    ] {
+        assert!(
+            suite.contains(&format!("#[test]\nfn {case}()")),
+            "the first-run suite lost {case}; docs/RELEASE_CHECKLIST.md relies on it"
+        );
+    }
+}

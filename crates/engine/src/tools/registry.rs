@@ -1002,6 +1002,7 @@ pub const RESERVED_TOOL_NAMES: &[&str] = &[
     "Git",
     "diagnostics",
     "tui_help",
+    "codewhale_info",
     "pandoc_convert",
     "image_ocr",
     "read_media",
@@ -1036,6 +1037,7 @@ pub const RESERVED_TOOL_NAMES: &[&str] = &[
     "memory_search",
     "memory_get",
     "session_search",
+    "session_coordination",
     "session_get",
     "lsp",
     "notify",
@@ -1147,8 +1149,8 @@ pub struct AgentToolSurfaceOptions {
     pub vision_config: Option<codewhale_runtime::config::VisionModelConfig>,
     pub speech_output_dir: Option<PathBuf>,
     pub goal_state: Option<SharedGoalState>,
-    pub goal_complete_judge: bool,
-    pub goal_blocked_judge: bool,
+    /// Full config-optional goal gate policy (`[goal]`).
+    pub goal_gate: codewhale_runtime::goal_gates::GoalGateOptions,
     /// `request_user_input` payload ceilings from `[tools]` (#5949). Carried on
     /// the surface options so model-spawned children inherit the parent's
     /// configured limits instead of silently falling back to the defaults.
@@ -1170,8 +1172,7 @@ impl AgentToolSurfaceOptions {
             vision_config: None,
             speech_output_dir: None,
             goal_state: None,
-            goal_complete_judge: false,
-            goal_blocked_judge: false,
+            goal_gate: codewhale_runtime::goal_gates::GoalGateOptions::default(),
             user_input_limits: super::user_input::UserInputLimits::default(),
             request_plugin_install_enabled: true,
         }
@@ -1365,6 +1366,11 @@ impl ToolRegistryBuilder {
     pub fn with_tui_help_tool(self) -> Self {
         use super::tui_help::TuiHelpTool;
         self.with_tool(Arc::new(TuiHelpTool))
+    }
+
+    #[must_use]
+    pub fn with_codewhale_info_tool(self) -> Self {
+        self.with_tool(Arc::new(super::codewhale_info::CodewhaleInfoTool))
     }
 
     /// Include the `pandoc_convert` tool only when the `pandoc`
@@ -1730,6 +1736,7 @@ impl ToolRegistryBuilder {
             .with_git_tools()
             .with_git_history_tools()
             .with_tui_help_tool()
+            .with_codewhale_info_tool()
             .with_lsp_tool()
             .with_skill_tools()
             .with_test_runner_tool()
@@ -1780,11 +1787,7 @@ impl ToolRegistryBuilder {
         }
 
         if let Some(goal_state) = options.goal_state {
-            let gate = super::goal::GoalGate::from_flags(
-                options.goal_complete_judge,
-                options.goal_blocked_judge,
-                None,
-            );
+            let gate = super::goal::GoalGate::from_options(options.goal_gate, None);
             builder = builder.with_goal_tools(goal_state, gate);
         }
         if options.apply_patch_enabled {
@@ -1856,8 +1859,7 @@ impl ToolRegistryBuilder {
 
         let goal_gate_opts = (
             runtime.agent_tool_surface_options.goal_state.clone(),
-            runtime.agent_tool_surface_options.goal_complete_judge,
-            runtime.agent_tool_surface_options.goal_blocked_judge,
+            runtime.agent_tool_surface_options.goal_gate.clone(),
         );
         let mut builder = self
             .with_tool(Arc::new(WorkflowTool::new(
@@ -1868,12 +1870,11 @@ impl ToolRegistryBuilder {
                 Arc::clone(&manager),
                 runtime.clone(),
             )));
-        if let (Some(goal_state), complete, blocked) = goal_gate_opts
-            && (complete || blocked)
+        if let (Some(goal_state), gate_options) = goal_gate_opts
+            && gate_options.any()
         {
-            let gate = super::goal::GoalGate::from_flags(
-                complete,
-                blocked,
+            let gate = super::goal::GoalGate::from_options(
+                gate_options,
                 Some((Arc::clone(&manager), runtime.clone())),
             );
             builder.tools.retain(|tool| tool.name() != "update_goal");
@@ -1899,6 +1900,14 @@ impl ToolRegistryBuilder {
                 .filter(|tool| !(blind && tool.name() == "read_media"))
                 .collect(),
         );
+        if registry.contains("session_search")
+            && registry.context.owner_agent_id.is_none()
+            && registry.context.child_host.is_none()
+            && registry.context.tool_authority.is_none()
+            && let Some(tool) = registry.context.runtime.session_coordination.clone()
+        {
+            registry.register(tool);
+        }
         registry
     }
 }
@@ -2063,6 +2072,7 @@ impl ToolSpec for McpToolAdapter {
             input,
             &context.disallowed_tools,
             context.human_decision.as_ref(),
+            context.mcp_binding.sign_in,
             cancel,
             admit,
         )

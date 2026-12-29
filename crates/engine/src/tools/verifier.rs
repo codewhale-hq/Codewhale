@@ -1403,6 +1403,8 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         );
     }
 
+    notes.extend(cmd.sandbox_notice().map(|notice| notice.trim().to_string()));
+
     let exit_status = match exit {
         Some(Ok(status)) => Some(status),
         Some(Err(err)) => {
