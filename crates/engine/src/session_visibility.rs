@@ -45,6 +45,11 @@ pub fn visible_sessions_with_recovery(
     Ok((sessions, recovery, warning))
 }
 
+pub fn retain_title_matches(sessions: &mut Vec<SessionMetadata>, query: &str) {
+    let query_lower = query.to_lowercase();
+    sessions.retain(|session| session.title.to_lowercase().contains(&query_lower));
+}
+
 pub fn search_visible_sessions(
     manager: &SessionManager,
     query: &str,

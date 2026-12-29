@@ -8240,13 +8240,9 @@ impl SessionManager {
 
     /// Search sessions by title
     pub fn search_sessions(&self, query: &str) -> std::io::Result<Vec<SessionMetadata>> {
-        let query_lower = query.to_lowercase();
-        let sessions = self.list_sessions()?;
-
-        Ok(sessions
-            .into_iter()
-            .filter(|s| s.title.to_lowercase().contains(&query_lower))
-            .collect())
+        let mut sessions = self.list_sessions()?;
+        crate::session_visibility::retain_title_matches(&mut sessions, query);
+        Ok(sessions)
     }
 
     pub fn missing_workspace_session_hint(&self, current_workspace: &Path) -> Option<PathBuf> {
