@@ -234,6 +234,7 @@ pub struct GuardedGet<'a> {
     private: PrivateTargets,
     if_none_match: Option<&'a str>,
     accept: Option<&'a str>,
+    user_agent: Option<&'a str>,
     connect_timeout: Duration,
     total_timeout: Duration,
     max_redirects: usize,
@@ -255,6 +256,7 @@ impl<'a> GuardedGet<'a> {
             private,
             if_none_match: None,
             accept: None,
+            user_agent: None,
             connect_timeout: Duration::from_secs(10),
             total_timeout: Duration::from_secs(60),
             max_redirects: 5,
@@ -272,6 +274,12 @@ impl<'a> GuardedGet<'a> {
     #[must_use]
     pub fn accept(mut self, accept: &'a str) -> Self {
         self.accept = Some(accept);
+        self
+    }
+
+    #[must_use]
+    pub fn user_agent(mut self, value: &'a str) -> Self {
+        self.user_agent = Some(value);
         self
     }
 
@@ -351,6 +359,9 @@ impl<'a> GuardedGet<'a> {
             }
             if let Some(accept) = self.accept {
                 request = request.header(reqwest::header::ACCEPT, accept);
+            }
+            if let Some(user_agent) = self.user_agent {
+                request = request.header(reqwest::header::USER_AGENT, user_agent);
             }
             let origin = current.origin().ascii_serialization();
             let response = request.send().await.map_err(|err| {

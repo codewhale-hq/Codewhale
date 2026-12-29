@@ -66,7 +66,6 @@ mod native_transcript;
 mod route_label;
 mod status;
 mod types;
-
 pub(crate) use crate::tui::ui::mcp_account::PendingMcpLogin;
 pub use composer::ComposerHistorySearch;
 pub(crate) use composer::{InputHistoryDraft, char_count};
@@ -86,9 +85,10 @@ pub(crate) enum RedactionGateNotice {
 }
 pub use types::{
     AppAction, AppModeUi, AutomationAction, ComposerDensity, ComposerSubmitAction,
-    ComposerSubmitChord, DialStep, InflightSteer, InitialInput, McpUiAction, QueuedMessage,
-    SettingSelection, ShellJobAction, SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind,
-    ToolCollapseMode, ToolDetailRecord, TranscriptSpacing, TuiOptions, VimMode,
+    ComposerSubmitChord, ComputerUseAction, ComputerUseRequest, DialStep, InflightSteer,
+    InitialInput, McpUiAction, QueuedMessage, SettingSelection, ShellJobAction, SubmitDisposition,
+    TaskPanelEntry, TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord, TranscriptSpacing,
+    TuiOptions, VimMode,
 };
 pub(crate) use types::{
     CacheReplayTarget, GoalControlIntent, PendingGoalControl, UnansweredSubmission,

@@ -1958,6 +1958,17 @@ pub(crate) async fn handle_view_events(
 ) -> Result<bool> {
     for event in events {
         match event {
+            ViewEvent::ComputerUseConfirmed(action) => {
+                if !session_confirmation_pending(app) {
+                    Box::pin(super::computer_use::confirm(
+                        app,
+                        config,
+                        engine_handle,
+                        action,
+                    ))
+                    .await;
+                }
+            }
             ViewEvent::CommandPaletteSelected { action } => match action {
                 crate::tui::views::CommandPaletteAction::ExecuteCommand { command } => {
                     if run_selected_command(terminal, app, engine_handle, config, &command).await? {

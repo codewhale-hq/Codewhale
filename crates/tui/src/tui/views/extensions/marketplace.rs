@@ -16,20 +16,7 @@ use crate::commands::groups::plugins::render::{ReviewTextContext, escape_review_
 /// it made the tab read as a list of things Codewhale would not do.
 pub(super) fn reviewed_product_catalog(locale: Locale) -> Vec<PluginProduct> {
     vec![
-        // First-party computer use. This is the only computer-use product
-        // row: third-party desktop-control MCPs are not recommended here.
-        PluginProduct {
-            id: "codewhale-computer-use".into(),
-            name: "Computer Use".into(),
-            description: tr(
-                locale,
-                MessageId::ExtensionsProductCodewhaleComputerUseDescription,
-            )
-            .into_owned(),
-            publisher: "Codewhale".into(),
-            source_reference: "https://github.com/codewhale-hq/codewhale-cu-plugin".into(),
-            connector: false,
-        },
+        computer_use::product(locale),
         PluginProduct {
             id: "playwright-browser".into(),
             name: "Playwright Browser".into(),
@@ -100,6 +87,7 @@ pub(super) fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel
                                 detail: plugin_row_detail(locale, plugin),
                                 action: Some(plugin_row_action(locale, plugin)),
                                 toggle: None,
+                                update: None,
                                 remove: None,
                             };
                         }
@@ -209,6 +197,7 @@ fn available_row(
             }
         }),
         toggle: None,
+        update: None,
         remove: None,
     }
 }
@@ -217,7 +206,6 @@ const RECOMMENDED_LIMIT: usize = 3;
 
 fn suggestion_name(id: &str) -> &str {
     match id {
-        "codewhale-computer-use" => "computer-use",
         "playwright-browser" => "playwright",
         other => other,
     }
@@ -291,6 +279,7 @@ impl ExtensionsSnapshot {
                         tab: ExtensionsTab::Marketplace,
                     }),
                     toggle: None,
+                    update: None,
                     remove: None,
                 }],
             });

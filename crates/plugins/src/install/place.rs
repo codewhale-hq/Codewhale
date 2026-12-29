@@ -24,18 +24,31 @@ use codewhale_skill_install::install::{
 use super::stage::StagedPlugin;
 use super::{InstalledPlugin, PluginInstallError, PluginInstallOutcome};
 
+pub(super) enum InstallMode {
+    New,
+    Update,
+    ReplaceExact(String),
+}
+
+impl From<bool> for InstallMode {
+    fn from(update: bool) -> Self {
+        if update { Self::Update } else { Self::New }
+    }
+}
+
 pub(super) fn finalize_install(
     staged: StagedPlugin,
     spec: &str,
     url: Option<&str>,
     source_checksum: &str,
     user_plugins_dir: &Path,
-    update: bool,
+    mode: impl Into<InstallMode>,
 ) -> Result<PluginInstallOutcome> {
+    let mode = mode.into();
     let final_path = user_plugins_dir.join(&staged.name);
     let mut backup_container: Option<PathBuf> = None;
     if final_path.exists() {
-        if !update {
+        if matches!(mode, InstallMode::New) {
             let has_marker = final_path.join(INSTALLED_FROM_MARKER).exists();
             let _ = fs::remove_dir_all(&staged.staged_path);
             if has_marker {
@@ -74,7 +87,20 @@ pub(super) fn finalize_install(
                 )
             });
         }
+        if let InstallMode::ReplaceExact(expected) = &mode {
+            let matches = !backup.is_symlink()
+                && super::stage::validate_staged(&backup)
+                    .is_ok_and(|(name, hash)| name == staged.name && hash == *expected);
+            if !matches {
+                let _ = fs::remove_dir_all(&staged.staged_path);
+                let error = anyhow::anyhow!("installed plugin changed during update");
+                return Err(restore_backup(&container, &final_path, error));
+            }
+        }
         backup_container = Some(container);
+    } else if matches!(mode, InstallMode::ReplaceExact(_)) {
+        let _ = fs::remove_dir_all(&staged.staged_path);
+        bail!("installed plugin disappeared during update");
     }
     if let Err(error) = crate::builtin::publish_snapshot(&staged.staged_path, &final_path) {
         if let Some(container) = backup_container.as_deref() {

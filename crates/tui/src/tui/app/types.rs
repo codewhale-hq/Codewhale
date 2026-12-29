@@ -525,6 +525,27 @@ pub(crate) struct PendingGoalControl {
     pub dispatched: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputerUseRequest {
+    On,
+    Off,
+    Update,
+}
+
+#[derive(Debug, Clone)]
+pub enum ComputerUseAction {
+    Download {
+        previous: Option<String>,
+    },
+    Install {
+        previous: Option<String>,
+        download: Result<std::sync::Arc<codewhale_plugins::install::PreparedRemote>, String>,
+    },
+    Approve {
+        expected: String,
+    },
+}
+
 /// Actions emitted by the UI event loop.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppAction {
@@ -621,6 +642,7 @@ pub enum AppAction {
     /// Rebuild the engine's Skill/MCP catalogue from the App's newly replaced
     /// immutable plugin snapshot after trust, enable, revoke, or reload.
     PluginRegistryChanged,
+    ComputerUse(ComputerUseRequest),
     /// Open the `/statusline` multi-select picker for footer items.
     OpenStatusPicker,
     /// Open the `/feedback` picker for GitHub issue/security destinations.

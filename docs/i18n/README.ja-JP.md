@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:85682fe7cee4 -->
+<!-- source: README.md sha256:b622ff6a8a84 -->
 <div align="center">
 
 <picture>
@@ -84,7 +84,7 @@ Fix the failing tests and explain what changed.
 - **プロバイダーとローカルモデル。** Anthropic、OpenAI、DeepSeek（デフォルトは `deepseek-flash` / V4.1 Flash、[詳細](../PROVIDERS.md#deepseek-v41-flash)）、Google、Mistral、Moonshot、OpenRouter、xAI、OpenAI 互換エンドポイント、Ollama・vLLM・SGLang などのローカルランタイムに対応。`/router` で `/model auto` のルーティングを設定し、`/turn inspect` で遅延とコストを確認できます。詳しくは[プロバイダー](../PROVIDERS.md) を参照してください。
 - **レシートとロールバック：** `/receipts`（終了後は `codewhale receipts --last`）で、変更ファイル、実行コマンド、Web/MCP 呼び出し、サブエージェント、承認履歴、失敗を記録します。`/undo` は復元ポイントを確認し、その後の編集が上書きされる場合は中止します。`/undo select` で戻る位置を選べます。`/restore` はその後の編集を上書きすることがあり、`/trust on` または Full Access が必要です。詳しくは[レシート](../RECEIPTS.md) を参照してください。
 - **サブエージェント、Fleet、ワークフロー：** `/goal` で複数ターンにわたる目標を保持し、[サブエージェント](../SUBAGENTS.md) への委任、役割とモデルを分けた [Fleet](../FLEET.md) の協調実行、リポジトリ管理の [ワークフロー](../WORKFLOW_AUTHORING.md) 実行が行えます。Full Access でも、エージェントが提案する継続的な目標は一つずつ確認が必要です。
-- **MCP、スキル、フック、プラグイン：** [MCP サーバー](../MCP.md)、[スキル](../SKILLS.md)、[プラグイン](../PLUGINS.md)、ライフサイクル [フック](../HOOKS.md) を接続できます。CodeMode (`execute_tools`) は標準で有効で、通常の承認ルールに従って複数の呼び出しをまとめて実行します。[Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)（macOS と Windows x64 向けプレビュー）は、内容を確認して有効にするまでオフです。
+- **MCP、スキル、フック、プラグイン：** [MCP サーバー](../MCP.md)、[スキル](../SKILLS.md)、[プラグイン](../PLUGINS.md)、ライフサイクル [フック](../HOOKS.md) を接続できます。CodeMode (`execute_tools`) は標準で有効で、通常の承認ルールに従って複数の呼び出しをまとめて実行します。[Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)（macOS と Windows x64 向けプレビュー）は、内容を確認して有効にするまでオフです。 `/plugin` を開くと、最新安定版のインストール、アクセス権の確認、オンとオフの切り替えができます。 [設定とアップデート](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **既存ツールとの互換性：** `AGENTS.md` を自動で読み込みます。`CLAUDE.md`、`.cursorrules`、`.github/copilot-instructions.md` は [config.example.toml](../../config.example.toml) の `project_instruction_imports` で明示的に有効化できます。`/import-claude` で Claude Code の設定と MCP サーバーを取り込み、`/plugin install` で Claude Code プラグイン（スキル、コマンド、エージェントプロファイル、MCP）および DeepSeek Harness (DSH) プラグインを導入できます（[詳細](../CLAUDE_PLUGIN_COMPAT.md)）。
 
 ## 起動方法

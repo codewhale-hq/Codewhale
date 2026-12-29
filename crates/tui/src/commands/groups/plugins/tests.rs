@@ -3318,3 +3318,31 @@ fn a_manifest_cannot_forge_an_approver_line() {
     assert!(!notice.text.contains('\u{202e}'), "{}", notice.text);
     assert!(notice.text.contains("\\u{a}"), "{}", notice.text);
 }
+
+#[test]
+fn computer_use_commands_request_switch_actions_without_granting_consent() {
+    use crate::tui::app::ComputerUseRequest;
+    let _lock = crate::test_support::lock_test_env();
+    let root = TempDir::new().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let (mut app, _temp) = create_test_app(root.path());
+    for (verb, action) in [
+        ("on", ComputerUseRequest::On),
+        ("off", ComputerUseRequest::Off),
+        ("update", ComputerUseRequest::Update),
+    ] {
+        let line = format!("computer-use {verb}");
+        let result = plugins_with_kimi_home_override(&mut app, Some(&line), None);
+        assert_eq!(result.action, Some(AppAction::ComputerUse(action)));
+        assert!(result.message.is_none());
+    }
+    for line in [
+        "computer-use approve",
+        "computer-use download",
+        "computer-use on --yes",
+    ] {
+        let result = plugins_with_kimi_home_override(&mut app, Some(line), None);
+        assert!(result.action.is_none(), "{line}");
+    }
+    assert!(app.plugin_registry.get("computer-use").is_none());
+}

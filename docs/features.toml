@@ -696,7 +696,7 @@ owner = "crates/plugins/src"
 [[feature]]
 id = "computer-use"
 name = "Computer Use"
-summary = "Install Computer Use from the catalog for isolated Mac sessions, window sharing, display parking and a live MCP view."
+summary = "Open /plugin to install and review Computer Use, check for updates or turn it off. The native Mac helper manages system permissions."
 status = "experimental"
 surfaces = { tui = "preview", desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/PLUGIN_BUNDLES.md"

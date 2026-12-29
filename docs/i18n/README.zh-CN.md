@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:85682fe7cee4 -->
+<!-- source: README.md sha256:b622ff6a8a84 -->
 <div align="center">
 
 <picture>
@@ -84,7 +84,7 @@ Fix the failing tests and explain what changed.
 - **提供商与本地模型。** 支持 Anthropic、OpenAI、DeepSeek（选择后默认 `deepseek-flash` / V4.1 Flash，[详情](../PROVIDERS.md#deepseek-v41-flash)）、Google、Mistral、Moonshot、OpenRouter、xAI、OpenAI 兼容端点，以及 Ollama、vLLM 或 SGLang 等本地运行时。用 `/router` 为 `/model auto` 设置路由，用 `/turn inspect` 查看耗时和费用。参见[提供商文档](../PROVIDERS.md)。
 - **回执与回滚：** `/receipts`（或退出后运行 `codewhale receipts --last`）记录修改的文件、执行的命令、Web/MCP 调用、子智能体、审批记录与失败项。`/undo` 会检查还原点，拒绝覆盖后续修改。用 `/undo select` 选择回退位置。`/restore` 可能覆盖后续修改，需要 `/trust on` 或 Full Access。参见[回执文档](../RECEIPTS.md)。
 - **子智能体、Fleet 与工作流：** 通过 `/goal` 跨回合跟踪目标，将任务委派给 [子智能体](../SUBAGENTS.md)，调度按角色与模型分工的 [Fleet](../FLEET.md)，或执行仓库内版本化的 [工作流](../WORKFLOW_AUTHORING.md)。即使在 Full Access 下，智能体提出的每一个持久目标都需要你确认。
-- **MCP、技能、钩子与插件：** 连接 [MCP 服务器](../MCP.md)，加载 [技能](../SKILLS.md)、[插件](../PLUGINS.md) 与生命周期 [钩子](../HOOKS.md)。CodeMode (`execute_tools`) 默认开启，按常规审批规则批量调用工具。[Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)（macOS 和 Windows x64 预览版）默认关闭，需要你审查后手动启用。
+- **MCP、技能、钩子与插件：** 连接 [MCP 服务器](../MCP.md)，加载 [技能](../SKILLS.md)、[插件](../PLUGINS.md) 与生命周期 [钩子](../HOOKS.md)。CodeMode (`execute_tools`) 默认开启，按常规审批规则批量调用工具。[Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)（macOS 和 Windows x64 预览版）默认关闭，需要你审查后手动启用。 打开 `/plugin` 即可安装最新稳定版、审核访问权限并开启或关闭插件。 [设置与更新](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **无缝兼容：** 自动读取 `AGENTS.md`。如需加载 `CLAUDE.md`、`.cursorrules` 或 `.github/copilot-instructions.md`，可在 [config.example.toml](../../config.example.toml) 中配置 `project_instruction_imports`。使用 `/import-claude` 导入 Claude Code 设置与 MCP 服务器，或通过 `/plugin install` 安装 Claude Code 插件（技能、命令、智能体配置、MCP）与 DeepSeek Harness (DSH) 插件（[详情](../CLAUDE_PLUGIN_COMPAT.md)）。
 
 ## 运行入口

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "a2b6235b75aa95b6992a7b9594e48e285e4004a6f1e74a335c6d4887b535fb46"
+    "sha256": "bb2c56c1220cf98e3505c2904f665635e07edc62b25fd4dc297c420eb777360e"
   },
   "features": [
     {
@@ -906,7 +906,7 @@
     {
       "id": "computer-use",
       "name": "Computer Use",
-      "summary": "Install Computer Use from the catalog for isolated Mac sessions, window sharing, display parking and a live MCP view.",
+      "summary": "Open /plugin to install and review Computer Use, check for updates or turn it off. The native Mac helper manages system permissions.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

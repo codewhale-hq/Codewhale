@@ -96,10 +96,11 @@ This check leaves files that already exceed the limit untouched.
 Codewhale is helpful about plugins, not pushy. The rules:
 
 - **The Plugins screen starts with what you have.** The filters are Installed,
-  Marketplace, Skills, Connectors, Hooks and Command. Below your own plugins,
-  Installed can list up to three things to add: Computer Use, Playwright and
-  Chrome DevTools. It leaves out anything you already have or asked not to see,
-  and links to the full Marketplace. Choosing one shows what it does and what
+  Marketplace, Skills, Connectors, Hooks and Command. Installed starts with the
+  [Computer Use switch](PLUGIN_MARKETPLACE.md#computer-use-across-versions).
+  It also lists your plugins, suggests tools such as Playwright and Chrome
+  DevTools, and links to the full Marketplace. Suggestions omit plugins you
+  already have or asked to hide. Choosing one shows what it does and what
   it can access. Nothing is downloaded or added until you confirm. Marketplace
   rows name the author and say why something can't be installed.
 - **One proactive surface.** In the terminal, sending a task can show one quiet
@@ -126,7 +127,7 @@ Codewhale is helpful about plugins, not pushy. The rules:
   set up this way: the card sends you to Settings to turn it on.
 - **Built-ins are never advertised.** Inspect existing bundles in `/plugin list`
   and Plugins before installing another copy. Older CLI releases embedded
-  Computer Use as a built-in; current releases install it from the catalog.
+  Computer Use as a built-in. The current switch manages a user plugin.
   See [Computer Use across versions](PLUGIN_MARKETPLACE.md#computer-use-across-versions).
 - **Specific terms only.** Generic words (accessibility, browser, chrome,
   docs, screenshot, web, wiki, …) and Codewhale's own vocabulary (agent, code,

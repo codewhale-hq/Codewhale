@@ -319,7 +319,31 @@ async fn update_plugin(
     let plugins_dir = user_plugins_dir(registry)?;
     ensure_same_installation(&plugin)?;
     let outcome = install::update(plugin.name(), &plugins_dir, ctx.max_size, ctx.network).await?;
-    Ok(match outcome {
+    Ok(update_receipt(&plugin, outcome))
+}
+
+pub async fn update_computer_use(
+    prepared: &install::PreparedRemote,
+    ctx: &PluginMutationContext<'_>,
+    registry: &PluginRegistry,
+) -> Result<PluginMutationReceipt> {
+    let plugin = registry
+        .get("computer-use")
+        .context("Computer Use is no longer installed")?;
+    ensure_same_installation(plugin)?;
+    let outcome = install::computer_use::update_verified(
+        prepared,
+        &user_plugins_dir(registry)?,
+        ctx.max_size,
+        ctx.network,
+        plugin,
+    )
+    .await?;
+    Ok(update_receipt(plugin, outcome))
+}
+
+fn update_receipt(plugin: &LoadedPlugin, outcome: PluginUpdateResult) -> PluginMutationReceipt {
+    match outcome {
         PluginUpdateResult::NoChange => PluginMutationReceipt {
             name: plugin.name().to_string(),
             path: None,
@@ -336,7 +360,7 @@ async fn update_plugin(
         },
         PluginUpdateResult::NeedsApproval(host) => blocked(host, true),
         PluginUpdateResult::NetworkDenied(host) => blocked(host, false),
-    })
+    }
 }
 
 fn uninstall_plugin(

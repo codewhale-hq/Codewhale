@@ -1058,15 +1058,14 @@ pub enum ContextMenuAction {
     ToggleWindowPin,
 }
 
-/// What an Extensions row menu entry does to its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionMenuVerb {
     /// The row's own action — what Enter runs.
     Activate,
     /// Show the row's state, description and detail in a pager.
     Details,
-    /// The row's reversible on/off switch.
     Toggle,
+    Update,
     /// Remove the row. The menu already asked for confirmation.
     Remove,
 }
@@ -1083,6 +1082,7 @@ pub enum PreferenceOverride {
 
 #[derive(Debug, Clone)]
 pub enum ViewEvent {
+    ComputerUseConfirmed(crate::tui::app::ComputerUseAction),
     AccountModelSelected {
         access: codewhale_runtime::config::AccountModelAccess,
         api_base: String,

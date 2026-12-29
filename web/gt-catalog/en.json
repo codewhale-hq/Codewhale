@@ -2830,7 +2830,7 @@
       },
       {
         "title": "Connect your agent",
-        "body": "Choose the macOS or Windows MCP setup command below."
+        "body": "In the Codewhale terminal, open /plugin and turn on Computer Use (Node.js 20+). On first install, review access after Codewhale verifies the download. If there’s no switch, use direct MCP below."
       }
     ],
     "controlsTitle": "Stay in control",
@@ -2842,9 +2842,9 @@
     "demo": "See the background check",
     "source": "View on GitHub",
     "platforms": "The macOS app is notarized. The Windows 11 x64 preview is unsigned. Linux is experimental, from source or Docker. On Windows and Linux, some actions use your real mouse and keyboard.",
-    "connectTitle": "Connect Codewhale",
+    "connectTitle": "Direct MCP setup",
     "connectVersion": "Codewhale 0.10.2 includes an older Computer Use plugin. Installing the catalog entry does not upgrade it. Use the installed desktop helper directly over MCP.",
-    "connectLimit": "Direct MCP adds tools without plugin skills. Do not use it alongside an older built-in plugin; if that plugin is enabled, run /plugin disable computer-use first.",
+    "connectLimit": "Direct MCP adds tools without plugin skills. To avoid duplicate tools, run /plugin disable computer-use first if the plugin is on.",
     "connectRuntime": "Both the macOS app and the Windows preview bundle Node; no separate Node install is needed. If installed elsewhere, set APP to the actual helper directory.",
     "connectReload": "In a running terminal session, run /mcp reload and ask:",
     "connectPrompt": "Check Computer Use permissions with request_access. Do not send input.",

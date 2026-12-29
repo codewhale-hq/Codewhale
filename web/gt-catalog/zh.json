@@ -2827,7 +2827,7 @@
       },
       {
         "title": "连接智能体",
-        "body": "选择下方的 macOS 或 Windows MCP 设置命令。"
+        "body": "在 Codewhale 终端中打开 /plugin 并开启 Computer Use（需要 Node.js 20 或更高版本）。首次安装时，请在 Codewhale 验证下载文件后审核访问权限。如果没有这个开关，请按下方说明直连 MCP。"
       }
     ],
     "controlsTitle": "随时掌握控制权",
@@ -2839,9 +2839,9 @@
     "demo": "查看后台检查演示",
     "source": "在 GitHub 上查看",
     "platforms": "macOS 应用已公证。Windows 11 x64 预览版未签名。Linux 为实验性支持，需从源码或 Docker 使用。在 Windows 和 Linux 上，部分操作会使用你真实的鼠标和键盘。",
-    "connectTitle": "连接 Codewhale",
+    "connectTitle": "直连 MCP",
     "connectVersion": "Codewhale 0.10.2 内置较旧的 Computer Use 插件，安装目录中的同名条目不会将其升级。请通过 MCP 直接连接已安装的桌面助手。",
-    "connectLimit": "直接连接 MCP 只添加工具，不包含插件技能。请勿与旧版内置插件同时使用；如果该插件已启用，请先运行 /plugin disable computer-use。",
+    "connectLimit": "直连 MCP 只添加工具，不包含插件技能。如果插件已开启，请先运行 /plugin disable computer-use，以免重复加载工具。",
     "connectRuntime": "macOS 应用和 Windows 预览版均自带 Node，无需另行安装。如果安装在其他位置，请将 APP 设为实际助手目录。",
     "connectReload": "在正在运行的终端会话中执行 /mcp reload，然后输入：",
     "connectPrompt": "使用 request_access 检查 Computer Use 权限。不要发送任何输入。",

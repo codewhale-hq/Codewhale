@@ -34,6 +34,7 @@ use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
 
+mod computer_use;
 mod marketplace;
 mod plugins;
 
@@ -141,6 +142,7 @@ impl PluginProduct {
             ),
             action: None,
             toggle: None,
+            update: None,
             remove: None,
         }
     }
@@ -191,10 +193,19 @@ pub struct ExtensionItem {
     /// Reversible on/off toggle for the row (`e`): enable or disable a
     /// plugin or MCP server without leaving the panel.
     pub toggle: Option<ExtensionAction>,
+    pub update: Option<ExtensionAction>,
     /// Destructive removal for the row (`d` / Delete, or the row's
     /// right-click menu; confirmed in two steps either way). Only MCP servers
     /// offer it today; plugins keep their reviewed uninstall flow.
     pub remove: Option<ExtensionAction>,
+}
+
+impl ExtensionItem {
+    fn secondary_toggle(&self) -> Option<&ExtensionAction> {
+        self.toggle
+            .as_ref()
+            .filter(|toggle| Some(*toggle) != self.action.as_ref())
+    }
 }
 
 /// Where a row's command lands when the user activates it.
@@ -323,16 +334,12 @@ impl ExtensionsSnapshot {
             app.plugin_registry.as_ref(),
         )
         .ok();
-        let computer_use = self.tabs[ExtensionsTab::Marketplace.index()]
+        let computer_use = self
+            .tab(ExtensionsTab::Plugins)
             .groups
             .iter()
-            .find(|group| group.id == "codewhale")
-            .and_then(|group| {
-                group
-                    .items
-                    .iter()
-                    .find(|item| item.id == "codewhale:computer-use")
-            })
+            .flat_map(|group| &group.items)
+            .find(|item| item.id == computer_use::PRODUCT_ID)
             .cloned();
         let Some(group) = self.tabs[ExtensionsTab::Marketplace.index()]
             .groups
@@ -342,39 +349,26 @@ impl ExtensionsSnapshot {
             return self;
         };
 
-        if configured.is_none() {
-            for item in &mut group.items {
+        for item in &mut group.items {
+            if item.id == computer_use::PRODUCT_ID
+                && let Some(switch) = &computer_use
+            {
+                item.clone_from(switch);
+                continue;
+            }
+            let Some(configured) = &configured else {
                 item.action = Some(ExtensionAction::Status {
                     label: tr(app.ui_locale, MessageId::PickerActionUnavailable).into_owned(),
                 });
-            }
-            return self;
-        }
-
-        for item in &mut group.items {
-            if item.id == "codewhale-computer-use" {
-                if let Some(catalog_item) = &computer_use {
-                    item.state = catalog_item.state.clone();
-                    item.tone = catalog_item.tone;
-                    item.action = catalog_item.action.clone();
-                } else {
-                    item.state = tr(app.ui_locale, MessageId::PickerActionUnavailable).into_owned();
-                    item.action = Some(ExtensionAction::Status {
-                        label: tr(app.ui_locale, MessageId::PickerActionUnavailable).into_owned(),
-                    });
-                }
                 continue;
-            }
+            };
             let recommendation = match item.id.as_str() {
                 "playwright-browser" => Some(("playwright", "playwright")),
                 "chrome-devtools" => Some(("chrome-devtools", "chrome-devtools")),
                 _ => None,
             };
             if let Some((server_name, recommendation_id)) = recommendation {
-                match configured
-                    .as_ref()
-                    .and_then(|config| config.servers.get(server_name))
-                {
+                match configured.servers.get(server_name) {
                     None => {
                         item.state =
                             connector_state(app.ui_locale, MessageId::ExtensionsStateNotInstalled);
@@ -470,6 +464,7 @@ fn hooks_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 disposition: RowActionDisposition::LeavePanel,
             }),
             toggle: None,
+            update: None,
             remove: None,
         })
         .collect::<Vec<_>>();
@@ -501,6 +496,7 @@ fn hooks_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 disposition: RowActionDisposition::LeavePanel,
             }),
             toggle: None,
+            update: None,
             remove: None,
         })
         .collect::<Vec<_>>();
@@ -539,6 +535,7 @@ fn hooks_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                     disposition: RowActionDisposition::LeavePanel,
                 }),
                 toggle: None,
+                update: None,
                 remove: None,
             }],
         });
@@ -637,6 +634,7 @@ fn skills_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 disposition: RowActionDisposition::LeavePanel,
             }),
             toggle: None,
+            update: None,
             remove: None,
         };
         if let Some(position) = position {
@@ -951,6 +949,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 ),
                 action: Some(action),
                 toggle,
+                update: None,
                 remove,
             }
         })
@@ -989,6 +988,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                     disposition: RowActionDisposition::InPlacePager,
                 }),
                 toggle: None,
+                update: None,
                 remove: None,
             }],
         }]
@@ -1025,6 +1025,7 @@ fn skipped_mcp_item(
         detail: reason,
         action: None,
         toggle: None,
+        update: None,
         remove: None,
     }
 }
@@ -1140,6 +1141,7 @@ fn commands_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 detail: detail_parts.join(" · "),
                 action: None,
                 toggle: None,
+                update: None,
                 remove: None,
             };
             if metadata.workspace_sourced {
@@ -1208,6 +1210,8 @@ struct HitAreas {
     search: Option<Rect>,
     rows: Vec<(Rect, usize)>,
 }
+
+const UPDATE_KEY: char = 'u';
 
 pub struct ExtensionsView {
     snapshot: ExtensionsSnapshot,
@@ -1363,7 +1367,16 @@ impl ExtensionsView {
     /// `e`: run the row's reversible on/off command in place.
     fn toggle_selected(&mut self) -> ViewAction {
         self.pending_remove = None;
-        match self.selected_item().and_then(|item| item.toggle.as_ref()) {
+        Self::run_control(self.selected_item().and_then(|item| item.toggle.as_ref()))
+    }
+
+    fn update_selected(&mut self) -> ViewAction {
+        self.pending_remove = None;
+        Self::run_control(self.selected_item().and_then(|item| item.update.as_ref()))
+    }
+
+    fn run_control(control: Option<&ExtensionAction>) -> ViewAction {
+        match control {
             Some(ExtensionAction::Command { command, .. }) => {
                 ViewAction::Emit(ViewEvent::ExecutePanelCommand {
                     command: command.clone(),
@@ -1428,8 +1441,11 @@ impl ExtensionsView {
             }
             _ => entries.push(entry(details, ExtensionMenuVerb::Details).primary()),
         }
-        if let Some(ExtensionAction::Command { label, .. }) = &item.toggle {
+        if let Some(ExtensionAction::Command { label, .. }) = item.secondary_toggle() {
             entries.push(entry(sentence_case(label), ExtensionMenuVerb::Toggle));
+        }
+        if let Some(ExtensionAction::Command { label, .. }) = &item.update {
+            entries.push(entry(sentence_case(label), ExtensionMenuVerb::Update));
         }
         if let Some(ExtensionAction::Command { label, .. }) = &item.remove {
             entries.push(
@@ -1468,6 +1484,7 @@ impl ExtensionsView {
         Some(match verb {
             ExtensionMenuVerb::Activate => self.activate_selected(),
             ExtensionMenuVerb::Toggle => self.toggle_selected(),
+            ExtensionMenuVerb::Update => self.update_selected(),
             ExtensionMenuVerb::Details => {
                 let item = self.selected_item()?;
                 ViewAction::Emit(ViewEvent::OpenTextPager {
@@ -1639,10 +1656,10 @@ fn item_matches(item: &ExtensionItem, query: &str) -> bool {
         || item.description.to_lowercase().contains(query)
         || item.state.to_lowercase().contains(query)
         || item.detail.to_lowercase().contains(query)
-        || item
-            .action
-            .as_ref()
-            .is_some_and(|action| action.label().to_lowercase().contains(query))
+        || [&item.action, &item.toggle, &item.update]
+            .into_iter()
+            .flatten()
+            .any(|action| action.label().to_lowercase().contains(query))
 }
 
 impl ModalView for ExtensionsView {
@@ -1731,6 +1748,7 @@ impl ModalView for ExtensionsView {
                 self.focus = ExtensionsFocus::List;
                 self.toggle_selected()
             }
+            KeyCode::Char(UPDATE_KEY) if key.modifiers.is_empty() => self.update_selected(),
             KeyCode::Char('d') | KeyCode::Delete => {
                 self.focus = ExtensionsFocus::List;
                 self.remove_selected()
@@ -2120,7 +2138,12 @@ impl ModalView for ExtensionsView {
                     parts.push((format!("{dot} "), Some(item.tone.ink())));
                     parts.push((item.label.clone(), None));
                     if !item.state.is_empty() {
-                        parts.push((format!(" · {}", item.state), Some(item.tone.ink())));
+                        let separator = if item.id == computer_use::PRODUCT_ID {
+                            " "
+                        } else {
+                            " · "
+                        };
+                        parts.push((format!("{separator}{}", item.state), Some(item.tone.ink())));
                     }
                 }
                 VisibleEntry::Problem(problem) => parts.push((
@@ -2205,7 +2228,13 @@ impl ModalView for ExtensionsView {
             hints.push((0, super::ActionHint::new("Enter", label)));
         }
         if let Some(item) = self.selected_item() {
-            if let Some(toggle) = item.toggle.as_ref() {
+            if let Some(update) = item.update.as_ref() {
+                hints.push((
+                    1,
+                    super::ActionHint::new(UPDATE_KEY.to_string(), update.label().to_string()),
+                ));
+            }
+            if let Some(toggle) = item.secondary_toggle() {
                 hints.push((
                     1,
                     super::ActionHint::new("Space", toggle.label().to_string()),

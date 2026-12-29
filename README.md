@@ -125,8 +125,10 @@ waiting for you. Use `/help` for other commands and keybindings.
   [hooks](docs/HOOKS.md). CodeMode (`execute_tools`) is on by
   default and batches calls under your normal approval rules. Optional
   [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)
-  (macOS and Windows x64 preview) stays off
-  until explicitly reviewed and enabled.
+  (macOS and Windows x64 preview) starts off. Open `/plugin` and select
+  **Computer Use** to install the latest stable plugin, review its access
+  and turn it on. Use the same switch to stop it.
+  [Setup and updates](docs/PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **Drop-in compatibility:** Reads `AGENTS.md` automatically. Opt into
   `CLAUDE.md`, `.cursorrules`, or `.github/copilot-instructions.md` via
   `project_instruction_imports` in [config.example.toml](config.example.toml).
