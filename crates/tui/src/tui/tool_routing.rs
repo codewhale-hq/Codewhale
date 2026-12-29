@@ -395,13 +395,14 @@ pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, act
     if action_id.is_empty() || action_id == "execute_tools" {
         return;
     }
-    let Some((parent_id, seq)) = call_id.rsplit_once('.') else {
-        return;
-    };
-    if seq.is_empty() || !seq.chars().all(|c| c.is_ascii_digit()) {
-        return;
-    }
-    let Some(&index) = app.tool_cells.get(parent_id) else {
+    let index = app.tool_cells.get(call_id).or_else(|| {
+        let (parent_id, seq) = call_id.rsplit_once('.')?;
+        if seq.is_empty() || !seq.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        app.tool_cells.get(parent_id)
+    });
+    let Some(&index) = index else {
         return;
     };
     let updated = if let Some(HistoryCell::Tool(ToolCell::Generic(generic))) =
@@ -3447,6 +3448,24 @@ mod tests {
             Some("3 calls · Computer Use · list apps")
         );
 
+        let before = app.active_cell_revision;
+        super::record_execute_tools_nested_call(&mut app, "cm-1.extra", "unrelated");
+        super::record_execute_tools_nested_call(&mut app, "other", "unrelated");
+        assert_eq!(app.active_cell_revision, before);
+        super::record_execute_tools_nested_call(
+            &mut app,
+            "cm-1",
+            "mcp_plugin-12-computer-use-computer_browser",
+        );
+        assert_ne!(app.active_cell_revision, before);
+        let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
+        else {
+            panic!("expected GenericToolCell for execute_tools");
+        };
+        assert_eq!(
+            cell.input_summary.as_deref(),
+            Some("4 calls · Computer Use · browser")
+        );
         super::handle_tool_call_complete(
             &mut app,
             "cm-1",
@@ -3455,6 +3474,7 @@ mod tests {
         );
         let rev2 = app.active_cell_revision;
         super::record_execute_tools_nested_call(&mut app, "cm-1.4", "late_call");
+        super::record_execute_tools_nested_call(&mut app, "cm-1", "late_call");
         assert_eq!(app.active_cell_revision, rev2);
     }
 
