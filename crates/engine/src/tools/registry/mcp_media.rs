@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -6,6 +7,9 @@ use codewhale_runtime::artifacts::{is_valid_session_id, write_session_relative_i
 use codewhale_runtime::hashing::sha256_hex;
 use serde_json::{Map, Value};
 
+use super::ToolResultContentBlock;
+
+const INLINE_URI_OMITTED: &str = "[MCP inline resource URI omitted]";
 const MAX_ITEMS: usize = 8;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -15,6 +19,7 @@ pub(super) struct Retention<'a> {
     items: usize,
     remaining: usize,
     encoded: Vec<String>,
+    receipts: HashSet<String>,
 }
 
 impl<'a> Retention<'a> {
@@ -27,6 +32,7 @@ impl<'a> Retention<'a> {
             items: 0,
             remaining: MAX_BYTES,
             encoded: Vec::new(),
+            receipts: HashSet::new(),
         }
     }
 
@@ -41,15 +47,22 @@ impl<'a> Retention<'a> {
     }
 
     pub(super) fn resource(&mut self, object: &mut Map<String, Value>) {
-        if let Some(uri) = object.get_mut("uri")
-            && uri.as_str().is_some_and(|value| {
-                value
-                    .trim_start()
-                    .get(..5)
-                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
-            })
+        if let Some(Value::String(uri)) = object.get_mut("uri")
+            && uri
+                .trim_start()
+                .get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
         {
-            *uri = Value::String("[MCP inline resource URI omitted]".into());
+            let mut data = std::mem::replace(uri, INLINE_URI_OMITTED.into());
+            if let Some((header, _)) = data.split_once(',')
+                && header
+                    .rsplit(';')
+                    .next()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("base64"))
+            {
+                data.drain(..=header.len());
+            }
+            self.encoded.push(data);
         }
         if let Some(blob) = object.get_mut("blob") {
             *blob = self.receipt(blob.take(), "embedded resource blob", None);
@@ -59,8 +72,11 @@ impl<'a> Retention<'a> {
     fn receipt(&mut self, value: Value, label: &str, mime: Option<&Value>) -> Value {
         self.items += 1;
         if self.items > MAX_ITEMS {
+            if let Value::String(data) = value {
+                self.encoded.push(data);
+            }
             return if self.items == MAX_ITEMS + 1 {
-                Value::String(format!(
+                self.record_receipt(format!(
                     "[Additional MCP binary items not saved. Limit is {MAX_ITEMS} per result.]"
                 ))
             } else {
@@ -75,7 +91,7 @@ impl<'a> Retention<'a> {
             }
             _ => Err("missing or empty data"),
         };
-        Value::String(match outcome {
+        self.record_receipt(match outcome {
             Ok((path, size)) => format!(
                 "[MCP {label} saved locally under Codewhale home at {path} ({size} bytes).]"
             ),
@@ -83,6 +99,11 @@ impl<'a> Retention<'a> {
                 format!("[MCP {label} removed from text output. File not saved ({reason}).]")
             }
         })
+    }
+
+    fn record_receipt(&mut self, text: String) -> Value {
+        self.receipts.insert(text.clone());
+        Value::String(text)
     }
 
     fn save(&mut self, encoded: &str, mime: Option<&str>) -> Result<(String, usize), &'static str> {
@@ -121,41 +142,131 @@ impl<'a> Retention<'a> {
         Ok((format!("sessions/{session}/{relative}"), bytes.len()))
     }
 
-    pub(super) fn redact_copies(&self, value: &mut Value) {
-        if self.encoded.is_empty() {
+    pub(super) fn redact_copies(&self, value: &mut Value, images: &[ToolResultContentBlock]) {
+        let copies = self
+            .encoded
+            .iter()
+            .map(String::as_str)
+            .chain(
+                images
+                    .iter()
+                    .map(|ToolResultContentBlock::Image { data, .. }| data.as_str()),
+            )
+            .filter(|data| !data.is_empty())
+            .collect::<HashSet<_>>();
+        if copies.is_empty() {
             return;
         }
+        let mut prefixes: HashMap<&[u8], Vec<&str>> = HashMap::new();
+        for &encoded in &copies {
+            if let Some(prefix) = encoded.as_bytes().get(..2) {
+                prefixes.entry(prefix).or_default().push(encoded);
+            }
+        }
+        for patterns in prefixes.values_mut() {
+            patterns.sort_unstable_by_key(|pattern| std::cmp::Reverse(pattern.len()));
+        }
+        BinaryCopies {
+            copies,
+            prefixes,
+            receipts: &self.receipts,
+        }
+        .redact(value);
+    }
+}
+
+struct BinaryCopies<'a> {
+    copies: HashSet<&'a str>,
+    prefixes: HashMap<&'a [u8], Vec<&'a str>>,
+    receipts: &'a HashSet<String>,
+}
+
+impl BinaryCopies<'_> {
+    fn redact(&self, value: &mut Value) {
         match value {
             Value::Object(object) => {
                 for (key, item) in object {
                     if key == "type"
-                        || (matches!(key.as_str(), "data" | "blob")
-                            && item.as_str().is_some_and(|s| s.starts_with("[MCP ")))
+                        && matches!(
+                            item.as_str(),
+                            Some("text" | "image" | "audio" | "resource" | "resource_link")
+                        )
                     {
                         continue;
                     }
-                    self.redact_copies(item);
+                    self.redact(item);
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    self.redact_copies(item);
+                    self.redact(item);
                 }
             }
-            Value::String(text) => {
-                for encoded in &self.encoded {
-                    if text == encoded {
-                        *text = "[MCP binary copy omitted]".into();
-                        break;
-                    }
-                    if (encoded.len() >= 12 || encoded.ends_with('=') || text.contains("base64,"))
-                        && text.contains(encoded.as_str())
-                    {
-                        *text = text.replace(encoded.as_str(), "…");
-                    }
-                }
-            }
+            Value::String(text) => self.redact_text(text),
             _ => {}
+        }
+    }
+
+    fn redact_text(&self, text: &mut String) {
+        const OMITTED: &str = "[MCP binary copy omitted]";
+        if matches!(
+            text.as_str(),
+            super::MCP_IMAGE_TEXT_PLACEHOLDER | INLINE_URI_OMITTED
+        ) || (text.starts_with('[') && self.receipts.contains(text.as_str()))
+        {
+            return;
+        }
+        if self.copies.contains(text.as_str()) {
+            *text = OMITTED.into();
+            return;
+        }
+        let mut budget = text.len().saturating_mul(32);
+        let mut until = 0;
+        let mut clean = String::new();
+        for (start, _) in text.char_indices() {
+            if start < until {
+                continue;
+            }
+            let rest = &text[start..];
+            let Some(patterns) = rest
+                .as_bytes()
+                .get(..2)
+                .and_then(|prefix| self.prefixes.get(prefix))
+            else {
+                continue;
+            };
+            let first = patterns.partition_point(|pattern| pattern.len() > rest.len());
+            for &encoded in &patterns[first..] {
+                let Some(remaining) = budget.checked_sub(encoded.len()) else {
+                    *text = OMITTED.into();
+                    return;
+                };
+                budget = remaining;
+                if !rest.starts_with(encoded) {
+                    continue;
+                }
+                let end = start + encoded.len();
+                if encoded.len() < 12
+                    && !encoded.ends_with('=')
+                    && (text.as_bytes()[..start]
+                        .last()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                        || text
+                            .as_bytes()
+                            .get(end)
+                            .is_some_and(u8::is_ascii_alphanumeric))
+                {
+                    continue;
+                }
+                clean.push_str(&text[until..start]);
+                clean.push('…');
+                until = end;
+                break;
+            }
+        }
+        if until != 0 {
+            clean.push_str(&text[until..]);
+            *text = clean;
         }
     }
 }
@@ -190,6 +301,67 @@ mod tests {
             .build()
             .unwrap()
             .block_on(run(root));
+    }
+
+    #[test]
+    fn mirrored_images_remain_only_in_the_typed_result() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        let mut payload = json!({
+            "content": [
+                {"type":"image","mimeType":"image/png","data":png},
+                {"type":"text","text":format!("é data:image/png;base64,{png} done")}
+            ],
+            "structuredContent":{"copy":png,"other":[{"data":format!("[MCP {png}]"),"n":7}]}
+        });
+        let rich = super::super::mcp_result_to_bounded_rich_tool_result(payload.clone());
+        assert!(!rich.content.contains(png));
+        let result: Value = serde_json::from_str(&rich.content).unwrap();
+        assert_eq!(
+            result["content"][0]["data"],
+            super::super::MCP_IMAGE_TEXT_PLACEHOLDER
+        );
+        assert_eq!(
+            result["content"][1]["text"],
+            "é data:image/png;base64,… done"
+        );
+        assert_eq!(
+            result["structuredContent"]["copy"],
+            "[MCP binary copy omitted]"
+        );
+        assert_eq!(result["structuredContent"]["other"][0]["n"], 7);
+        assert!(
+            matches!(rich.content_blocks.as_slice(), [ToolResultContentBlock::Image {data,..}] if data==png)
+        );
+        payload["isError"] = true.into();
+        let error = super::super::mcp_result_to_bounded_rich_tool_result(payload);
+        assert_eq!(error.content, "é data:image/png;base64,… done");
+        assert!(!error.success);
+    }
+
+    #[test]
+    fn retention_limit_does_not_limit_scrubbing() {
+        let overflow = STANDARD.encode(b"after the limit");
+        let inline = STANDARD.encode(b"inline resource bytes");
+        let mut content = (0..MAX_ITEMS)
+            .map(|i| json!({"type":"audio","data":STANDARD.encode([i as u8])}))
+            .collect::<Vec<_>>();
+        content.push(json!({"type":"audio","data":overflow}));
+        content.push(json!({"type":"text","text":format!("before{overflow}after")}));
+        let payload = json!({
+            "content":content,
+            "contents":[{"uri":format!("data:application/octet-stream;base64,{inline}"),"blob":"YWJj"}],
+            "structuredContent":{"overflow":overflow,"inline":inline,"nested":["copy YWJj", "safe"]}
+        });
+        let rich = super::super::mcp_result_to_bounded_rich_tool_result(payload);
+        assert!(!rich.content.contains(&overflow));
+        assert!(!rich.content.contains(&inline));
+        assert!(!rich.content.contains("YWJj"));
+        assert!(rich.content.contains("before…after"));
+        assert!(
+            rich.content
+                .contains("Additional MCP binary items not saved")
+        );
+        assert!(rich.content.contains("safe"));
     }
 
     #[test]

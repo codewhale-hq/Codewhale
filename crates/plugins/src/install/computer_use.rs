@@ -368,9 +368,9 @@ fn verify_existing(
     let (version, receipt, body) = official_receipt(existing)
         .context("Computer Use has no matching official install receipt")?;
     let target = user_plugins_dir.join(NAME);
-    ensure_target_within_plugins_dir(&target, user_plugins_dir)?;
+    let verified_target = ensure_target_within_plugins_dir(&target, user_plugins_dir)?;
     ensure!(
-        target.canonicalize()? == existing.canonical_root,
+        verified_target == existing.canonical_root,
         "the installed Computer Use path changed"
     );
     let temp = tempfile::tempdir()?;

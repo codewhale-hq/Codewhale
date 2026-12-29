@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:44eb269e456b -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -40,6 +40,8 @@ curl -fsSL https://codewhale.net/install.sh | sh
 - **查看对话和工作智能体** — `F6` · `/view`
 - **将工作智能体的模型保存到角色** — `/fleet workers` → `S`
 - **查看上下文压缩费用和工具失败记录** — `codewhale stats`
+- **开启或关闭电脑操作（Computer Use）** — `/plugin` → **Computer Use**
+- **切换 ChatGPT 账号** — `/connect openai-codex`
 
 [升级说明与已知问题](../../CHANGELOG.md#0106---2026-12-28) · `/change`
 

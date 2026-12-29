@@ -908,6 +908,36 @@ fn eager_wire_tools_never_enter_tool_search_or_activation_cache() {
 }
 
 #[test]
+fn computer_use_retry_names_are_callable_on_their_advertised_surface() {
+    let target = "mcp_plugin-12-computer-use-computer_browser";
+    let mut browser = tool(target);
+    browser.defer_loading = Some(true);
+    let hydration = super::deferred_tool_schema_hydration_result(&browser, &json!({}));
+    assert!(hydration.content.contains("computer_use-browser"));
+    assert!(!hydration.content.contains("plugin-12"));
+    let retry = super::Admission::Search.readmission_reference(
+        target,
+        String::new(),
+        "evicted_tool_reference",
+    );
+    assert_eq!(retry["tool_name"], "computer_use-browser");
+    assert!(!retry.to_string().contains("plugin-12"));
+    let query = retry["tool_search_input"]["query"].as_str().unwrap();
+    let matches = super::discover_tools_with_regex_in(std::iter::once(&browser), query, 1).unwrap();
+    assert_eq!(matches, [target]);
+    let load = super::Admission::ProgramLoad.readmission_reference(
+        target,
+        String::new(),
+        "unavailable_tool_reference",
+    );
+    assert_eq!(load["tool_name"], "computer_use.browser");
+    assert_eq!(
+        super::program_target(&[browser], load["tool_name"].as_str().unwrap()).unwrap(),
+        target
+    );
+}
+
+#[test]
 fn readmission_search_input_matches_exact_name_without_newline_leak() {
     let input = super::readmission_search_input("web.run");
     let query = input["query"].as_str().expect("query string");

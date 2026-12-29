@@ -558,8 +558,10 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     if crate::tools::approval_cache::computer_use_user_gate(name, input).is_some()
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
+        let direct = crate::client::wire::to_api_tool_name(name);
+        let load = crate::mcp::names::program_name(name);
         return Some(format!(
-            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide. If it is not in your tool list, tools.load([\"{name}\"]) adds it to your next step"
+            "Computer Use call `{direct}` requires human review. Call it directly to show the approval card. If it is missing from your tool list, tools.load([\"{load}\"]) adds it to your next step"
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)

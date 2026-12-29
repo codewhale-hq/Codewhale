@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:44eb269e456b -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -38,6 +38,8 @@ curl -fsSL https://codewhale.net/install.sh | sh
 - **Просмотр диалогов и исполнителей** — `F6` · `/view`
 - **Сохранение модели в роли исполнителя** — `/fleet workers` → `S`
 - **Затраты на сжатие контекста и сбои инструментов** — `codewhale stats`
+- **Включить или отключить Computer Use** — `/plugin` → **Computer Use**
+- **Сменить аккаунт ChatGPT** — `/connect openai-codex`
 
 [Обновление и известные проблемы](../../CHANGELOG.md#0106---2026-12-28) · `/change`
 

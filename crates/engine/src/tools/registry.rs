@@ -2151,11 +2151,14 @@ fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -
                     // unsupported MIME types, oversized images, and extra images.
                     // Dropping them here would silently remove the payload before the
                     // boundary had anything to count.
-                    let (mime_type, data) = match (mime_type, data) {
-                        (Some(mime_type), Some(Value::String(data))) => (mime_type, data),
-                        _ => (String::new(), String::new()),
+                    let data = match data {
+                        Some(Value::String(data)) => data,
+                        _ => String::new(),
                     };
-                    content_blocks.push(ToolResultContentBlock::Image { mime_type, data });
+                    content_blocks.push(ToolResultContentBlock::Image {
+                        mime_type: mime_type.unwrap_or_default(),
+                        data,
+                    });
                 }
                 Some("audio") => media.audio(object),
                 Some("resource") => {
@@ -2178,7 +2181,7 @@ fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -
         }
     }
 
-    media.redact_copies(&mut result);
+    media.redact_copies(&mut result, &content_blocks);
     let content = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
     let is_error = result
         .get("isError")

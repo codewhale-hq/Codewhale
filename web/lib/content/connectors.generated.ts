@@ -206,7 +206,7 @@ export const CATALOG_PLUGINS: readonly { name: string; version: string }[] = [
   },
   {
     "name": "computer-use",
-    "version": "0.17.6"
+    "version": "0.17.11"
   },
   {
     "name": "design-review",

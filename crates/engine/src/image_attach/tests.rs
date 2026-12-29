@@ -1177,6 +1177,10 @@ fn approved_screen_pixels_stay_on_the_original_route() {
 fn legacy_screen_results_without_a_route_are_withheld() {
     for (name, withheld) in [
         ("mcp_app_open_application", true),
+        ("mcp_qaserver_get_state", true),
+        ("mcp_qaserver_custom", true),
+        ("mcp_plugin-12-computer-use-computer_browser", true),
+        ("read_mcp_resource", true),
         ("execute_tools", true),
         ("read", false),
     ] {

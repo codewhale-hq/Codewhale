@@ -1537,10 +1537,14 @@ fn discover_tools_with_regex_in<'a>(
     for tool in tools {
         scratch.name_lower.clear();
         scratch.name_lower.push_str(&tool.name.to_lowercase());
-        if regex.is_match(&scratch.name_lower) || {
-            scratch.load_hay(tool);
-            regex.is_match(&scratch.hay)
-        } {
+        if regex.is_match(&scratch.name_lower)
+            || crate::mcp::names::provider_alias(&tool.name)
+                .is_some_and(|name| regex.is_match(&name.to_lowercase()))
+            || {
+                scratch.load_hay(tool);
+                regex.is_match(&scratch.hay)
+            }
+        {
             matches.push(tool.name.clone());
         }
         if matches.len() >= max_results {
@@ -2224,7 +2228,10 @@ pub fn deferred_tool_schema_hydration_result(tool: &Tool, tool_input: &Value) ->
     let corrections = likely_field_corrections(&received, &expected, &tool.name);
 
     let mut lines = vec![
-        format!("Tool `{}` was deferred and has now been loaded.", tool.name),
+        format!(
+            "Tool `{}` was deferred and has now been loaded.",
+            crate::client::wire::to_api_tool_name(&tool.name)
+        ),
         String::new(),
         "The tool was not executed. Retry with the loaded schema.".to_string(),
         String::new(),
@@ -2680,15 +2687,25 @@ impl Admission {
     }
 
     fn readmission_reference(self, name: &str, reason: String, kind: &str) -> Value {
+        let name = self.retry_name(name);
         let mut reference = json!({
             "type": kind,
             "tool_name": name,
             "reason": reason,
         });
         if matches!(self, Self::Search) {
-            reference["tool_search_input"] = readmission_search_input(name);
+            reference["tool_search_input"] = readmission_search_input(&name);
         }
         reference
+    }
+
+    fn retry_name(self, name: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Search => {
+                crate::mcp::names::provider_alias(name).map_or_else(|| name.into(), Into::into)
+            }
+            Self::ProgramLoad => crate::mcp::names::program_name(name),
+        }
     }
 }
 
@@ -2754,7 +2771,7 @@ fn admit_deferred_tools(
     unavailable_references.extend(cache_rejected.iter().map(|name| {
         json!({
             "type": "unavailable_tool_reference",
-            "tool_name": name,
+            "tool_name": admission.retry_name(name),
             "reason": format!("The provider cannot offer this tool schema, or its added wire schema exceeds {}KiB. It was not loaded. Use a smaller matching tool or a compatible route.", crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES / 1024)
         })
     }));
@@ -3288,7 +3305,7 @@ pub(super) fn describe_tools_in_session(
         } => {
             let mut scoped = scoped(namespace);
             let cu = !regex
-                && crate::mcp::names::computer_use_query(&query)
+                && crate::mcp::names::computer_use_query(query)
                 && scoped
                     .iter()
                     .any(|tool| crate::mcp::computer_use_operation(&tool.name).is_some());

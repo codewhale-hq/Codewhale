@@ -184,6 +184,22 @@ fn request(effort: &str) -> MessageRequest {
 }
 
 #[test]
+fn tool_image_scope_changes_when_a_provider_key_is_replaced() {
+    let mut client = ds4_client();
+    client.resume_account_scope = None;
+    client.api_key = "fixture-key-one".into();
+    let first = client.image_account_scope().expect("key scope");
+    assert!(!first.contains(&client.api_key));
+    assert_eq!(client.clone().image_account_scope().unwrap(), first);
+    client.api_key = "fixture-key-two".into();
+    assert_ne!(client.image_account_scope().unwrap(), first);
+    client.resume_account_scope = Some("stable-account".into());
+    let account = client.image_account_scope();
+    client.api_key = "refreshed-fixture-grant".into();
+    assert_eq!(client.image_account_scope(), account);
+}
+
+#[test]
 fn named_ds4_route_uses_deepseek_reasoning_controls() -> Result<()> {
     let client = ds4_client();
 

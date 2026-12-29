@@ -37,6 +37,8 @@ curl -fsSL https://codewhale.net/install.sh | sh
 - **View conversations and workers** — `F6` · `/view`
 - **Save a worker’s model to its role** — `/fleet workers` → `S`
 - **Review compaction costs and tool failures** — `codewhale stats`
+- **Turn Computer Use on or off** — `/plugin` → **Computer Use**
+- **Switch ChatGPT accounts** — `/connect openai-codex`
 
 [Upgrade notes and known issues](CHANGELOG.md#0106---2026-12-28) · `/change`
 

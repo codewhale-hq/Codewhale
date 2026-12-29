@@ -3214,8 +3214,15 @@ impl CodewhaleClient {
         &self.base_url
     }
 
-    pub(crate) fn image_account_scope(&self) -> Option<&str> {
-        self.resume_account_scope.as_deref()
+    pub(crate) fn image_account_scope(&self) -> Option<String> {
+        self.resume_account_scope.clone().or_else(|| {
+            (!self.api_key.is_empty()).then(|| {
+                format!(
+                    "key:{}",
+                    codewhale_runtime::hashing::sha256_hex(&self.api_key)
+                )
+            })
+        })
     }
 
     /// Prepare — but do not send — the exact outbound request for `request`.
@@ -3248,7 +3255,7 @@ impl CodewhaleClient {
             self.api_provider.as_str(),
             &self.base_url,
             &request.model,
-            self.image_account_scope(),
+            self.image_account_scope().as_deref(),
         );
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;

@@ -6399,7 +6399,7 @@ impl Engine {
                                 self.api_provider.as_str(),
                                 c.base_url(),
                                 &self.session.model,
-                                c.image_account_scope(),
+                                c.image_account_scope().as_deref(),
                             );
                         } else {
                             content_blocks.clear();

@@ -235,7 +235,7 @@ pub(super) fn plugin_target_path(name: &str, user_plugins_dir: &Path) -> Result<
 pub(super) fn ensure_target_within_plugins_dir(
     target: &Path,
     user_plugins_dir: &Path,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let root = fs::canonicalize(user_plugins_dir).with_context(|| {
         format!(
             "failed to resolve plugins directory {}",
@@ -251,5 +251,5 @@ pub(super) fn ensure_target_within_plugins_dir(
             root.display()
         );
     }
-    Ok(())
+    Ok(target)
 }

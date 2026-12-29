@@ -360,23 +360,6 @@ pub enum ComputerUseUserGate {
     },
 }
 
-#[must_use]
-pub(crate) fn computer_use_screen_capture(tool_name: &str, input: &Value) -> bool {
-    tool_name.starts_with("mcp_")
-        && (tool_name.ends_with("_screenshot")
-            || tool_name.ends_with("_zoom")
-            || (tool_name.ends_with("_browser")
-                && input.get("action").and_then(Value::as_str).map(str::trim)
-                    == Some("screenshot"))
-            || (tool_name.ends_with("_open_application")
-                && input
-                    .pointer("/observe/include_screenshot")
-                    .and_then(Value::as_bool)
-                    == Some(true))
-            || (tool_name.ends_with("_get_app_state")
-                && input.get("include_screenshot").and_then(Value::as_bool) == Some(true)))
-}
-
 /// Classify an MCP tool call as a Computer Use call that needs a human
 /// decision. See the module docs for the matching rule and its limits.
 #[must_use]
@@ -1601,7 +1584,6 @@ mod tests {
             ),
         ] {
             let name = format!("mcp_codewhale-cu_{tool}");
-            assert!(computer_use_screen_capture(&name, &args), "{tool}");
             assert!(computer_use_user_gate(&name, &args).is_none(), "{tool}");
             assert!(!needs_person(&name, &args), "{tool}");
             assert!(!computer_use_human_decision_tool(&name), "{tool}");
@@ -1628,7 +1610,6 @@ mod tests {
             ("ui_live_frame", json!({})),
         ] {
             let name = format!("mcp_codewhale-cu_{tool}");
-            assert!(!computer_use_screen_capture(&name, &args), "{tool}");
             assert!(computer_use_user_gate(&name, &args).is_none(), "{tool}");
         }
         for inner in ["run_actions", "run_script"] {

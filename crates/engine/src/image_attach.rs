@@ -967,11 +967,7 @@ pub(crate) fn project_screen_images(
         .iter()
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
-            ContentBlock::ToolUse {
-                id, name, input, ..
-            } if name == crate::tools::codemode::EXECUTE_TOOLS_TOOL_NAME
-                || crate::tools::approval_cache::computer_use_screen_capture(name, input) =>
-            {
+            ContentBlock::ToolUse { id, name, .. } if requires_tool_image_scope(name) => {
                 Some(id.clone())
             }
             _ => None,
