@@ -526,7 +526,9 @@ impl Engine {
                         || previous
                             .iter()
                             .zip(active_deferred_tools.iter())
-                            .any(|(left, right)| left != right)
+                            .any(|(left, right)| {
+                                *left != crate::client::wire::to_api_tool_name(right)
+                            })
                 }
             };
             if deferred_changed {

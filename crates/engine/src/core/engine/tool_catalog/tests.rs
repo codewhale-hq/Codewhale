@@ -807,6 +807,23 @@ fn strict_mode_marks_compatible_tools_strict() {
 }
 
 #[test]
+fn deferred_toolbox_snapshot_uses_the_names_in_provider_schemas() {
+    let message = crate::runtime_handoff::deferred_toolbox_runtime_message(&[
+        "mcp_plugin-12-computer-use-computer_browser",
+        "mcp_example-server_inspect",
+        "read",
+    ]);
+    assert_eq!(
+        crate::runtime_handoff::deferred_toolbox_tools(&message).unwrap(),
+        [
+            "computer_use-browser",
+            "mcp_example--server_inspect",
+            "read"
+        ]
+    );
+}
+
+#[test]
 fn deferred_toolbox_runtime_message_is_minimal_and_roundtrips_with_legacy_meta() {
     let message = crate::runtime_handoff::deferred_toolbox_runtime_message(&["Git", "Web"]);
     assert!(codewhale_models::turn_classify::is_runtime_owned_user_message(&message));

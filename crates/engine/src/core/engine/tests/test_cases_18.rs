@@ -2533,6 +2533,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     let requests = server.received_requests().await.expect("recorded requests");
     let last = String::from_utf8_lossy(&requests.last().expect("second request").body).into_owned();
     assert_mcp_image_on_wire(&last, "call_shot", PIXELS);
+    assert!(last.contains("Image returned by tool `mcp_codewhale--cu_screenshot`"));
+    assert!(!last.contains("Image returned by tool `mcp_codewhale-cu_screenshot`"));
     fixture_manager.shutdown().await;
 }
 

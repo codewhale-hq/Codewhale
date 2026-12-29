@@ -178,6 +178,10 @@ const RUNTIME_TURN_META: &str = concat!(
 );
 
 pub fn deferred_toolbox_runtime_message(active_deferred_tools: &[&str]) -> Message {
+    let active_deferred_tools = active_deferred_tools
+        .iter()
+        .map(|name| crate::client::wire::to_api_tool_name(name))
+        .collect::<Vec<_>>();
     let snapshot = serde_json::json!({
         "type": "current_deferred_toolbox",
         "active_deferred_tools": active_deferred_tools,

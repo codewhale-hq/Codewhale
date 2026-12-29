@@ -3584,7 +3584,7 @@ fn build_chat_messages_with_reasoning(
                                 "type": "text",
                                 "text": format!(
                                     "Image returned by tool `{}` (call `{tool_id}`):",
-                                    tool_info.tool_name,
+                                    to_api_tool_name(&tool_info.tool_name),
                                 ),
                             }));
                             deferred_tool_result_images.push(json!({
