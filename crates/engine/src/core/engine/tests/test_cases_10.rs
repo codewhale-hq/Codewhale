@@ -438,28 +438,23 @@ fn tool_catalog_surface_metrics(catalog: &[Tool]) -> serde_json::Value {
 
 fn public_tool_inputs(active: &[Tool], catalog: &[Tool]) -> Value {
     let mut tools = active.to_vec();
-    for name in ["get_goal", "update_goal", "task_shell_wait"] {
-        tools.push(
-            catalog
-                .iter()
-                .find(|tool| tool.name == name)
-                .expect("deferred tool")
-                .clone(),
-        );
+    for name in [
+        "get_goal",
+        "update_goal",
+        "task_shell_wait",
+        "tool_search",
+        "execute_tools",
+    ] {
+        if !tools.iter().any(|tool| tool.name == name) {
+            tools.push(
+                catalog
+                    .iter()
+                    .find(|tool| tool.name == name)
+                    .expect("documented tool in full catalog")
+                    .clone(),
+            );
+        }
     }
-    let mut direct = Vec::new();
-    super::tool_catalog::ensure_advanced_tooling(
-        &mut direct,
-        AppMode::Agent,
-        &HashSet::new(),
-        super::tool_catalog::ToolMode::Direct,
-    );
-    tools.push(
-        direct
-            .into_iter()
-            .find(|tool| tool.name == "tool_search")
-            .expect("direct discovery"),
-    );
     let mut schemas = json!({});
     let mut defaults = json!({});
     for tool in tools {

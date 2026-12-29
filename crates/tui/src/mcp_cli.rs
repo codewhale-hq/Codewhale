@@ -56,6 +56,7 @@ pub(crate) async fn list_mcp_servers(
     }
     let duplicate_computer_use = codewhale_engine::mcp::duplicate_computer_use_servers(&cfg);
     let mut json_rows = Vec::new();
+    let mut show_ids_hint = false;
     if !json {
         println!("MCP servers ({}):", cfg.servers.len());
     }
@@ -95,6 +96,7 @@ pub(crate) async fn list_mcp_servers(
                 .map_or_else(String::new, |label| format!(" auth={label}"));
             let required = if server.required { " required" } else { "" };
             let label = codewhale_engine::mcp::model_server_label(&name);
+            show_ids_hint |= label != name;
             println!("  - {label} [{status}{required}{auth}] {cmd_str}");
         }
     }
@@ -112,6 +114,11 @@ pub(crate) async fn list_mcp_servers(
         }));
         println!("{}", serde_json::to_string_pretty(&json_rows)?);
     } else {
+        if show_ids_hint {
+            println!(
+                "Use `codewhale mcp list --json` for the server IDs accepted by CLI commands."
+            );
+        }
         for reason in skipped.into_iter().filter_map(|row| row.error) {
             println!("  warning: {reason}");
         }

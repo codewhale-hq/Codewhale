@@ -152,6 +152,18 @@ pub(crate) fn computer_use_query(query: &str) -> bool {
     )
 }
 
+pub(crate) fn computer_use_search(query: &str, regex: bool) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if !regex {
+        return computer_use_query(&query) || resolve_provider_alias(&query).is_some();
+    }
+    query
+        .strip_prefix('^')
+        .and_then(|q| q.strip_suffix('$'))
+        .and_then(|name| resolve_provider_alias(&name.replace(r"\-", "-")))
+        .is_some()
+}
+
 pub(crate) fn computer_use_rank(op: &str) -> usize {
     let preferred = [
         "request_access",

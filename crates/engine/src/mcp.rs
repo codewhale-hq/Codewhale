@@ -6349,6 +6349,7 @@ impl McpPool {
             _ => anyhow::bail!("Unsupported tool search match algorithm"),
         };
         let query = query.trim().to_ascii_lowercase();
+        let computer_use = names::computer_use_search(&query, regex.is_some());
         let query_tokens: HashSet<String> = query
             .split_whitespace()
             .filter(|term| !term.starts_with("mcp_"))
@@ -6361,7 +6362,20 @@ impl McpPool {
             }
             let name_lower = name.to_ascii_lowercase();
             let prefix = format!("mcp_{name_lower}_");
-            let rank = if let Some(regex) = &regex {
+            let rank = if computer_use {
+                if config.reviewed_plugin.is_some()
+                    && format!("mcp_{name}_") == names::computer_use_prefix()
+                {
+                    Some(0)
+                } else if regex.is_none()
+                    && names::computer_use_query(&query)
+                    && name_lower == query
+                {
+                    Some(1)
+                } else {
+                    None
+                }
+            } else if let Some(regex) = &regex {
                 // A general regex such as .* is not MCP launch intent. Match
                 // only a named server, or an explicit MCP namespace search.
                 ((query.contains("mcp_")

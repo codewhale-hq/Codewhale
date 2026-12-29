@@ -1764,6 +1764,12 @@ fn discover_tools_with_bm25_like_in<'a>(
         .collect()
 }
 
+fn manual_computer_server(name: &str) -> bool {
+    ["mcp_cu_", "mcp_computer_use_", "mcp_computer-use_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 fn discover_tools_with_bm25_like(
     catalog: &[Tool],
     query: &str,
@@ -1771,9 +1777,18 @@ fn discover_tools_with_bm25_like(
     active_tools: &HashSet<String>,
     cache: Option<&ToolActivationCache>,
 ) -> Vec<String> {
-    let available = catalog
+    let mut available = catalog
         .iter()
         .filter(|tool| !is_eager_wire_tool(tool, active_tools, cache));
+    if let Some(exact) =
+        crate::mcp::names::resolve_provider_alias(&query.trim().to_ascii_lowercase())
+    {
+        return available
+            .any(|tool| tool.name == exact)
+            .then_some(exact)
+            .into_iter()
+            .collect();
+    }
     if crate::mcp::names::computer_use_query(query) {
         let mut results = available
             .clone()
@@ -1782,14 +1797,19 @@ fn discover_tools_with_bm25_like(
                 Some((crate::mcp::names::computer_use_rank(op), tool.name.as_str()))
             })
             .collect::<Vec<_>>();
-        if !results.is_empty() {
-            results.sort_unstable();
-            return results
-                .into_iter()
-                .take(max_results)
-                .map(|(_, name)| name.to_owned())
-                .collect();
+        if results.is_empty() {
+            return discover_tools_with_bm25_like_in(
+                available.filter(|tool| manual_computer_server(&tool.name)),
+                query,
+                max_results,
+            );
         }
+        results.sort_unstable();
+        return results
+            .into_iter()
+            .take(max_results)
+            .map(|(_, name)| name.to_owned())
+            .collect();
     }
     discover_tools_with_bm25_like_in(available, query, max_results)
 }
@@ -2608,7 +2628,10 @@ fn execute_tool_search_inner(
             .is_some_and(|tool| !is_eager_wire_tool(tool, active_tools, cache.as_deref()))
     });
     let remaining_results = max_results.saturating_sub(discovered.len());
-    let unavailable = if match_kind == "regex" {
+    let cu_search = crate::mcp::names::computer_use_search(query, match_kind == "regex");
+    let unavailable = if cu_search {
+        Vec::new()
+    } else if match_kind == "regex" {
         unavailable_core_action_tools_with_regex(catalog, query, remaining_results)?
     } else {
         unavailable_core_action_tools_with_bm25_like(catalog, query, remaining_results)
@@ -2661,6 +2684,16 @@ fn execute_tool_search_inner(
         {
             payload["note"] = json!(discovery::missing(query, Some(mode)));
         }
+    }
+    if cu_search
+        && metadata["tool_references"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && payload["unavailable_tool_references"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    {
+        payload["note"] = json!(discovery::missing(query, Some(mode)));
     }
     Ok(admission_result(&payload, metadata))
 }
@@ -3315,11 +3348,15 @@ pub(super) fn describe_tools_in_session(
             limit,
         } => {
             let mut scoped = scoped(namespace);
-            let cu = !regex
-                && crate::mcp::names::computer_use_query(query)
+            let cu_query =
+                !regex && namespace.is_none() && crate::mcp::names::computer_use_query(query);
+            let cu = cu_query
                 && scoped
                     .iter()
                     .any(|tool| crate::mcp::computer_use_operation(&tool.name).is_some());
+            if cu_query && !cu {
+                scoped.retain(|tool| manual_computer_server(&tool.name));
+            }
             if cu {
                 scoped.retain(|tool| crate::mcp::computer_use_operation(&tool.name).is_some());
                 scoped.sort_by_key(|tool| {
@@ -3327,7 +3364,19 @@ pub(super) fn describe_tools_in_session(
                         .map(crate::mcp::names::computer_use_rank)
                 });
             }
-            let names = if query.trim().is_empty() || cu {
+            let exact = (!regex)
+                .then(|| {
+                    crate::mcp::names::resolve_provider_alias(&query.trim().to_ascii_lowercase())
+                })
+                .flatten();
+            let names = if let Some(name) = exact {
+                scoped
+                    .iter()
+                    .any(|tool| tool.name == name)
+                    .then_some(name)
+                    .into_iter()
+                    .collect()
+            } else if query.trim().is_empty() || cu {
                 scoped.iter().map(|tool| tool.name.clone()).collect()
             } else if regex {
                 discover_tools_with_regex_in(scoped.iter().copied(), query, scoped.len())?
@@ -3346,7 +3395,10 @@ pub(super) fn describe_tools_in_session(
                     entry
                 })
                 .collect();
-            if names.is_empty() && !query.trim().is_empty() && !regex {
+            if names.is_empty()
+                && !query.trim().is_empty()
+                && (!regex || crate::mcp::names::computer_use_search(query, true))
+            {
                 return ToolResult::json(&json!({
                     "tools": [], "total": 0, "truncated": false, "reason": discovery::missing(query, mode),
                 })).map_err(|error| ToolError::execution_failed(error.to_string()));

@@ -908,6 +908,33 @@ fn eager_wire_tools_never_enter_tool_search_or_activation_cache() {
 }
 
 #[test]
+fn computer_use_cold_search_explains_readiness_without_unrelated_tools() {
+    let mut unrelated = tool("git_status");
+    unrelated.defer_loading = Some(true);
+    unrelated.description = "Use a computer to check git status.".into();
+    let catalog = [unrelated];
+    for (query, kind) in [
+        ("Computer Use", "bm25"),
+        ("computer_use-screenshot", "bm25"),
+        ("^computer_use-screenshot$", "regex"),
+    ] {
+        let mut active = HashSet::new();
+        let result = execute_tool_search_with_cache(
+            codewhale_tools::names::TOOL_SEARCH_NAME,
+            &json!({"query":query, "match":kind}),
+            &catalog,
+            &mut active,
+            &mut ToolActivationCache::default(),
+        )
+        .unwrap();
+        assert_eq!(result.metadata.unwrap()["tool_references"], json!([]));
+        assert!(result.content.contains("connecting") && result.content.contains("/mcp"));
+        assert!(!result.content.contains("git_status"));
+        assert!(active.is_empty());
+    }
+}
+
+#[test]
 fn computer_use_retry_names_are_callable_on_their_advertised_surface() {
     let target = "mcp_plugin-12-computer-use-computer_browser";
     let mut browser = tool(target);

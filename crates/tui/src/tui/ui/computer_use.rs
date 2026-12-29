@@ -325,11 +325,8 @@ pub(super) async fn request(
         return;
     }
     if !installer::SWITCH_SUPPORTED {
-        return fail(
-            app,
-            &app.tr(MessageId::ExtensionsComputerUsePlatforms)
-                .into_owned(),
-        );
+        let message = app.tr(MessageId::ExtensionsComputerUsePlatforms);
+        return fail(app, &message);
     }
     if let Err(error) = policy(app, config) {
         return fail(app, &error);

@@ -11720,6 +11720,82 @@ async fn shared_http_refresh_revalidates_authority_before_any_second_write() {
 }
 
 #[test]
+fn computer_use_cold_search_requires_an_explicit_name_and_permission() {
+    let mut config = McpConfig::default();
+    let server = qualified_plugin_server_name("computer-use", "computer");
+    config.servers.insert(
+        server.clone(),
+        serde_json::from_value(json!({"command":"unused"})).unwrap(),
+    );
+    let reserved = McpPool::new(config).with_backend(McpBackend::Rust);
+    assert!(
+        reserved
+            .configured_servers_for_search("CU", "bm25", |_| true)
+            .unwrap()
+            .is_empty()
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugin_base = dir.path().join("plugins/computer-use");
+    fs::create_dir_all(plugin_base.join("mcp")).expect("plugin dirs");
+    fs::write(
+        plugin_base.join("plugin.toml"),
+        "schema_version = 1\n[plugin]\nname = \"computer-use\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("plugin manifest");
+    let (_, authority) = active_plugin_fixture(&plugin_base);
+    let mut builtin = stdio_server(vec![
+        plugin_base
+            .join("mcp/server.mjs")
+            .to_string_lossy()
+            .to_string(),
+    ]);
+    builtin.reviewed_plugin = provenance_of(
+        ReviewedPluginMcpSource::from_authority(
+            authority,
+            None,
+            Arc::new(codewhale_plugins::HostEnvironment::default()),
+        )
+        .expect("reviewed source"),
+    );
+
+    let mut config = McpConfig::default();
+    config.servers.insert(server.clone(), builtin);
+    config
+        .servers
+        .insert("user-data".into(), stdio_server(vec!["unused".into()]));
+    config.servers.insert(
+        "Plugin-12-computer-use-computer".into(),
+        stdio_server(vec!["unused".into()]),
+    );
+    let pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    for (query, kind) in [
+        ("CU", "bm25"),
+        ("Computer Use", "bm25"),
+        ("computer_use-screenshot", "bm25"),
+        ("^computer_use-screenshot$", "regex"),
+        (r"^computer_use\-screenshot$", "regex"),
+    ] {
+        assert_eq!(
+            pool.configured_servers_for_search(query, kind, |_| true)
+                .unwrap(),
+            std::slice::from_ref(&server)
+        );
+        assert!(
+            pool.configured_servers_for_search(query, kind, |_| false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    for query in [".*", "^computer_use-.*$", "^computer_use-click|unrelated$"] {
+        assert!(
+            pool.configured_servers_for_search(query, "regex", |_| true)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn configured_mcp_search_matches_real_names_and_bounds_the_admitted_set() {
     let mut config = McpConfig::default();
     for index in 0..12 {
