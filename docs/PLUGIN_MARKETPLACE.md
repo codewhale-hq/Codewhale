@@ -102,6 +102,9 @@ and Screen Recording access.
    switched back on offline. A copy installed from the Mac companion app is
    checked against the signed app. Keep the app installed and use it to update
    that copy. Codewhale leaves unrelated plugins with the same name alone.
+   Run `/mcp` to check the connection. Try `/computer status` to check the
+   helper and system permissions without sending input. A connected server
+   can still require your approval for a particular action.
 3. **Turn off** with the same switch or `/plugin computer-use off`. Codewhale
    stops the plugin's MCP server and keeps the installed files. This does not
    quit the companion app, revoke system permissions or stop an independent

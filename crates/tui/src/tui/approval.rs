@@ -476,7 +476,14 @@ impl ApprovalRequest {
     }
 }
 
-pub use codewhale_engine::mcp::connected_app_server;
+pub fn connected_app_server(tool_name: &str) -> Option<&str> {
+    use crate::tui::widgets::tool_card::{COMPUTER_USE, computer_use_operation};
+    if computer_use_operation(tool_name).is_some() {
+        Some(COMPUTER_USE)
+    } else {
+        codewhale_engine::mcp::connected_app_server(tool_name)
+    }
+}
 
 fn display_tool_name<'a>(tool_name: &'a str, params: &Value) -> &'a str {
     if tool_name.ends_with(":execute") && param_text(params, &["command", "cmd"]).is_some() {
@@ -528,11 +535,8 @@ fn display_params<'a>(tool_name: &str, params: &'a Value) -> Cow<'a, Value> {
 
 fn mcp_target_hint(tool_name: &str) -> Option<String> {
     let remainder = tool_name.strip_prefix("mcp_")?;
-    if remainder.is_empty() {
-        None
-    } else {
-        Some(remainder.to_string())
-    }
+    let label = crate::tui::widgets::tool_card::tool_display_label(tool_name);
+    (!remainder.is_empty()).then(|| label.strip_prefix("mcp_").unwrap_or(&label).to_owned())
 }
 
 fn impact_line(locale: Locale, id: MessageId, value: String) -> String {

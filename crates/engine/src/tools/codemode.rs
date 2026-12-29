@@ -144,7 +144,9 @@ pub fn execute_tools_tool_definition() -> Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
         description: "Run a Python program over tools; only its return value comes back. \
-             Each call starts fresh. Write Python statements at the top level: no wrapper \
+             Each call starts fresh. No subprocess, OS, direct filesystem, network or clock access. \
+             Discover connected tools here before searching project files for integrations. \
+             Write Python statements at the top level: no wrapper \
              function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. \
              `found = await tools.search(\"prune_context\")` then `return found`. \
              Use it for MCP tools, tools not in your list, and dependent or batched calls. \
@@ -1582,7 +1584,28 @@ pub fn child_activation_input(input: &Value) -> bool {
 #[async_trait]
 impl ToolInvoker for CodemodeInvoker {
     async fn invoke(&self, request: ToolCallRequest) -> Result<ToolCallResponse, DriverError> {
-        let ToolCallRequest { tool, input } = request;
+        let ToolCallRequest { mut tool, input } = request;
+        if let Some(op) = tool.strip_prefix("computer_use.") {
+            let resolved = self.call(
+                codewhale_tools::names::TOOL_SEARCH_NAME.into(),
+                json!({"mode": "resolve", "namespace": "computer_use", "query": "computer_use", "op": op}),
+                None,
+            ).await.map_err(DriverError::from)?;
+            if !resolved.ok {
+                return Ok(resolved);
+            }
+            let Some(name) = resolved
+                .result
+                .pointer("/content/name")
+                .and_then(Value::as_str)
+                .filter(|name| crate::mcp::computer_use_operation(name) == Some(op))
+            else {
+                return Err(DriverError::Rejected(
+                    "Computer Use operation unavailable".into(),
+                ));
+            };
+            tool = name.to_owned();
+        }
         self.call(tool, input, None)
             .await
             .map_err(DriverError::from)
@@ -1665,7 +1688,7 @@ const SIGNATURE_MAX_BYTES: usize = 1024;
 pub(crate) fn python_signature(tool: &Tool) -> String {
     let signature = format!(
         "{}(args: {}) -> dict",
-        tool.name,
+        crate::mcp::names::program_name(&tool.name),
         python_fields(&tool.input_schema, 0)
     );
     if signature.len() <= SIGNATURE_MAX_BYTES {
@@ -1855,6 +1878,13 @@ fn did_you_mean(code: &str, error: &str) -> Vec<&'static str> {
             hints.push(hint);
         }
     };
+    if error.contains("is unavailable in execute_tools programs")
+        && error.contains("deterministic sandbox")
+    {
+        add(
+            "Use `return await tools.search('operation')` to find a connected tool, then `return await tools.call(name, args)`. Python cannot launch processes or access the host directly.",
+        );
+    }
     for line in code.lines() {
         let trimmed = line.trim();
         if ["const ", "let ", "var "]
@@ -2071,7 +2101,12 @@ fn receipt_payload(
     invoker: &CodemodeInvoker,
     driver: &CodemodeDriver,
 ) -> ToolResult {
-    let calls = invoker.drain();
+    let mut calls = invoker.drain();
+    for call in &mut calls {
+        if let std::borrow::Cow::Owned(name) = crate::mcp::names::program_name(&call.tool) {
+            call.tool = name;
+        }
+    }
     let effects = invoker.take_effects();
     let ran = calls.iter().any(|call| call.status != CallStatus::Refused);
     if !success
@@ -2183,9 +2218,16 @@ pub async fn execute_tools_tool(
                     "A named batch requires the session tool gate.",
                 ));
             }
+            let mut args = batch.clone();
+            if let Some(op) = batch["tool"]
+                .as_str()
+                .and_then(|name| name.strip_prefix("computer_use."))
+            {
+                args["tool"] = json!(format!("{}{op}", crate::mcp::names::computer_use_prefix()));
+            }
             (
                 "return await tools.call(args['tool'], args['arguments'])",
-                batch.clone(),
+                args,
             )
         }
         None => (required_str(input, "code")?, Value::Null),
@@ -3191,6 +3233,24 @@ return {
                 "sha": "8f434346",
                 "counts": {"a": 2, "b": 1},
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn computer_use_import_failure_points_to_live_tool_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new().build(context.clone());
+        let result = execute_tools_tool(&json!({"code":"import subprocess"}), &registry, &context)
+            .await
+            .unwrap();
+        assert!(!result.success);
+        let reply = body(&result);
+        assert!(
+            reply["body"]["did_you_mean"]
+                .to_string()
+                .contains("tools.search"),
+            "{reply}"
         );
     }
 

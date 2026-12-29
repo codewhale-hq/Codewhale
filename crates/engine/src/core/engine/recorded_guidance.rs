@@ -309,10 +309,42 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
     }
     let tool_search = offered_directly(facts, codewhale_tools::names::TOOL_SEARCH_NAME);
     let execute_tools = offered_directly(facts, "execute_tools");
+    let available = facts.offered.iter().chain(&facts.deferred);
+    let has_mcp = available
+        .clone()
+        .any(|name| crate::mcp::McpPool::is_mcp_tool(name));
+    let has_computer_use = available
+        .clone()
+        .any(|name| crate::mcp::computer_use_operation(name).is_some());
+    if has_computer_use && execute_tools {
+        let check = format!("{}request_access", crate::mcp::names::computer_use_prefix());
+        let mut line = "Computer Use (CU) is available through `execute_tools`. Discover its actions with `return await tools.search('Computer Use')`.".to_string();
+        if present(facts, &check) {
+            line.push_str(" For a readiness check, use `return await tools.computer_use.request_access({})` and report the result. Stop there unless the user asked for another action.");
+        }
+        line.push_str(" Respect approval prompts, native permissions and stop controls.");
+        lines.push(line);
+    } else if has_computer_use && tool_search {
+        lines.push("Computer Use (CU) is available. Find the requested action with `tool_search` using the query `computer-use`. Respect approval prompts and stop controls.".to_string());
+    }
+    if has_mcp {
+        lines.push("For connected apps and plugins, check the current MCP snapshot and live tool catalog first. A request to try an installed integration calls for a live check before inspecting source or running a build.".to_string());
+    }
     if !facts.deferred.is_empty() {
+        let names: Vec<_> = facts
+            .deferred
+            .iter()
+            .map(|name| {
+                if execute_tools {
+                    crate::mcp::names::program_name(name)
+                } else {
+                    std::borrow::Cow::Borrowed(name.as_str())
+                }
+            })
+            .collect();
         lines.push(format!(
             "Deferred tools (load on demand): {}.",
-            listed_names(facts.deferred.iter().map(String::as_str))
+            listed_names(names.iter().map(|name| name.as_ref()))
         ));
         let discovery = if tool_search {
             format!(
@@ -320,7 +352,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
                 codewhale_tools::names::TOOL_SEARCH_NAME
             )
         } else if execute_tools {
-            "Reach a deferred tool from `execute_tools` with `await tools.search(...)`, `tools.describe(...)`, or `tools.call(...)`, or call it by name with its expected fields.".to_string()
+            "Reach a deferred tool from `execute_tools` with `return await tools.search('action')`, `return await tools.describe([name])` or `return await tools.call(name, args)`. Python runs in a sandbox without subprocess, direct filesystem or network access.".to_string()
         } else {
             "Reach a deferred tool by calling it by name with its expected fields when a result or reminder names it.".to_string()
         };
@@ -417,7 +449,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
             lines.push("Fleet board: use `agent` actions `read_board`, `post_board`, and `wait_board` as your assignment describes; keep posts factual and short.".to_string());
         }
     }
-    lines.push("Use only the tools listed here and the live tool catalog; an operation not listed is unavailable in this session.".to_string());
+    lines.push("These lists can be shortened. Check the live catalog before saying a tool is unavailable. Use only operations permitted in this turn.".to_string());
     bound_tool_guidance(lines.join("\n"))
 }
 
@@ -608,6 +640,32 @@ mod tests {
         let body = render_tool_guidance(&facts(&["execute_tools", "read"], &["prune_context"]));
         assert!(body.contains("from `execute_tools`"), "{body}");
         assert!(body.contains("tools.search"), "{body}");
+    }
+
+    #[test]
+    fn computer_use_guidance_follows_visible_operations_even_after_the_name_cutoff() {
+        let mut f = facts(&["execute_tools"], &["mcp_github_get_file"]);
+        f.deferred.extend((0..80).map(|i| format!("a_{i}")));
+        let off = render_tool_guidance(&f);
+        assert!(!off.contains("Computer Use") && !off.contains("computer_use."));
+        assert!(off.contains("live tool catalog"));
+        f.deferred
+            .push("mcp_plugin-12-computer-use-computer_list_apps".to_owned());
+        let limited = render_tool_guidance(&f);
+        assert!(limited.contains("Computer Use (CU)"));
+        assert!(!limited.contains("request_access"));
+        f.deferred
+            .push("mcp_plugin-12-computer-use-computer_request_access".to_owned());
+        let on = render_tool_guidance(&f);
+        assert!(
+            on.contains("return await tools.computer_use.request_access({})"),
+            "{on}"
+        );
+        assert!(!on.contains("plugin-12"));
+        f.offered = vec!["tool_search".into()];
+        let search = render_tool_guidance(&f);
+        assert!(search.contains("Computer Use (CU)"));
+        assert!(!search.contains("tools.computer_use."));
     }
 
     #[test]

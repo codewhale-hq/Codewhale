@@ -1436,6 +1436,29 @@ fn deferred_named_batch_keeps_execute_tools_schema_minimal() {
         "mcp_cu_run_actions",
         &json!({"steps": [{"tool": "click", "arguments": {}}]})
     ));
+
+    let target = "mcp_plugin-12-computer-use-computer_run_actions";
+    catalog[1].name = target.into();
+    assert!(super::configure_composition_entry(
+        &mut catalog,
+        Some(target),
+        &members
+    ));
+    let schema = super::offered_batch(&catalog).unwrap();
+    assert_eq!(schema["tool"]["enum"][0], "computer_use.run_actions");
+    assert!(!schema.to_string().contains("plugin-12"));
+    let steps = json!({"steps":[{"tool":"click","arguments":{}}]});
+    assert!(super::offered_batch_allows(&catalog, target, &steps));
+    assert!(!super::offered_batch_allows(
+        &catalog,
+        "computer_use.run_actions",
+        &steps
+    ));
+    assert!(!super::offered_batch_allows(
+        &catalog,
+        "mcp_other_run_actions",
+        &steps
+    ));
 }
 
 #[test]
@@ -1974,4 +1997,35 @@ fn compact_surface_compacts_oversized_schema_detail_and_keeps_discovery_paths() 
             .any(|entry| entry.name == "execute_tools")
     );
     assert!(code_catalog.iter().all(|entry| entry.name != "tool_search"));
+}
+
+#[test]
+fn computer_use_program_discovery_names_the_product_and_resolves_only_live_routes() {
+    let request = "mcp_plugin-12-computer-use-computer_request_access";
+    let catalog = vec![
+        tool("mcp_plugin-12-computer-use-computer_app_script"),
+        tool(request),
+        tool("mcp_other_request_access"),
+    ];
+    let discover = |input: serde_json::Value| {
+        let result = super::describe_tools_for_program(&input, &catalog).unwrap();
+        serde_json::from_str::<serde_json::Value>(&result.content).unwrap()
+    };
+    for query in ["CU", "Computer Use", "computer-use"] {
+        let result = discover(json!({"mode":"search","query":query}));
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["tools"][0]["name"], "computer_use.request_access");
+        assert_eq!(result["tools"][0]["namespace"], "computer_use");
+        assert!(!result.to_string().contains("plugin-12"), "{result}");
+    }
+    let listed = discover(json!({"mode":"list","namespace":"computer_use"}));
+    assert_eq!(listed["total"], 2);
+    let described = discover(json!({"mode":"describe","names":["computer_use.request_access"]}));
+    assert_eq!(described["tools"][0]["name"], "computer_use.request_access");
+    let resolve = json!({"mode":"resolve","namespace":"computer_use","op":"request_access"});
+    assert_eq!(discover(resolve.clone())["name"], request);
+    assert!(super::describe_tools_for_program(&resolve, &[]).is_err());
+    let manual = tool("mcp_computer_use_request_access");
+    assert!(super::describe_tools_for_program(&resolve, std::slice::from_ref(&manual)).is_err());
+    assert!(super::describe_tools_for_program(&resolve, &[manual, tool(request)]).is_err());
 }

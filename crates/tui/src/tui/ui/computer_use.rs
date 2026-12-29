@@ -45,11 +45,20 @@ fn checked_identity(app: &App) -> Result<Option<String>, String> {
         .transpose()
 }
 
+fn show_result(app: &mut App, message: String, level: StatusToastLevel) {
+    if app.view_stack.extensions_is_top() || matches!(level, StatusToastLevel::Error) {
+        super::overlays::open_text_pager(app, TITLE.to_owned(), message);
+        app.needs_redraw = true;
+    } else {
+        app.show_command_result(message, level);
+    }
+}
+
 fn fail(app: &mut App, error: &str) {
     let message = app
         .tr(MessageId::CmdPluginActionFailed)
         .replace("{error}", error);
-    app.show_command_result(message, StatusToastLevel::Error);
+    show_result(app, message, StatusToastLevel::Error);
 }
 
 fn policy(app: &App, config: &Config) -> Result<NetworkPolicy, String> {
@@ -246,10 +255,8 @@ async fn install(
     .map_err(|error| format!("{error:#}"))?;
     mutation::check_network_outcome(&receipt.outcome).map_err(|error| format!("{error:#}"))?;
     if receipt.outcome == PluginMutationOutcome::NoChange {
-        app.show_command_result(
-            app.tr(MessageId::PluginComputerUseCurrent).into_owned(),
-            StatusToastLevel::Success,
-        );
+        let message = app.tr(MessageId::PluginComputerUseCurrent).into_owned();
+        show_result(app, message, StatusToastLevel::Success);
         return Ok(());
     }
     let running = app
@@ -298,8 +305,9 @@ pub(super) async fn request(
                 );
             }
             Some(plugin) if installer::companion_install(plugin) => {
-                app.show_command_result(
-                    "Codewhale Computer Use.app → /plugin update computer-use",
+                show_result(
+                    app,
+                    "Codewhale Computer Use.app → /plugin update computer-use".to_owned(),
                     StatusToastLevel::Info,
                 );
                 return;
@@ -356,5 +364,33 @@ pub(super) async fn confirm(
     };
     if let Err(error) = result {
         fail(app, &error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::{test_app_with_options, test_tui_options};
+    use crate::tui::views::extensions::{ExtensionsTab, ExtensionsView};
+
+    #[test]
+    fn computer_use_feedback_stays_visible_above_the_switch() {
+        let mut app = test_app_with_options(test_tui_options("."));
+        app.view_stack
+            .push(ExtensionsView::new(&app, ExtensionsTab::Plugins));
+        let blocked = app
+            .tr(MessageId::PluginComputerUseBlocked)
+            .replace("{host}", "github.com");
+        fail(&mut app, &blocked);
+        let error = app.view_stack.top_pager_mut().unwrap().body_text();
+        assert!(error.contains("github.com"), "{error}");
+        app.view_stack.pop();
+        assert!(app.view_stack.extensions_is_top());
+
+        let current = app.tr(MessageId::PluginComputerUseCurrent).into_owned();
+        show_result(&mut app, current.clone(), StatusToastLevel::Success);
+        assert_eq!(app.view_stack.top_pager_mut().unwrap().body_text(), current);
+        app.view_stack.pop();
+        assert!(app.view_stack.extensions_is_top());
     }
 }

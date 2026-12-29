@@ -36,6 +36,13 @@ impl Engine {
         .await;
         self.record_mcp_runtime_context(tool_policy, &mut progress.tool_catalog)
             .await;
+        self.record_current_tool_guidance(
+            tool_policy,
+            &progress.tool_catalog,
+            &progress.active_tool_names,
+            progress.mode,
+        )
+        .await;
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;

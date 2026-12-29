@@ -87,9 +87,94 @@ pub fn qualified_plugin_server_name(plugin_name: &str, server_name: &str) -> Str
     format!("plugin-{}-{plugin_name}-{server_name}", plugin_name.len())
 }
 
+pub(crate) fn instruction_summary(text: &str) -> Option<&str> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    if first != "---" {
+        return Some(first);
+    }
+    for line in lines.by_ref() {
+        if line == "---" {
+            break;
+        }
+        if let Some(summary) = line
+            .strip_prefix("description:")
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(summary);
+        }
+    }
+    lines.find(|line| !line.starts_with('#') && *line != "---")
+}
+
+pub fn model_server_label(server: &str) -> std::borrow::Cow<'_, str> {
+    match split_qualified_plugin_server_name(server) {
+        Some((super::COMPUTER_USE_PLUGIN_NAME, "computer")) => "Computer Use".into(),
+        Some((plugin, name)) => format!("{plugin}/{name}").into(),
+        None => server.into(),
+    }
+}
+
+pub(crate) fn computer_use_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| {
+        let server = qualified_plugin_server_name(super::COMPUTER_USE_PLUGIN_NAME, "computer");
+        super::McpPool::mcp_model_tool_name(&server, "")
+    })
+}
+
+pub fn computer_use_operation(name: &str) -> Option<&str> {
+    name.strip_prefix(computer_use_prefix())
+        .filter(|op| !op.is_empty() && op.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+}
+
+pub(crate) fn computer_use_rank(op: &str) -> usize {
+    let preferred = [
+        "request_access",
+        "list_apps",
+        "get_app_state",
+        "browser",
+        "click",
+    ];
+    preferred
+        .iter()
+        .position(|name| *name == op)
+        .unwrap_or(preferred.len())
+}
+
+pub(crate) fn program_name(name: &str) -> std::borrow::Cow<'_, str> {
+    match computer_use_operation(name) {
+        Some(op) => format!("computer_use.{op}").into(),
+        None => name.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{qualified_plugin_server_name, split_qualified_plugin_server_name};
+
+    #[test]
+    fn computer_use_labels_and_descriptions_are_readable_without_changing_routing() {
+        let server = qualified_plugin_server_name("computer-use", "computer");
+        let label = super::model_server_label(&server);
+        assert_eq!(label, "Computer Use");
+        assert_eq!(super::model_server_label("manual"), "manual");
+        assert_eq!(
+            super::instruction_summary(
+                "---\nname: computer-use\ndescription: Control apps.\n---\n# Computer Use"
+            ),
+            Some("Control apps.")
+        );
+        assert_eq!(
+            super::instruction_summary("First line\nsecond line"),
+            Some("First line")
+        );
+        assert_eq!(
+            super::computer_use_operation("mcp_computer_use_request_access"),
+            None
+        );
+    }
 
     /// The wire key round-trips even when both halves contain `-`, which is
     /// what the length prefix is for. The Extensions panel relies on this to

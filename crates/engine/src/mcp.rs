@@ -35,7 +35,7 @@ mod headers;
 mod http;
 pub mod http_client;
 mod listing;
-mod names;
+pub(crate) mod names;
 pub mod oauth;
 mod order;
 pub mod plugin_bearer;
@@ -63,8 +63,8 @@ pub use config_load::{
 };
 pub(crate) use names::mcp_server_name_is_valid;
 pub use names::{
-    MAX_MCP_NAME_BYTES, is_safe_mcp_name, mcp_name_is_command_safe, qualified_plugin_server_name,
-    split_qualified_plugin_server_name,
+    MAX_MCP_NAME_BYTES, computer_use_operation, is_safe_mcp_name, mcp_name_is_command_safe,
+    model_server_label, qualified_plugin_server_name, split_qualified_plugin_server_name,
 };
 use names::{ensure_added_server_names, ensure_server_name, shown_mcp_name};
 mod stdio;
@@ -6397,7 +6397,7 @@ impl McpPool {
             }
             let description = connection.and_then(|conn| {
                 conn.instructions()
-                    .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                    .and_then(names::instruction_summary)
                     .or_else(|| {
                         conn.config()
                             .reviewed_plugin_source()

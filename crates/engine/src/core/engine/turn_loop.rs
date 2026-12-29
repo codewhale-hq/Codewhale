@@ -2047,13 +2047,6 @@ impl Engine {
                 turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return (TurnOutcomeStatus::Failed, Some(error));
             }
-            self.record_current_tool_guidance(
-                &tool_policy,
-                &progress.tool_catalog,
-                &progress.active_tool_names,
-                progress.mode,
-            )
-            .await;
             let prepared = match self
                 .prepare_model_step(
                     turn,

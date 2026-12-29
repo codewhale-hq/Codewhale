@@ -898,15 +898,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                     }
                     (true, false, Some(_)) => ExtensionTone::Attention,
                 },
-                // A plugin's server is shown as `plugin/server`, not as the
-                // wire key `plugin-25-<plugin>-<server>`. The length-prefixed
-                // form is how the config layer keeps the name unambiguous; it
-                // was never meant to be read by a person.
-                label: codewhale_engine::mcp::split_qualified_plugin_server_name(&name)
-                    .map_or_else(
-                        || name.clone(),
-                        |(plugin, server)| format!("{plugin}/{server}"),
-                    ),
+                label: codewhale_engine::mcp::model_server_label(&name).into_owned(),
                 description: observed.map_or_else(String::new, |server| {
                     if waiting_for_first_use {
                         return server.transport.clone();

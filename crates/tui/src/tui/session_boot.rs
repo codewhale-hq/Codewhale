@@ -422,7 +422,7 @@ fn named_list(names: &[&str]) -> String {
     let shown = names
         .iter()
         .take(MAX_NAMED_CHIPS)
-        .copied()
+        .map(|name| codewhale_engine::mcp::model_server_label(name))
         .collect::<Vec<_>>();
     let mut list = shown.join(", ");
     if names.len() > shown.len() {
@@ -506,7 +506,7 @@ fn named_chip_line(kind: &str, count: usize, verb: &str, names: &[&str]) -> Stri
     let chips = names
         .iter()
         .take(MAX_NAMED_CHIPS)
-        .copied()
+        .map(|name| codewhale_engine::mcp::model_server_label(name))
         .collect::<Vec<_>>();
     let extra = names.len().saturating_sub(chips.len());
     let mut line = format!("{kind}{ITEM_SEPARATOR}{count} {verb}");

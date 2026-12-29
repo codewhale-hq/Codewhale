@@ -493,7 +493,7 @@ pub fn mcp_server_instructions_runtime_message(servers: &[(String, String)]) -> 
     } else {
         let mut body = MCP_SERVER_INSTRUCTIONS_PREAMBLE.to_string();
         for (server, text) in servers {
-            let name = sanitize_mcp_server_name(server);
+            let name = sanitize_mcp_server_name(&crate::mcp::names::model_server_label(server));
             body.push_str(&format!(
                 "\n\n<mcp_server_instructions server=\"{name}\">\n{}\n</mcp_server_instructions>",
                 escape_mcp_guidance(text)
@@ -589,12 +589,13 @@ fn sanitize_mcp_summary_text(text: &str, max_chars: usize) -> String {
 
 fn mcp_server_summary_row(summary: &McpServerSummary) -> String {
     use codewhale_mcp::ModelServerStatus;
-    let name: String = sanitize_mcp_server_name(&summary.name)
+    let label = crate::mcp::names::model_server_label(&summary.name);
+    let name: String = sanitize_mcp_server_name(&label)
         .replace(": ", ":_")
         .chars()
         .take(MCP_CONFIGURED_SERVER_NAME_CHARS)
         .collect();
-    let ellipsis = if summary.name.chars().count() > MCP_CONFIGURED_SERVER_NAME_CHARS {
+    let ellipsis = if label.chars().count() > MCP_CONFIGURED_SERVER_NAME_CHARS {
         "…"
     } else {
         ""
@@ -631,9 +632,14 @@ fn mcp_server_summary_details(summary: &McpServerSummary) -> String {
             text.push_str(&description);
         }
     }
-    let ops = summary
-        .tools
-        .iter()
+    let mut tools: Vec<_> = summary.tools.iter().collect();
+    if crate::mcp::split_qualified_plugin_server_name(&summary.name)
+        == Some((crate::mcp::COMPUTER_USE_PLUGIN_NAME, "computer"))
+    {
+        tools.sort_by_key(|op| crate::mcp::names::computer_use_rank(op));
+    }
+    let ops = tools
+        .into_iter()
         .take(MCP_SERVER_SUMMARY_SAMPLE_TOOLS_LIMIT)
         .map(|tool| {
             sanitize_mcp_server_name(tool)
@@ -680,7 +686,7 @@ pub fn mcp_server_summaries_runtime_message_with_cli_hint(
             String::new()
         };
         let cli_line = if include_cli_hint {
-            "\nCLI discovery/invocation is also available via `codewhale mcp servers`, `codewhale mcp tools <server> [tool]`, and `codewhale mcp call <server> <tool> [json]`."
+            "\nUse this session's tools for live checks. The user can inspect connections in `/mcp` and plugins in `/plugin`. A separate `codewhale mcp list` process reads configuration only."
         } else {
             ""
         };
