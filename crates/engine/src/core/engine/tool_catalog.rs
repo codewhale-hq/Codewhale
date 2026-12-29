@@ -2616,7 +2616,20 @@ fn execute_tool_search_inner(
     .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
     .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
     let visible = mode_visible_catalog(catalog, mode);
-    let mut discovered = if match_kind == "regex" {
+    let wire_query = crate::mcp::names::exact_mcp_wire_query(query, match_kind == "regex");
+    let mut discovered = if let Some(target) = &wire_query {
+        visible
+            .iter()
+            .find(|tool| tool.name == *target)
+            .or_else(|| {
+                visible
+                    .iter()
+                    .find(|tool| tool.name.eq_ignore_ascii_case(target))
+            })
+            .map(|tool| tool.name.clone())
+            .into_iter()
+            .collect()
+    } else if match_kind == "regex" {
         discover_tools_with_regex(&visible, query, max_results, active_tools, cache.as_deref())?
     } else {
         discover_tools_with_bm25_like(&visible, query, max_results, active_tools, cache.as_deref())
@@ -2629,7 +2642,7 @@ fn execute_tool_search_inner(
     });
     let remaining_results = max_results.saturating_sub(discovered.len());
     let cu_search = crate::mcp::names::computer_use_search(query, match_kind == "regex");
-    let unavailable = if cu_search {
+    let unavailable = if cu_search || wire_query.is_some() {
         Vec::new()
     } else if match_kind == "regex" {
         unavailable_core_action_tools_with_regex(catalog, query, remaining_results)?
@@ -2740,9 +2753,10 @@ impl Admission {
 
     fn retry_name<'a>(self, name: &'a str, catalog: &[Tool]) -> std::borrow::Cow<'a, str> {
         match self {
-            Self::Search => {
-                crate::mcp::names::provider_alias(name).map_or_else(|| name.into(), Into::into)
+            Self::Search if name.starts_with("mcp_") => {
+                crate::client::wire::to_api_tool_name(name).into()
             }
+            Self::Search => name.into(),
             Self::ProgramLoad => crate::mcp::names::program_name_in(
                 name,
                 catalog.iter().map(|tool| tool.name.as_str()),

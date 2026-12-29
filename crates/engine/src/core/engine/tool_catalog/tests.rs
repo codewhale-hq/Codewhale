@@ -908,6 +908,46 @@ fn eager_wire_tools_never_enter_tool_search_or_activation_cache() {
 }
 
 #[test]
+fn generic_mcp_search_round_trips_provider_names_without_admitting_a_literal_collision() {
+    let canonical = "mcp_plugin-8-demo-mcp-demo_demo_ping";
+    let provider = "mcp_plugin--8--demo--mcp--demo_demo_ping";
+    let mut catalog = [
+        tool(provider),
+        tool("mcp_plugin-8-demo-mcp-demo_demo_PING"),
+        tool(canonical),
+    ];
+    for entry in &mut catalog {
+        entry.defer_loading = Some(true);
+    }
+    let retry = super::Admission::Search.readmission_reference(
+        &catalog,
+        canonical,
+        String::new(),
+        "evicted_tool_reference",
+    );
+    assert_eq!(retry["tool_name"], provider);
+    for query in [
+        json!({"query": provider}),
+        json!({"query": format!("^{provider}$"), "match": "regex"}),
+        retry["tool_search_input"].clone(),
+    ] {
+        let mut active = HashSet::new();
+        let hit = execute_tool_search_with_cache(
+            codewhale_tools::names::TOOL_SEARCH_NAME,
+            &query,
+            &catalog,
+            &mut active,
+            &mut ToolActivationCache::default(),
+        )
+        .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&hit.content).unwrap();
+        assert_eq!(result["tool_references"][0]["tool_name"], provider);
+        assert_eq!(hit.metadata.unwrap()["tool_references"], json!([canonical]));
+        assert!(active.contains(canonical) && !active.contains(provider));
+    }
+}
+
+#[test]
 fn computer_use_cold_search_explains_readiness_without_unrelated_tools() {
     let mut unrelated = tool("git_status");
     unrelated.defer_loading = Some(true);

@@ -11796,6 +11796,35 @@ fn computer_use_cold_search_requires_an_explicit_name_and_permission() {
 }
 
 #[test]
+fn cold_search_matches_only_the_authorized_server_for_an_encoded_tool() {
+    let mut config = McpConfig::default();
+    for name in ["order-api", "order--api", "order.api"] {
+        config
+            .servers
+            .insert(name.into(), stdio_server(vec!["unused".into()]));
+    }
+    let pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    for (query, kind, expected) in [
+        ("^mcp_order--api_get$", "regex", "order-api"),
+        (r"^mcp_order\-\-api_get$", "regex", "order-api"),
+        ("mcp_order--api_get", "bm25", "order-api"),
+        ("mcp_order----api_get", "bm25", "order--api"),
+        ("^mcp_order-x00002E-api_get$", "regex", "order.api"),
+    ] {
+        assert_eq!(
+            pool.configured_servers_for_search(query, kind, |_| true)
+                .unwrap(),
+            [expected]
+        );
+        assert!(
+            pool.configured_servers_for_search(query, kind, |server| server != expected)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn configured_mcp_search_matches_real_names_and_bounds_the_admitted_set() {
     let mut config = McpConfig::default();
     for index in 0..12 {

@@ -1697,27 +1697,7 @@ async fn required_connector_installed_mid_turn_is_discoverable_and_callable_next
         r#"{"query":"mcp demo_ping"}"#,
     ));
     mock.push_factory(|req| {
-        let tool_text = req
-            .messages
-            .iter()
-            .rev()
-            .flat_map(|msg| msg.content.iter().rev())
-            .find_map(|block| match block {
-                codewhale_models::ContentBlock::ToolResult { content, .. } => Some(content.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&tool_text).expect("tool search json");
-        let tool_name = parsed["tool_references"]
-            .as_array()
-            .and_then(|arr| {
-                arr.iter().find_map(|item| {
-                    let name = item.get("tool_name").and_then(Value::as_str)?;
-                    (name.contains("mcp_plugin-") && name.ends_with("demo_ping"))
-                        .then(|| name.to_string())
-                })
-            })
-            .unwrap_or_else(|| panic!("expected demo_ping reference in:\n{tool_text}"));
+        let tool_name = super::creator_loop::connector_tool_from_search(req, "demo_ping");
         canned::tool_call_turn("call-mcp-ping", &tool_name, "{}")
     });
     mock.push_turn(canned::simple_text_turn("connector called"));

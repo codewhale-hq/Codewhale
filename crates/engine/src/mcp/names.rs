@@ -145,6 +145,32 @@ pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
         .map(|op| format!("{}{op}", computer_use_prefix()))
 }
 
+pub(crate) fn exact_mcp_wire_query(query: &str, regex: bool) -> Option<String> {
+    let term = query.trim();
+    if !term.contains('-') {
+        return None;
+    }
+    let name = if regex {
+        term.strip_prefix('^')?
+            .strip_suffix('$')?
+            .replace(r"\-", "-")
+    } else {
+        term.to_owned()
+    };
+    if !name.starts_with("mcp_") || !valid_wire_name(&name) {
+        return None;
+    }
+    let canonical = crate::client::wire::from_api_tool_name(&name);
+    (canonical != name
+        && crate::client::wire::to_api_tool_name(&canonical).eq_ignore_ascii_case(&name))
+    .then_some(canonical)
+}
+
+fn valid_wire_name(name: &str) -> bool {
+    name.bytes()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+}
+
 pub(crate) fn computer_use_query(query: &str) -> bool {
     matches!(
         query.trim().to_ascii_lowercase().as_str(),
