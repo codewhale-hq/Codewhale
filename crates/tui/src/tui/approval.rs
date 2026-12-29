@@ -360,7 +360,18 @@ impl ApprovalRequest {
             Locale::En if self.category == ToolCategory::Shell => {
                 "Review the command before it runs.".to_string()
             }
-            Locale::En => self.description.clone(),
+            Locale::En => {
+                let label = crate::tui::widgets::tool_card::tool_display_label(&self.tool_name);
+                if let Cow::Owned(label) = label {
+                    self.description.replacen(
+                        &format!("MCP tool '{}'", self.tool_name),
+                        &format!("MCP tool '{label}'"),
+                        1,
+                    )
+                } else {
+                    self.description.clone()
+                }
+            }
             _ => localized_description(self.category, locale),
         }
     }
@@ -417,17 +428,34 @@ impl ApprovalRequest {
             ),
             None => parts.verb,
         };
-        (verb, parts.subject, parts.outside_workspace)
+        (
+            verb,
+            self.display_subject(parts.subject),
+            parts.outside_workspace,
+        )
+    }
+
+    fn display_subject(&self, subject: String) -> String {
+        let label = crate::tui::widgets::tool_card::tool_display_label(&self.tool_name);
+        if let Cow::Owned(label) = label
+            && subject
+                .strip_prefix("mcp ")
+                .unwrap_or(&subject)
+                .starts_with(&self.tool_name)
+        {
+            return subject.replacen(&self.tool_name, &label, 1);
+        }
+        subject
     }
 
     #[must_use]
     pub(crate) fn receipt_subject(&self) -> String {
-        receipt_subject(
+        self.display_subject(receipt_subject(
             display_tool_name(&self.tool_name, &self.params),
             &display_params(&self.tool_name, &self.params),
             &self.workspace,
             &self.summary,
-        )
+        ))
     }
 
     #[must_use]
