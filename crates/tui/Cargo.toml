@@ -192,7 +192,7 @@ codewhale-models = { path = "../models", version = "0.10.6", features = [
 cucumber = "0.23.0"
 axum.workspace = true
 wiremock = "0.6"
-tiny_http = "0.12"
+tiny_http = "0.12.2"
 rio-vt = "0.5.1"
 tar = "0.4"
 flate2 = "1.1"
