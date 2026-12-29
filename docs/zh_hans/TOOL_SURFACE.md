@@ -34,7 +34,12 @@
 
 ## 默认激活契约
 
-新回合开始时带有十四个预加载（eager）的原生名称，外加一个发现工具：默认是合成的 `tool_search`，它会加载延迟的 MCP、插件和原生工具 schema，之后可直接调用；启用代码模式（`code_mode = true`，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读门禁约束）时则是 `execute_tools`。没有预加载 `execute_tools` 的表面包括只读证据子智能体、未包含它的子智能体工具范围，以及处于权限范围内的 worker。引擎在每个回合依据最终收窄后的目录决定一次。
+新回合预加载十四个原生工具和一个发现工具。默认情况下，`tool_search` 按需加载
+MCP、插件和原生工具的参数定义，加载后即可直接调用。在 `[features]` 中设置
+`code_mode = true`，可让引擎从首次请求起就提供 `execute_tools`。
+Plan 模式下的每次嵌套调用仍须通过只读检查。只读取证子智能体、工具清单未包含
+`execute_tools` 的子智能体，以及权限范围受限的 worker 不会预加载该工具。
+引擎根据本回合最终允许的工具清单决定预加载哪些工具。
 
 1. `read`
 2. `write`
@@ -188,12 +193,12 @@ return await tools.describe(["prune_context"]) if matches else []
 报错行号从提交的程序第一行开始计算。多行字符串会保留原有的缩进，
 传给文件工具的空格也会保留。写入前请先检查字符串的内容。
 
-`execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 Python 程序，
-程序通过 `tools` 对象访问工具：`await tools.call(name, args)`、
-`await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和
-`tools.describe`，以及 `tools.load`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
-无需让每个中间结果都在对话里往返一遍。
-它在 Plan 模式下同样可用（每次嵌套调用仍经过 Plan 的只读门禁），但在 worker 的权限范围（authority envelope）内被隐藏；没有预加载 `execute_tools` 的表面改为提供 `tool_search`。
+如果工具本身支持批量操作，优先使用该功能。当下一次调用依赖中间结果时，可以选用
+`execute_tools` 运行一段 Python 程序，在其中组合调用原生、MCP 和插件工具。
+程序可以用 `tools.list`、`tools.search` 和 `tools.describe` 查找工具，用
+`tools.load` 加载参数定义，再用 `await tools.call(name, args)` 或
+`await tools.<namespace>.<op>(args)` 调用工具。遇到意外状态、拒绝、无法确认调用
+是否送达，或必须直接操作的步骤时，请停止这组调用。
 
 - **一道门禁。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
   并像直接调用一样被规划：拒绝/允许清单、准备工作
@@ -231,7 +236,14 @@ return await tools.describe(["prune_context"]) if matches else []
   同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。对延迟的这类工具，
   拒绝信息会指向 `tools.load`。
 
-直接 MCP 与其他延迟工具调用是默认路径：`tool_search` 会加载它们的 schema，之后直接调用可完整保留文本、图像、结构化内容、交互式审批和有状态会话；`execute_tools` 保持延迟，作为批处理、筛选和程序化编排的可选组合工具。当程序返回某个嵌套调用的值时，该调用返回的富内容块现在会随外层模型结果一起送达；文本和 JSON 仍受相同的边界与回执约束。设置 `code_mode = true` 会让 `execute_tools` 从第一个请求起预加载，且请求中不再携带 `tool_search`，与之前一致。该开关属于会话配置，因此提示词（prompt）前缀在一个会话内保持稳定。
+默认设置为 `[features]` 下的 `code_mode = false`。此时 `tool_search` 可以按需加载
+`execute_tools`。直接调用 MCP 工具会保留文本、图像、结构化内容、交互式审批和会话状态。
+如需图片，建议直接调用。使用 `execute_tools` 时，请返回一次调用的完整结果，
+例如 `return await tools.call(name, args)`，或在筛选文本时保留该次调用的 `image_ref`。
+程序内仅保留最近四次带图片的结果。引用已过期或同时返回多张不同图片时，系统会提示省略图片。
+纯文本模型可以使用浏览器快照或辅助功能信息。切换提供商、模型或登录账号后，请重新截图。
+文本和 JSON 仍遵循相同的大小限制和回执规则。开启代码模式后，首个请求会提供
+`execute_tools` 并省略 `tool_search`。会话内的设置保持不变，提示词前缀也保持稳定。
 
 在根会话中，直接调用和 Python 程序都可以用 `prune_context` 检查较早的消息。Plan 模式只允许检查。在允许更改的模式中，
 每个工具批次请把所有编辑合并到一次 `apply` 调用。编辑后消息编号可能改变，因此下一批编辑之前请重新检查。当前回合始终受到保护，

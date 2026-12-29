@@ -15,6 +15,25 @@ use crate::tools::large_output_router::{
 };
 use crate::tools::spec::RichToolResult;
 
+pub(super) async fn project_for_route(
+    mut rich: RichToolResult,
+    session_id: &str,
+    call_id: &str,
+    tool_name: &str,
+    has_client: bool,
+) -> RichToolResult {
+    if !has_client
+        && !rich.content_blocks.is_empty()
+        && crate::image_attach::requires_tool_image_scope(tool_name)
+    {
+        rich.content_blocks.clear();
+        rich.result
+            .content
+            .push_str("\n[Tool image withheld because no model route is available.]");
+    }
+    project(rich, session_id, call_id, tool_name).await
+}
+
 /// No plugin-supplied descriptor may cross this authority boundary. Publication
 /// failure only omits the UI image; the validated model content remains intact.
 pub(super) async fn project(
@@ -172,6 +191,23 @@ mod tests {
                 data: STANDARD.encode(bytes.into_inner()),
             }],
         )
+    }
+
+    #[tokio::test]
+    async fn unbound_mcp_and_program_images_never_reach_preview_or_model() {
+        for tool in ["mcp_generic_render", "execute_tools"] {
+            let result = project_for_route(
+                image_result(4, "image/png"),
+                "media_owner",
+                "missing-route",
+                tool,
+                false,
+            )
+            .await;
+            assert!(result.content_blocks.is_empty());
+            assert!(result.result.content.contains("withheld"));
+            assert!(result.result.metadata.unwrap().get("tool_media").is_none());
+        }
     }
 
     #[test]

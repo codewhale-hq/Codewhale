@@ -4528,39 +4528,32 @@ pub(crate) async fn apply_codewhale_owned_chatgpt_login(
 /// `/auth chatgpt-revoke`. The remote revoke is one blocking HTTP round trip
 /// per stored token under the OAuth lifecycle lock, so it runs on the blocking
 /// pool instead of the event loop. It targets the session's own config file
-/// and clears the live route afterwards so the header stops claiming OAuth.
+/// and checks the live sign-in before removing the saved credentials.
 pub(crate) async fn run_chatgpt_revoke_from_tui(app: &mut App, config: &mut Config) {
     let config_path = app.config_path.clone();
+    let mut live = config.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        codewhale_runtime::oauth::revoke_owned_login(
+        let result = codewhale_runtime::oauth::revoke_owned_login(
             codewhale_runtime::oauth::OAuthProvider::Chatgpt,
             config_path.as_deref(),
-            None,
-        )
+            Some(&mut live),
+        );
+        (result, live)
     })
     .await
     .map_err(|err| anyhow::anyhow!("ChatGPT revoke task was lost: {err}"))
-    .and_then(|result| result);
-    // Clear the live route even when remote revocation could not be confirmed;
-    // local credential removal may already have succeeded in that outcome.
-    let live_clear = config.clear_codewhale_owned_chatgpt_oauth();
-    let level = if outcome.is_err() {
-        StatusToastLevel::Error
-    } else if live_clear.is_err() {
-        StatusToastLevel::Warning
-    } else {
-        StatusToastLevel::Success
-    };
-    let message = match (outcome, live_clear) {
-        (Ok(()), Ok(())) => {
-            "Revoked Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.".to_string()
-        }
-        (Ok(()), Err(err)) => format!(
-            "ChatGPT tokens were revoked, but the live route could not be refreshed: {err:#}"
+    .and_then(|(result, live)| {
+        *config = live;
+        result
+    });
+    let (level, message) = match outcome {
+        Ok(()) => (
+            StatusToastLevel::Success,
+            "Revoked Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.".to_string(),
         ),
-        (Err(err), Ok(())) => format!("ChatGPT revoke failed: {err:#}"),
-        (Err(err), Err(live_err)) => format!(
-            "ChatGPT revoke failed: {err:#}. The live route could not be refreshed: {live_err:#}"
+        Err(err) => (
+            StatusToastLevel::Error,
+            format!("ChatGPT revoke failed: {err:#}"),
         ),
     };
     app.add_message(HistoryCell::System {

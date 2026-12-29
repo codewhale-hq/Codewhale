@@ -392,12 +392,13 @@ impl Engine {
             binding,
             delegated,
             None,
+            None,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn execute_mcp_tool_with_pool_and_cancel(
+    pub(crate) async fn execute_mcp_tool_with_pool_and_cancel(
         pool: Arc<AsyncMutex<McpPool>>,
         tx_event: &mpsc::Sender<Event>,
         name: &str,
@@ -408,6 +409,7 @@ impl Engine {
         binding: crate::mcp::McpCallBinding,
         delegated: Option<Arc<crate::mcp::DelegatedMcpRead>>,
         cancel_token: Option<&CancellationToken>,
+        session_id: Option<&str>,
     ) -> Result<RichToolResult, ToolError> {
         McpPool::authorize_call(disallowed_tools, name, &input)
             .map_err(|error| ToolError::not_available(error.to_string()))?;
@@ -423,7 +425,12 @@ impl Engine {
             )
             .await
             .map_err(|error| ToolError::permission_denied(error.to_string()))?;
-            return Ok(crate::tools::registry::mcp_result_to_bounded_rich_tool_result(result));
+            return Ok(
+                crate::tools::registry::mcp_result_to_bounded_rich_tool_result_for_session(
+                    result, session_id,
+                )
+                .await,
+            );
         }
         // A synthetic `mcp_<server>_authenticate` call runs the shared OAuth
         // login flow with the pool lock released during the browser wait, so
@@ -466,7 +473,11 @@ impl Engine {
                 let _ = (&mut task.0).await;
             }
             McpPool::filter_authenticate_result(&mut result, disallowed_tools);
-            let mut rich = crate::tools::registry::mcp_result_to_bounded_rich_tool_result(result);
+            let mut rich =
+                crate::tools::registry::mcp_result_to_bounded_rich_tool_result_for_session(
+                    result, session_id,
+                )
+                .await;
             if rich.result.success {
                 rich.result.metadata = Some(serde_json::json!({ "mcp_catalog_changed": true }));
             }
@@ -511,9 +522,12 @@ impl Engine {
             return Err(ToolError::execution_failed(error));
         }
         match result {
-            Ok(result) => {
-                Ok(crate::tools::registry::mcp_result_to_bounded_rich_tool_result(result))
-            }
+            Ok(result) => Ok(
+                crate::tools::registry::mcp_result_to_bounded_rich_tool_result_for_session(
+                    result, session_id,
+                )
+                .await,
+            ),
             Err(error) if error.is::<crate::mcp::McpSignInChanged>() => {
                 Err(ToolError::permission_denied(error.to_string()))
             }
@@ -909,6 +923,10 @@ impl Engine {
                             .as_ref()
                             .and_then(|_| registry?.delegated_mcp_read(&tool_name)),
                         cancel_token.as_ref(),
+                        context_override
+                            .as_ref()
+                            .or_else(|| registry.map(|registry| registry.context()))
+                            .map(|c| c.state_namespace.as_str()),
                     )
                     .await
                 } else {

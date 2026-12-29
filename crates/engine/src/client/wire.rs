@@ -320,6 +320,10 @@ impl SseLineDecoder {
 }
 
 pub fn to_api_tool_name(name: &str) -> String {
+    crate::mcp::names::provider_alias(name).unwrap_or_else(|| encode_delimited_tool_name(name))
+}
+
+fn encode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -381,8 +385,11 @@ fn decode_delimited_tool_name(name: &str) -> String {
 }
 
 pub fn from_api_tool_name(name: &str) -> String {
+    if let Some(target) = crate::mcp::names::resolve_provider_alias(name) {
+        return target;
+    }
     let exact = decode_delimited_tool_name(name);
-    if to_api_tool_name(&exact) == name {
+    if encode_delimited_tool_name(&exact) == name {
         return exact;
     }
     decode_bare_hex_escapes(&exact)
@@ -840,6 +847,11 @@ mod tests {
             "a-x00002E-b",
             "mcp__srv__tool.name",
             "mcp__srv__tool-x00002E-name",
+            "computer_use-browser",
+            "computer_use--browser",
+            "computer_use_browser",
+            "computer_use.browser",
+            "mcp_computer_use_browser",
         ];
         let mut seen = std::collections::HashMap::new();
         for name in names {
@@ -854,6 +866,26 @@ mod tests {
                 panic!("{previous} and {name} both encode to {encoded}");
             }
             assert_eq!(from_api_tool_name(&encoded), name, "round trip of {name}");
+        }
+    }
+
+    #[test]
+    fn computer_use_wire_names_are_short_reversible_and_distinct_from_literal_names() {
+        for action in [
+            "browser",
+            "screenshot",
+            "open_application",
+            "x00002E",
+            "get_app_state",
+        ] {
+            let name = format!("{}{action}", crate::mcp::names::computer_use_prefix());
+            let old = name.replace('-', "--");
+            let readable = format!("computer_use-{action}");
+            assert_eq!(to_api_tool_name(&name), readable);
+            assert_eq!(from_api_tool_name(&readable), name);
+            assert_eq!(from_api_tool_name(&old), name);
+            assert_ne!(to_api_tool_name(&readable), readable);
+            assert_eq!(from_api_tool_name(&to_api_tool_name(&readable)), readable);
         }
     }
 

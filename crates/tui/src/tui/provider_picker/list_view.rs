@@ -166,7 +166,7 @@ impl ProviderPickerView {
         if row.provider == ProviderKind::Custom && !row.is_configured {
             return Some(MessageId::ModelPickerActionSetUp);
         }
-        if row.provider == ProviderKind::OpenaiCodex && !self.selected_has_key() {
+        if row.provider == ProviderKind::OpenaiCodex && !self.chatgpt_signed_in() {
             return Some(MessageId::ProviderRowSignIn);
         }
         if self.selected_identity().is_none() || !self.selected_route_allows_setup() {
@@ -174,6 +174,8 @@ impl ProviderPickerView {
         }
         Some(if usable {
             MessageId::PickerActionModels
+        } else if self.chatgpt_signed_in() {
+            MessageId::ProviderExternalActionChoose
         } else if self.selected_credential_rejected() {
             MessageId::ProviderActionChangeKey
         } else if self.offers_subscription_choice() {
@@ -214,18 +216,22 @@ impl ProviderPickerView {
                 plain_key(KeyCode::Char('M')),
             );
         }
-        if on_provider
-            && !self.searching()
-            && self.rows[self.selected_idx].credential_state == CredentialState::Saved
-        {
-            let words = if self.selected_provider() == ProviderKind::OpenaiCodex
-                && self.selected_has_key()
+        if on_provider && !self.searching() {
+            if self.chatgpt_signed_in() {
+                push(
+                    "R",
+                    MessageId::ProviderActionSwitchAccount,
+                    plain_key(KeyCode::Char('R')),
+                );
+            } else if self.selected_provider() != ProviderKind::OpenaiCodex
+                && self.rows[self.selected_idx].credential_state == CredentialState::Saved
             {
-                MessageId::ProviderActionSwitchAccount
-            } else {
-                MessageId::ProviderActionChangeKey
-            };
-            push("R", words, plain_key(KeyCode::Char('R')));
+                push(
+                    "R",
+                    MessageId::ProviderActionChangeKey,
+                    plain_key(KeyCode::Char('R')),
+                );
+            }
         }
         if on_provider || !self.searching() {
             push(
@@ -266,28 +272,21 @@ impl ProviderPickerView {
             on_provider && !self.rows[self.selected_idx].is_custom_placeholder(),
             'r',
             "R",
-            words(
-                if self.selected_provider() == ProviderKind::OpenaiCodex && self.selected_has_key()
-                {
-                    MessageId::ProviderActionSwitchAccount
-                } else {
-                    MessageId::ProviderKeysKey
-                },
-            ),
+            words(if self.chatgpt_signed_in() {
+                MessageId::ProviderActionSwitchAccount
+            } else if self.selected_provider() == ProviderKind::OpenaiCodex {
+                MessageId::ProviderRowSignIn
+            } else {
+                MessageId::ProviderKeysKey
+            }),
         );
         letter(
-            on_provider && provider_supports_external_consent(self.selected_provider()),
+            on_provider
+                && self.selected_provider() != ProviderKind::OpenaiCodex
+                && provider_supports_external_consent(self.selected_provider()),
             'e',
             "E",
-            words(if self.selected_provider() == ProviderKind::OpenaiCodex {
-                if self.selected_has_key() {
-                    MessageId::ProviderActionSwitchAccount
-                } else {
-                    MessageId::ProviderRowSignIn
-                }
-            } else {
-                MessageId::ProviderExternalActionChoices
-            }),
+            words(MessageId::ProviderExternalActionChoices),
         );
         letter(
             on_provider

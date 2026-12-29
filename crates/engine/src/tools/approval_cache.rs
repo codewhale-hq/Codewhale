@@ -368,6 +368,11 @@ pub(crate) fn computer_use_screen_capture(tool_name: &str, input: &Value) -> boo
             || (tool_name.ends_with("_browser")
                 && input.get("action").and_then(Value::as_str).map(str::trim)
                     == Some("screenshot"))
+            || (tool_name.ends_with("_open_application")
+                && input
+                    .pointer("/observe/include_screenshot")
+                    .and_then(Value::as_bool)
+                    == Some(true))
             || (tool_name.ends_with("_get_app_state")
                 && input.get("include_screenshot").and_then(Value::as_bool) == Some(true)))
 }
@@ -1590,6 +1595,10 @@ mod tests {
             ("zoom", json!({"region":[0,0,30,40]})),
             ("browser", json!({"action":"screenshot"})),
             ("get_app_state", json!({"include_screenshot":true})),
+            (
+                "open_application",
+                json!({"observe":{"include_screenshot":true}}),
+            ),
         ] {
             let name = format!("mcp_codewhale-cu_{tool}");
             assert!(computer_use_screen_capture(&name, &args), "{tool}");
@@ -1611,6 +1620,10 @@ mod tests {
         }
         for (tool, args) in [
             ("get_app_state", json!({"include_screenshot":false})),
+            (
+                "open_application",
+                json!({"observe":{"include_screenshot":false}}),
+            ),
             ("browser", json!({"action":"open"})),
             ("ui_live_frame", json!({})),
         ] {

@@ -632,6 +632,22 @@ The CLI also exposes helper tools when MCP is enabled:
 - `mcp_read_resource` / `read_mcp_resource` (aliases)
 - `mcp_get_prompt`
 
+## Images and binary results
+
+By default, `tool_search` loads the schema for a direct MCP call. The model
+receives a validated image separately from the text on compatible routes.
+For the optional Python workflow, see [returning a tool image](TOOL_SURFACE.md#code-mode-execute_tools).
+
+When possible, Codewhale saves audio and embedded binary resources from a
+successful call under `sessions/<session-id>/mcp-media/` in Codewhale home.
+Each result can save up to eight items totaling 8 MiB. The text receipt gives
+the local path or explains why the file could not be saved. A nested call
+may save a file even if the program returns only a summary. These files stay
+with the session and are excluded from automatic model retrieval.
+
+Stopping a call retires its connection. If a remote action had already
+started, check the outcome before retrying it.
+
 ## Minimal Example
 
 ```json

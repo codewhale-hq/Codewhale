@@ -1767,13 +1767,27 @@ fn discover_tools_with_bm25_like(
     active_tools: &HashSet<String>,
     cache: Option<&ToolActivationCache>,
 ) -> Vec<String> {
-    discover_tools_with_bm25_like_in(
-        catalog
-            .iter()
-            .filter(|tool| !is_eager_wire_tool(tool, active_tools, cache)),
-        query,
-        max_results,
-    )
+    let available = catalog
+        .iter()
+        .filter(|tool| !is_eager_wire_tool(tool, active_tools, cache));
+    if crate::mcp::names::computer_use_query(query) {
+        let mut results = available
+            .clone()
+            .filter_map(|tool| {
+                let op = crate::mcp::computer_use_operation(&tool.name)?;
+                Some((crate::mcp::names::computer_use_rank(op), tool.name.as_str()))
+            })
+            .collect::<Vec<_>>();
+        if !results.is_empty() {
+            results.sort_unstable();
+            return results
+                .into_iter()
+                .take(max_results)
+                .map(|(_, name)| name.to_owned())
+                .collect();
+        }
+    }
+    discover_tools_with_bm25_like_in(available, query, max_results)
 }
 
 pub(crate) fn suggest_tools_for_codemode(
@@ -2621,7 +2635,7 @@ fn execute_tool_search_inner(
             .filter_map(|name| visible.iter().find(|tool| tool.name == name))
             .map(|tool| {
                 let mut detail = discovery::describe(tool, registry, Some(mode));
-                detail["name"] = json!(tool.name);
+                detail["name"] = json!(crate::client::wire::to_api_tool_name(&tool.name));
                 detail["purpose"] = json!(summarize_tool_description(&tool.description));
                 detail
             })
@@ -2735,7 +2749,7 @@ fn admit_deferred_tools(
 
     let references = discovered
         .iter()
-        .map(|name| json!({"type": "tool_reference", "tool_name": name}))
+        .map(|name| json!({"type": "tool_reference", "tool_name": crate::client::wire::to_api_tool_name(name)}))
         .collect::<Vec<_>>();
     unavailable_references.extend(cache_rejected.iter().map(|name| {
         json!({
@@ -2763,6 +2777,13 @@ fn admit_deferred_tools(
     });
     if let Some(toolbox) = toolbox {
         payload["toolbox"] = toolbox.clone();
+        if let Some(active) = payload["toolbox"]["active_deferred_tools"].as_array_mut() {
+            for item in active {
+                if let Some(name) = item.as_str() {
+                    *item = json!(crate::client::wire::to_api_tool_name(name));
+                }
+            }
+        }
         metadata["toolbox"] = toolbox;
     }
     if !evicted.is_empty() {
@@ -2836,7 +2857,12 @@ pub(super) fn load_tools_for_program(
         deferred,
         unavailable,
     )?;
-    payload["already_available"] = json!(already_available);
+    payload["already_available"] = json!(
+        already_available
+            .iter()
+            .map(|name| crate::client::wire::to_api_tool_name(name))
+            .collect::<Vec<_>>()
+    );
     metadata["already_available"] = json!(already_available);
     Ok(admission_result(&payload, metadata))
 }
@@ -3262,10 +3288,7 @@ pub(super) fn describe_tools_in_session(
         } => {
             let mut scoped = scoped(namespace);
             let cu = !regex
-                && matches!(
-                    query.trim().to_ascii_lowercase().as_str(),
-                    "cu" | "computer use" | "computer_use" | "computer-use"
-                )
+                && crate::mcp::names::computer_use_query(&query)
                 && scoped
                     .iter()
                     .any(|tool| crate::mcp::computer_use_operation(&tool.name).is_some());
@@ -3390,6 +3413,39 @@ pub fn prepare_tools_for_strict_mode(tools: &mut [Tool]) -> bool {
 #[cfg(test)]
 #[path = "tool_catalog/tests.rs"]
 mod synthetic_name_tests;
+
+#[cfg(test)]
+#[test]
+fn computer_use_discovery_matches_offered_schema_names_and_keeps_internal_routes() {
+    let prefix = crate::mcp::names::computer_use_prefix();
+    let catalog:Vec<Tool>=["click","browser","list_apps","request_access","get_app_state"].into_iter().map(|op|{
+        serde_json::from_value(json!({"type":"function","name":format!("{prefix}{op}"), "description":"Use an app","defer_loading":true,"input_schema":{"type":"object"}})).unwrap()
+    }).collect();
+    for query in ["CU", "computer use", "computer_use", "Computer-Use"] {
+        let mut active = HashSet::new();
+        let result = execute_tool_search(
+            TOOL_SEARCH_NAME,
+            &json!({"query":query,"max_results":4}),
+            &catalog,
+            &mut active,
+        )
+        .unwrap();
+        let data: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(
+            data["tool_references"][0]["tool_name"],
+            "computer_use-request_access"
+        );
+        assert_eq!(data["details"][3]["name"], "computer_use-browser");
+        assert!(active.contains(&format!("{prefix}browser")));
+        assert!(
+            result.metadata.unwrap()["tool_references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|n| active.contains(n.as_str().unwrap()))
+        );
+    }
+}
 
 #[cfg(test)]
 #[test]

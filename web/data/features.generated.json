@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "bb2c56c1220cf98e3505c2904f665635e07edc62b25fd4dc297c420eb777360e"
+    "sha256": "cffd050fcf38db5ab3026aefba5f7367d27c3cf9ca90babf6339a4acbf02f5b9"
   },
   "features": [
     {
@@ -237,8 +237,8 @@
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "Python programs call tools under normal permissions. MCP calls check the approved sign-in before they run.",
-      "status": "experimental",
+      "summary": "By default, tool_search loads MCP schemas for direct calls. Use execute_tools for optional batching in Python.",
+      "status": "flagged",
       "surfaces": {
         "tui": "stable"
       },
@@ -906,7 +906,7 @@
     {
       "id": "computer-use",
       "name": "Computer Use",
-      "summary": "Open /plugin to install and review Computer Use, check for updates or turn it off. The native Mac helper manages system permissions.",
+      "summary": "Computer Use starts off. Open /plugin to review access before enabling it, check for updates or turn it off.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1503,7 +1503,7 @@
     {
       "id": "chatgpt-plan-sign-in",
       "name": "Sign in with ChatGPT",
-      "summary": "Use /connect openai-codex to sign in with OAuth. The Runtime API reports whether ChatGPT confirmed sign-out.",
+      "summary": "Use /connect openai-codex to sign in, use your current ChatGPT account, switch accounts, reauthorize or sign out.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

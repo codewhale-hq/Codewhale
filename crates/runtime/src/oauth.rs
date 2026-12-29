@@ -904,6 +904,17 @@ pub enum ChatgptLoginMode {
     ReauthorizeCurrent,
 }
 
+impl ChatgptLoginMode {
+    fn selected_registration(self, config: &Config) -> Result<Option<ChatgptRegistration>> {
+        match self {
+            Self::FreshAccount => Ok(None),
+            Self::ReauthorizeCurrent => official_chatgpt_registration(config)
+                .map(Some)
+                .context("Cannot reauthorize without a saved ChatGPT sign-in. Run `codewhale auth chatgpt` to sign in."),
+        }
+    }
+}
+
 /// Sign in using the caller's actual config. ChatGPT starts a fresh account
 /// login by default unless `ChatgptLoginMode::ReauthorizeCurrent` is requested.
 pub async fn login_with_config(
@@ -926,7 +937,7 @@ pub async fn login_with_config_mode(
             pkce_login(provider).await
         };
     }
-    let selected = official_chatgpt_registration(config).ok();
+    let selected = mode.selected_registration(config)?;
     let inputs = oauth_provider_params(provider).resolve_inputs();
     anyhow::ensure!(
         inputs.issuer == CHATGPT_OAUTH_ISSUER,
@@ -934,7 +945,7 @@ pub async fn login_with_config_mode(
     );
     let mut challenge = oauth_challenge_writer()?;
     tokio::task::spawn_blocking(move || {
-        pkce_login_with_selected(provider, &inputs, selected, mode, challenge.as_mut())
+        pkce_login_with_selected(provider, &inputs, selected, challenge.as_mut())
     })
     .await
     .context("ChatGPT PKCE login worker failed")?
@@ -1692,24 +1703,10 @@ pub async fn pkce_login(provider: OAuthProvider) -> Result<PendingOAuthLogin> {
     let display_name = params.display_name;
     let mut challenge = oauth_challenge_writer()?;
     tokio::task::spawn_blocking(move || {
-        pkce_login_with_selected(
-            provider,
-            &inputs,
-            None,
-            ChatgptLoginMode::FreshAccount,
-            challenge.as_mut(),
-        )
+        pkce_login_with_selected(provider, &inputs, None, challenge.as_mut())
     })
     .await
     .with_context(|| format!("{display_name} PKCE login worker failed"))?
-}
-
-fn effective_chatgpt_login_mode(mode: ChatgptLoginMode) -> ChatgptLoginMode {
-    if std::env::var("CODEWHALE_CHATGPT_NEW_ACCOUNT").is_ok_and(|value| value == "1") {
-        ChatgptLoginMode::FreshAccount
-    } else {
-        mode
-    }
 }
 
 fn apply_chatgpt_host_to_authorize_url(authorize_url: &str, host: &ChatgptHost) -> Result<String> {
@@ -1731,30 +1728,25 @@ fn pkce_login_with_selected(
     provider: OAuthProvider,
     inputs: &ResolvedOAuthInputs,
     selected: Option<ChatgptRegistration>,
-    mode: ChatgptLoginMode,
     challenge: &mut dyn std::io::Write,
 ) -> Result<PendingOAuthLogin> {
     let params = oauth_provider_params(provider);
     let display_name = params.display_name;
-    let effective_mode = effective_chatgpt_login_mode(mode);
-    let mut host = if provider == OAuthProvider::Chatgpt {
-        Some(prepare_chatgpt_host_for_mode(effective_mode)?)
+    let mode = if selected.is_some() {
+        ChatgptLoginMode::ReauthorizeCurrent
+    } else {
+        ChatgptLoginMode::FreshAccount
+    };
+    let host = if provider == OAuthProvider::Chatgpt {
+        Some(prepare_chatgpt_host(selected)?)
     } else {
         None
     };
-    if let Some(host) = &mut host {
-        if effective_mode == ChatgptLoginMode::ReauthorizeCurrent
-            && let Some(mut selected) = selected
-        {
-            selected.host_id = host.host_id.clone();
-            host.registration = Some(selected);
-        }
-        if let Some(registration) = &host.registration {
-            anyhow::ensure!(
-                registration.issuer == inputs.issuer,
-                "Saved ChatGPT registration belongs to a different issuer; credentials were not replaced"
-            );
-        }
+    if let Some(registration) = host.as_ref().and_then(|host| host.registration.as_ref()) {
+        anyhow::ensure!(
+            registration.issuer == inputs.issuer,
+            "Saved ChatGPT registration belongs to a different issuer; credentials were not replaced"
+        );
     }
     let mut inputs = inputs.clone();
     if let Some(host) = &host {
@@ -1770,11 +1762,7 @@ fn pkce_login_with_selected(
     }
     writeln!(challenge, "{display_name} sign-in (PKCE)")?;
     writeln!(challenge, "  Open:  {}", request.authorize_url)?;
-    writeln!(
-        challenge,
-        "{}",
-        account_choice_hint(display_name, effective_mode)
-    )?;
+    writeln!(challenge, "{}", account_choice_hint(display_name, mode))?;
     writeln!(
         challenge,
         "Waiting for the browser callback… (Ctrl+C to abort)"
@@ -1930,24 +1918,27 @@ fn validate_chatgpt_host(host: &ChatgptHost) -> Result<()> {
     Ok(())
 }
 
-fn prepare_chatgpt_host_for_mode(mode: ChatgptLoginMode) -> Result<ChatgptHost> {
+fn prepare_chatgpt_host(selected: Option<ChatgptRegistration>) -> Result<ChatgptHost> {
     codewhale_config::with_xai_oauth_lifecycle_lock(|store| {
         let name = codewhale_config::CHATGPT_HOST_FILE_NAME;
         let mut host: ChatgptHost = match store.read_to_string(name)? {
             Some(raw) => {
                 serde_json::from_str(&raw).context("Saved ChatGPT host metadata is invalid")?
             }
-            None => ChatgptHost {
-                host_id: format!("urn:uuid:{}", uuid::Uuid::new_v4()),
-                registration: None,
-            },
+            None => {
+                let host = ChatgptHost {
+                    host_id: format!("urn:uuid:{}", uuid::Uuid::new_v4()),
+                    registration: None,
+                };
+                store.write(name, &serde_json::to_vec(&host)?, true)?;
+                host
+            }
         };
         validate_chatgpt_host(&host)?;
-        // Persist before opening a browser, including after a cancelled first login.
-        store.write(name, &serde_json::to_vec(&host)?, true)?;
-        if effective_chatgpt_login_mode(mode) == ChatgptLoginMode::FreshAccount {
-            host.registration = None;
-        }
+        host.registration = selected.map(|mut registration| {
+            registration.host_id.clone_from(&host.host_id);
+            registration
+        });
         Ok(host)
     })
 }
@@ -3685,6 +3676,18 @@ fn revoke_owned_login_locked_with(
             .and_then(|provider| provider.get("oauth_credential_generation"))
             .and_then(toml_edit::Item::as_str)
             .map(ToOwned::to_owned);
+        if provider == OAuthProvider::Chatgpt
+            && let Some(config) = live_config.as_deref()
+            && let Ok(identity) = config.builtin_provider_identity(provider.api())
+        {
+            let expected = config
+                .provider_config_for(&identity)
+                .and_then(|entry| entry.oauth_credential_generation.as_deref());
+            anyhow::ensure!(
+                previous.as_deref() == expected,
+                "The saved ChatGPT sign-in changed. Sign-out canceled. Restart Codewhale to review the current account."
+            );
+        }
         codewhale_config::unset_config_document_value(
             document,
             &["providers", key_inside, "oauth_credential_generation"],
@@ -4455,6 +4458,9 @@ pub fn install_test_chatgpt_registration_for(
     config.mark_codewhale_owned_chatgpt_oauth(generation)?;
     Ok("siwc-test-access".to_string())
 }
+
+#[cfg(test)]
+mod chatgpt_login_tests;
 
 #[cfg(test)]
 mod tests {
@@ -7780,87 +7786,6 @@ consent_version = 1
             1,
             "one captured remote revoke"
         );
-    }
-
-    #[test]
-    fn fresh_account_preparation_keeps_existing_chatgpt_sign_in_until_activation() {
-        let _lock = crate::test_support::lock_test_env();
-        let home = tempfile::tempdir().expect("temp home");
-        let root = home.path().canonicalize().expect("canonical home");
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
-        let mut config = Config::default();
-        install_test_chatgpt_registration(&mut config).expect("seed owned sign-in");
-        let before = official_chatgpt_registration(&config).expect("registration before");
-        assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
-        let fresh = prepare_chatgpt_host_for_mode(ChatgptLoginMode::FreshAccount)
-            .expect("fresh host metadata");
-        assert_eq!(fresh.registration, None);
-        assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
-        let after = official_chatgpt_registration(&config).expect("registration after");
-        assert_eq!(after.subject, before.subject);
-        assert_eq!(after.client_id, before.client_id);
-    }
-
-    #[test]
-    fn chatgpt_login_mode_fresh_account_omits_login_hint_and_reauth_pins_registration() {
-        let _lock = crate::test_support::lock_test_env();
-        let home = tempfile::tempdir().expect("temp home");
-        let root = home.path().canonicalize().expect("canonical home");
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
-
-        let initial_host =
-            prepare_chatgpt_host_for_mode(ChatgptLoginMode::FreshAccount).expect("initial host");
-        assert_eq!(initial_host.registration, None);
-        let host_id = initial_host.host_id.clone();
-
-        let saved_reg = ChatgptRegistration {
-            issuer: CHATGPT_OAUTH_ISSUER.to_string(),
-            client_id: "oaiapp_saved_client".to_string(),
-            subject: "sub-old".to_string(),
-            email: Some("old@example.com".to_string()),
-            host_id: host_id.clone(),
-        };
-        codewhale_config::with_xai_oauth_lifecycle_lock(|store| {
-            let bytes = serde_json::to_vec(&ChatgptHost {
-                host_id: host_id.clone(),
-                registration: Some(saved_reg.clone()),
-            })?;
-            store.write(codewhale_config::CHATGPT_HOST_FILE_NAME, &bytes, true)
-        })
-        .expect("persist saved registration");
-
-        let fresh_host =
-            prepare_chatgpt_host_for_mode(ChatgptLoginMode::FreshAccount).expect("fresh host");
-        assert_eq!(fresh_host.host_id, host_id);
-        assert_eq!(fresh_host.registration, None);
-        let fresh_url = apply_chatgpt_host_to_authorize_url(
-            "https://auth.openai.com/oauth/authorize",
-            &fresh_host,
-        )
-        .expect("fresh authorize url");
-        assert!(fresh_url.contains("ext_agent_host_id="), "{fresh_url}");
-        assert!(!fresh_url.contains("login_hint="), "{fresh_url}");
-
-        let reauth_host = prepare_chatgpt_host_for_mode(ChatgptLoginMode::ReauthorizeCurrent)
-            .expect("reauth host");
-        assert_eq!(reauth_host.host_id, host_id);
-        assert_eq!(reauth_host.registration.as_ref(), Some(&saved_reg));
-        let reauth_url = apply_chatgpt_host_to_authorize_url(
-            "https://auth.openai.com/oauth/authorize",
-            &reauth_host,
-        )
-        .expect("reauth authorize url");
-        assert!(reauth_url.contains("ext_agent_host_id="), "{reauth_url}");
-        assert!(
-            reauth_url.contains("login_hint=old%40example.com"),
-            "{reauth_url}"
-        );
-
-        let _override = crate::test_support::EnvVarGuard::set("CODEWHALE_CHATGPT_NEW_ACCOUNT", "1");
-        let overridden_host = prepare_chatgpt_host_for_mode(ChatgptLoginMode::ReauthorizeCurrent)
-            .expect("overridden host");
-        assert_eq!(overridden_host.host_id, host_id);
-        assert_eq!(overridden_host.registration, None);
     }
 
     #[test]

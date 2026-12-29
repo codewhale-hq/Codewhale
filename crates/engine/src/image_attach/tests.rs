@@ -1118,6 +1118,7 @@ fn approved_screen_pixels_stay_on_the_original_route() {
         "deepseek",
         "https://api.deepseek.com/",
         "deepseek-flash",
+        Some("account-a"),
     );
     for (provider, endpoint, model, allowed) in [
         (
@@ -1141,7 +1142,7 @@ fn approved_screen_pixels_stay_on_the_original_route() {
         ),
     ] {
         let mut outbound = original.clone();
-        project_screen_images(&mut outbound, provider, endpoint, model);
+        project_screen_images(&mut outbound, provider, endpoint, model, Some("account-a"));
         let ContentBlock::ToolResult {
             content_blocks: Some(images),
             ..
@@ -1155,5 +1156,42 @@ fn approved_screen_pixels_stay_on_the_original_route() {
             outbound[0].content[1],
             ContentBlock::ImageUrl { .. }
         ));
+    }
+
+    for account in [None, Some("account-b")] {
+        let mut changed = original.clone();
+        project_screen_images(
+            &mut changed,
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            account,
+        );
+        assert!(
+            matches!(&changed[1].content[0], ContentBlock::ToolResult {content_blocks:Some(images), content,..} if images.is_empty() && content.contains("withheld"))
+        );
+    }
+}
+
+#[test]
+fn legacy_screen_results_without_a_route_are_withheld() {
+    for (name, withheld) in [
+        ("mcp_app_open_application", true),
+        ("execute_tools", true),
+        ("read", false),
+    ] {
+        let mut messages = image_blocks_fixture();
+        messages[0].content.push(ContentBlock::ToolUse {
+            execution_id: None,
+            id: "call_1".to_owned(),
+            name: name.to_owned(),
+            input: serde_json::json!({"observe":{"include_screenshot":true}}),
+            caller: None,
+            thought_signature: None,
+        });
+        project_screen_images(&mut messages, "p", "https://local", "m", None);
+        assert!(
+            matches!(&messages[1].content[0], ContentBlock::ToolResult {content_blocks:Some(images),..} if images.is_empty()==withheld)
+        );
     }
 }

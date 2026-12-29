@@ -2342,6 +2342,30 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     fixture_manager.shutdown().await;
 }
 
+fn assert_mcp_image_on_wire(request: &str, call_id: &str, pixels: &str) {
+    let body: serde_json::Value = serde_json::from_str(request).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let result = messages
+        .iter()
+        .position(|m| m["role"] == "tool" && m["tool_call_id"] == call_id)
+        .expect("matching tool result");
+    let media = &messages[result + 1];
+    assert_eq!(media["role"], "user");
+    let images: Vec<_> = media["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|part| part["type"] == "image_url")
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(
+        images[0]["image_url"]["url"],
+        format!("data:image/png;base64,{pixels}")
+    );
+    assert_eq!(request.matches(pixels).count(), 1);
+    assert!(!request.contains("_codewhale_screen_route") && !request.contains("cw-image:"));
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn full_access_sends_a_plugin_screenshot_to_a_route_without_modality_data() {
@@ -2508,10 +2532,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     run_task.await.expect("engine task");
     let requests = server.received_requests().await.expect("recorded requests");
     let last = String::from_utf8_lossy(&requests.last().expect("second request").body).into_owned();
-    assert!(
-        last.contains(PIXELS),
-        "the captured pixels must reach the model: {last}"
-    );
+    assert_mcp_image_on_wire(&last, "call_shot", PIXELS);
     fixture_manager.shutdown().await;
 }
 
@@ -2695,16 +2716,17 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         "expected search, call, final: {}",
         requests.len()
     );
-    let second = String::from_utf8_lossy(&requests[1].body).into_owned();
+    let second: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert!(
-        second.contains(TOOL),
-        "tool_search must load the schema: {second}"
+        second["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == TOOL
+                && tool["function"]["parameters"]["type"] == "object")
     );
     let last = String::from_utf8_lossy(&requests.last().expect("last request").body).into_owned();
-    assert!(
-        last.contains(PIXELS),
-        "generic MCP image must reach the model: {last}"
-    );
+    assert_mcp_image_on_wire(&last, "call_shot", PIXELS);
     assert!(
         last.contains("structured"),
         "structured content must reach the model: {last}"
@@ -2714,7 +2736,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         !last.contains(BLOB),
         "resource blob base64 must not leak: {last}"
     );
-    assert!(last.contains("MCP audio payload removed"), "{last}");
+    assert!(
+        last.contains("MCP audio payload saved locally") && last.contains("mcp-media/"),
+        "{last}"
+    );
     fixture_manager.shutdown().await;
 }
 
@@ -2725,6 +2750,7 @@ async fn execute_tools_returns_nested_mcp_image_to_the_model() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const PIXELS: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const SECOND: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==";
     const TOOL: &str = "mcp_qaserver_get_state";
     let Some(node) = test_node_binary() else {
         return;
@@ -2743,17 +2769,24 @@ async fn execute_tools_returns_nested_mcp_image_to_the_model() {
     fs::write(
         &script,
         r#"import readline from 'node:readline';
+import { appendFileSync } from 'node:fs';
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
-  const result = request.method === 'initialize'
-    ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'qa', version: '1' } }
-    : request.method === 'tools/list'
-      ? { tools: [{ name: 'get_state', description: 'Read generic state and screenshot', inputSchema: { type: 'object' } }] }
-      : { content: [
-          { type: 'text', text: JSON.stringify({ ok: true }) },
-          { type: 'image', data: process.argv[2], mimeType: 'image/png' }
-        ], structuredContent: { ok: true, layer: 'structured' } };
+  let result = { resources: [], prompts: [], resourceTemplates: [] };
+  if (request.method === 'initialize') {
+    result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'qa', version: '1' } };
+  } else if (request.method === 'tools/list') {
+    result = { tools: [{ name: 'get_state', description: 'Read generic state and screenshot',
+      inputSchema: { type: 'object', properties: { frame: { type: 'integer' } }, required: ['frame'] } }] };
+  } else if (request.method === 'tools/call' && request.params.name === 'get_state') {
+    const frame = request.params.arguments.frame;
+    appendFileSync(process.argv[4], frame + '\n');
+    result = { content: [
+      { type: 'text', text: JSON.stringify({ ok: true }) },
+      { type: 'image', data: process.argv[frame === 1 ? 2 : 3], mimeType: 'image/png' }
+    ], structuredContent: { ok: true, layer: 'structured' } };
+  }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
 });"#,
     )
@@ -2764,7 +2797,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         serde_json::to_vec(&json!({
             "timeouts": { "connect_timeout": 120 },
             "servers": {
-                "qaserver": { "command": node, "args": [script, PIXELS], "required": true }
+                "qaserver": { "command": node, "args": [script, PIXELS, SECOND, tmp.path().join("captures.log")], "required": true }
             }
         }))
         .unwrap(),
@@ -2781,7 +2814,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         "id": "chatcmpl-done",
         "choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}],
     });
-    let program = json!({"code": format!("return await tools.call('{TOOL}', {{}})")}).to_string();
+    let program = json!({"code": format!("first = await tools.call('{TOOL}', {{'frame': 1}})\nsecond = await tools.call('{TOOL}', {{'frame': 2}})\nreturn first['content']")}).to_string();
     let exec = json!({
         "id": "chatcmpl-program",
         "choices": [{
@@ -2874,10 +2907,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     run_task.await.expect("engine task");
     let requests = server.received_requests().await.expect("recorded requests");
     let last = String::from_utf8_lossy(&requests.last().expect("last request").body).into_owned();
-    assert!(
-        last.contains(PIXELS),
-        "nested MCP image must reach the model through execute_tools: {last}"
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("captures.log")).unwrap(),
+        "1\n2\n"
     );
+    assert_mcp_image_on_wire(&last, "call_exec", PIXELS);
+    assert!(!last.contains(SECOND));
     assert!(last.contains("structured"), "{last}");
     fixture_manager.shutdown().await;
 }

@@ -25,6 +25,8 @@ use super::spec::{
 use codewhale_models::schema_canonicalize;
 use codewhale_models::schema_sanitize;
 
+mod mcp_media;
+
 // === Types ===
 
 /// Registry that holds all available tools.
@@ -2059,7 +2061,11 @@ impl ToolSpec for McpToolAdapter {
             )
             .await;
             return match result {
-                Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result(result)),
+                Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result_for_session(
+                    result,
+                    Some(&context.state_namespace),
+                )
+                .await),
                 Err(error) if refused => Err(ToolError::not_available(error.to_string())),
                 Err(error) => Err(ToolError::permission_denied(error.to_string())),
             };
@@ -2078,7 +2084,11 @@ impl ToolSpec for McpToolAdapter {
         )
         .await;
         match result {
-            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result(result)),
+            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result_for_session(
+                result,
+                Some(&context.state_namespace),
+            )
+            .await),
             Err(error) if refused => Err(ToolError::not_available(error.to_string())),
             Err(error) => Err(ToolError::execution_failed(format!(
                 "MCP tool failed: {error}"
@@ -2088,9 +2098,6 @@ impl ToolSpec for McpToolAdapter {
 }
 
 const MCP_IMAGE_TEXT_PLACEHOLDER: &str = "[MCP image payload removed from text output]";
-const MCP_AUDIO_TEXT_PLACEHOLDER: &str = "[MCP audio payload removed from text output]";
-const MCP_RESOURCE_BLOB_TEXT_PLACEHOLDER: &str =
-    "[MCP embedded resource blob removed from text output]";
 
 fn strip_mcp_reserved_metadata(value: &mut Value) {
     match value {
@@ -2110,23 +2117,16 @@ fn strip_mcp_reserved_metadata(value: &mut Value) {
     }
 }
 
-fn mcp_binary_placeholder(label: &str, value: &Value) -> String {
-    match value.as_str() {
-        Some(data) if !data.is_empty() => format!("{label} ({} base64 chars)", data.len()),
-        _ => label.to_string(),
-    }
-}
-
 /// Map an MCP `tools/call` result to the provider-neutral rich result used by
 /// native tools. Image payloads travel as typed blocks instead of being
 /// duplicated into the JSON text as multi-megabyte base64 strings.
 ///
 /// MCP servers signal tool failure with `isError: true` on an otherwise
-/// successful JSON-RPC response. Error results keep their text payload
-/// verbatim so the model still sees the server's message (#5123-class).
-fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
+/// successful JSON-RPC response.
+fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -> RichToolResult {
     let mut content_blocks = Vec::new();
     strip_mcp_reserved_metadata(&mut result);
+    let mut media = mcp_media::Retention::new(session_id, &result);
     if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
         for item in items {
             let Some(object) = item.as_object_mut() else {
@@ -2157,29 +2157,12 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
                     };
                     content_blocks.push(ToolResultContentBlock::Image { mime_type, data });
                 }
-                Some("audio") => {
-                    if let Some(data) = object.remove("data") {
-                        object.insert(
-                            "data".to_string(),
-                            Value::String(mcp_binary_placeholder(
-                                MCP_AUDIO_TEXT_PLACEHOLDER,
-                                &data,
-                            )),
-                        );
-                    }
-                }
+                Some("audio") => media.audio(object),
                 Some("resource") => {
                     if let Some(resource) =
                         object.get_mut("resource").and_then(Value::as_object_mut)
-                        && let Some(blob) = resource.remove("blob")
                     {
-                        resource.insert(
-                            "blob".to_string(),
-                            Value::String(mcp_binary_placeholder(
-                                MCP_RESOURCE_BLOB_TEXT_PLACEHOLDER,
-                                &blob,
-                            )),
-                        );
+                        media.resource(resource);
                     }
                 }
                 _ => {}
@@ -2191,18 +2174,11 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
             let Some(object) = entry.as_object_mut() else {
                 continue;
             };
-            if let Some(blob) = object.remove("blob") {
-                object.insert(
-                    "blob".to_string(),
-                    Value::String(mcp_binary_placeholder(
-                        MCP_RESOURCE_BLOB_TEXT_PLACEHOLDER,
-                        &blob,
-                    )),
-                );
-            }
+            media.resource(object);
         }
     }
 
+    media.redact_copies(&mut result);
     let content = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
     let is_error = result
         .get("isError")
@@ -2220,6 +2196,12 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
                     .join("\n")
             })
             .filter(|text| !text.is_empty())
+            .map(|mut text| {
+                if media.has_payloads() {
+                    text.push_str("\n[MCP binary output not saved because the tool failed.]");
+                }
+                text
+            })
             .unwrap_or(content);
         ToolResult::error(text)
     } else {
@@ -2232,7 +2214,25 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
 /// seam. The registry applies the same boundary to every rich tool; keeping it
 /// here too protects the engine's MCP fast path and text-only adapter callers.
 pub fn mcp_result_to_bounded_rich_tool_result(result: Value) -> RichToolResult {
-    crate::image_attach::bound_rich_tool_result(mcp_result_to_rich_tool_result(result))
+    crate::image_attach::bound_rich_tool_result(mcp_result_to_rich_tool_result(result, None))
+}
+
+pub(crate) async fn mcp_result_to_bounded_rich_tool_result_for_session(
+    result: Value,
+    session_id: Option<&str>,
+) -> RichToolResult {
+    let Some(session_id) = session_id else {
+        return mcp_result_to_bounded_rich_tool_result(result);
+    };
+    let session_id = session_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::image_attach::bound_rich_tool_result(mcp_result_to_rich_tool_result(
+            result,
+            Some(&session_id),
+        ))
+    })
+    .await
+    .unwrap_or_else(|_| RichToolResult::plain(ToolResult::error("MCP result preparation failed")))
 }
 
 #[cfg(test)]

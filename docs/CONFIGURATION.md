@@ -675,11 +675,11 @@ For the active provider, the runtime resolves the API key in this exact order
 (first match wins):
 
 1. **Route-specific auth contract.** Routes whose `auth_mode` disables API
-   keys stop here with no credential. OAuth routes use their explicitly
-   granted token: the official `openai-codex` plan route accepts only
-   Codewhale-owned credentials from `codewhale auth chatgpt`, bound to its
-   issued registration and verified account. Imported Codex CLI and process
-   tokens cannot authorize this route;
+   keys stop here with no credential. The official `openai-codex` plan route
+   accepts only a verified Codewhale grant from `/connect openai-codex` or
+   `codewhale auth chatgpt`. Imported Codex CLI credentials, process tokens,
+   and API keys cannot authorize this route. The `openai` API key has separate
+   billing.
    `[providers.xai] auth_mode = "oauth"` reads Codewhale's own xAI
    device-login store (or a consent-granted Grok CLI file).
 2. **Explicit CLI key.** `--api-key` forwarded with its source marker wins
@@ -1747,7 +1747,7 @@ Remaining variables:
 - `OPENAI_CODEX_BASE_URL` or `CODEX_BASE_URL`
 - `OPENAI_CODEX_MODEL` or `CODEX_MODEL`
 - `OPENAI_CODEX_ACCOUNT_ID` or `CODEX_ACCOUNT_ID` (legacy identity hints; ignored by the official ChatGPT plan route)
-- `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` explicitly replaces the single selected ChatGPT registration after a validated browser sign-in
+- `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` is obsolete. `codewhale auth chatgpt` starts a fresh browser sign-in by default. Use `--reauth` to renew the current account. The environment variable cannot override that choice.
 - `ANTHROPIC_API_KEY`
 - `ANTHROPIC_BASE_URL`
 - `ANTHROPIC_MODEL`

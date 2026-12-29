@@ -12158,36 +12158,6 @@ async fn replacing_a_connection_during_a_call_fails_that_call_and_serves_the_nex
 }
 
 #[tokio::test]
-async fn a_call_abandoned_mid_send_retires_the_connection_for_the_next_caller() {
-    struct StalledSend;
-    #[async_trait::async_trait]
-    impl McpTransport for StalledSend {
-        async fn send(&mut self, _msg: Vec<u8>) -> Result<()> {
-            std::future::pending().await
-        }
-        async fn recv(&mut self) -> Result<Vec<u8>> {
-            std::future::pending().await
-        }
-    }
-    let pool = call_lane_pool(vec![call_lane_connection("slow", Box::new(StalledSend))]);
-
-    let abandoned = spawn_unlocked_call(&pool, "mcp_slow_run");
-    for _ in 0..64 {
-        tokio::task::yield_now().await;
-    }
-    abandoned.abort();
-    let _ = abandoned.await;
-
-    let pool = pool.lock().await;
-    let connection = pool.connections.get("slow").expect("connection is kept");
-    assert_eq!(connection.state(), ConnectionState::Disconnected);
-    assert!(
-        !connection.is_transport_ready(),
-        "a transport abandoned mid-write must be rebuilt, not reused"
-    );
-}
-
-#[tokio::test]
 async fn slow_read_mcp_resource_and_get_prompt_do_not_hold_pool_lock() -> Result<()> {
     let slow_server = GatedServer::new();
     let mut slow_conn = slow_server.connection("slow");
@@ -12609,4 +12579,5 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
     Ok(())
 }
 
+mod cancellation;
 mod catalog_schema;

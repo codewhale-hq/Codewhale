@@ -213,19 +213,24 @@ impl ProviderPickerView {
         )
     }
 
+    fn chatgpt_status(&self) -> Cow<'static, str> {
+        match &self.rows[self.selected_idx].key_place {
+            list_view::KeyPlace::SignedIn(Some(account)) if !account.trim().is_empty() => {
+                Cow::Owned(
+                    self.tr(MessageId::ProviderWordsSignedInAs)
+                        .replace("{account}", account.trim()),
+                )
+            }
+            _ => self.tr(MessageId::ProviderWordsSignedIn),
+        }
+    }
+
     fn chatgpt_window(&self) -> SetupWindow {
         if self.chatgpt_signed_in() {
-            let account = self
-                .chatgpt_account_label()
-                .map(|account| {
-                    self.tr(MessageId::ProviderWordsSignedInAs)
-                        .replace("{account}", &account)
-                })
-                .unwrap_or_else(|| self.tr(MessageId::ProviderWordsSignedIn).into_owned());
             return self.choice_window(
                 self.tr(MessageId::ChatgptAuthChoiceTitle),
                 vec![
-                    std::borrow::Cow::Owned(account),
+                    self.chatgpt_status(),
                     self.tr(MessageId::ChatgptAuthChoiceIntro),
                 ],
                 [
@@ -252,7 +257,7 @@ impl ProviderPickerView {
                 self.chatgpt_choice.min(3),
                 vec![
                     ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-                    ActionHint::new("↑↓", self.tr(MessageId::ProviderExternalActionChoose)),
+                    ActionHint::new("↑↓/1-4", self.tr(MessageId::ProviderExternalActionChoose)),
                     ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
                 ],
             );
@@ -275,7 +280,10 @@ impl ProviderPickerView {
     fn chatgpt_sign_out_window(&self) -> SetupWindow {
         self.choice_window(
             self.tr(MessageId::ChatgptSignOutConfirmTitle),
-            vec![self.tr(MessageId::ChatgptSignOutConfirmBody)],
+            vec![
+                self.chatgpt_status(),
+                self.tr(MessageId::ChatgptSignOutConfirmBody),
+            ],
             [
                 (
                     self.tr(MessageId::ChatgptSignOutKeep).into_owned(),
@@ -287,11 +295,7 @@ impl ProviderPickerView {
                 ),
             ],
             usize::from(self.chatgpt_sign_out_selected),
-            vec![
-                ActionHint::new("Enter", self.tr(MessageId::SetupActionContinue)),
-                ActionHint::new("↑↓/1-2", self.tr(MessageId::ProviderExternalActionChoose)),
-                ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
-            ],
+            self.choice_actions(),
         )
     }
 
@@ -376,11 +380,14 @@ impl ProviderPickerView {
             MessageId::PickerActionBrowseAll
         } else if self.rows[self.selected_idx].is_custom_placeholder() {
             MessageId::PickerActionCustom
+        } else if self.selected_provider() == ProviderKind::OpenaiCodex && !self.chatgpt_signed_in()
+        {
+            MessageId::ProviderRowSignIn
         } else if !self.selected_route_allows_setup() {
             MessageId::PickerActionUnavailable
         } else if self.selected_has_key() && !self.selected_credential_rejected() {
             MessageId::PickerActionApply
-        } else if self.offers_subscription_choice() {
+        } else if self.chatgpt_signed_in() || self.offers_subscription_choice() {
             MessageId::ProviderExternalActionChoose
         } else {
             MessageId::PickerActionSetKey

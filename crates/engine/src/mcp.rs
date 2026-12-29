@@ -2244,6 +2244,7 @@ pub struct McpConnection {
     skills: Vec<McpSkill>,
     skills_extension: bool,
     request_id: Arc<AtomicU64>,
+    pending_reply: Option<String>,
     state: ConnectionState,
     config: McpServerConfig,
     runtime_registration: Option<SharedRuntimeMcpServers>,
@@ -2304,6 +2305,7 @@ impl McpConnection {
             skills: Vec::new(),
             skills_extension: false,
             request_id: Arc::new(AtomicU64::new(1)),
+            pending_reply: None,
             state: ConnectionState::Ready,
             config,
             runtime_registration: None,
@@ -2668,6 +2670,7 @@ impl McpConnection {
             skills: Vec::new(),
             skills_extension: false,
             request_id: Arc::new(AtomicU64::new(1)),
+            pending_reply: None,
             state: ConnectionState::Connecting,
             config,
             runtime_registration: None,
@@ -3471,48 +3474,29 @@ impl McpConnection {
         //
         // On receive timeout, send a best-effort bounded `notifications/cancelled`
         // so servers that honor MCP cancellation can stop work early instead of
-        // blocking the next call. Caller-dropped turn cancellations still rely on
-        // cancelling `cancel_token`, which marks the connection dead so the pool
-        // rebuilds it (a new child for stdio) before the next call.
-        let response =
-            match tokio::time::timeout_at(deadline, self.recv_reply(call_id.clone(), None))
-                .await
-                .with_context(|| {
-                    format!(
-                        "MCP method '{}' on server '{}' timed out after {}s",
-                        method, self.name, timeout_secs
-                    )
-                }) {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => return self.finish_guarded_error(error).await,
-                Err(error) => {
-                    if self.state == ConnectionState::Ready {
-                        let cancel_timeout = Duration::from_secs(2);
-                        let cancel_msg = serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "method": "notifications/cancelled",
-                            "params": {
-                                "requestId": call_id,
-                                "reason": format!(
-                                    "MCP method '{}' timed out after {}s",
-                                    method, timeout_secs
-                                ),
-                            }
-                        });
-                        if !matches!(
-                            tokio::time::timeout(
-                                cancel_timeout,
-                                self.send_decided(cancel_msg, None, cancel_timeout),
-                            )
-                            .await,
-                            Ok(Ok(()))
-                        ) {
-                            self.state = ConnectionState::Disconnected;
-                        }
-                    }
-                    return self.finish_guarded_error(error).await;
-                }
-            };
+        // blocking the next call.
+        self.pending_reply = Some(call_id.clone());
+        let received =
+            tokio::time::timeout_at(deadline, self.recv_reply(call_id.clone(), None)).await;
+        self.pending_reply = None;
+        let response = match received.with_context(|| {
+            format!(
+                "MCP method '{}' on server '{}' timed out after {}s",
+                method, self.name, timeout_secs
+            )
+        }) {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => return self.finish_guarded_error(error).await,
+            Err(error) => {
+                self.cancel_request(
+                    call_id,
+                    format!("MCP method '{method}' timed out after {timeout_secs}s"),
+                    Duration::from_secs(2),
+                )
+                .await;
+                return self.finish_guarded_error(error).await;
+            }
+        };
 
         if let Some(source) = self.config.reviewed_plugin_source() {
             source.validate_before_use(&self.name, method)?;
@@ -4226,103 +4210,6 @@ enum McpToolCallStep {
 fn mcp_call_error_retires_connection(error: &anyhow::Error) -> bool {
     (is_mcp_session_rejected_error(error) || is_mcp_connection_lost_error(error))
         && !oauth::error_looks_auth_required(error)
-}
-
-struct ActiveCallGuard {
-    lane: Arc<McpCallLane>,
-    armed: bool,
-}
-
-impl Drop for ActiveCallGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.lane.broken.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
-impl McpLeasedCall {
-    async fn run(
-        self,
-        decision: Option<&crate::core::engine::HumanDecision>,
-        cancel: Option<&tokio_util::sync::CancellationToken>,
-    ) -> McpToolCallOutcome {
-        let Self {
-            mut leased,
-            action,
-            timeout,
-            final_attempt,
-        } = self;
-        let lane = Arc::clone(&leased.lane);
-        let mut active = ActiveCallGuard {
-            lane: Arc::clone(&lane),
-            armed: true,
-        };
-        let target = match &action {
-            McpLeasedAction::Tool { route, .. } => McpCallTarget::Tool(Box::new((**route).clone())),
-            McpLeasedAction::ReadResource {
-                server_name,
-                skill_file,
-                ..
-            } => McpCallTarget::Helper {
-                server_name: server_name.clone(),
-                skill_file: skill_file.clone(),
-            },
-            McpLeasedAction::GetPrompt { server_name, .. } => McpCallTarget::Helper {
-                server_name: server_name.clone(),
-                skill_file: None,
-            },
-        };
-        let perform = async {
-            match action {
-                McpLeasedAction::Tool { route, arguments } => {
-                    let result = leased
-                        .connection
-                        .call_tool_decided(&route.tool.name, arguments, timeout, decision)
-                        .await;
-                    if !final_attempt
-                        && let Err(error) = &result
-                        && mcp_call_error_retires_connection(error)
-                    {
-                        leased.lane.broken.store(true, Ordering::SeqCst);
-                    }
-                    result
-                }
-                McpLeasedAction::ReadResource { uri, .. } => {
-                    leased.connection.read_resource(&uri, timeout).await
-                }
-                McpLeasedAction::GetPrompt {
-                    prompt_name,
-                    arguments,
-                    ..
-                } => {
-                    leased
-                        .connection
-                        .get_prompt(&prompt_name, arguments, timeout)
-                        .await
-                }
-            }
-        };
-        let result = if let Some(cancel) = cancel {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err(anyhow::anyhow!("MCP call was cancelled")),
-                result = perform => result,
-            }
-        } else {
-            perform.await
-        };
-        if !cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-            active.armed = false;
-        }
-        drop(leased);
-        McpToolCallOutcome {
-            result,
-            lane,
-            target,
-            final_attempt,
-        }
-    }
 }
 
 pub(crate) async fn call_delegated_read_unlocked<A>(

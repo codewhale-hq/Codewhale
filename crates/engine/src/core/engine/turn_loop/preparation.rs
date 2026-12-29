@@ -659,10 +659,8 @@ impl Engine {
                     ));
         }
         // Normalize images against the route this request is actually
-        // going to. Session history keeps the real image so that switching
-        // to a vision-capable model later makes it visible again; only the
-        // outbound copy is rewritten, and it is rewritten to text that says
-        // why rather than being dropped.
+        // going to. Only the outbound copy is rewritten. Tool images bound
+        // to an earlier route require a fresh capture after a switch.
         let fresh_images = crate::image_attach::images_since_last_user_prompt(&request.messages);
         let image_provider = self.image_route_provider_key();
         let (image_input, image_cap) = self.request_image_policy(

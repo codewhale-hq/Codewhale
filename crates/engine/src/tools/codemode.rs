@@ -38,7 +38,7 @@
 //! leading text, so a script checks `truncated` before trusting counts. A
 //! failed call's text is bounded and spilled the same way.
 //!
-//! KV-cache effect: `[features] code_mode` (on by default) makes
+//! KV-cache effect: `[features] code_mode` (off by default) makes
 //! `execute_tools` eager from the first request of a session; with the flag
 //! off it is deferred like the interpreter tools. The flag is session config,
 //! so the prefix is stable within a session either way. The definition text
@@ -64,6 +64,8 @@
 //!   worker authority envelope and from a sub-agent whose grant refuses it
 //!   (the evidence surface, or an explicit tool list that leaves it out).
 //!   Those surfaces offer `tool_search` instead.
+
+mod media;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -145,13 +147,15 @@ pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
-        description: "Run a Python program over tools; only its return value comes back. \
+        description: "Run a Python program over tools. Only its return value and a call receipt come back. \
              Each call starts fresh. No subprocess, OS, direct filesystem, network or clock access. \
              Discover connected tools here before searching project files for integrations. \
              Write Python statements at the top level: no wrapper \
              function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. \
              `found = await tools.search(\"prune_context\")` then `return found`. \
-             Use it for MCP tools, tools not in your list, and dependent or batched calls. \
+             Use it for dependent or batched calls. Prefer direct tools for images and interactive prompts. \
+             To send one image, return its complete result or keep its image_ref field. \
+             Only the four most recent image results are available within this program. \
              `await tools.list()` lists names and summaries. Use `await tools.search(query)` or \
              `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or \
              `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` \
@@ -623,14 +627,6 @@ struct CallReceipt {
     hook_context: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct ReturnedMedia {
-    blocks: Vec<ToolResultContentBlock>,
-    result: Value,
-    content: Option<Value>,
-    screen_capture: bool,
-}
-
 /// Run clock that stops while the program waits on the gate, so a person
 /// taking a minute on an approval card does not spend the program's budget.
 /// An extension tool's `tool/call` deadline runs on the same clock
@@ -749,7 +745,7 @@ pub struct CodemodeInvoker {
     /// share it, mirroring how the engine schedules direct calls.
     order: RwLock<()>,
     receipts: Mutex<Vec<CallReceipt>>,
-    media: Mutex<Vec<ReturnedMedia>>,
+    media: Mutex<media::ProgramImages>,
     effects: Mutex<NestedEffects>,
     clock: Arc<Mutex<PauseClock>>,
     spill_prefix: String,
@@ -838,7 +834,7 @@ impl CodemodeInvoker {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
             order: RwLock::new(()),
             receipts: Mutex::new(Vec::new()),
-            media: Mutex::new(Vec::new()),
+            media: Mutex::default(),
             effects: Mutex::new(NestedEffects::default()),
             clock: Arc::new(Mutex::new(PauseClock::new())),
             spill_prefix,
@@ -900,28 +896,6 @@ impl CodemodeInvoker {
             .lock()
             .map(|receipts| receipts.clone())
             .unwrap_or_default()
-    }
-
-    fn returned_media(&self, program_result: &Value) -> (Vec<ToolResultContentBlock>, bool) {
-        let Ok(media) = self.media.lock() else {
-            return (Vec::new(), false);
-        };
-        let Some(record) = media
-            .iter()
-            .rev()
-            .find(|record| value_contains_value(program_result, &record.result))
-            .or_else(|| {
-                media.iter().rev().find(|record| {
-                    record
-                        .content
-                        .as_ref()
-                        .is_some_and(|content| value_contains_value(program_result, content))
-                })
-            })
-        else {
-            return (Vec::new(), false);
-        };
-        (record.blocks.clone(), record.screen_capture)
     }
 
     fn refused(
@@ -1048,6 +1022,7 @@ impl CodemodeInvoker {
             .origin_tool_call_id
             .clone()
             .unwrap_or_else(|| self.spill_prefix.clone());
+        let retain = self.extra_refusal.is_none();
         let future = async move {
             if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(ToolError::cancelled("Nested dispatch admission cancelled."));
@@ -1077,7 +1052,7 @@ impl CodemodeInvoker {
             };
             let child = registry.admit_child_call(&name, &input, &context).await?;
             let span = span.map(OperationSpanGuard::activate);
-            let outcome = crate::core::engine::Engine::execute_mcp_tool_with_pool(
+            let outcome = crate::core::engine::Engine::execute_mcp_tool_with_pool_and_cancel(
                 pool,
                 &tx_event,
                 &name,
@@ -1090,6 +1065,8 @@ impl CodemodeInvoker {
                 child
                     .as_ref()
                     .and_then(|_| registry.delegated_mcp_read(&name)),
+                cancel.as_ref(),
+                retain.then_some(context.state_namespace.as_str()),
             )
             .await;
             if let Some(span) = span {
@@ -1198,28 +1175,27 @@ impl CodemodeInvoker {
         input: Option<&Value>,
         decision: NestedDecision,
         outcome: Result<RichToolResult, ToolError>,
-        screen_capture: bool,
     ) -> Result<ToolCallResponse, NestedFailure> {
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match outcome {
             Ok(rich) => {
-                let blocks = rich.content_blocks.clone();
-                let result = rich.into_result();
+                let RichToolResult {
+                    result,
+                    content_blocks,
+                } = rich;
                 let success = result.success;
-                let (payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
-                if !blocks.is_empty() && success {
-                    let content = payload
-                        .get("content")
-                        .filter(|value| !value.is_null())
-                        .cloned();
-                    if let Ok(mut media) = self.media.lock() {
-                        media.push(ReturnedMedia {
-                            blocks,
-                            result: payload.clone(),
-                            content,
-                            screen_capture,
-                        });
-                    }
+                let (mut payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
+                if success
+                    && !content_blocks.is_empty()
+                    && self.extra_refusal.is_none()
+                    && let Ok(mut media) = self.media.lock()
+                {
+                    media.remember(
+                        seq,
+                        &mut payload,
+                        content_blocks,
+                        McpPool::is_mcp_tool(name),
+                    );
                 }
                 self.record_effects(
                     name,
@@ -1472,7 +1448,6 @@ impl CodemodeInvoker {
                             None,
                             decision,
                             result.map(RichToolResult::plain),
-                            false,
                         );
                     }
                     NestedCallVerdict::Refused { error, decision } => {
@@ -1492,7 +1467,6 @@ impl CodemodeInvoker {
                     None,
                     NestedDecision::Auto,
                     found.map(RichToolResult::plain),
-                    false,
                 );
             }
             None => {
@@ -1518,8 +1492,6 @@ impl CodemodeInvoker {
             "edit_file" | "write_file" | "apply_patch"
         )
         .then(|| input.clone());
-        let screen_capture =
-            crate::tools::approval_cache::computer_use_screen_capture(&name, &input);
         let run = async {
             if supports_parallel {
                 let _shared = self.order.read().await;
@@ -1539,15 +1511,7 @@ impl CodemodeInvoker {
                 outcome = run => outcome,
             },
         };
-        self.deliver(
-            seq,
-            started,
-            &name,
-            edit_input.as_ref(),
-            decision,
-            outcome,
-            screen_capture,
-        )
+        self.deliver(seq, started, &name, edit_input.as_ref(), decision, outcome)
     }
 }
 
@@ -1618,7 +1582,7 @@ impl CodemodeInvoker {
                 outcome = self.execute_in("agent", input, context) => outcome,
             }
         };
-        self.deliver(seq, started, "agent", None, decision, outcome, false)
+        self.deliver(seq, started, "agent", None, decision, outcome)
     }
 }
 
@@ -2160,21 +2124,6 @@ fn bound_text(
     (Value::String(head), Some(truncation))
 }
 
-fn value_contains_value(haystack: &Value, needle: &Value) -> bool {
-    if haystack == needle {
-        return true;
-    }
-    match haystack {
-        Value::Object(map) => map
-            .values()
-            .any(|value| value_contains_value(value, needle)),
-        Value::Array(items) => items
-            .iter()
-            .any(|value| value_contains_value(value, needle)),
-        _ => false,
-    }
-}
-
 fn receipt_payload(
     success: bool,
     mut body: Value,
@@ -2327,6 +2276,7 @@ pub async fn execute_tools_tool(
     let vm = WorkflowVm::new();
     let mut run =
         Box::pin(vm.run_tools_script(code, args, driver.clone(), invoker.clone(), cancel.clone()));
+    let stop = context.cancel_token.clone().unwrap_or_default();
     let watchdog = async {
         loop {
             let Some(remaining) = invoker.remaining(deadline) else {
@@ -2336,6 +2286,7 @@ pub async fn execute_tools_tool(
                 ));
             };
             tokio::select! {
+                () = stop.cancelled() => return Err("cancellation".into()),
                 result = &mut run => return Ok(result),
                 () = tokio::time::sleep(remaining) => {}
             }
@@ -2350,7 +2301,15 @@ pub async fn execute_tools_tool(
             }),
         None => watchdog.await,
     };
-    let program_result = match outcome {
+    if context
+        .cancel_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        cancel.cancel();
+        return Err(ToolError::cancelled("Tool program cancelled."));
+    }
+    let mut program_result = match outcome {
         Err(stopped_at) => {
             // Stop the VM (and with it every in-flight nested call) before
             // reading the receipt, so the listed state is final.
@@ -2397,7 +2356,11 @@ pub async fn execute_tools_tool(
         }
         Ok(Ok(value)) => value,
     };
-    let (media_blocks, screen_capture) = invoker.returned_media(&program_result);
+    let media = invoker
+        .media
+        .lock()
+        .map_err(|_| ToolError::not_available("Tool image store unavailable."))?
+        .take_returned(&mut program_result);
     let spill_id = format!("{}-return", invoker.spill_prefix);
     let (bounded, truncated) = bound_json(
         program_result,
@@ -2411,25 +2374,12 @@ pub async fn execute_tools_tool(
     {
         invoker.mark_evidence_available();
     }
-    let mut result = receipt_payload(
-        true,
-        json!({ "return": bounded, "return_truncated": truncated }),
-        &invoker,
-        &driver,
-    );
-    if screen_capture && !media_blocks.is_empty() {
-        let mut metadata = match result.metadata.take() {
-            Some(Value::Object(map)) => map,
-            Some(other) => {
-                let mut map = serde_json::Map::new();
-                map.insert("value".to_string(), other);
-                map
-            }
-            None => serde_json::Map::new(),
-        };
-        metadata.insert("_screen_capture".to_string(), Value::Bool(true));
-        result.metadata = Some(Value::Object(metadata));
-    }
+    let mut body = json!({ "return": bounded, "return_truncated": truncated });
+    let media_blocks = media.unwrap_or_else(|reason| {
+        body["image_omitted"] = json!(reason);
+        Vec::new()
+    });
+    let result = receipt_payload(true, body, &invoker, &driver);
     Ok(RichToolResult::with_content_blocks(result, media_blocks))
 }
 

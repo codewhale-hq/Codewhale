@@ -3214,6 +3214,10 @@ impl CodewhaleClient {
         &self.base_url
     }
 
+    pub(crate) fn image_account_scope(&self) -> Option<&str> {
+        self.resume_account_scope.as_deref()
+    }
+
     /// Prepare — but do not send — the exact outbound request for `request`.
     ///
     /// This is *the* outbound seam (#1004). Production dispatch
@@ -3244,6 +3248,7 @@ impl CodewhaleClient {
             self.api_provider.as_str(),
             &self.base_url,
             &request.model,
+            self.image_account_scope(),
         );
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;

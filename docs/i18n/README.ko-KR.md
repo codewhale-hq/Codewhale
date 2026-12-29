@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b622ff6a8a84 -->
+<!-- source: README.md sha256:44eb269e456b -->
 <div align="center">
 
 <picture>
@@ -84,7 +84,7 @@ Fix the failing tests and explain what changed.
 - **제공자와 로컬 모델.** Anthropic, OpenAI, DeepSeek(기본 `deepseek-flash` / V4.1 Flash, [자세히](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, OpenAI 호환 엔드포인트와 Ollama, vLLM, SGLang 로컬 런타임을 지원합니다. `/router`로 `/model auto`의 라우팅을 설정하고 `/turn inspect`로 지연 시간과 비용을 확인하세요. [제공자 문서](../PROVIDERS.md)를 참고하세요.
 - **영수증과 롤백:** `/receipts`(종료 후 `codewhale receipts --last`)는 변경된 파일, 실행한 명령, 웹/MCP 호출, 서브 에이전트, 승인 내역, 실패를 기록합니다. `/undo`는 복원 지점을 확인하고 이후 편집을 덮어쓸 수 있으면 중단합니다. `/undo select`로 돌아갈 지점을 선택합니다. `/restore`는 이후 편집을 덮어쓸 수 있으며 `/trust on` 또는 Full Access가 필요합니다. [영수증 문서](../RECEIPTS.md)를 참고하세요.
 - **서브 에이전트, Fleet, 워크플로:** `/goal`로 여러 턴에 걸친 목표를 유지하고, [서브 에이전트](../SUBAGENTS.md)에 작업을 위임하거나 역할·모델별 [Fleet](../FLEET.md)을 조율하고, 저장소에 커밋된 [워크플로](../WORKFLOW_AUTHORING.md)를 실행할 수 있습니다. Full Access에서도 에이전트가 제안한 지속 목표는 하나씩 직접 확인해야 합니다.
-- **MCP, 스킬, 훅, 플러그인:** [MCP 서버](../MCP.md), [스킬](../SKILLS.md), [플러그인](../PLUGINS.md), 수명 주기 [훅](../HOOKS.md)을 연결합니다. CodeMode (`execute_tools`)는 기본적으로 켜져 있으며 일반 승인 규칙에 따라 여러 호출을 묶어 실행합니다. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)(macOS 및 Windows x64 미리 보기)는 직접 검토하고 켜기 전까지 꺼져 있습니다. `/plugin`에서 최신 안정 버전을 설치하고 권한을 검토한 뒤 켜거나 끌 수 있습니다. [설정 및 업데이트](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
+- **MCP, 스킬, 훅, 플러그인:** [MCP 서버](../MCP.md), [스킬](../SKILLS.md), [플러그인](../PLUGINS.md), 수명 주기 [훅](../HOOKS.md)을 연결합니다. 기본적으로 `tool_search`가 필요할 때 MCP 도구의 스키마를 불러와 도구를 직접 호출할 수 있습니다. `execute_tools`를 사용하면 같은 승인 규칙으로 여러 호출을 묶어 실행할 수 있습니다. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)(macOS 및 Windows x64 미리 보기)는 직접 검토하고 켜기 전까지 꺼져 있습니다. `/plugin`에서 최신 안정 버전을 설치하고 권한을 검토한 뒤 켜거나 끌 수 있습니다. [설정 및 업데이트](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **호환성:** `AGENTS.md`를 자동으로 읽습니다. `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`는 [config.example.toml](../../config.example.toml)의 `project_instruction_imports`로 선택적으로 불러올 수 있습니다. `/import-claude`로 Claude Code 설정과 MCP 서버를 가져오고, `/plugin install`로 Claude Code 플러그인(스킬, 명령, 에이전트 프로필, MCP)과 DeepSeek Harness (DSH) 플러그인을 설치할 수 있습니다([자세히](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## 실행 방식

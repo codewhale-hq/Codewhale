@@ -3,7 +3,7 @@
 > 英文原文：[CONFIGURATION.md](../CONFIGURATION.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-12-23。
 > 2026-10-06 曾补齐流传输、脚本工具及用户等待契约。
-> ChatGPT 登录相关内容于 2026-10-01 按当前实现更新。
+> ChatGPT 登录设置已按 0.10.6 更新。
 > 2026-12-24 补齐工作树设置命令和配置包导入规则。
 
 Codewhale 从 TOML 文件加环境变量读取配置。进程启动时，它还可能从工作区本地的 `.env` 文件加载字面(literal)的内置提供商凭据。请以受跟踪的 `.env.example` 为模板；把它复制为 `.env`，然后只添加凭据值。
@@ -308,7 +308,7 @@ codewhale account keys remove deepseek   # remove the account's saved key
 
 对于活动提供商，运行时按以下精确顺序解析 API key(首个匹配胜出):
 
-1. **路由专用认证。** `auth_mode` 禁用 API 密钥的路由在此停止，不携带凭据。官方 `openai-codex` 套餐路由只接受 `codewhale auth chatgpt` 获取的、由 Codewhale 自己保管的授权；签发的注册信息、已验证的账号和套餐权限必须匹配。Codex CLI 导入令牌、旧版进程令牌、API 密钥和机密存储槽位都不能替代这项授权。`[providers.xai] auth_mode = "oauth"` 使用 Codewhale 自有的 xAI 设备登录存储，或经精确路径只读授权的 Grok CLI 文件。
+1. **路由专用认证。** `auth_mode` 禁用 API 密钥的路由在此停止，不携带凭据。官方 `openai-codex` 套餐路由只接受通过 `/connect openai-codex` 或 `codewhale auth chatgpt` 获取并由 Codewhale 保管的授权。签发的注册信息、已验证的账号和套餐权限必须匹配。Codex CLI 导入令牌、旧版进程令牌、API 密钥和机密存储槽位都不能替代这项授权。`[providers.xai] auth_mode = "oauth"` 使用 Codewhale 自有的 xAI 设备登录存储，或经精确路径只读授权的 Grok CLI 文件。
 2. **显式 CLI key。** `--api-key` 连同其来源标记转发，胜过每一个已保存的槽位。
 3. **配置文件 `api_key`。** 活动提供商的 `[providers.<name>] api_key` 表槽位。`deepseek-CN` 也读取 `[providers.deepseek]`。较早的顶层 `api_key` 会被当作 `[providers.deepseek] api_key` 来读取（见[旧版顶层 `base_url` 与 `api_key`](#旧版顶层-base_url-与-api_key)）。文件拥有的 key 保持绑定到它们文件拥有的端点：当环境用自定义主机替换路由的 base URL 时，已保存的 key 不会被发送到那里。
 4. **`api_key_env` 绑定。** `[providers.<name>] api_key_env = "VAR"` 命名环境变量。对于自定义提供商，未设置或空绑定是响亮错误，而不是静默回退(#5104)。
@@ -891,7 +891,7 @@ codewhale config migrate --prefer table       # resolve a conflict: keep the tab
 - `OPENAI_CODEX_BASE_URL` 或 `CODEX_BASE_URL`
 - `OPENAI_CODEX_MODEL` 或 `CODEX_MODEL`
 - `OPENAI_CODEX_ACCOUNT_ID` 或 `CODEX_ACCOUNT_ID`（旧版身份提示；官方 ChatGPT 套餐路由忽略这些值）
-- `CODEWHALE_CHATGPT_NEW_ACCOUNT=1`：仅在浏览器登录通过验证后，显式替换当前唯一的 ChatGPT 注册
+- `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` 已失效。`codewhale auth chatgpt` 默认在浏览器中发起新登录。使用 `--reauth` 可重新授权当前账号，旧环境变量无法覆盖此选择。
 - `ANTHROPIC_API_KEY`
 - `ANTHROPIC_BASE_URL`
 - `ANTHROPIC_MODEL`

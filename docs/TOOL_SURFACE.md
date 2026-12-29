@@ -327,11 +327,9 @@ For a known sequence, prefer a tool’s own batch operation. Use `execute_tools`
 It runs a Python program that accesses tools through the `tools` object:
 `await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, the
 discovery calls `tools.list`, `tools.search` and `tools.describe`, and
-`tools.load`. It is the default way to compose several tool calls — MCP and
-plugin tools included — without round-tripping every intermediate result
-through the conversation. It is available in Plan mode too (every nested call
-still takes Plan's read-only gates) and hidden under a worker authority
-envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
+`tools.load`. A program can combine several calls and return just the
+selected results. Plan mode applies its read-only checks to each nested
+call. Workers under an authority envelope use `tool_search` for discovery.
 
 - **One gate.** In a session turn every nested call is sent back to the turn
   loop and planned exactly like a direct call: deny/allow lists, preparation
@@ -383,16 +381,21 @@ envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
   consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`). The
   refusal names `tools.load` for a deferred one.
 
-Direct MCP and other deferred tool calls are the default: `tool_search` loads
-their schemas so they run directly with text, images, structured content,
-interactive approvals and stateful sessions intact, while `execute_tools`
-remains deferred as an optional composer for batching, filtering and
-programmatic orchestration. Rich blocks returned by a nested call now travel
-to the outer model result when the program returns that call's value; text
-and JSON still pass through the same bounds and receipts. Set
-`code_mode = true` to make `execute_tools` eager from the first request and
-leave `tool_search` off the wire, as before. The flag is session
-configuration, so the prompt prefix stays stable within a session.
+By default, `tool_search` loads deferred schemas for direct calls. Use the
+exact function name from the loaded schema. Direct calls preserve normal
+approvals, structured results and server state. Set `code_mode = true` under
+`[features]` to offer `execute_tools` in place of `tool_search` on the first
+request. The flag stays fixed for the session.
+
+For an image, prefer a direct call. Inside `execute_tools`, return the whole
+result of one call, for example `return await tools.call(name, args)`. Each
+image result carries a temporary `image_ref` identifying that call. A program
+can keep this field alongside selected text. Codewhale retains the four most
+recent image results for that program. Returning several distinct images or
+an expired reference produces an omission notice. Returning text alone sends
+only that text. A text-only model can still use browser snapshots or
+accessibility information. After changing the provider, model or signed-in
+account, take a fresh capture.
 
 In the root session, direct calls and Python programs can use
 `prune_context` to inspect older messages. Plan mode allows inspection only.

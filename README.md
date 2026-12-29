@@ -122,8 +122,9 @@ waiting for you. Use `/help` for other commands and keybindings.
   an agent proposes, even in Full Access.
 - **MCP, skills, hooks, and plugins:** Attach [MCP servers](docs/MCP.md),
   [skills](docs/SKILLS.md), [plugins](docs/PLUGINS.md), and lifecycle
-  [hooks](docs/HOOKS.md). CodeMode (`execute_tools`) is on by
-  default and batches calls under your normal approval rules. Optional
+  [hooks](docs/HOOKS.md). By default, `tool_search` loads deferred MCP tool
+  schemas for direct calls. Use `execute_tools` for optional batching under
+  the same approval rules.
   [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)
   (macOS and Windows x64 preview) starts off. Open `/plugin` and select
   **Computer Use** to install the latest stable plugin, review its access

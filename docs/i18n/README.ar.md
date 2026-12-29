@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:b622ff6a8a84 -->
+<!-- source: README.md sha256:44eb269e456b -->
 <div align="center">
 
 <picture>
@@ -82,7 +82,7 @@ Fix the failing tests and explain what changed.
 - **المزوّدون والنماذج المحلية.** Anthropic وOpenAI وDeepSeek (`deepseek-flash` / V4.1 Flash افتراضيًا؛ [التفاصيل](../PROVIDERS.md#deepseek-v41-flash)) وGoogle وMistral وMoonshot وOpenRouter وxAI، ونقاط نهاية متوافقة مع OpenAI، وبيئات التشغيل المحلية عبر Ollama أو vLLM أو SGLang. اضبط توجيه `/model auto` عبر `/router`، وتحقق من زمن الاستجابة والتكلفة عبر `/turn inspect`. راجع [المزوّدون](../PROVIDERS.md).
 - **الإيصالات والتراجع:** يسجّل `/receipts` (أو `codewhale receipts --last` بعد الخروج) الملفات المعدّلة والأوامر واستدعاءات الويب/MCP والوكلاء الفرعيين والموافقات والإخفاقات. يتحقق `/undo` من نقاط الاستعادة ويرفض الكتابة فوق التعديلات اللاحقة. اختر نقطة الرجوع عبر `/undo select`. قد يكتب `/restore` فوق التعديلات اللاحقة ويتطلب `/trust on` أو Full Access. راجع [الإيصالات](../RECEIPTS.md).
 - **الوكلاء الفرعيون والأساطيل وسير العمل:** نفّذ أهدافًا متعددة الدورات عبر `/goal`، وفوّض المهام إلى [وكلاء فرعيين](../SUBAGENTS.md)، ونسّق [أساطيل (Fleets)](../FLEET.md) بأدوار ونماذج محددة، أو شغّل [مسارات عمل](../WORKFLOW_AUTHORING.md) محفوظة داخل المستودع. تؤكّد بنفسك كل هدف مستمر يقترحه الوكيل، حتى في Full Access.
-- **MCP والمهارات والخطافات والإضافات:** اربط [خوادم MCP](../MCP.md) و[المهارات](../SKILLS.md) و[الإضافات](../PLUGINS.md) و[خطافات](../HOOKS.md) دورة الحياة. يعمل CodeMode (`execute_tools`) تلقائيًا ويجمع الاستدعاءات وفق قواعد الموافقة المعتادة. تظل إضافة [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (لنظام macOS ونسخة معاينة لنظام Windows x64) معطّلة حتى تراجعها وتفعّلها. افتح `/plugin` لتثبيت أحدث إصدار مستقر ومراجعة صلاحياته وتشغيله أو إيقافه. [الإعداد والتحديثات](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
+- **MCP والمهارات والخطافات والإضافات:** اربط [خوادم MCP](../MCP.md) و[المهارات](../SKILLS.md) و[الإضافات](../PLUGINS.md) و[خطافات](../HOOKS.md) دورة الحياة. بشكل افتراضي، تحمّل `tool_search` مخططات أدوات MCP المؤجلة لاستدعائها مباشرة. ويمكنك تجميع الاستدعاءات باستخدام `execute_tools` وفق قواعد الموافقة نفسها. تظل إضافة [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (لنظام macOS ونسخة معاينة لنظام Windows x64) معطّلة حتى تراجعها وتفعّلها. افتح `/plugin` لتثبيت أحدث إصدار مستقر ومراجعة صلاحياته وتشغيله أو إيقافه. [الإعداد والتحديثات](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **توافق مباشر:** يقرأ `AGENTS.md` تلقائيًا. ويمكنك تفعيل `CLAUDE.md` أو `.cursorrules` أو `.github/copilot-instructions.md` عبر `project_instruction_imports` في [config.example.toml](../../config.example.toml). استورد إعدادات Claude Code وخوادم MCP عبر `/import-claude`، أو ثبّت إضافات Claude Code (المهارات والأوامر وملفات الوكلاء وMCP) وإضافات DeepSeek Harness (DSH) عبر `/plugin install` ([التفاصيل](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## نقاط الدخول

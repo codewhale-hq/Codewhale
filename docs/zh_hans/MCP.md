@@ -418,6 +418,18 @@ PYTHON
 - `mcp_read_resource` / `read_mcp_resource`（别名）
 - `mcp_get_prompt`
 
+## 图像与二进制结果
+
+默认情况下，`tool_search` 会加载用于直接调用的 MCP 工具定义。在支持图像的路由上，模型会分别收到经过校验的图片和文本。
+如需使用 Python，请参阅[如何返回工具图片](TOOL_SURFACE.md#代码模式execute_tools)。
+
+调用成功后，Codewhale 会尽可能将音频和内嵌二进制资源保存至 Codewhale 主目录下的
+`sessions/<session-id>/mcp-media/`。每次调用最多保存 8 项，合计不超过 8 MiB。
+文本回执会显示本地路径或未能保存的原因。即使程序只返回摘要，嵌套调用也可能保存文件。
+这些文件随会话保存，模型不会自动检索它们。
+
+停止调用后，系统会关闭对应连接。若远程操作已启动，请先核实结果再重试。
+
 ## 最小示例
 
 ```json

@@ -1257,18 +1257,18 @@
             "note": "This section follows the main candidate's source and can include behavior newer than the latest published release."
           },
           {
-            "p": "Code mode lets the model write one short JavaScript program that calls several tools, loops, and filters results, instead of making each call as a separate step. Only the program's final value goes back to the model, which keeps long lookups compact. It is on by default — `execute_tools` is advertised from the first request — and MCP and plugin tools compose inside a program the same way built-in ones do. Turning it off does not remove code mode: `execute_tools` goes back to being deferred, and the model can still find it through `tool_search`. To turn it off for one session, or in config:"
+            "p": "By default, `tool_search` loads deferred MCP tool schemas so the model can call those tools directly. For batching or filtering, it can also find `execute_tools` and run a short Python program. Code mode is off by default. To offer `execute_tools` from the first request, enable it for one session or in your configuration."
           },
           {
-            "code": "codewhale --disable code_mode\n\n# ~/.codewhale/config.toml\n[features]\ncode_mode = false",
+            "code": "codewhale --enable code_mode\n\n# ~/.codewhale/config.toml\n[features]\ncode_mode = true",
             "lang": "Terminal / config.toml"
           },
           {
             "list": [
-              "Nested native, MCP and plugin calls pass the same gate as a direct call: allow/deny lists, ask-rules, and review still apply. A call that needs approval raises the normal approval card and pauses the program; allow resumes it, deny fails only that call. Approving the program itself grants nothing.",
-              "MCP calls run through the session's MCP pool, and plugin tools are callable inside a program just like built-in ones.",
-              "Limits per program: 4 nested calls at a time and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
-              "Code mode works in Plan mode too: every nested call still passes Plan's read-only gates."
+              "Each nested call follows the same approval rules as a direct call. If a call needs approval, the program pauses. Denying it stops only that call.",
+              "Prefer direct calls for images and interactive prompts. Tools marked `direct_only` must be called directly.",
+              "A program can run up to four calls at once. Its return value is limited to 16 KiB, and the model also receives a receipt for the calls.",
+              "In Plan mode, every nested call must pass the same read-only checks."
             ]
           }
         ]
@@ -2152,6 +2152,9 @@
           },
           {
             "p": "In the terminal app, type `/connect` and choose a provider. Follow the prompt to sign in or save a key. Use `/model` to pick a model. In 0.10.6, search for `vibe` in the provider list or type `/connect mistral` to enter a Mistral API key or start a new session with the installed Vibe agent. Vibe handles its own sign-in."
+          },
+          {
+            "p": "In 0.10.6, run `/connect openai-codex` to sign in with ChatGPT. If you’re already signed in, you can use the current account, switch accounts, reauthorize or sign out. Codewhale asks you to confirm before signing out."
           }
         ]
       },

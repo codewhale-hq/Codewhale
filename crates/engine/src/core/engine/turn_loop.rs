@@ -4169,6 +4169,7 @@ impl Engine {
                     let mcp_pool = mcp_pool.clone();
                     let tx_event = self.tx_event.clone();
                     let session_id = self.session.id.clone();
+                    let has_client = self.codewhale_client.is_some();
                     let provider = self.api_provider;
                     let model = self.session.model.clone();
                     let route_limits = self.active_route_limits;
@@ -4280,11 +4281,12 @@ impl Engine {
                         .await;
 
                         let result = match result {
-                            Ok(rich) => Ok(super::tool_media::project(
+                            Ok(rich) => Ok(super::tool_media::project_for_route(
                                 rich,
                                 &session_id,
                                 &plan.id,
                                 &plan.name,
+                                has_client,
                             )
                             .await),
                             Err(error) => Err(error),
@@ -5126,11 +5128,12 @@ impl Engine {
                     .await;
 
                     let result = match result {
-                        Ok(rich) => Ok(super::tool_media::project(
+                        Ok(rich) => Ok(super::tool_media::project_for_route(
                             rich,
                             &self.session.id,
                             &tool_id,
                             &tool_name,
+                            self.codewhale_client.is_some(),
                         )
                         .await),
                         Err(error) => Err(error),
@@ -6387,27 +6390,20 @@ impl Engine {
                         .iter()
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
-                    let screen_capture = crate::tools::approval_cache::computer_use_screen_capture(
-                        &outcome.name,
-                        &tool_input,
-                    ) || (outcome.name
-                        == super::tool_catalog::EXECUTE_TOOLS_TOOL_NAME
-                        && output
-                            .metadata
-                            .as_ref()
-                            .and_then(|metadata| metadata.get("_screen_capture"))
-                            .and_then(serde_json::Value::as_bool)
-                            == Some(true));
                     if !content_blocks.is_empty()
-                        && screen_capture
-                        && let Some(c) = &self.codewhale_client
+                        && crate::image_attach::requires_tool_image_scope(&outcome.name)
                     {
-                        crate::image_attach::bind_screen_images(
-                            &mut content_blocks,
-                            self.api_provider.as_str(),
-                            c.base_url(),
-                            &self.session.model,
-                        );
+                        if let Some(c) = &self.codewhale_client {
+                            crate::image_attach::bind_screen_images(
+                                &mut content_blocks,
+                                self.api_provider.as_str(),
+                                c.base_url(),
+                                &self.session.model,
+                                c.image_account_scope(),
+                            );
+                        } else {
+                            content_blocks.clear();
+                        }
                     }
                     if let Some(model_call) = outcome.model_call {
                         self.add_session_message(Message {

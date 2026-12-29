@@ -124,9 +124,32 @@ pub(crate) fn computer_use_prefix() -> &'static str {
     })
 }
 
+fn valid_operation(op: &&str) -> bool {
+    !op.is_empty() && op.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 pub fn computer_use_operation(name: &str) -> Option<&str> {
     name.strip_prefix(computer_use_prefix())
-        .filter(|op| !op.is_empty() && op.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        .filter(valid_operation)
+}
+
+const COMPUTER_USE_WIRE: &str = "computer_use-";
+
+pub(crate) fn provider_alias(name: &str) -> Option<String> {
+    computer_use_operation(name).map(|op| format!("{COMPUTER_USE_WIRE}{op}"))
+}
+
+pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
+    name.strip_prefix(COMPUTER_USE_WIRE)
+        .filter(valid_operation)
+        .map(|op| format!("{}{op}", computer_use_prefix()))
+}
+
+pub(crate) fn computer_use_query(query: &str) -> bool {
+    matches!(
+        query.trim().to_ascii_lowercase().as_str(),
+        "cu" | "computer use" | "computer_use" | "computer-use"
+    )
 }
 
 pub(crate) fn computer_use_rank(op: &str) -> usize {

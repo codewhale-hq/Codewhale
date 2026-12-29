@@ -213,8 +213,8 @@ owner = "crates/engine/src/vision"
 [[feature]]
 id = "code-mode"
 name = "Code mode"
-summary = "Python programs call tools under normal permissions. MCP calls check the approved sign-in before they run."
-status = "experimental"
+summary = "By default, tool_search loads MCP schemas for direct calls. Use execute_tools for optional batching in Python."
+status = "flagged"
 surfaces = { tui = "stable" }
 since = "0.10.0"
 flag = "code_mode"
@@ -696,7 +696,7 @@ owner = "crates/plugins/src"
 [[feature]]
 id = "computer-use"
 name = "Computer Use"
-summary = "Open /plugin to install and review Computer Use, check for updates or turn it off. The native Mac helper manages system permissions."
+summary = "Computer Use starts off. Open /plugin to review access before enabling it, check for updates or turn it off."
 status = "experimental"
 surfaces = { tui = "preview", desktop = "preview", web = "preview", api = "preview" }
 docs = "docs/PLUGIN_BUNDLES.md"
@@ -1109,7 +1109,7 @@ owner = "crates/tui/src/tui/provider_picker.rs"
 [[feature]]
 id = "chatgpt-plan-sign-in"
 name = "Sign in with ChatGPT"
-summary = "Use /connect openai-codex to sign in with OAuth. The Runtime API reports whether ChatGPT confirmed sign-out."
+summary = "Use /connect openai-codex to sign in, use your current ChatGPT account, switch accounts, reauthorize or sign out."
 status = "experimental"
 surfaces = { tui = "preview", api = "partial", web = "none" }
 since = "0.10.1"
