@@ -192,11 +192,14 @@ mod tests {
                     "arguments":{"type":"object"}}}}}
         });
         let name = McpPool::mcp_model_tool_name(&server, "run_actions");
-        let (instructions, members) = pool.model_server_instructions_for(
-            |_| true,
-            Some(&name),
-            &pool.resolved_tool_servers(),
+        assert!(!pool.resolved_tool_servers().contains_key(&name));
+        let routes = McpPool::resolve_tool_server_map(
+            ["run_actions", "click"]
+                .into_iter()
+                .map(|op| (server.as_str(), op)),
         );
+        let (instructions, members) =
+            pool.model_server_instructions_for(|_| true, Some(&name), &routes);
         assert_eq!(members, ["click"]);
         assert!(
             instructions[0]

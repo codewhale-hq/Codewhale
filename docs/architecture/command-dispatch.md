@@ -73,7 +73,7 @@ Supported frontmatter fields:
 | Field | Meaning |
 |-------|---------|
 | `name` | Canonical slash-command name. It is normalized without a leading slash and replaces the filename-derived default. |
-| `description` | Work objective and UI description. |
+| `description` | UI description. Handwritten user commands also use it as a work objective. Plugin templates use it only for display. |
 | `usage` | Preferred user-facing invocation syntax shown in the palette and slash completion. |
 | `arguments` | Argument synopsis and a signal that selection should leave the composer open for input. It does not impose runtime validation. |
 | `argument-hint` | Backward-compatible palette/completion hint for expected arguments. It remains the display fallback when `usage` is absent. |

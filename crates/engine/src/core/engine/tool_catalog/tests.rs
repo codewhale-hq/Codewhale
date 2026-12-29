@@ -2012,11 +2012,11 @@ fn compact_surface_compacts_oversized_schema_detail_and_keeps_discovery_paths() 
 #[test]
 fn computer_use_program_discovery_names_the_product_and_resolves_only_live_routes() {
     let request = "mcp_plugin-12-computer-use-computer_request_access";
-    let catalog = vec![
-        tool("mcp_plugin-12-computer-use-computer_app_script"),
-        tool(request),
-        tool("mcp_other_request_access"),
-    ];
+    let mut script = tool("mcp_plugin-12-computer-use-computer_app_script");
+    script.description = "Run a script in the target application.".into();
+    let mut access = tool(request);
+    access.description = "Probe permissions and capabilities of a computer.".into();
+    let catalog = vec![script, access, tool("mcp_other_request_access")];
     let discover = |input: serde_json::Value| {
         let result = super::describe_tools_for_program(&input, &catalog).unwrap();
         serde_json::from_str::<serde_json::Value>(&result.content).unwrap()
