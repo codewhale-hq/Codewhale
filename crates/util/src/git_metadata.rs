@@ -104,7 +104,11 @@ pub fn read_worktrees(
     let mut worktrees = Vec::new();
     for (index, worktree) in repositories.enumerate() {
         check_cancelled(cancel)?;
-        let worktree = worktree.map_err(|error| GitReadError::Corrupt(error.to_string()))?;
+        let worktree = match worktree {
+            Ok(worktree) => worktree,
+            Err(_) if index > 0 => continue,
+            Err(error) => return Err(GitReadError::Corrupt(error.to_string())),
+        };
         let (path, bare) = match worktree.workdir() {
             Some(path) => (path, false),
             None if index == 0 => (worktree.git_dir(), true),
@@ -112,19 +116,19 @@ pub fn read_worktrees(
         };
         let path = gix::path::normalize(path.into(), Path::new(""))
             .map_or_else(|| path.to_path_buf(), std::borrow::Cow::into_owned);
-        let branch = if bare {
-            None
-        } else {
-            let head = worktree
-                .head()
-                .map_err(|error| GitReadError::Corrupt(error.to_string()))?;
-            head.referent_name().and_then(|name| {
-                name.as_bstr()
-                    .strip_prefix(b"refs/heads/")
+        let head = match worktree.head() {
+            Ok(head) => Some(head),
+            Err(_) if index > 0 => None,
+            Err(error) => return Err(GitReadError::Corrupt(error.to_string())),
+        };
+        let branch = head
+            .filter(|_| !bare)
+            .and_then(|head| head.referent_name().map(|name| name.as_bstr().to_owned()))
+            .and_then(|name| {
+                name.strip_prefix(b"refs/heads/")
                     .and_then(|branch| std::str::from_utf8(branch).ok())
                     .map(str::to_owned)
-            })
-        };
+            });
         let locked = worktree
             .worktree()
             .is_some_and(|worktree| worktree.is_locked());

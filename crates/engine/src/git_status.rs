@@ -20,7 +20,9 @@
 //!
 //! The worktree list is read in process through `gix`
 //! ([`codewhale_util::git_metadata::read_worktrees`]): it starts no `git`
-//! and takes no lock.
+//! and takes no lock. When gix refuses the repository, for example one
+//! trusted only through `safe.directory`, it falls back to
+//! `git worktree list --porcelain`.
 //!
 //! The same status call and parser back the composer's "branch | status"
 //! badge ([`context_line`]) and the engine's per-turn git line
@@ -31,6 +33,7 @@
 //! `widgets/mod.rs` / `ui.rs` stay projection-only.
 
 use codewhale_dependencies::{ExternalTool, Git, run_bounded_git_with_timeout};
+use codewhale_util::git_metadata::GitReadError;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -909,7 +912,17 @@ fn probe_status_only(prev: &GitStatusSnapshot) -> GitStatusSnapshot {
 
 fn read_worktrees(root: &Path) -> Vec<WorktreeEntry> {
     let cancel = AtomicBool::new(false);
-    match codewhale_util::git_metadata::read_worktrees(root, &cancel) {
+    worktrees_from_read(
+        codewhale_util::git_metadata::read_worktrees(root, &cancel),
+        root,
+    )
+}
+
+fn worktrees_from_read(
+    read: Result<Vec<codewhale_util::git_metadata::GitWorktree>, GitReadError>,
+    root: &Path,
+) -> Vec<WorktreeEntry> {
+    match read {
         Ok(worktrees) => worktrees
             .into_iter()
             .map(|worktree| WorktreeEntry {
@@ -919,12 +932,45 @@ fn read_worktrees(root: &Path) -> Vec<WorktreeEntry> {
                 locked: worktree.locked,
             })
             .collect(),
-        Err(codewhale_util::git_metadata::GitReadError::NotRepository) => Vec::new(),
+        Err(GitReadError::NotRepository) => Vec::new(),
+        Err(GitReadError::Unsupported(_)) => git_output(root, &["worktree", "list", "--porcelain"])
+            .map(|list| parse_worktree_list(&list))
+            .unwrap_or_default(),
         Err(error) => {
             tracing::warn!(%error, "worktree list read failed");
             Vec::new()
         }
     }
+}
+
+fn parse_worktree_list(porcelain: &str) -> Vec<WorktreeEntry> {
+    let mut entries = Vec::new();
+    let mut current: Option<WorktreeEntry> = None;
+    for line in porcelain.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            current = Some(WorktreeEntry {
+                path: PathBuf::from(path),
+                branch: None,
+                bare: false,
+                locked: false,
+            });
+        } else if let Some(entry) = current.as_mut() {
+            if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                entry.branch = Some(branch.to_string());
+            } else if line == "bare" {
+                entry.bare = true;
+            } else if line.starts_with("locked") {
+                entry.locked = true;
+            }
+        }
+    }
+    if let Some(entry) = current {
+        entries.push(entry);
+    }
+    entries
 }
 
 const GIT_READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -2160,36 +2206,6 @@ locked
             Some("main | 1 modified, 1 untracked")
         );
     }
-    fn parse_worktree_list(porcelain: &str) -> Vec<WorktreeEntry> {
-        let mut entries = Vec::new();
-        let mut current: Option<WorktreeEntry> = None;
-        for line in porcelain.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                if let Some(entry) = current.take() {
-                    entries.push(entry);
-                }
-                current = Some(WorktreeEntry {
-                    path: PathBuf::from(path),
-                    branch: None,
-                    bare: false,
-                    locked: false,
-                });
-            } else if let Some(entry) = current.as_mut() {
-                if let Some(branch) = line.strip_prefix("branch refs/heads/") {
-                    entry.branch = Some(branch.to_string());
-                } else if line == "bare" {
-                    entry.bare = true;
-                } else if line.starts_with("locked") {
-                    entry.locked = true;
-                }
-            }
-        }
-        if let Some(entry) = current {
-            entries.push(entry);
-        }
-        entries
-    }
-
     fn worktree_fixture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
         let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
@@ -2317,6 +2333,46 @@ locked
             "--version\n",
             "only the control start may reach git"
         );
+    }
+
+    /// A repository gix refuses (for example one owned by another user and
+    /// trusted only through `safe.directory`) falls back to the git listing,
+    /// without a warning; any other gix failure shows no worktrees.
+    #[test]
+    fn a_refused_gix_read_falls_back_to_git_worktree_list() {
+        let (_dir, main) = worktree_fixture();
+        let expected = git_worktree_list(&main);
+        assert_eq!(expected.len(), 4, "{expected:?}");
+        assert_eq!(
+            worktrees_from_read(
+                Err(GitReadError::Unsupported("untrusted".to_string())),
+                &main
+            ),
+            expected
+        );
+        assert!(
+            worktrees_from_read(Err(GitReadError::Corrupt("bad".to_string())), &main).is_empty()
+        );
+        assert!(worktrees_from_read(Err(GitReadError::NotRepository), &main).is_empty());
+    }
+
+    /// One unreadable linked worktree does not empty the list: a linked
+    /// entry whose HEAD cannot be read keeps its place without a branch, as
+    /// `git worktree list` keeps it.
+    #[test]
+    fn an_unreadable_linked_head_keeps_the_rest_of_the_list() {
+        let (_dir, main) = worktree_fixture();
+        let before = read_worktrees(&main);
+        let linked = before
+            .iter()
+            .position(|entry| entry.branch.as_deref() == Some("feat"))
+            .expect("linked feat entry");
+        std::fs::write(main.join(".git/worktrees/linked/HEAD"), "garbage\n").expect("break HEAD");
+        let after = read_worktrees(&main);
+        assert_eq!(after.len(), before.len(), "{after:?}");
+        assert_eq!(after[linked].path, before[linked].path);
+        assert_eq!(after[linked].branch, None);
+        assert_eq!(after[0], before[0]);
     }
 
     /// The read takes no lock and writes nothing: it succeeds while another
