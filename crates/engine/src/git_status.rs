@@ -9,16 +9,18 @@
 //! `symbolic-ref`, `rev-list` and `status --porcelain` calls it used to make
 //! (#6565). Around it: `rev-parse --show-toplevel`, one
 //! `rev-parse --git-dir --git-common-dir` (repository name and linked
-//! worktree), `log -5` for recent commits, `worktree list --porcelain`, and
-//! `remote get-url origin` by way of
-//! [`observed_git_repo`]. Output without a porcelain v2 branch header, or a
+//! worktree), `log -5` for recent commits, and `remote get-url origin` by way
+//! of [`observed_git_repo`]. Output without a porcelain v2 branch header, or a
 //! git that rejects the porcelain v2 option, falls back to the old three
 //! calls; any other failed `git status` is reported instead of starting that
-//! fallback. There is no `gix` dependency. Each read runs under
-//! a timeout, so a wedged git fails its probe instead of holding the caller.
-//! All of these run with
+//! fallback. Each read runs under a timeout, so a wedged git fails its probe
+//! instead of holding the caller. All of these run with
 //! `GIT_OPTIONAL_LOCKS=0` so a read never contends for `.git/index.lock` in
 //! the user's repository.
+//!
+//! The worktree list is read in process through `gix`
+//! ([`codewhale_util::git_metadata::read_worktrees`]): it starts no `git`
+//! and takes no lock.
 //!
 //! The same status call and parser back the composer's "branch | status"
 //! badge ([`context_line`]) and the engine's per-turn git line
@@ -850,10 +852,7 @@ fn probe_status_inner(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot
         snap.recent_commits = parse_recent_commits(&log);
     }
 
-    // Worktrees.
-    if let Ok(list) = git_output(&root, &["worktree", "list", "--porcelain"]) {
-        snap.worktrees = parse_worktree_list(&list);
-    }
+    snap.worktrees = read_worktrees(&root);
 
     snap
 }
@@ -908,34 +907,24 @@ fn probe_status_only(prev: &GitStatusSnapshot) -> GitStatusSnapshot {
     snap
 }
 
-fn parse_worktree_list(porcelain: &str) -> Vec<WorktreeEntry> {
-    let mut entries = Vec::new();
-    let mut current: Option<WorktreeEntry> = None;
-    for line in porcelain.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            if let Some(entry) = current.take() {
-                entries.push(entry);
-            }
-            current = Some(WorktreeEntry {
-                path: PathBuf::from(path),
-                branch: None,
-                bare: false,
-                locked: false,
-            });
-        } else if let Some(entry) = current.as_mut() {
-            if let Some(branch) = line.strip_prefix("branch refs/heads/") {
-                entry.branch = Some(branch.to_string());
-            } else if line == "bare" {
-                entry.bare = true;
-            } else if line.starts_with("locked") {
-                entry.locked = true;
-            }
+fn read_worktrees(root: &Path) -> Vec<WorktreeEntry> {
+    let cancel = AtomicBool::new(false);
+    match codewhale_util::git_metadata::read_worktrees(root, &cancel) {
+        Ok(worktrees) => worktrees
+            .into_iter()
+            .map(|worktree| WorktreeEntry {
+                path: worktree.path,
+                branch: worktree.branch,
+                bare: worktree.bare,
+                locked: worktree.locked,
+            })
+            .collect(),
+        Err(codewhale_util::git_metadata::GitReadError::NotRepository) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(%error, "worktree list read failed");
+            Vec::new()
         }
     }
-    if let Some(entry) = current {
-        entries.push(entry);
-    }
-    entries
 }
 
 const GIT_READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -2169,6 +2158,202 @@ locked
         assert_eq!(
             crate::git_status::collect(repo).as_deref(),
             Some("main | 1 modified, 1 untracked")
+        );
+    }
+    fn parse_worktree_list(porcelain: &str) -> Vec<WorktreeEntry> {
+        let mut entries = Vec::new();
+        let mut current: Option<WorktreeEntry> = None;
+        for line in porcelain.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                if let Some(entry) = current.take() {
+                    entries.push(entry);
+                }
+                current = Some(WorktreeEntry {
+                    path: PathBuf::from(path),
+                    branch: None,
+                    bare: false,
+                    locked: false,
+                });
+            } else if let Some(entry) = current.as_mut() {
+                if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                    entry.branch = Some(branch.to_string());
+                } else if line == "bare" {
+                    entry.bare = true;
+                } else if line.starts_with("locked") {
+                    entry.locked = true;
+                }
+            }
+        }
+        if let Some(entry) = current {
+            entries.push(entry);
+        }
+        entries
+    }
+
+    fn worktree_fixture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let main = base.join("main");
+        std::fs::create_dir(&main).expect("main dir");
+        git(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join("a.txt"), "a\n").expect("write");
+        git(&main, &["add", "-A"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        let linked = base.join("linked").display().to_string();
+        let locked = base.join("locked").display().to_string();
+        let detached = base.join("detached").display().to_string();
+        git(&main, &["worktree", "add", "-q", "-b", "feat", &linked]);
+        git(&main, &["worktree", "add", "-q", "-b", "held", &locked]);
+        git(&main, &["worktree", "lock", "--reason", "usb", &locked]);
+        git(&main, &["worktree", "add", "-q", "--detach", &detached]);
+        (dir, main)
+    }
+
+    fn git_worktree_list(workspace: &Path) -> Vec<WorktreeEntry> {
+        parse_worktree_list(
+            &git_output(workspace, &["worktree", "list", "--porcelain"]).expect("worktree list"),
+        )
+    }
+
+    /// The in-process read lists what `git worktree list --porcelain` lists,
+    /// in the same order, from the main and from a linked worktree.
+    #[test]
+    fn gix_worktree_list_matches_git() {
+        let (dir, main) = worktree_fixture();
+        let expected = git_worktree_list(&main);
+        assert_eq!(expected.len(), 4, "{expected:?}");
+        assert!(expected.iter().any(|entry| entry.locked));
+        assert!(expected.iter().any(|entry| entry.branch.is_none()));
+        assert_eq!(read_worktrees(&main), expected);
+        let linked = dir.path().canonicalize().expect("canonical").join("linked");
+        assert_eq!(read_worktrees(&linked), git_worktree_list(&linked));
+    }
+
+    /// A bare repository is listed first with its git directory and `bare`,
+    /// as git does.
+    #[test]
+    fn gix_worktree_list_matches_git_for_a_bare_repository() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let seed = base.join("seed");
+        std::fs::create_dir(&seed).expect("seed dir");
+        git(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("a.txt"), "a\n").expect("write");
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "first"]);
+        let bare = base.join("repo.git");
+        git(
+            &base,
+            &["clone", "-q", "--bare", "seed", &bare.display().to_string()],
+        );
+        let checkout = base.join("checkout").display().to_string();
+        git(&bare, &["worktree", "add", "-q", "-b", "work", &checkout]);
+        let checkout = base.join("checkout");
+        let expected = git_worktree_list(&checkout);
+        assert!(expected[0].bare, "{expected:?}");
+        assert_eq!(read_worktrees(&checkout), expected);
+    }
+
+    /// Listing worktrees for the chrome starts no `git` process. A child
+    /// test process gets a `git` first on its own `PATH` that records every
+    /// start by name; only the child's control start may reach it. The child
+    /// keeps the override away from tests running in parallel here.
+    #[cfg(unix)]
+    #[test]
+    fn worktree_listing_spawns_no_git() {
+        use std::os::unix::fs::PermissionsExt;
+        const PROBE: &str = "CODEWHALE_TEST_WORKTREE_SPAWN_PROBE";
+        if let Some(main) = std::env::var_os(PROBE) {
+            assert_eq!(read_worktrees(Path::new(&main)).len(), 4);
+            let control = std::process::Command::new("git")
+                .arg("--version")
+                .output()
+                .expect("control git");
+            assert!(control.status.success());
+            return;
+        }
+        let (dir, main) = worktree_fixture();
+        let real_git = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|entry| entry.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git on PATH");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).expect("bin dir");
+        let log = dir.path().join("spawns.log");
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+                log.display(),
+                real_git.display()
+            ),
+        )
+        .expect("wrapper");
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").expect("PATH"),
+        )))
+        .expect("PATH");
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "git_status::tests::worktree_listing_spawns_no_git",
+                "--nocapture",
+            ])
+            .env(PROBE, &main)
+            .env("PATH", &path)
+            .output()
+            .expect("child test process");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            "--version\n",
+            "only the control start may reach git"
+        );
+    }
+
+    /// The read takes no lock and writes nothing: it succeeds while another
+    /// writer holds `index.lock`, and leaves every git directory unchanged.
+    #[test]
+    fn worktree_listing_takes_no_lock() {
+        fn tree(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
+            for entry in std::fs::read_dir(dir).expect("read dir") {
+                let entry = entry.expect("entry");
+                let meta = entry.metadata().expect("metadata");
+                if meta.is_dir() {
+                    tree(&entry.path(), out);
+                } else {
+                    out.push((entry.path(), meta.len()));
+                }
+            }
+        }
+        let (_dir, main) = worktree_fixture();
+        let git_dir = main.join(".git");
+        let held = git_dir.join("index.lock");
+        std::fs::write(&held, "").expect("held lock");
+        let mut before = Vec::new();
+        tree(&git_dir, &mut before);
+        before.sort();
+
+        assert_eq!(read_worktrees(&main).len(), 4);
+
+        let mut after = Vec::new();
+        tree(&git_dir, &mut after);
+        after.sort();
+        assert_eq!(before, after, "the read changed the git directory");
+        assert!(held.exists());
+        assert!(
+            !after
+                .iter()
+                .any(|(path, _)| path != &held && path.extension().is_some_and(|ext| ext == "lock")),
+            "{after:?}"
         );
     }
 }
