@@ -948,6 +948,36 @@ fn generic_mcp_search_round_trips_provider_names_without_admitting_a_literal_col
 }
 
 #[test]
+fn generic_mcp_search_only_folds_case_for_an_unambiguous_tool() {
+    let mut catalog = [tool("mcp_order-api_Get"), tool("mcp_order-api_GET")];
+    for entry in &mut catalog {
+        entry.defer_loading = Some(true);
+    }
+    for tools in [&catalog[..], &catalog[..1]] {
+        let mut active = HashSet::new();
+        let hit = execute_tool_search_with_cache(
+            codewhale_tools::names::TOOL_SEARCH_NAME,
+            &json!({"query": "^mcp_order--api_get$", "match": "regex"}),
+            tools,
+            &mut active,
+            &mut ToolActivationCache::default(),
+        )
+        .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&hit.content).unwrap();
+        if tools.len() == 1 {
+            assert_eq!(
+                result["tool_references"][0]["tool_name"],
+                "mcp_order--api_Get"
+            );
+            assert!(active.contains("mcp_order-api_Get"));
+        } else {
+            assert_eq!(result["tool_references"], json!([]));
+            assert!(active.is_empty());
+        }
+    }
+}
+
+#[test]
 fn computer_use_cold_search_explains_readiness_without_unrelated_tools() {
     let mut unrelated = tool("git_status");
     unrelated.defer_loading = Some(true);

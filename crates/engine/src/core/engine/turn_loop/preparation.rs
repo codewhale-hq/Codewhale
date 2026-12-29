@@ -28,14 +28,19 @@ impl Engine {
             None,
             Some(super::turn_heartbeat::PREPARING_PHASE_BOUND),
         );
-        self.refresh_boot_mcp_catalog(
+        let snapshot = self
+            .refresh_boot_mcp_catalog(
+                tool_policy,
+                &mut progress.tool_catalog,
+                &mut progress.active_tool_names,
+            )
+            .await;
+        self.record_mcp_runtime_context_with_pool(
             tool_policy,
             &mut progress.tool_catalog,
-            &mut progress.active_tool_names,
+            snapshot,
         )
         .await;
-        self.record_mcp_runtime_context(tool_policy, &mut progress.tool_catalog)
-            .await;
         self.record_current_tool_guidance(
             tool_policy,
             &progress.tool_catalog,

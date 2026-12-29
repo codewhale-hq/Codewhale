@@ -11825,6 +11825,42 @@ fn cold_search_matches_only_the_authorized_server_for_an_encoded_tool() {
 }
 
 #[test]
+fn cold_search_preserves_program_names_and_honors_the_same_server_filter() {
+    let mut config = McpConfig::default();
+    for name in ["order-api", "order--api"] {
+        config
+            .servers
+            .insert(name.into(), stdio_server(vec!["unused".into()]));
+    }
+    let pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    for (query, kind) in [
+        ("^mcp_order--api_get$", "regex"),
+        (r"^mcp_order\-\-api_get$", "regex"),
+        ("mcp_order--api_get", "bm25"),
+    ] {
+        let surface = names::SearchNames::Program;
+        assert_eq!(
+            pool.configured_servers_for_search_in(surface, query, kind, |_| true)
+                .unwrap(),
+            ["order--api"]
+        );
+        assert!(
+            pool.configured_servers_for_search_in(surface, query, kind, |name| name == "order-api")
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(
+        names::exact_mcp_query(names::SearchNames::Provider, "mcp_order--api", false).is_none()
+    );
+    assert_eq!(
+        names::exact_mcp_query(names::SearchNames::Provider, "mcp__order--api_get", false)
+            .as_deref(),
+        Some("mcp__order-api_get")
+    );
+}
+
+#[test]
 fn configured_mcp_search_matches_real_names_and_bounds_the_admitted_set() {
     let mut config = McpConfig::default();
     for index in 0..12 {

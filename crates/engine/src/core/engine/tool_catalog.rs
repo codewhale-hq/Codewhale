@@ -2616,16 +2616,13 @@ fn execute_tool_search_inner(
     .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
     .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
     let visible = mode_visible_catalog(catalog, mode);
-    let wire_query = crate::mcp::names::exact_mcp_wire_query(query, match_kind == "regex");
+    let wire_query = crate::mcp::names::exact_mcp_query(
+        crate::mcp::names::SearchNames::Provider,
+        query,
+        match_kind == "regex",
+    );
     let mut discovered = if let Some(target) = &wire_query {
-        visible
-            .iter()
-            .find(|tool| tool.name == *target)
-            .or_else(|| {
-                visible
-                    .iter()
-                    .find(|tool| tool.name.eq_ignore_ascii_case(target))
-            })
+        find_named_tool(visible.iter(), target)
             .map(|tool| tool.name.clone())
             .into_iter()
             .collect()
@@ -3058,14 +3055,14 @@ pub(crate) fn unknown_program_tool_message(catalog: &[Tool], requested: &str) ->
     }
 }
 
-fn find_program_tool<'a>(tools: &[&'a Tool], requested: &str) -> Option<&'a Tool> {
-    if let Some(tool) = tools.iter().copied().find(|tool| tool.name == requested) {
+fn find_named_tool<'a>(
+    tools: impl Iterator<Item = &'a Tool> + Clone,
+    requested: &str,
+) -> Option<&'a Tool> {
+    if let Some(tool) = tools.clone().find(|tool| tool.name == requested) {
         return Some(tool);
     }
-    let mut matches = tools
-        .iter()
-        .copied()
-        .filter(|tool| tool.name.eq_ignore_ascii_case(requested));
+    let mut matches = tools.filter(|tool| tool.name.eq_ignore_ascii_case(requested));
     matches.next().filter(|_| matches.next().is_none())
 }
 
@@ -3341,7 +3338,7 @@ pub(super) fn describe_tools_in_session(
                 .map(|name| {
                     match program_target(catalog, name)
                         .ok()
-                        .and_then(|target| find_program_tool(&discoverable, &target))
+                        .and_then(|target| find_named_tool(discoverable.iter().copied(), &target))
                     {
                         Some(tool) => program_tool_entry(catalog, tool, true, true, include_schema),
                         None => json!({
@@ -3400,7 +3397,7 @@ pub(super) fn describe_tools_in_session(
             let tools: Vec<Value> = names
                 .iter()
                 .take(limit)
-                .filter_map(|name| find_program_tool(&scoped, name))
+                .filter_map(|name| find_named_tool(scoped.iter().copied(), name))
                 .map(|tool| {
                     let mut entry = program_tool_entry(catalog, tool, true, false, include_schema);
                     if !regex && !query.trim().is_empty() {

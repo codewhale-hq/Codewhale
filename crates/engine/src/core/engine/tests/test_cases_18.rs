@@ -3436,7 +3436,10 @@ async fn mcp_tool_search_respects_captured_turn_ceiling_and_disabled_servers() {
     let mut active = policy.active_names.clone();
     engine
         .discover_mcp_for_tool_search(
-            ("tool_search", &json!({"query":"mcp_.*","match":"regex"})),
+            (
+                crate::mcp::names::SearchNames::Provider,
+                &json!({"query":"mcp_.*","match":"regex"}),
+            ),
             &policy,
             &mut catalog,
             &mut active,
@@ -3465,7 +3468,10 @@ async fn mcp_tool_search_failed_connection_is_bounded_without_guessed_tools() {
     tokio::time::timeout(
         Duration::from_secs(6),
         engine.discover_mcp_for_tool_search(
-            ("tool_search", &json!({"query":"failed"})),
+            (
+                crate::mcp::names::SearchNames::Provider,
+                &json!({"query":"failed"}),
+            ),
             &policy,
             &mut catalog,
             &mut active,
@@ -3499,7 +3505,7 @@ async fn mcp_tool_search_cancel_aborts_handshake_and_clears_connecting() {
     let mut active = policy.active_names.clone();
     let input = json!({"query":"stalled"});
     let discovery = engine.discover_mcp_for_tool_search(
-        ("tool_search", &input),
+        (crate::mcp::names::SearchNames::Provider, &input),
         &policy,
         &mut catalog,
         &mut active,

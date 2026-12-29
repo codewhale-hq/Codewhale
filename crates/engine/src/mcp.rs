@@ -6340,6 +6340,21 @@ impl McpPool {
         match_kind: &str,
         permitted: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
+        self.configured_servers_for_search_in(
+            names::SearchNames::Provider,
+            query,
+            match_kind,
+            permitted,
+        )
+    }
+
+    pub(crate) fn configured_servers_for_search_in(
+        &self,
+        surface: names::SearchNames,
+        query: &str,
+        match_kind: &str,
+        permitted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>> {
         const MAX_DISCOVERY_SERVERS: usize = 8;
         let regex = match match_kind {
             "regex" => {
@@ -6350,7 +6365,7 @@ impl McpPool {
         };
         let query = query.trim().to_ascii_lowercase();
         let computer_use = names::computer_use_search(&query, regex.is_some());
-        let wire_query = names::exact_mcp_wire_query(&query, regex.is_some());
+        let exact_query = names::exact_mcp_query(surface, &query, regex.is_some());
         let query_tokens: HashSet<String> = query
             .split_whitespace()
             .filter(|term| !term.starts_with("mcp_"))
@@ -6363,7 +6378,7 @@ impl McpPool {
             }
             let name_lower = name.to_ascii_lowercase();
             let prefix = format!("mcp_{name_lower}_");
-            let rank = if let Some(target) = &wire_query {
+            let rank = if let Some(target) = &exact_query {
                 target.starts_with(&prefix).then_some(0)
             } else if computer_use {
                 if config.reviewed_plugin.is_some()

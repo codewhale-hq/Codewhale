@@ -145,7 +145,15 @@ pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
         .map(|op| format!("{}{op}", computer_use_prefix()))
 }
 
-pub(crate) fn exact_mcp_wire_query(query: &str, regex: bool) -> Option<String> {
+/// A double hyphen in a program is literal. A provider uses it to encode
+/// one hyphen. Pick the same server before and after its tools are loaded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SearchNames {
+    Provider,
+    Program,
+}
+
+pub(crate) fn exact_mcp_query(surface: SearchNames, query: &str, regex: bool) -> Option<String> {
     let term = query.trim();
     if !term.contains('-') {
         return None;
@@ -157,8 +165,14 @@ pub(crate) fn exact_mcp_wire_query(query: &str, regex: bool) -> Option<String> {
     } else {
         term.to_owned()
     };
-    if !name.starts_with("mcp_") || !valid_wire_name(&name) {
+    // At least one byte on each side of a possible separator. A server
+    // prefix on its own is a keyword search. Names can begin with '_'.
+    let (_, operation) = name.strip_prefix("mcp_")?.get(1..)?.split_once('_')?;
+    if operation.is_empty() || !valid_wire_name(&name) {
         return None;
+    }
+    if surface == SearchNames::Program {
+        return Some(name);
     }
     let canonical = crate::client::wire::from_api_tool_name(&name);
     (canonical != name

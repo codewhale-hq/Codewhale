@@ -18,6 +18,7 @@ use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
 use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
+use crate::mcp::names::SearchNames;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
     subagent_failure_runtime_message, waiting_for_subagents_runtime_message,
@@ -1065,19 +1066,28 @@ impl Engine {
     }
 
     /// A connection completed during inference must be discoverable in this
-    /// turn, without widening its command policy or making every MCP tool eager.
+    /// turn. Request preparation keeps the guard until the matching connection
+    /// state is captured. A tool batch only needs the refreshed catalog.
     pub(super) async fn refresh_boot_mcp_catalog(
         &mut self,
         policy: &ToolSurfacePolicy,
         catalog: &mut Vec<Tool>,
         active: &mut std::collections::HashSet<String>,
-    ) {
+    ) -> Option<tokio::sync::OwnedMutexGuard<McpPool>> {
         if self.is_acp_turn() {
-            return;
+            return None;
         }
         self.drain_mcp_boot_updates().await;
-        self.refresh_current_mcp_catalog(policy, catalog, active)
-            .await;
+        let pool = self.lock_current_mcp_pool().await?;
+        self.apply_current_mcp_catalog(&pool, policy, catalog, active);
+        Some(pool)
+    }
+
+    async fn lock_current_mcp_pool(&mut self) -> Option<tokio::sync::OwnedMutexGuard<McpPool>> {
+        if !self.config.features.enabled(Feature::Mcp) {
+            return None;
+        }
+        Some(self.mcp_pool.clone()?.lock_owned().await)
     }
 
     pub(super) async fn refresh_current_mcp_catalog(
@@ -1086,17 +1096,21 @@ impl Engine {
         catalog: &mut Vec<Tool>,
         active: &mut std::collections::HashSet<String>,
     ) -> bool {
-        if !self.config.features.enabled(Feature::Mcp) {
-            return false;
-        }
-        let Some(pool) = self.mcp_pool.as_ref() else {
+        let Some(pool) = self.lock_current_mcp_pool().await else {
             return false;
         };
-        let (universe, mut refreshed) = {
-            let pool = pool.lock().await;
-            let refreshed = pool.to_api_tools();
-            (pool.model_tool_names(&refreshed), refreshed)
-        };
+        self.apply_current_mcp_catalog(&pool, policy, catalog, active)
+    }
+
+    fn apply_current_mcp_catalog(
+        &mut self,
+        pool: &McpPool,
+        policy: &ToolSurfacePolicy,
+        catalog: &mut Vec<Tool>,
+        active: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        let mut refreshed = pool.to_api_tools();
+        let universe = pool.model_tool_names(&refreshed);
         // A config/authority change during handshake can remove a server;
         // `replace_runtime_mcp_tools` owns every MCP name already in the
         // catalog, so its previous names leave this turn's catalog too.
@@ -1128,13 +1142,13 @@ impl Engine {
     /// catalogue replacement stay with the existing pool and captured policy.
     pub(super) async fn discover_mcp_for_tool_search(
         &mut self,
-        search: (&str, &Value),
+        search: (SearchNames, &Value),
         policy: &ToolSurfacePolicy,
         catalog: &mut Vec<Tool>,
         active: &mut HashSet<String>,
         withdraw: Option<&CancellationToken>,
     ) -> Result<(), ToolError> {
-        let (_name, input) = search;
+        let (surface, input) = search;
         if self.is_acp_turn()
             || self.rlm_host.is_some()
             || self.api_config.runtime_chat_isolated
@@ -1163,7 +1177,7 @@ impl Engine {
             pool.validate_native_caller(context.plugin_registry.as_deref())
                 .map_err(|error| ToolError::not_available(error.to_string()))?;
             let permitted = policy.mcp_discovery_filter();
-            pool.configured_servers_for_search(query, match_kind, |server| {
+            pool.configured_servers_for_search_in(surface, query, match_kind, |server| {
                 permitted(server)
                     // A child cannot discover past its frozen registered surface.
                     && (self.child_host.is_none() || policy.registry.names().iter()
@@ -3693,7 +3707,7 @@ impl Engine {
         let active_before_search = active_tool_names.clone();
         let discovery = self
             .discover_mcp_for_tool_search(
-                (&plan.name, &plan.input),
+                (SearchNames::Provider, &plan.input),
                 nested_gate_env.tool_policy,
                 tool_catalog,
                 active_tool_names,
@@ -5890,7 +5904,7 @@ impl Engine {
             .await;
             if let Err(error) = self
                 .discover_mcp_for_tool_search(
-                    (&plan.name, &plan.input),
+                    (SearchNames::Program, &plan.input),
                     nested_gate_env.tool_policy,
                     tool_catalog,
                     active_tool_names,
