@@ -1459,6 +1459,16 @@ fn deferred_named_batch_keeps_execute_tools_schema_minimal() {
         "mcp_other_run_actions",
         &steps
     ));
+    assert_eq!(super::unique_named_batch(&catalog), Some(1));
+    catalog.push(tool("mcp_computer_use_run_actions"));
+    assert_eq!(super::unique_named_batch(&catalog), None);
+    assert!(!super::offered_batch_allows(&catalog, target, &steps));
+    assert!(super::configure_composition_entry(
+        &mut catalog,
+        Some(target),
+        &members
+    ));
+    assert!(super::offered_batch(&catalog).is_none());
 }
 
 #[test]
@@ -2028,4 +2038,36 @@ fn computer_use_program_discovery_names_the_product_and_resolves_only_live_route
     let manual = tool("mcp_computer_use_request_access");
     assert!(super::describe_tools_for_program(&resolve, std::slice::from_ref(&manual)).is_err());
     assert!(super::describe_tools_for_program(&resolve, &[manual, tool(request)]).is_err());
+}
+
+#[test]
+fn computer_use_discovery_respects_manual_servers_and_ambiguous_shortcuts() {
+    let request = "mcp_plugin-12-computer-use-computer_request_access";
+    let catalog = vec![
+        tool("mcp_cu_read"),
+        tool("mcp_computer-use_find"),
+        tool("mcp_computer_use_request_access"),
+        tool(request),
+    ];
+    let discover = |input: serde_json::Value| {
+        let result = super::describe_tools_for_program(&input, &catalog).unwrap();
+        serde_json::from_str::<serde_json::Value>(&result.content).unwrap()
+    };
+    for (ns, op) in [("cu", "read"), ("computer-use", "find")] {
+        let expected = format!("mcp_{ns}_{op}");
+        let listed = discover(json!({"mode":"list","namespace":ns}));
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["tools"][0]["name"], expected);
+        let resolved = discover(json!({"mode":"resolve","namespace":ns,"op":op}));
+        assert_eq!(resolved["name"], expected);
+    }
+    for input in [
+        json!({"mode":"search","query":"CU"}),
+        json!({"mode":"list","namespace":"computer_use"}),
+        json!({"mode":"describe","names":[request]}),
+    ] {
+        let result = discover(input);
+        assert_eq!(result["tools"][0]["name"], request);
+        assert!(!result.to_string().contains("computer_use.request_access"));
+    }
 }

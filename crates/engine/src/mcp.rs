@@ -7062,7 +7062,7 @@ impl McpPool {
                     if available.is_empty() {
                         return (!guidance.is_empty()).then(|| (server, guidance.to_string()));
                     }
-                    text.push_str(&format!("Use execute_tools with batch={{tool:\"{name}\",arguments:{{...}}}} for known steps. Put the requested sequence and its postconditions together in one call when no new decision is needed. Use code to branch on intermediate results. Stop on refusal or uncertain delivery. "));
+                    text.push_str(&format!("Use execute_tools with batch={{tool:\"{name}\",arguments:{{...}}}} for known steps. Put the requested sequence and its postconditions together in one call when no new decision is needed. Use code to branch on intermediate results. Stop on refusal or uncertain delivery. ", name = names::program_name(name)));
                     if conn.config().reviewed_plugin_source().is_some_and(|source| source.plugin_name() == "computer-use")
                         && available.iter().any(|member| member.name == "open_application")
                     {

@@ -143,6 +143,32 @@ pub(crate) fn computer_use_rank(op: &str) -> usize {
         .unwrap_or(preferred.len())
 }
 
+pub(crate) fn program_alias_conflicts<'a>(
+    op: &str,
+    mut names: impl Iterator<Item = &'a str>,
+) -> bool {
+    let alternatives = [
+        format!("mcp_computer_use_{op}"),
+        format!("computer_use_{op}"),
+        format!("computer_use.{op}"),
+    ];
+    names.any(|name| {
+        alternatives
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(name))
+    })
+}
+
+pub(crate) fn program_name_in<'a, 'b>(
+    name: &'a str,
+    names: impl Iterator<Item = &'b str>,
+) -> std::borrow::Cow<'a, str> {
+    if computer_use_operation(name).is_some_and(|op| program_alias_conflicts(op, names)) {
+        return name.into();
+    }
+    program_name(name)
+}
+
 pub(crate) fn program_name(name: &str) -> std::borrow::Cow<'_, str> {
     match computer_use_operation(name) {
         Some(op) => format!("computer_use.{op}").into(),
@@ -153,6 +179,32 @@ pub(crate) fn program_name(name: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::{qualified_plugin_server_name, split_qualified_plugin_server_name};
+
+    #[tokio::test]
+    async fn computer_use_batch_instructions_use_the_offered_program_name() {
+        use crate::mcp::{McpBackend, McpConfig, McpPool};
+        let server = qualified_plugin_server_name("computer-use", "computer");
+        let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
+        pool.insert_test_connection(&server, &["run_actions", "click"], None);
+        pool.connections.get_mut(&server).unwrap().tools[0].input_schema = serde_json::json!({
+            "required":["steps"],"properties":{"steps":{"type":"array","maxItems":5,
+                "items":{"required":["tool"],"properties":{"tool":{"type":"string","enum":["click"]},
+                    "arguments":{"type":"object"}}}}}
+        });
+        let name = McpPool::mcp_model_tool_name(&server, "run_actions");
+        let (instructions, members) = pool.model_server_instructions_for(
+            |_| true,
+            Some(&name),
+            &pool.resolved_tool_servers(),
+        );
+        assert_eq!(members, ["click"]);
+        assert!(
+            instructions[0]
+                .1
+                .contains(r#"batch={tool:"computer_use.run_actions""#)
+        );
+        assert!(!instructions[0].1.contains(&name));
+    }
 
     #[test]
     fn computer_use_labels_and_descriptions_are_readable_without_changing_routing() {

@@ -316,10 +316,13 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
     let has_computer_use = available
         .clone()
         .any(|name| crate::mcp::computer_use_operation(name).is_some());
+    let visible_names = || available.clone().map(String::as_str);
     if has_computer_use && execute_tools {
         let check = format!("{}request_access", crate::mcp::names::computer_use_prefix());
         let mut line = "Computer Use (CU) is available through `execute_tools`. Discover its actions with `return await tools.search('Computer Use')`.".to_string();
-        if present(facts, &check) {
+        if present(facts, &check)
+            && !crate::mcp::names::program_alias_conflicts("request_access", visible_names())
+        {
             line.push_str(" For a readiness check, use `return await tools.computer_use.request_access({})` and report the result. Stop there unless the user asked for another action.");
         }
         line.push_str(" Respect approval prompts, native permissions and stop controls.");
@@ -336,7 +339,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
             .iter()
             .map(|name| {
                 if execute_tools {
-                    crate::mcp::names::program_name(name)
+                    crate::mcp::names::program_name_in(name, visible_names())
                 } else {
                     std::borrow::Cow::Borrowed(name.as_str())
                 }
@@ -662,6 +665,9 @@ mod tests {
             "{on}"
         );
         assert!(!on.contains("plugin-12"));
+        f.deferred
+            .push("mcp_computer_use_request_access".to_owned());
+        assert!(!render_tool_guidance(&f).contains("tools.computer_use.request_access"));
         f.offered = vec!["tool_search".into()];
         let search = render_tool_guidance(&f);
         assert!(search.contains("Computer Use (CU)"));

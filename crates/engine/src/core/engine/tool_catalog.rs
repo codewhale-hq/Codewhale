@@ -602,6 +602,7 @@ pub(super) fn unique_named_batch(catalog: &[Tool]) -> Option<usize> {
     let (index, tool) = batches.next()?;
     (batches.next().is_none()
         && tool.name.len() <= 128
+        && program_target(catalog, &crate::mcp::names::program_name(&tool.name)).is_ok()
         && tool
             .name
             .bytes()
@@ -2912,7 +2913,7 @@ fn tool_namespace(name: &str) -> Option<&str> {
 
 fn tool_matches_namespace(tool: &Tool, namespace: &str) -> bool {
     let namespace = namespace.to_ascii_lowercase();
-    if matches!(namespace.as_str(), "computer_use" | "computer-use" | "cu") {
+    if namespace == "computer_use" {
         return crate::mcp::computer_use_operation(&tool.name).is_some();
     }
     let name = tool.name.to_ascii_lowercase();
@@ -2930,11 +2931,17 @@ fn discoverable_in_program(tool: &Tool) -> bool {
     !is_tool_search_tool(&tool.name) && tool.name != EXECUTE_TOOLS_TOOL_NAME
 }
 
+fn program_label<'a>(catalog: &[Tool], tool: &'a Tool) -> std::borrow::Cow<'a, str> {
+    crate::mcp::names::program_name_in(&tool.name, catalog.iter().map(|t| t.name.as_str()))
+}
+
 fn suggested_signatures(catalog: &[Tool], requested: &str) -> Vec<String> {
     suggest_tools_for_codemode(catalog, requested, PROGRAM_SUGGESTION_LIMIT)
         .iter()
         .filter_map(|name| catalog.iter().find(|tool| &tool.name == name))
-        .map(crate::tools::codemode::python_signature)
+        .map(|tool| {
+            crate::tools::codemode::python_signature_as(tool, &program_label(catalog, tool))
+        })
         .collect()
 }
 
@@ -2989,16 +2996,7 @@ fn program_target<'a>(
         return Ok(name.into());
     };
     let expected = format!("{}{op}", crate::mcp::names::computer_use_prefix());
-    let alternatives = [
-        format!("mcp_computer_use_{op}"),
-        format!("computer_use_{op}"),
-        name.to_string(),
-    ];
-    if catalog.iter().any(|tool| {
-        alternatives
-            .iter()
-            .any(|other| other.eq_ignore_ascii_case(&tool.name))
-    }) {
+    if crate::mcp::names::program_alias_conflicts(op, catalog.iter().map(|t| t.name.as_str())) {
         return Err(ToolError::invalid_input(
             "Ambiguous Computer Use operation. Inspect the connected servers in /mcp.",
         ));
@@ -3067,7 +3065,10 @@ fn resolve_program_tool(
             "`{namespace}.{op}` matches more than one tool: {}; pass the exact name to tools.call(name, args)",
             several
                 .iter()
-                .map(|tool| crate::tools::codemode::python_signature(tool))
+                .map(|tool| crate::tools::codemode::python_signature_as(
+                    tool,
+                    &program_label(catalog, tool)
+                ))
                 .collect::<Vec<_>>()
                 .join("; ")
         ))),
@@ -3075,18 +3076,20 @@ fn resolve_program_tool(
 }
 
 fn program_tool_entry(
+    catalog: &[Tool],
     tool: &Tool,
     include_signature: bool,
     include_description: bool,
     include_schema: bool,
 ) -> Value {
+    let label = program_label(catalog, tool);
     let mut entry = json!({
-        "name": crate::mcp::names::program_name(&tool.name),
+        "name": label,
         "namespace": tool_namespace(&tool.name),
         "summary": summarize_tool_description(&tool.description),
     });
     if include_signature {
-        entry["signature"] = json!(crate::tools::codemode::python_signature(tool));
+        entry["signature"] = json!(crate::tools::codemode::python_signature_as(tool, &label));
     }
     if crate::tools::codemode::refusal_before_gate(&tool.name, &json!({})).is_some() {
         entry["direct_only"] = json!(true);
@@ -3227,7 +3230,7 @@ pub(super) fn describe_tools_in_session(
             let tools: Vec<Value> = matched
                 .iter()
                 .take(limit)
-                .map(|tool| program_tool_entry(tool, false, false, include_schema))
+                .map(|tool| program_tool_entry(catalog, tool, false, false, include_schema))
                 .collect();
             program_tools_result(&tools, matched.len())
         }
@@ -3239,7 +3242,7 @@ pub(super) fn describe_tools_in_session(
                         .ok()
                         .and_then(|target| find_program_tool(&discoverable, &target))
                     {
-                        Some(tool) => program_tool_entry(tool, true, true, include_schema),
+                        Some(tool) => program_tool_entry(catalog, tool, true, true, include_schema),
                         None => json!({
                             "name": name,
                             "missing": true,
@@ -3285,7 +3288,7 @@ pub(super) fn describe_tools_in_session(
                 .take(limit)
                 .filter_map(|name| find_program_tool(&scoped, name))
                 .map(|tool| {
-                    let mut entry = program_tool_entry(tool, true, false, include_schema);
+                    let mut entry = program_tool_entry(catalog, tool, true, false, include_schema);
                     if !regex && !query.trim().is_empty() {
                         entry["details"] = discovery::describe(tool, registry, mode);
                     }

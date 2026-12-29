@@ -1686,9 +1686,12 @@ const SIGNATURE_MAX_VARIANTS: usize = 6;
 const SIGNATURE_MAX_BYTES: usize = 1024;
 
 pub(crate) fn python_signature(tool: &Tool) -> String {
+    python_signature_as(tool, &crate::mcp::names::program_name(&tool.name))
+}
+
+pub(crate) fn python_signature_as(tool: &Tool, name: &str) -> String {
     let signature = format!(
-        "{}(args: {}) -> dict",
-        crate::mcp::names::program_name(&tool.name),
+        "{name}(args: {}) -> dict",
         python_fields(&tool.input_schema, 0)
     );
     if signature.len() <= SIGNATURE_MAX_BYTES {
