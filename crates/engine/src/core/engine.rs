@@ -3550,28 +3550,36 @@ impl Engine {
     /// is already emitted, so the UI is unblocked and the user can type /
     /// select / paste immediately (#234). The git work proceeds on the
     /// blocking pool, and the reservation is released once it is done.
+    /// The same task then runs the snapshot gc a count prune deferred.
     fn post_turn_snapshot_after_complete(
         &self,
         task: &'static str,
         prompt: String,
         pending: Option<codewhale_snapshot::PendingPostTurnSnapshot>,
     ) {
-        let Some(pending) = pending else {
+        if !self.config.snapshots_enabled {
             return;
-        };
+        }
         let post_workspace = self.session.workspace.clone();
         let post_seq = self.turn_counter;
         let post_cap = self.config.snapshots_max_workspace_bytes;
         let post_sid = self.session.id.clone();
         codewhale_util::utils::spawn_blocking_supervised(task, move || {
-            post_turn_snapshot(
-                &post_workspace,
-                post_seq,
-                post_cap,
-                Some(&prompt),
-                Some(&post_sid),
-            );
-            drop(pending);
+            if let Some(pending) = pending {
+                post_turn_snapshot(
+                    &post_workspace,
+                    post_seq,
+                    post_cap,
+                    Some(&prompt),
+                    Some(&post_sid),
+                );
+                drop(pending);
+            }
+            if let Ok(Some(repo)) = codewhale_snapshot::SnapshotRepo::open_existing(&post_workspace)
+                && let Err(e) = repo.reclaim_pending()
+            {
+                tracing::warn!(target: "snapshot", "deferred snapshot gc failed: {e}");
+            }
         });
     }
 
