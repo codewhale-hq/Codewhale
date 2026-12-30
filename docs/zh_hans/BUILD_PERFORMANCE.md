@@ -155,7 +155,7 @@ build-dir + sccache 拓扑，所以新 worktree 仍然要往 `./target` 里做�
 | **编译期** | `scripts/dev-test.sh` / `scripts/dev-cargo.sh` 会设置 `CARGO_BUILD_BUILD_DIR=$CODEWHALE_CACHE_ROOT/build/{workspace-path-hash}`，这样并发的 worktree 就不会抢同一个 Cargo 锁。残留的 `./target`（拆分 build-dir 后 Cargo 仍会往那里写 `CACHEDIR.TAG`）**不会**让隔离失效；如果你确实想留着 `./target`，用 `CODEWHALE_DEV_CACHE=local`。Cargo 低于 1.91 时，会退回按工作区设置 `CARGO_TARGET_DIR`。 | 不能缩小 rustc 编译单元。工作区 crate 照样重编。 |
 | **编译期（sccache）** | 只有在增量已经关闭（`CARGO_INCREMENTAL=0` 或 `CODEWHALE_SCCACHE=1`）**且** `sccache` 在 `PATH` 上时，才设置 `RUSTC_WRAPPER=sccache` 和 `SCCACHE_DIR=$CODEWHALE_CACHE_ROOT/sccache/<rustc-commit>`。 | 日常增量循环里不启用。sccache 缓存不了增量单元；包装这类构建只会增加开销，命中率 0%。sccache 缺失时只打印一句回退说明，不算错误。 |
 | **测试运行时** | 装了 `cargo-nextest` 时，`scripts/dev-test.sh` 用 `cargo nextest run`（`CODEWHALE_DEV_NEXTEST=0` 强制走 libtest）。二进制不变；每个测试一个进程。重试次数保持 0。`RUST_MIN_STACK=16MiB` 未设置时会导出。 | 不是编译优化。nextest 不跑 doctest；`cargo test --doc` 仍是单独的门禁。 |
-| **易用性** | `--list` 和路径映射覆盖每个工作区 crate（`app-server`、`workflow-js` 等）。`scripts/dev-cache.sh --status` / `--self-check` 会打印当前拓扑。 | 不改变产品行为。 |
+| **易用性** | `--list` 和路径映射覆盖每个工作区 crate（`app-server`、`workflow-py` 等）。`scripts/dev-cache.sh --status` / `--self-check` 会打印当前拓扑。 | 不改变产品行为。 |
 
 默认值里不含任何机器专属的绝对路径：
 
@@ -307,6 +307,10 @@ TUI-DOG-017）——保持原样。
 
 ### B3 顺序
 
+这份清单早于 Engine 拆出，其中路径仍为当时的位置。`client`、`core`、`fleet` 与 `tools`
+现位于 `crates/engine/src`，运行时 `config` 位于 `crates/runtime/src/config.rs`，`ApiProvider`
+枚举已移除。
+
 1. 把 `ApiProvider` 和精确路由辅助函数（`is_exact_*_route`）从
    `crates/tui/src/config.rs` 移进 codewhale-config，从而解开 `ReasoningEffort`
    的阻塞。**尚未开始，现在是关键路径**——见第 4 条。
@@ -424,6 +428,9 @@ crate，而且调用方今天也只通过单一模块路径使用它们）：
 | `codewhale-glyphs` | `crates/tui/src/tui/glyphs.rs` | 常量表加纯函数；不依赖 crate 内部任何东西。 | `crate::tui::glyphs` |
 | `codewhale-i18n` | `crates/localization/src/lib.rs` + `crates/localization/locales/*.json` | `rust_i18n::i18n!` 宏会把全部 15 个语言包编译进承载它的那个 crate；搬出去之后，只改语言包不再重编 TUI。`MessageId` 是普通枚举。 | `crate::localization` |
 | `codewhale-mcp-transport` | `crates/engine/src/mcp/{sse,stdio,external_import}.rs` | 已经在和 `codewhale-mcp` 通信；与 tui 的唯一耦合点是 reviewed-launch 绑定。 | `crate::mcp` |
+
+前两项已落地：字形（glyph）现位于 `crates/tui-kit/src/glyphs.rs`，本地化位于
+`crates/localization`。MCP 传输文件已随 `mcp` 的其余部分迁入 `crates/engine`，没有单独成 crate。
 
 拆分规则：只做纯搬迁，在原路径上加 `pub use` re-export，不改行为，一个 PR
 一个 crate，每个 PR 都用上面的表来测量（冷构建、增量构建、增量测试构建、
