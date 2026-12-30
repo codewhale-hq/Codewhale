@@ -24,8 +24,8 @@ use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 use super::batch::regular_file_blob;
 use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
+use super::size::forget_store_size;
 
-mod maintenance;
 mod record;
 pub use record::RecordedSnapshot;
 pub(crate) mod size_state;
@@ -770,12 +770,6 @@ impl SnapshotRepo {
             if current_bytes <= max_bytes {
                 return Ok(0);
             }
-            if self.gc_pending()? {
-                self.reclaim_unreachable(GIT_COMMAND_TIMEOUT)?;
-                if self.measure_store_size()? <= max_bytes {
-                    return Ok(0);
-                }
-            }
             tracing::warn!(
                 target: "snapshot",
                 current_mb = current_bytes / BYTES_PER_MB,
@@ -794,7 +788,7 @@ impl SnapshotRepo {
                     break;
                 }
                 self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
-                self.reclaim_unreachable(GIT_COMMAND_TIMEOUT)?;
+                self.reclaim_unreachable();
                 removed_total = removed_total.saturating_add(snapshots.len() - survivors.len());
                 let new_size = self.measure_store_size()?;
                 if new_size <= target_bytes {
@@ -1820,8 +1814,26 @@ impl SnapshotRepo {
             self.rebuild_survivor_chain(&snapshots[..cut], &snapshots[0].id)?;
         }
 
-        self.reclaim_unreachable(GIT_COMMAND_TIMEOUT)?;
+        self.reclaim_unreachable();
         Ok(removed)
+    }
+
+    /// Expire the reflog and gc every unreachable object now, reclaiming the
+    /// space of the snapshots a prune dropped. Runs only under the snapshot
+    /// write lock: an immediate prune is safe because no other writer that
+    /// takes the lock can hold a new, not yet referenced object meanwhile.
+    fn reclaim_unreachable(&self) {
+        let _ = run_git(
+            &self.git_dir,
+            &self.work_tree,
+            &["reflog", "expire", "--expire=now", "--all"],
+        );
+        let _ = run_git(
+            &self.git_dir,
+            &self.work_tree,
+            &["gc", "--prune=now", "--quiet"],
+        );
+        forget_store_size(&self.git_dir);
     }
 
     /// Run `op` holding the side repo's cross-process write lock (see
@@ -1998,7 +2010,7 @@ impl SnapshotRepo {
     /// unreachable for gc to reclaim.
     #[cfg(any(test, feature = "test-support"))]
     pub fn prune_keep_last_n(&self, max_count: usize) -> io::Result<usize> {
-        self.prune_and_reclaim(max_count, 1)
+        self.with_write_lock(|| self.prune_keep_last_n_locked(max_count, 1))
     }
 
     /// `Self::prune_keep_last_n` for the prune that follows every snapshot:
@@ -2008,17 +2020,7 @@ impl SnapshotRepo {
     /// in front of every later turn's provider request. The store then holds
     /// at most half a window more than `Self::prune_keep_last_n` would keep.
     pub fn prune_keep_last_n_batched(&self, max_count: usize) -> io::Result<usize> {
-        self.prune_and_reclaim(max_count, (max_count / 2).max(1))
-    }
-
-    fn prune_and_reclaim(&self, max_count: usize, min_removed: usize) -> io::Result<usize> {
-        self.with_write_lock(|| {
-            let removed = self.prune_keep_last_n_locked(max_count, min_removed)?;
-            if removed > 0 {
-                self.reclaim_unreachable(GIT_COMMAND_TIMEOUT)?;
-            }
-            Ok(removed)
-        })
+        self.with_write_lock(|| self.prune_keep_last_n_locked(max_count, (max_count / 2).max(1)))
     }
 
     fn prune_keep_last_n_locked(&self, max_count: usize, min_removed: usize) -> io::Result<usize> {
@@ -2047,6 +2049,7 @@ impl SnapshotRepo {
             return Ok(0);
         }
         self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
+        self.reclaim_unreachable();
         Ok(removed)
     }
 

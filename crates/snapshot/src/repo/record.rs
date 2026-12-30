@@ -36,7 +36,7 @@ impl SnapshotRepo {
                     self.changed_paths_between(since, &taken.tree)
                 }
             });
-            let pruned = self.prune_after_record_locked(max_count);
+            let pruned = self.prune_keep_last_n_batched(max_count);
             Ok(RecordedSnapshot {
                 taken,
                 history_restarted,
