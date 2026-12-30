@@ -220,6 +220,8 @@ pub const fn theme_remap_active(theme: ThemeId) -> bool {
             | ThemeId::Matrix
             | ThemeId::SolarizedLight
             | ThemeId::Uwu
+            | ThemeId::Deep
+            | ThemeId::Shallows
     )
 }
 

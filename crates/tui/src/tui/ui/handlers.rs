@@ -3282,10 +3282,7 @@ pub(crate) async fn handle_view_events(
                         engine_handle.cancel();
                     }
                     mark_active_turn_cancelled_locally(app);
-                    app.show_event_notice(
-                        parent_stop_status(app, "Request cancelled"),
-                        StatusToastLevel::Warning,
-                    );
+                    app.show_turn_cancellation(StatusToastKind::Ordinary);
                 }
             }
             ViewEvent::SubAgentsRefresh => {

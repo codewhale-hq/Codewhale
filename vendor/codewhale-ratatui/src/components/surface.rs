@@ -1,4 +1,4 @@
-//! Panels with depth, and the one horizon.
+//! Panels with depth and horizon rules.
 //!
 //! Depth is elevation: raised things sit nearer the surface, the stage and
 //! things put away sit deeper. Where the terminal paints grounds, depth is a
@@ -574,8 +574,7 @@ impl SheetEdge {
 /// and pickers that slide in over the work. The ground separates it where
 /// grounds paint; where they do not (16 colors, `NO_COLOR`, a 256-color
 /// ground that collapses) [`Panel`] draws an edge, so a sheet is never an
-/// unmarked patch of text. Replaces the engine's underwater surface, whose
-/// two rules broke the one-horizon rule.
+/// unmarked patch of text.
 #[derive(Clone, Debug, Default)]
 pub struct Sheet<'a> {
     pub title: Option<Cow<'a, str>>,
@@ -706,8 +705,7 @@ impl Paint for Sheet<'_> {
     }
 }
 
-/// The horizon: one full-width rule, drawn once per frame, above the place
-/// where the person types. Sugimoto's seascapes, not a table border.
+/// A horizontal separator with optional labels.
 ///
 /// On a truecolor ground we painted, its ends fade into it, so it reads as a
 /// horizon rather than a box edge. Everywhere else it is a plain `Border`

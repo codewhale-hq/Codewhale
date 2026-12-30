@@ -2367,11 +2367,12 @@ saved; `/settings text` prints the resolved values instead. `/config <key>
 
 Common settings keys:
 
-- `theme` (`system`, `terminal`, `underwater`, `underwater-retro`,
+- `theme` (`system`, `terminal`, `deep`, `shallows`, `underwater`, `underwater-retro`,
   `shoreline`, `shoreline-light`, `dark`, `light`, `grayscale`,
   `catppuccin-mocha`, `tokyo-night`, `dracula`, `gruvbox-dark`, `claude`,
   `matrix`, `solarized-light`, `uwu`; default `underwater`): `underwater` is
-  the dark navy fresh-install default, `shoreline` is its warm charcoal
+  the dark navy fresh-install default. `deep` and `shallows` are dark and light
+  underwater palettes. `shoreline` is its warm charcoal
   alternative and `shoreline-light` the light variant, `system` follows terminal
   background detection, `dark`/`light` use the Codewhale Whale pair,
   `terminal` inherits the host terminal, `grayscale` is the low-opinion
@@ -2420,31 +2421,30 @@ Common settings keys:
   terminals with known compatibility issues, such as Ptyxis. `on` overrides
   the automatic fallback for normal redraws. Use `off` if the terminal flashes
   on redraw.
-- `work_surface_placement` (`bottom`, `top`, `left`, `right`, or `off`;
-  default `bottom`): places the workbar — Tasks / To-do / Workers — under the
-  composer (the default bottom workbar), above the transcript, in a side
-  workbar, or hides it entirely (`off`). Side choices fall back to the top
-  layout on narrow terminals without changing the saved preference. Set it
-  live with `/config work_surface_placement right --save` (or `left` / `top` /
-  `bottom` / `off`).
-- `rail_panel` (`tasks`, `agents`, `background`, `files`, `notepad`,
-  `context`, `git`, `price`; default `tasks`, alias key `rail`): which panel
-  the workbar shows. Panel selection is orthogonal to placement. `tasks` is
-  the full live work list (to-dos, then sub-agents); `agents` narrows to the
-  sub-agent rows; `background` lists background shells and automations;
-  `files` lists touched files; `notepad` shows the workspace notes; `context`
-  is a read-only session-facts list; `git` shows branch status; `price`
-  shows cost. In every panel except `context`, rows are selectable and
-  clickable and open their detail surface. `Alt+!`/`Alt+@`/`Alt+#`/`Alt+$`
-  switch panels live.
-- `work_surface_top_height` (5–40) and `work_surface_side_width` (26–120):
-  ceilings for the top/bottom strip's height and the side workbar's width. Both are
-  normally persisted by dragging the divider rather than edited by hand; the
-  strip still auto-fits its content below the ceiling.
-- `composer_density` (`compact`, `comfortable`, or `spacious`; default
-  `comfortable`): vertical padding inside the composer.
-- `composer_border` (`true`/`false`; default `true`): draws the composer's
-  border.
+- `work_surface_placement` puts the workbar above the transcript by default
+  (`top`). You can move it to the `left`, `right` or `bottom`, or hide it
+  with `off`. An older saved `bottom` moves to the top once. Choose
+  `/config work_surface_placement bottom --save` to keep it below the
+  conversation. Narrow terminals temporarily show side bars at the top.
+  Drag an empty part of the bar to an edge, or press Ctrl+Alt+B, choose an
+  edge with an arrow key and press Enter. Escape cancels the move.
+- `rail_panel` chooses the panel to open. Click a reading or use Ctrl+]
+  to cycle through Tasks (`tasks`), Fleet (`agents`), Terminal (`terminal`),
+  Files (`files`), Context (`context`), Git (`git`), Cost (`price`),
+  Jobs (`background`) and Notes (`notepad`). Live activity updates the bar
+  without opening panels. Empty Jobs and Notes stay hidden until opened.
+  Click the same icon again or press Escape to close the panel.
+  Alt+!, Alt+@, Alt+# and Alt+$ open Tasks, Fleet, Context and Files.
+  Alt+1 through Alt+8 keep their hotbar actions.
+- `work_surface_top_height` (5–40) limits the height of an open panel above
+  or below the conversation. Drag the divider to open or close the panel.
+- `work_surface_side_width` (26–120) saves the preferred side width. The
+  bar uses up to 48 columns and leaves room for the conversation. Drag
+  the divider to change the saved width.
+- `composer_density` (`compact`, `comfortable`, or `spacious`) defaults to
+  `comfortable`. Choose `spacious` to reserve a second line for writing.
+- `composer_border` defaults to `true`. The bottom bar shares its edge with
+  the message box, which uses a borderless layout there.
 - `thinking_highlight` (`true`/`false`; default `true`): fills the background
   behind model reasoning while `calm_mode` is off; calm mode, on by default,
   never fills it. The dashed reasoning rule stays when it is off.
@@ -2470,10 +2470,11 @@ Common settings keys:
   `@`-mention completions are populated. `fuzzy` searches the workspace and
   applies mention frecency. `browser` lists only the immediate children of the
   currently typed directory segment in deterministic alphabetical order.
-- `show_thinking` (on/off, default on): shows model thinking in the transcript,
-  live while it streams and collapsed under a `Thought for …` header once the
-  answer starts. Off hides it; answers and tools stay visible. A value already
-  saved in `settings.toml` is kept.
+- `show_thinking` (on/off, default on): lets you open the model's thinking. While
+  it streams, press Space or click the line above the message box to read along.
+  Afterwards it is one of the steps under the turn's line, or a `Thought for …`
+  line of its own when the turn did nothing else. Off hides it; answers and
+  tools stay visible. A value already saved in `settings.toml` is kept.
 - `thinking_default_expanded` (on/off, default off): renders thinking blocks
   expanded initially when `show_thinking` is enabled. Space still toggles the
   selected block, and it decides only the blocks you have not touched: a block
@@ -2481,15 +2482,25 @@ Common settings keys:
   setting later. This is useful in SSH/tmux environments where the Space
   binding may be intercepted.
 - `thinking_preview_lines` (integer, default `2`): how many body rows a
-  **collapsed** completed thought still shows. `0` is header-only; `10` is
-  the older dump. Live streaming preview is unchanged. Expand a block with
-  Space, or set `thinking_default_expanded` to open every block.
+  **collapsed** completed thought still shows while `calm_mode` is off; calm
+  mode, on by default, shows only its header. `0` is header-only; `10` is
+  the older dump. Expand a block with Space, or set `thinking_default_expanded`
+  to open every block.
 - `help_expand_groups` (on/off, default off): start Help/shortcuts with every
   group expanded. Default folds the long tail (Grok-style); type-to-filter
   still unfolds matches.
 - `pin_last_prompt` (on/off, default on): pin the last user prompt at the top
   of the transcript viewport after it scrolls off.
 - `show_tool_details` (on/off)
+- `tool_collapse_mode` (`compact`, `calm`, or `expanded`; default `compact`):
+  how much of a turn's work the conversation shows. `compact` keeps it to one
+  line you can open: a count of steps while the turn runs, then how long it took
+  and what changed. Click the line to list its steps, and a step to see its
+  command and output. A failure that nothing put right, a command that pushes,
+  publishes or could do lasting damage, work still running after the turn, and a
+  question for you keep a line of their own. `calm` does this only while `calm_mode` is on.
+  `expanded` keeps every step and thought in the conversation. Save the choice
+  with `/config tool_collapse_mode <mode> --save`.
 - `inline_diffs` (`full`, `summary`, or `off`; default `full`): controls the
   inline presentation of successful structured File mutations. `full` shows a
   bounded red/green diff and semantic statistics, `summary` keeps only the

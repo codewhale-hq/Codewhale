@@ -32,7 +32,7 @@ fn search_text_stays_in_modal_and_out_of_composer() {
     tui.wait_for_composer(timeout).unwrap();
     // Enter the live shell with a local command, without making a model call.
     tui.paste("/help").unwrap();
-    tui.wait_for_text("❯ /help", timeout).unwrap();
+    tui.wait_for_text("▸ /help", timeout).unwrap();
     tui.send(keys::key::enter()).unwrap();
     tui.wait_for_text("Help —", timeout).unwrap();
     tui.send(keys::key::esc()).unwrap();
@@ -75,18 +75,9 @@ fn search_text_stays_in_modal_and_out_of_composer() {
         let frame = tui.frame();
         let composer = (0..frame.rows())
             .map(|row| frame.row(row))
-            .find(|row| row.contains('❯'))
+            .rfind(|row| row.contains(draft))
             .expect("composer is visible after closing search");
-        let content = composer
-            .split_once('❯')
-            .unwrap()
-            .1
-            .split("[↵]")
-            .next()
-            .unwrap()
-            .trim_end();
-        let content = content.strip_suffix('│').unwrap_or(content).trim();
-        assert_eq!(content, draft, "{title} leaked query {query:?}");
+        assert_eq!(composer.trim(), draft, "{title} leaked query {query:?}");
     }
     tui.shutdown();
 }

@@ -10,6 +10,31 @@ use serde::Serialize;
 
 use codewhale_runtime::config::Config;
 
+pub(crate) mod endpoint;
+pub(crate) mod legacy_state;
+pub(crate) mod mcp;
+pub(crate) mod report;
+pub(crate) mod report_json;
+pub(crate) mod secrets;
+pub(crate) mod setup_state;
+
+#[cfg(test)]
+mod detail_tests;
+#[cfg(test)]
+mod endpoint_tests;
+#[cfg(test)]
+mod legacy_state_tests;
+#[cfg(test)]
+mod live_probe_tests;
+#[cfg(test)]
+mod mcp_tests;
+#[cfg(test)]
+mod secret_scan_tests;
+#[cfg(test)]
+mod setup_state_tests;
+#[cfg(test)]
+mod verdict_tests;
+
 /// Canonical user-scoped paths reported by both human and JSON doctor output.
 ///
 /// Resolution is read-only: this type does not construct managers, create

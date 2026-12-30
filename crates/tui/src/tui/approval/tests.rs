@@ -2572,7 +2572,7 @@ fn render_benign_includes_review_badge_and_selection_hint() {
 }
 
 #[test]
-fn approval_footer_hints_use_muted_contrast_tier() {
+fn approval_controls_use_an_ink_that_reads_on_the_lit_strip() {
     use codewhale_palette as palette;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -2593,7 +2593,7 @@ fn approval_footer_hints_use_muted_contrast_tier() {
         }
     }
     let (x, y) = found.expect("scope menu hint must be rendered");
-    assert_eq!(buf[(x, y)].fg, palette::TEXT_MUTED);
+    assert_eq!(buf[(x, y)].fg, palette::TEXT_SOFT);
 }
 
 #[test]

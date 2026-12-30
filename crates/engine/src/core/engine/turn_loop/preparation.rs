@@ -267,7 +267,7 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
-        match self
+        let pressure = match self
             .run_auto_compaction(
                 client.as_ref(),
                 active_tools.as_deref(),
@@ -276,12 +276,12 @@ impl Engine {
             )
             .await
         {
-            AutoCompactionStep::Proceed => {}
+            AutoCompactionStep::Proceed(pressure) => pressure,
             AutoCompactionStep::Restart => return PhaseResult::Retry,
             AutoCompactionStep::EndTurn(status, error) => {
                 return PhaseResult::Return((status, error));
             }
-        }
+        };
 
         // Resolve `auto` reasoning_effort to a concrete tier (#663).
         let effective_reasoning_effort = resolve_auto_effort(
@@ -299,18 +299,12 @@ impl Engine {
         // the honest budget — could never satisfy it (#6374). A request
         // the estimate still undercounts is rejected by the provider and
         // takes the bounded context-length recovery below.
-        let rendered_input =
-            turn.calibrated_input_tokens(crate::compaction::estimate_request_input_tokens(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                active_tools.as_deref(),
-            ));
-        let estimated_input = turn
-            .live_input_tokens_for_compaction(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                self.session.latest_parent_input_tokens,
-            )
+        let rendered_input = turn.calibrated_input_tokens(crate::compaction::with_tool_tokens(
+            pressure.base,
+            active_tools.as_deref(),
+        ));
+        let estimated_input = pressure
+            .live
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0)
             .max(rendered_input);

@@ -286,14 +286,14 @@ fn habitat_paints_in_open_right_water_beside_full_height_transcript() {
             &[],
         );
         for y in area.top()..area.bottom() {
-            for x in area.left()..(area.left() + text_width + 2) {
+            for x in area.left()..(area.left() + text_width + 1) {
                 assert_eq!(
                     buf[(x, y)],
                     template[(x, y)],
                     "ambient art touched text or clearance at ({x}, {y}) for elapsed_ms={elapsed_ms}"
                 );
             }
-            for x in (area.left() + text_width + 2)..area.right() {
+            for x in (area.left() + text_width + 1)..area.right() {
                 if buf[(x, y)] != template[(x, y)] {
                     painted_open_right_water = true;
                 }

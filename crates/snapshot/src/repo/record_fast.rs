@@ -90,7 +90,7 @@ impl SnapshotRepo {
                 "git commit-tree returned a malformed commit id: {sha:?}"
             ))
         })?;
-        let pruned = self.prune_keep_last_n_batched(max_count);
+        let pruned = self.prune_after_record_locked(max_count);
         Ok(RecordedSnapshot {
             taken: TakenSnapshot {
                 id,

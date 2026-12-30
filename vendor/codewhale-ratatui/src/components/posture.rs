@@ -232,24 +232,27 @@ impl<'a> PostureBar<'a> {
     }
 
     fn items(&self, shed: u8, ascii: bool, cap_warning: &str) -> Vec<PostureItem> {
-        let mut items = vec![PostureItem {
-            text: format!(
-                "{} {}",
-                project(glyphs::CURRENT, ascii),
-                project(&self.permission.text, ascii)
-            ),
-            key: self
-                .permission_key
-                .as_deref()
-                .filter(|_| shed < SHED_PERMISSION_KEY)
-                .map(|key| format!("  {}", project(key, ascii))),
-            role: self.permission.role,
-            ink: self.permission.ink,
-            bold: true,
-            joined: false,
-            count_index: None,
-            turn_clock: false,
-        }];
+        let mut items = Vec::new();
+        if !self.permission.text.is_empty() {
+            items.push(PostureItem {
+                text: format!(
+                    "{} {}",
+                    project(glyphs::CURRENT, ascii),
+                    project(&self.permission.text, ascii)
+                ),
+                key: self
+                    .permission_key
+                    .as_deref()
+                    .filter(|_| shed < SHED_PERMISSION_KEY)
+                    .map(|key| format!("  {}", project(key, ascii))),
+                role: self.permission.role,
+                ink: self.permission.ink,
+                bold: true,
+                joined: false,
+                count_index: None,
+                turn_clock: false,
+            });
+        }
         if let Some(mode) = self.mode.as_ref().filter(|_| shed < SHED_MODE) {
             items.push(PostureItem {
                 text: project(&mode.text, ascii),
@@ -920,5 +923,28 @@ fn put(area: Rect, buf: &mut Buffer, x: usize, value: &str, style: Style) {
     let right = usize::from(area.right());
     if x >= usize::from(area.x) && x < right && !value.is_empty() {
         buf.set_stringn(x as u16, area.y, value, right - x, style);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_permission_leaves_no_marker_or_key_and_preserves_other_items() {
+        for ascii in [false, true] {
+            let bar = PostureBar::new("").permission_key("Tab");
+            assert!(bar.items(0, ascii, "").is_empty());
+            let items = bar
+                .mode("Plan", Role::Accent)
+                .turn_clock("2s", Role::Muted)
+                .counts(vec![PostureFact::new("3", Role::Live)])
+                .items(0, ascii, "");
+            assert_eq!(items.len(), 3);
+            assert_eq!(items[0].text, "Plan");
+            assert!(items[1].turn_clock);
+            assert_eq!(items[2].count_index, Some(0));
+            assert!(PostureBar::ask().items(0, ascii, "")[0].bold);
+        }
     }
 }

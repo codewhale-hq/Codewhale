@@ -16083,3 +16083,6 @@ verbosity = "concise"
         assert!(!dir.path().join(".codewhale").exists());
     }
 }
+
+#[cfg(test)]
+mod serve_full_access_tests;

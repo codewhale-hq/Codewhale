@@ -4,6 +4,7 @@ pub mod prefix_cache;
 pub mod request;
 pub mod role;
 pub mod secret_eq;
+pub mod token_estimate;
 pub mod tool_parser;
 
 pub use context_reference::{

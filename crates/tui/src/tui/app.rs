@@ -19,7 +19,7 @@ use codewhale_execpolicy::ApprovalMode;
 use crate::tui::active_cell::ActiveCell;
 use crate::tui::clipboard::ClipboardHandler;
 use crate::tui::history::{
-    HistoryCell, TranscriptActionOwner, TranscriptFold, TranscriptRenderOptions,
+    HistoryCell, ToolCell, TranscriptActionOwner, TranscriptFold, TranscriptRenderOptions,
 };
 use crate::tui::hotbar::HotbarActionRegistry;
 use crate::tui::motion::MotionPolicy;
@@ -63,6 +63,8 @@ mod fleet_board;
 mod init;
 mod launch_recent;
 mod native_transcript;
+#[cfg(test)]
+mod recent_load_tests;
 mod route_label;
 mod status;
 mod types;
@@ -691,7 +693,7 @@ pub(crate) const LAUNCH_RECENT_INLINE_LIMIT: usize = 5;
 /// This is deliberately separate from onboarding and from the post-launch
 /// empty session. It selects a fresh session or recent work before the
 /// transcript and composer become active.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct LaunchState {
     pub visible: bool,
     /// Home temporarily covers the current conversation; it does not own a session.
@@ -717,6 +719,9 @@ pub struct LaunchState {
     pub saved_sessions: usize,
     /// Whether Accept Edits writes in this folder without asking.
     pub edits_in_place: bool,
+    /// A recent-work read is still running in the background; the card keeps
+    /// its loading row until the result installs or is superseded.
+    pub recent_loading: bool,
     pub recent_expanded: bool,
     /// Whether launch keys type into the pre-session composer. The composer
     /// is the launch screen's one focus owner, so this is `true` from first
@@ -748,6 +753,17 @@ pub struct LaunchState {
     /// construction); drives the launch card's migration notice line.
     pub claude_code_detected: bool,
     pub whats_new: Option<crate::whats_new::WhatsNewNotice>,
+    recent_generation: u64,
+    recent_receiver: Option<std::sync::mpsc::Receiver<RecentLoadMessage>>,
+    deferred_recent_load: Option<RecentLoadMessage>,
+}
+
+/// A finished background recent-work read, tagged with the request that
+/// started it so a late answer can never replace a newer one (#7907).
+#[derive(Debug, Clone)]
+struct RecentLoadMessage {
+    generation: u64,
+    load: launch_recent::LaunchRecent,
 }
 
 /// The launch card's dissolve motion budget. One bounded motion; reduced
@@ -757,7 +773,6 @@ pub(crate) const LAUNCH_CARD_DISSOLVE_MS: u128 = 240;
 impl LaunchState {
     #[must_use]
     pub fn new(visible: bool, workspace: &std::path::Path) -> Self {
-        let recent = launch_recent::load(workspace);
         // The migration notice answers a question you have exactly once:
         // "I have Claude Code, what comes over?". It used to key on
         // `~/.claude/projects` alone, so anyone who keeps Claude Code
@@ -783,16 +798,17 @@ impl LaunchState {
             })
             .unwrap_or(false);
         let claude_code_detected = has_claude_code && !import_already_reviewed;
-        Self {
+        let mut state = Self {
             visible,
             return_to_session: false,
             status: None,
             workspace: workspace.to_path_buf(),
-            recent: recent.sessions,
-            total_workspace_sessions: recent.total,
-            has_scoped_sessions: recent.any_scoped,
-            saved_sessions: recent.saved,
-            edits_in_place: recent.edits_in_place,
+            recent: Vec::new(),
+            total_workspace_sessions: 0,
+            has_scoped_sessions: false,
+            saved_sessions: 0,
+            edits_in_place: false,
+            recent_loading: false,
             recent_expanded: false,
             composer_focus: true,
             row_hitboxes: Vec::new(),
@@ -802,7 +818,17 @@ impl LaunchState {
             mark_reveal_started_at: None,
             claude_code_detected,
             whats_new: None,
+            recent_generation: 0,
+            recent_receiver: None,
+            deferred_recent_load: None,
+        };
+        // A hidden launch card never pays for the recent-session scan; the
+        // visible card reads it in the background instead of before the
+        // first frame (#7907 step 1).
+        if visible {
+            state.refresh_recent();
         }
+        state
     }
 
     /// Leave home without resetting the conversation, draft, or reveal clock.
@@ -823,16 +849,114 @@ impl LaunchState {
         }
     }
 
-    /// Re-read the recent-work list from disk (same filter as
-    /// construction). Called when the card is restored after a picker
+    /// Re-read the recent-work list from disk in the background (same filter
+    /// as construction). Called when the card is restored after a picker
     /// closes so a session created or renamed behind the picker shows up.
+    /// Unit tests keep the synchronous read unless they drive
+    /// [`Self::begin_recent_load_with`] directly.
     pub fn refresh_recent(&mut self) {
-        let recent = launch_recent::load(&self.workspace);
-        self.recent = recent.sessions;
-        self.total_workspace_sessions = recent.total;
-        self.has_scoped_sessions = recent.any_scoped;
-        self.saved_sessions = recent.saved;
-        self.edits_in_place = recent.edits_in_place;
+        if cfg!(test) {
+            let recent = launch_recent::load(&self.workspace);
+            self.install_recent_load(recent);
+            return;
+        }
+        let workspace = self.workspace.clone();
+        self.begin_recent_load_with(move || launch_recent::load(&workspace));
+    }
+
+    fn begin_recent_load_with<F>(&mut self, loader: F)
+    where
+        F: FnOnce() -> launch_recent::LaunchRecent + Send + 'static,
+    {
+        self.recent_generation = self.recent_generation.wrapping_add(1);
+        let generation = self.recent_generation;
+        self.recent_loading = true;
+        self.deferred_recent_load = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.recent_receiver = Some(rx);
+        let spawned = std::thread::Builder::new()
+            .name("cw-launch-recent".to_string())
+            .spawn(move || {
+                let load = loader();
+                let _ = tx.send(RecentLoadMessage { generation, load });
+            });
+        if spawned.is_err() {
+            self.recent_receiver = None;
+            self.recent_loading = false;
+        }
+    }
+
+    /// Whether installing a late list would leave the highlighted row on a
+    /// row whose identity does not depend on the recent list.
+    fn recent_load_keeps_selection(&self) -> bool {
+        match self.menu_selected {
+            None => true,
+            Some(index) => self.row_hitboxes.get(index).is_some_and(|(id, _)| {
+                matches!(
+                    id,
+                    LaunchRowId::ConnectModel
+                        | LaunchRowId::AnswerQuestion
+                        | LaunchRowId::NewSession
+                        | LaunchRowId::ReturnToSession
+                )
+            }),
+        }
+    }
+
+    /// Apply a background recent-work read if it has landed. Returns whether
+    /// visible state changed so the host knows to repaint.
+    fn poll_recent_load(&mut self) -> bool {
+        let received = match self.recent_receiver.as_ref() {
+            Some(receiver) => match receiver.try_recv() {
+                Ok(message) => Some(Ok(message)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(())),
+            },
+            None => None,
+        };
+        let mut changed = false;
+        match received {
+            Some(Ok(message)) => {
+                if message.generation == self.recent_generation {
+                    if self.recent_load_keeps_selection() {
+                        self.recent_receiver = None;
+                        self.install_recent_load(message.load);
+                        changed = true;
+                    } else {
+                        self.deferred_recent_load = Some(message);
+                    }
+                } else {
+                    self.recent_receiver = None;
+                }
+            }
+            Some(Err(())) => {
+                self.recent_receiver = None;
+                if self.recent_loading && self.deferred_recent_load.is_none() {
+                    self.recent_loading = false;
+                    changed = true;
+                }
+            }
+            None => {}
+        }
+        if let Some(deferred) = self.deferred_recent_load.clone()
+            && deferred.generation == self.recent_generation
+            && self.recent_load_keeps_selection()
+        {
+            self.recent_receiver = None;
+            self.install_recent_load(deferred.load);
+            changed = true;
+        }
+        changed
+    }
+
+    fn install_recent_load(&mut self, load: launch_recent::LaunchRecent) {
+        self.recent = load.sessions;
+        self.total_workspace_sessions = load.total;
+        self.has_scoped_sessions = load.any_scoped;
+        self.saved_sessions = load.saved;
+        self.edits_in_place = load.edits_in_place;
+        self.recent_loading = false;
+        self.deferred_recent_load = None;
     }
 
     pub fn expand_recent(&mut self) {
@@ -1607,6 +1731,7 @@ pub struct App {
     /// Ocean work-surface state. Kept separate from transcript/sidebar state
     /// so the replacement shell can be removed or promoted as one unit.
     pub work_surface: crate::tui::work_surface::WorkSurfaceState,
+    pub(crate) shore: crate::tui::shore::ShoreView,
     pub pet_watch: crate::tui::pet_watch::PetWatch,
     /// Cell-rendered previews of the images attached to this draft. Decoded
     /// off-thread; painting only ever reads a ready thumbnail. Boxed so the
@@ -2347,8 +2472,8 @@ pub struct App {
     pub status_items: Vec<codewhale_runtime::config::StatusItem>,
     /// How much of the posture bar to paint (`tui.posture_bar`, #5950):
     /// full, compact, or hidden. Sourced from `config.toml` at startup and
-    /// mutated live by `/config posture_bar`. `hidden` gives the row to the
-    /// transcript; `compact` starts the bar's shed ladder past the clocks,
+    /// mutated live by `/config posture_bar`. `hidden` leaves the permission
+    /// and the keys; `compact` starts the bar's shed ladder past the clocks,
     /// counts and hints. `status_items` composes the row; this sizes it.
     pub posture_bar: codewhale_runtime::config::ChromeRowPreset,
     /// The same setting for the metrics line (`tui.metrics_line`, #5950).
@@ -2813,6 +2938,8 @@ pub(crate) struct ToolRunCache {
     pub(crate) open_turn_user_index: Option<usize>,
     pub(crate) echoed_queued_users: usize,
     pub(crate) turn_durations_revision: u64,
+    pub(crate) thinking_folds: bool,
+    pub(crate) cell_folds: HashMap<usize, TranscriptFold>,
     pub(crate) summaries: HashMap<usize, (HistoryCell, u64)>,
     pub(crate) hidden_indices: HashSet<usize>,
     pub(crate) superseded_todos: HashSet<usize>,
@@ -2886,6 +3013,8 @@ impl Default for ToolRunCache {
             open_turn_user_index: None,
             echoed_queued_users: 0,
             turn_durations_revision: u64::MAX,
+            thinking_folds: false,
+            cell_folds: HashMap::new(),
             summaries: HashMap::new(),
             hidden_indices: HashSet::new(),
             superseded_todos: HashSet::new(),
@@ -2919,6 +3048,15 @@ fn default_composer_arrows_scroll_for_platform(use_mouse_capture: bool, _is_wind
 }
 
 impl App {
+    /// Poll non-blocking background UI work owned by the app shell: a late
+    /// launch recent-work list and a decoded attachment preview. Called once
+    /// per event-loop turn before the draw decision (#7907).
+    pub(crate) fn poll_background_ui(&mut self) -> bool {
+        let recent = self.launch.poll_recent_load();
+        let preview = self.attachment_preview.poll();
+        recent || preview
+    }
+
     /// The durable task manager this host currently owns.
     ///
     /// This is the one slot every consumer reads. A session switch can adopt
@@ -4739,32 +4877,10 @@ impl App {
             .with_tokens(self.session.total_tokens)
     }
 
-    /// Soft cap on [`Self::history`] length. When history exceeds this count,
-    /// the oldest cells are folded into a single placeholder to bound memory
-    /// and render cost (#399 S2). The cap is generous — 5000 cells is more
-    /// than enough to keep the visible transcript intact across sessions.
-    pub const HISTORY_SOFT_CAP: usize = 5_000;
-
-    /// Number of oldest cells to fold when the soft cap fires. Folding in
-    /// batches amortizes the cost instead of triggering on every push.
-    pub(crate) const HISTORY_FOLD_BATCH: usize = 1_000;
+    pub(super) const COMMAND_OUTPUT_WINDOW: usize = 5_000;
 
     pub fn add_message(&mut self, msg: HistoryCell) {
-        // An in-flight tool is bound to a *virtual* index, `history.len() +
-        // entry_index`, resolved against `history.len()` at completion time.
-        // Growing history here without re-basing those bindings makes each of
-        // them silently mean a different cell, so the completion lands on the
-        // wrong one and the real row spins forever (#5478 — reproduced by
-        // `/rename` mid-turn, but every command that reports a message hits it).
-        self.rebase_active_cell_bindings(1);
-        let rev = self.fresh_history_revision();
-        self.history.push(msg);
-        self.history_revisions.push(rev);
-        self.history_version = self.history_version.wrapping_add(1);
-
-        // Bound history length: when the soft cap fires, fold the oldest
-        // batch into a single ArchivedContext placeholder.
-        self.maybe_fold_history();
+        self.push_history_cell(msg);
         let selection_has_range = self
             .viewport
             .transcript_selection
@@ -5420,134 +5536,49 @@ impl App {
         }
     }
 
-    /// Fold the oldest [`Self::HISTORY_FOLD_BATCH`] cells into a single
-    /// `ArchivedContext` placeholder when history exceeds the soft cap.
-    /// Called from [`Self::add_message`]; the caller is responsible for
-    /// also removing the folded range from any auxiliary per-cell maps.
-    fn maybe_fold_history(&mut self) {
-        if self.history.len() <= Self::HISTORY_SOFT_CAP {
-            return;
+    fn release_old_command_outputs(&mut self, previous_len: usize) {
+        let first = previous_len.saturating_sub(Self::COMMAND_OUTPUT_WINDOW);
+        let end = self
+            .history
+            .len()
+            .saturating_sub(Self::COMMAND_OUTPUT_WINDOW);
+        for index in first..end {
+            self.release_command_output(index);
         }
-
-        let fold_count = Self::HISTORY_FOLD_BATCH.min(self.history.len());
-        // Don't fold into the very last cell(s) — keep a buffer of
-        // non-folded cells so the visible transcript tail stays intact.
-        let keep_tail = Self::HISTORY_SOFT_CAP.saturating_sub(Self::HISTORY_FOLD_BATCH);
-        if self.history.len().saturating_sub(fold_count) < keep_tail {
-            return;
-        }
-
-        // Gather the range of cell indices we are folding.
-        let folded: Vec<HistoryCell> = self.history.drain(..fold_count).collect();
-        let folded_revs: Vec<u64> = self.history_revisions.drain(..fold_count).collect();
-        let _ = folded_revs; // revisions are discarded with the cells
-
-        // Shift all per-cell index maps down by `fold_count`.
-        self.shift_history_maps_down(fold_count);
-
-        // Build a single placeholder cell summarizing the folded range.
-        let total_folded = folded.len();
-        let summary = format!(
-            "{total_folded} older transcript cells folded to bound memory. \
-             Use /sessions to load a prior session snapshot if needed."
-        );
-        let placeholder = HistoryCell::ArchivedContext {
-            level: 0,
-            range: format!("cells 0-{}", total_folded.saturating_sub(1)),
-            tokens: String::new(),
-            density: String::new(),
-            model: String::new(),
-            timestamp: String::new(),
-            summary,
-        };
-
-        // Insert the placeholder at the front.
-        let rev = self.fresh_history_revision();
-        self.history.insert(0, placeholder);
-        self.history_revisions.insert(0, rev);
-        self.transcript_identity_epoch = self.transcript_identity_epoch.wrapping_add(1);
-        self.history_version = self.history_version.wrapping_add(1);
-        self.needs_redraw = true;
     }
 
-    /// Remap every per-cell history index after `maybe_fold_history` removes
-    /// the first `n` cells and inserts one placeholder at index 0: an index
-    /// `>= n` becomes `index - n + 1`; an index inside the folded range is
-    /// dropped.
-    fn shift_history_maps_down(&mut self, n: usize) {
-        let remap = |idx: usize| idx.checked_sub(n).map(|kept| kept + 1);
-        self.completed_assistant_outputs
-            .retain_mut(|receipt| match remap(receipt.history_index) {
-                Some(idx) => {
-                    receipt.history_index = idx;
-                    true
+    pub(super) fn release_command_output(&mut self, index: usize) {
+        use crate::tui::widgets::tool_card::{ToolFamily, tool_family_for_name};
+
+        let Some(HistoryCell::Tool(tool)) = self.history.get_mut(index) else {
+            return;
+        };
+        if !tool.is_success() {
+            return;
+        }
+        match tool {
+            ToolCell::Exec(exec) if exec.waiting.is_none() => {
+                if let Some(output) = exec.output.take().or(exec.live_output.take()) {
+                    exec.output_summary.get_or_insert_with(|| {
+                        codewhale_app_server::exec_agent::summarize_tool_output(&output)
+                    });
                 }
-                None => false,
-            });
-        self.tool_cells.retain(|_, idx| match remap(*idx) {
-            Some(new) => {
-                *idx = new;
-                true
             }
-            None => false,
-        });
-        self.pending_thinking_translation_cells
-            .retain(|_, idx| match remap(*idx) {
-                Some(new) => {
-                    *idx = new;
-                    true
-                }
-                None => false,
-            });
-        self.tool_details_by_cell = std::mem::take(&mut self.tool_details_by_cell)
-            .into_iter()
-            .filter_map(|(idx, detail)| remap(idx).map(|idx| (idx, detail)))
-            .collect();
-        self.context_references_by_cell = std::mem::take(&mut self.context_references_by_cell)
-            .into_iter()
-            .filter_map(|(idx, refs)| remap(idx).map(|idx| (idx, refs)))
-            .collect();
-        self.submit_rewrites_by_cell = std::mem::take(&mut self.submit_rewrites_by_cell)
-            .into_iter()
-            .filter_map(|(idx, recorded)| remap(idx).map(|idx| (idx, recorded)))
-            .collect();
-        self.rebuild_session_context_references();
-        self.subagent_card_index.retain(|_, idx| match remap(*idx) {
-            Some(new) => {
-                *idx = new;
-                true
+            ToolCell::Generic(cell)
+                if matches!(
+                    tool_family_for_name(&cell.name),
+                    ToolFamily::Run | ToolFamily::Verify
+                ) || cell.name.eq_ignore_ascii_case("bash") =>
+            {
+                cell.output = None;
+                cell.output_summary = None;
             }
-            None => false,
-        });
-        self.last_fanout_card_index = self.last_fanout_card_index.and_then(remap);
-        self.collapsed_cells = std::mem::take(&mut self.collapsed_cells)
-            .into_iter()
-            .filter_map(remap)
-            .collect();
-        self.cell_folds.clear();
-        self.expanded_tool_runs = std::mem::take(&mut self.expanded_tool_runs)
-            .into_iter()
-            .filter_map(remap)
-            .collect();
-        self.turn_work_durations = std::mem::take(&mut self.turn_work_durations)
-            .into_iter()
-            .filter_map(|(idx, duration)| remap(idx).map(|idx| (idx, duration)))
-            .collect();
-        self.turn_durations_revision = self.turn_durations_revision.wrapping_add(1);
-        self.active_turn_user_index = self.active_turn_user_index.and_then(remap);
-        self.collapsed_cell_map.clear();
-        self.streaming_message_index = self.streaming_message_index.and_then(remap);
-        // The pinned header names a cell by history index, so folding must
-        // carry it along with every other per-cell map: an unremapped index
-        // would make a click jump to whatever now sits on the stale position.
-        // A prompt inside the folded range has no line left to return to, so
-        // the pin drops rather than pointing at the placeholder.
-        self.viewport.pinned_prompt_message = self.viewport.pinned_prompt_message.and_then(remap);
-        self.streaming_source_receipt = None;
-        self.ocean_turn_history_start = self.ocean_turn_history_start.saturating_sub(n) + 1;
-        self.ocean_receipt_settle_start = self
-            .ocean_receipt_settle_start
-            .map(|idx| idx.saturating_sub(n) + 1);
+            _ => return,
+        }
+        if let Some(detail) = self.tool_details_by_cell.get_mut(&index) {
+            detail.output = None;
+        }
+        self.bump_history_cell(index);
     }
 
     /// The name a sub-agent was dispatched under, when it has one (#5287).
@@ -5804,12 +5835,19 @@ impl App {
     /// sites currently doing `app.history.push(...)` followed by
     /// `app.mark_history_updated()` can collapse to one helper.
     pub fn push_history_cell(&mut self, cell: HistoryCell) {
+        // An in-flight tool is bound to a *virtual* index, `history.len() +
+        // entry_index`, resolved against `history.len()` at completion time.
+        // Growing history here without re-basing those bindings makes each of
+        // them silently mean a different cell, so the completion lands on the
+        // wrong one and the real row spins forever (#5478 — reproduced by
+        // `/rename` mid-turn, but every command that reports a message hits it).
+        let previous_len = self.history.len();
         self.rebase_active_cell_bindings(1);
         let rev = self.fresh_history_revision();
         self.history.push(cell);
         self.history_revisions.push(rev);
         self.history_version = self.history_version.wrapping_add(1);
-        self.maybe_fold_history();
+        self.release_old_command_outputs(previous_len);
         self.needs_redraw = true;
     }
 
@@ -5818,13 +5856,14 @@ impl App {
     where
         I: IntoIterator<Item = HistoryCell>,
     {
+        let previous_len = self.history.len();
         for cell in cells {
             self.rebase_active_cell_bindings(1);
             let rev = self.fresh_history_revision();
             self.history.push(cell);
             self.history_revisions.push(rev);
         }
-        self.maybe_fold_history();
+        self.release_old_command_outputs(previous_len);
         self.history_version = self.history_version.wrapping_add(1);
         self.needs_redraw = true;
     }
@@ -6150,12 +6189,15 @@ impl App {
     /// lands within a turn-event of the real append. The shared snapshot is
     /// installed without copying.
     pub fn set_api_messages(&mut self, messages: Arc<Vec<Message>>) -> usize {
-        let exact = self
-            .api_messages
-            .iter()
-            .zip(messages.iter())
-            .take_while(|(old, new)| old == new)
-            .count();
+        let exact = if Arc::ptr_eq(&self.api_messages, &messages) {
+            messages.len()
+        } else {
+            self.api_messages
+                .iter()
+                .zip(messages.iter())
+                .take_while(|(old, new)| old == new)
+                .count()
+        };
         let unchanged = exact
             + self.api_messages[exact..]
                 .iter()
@@ -6305,15 +6347,33 @@ impl App {
             .map_or(&[][..], crate::tui::active_cell::ActiveCell::entries);
         let superseded_todos =
             crate::tui::history::superseded_todo_write_indices(&self.history, active_entries);
-        crate::tui::history::detect_turn_folds(
-            &self.history,
+        self.turn_folds(active_entries, &superseded_todos)
+    }
+
+    pub(crate) fn turn_folds(
+        &self,
+        active_entries: &[HistoryCell],
+        superseded_todos: &HashSet<usize>,
+    ) -> crate::tui::history::TurnFoldProjection {
+        if !self.tool_collapse_active() {
+            return crate::tui::history::TurnFoldProjection::default();
+        }
+        crate::tui::history::detect_turn_folds(crate::tui::history::TurnFoldInput {
+            history: &self.history,
             active_entries,
-            self.turn_fold_open_tail(),
-            self.active_turn_user_index,
-            self.echoed_queued_user_count(),
-            &superseded_todos,
-            &self.turn_work_durations,
-        )
+            open_tail: self.turn_fold_open_tail(),
+            open_turn_user_index: self.active_turn_user_index,
+            echoed_queued_users: self.echoed_queued_user_count(),
+            superseded_todos,
+            durations: &self.turn_work_durations,
+            thinking_folds: self.thinking_folds(),
+            cell_folds: &self.cell_folds,
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn thinking_folds(&self) -> bool {
+        self.show_thinking && !self.thinking_default_expanded && !self.verbose_transcript
     }
 
     #[must_use]
@@ -6322,7 +6382,14 @@ impl App {
             .turns
             .into_iter()
             .find(|turn| turn.host() == Some(index))
-            .filter(|turn| !self.expanded_tool_runs.contains(&turn.key))
+    }
+
+    #[must_use]
+    pub(crate) fn turn_work_at(&self, index: usize) -> Option<&crate::tui::history::TurnWorkCell> {
+        match self.tool_run_cache.summaries.get(&index)? {
+            (HistoryCell::Tool(ToolCell::TurnWork(cell)), _) => Some(cell),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -6338,12 +6405,11 @@ impl App {
             return None;
         }
         let folds = self.turn_fold_projection();
-        if folds.agents.contains(&index) {
+        if folds.agents.contains(&index) || folds.steps.contains(&index) {
             return Some(index);
         }
-        let turn = folds.turn_containing(index).map(|turn| turn.key);
-        if let Some(key) = turn.filter(|key| !self.expanded_tool_runs.contains(key)) {
-            return Some(key);
+        if let Some(turn) = folds.turn_containing(index) {
+            return Some(turn.key);
         }
         crate::tui::history::detect_tool_runs_from_slices(
             &self.history,
@@ -6353,7 +6419,6 @@ impl App {
         .into_iter()
         .find(|run| index >= run.start && index < run.start.saturating_add(run.count))
         .map(|run| run.start)
-        .or(turn)
     }
 
     #[must_use]
@@ -6373,14 +6438,32 @@ impl App {
         let Some(start) = self.tool_run_start_for_history_index(index) else {
             return false;
         };
-        if self.expanded_tool_runs.remove(&start) {
-            self.show_command_result("Tool group collapsed".to_string(), StatusToastLevel::Info);
-        } else {
+        if !self.expanded_tool_runs.remove(&start) {
+            self.keep_opened_turn_in_view(index);
             self.expanded_tool_runs.insert(start);
-            self.show_command_result("Tool group expanded".to_string(), StatusToastLevel::Info);
         }
         self.mark_history_updated();
         true
+    }
+
+    fn keep_opened_turn_in_view(&mut self, index: usize) {
+        let folds = self.turn_fold_projection();
+        let Some(turn) = folds.turn_containing(index) else {
+            return;
+        };
+        let view = &self.viewport;
+        let added = crate::tui::history::TurnWorkCell::rows_added(turn);
+        let tail_top =
+            (view.last_transcript_total + added).saturating_sub(view.last_transcript_visible);
+        let host = turn.host();
+        let line = view.transcript_cache.line_meta().iter().position(|meta| {
+            meta.cell_line().is_some_and(|(rendered, _)| {
+                Some(self.original_cell_index_for_rendered(rendered)) == host
+            })
+        });
+        if view.transcript_scroll.is_at_tail() && line.is_some_and(|line| line < tail_top) {
+            self.scroll_to_transcript_line(view.last_transcript_top);
+        }
     }
 
     /// Bump the active-cell revision counter and request a redraw.
@@ -6456,6 +6539,7 @@ impl App {
         self.tool_detail_record_for_cell(index).is_some()
             || self.cell_at_virtual_index(index).is_some_and(|cell| {
                 cell.reports_failure()
+                    || matches!(cell, HistoryCell::Notice(notice) if notice.kind == crate::tui::history::NoticeKind::MadeRoom)
                     || matches!(cell, HistoryCell::Tool(_) | HistoryCell::SubAgent(_))
             })
     }
@@ -6771,7 +6855,6 @@ impl App {
                 .or_insert(detail);
         }
 
-        crate::tui::tool_routing::release_oldest_tool_detail_outputs(self);
         self.exploring_entries.clear();
 
         for cell in drained {
@@ -6779,6 +6862,8 @@ impl App {
             self.history.push(cell);
             self.history_revisions.push(rev);
         }
+        self.release_old_command_outputs(base_index);
+        crate::tui::tool_routing::release_oldest_tool_detail_outputs(self);
         self.history_version = self.history_version.wrapping_add(1);
         self.needs_redraw = true;
         let selection_has_range = self
@@ -7323,6 +7408,8 @@ impl App {
             show_thinking: self.show_thinking,
             thinking_checkpoints: self.thinking_read_window.projection(),
             thinking_highlight: self.thinking_highlight,
+            live_thinking_elsewhere: self.shore.says_work(),
+            question_elsewhere: self.shore.asks,
             thinking_default_expanded: self.thinking_default_expanded,
             thinking_preview_lines: self.thinking_preview_lines,
             verbose: self.verbose_transcript,

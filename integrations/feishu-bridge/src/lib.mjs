@@ -35,15 +35,12 @@ export {
 };
 
 export async function patchTurnCursor(threadStore, chatId, threadId, turnId, patch) {
-  const current = await threadStore.getChat(chatId);
-  if (!current || current.threadId !== threadId || current.activeTurnId !== turnId) {
-    return false;
-  }
-  await threadStore.patchChat(chatId, {
+  if (!turnId) return false;
+  const updated = await threadStore.patchChat(chatId, {
     ...patch,
     updatedAt: new Date().toISOString()
-  });
-  return true;
+  }, { threadId, turnId });
+  return Boolean(updated);
 }
 
 export function parseTextContent(content) {

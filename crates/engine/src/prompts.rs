@@ -2005,11 +2005,17 @@ mod tests {
         for phrase in [
             "Nothing is done until checked.",
             "Read test output, not only exit status",
+            "Check the saved output against the latest inputs and every constraint",
+            "both missing and extra entries",
+            "Base the handoff on that final output",
+            "keep the earlier saved file and compare against its saved bytes",
+            "Every statement about a file must match its final printed contents",
+            "you ran it exactly as written and checked the result",
             "Work still running is not complete",
             "Never present a partial result as the whole.",
         ] {
             assert!(
-                BASE_PROMPT.contains(phrase),
+                BASE_PROMPT.replace('\n', " ").contains(phrase),
                 "BASE_PROMPT missing completion-contract phrase {phrase:?}"
             );
         }

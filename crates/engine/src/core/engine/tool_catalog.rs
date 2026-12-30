@@ -2682,9 +2682,12 @@ fn execute_tool_search_inner(
             .collect::<Vec<_>>();
         if !details.is_empty() {
             payload["details"] = json!(details);
-        } else if visible.iter().any(|tool| {
-            tool.name.eq_ignore_ascii_case(query.trim()) && active_tools.contains(&tool.name)
-        }) {
+        } else if find_named_tool(
+            visible.iter(),
+            wire_query.as_deref().unwrap_or(query.trim()),
+        )
+        .is_some_and(|tool| active_tools.contains(&tool.name))
+        {
             payload["note"] = json!("This tool is already active. Use its current schema.");
         } else if payload["unavailable_tool_references"]
             .as_array()
@@ -3377,14 +3380,16 @@ pub(super) fn describe_tools_in_session(
             }
             let exact = (!regex)
                 .then(|| {
-                    crate::mcp::names::resolve_provider_alias(&query.trim().to_ascii_lowercase())
+                    crate::mcp::names::resolve_provider_alias(query.trim()).or_else(|| {
+                        crate::mcp::names::resolve_provider_alias(
+                            &query.trim().to_ascii_lowercase(),
+                        )
+                    })
                 })
                 .flatten();
             let names = if let Some(name) = exact {
-                scoped
-                    .iter()
-                    .any(|tool| tool.name == name)
-                    .then_some(name)
+                find_named_tool(scoped.iter().copied(), &name)
+                    .map(|tool| tool.name.clone())
                     .into_iter()
                     .collect()
             } else if query.trim().is_empty() || cu {

@@ -8,7 +8,9 @@ use codewhale_palette as palette;
 use codewhale_tui_kit::markdown_render;
 use codewhale_tui_kit::ui_text::CopyLineSeparator;
 
-use super::{ASSISTANT_GLYPH, USER_GLYPH};
+use super::USER_GLYPH;
+
+pub(super) const ANSWER_MARK: &str = " ";
 
 pub(crate) struct RenderedTranscriptLine {
     pub line: Line<'static>,
@@ -77,11 +79,9 @@ pub(super) fn render_message_with_copy_metadata_for_palette_and_links(
 ) -> Vec<RenderedTranscriptLine> {
     // An assistant cell whose content is entirely whitespace (e.g. a stray
     // newline streamed between reasoning and a tool call) would otherwise
-    // render as a bare, orphaned role glyph floating on its own line — the
-    // "blue dots with nothing after them" artifact. Render nothing so the
-    // transcript doesn't accumulate empty markers. Real prose, including
+    // take an empty row of its own. Render nothing. Real prose, including
     // messages that merely start with blank lines, still renders normally.
-    if prefix == ASSISTANT_GLYPH && content.trim().is_empty() {
+    if prefix == ANSWER_MARK && content.trim().is_empty() {
         return Vec::new();
     }
     let prefix_width = UnicodeWidthStr::width(prefix);
@@ -131,7 +131,7 @@ pub(crate) fn update_streaming_message_render(
     copy_separators: &mut Vec<CopyLineSeparator>,
     copy_prefix_widths: &mut Vec<usize>,
 ) -> usize {
-    let prefix = ASSISTANT_GLYPH;
+    let prefix = ANSWER_MARK;
     let prefix_width = UnicodeWidthStr::width(prefix);
     let prefix_width_u16 = u16::try_from(prefix_width.saturating_add(2)).unwrap_or(u16::MAX);
     let content_width = width.saturating_sub(prefix_width_u16).max(1);
@@ -175,6 +175,13 @@ fn decorate_markdown_line(
     } else {
         prefix_width + 1
     };
+    let marked = index == 0 && prefix_width == 1 && !prefix.trim().is_empty();
+    let lead = if prefix.is_empty() || marked {
+        0
+    } else {
+        let rails = crate::tui::transcript::compute_rail_prefix_width(&rendered_line.line);
+        display_prefix_width + if rendered_line.is_code { 0 } else { rails }
+    };
     let links = rendered_line
         .links
         .iter()
@@ -192,40 +199,15 @@ fn decorate_markdown_line(
         spans.extend(rendered_line.line.spans);
         Line::from(spans)
     } else {
-        let indent = if prefix.is_empty() {
-            String::new()
-        } else if rendered_line.is_code {
-            " ".repeat(prefix_width + 1)
-        } else {
-            let mut s = String::with_capacity(prefix_width + 1);
-            s.push('\u{258F}');
-            s.extend(std::iter::repeat_n(' ', prefix_width));
-            s
-        };
-        let rail_style = Style::default().fg(palette::TEXT_DIM);
-        let mut spans = vec![Span::styled(indent, rail_style)];
+        let mut spans = vec![Span::raw(" ".repeat(display_prefix_width))];
         spans.extend(rendered_line.line.spans);
         Line::from(spans)
     };
     RenderedTranscriptLine {
         line,
         links,
-        copy_prefix_width: rendered_line.copy_prefix_width
-            + history_copy_prefix_width(prefix, prefix_width, rendered_line.is_code, index),
+        copy_prefix_width: rendered_line.copy_prefix_width + lead,
         copy_separator_after: rendered_line.copy_separator_after,
-    }
-}
-
-fn history_copy_prefix_width(
-    prefix: &str,
-    prefix_width: usize,
-    is_code: bool,
-    line_index: usize,
-) -> usize {
-    if line_index > 0 && is_code && !prefix.is_empty() {
-        prefix_width + 1
-    } else {
-        0
     }
 }
 
@@ -272,16 +254,13 @@ pub(super) fn render_plain_message(
             spans.extend(line.spans);
             lines.push(Line::from(spans));
         } else {
-            let indent = if prefix.is_empty() {
-                String::new()
-            } else {
-                let mut s = String::with_capacity(prefix_width + 1);
-                s.push('\u{258F}');
-                s.extend(std::iter::repeat_n(' ', prefix_width));
-                s
-            };
-            let rail_style = Style::default().fg(palette::TEXT_DIM);
-            let mut spans = vec![Span::styled(indent, rail_style)];
+            let mut spans = Vec::new();
+            if !prefix.is_empty() {
+                spans.push(Span::styled(
+                    format!("{prefix} "),
+                    label_style.add_modifier(Modifier::BOLD),
+                ));
+            }
             spans.extend(line.spans);
             lines.push(Line::from(spans));
         }
@@ -293,7 +272,7 @@ pub(super) fn render_plain_message(
     lines
 }
 
-/// A user turn is marked by its `▎` rail and the adaptive `USER_BODY` ink.
+/// A user turn is marked by its `▎` rail.
 /// Only the newest one also carries the elevated-surface background, so the
 /// eye lands on the turn in play; every older prompt renders on the bare
 /// ground. (A fill behind *every* user row read as striping on every theme,
@@ -332,29 +311,11 @@ pub(super) fn render_user_message(
 }
 
 pub(super) fn user_label_style() -> Style {
-    Style::default().fg(palette::USER_BODY)
+    Style::default().fg(palette::WHALE_ACTION)
 }
 
 pub(super) fn user_body_style() -> Style {
-    Style::default().fg(palette::USER_BODY)
-}
-
-/// Style for the assistant glyph (`●`). When the cell is streaming and
-/// motion is allowed, the foreground pulses on a 2s cycle between 30% and
-/// 100% brightness — the only deliberately animated element in a calm
-/// transcript. When idle (or low_motion is on) it sits at the full DeepSeek
-/// sky color so finished turns read as solid rather than dim.
-pub(super) fn assistant_label_style_for(streaming: bool, low_motion: bool) -> Style {
-    let color = if streaming && !low_motion {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        palette::pulse_brightness(palette::WHALE_ACTION, now_ms)
-    } else {
-        palette::WHALE_ACTION
-    };
-    Style::default().fg(color)
+    message_body_style()
 }
 
 pub(super) fn system_label_style() -> Style {

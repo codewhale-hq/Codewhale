@@ -133,9 +133,8 @@ pub fn render_ambient_life(
 /// invitation.
 const TEXT_CLEARANCE_ROWS: u16 = 1;
 
-/// Columns of clear water kept on each side of every line of text, so life
-/// never brushes the end of a sentence.
-const TEXT_CLEARANCE_COLS: usize = 2;
+/// A separator keeps a picture from joining the first or last word.
+const TEXT_CLEARANCE_COLS: usize = 1;
 
 /// True when the horizontal span at `(x, y)` — and the same span on every row
 /// within [`TEXT_CLEARANCE_ROWS`] — carries no rendered text.

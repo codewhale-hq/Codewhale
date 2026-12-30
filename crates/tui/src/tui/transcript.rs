@@ -20,8 +20,8 @@ use ratatui::{
 
 use crate::tui::app::TranscriptSpacing;
 use crate::tui::history::{
-    CellFoldAction, CellFoldActionTarget, HistoryCell, TranscriptActionOwner, TranscriptFold,
-    TranscriptRenderOptions,
+    CellFoldAction, CellFoldActionTarget, HistoryCell, ToolCell, TranscriptActionOwner,
+    TranscriptFold, TranscriptRenderOptions,
 };
 use codewhale_localization::{MessageId, tr};
 use codewhale_tui_kit::scrolling::TranscriptLineMeta;
@@ -46,6 +46,7 @@ struct CachedCell {
     /// A block ending blank has paid for separation and must not get another.
     is_empty: bool,
     ends_blank: bool,
+    after_hidden: bool,
     /// Semantic role and tool grouping feed the explicit boundary matrix, so
     /// spacing never depends on strings, palette, terminal depth, or motion.
     kind: TranscriptBlockKind,
@@ -80,9 +81,11 @@ pub(crate) struct StreamingSourceReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TranscriptBlockKind {
     User,
+    Reply,
     Reasoning,
     Answer,
     ToolAction,
+    TurnWork,
     DurableWork,
     System,
     Notice,
@@ -91,9 +94,11 @@ enum TranscriptBlockKind {
 impl TranscriptBlockKind {
     fn for_cell(cell: &HistoryCell) -> Self {
         match cell {
-            HistoryCell::User { .. } | HistoryCell::Answer { .. } => Self::User,
+            HistoryCell::User { .. } => Self::User,
+            HistoryCell::Answer { .. } => Self::Reply,
             HistoryCell::Thinking { .. } => Self::Reasoning,
             HistoryCell::Assistant { .. } => Self::Answer,
+            HistoryCell::Tool(ToolCell::TurnWork(_)) => Self::TurnWork,
             HistoryCell::Tool(tool) if tool.is_durable_work_receipt() => Self::DurableWork,
             HistoryCell::Tool(_) | HistoryCell::SubAgent(_) => Self::ToolAction,
             HistoryCell::System { .. } => Self::System,
@@ -119,6 +124,7 @@ enum TranscriptBoundary {
     GroupedTool,
     /// Transition between response phases, tools, Work, or notices.
     Activity,
+    Paragraph,
     /// Human turn boundary; visible even at compact density.
     Turn,
 }
@@ -358,6 +364,8 @@ impl TranscriptViewCache {
         // Collapsed reasoning has a fixed preview budget; viewport height
         // does not participate in wrapping or cached cell identity.
         self.options.thinking_checkpoints = options.thinking_checkpoints;
+        self.options.live_thinking_elsewhere = options.live_thinking_elsewhere;
+        self.options.question_elsewhere = options.question_elsewhere;
         let workspace_changed = std::mem::take(&mut self.workspace_changed);
         let layout_changed =
             self.width != width || self.options != options || identity_changed || workspace_changed;
@@ -509,14 +517,13 @@ impl TranscriptViewCache {
             let original_idx = original_index_map
                 .map(|m| *m.get(idx).unwrap_or(&idx))
                 .unwrap_or(idx);
-            let is_tool_groupable = matches!(cell, HistoryCell::Tool(_));
+            let is_tool_groupable = shares_tool_rail(cell);
             let render_width = if is_tool_groupable {
                 width.saturating_sub(2).max(1)
             } else {
                 width
             };
             let fold = cell_folds.get(&original_idx).copied();
-
             any_dirty = true;
             dirty_cells = dirty_cells.saturating_add(1);
             #[cfg(test)]
@@ -543,6 +550,7 @@ impl TranscriptViewCache {
                         copy_prefix_widths: Arc::new(Vec::new()),
                         is_empty: true,
                         ends_blank: false,
+                        after_hidden: false,
                         kind: TranscriptBlockKind::Answer,
                         is_tool_groupable: false,
                         keep_paths_intact: false,
@@ -591,7 +599,7 @@ impl TranscriptViewCache {
                     .and_then(|index| cached_lines.get_mut(index).map(|line| (index, line)))
                 {
                     cached.hot_tail_original = Some((index, last.clone()));
-                    crate::tui::history::apply_hot_tail_to_line(last, options.low_motion);
+                    crate::tui::history::apply_hot_tail_to_line(last);
                 }
                 cached.revision = current_rev;
                 cached.is_empty = cached.lines.is_empty();
@@ -643,6 +651,17 @@ impl TranscriptViewCache {
         }
         debug_assert_eq!(self.per_cell.len(), total_cells);
         debug_assert_eq!(self.seen_revisions.len(), total_cells);
+        for idx in 0..total_cells {
+            let after_hidden = original_index_map
+                .and_then(|map| map.get(idx.checked_sub(1)?).zip(map.get(idx)))
+                .is_some_and(|(before, here)| before + 1 < *here);
+            if self.per_cell[idx].after_hidden != after_hidden {
+                self.per_cell[idx].after_hidden = after_hidden;
+                any_dirty = true;
+                first_dirty = Some(first_dirty.map_or(idx, |current| current.min(idx)));
+                streaming_tail_update = None;
+            }
+        }
         // Rows from here down are rebuilt this frame; rows above it are
         // untouched and still sit at their recorded `cell_line_starts`.
         let mut rebuild_from = if !any_dirty {
@@ -783,6 +802,9 @@ impl TranscriptViewCache {
 
     /// Localized Space affordance, or None when it cannot fit the width.
     fn action_hint(&self) -> Option<String> {
+        if self.options.live_thinking_elsewhere {
+            return None;
+        }
         let hint = format!(
             "Space:{}",
             tr(self.options.locale, MessageId::TranscriptReasoningExpand)
@@ -1074,7 +1096,8 @@ impl TranscriptViewCache {
 
             let cached = &self.per_cell[cell_index];
             if let Some(next) = next_visible_cell(&self.per_cell, cell_index) {
-                let separator = separator_between(cached, next, spacing);
+                let hides_work = hides_work_after(&self.per_cell, cell_index);
+                let separator = separator_between(cached, next, hides_work, spacing);
                 let rail = (separator.railed && !self.options.calm_cards())
                     .then_some(crate::tui::widgets::tool_card::CardRail::Middle);
                 for _ in 0..separator.rows {
@@ -1181,7 +1204,7 @@ fn render_cached_cell(
     fold: Option<TranscriptFold>,
     link_resolver: Option<&mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>>,
 ) -> CachedCell {
-    let is_tool_groupable = matches!(cell, HistoryCell::Tool(_));
+    let is_tool_groupable = shares_tool_rail(cell);
     let keep_paths_intact = matches!(cell, HistoryCell::Tool(tool) if !tool.is_failed());
     let render_width = if is_tool_groupable {
         width.saturating_sub(2).max(1)
@@ -1238,6 +1261,7 @@ fn render_cached_cell(
         copy_prefix_widths: Arc::new(copy_prefix_widths),
         is_empty,
         ends_blank,
+        after_hidden: false,
         kind: TranscriptBlockKind::for_cell(cell),
         is_tool_groupable,
         keep_paths_intact,
@@ -1276,13 +1300,20 @@ struct BlockSeparator {
 fn separator_between(
     current: &CachedCell,
     next: &CachedCell,
+    hides_work: bool,
     spacing: TranscriptSpacing,
 ) -> BlockSeparator {
-    let boundary = transcript_boundary(
-        current.kind,
-        next.kind,
-        same_tool_activity_group(current, next),
-    );
+    let boundary = if hides_work
+        && (current.kind, next.kind) == (TranscriptBlockKind::Answer, TranscriptBlockKind::Answer)
+    {
+        TranscriptBoundary::Paragraph
+    } else {
+        transcript_boundary(
+            current.kind,
+            next.kind,
+            same_tool_activity_group(current, next),
+        )
+    };
     let mut rows = spacer_rows_for_boundary(boundary, spacing);
     // A cell ending blank already paid for separation; a grouped tool rail is
     // not blank and must remain continuous.
@@ -1300,6 +1331,10 @@ fn separator_between(
         rows,
         railed: false,
     }
+}
+
+fn shares_tool_rail(cell: &HistoryCell) -> bool {
+    matches!(cell, HistoryCell::Tool(tool) if !matches!(tool, ToolCell::TurnWork(_)))
 }
 
 fn same_tool_activity_group(current: &CachedCell, next: &CachedCell) -> bool {
@@ -1321,6 +1356,10 @@ fn transcript_boundary(
         return TranscriptBoundary::GroupedTool;
     }
 
+    if (current, next) == (TranscriptBlockKind::User, TranscriptBlockKind::TurnWork) {
+        return TranscriptBoundary::Activity;
+    }
+
     // User cells are the only unambiguous turn delimiter. Keep prompt→tool
     // distinct too: a model need not emit answer prose before acting.
     if current == TranscriptBlockKind::User || next == TranscriptBlockKind::User {
@@ -1332,6 +1371,7 @@ fn transcript_boundary(
             current,
             TranscriptBlockKind::Reasoning
                 | TranscriptBlockKind::Answer
+                | TranscriptBlockKind::TurnWork
                 | TranscriptBlockKind::System
         )
     {
@@ -1351,14 +1391,21 @@ const fn spacer_rows_for_boundary(
     match (boundary, spacing) {
         (TranscriptBoundary::Joined | TranscriptBoundary::GroupedTool, _) => 0,
         (TranscriptBoundary::Activity, TranscriptSpacing::Compact) => 0,
-        (TranscriptBoundary::Activity, TranscriptSpacing::Spacious) => BLOCK_SEPARATOR_ROWS + 1,
+        (TranscriptBoundary::Activity, TranscriptSpacing::Spacious)
+        | (TranscriptBoundary::Paragraph, _) => BLOCK_SEPARATOR_ROWS,
         (TranscriptBoundary::Turn, TranscriptSpacing::Compact) => BLOCK_SEPARATOR_ROWS,
-        (TranscriptBoundary::Turn, TranscriptSpacing::Spacious) => BLOCK_SEPARATOR_ROWS + 2,
+        (TranscriptBoundary::Turn, TranscriptSpacing::Spacious) => BLOCK_SEPARATOR_ROWS + 1,
     }
 }
 
 fn previous_visible_cell(cells: &[CachedCell], cell_index: usize) -> Option<&CachedCell> {
     cells[..cell_index].iter().rev().find(|cell| !cell.is_empty)
+}
+
+fn hides_work_after(cells: &[CachedCell], cell_index: usize) -> bool {
+    let after = &cells[cell_index + 1..];
+    let next = after.iter().position(|cell| !cell.is_empty);
+    next.is_some_and(|next| after[..=next].iter().any(|cell| cell.after_hidden))
 }
 
 fn next_visible_cell(cells: &[CachedCell], cell_index: usize) -> Option<&CachedCell> {
@@ -1615,7 +1662,7 @@ fn merge_graphemes(graphemes: Vec<(String, Style, usize)>) -> Vec<Span<'static>>
 /// TUI is a single display-column character, so char-count = display width.
 ///
 /// Returns `0` for lines whose first span is not a decorative prefix.
-fn compute_rail_prefix_width(line: &Line<'static>) -> usize {
+pub(super) fn compute_rail_prefix_width(line: &Line<'static>) -> usize {
     let spans = line.spans.as_slice();
     let mut total = 0;
     let mut i = 0;

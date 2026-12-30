@@ -175,9 +175,11 @@ codewhale mcp remove <name>
 codewhale mcp validate
 ```
 
-`mcp add` and `/mcp add` refuse a name that the global config file already
-holds, so an existing entry is never replaced. To change a server, edit its
-entry in the file.
+`codewhale mcp add <name>` and `/mcp add` refuse a name that already exists in
+the global MCP config file. Replacing an existing entry would discard its
+hand-written environment values, headers, tool filters and enabled state, so
+edit that entry in the config file instead. A workspace server with the same
+name is not seen by this check.
 
 Shell commands inspect their own process's MCP pool. In particular,
 `codewhale mcp validate` starts and connects enabled, allowed servers and reports
@@ -617,15 +619,24 @@ TUI restart is needed.
 
 ## Tool Naming
 
-Discovered MCP tools are exposed to the model as:
+The runtime identifies discovered MCP tools by the server and operation.
 
 - `mcp_<server>_<tool>`
 
 Example: a server named `git` with a tool named `status` becomes `mcp_git_status`.
 
-The command palette includes MCP entries grouped by server. It shows disabled
-and failed servers instead of hiding them, and uses the same runtime tool names
-shown to the model.
+The command palette groups tools by server and shows disabled and failed servers.
+The runtime keeps the full name for discovery, permission checks and dispatch.
+On provider requests the account plugin uses a shorter prefix so that the
+server name alone does not use up a 64-character allowance. For example,
+`mail__whoami` on `codewhale-account-plugins/codewhale-plugins` becomes
+`acct-mcp-mail__whoami`. A hyphen in the operation still doubles. An
+operation that exceeds the provider limit after encoding remains unavailable
+as a direct call. The short name does not grant permission to run the tool.
+
+You can search for an exact account alias with `tool_search` or with
+`tools.search` inside a program. If the tool is already active, use its
+current schema. In programs, call the full runtime name returned by discovery.
 
 ## Resource and Prompt Helpers
 

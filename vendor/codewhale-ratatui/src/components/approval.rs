@@ -40,7 +40,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 use crate::{
-    Depth, KeyHint, KeyHints, Paint, Panel, Role, State, StateWords, Theme, glyphs,
+    Depth, Glass, KeyHint, KeyHints, Paint, Panel, Role, State, StateWords, Theme, glyphs,
     keys::{self, Platform},
     text,
 };
@@ -1329,6 +1329,7 @@ pub struct ApprovalCard<'a> {
     words: Cow<'a, ApprovalWords>,
     flag_non_ascii: bool,
     diff_preview: bool,
+    glass: bool,
 }
 
 impl<'a> ApprovalCard<'a> {
@@ -1340,6 +1341,7 @@ impl<'a> ApprovalCard<'a> {
             words: Cow::Owned(ApprovalWords::default()),
             flag_non_ascii: true,
             diff_preview: false,
+            glass: false,
         }
     }
 
@@ -1365,6 +1367,28 @@ impl<'a> ApprovalCard<'a> {
     pub fn diff_preview(mut self, on: bool) -> Self {
         self.diff_preview = on;
         self
+    }
+
+    /// A pane of glass in the conversation instead of a bordered box over it.
+    /// Bring light to it: add [`Light::request`](crate::Light::request) for
+    /// its area to the frame's [`LightField`](crate::LightField). Without
+    /// light, its heading is inverse video.
+    #[must_use]
+    pub fn glass(mut self, on: bool) -> Self {
+        self.glass = on;
+        self
+    }
+
+    /// Paint the frame and return the room inside.
+    fn frame(&self, area: Rect, buf: &mut Buffer, theme: &Theme) -> Rect {
+        if self.glass {
+            Glass::yours()
+                .title(self.header(theme))
+                .asks()
+                .draw(area, buf, theme)
+        } else {
+            self.panel(theme).draw(area, buf, theme)
+        }
     }
 
     fn header(&self, theme: &Theme) -> String {
@@ -1680,7 +1704,7 @@ impl<'a> ApprovalCard<'a> {
     /// Paint the card and say what it did not show.
     pub fn render(&self, area: Rect, buf: &mut Buffer, theme: &Theme) -> ApprovalPaint {
         let area = area.intersection(buf.area);
-        let inner = self.panel(theme).draw(area, buf, theme);
+        let inner = self.frame(area, buf, theme);
         let inner = inner.intersection(area);
         let composed = self.compose(usize::from(inner.width), usize::from(inner.height), theme);
         paint_rows(&composed.rows, inner, buf);
@@ -1709,10 +1733,9 @@ impl Paint for ApprovalCard<'_> {
 
     /// Rows that show everything at `width`.
     fn height(&self, width: u16, theme: &Theme) -> u16 {
-        let panel = self.panel(theme);
         let probe = |h: u16| {
             let area = Rect::new(0, 0, width, h);
-            panel.draw(area, &mut Buffer::empty(area), theme)
+            self.frame(area, &mut Buffer::empty(area), theme)
         };
         let rows = self
             .compose(usize::from(probe(64).width), MAX_ROWS, theme)

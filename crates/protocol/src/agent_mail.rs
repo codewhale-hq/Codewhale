@@ -637,16 +637,15 @@ fn validate_reply(
     in_reply_to: Option<&AgentMailMessageId>,
     delivery_mode: AgentMailDeliveryMode,
 ) -> Result<(), AgentMailValidationError> {
-    if let Some(parent) = in_reply_to {
-        if parent == message_id
+    if let Some(parent) = in_reply_to
+        && (parent == message_id
             || expires_at.is_some()
-            || delivery_mode != AgentMailDeliveryMode::QueueOnly
-        {
-            return Err(AgentMailValidationError::new(
-                "in_reply_to",
-                "a reply must reference a different message, be queue-only and offer no reply",
-            ));
-        }
+            || delivery_mode != AgentMailDeliveryMode::QueueOnly)
+    {
+        return Err(AgentMailValidationError::new(
+            "in_reply_to",
+            "a reply must reference a different message, be queue-only and offer no reply",
+        ));
     }
     Ok(())
 }

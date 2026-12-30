@@ -3695,7 +3695,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_command_on_restores_default_bottom_placement() {
+    fn rail_command_on_restores_default_top_placement() {
         let mut app = create_test_app();
         app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Off;
 
@@ -3704,10 +3704,10 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(
             app.work_surface.placement,
-            crate::tui::work_surface::WorkSurfacePlacement::Bottom
+            crate::tui::work_surface::WorkSurfacePlacement::Top
         );
         let message = result.message.unwrap_or_default();
-        assert!(message.contains("bottom placement"), "got: {message}");
+        assert!(message.contains("top placement"), "got: {message}");
     }
 
     #[test]

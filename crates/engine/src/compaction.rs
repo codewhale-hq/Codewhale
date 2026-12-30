@@ -554,220 +554,14 @@ pub fn restore_compaction_checkpoint(
     messages
 }
 
-pub fn estimate_tokens_for_message(message: &Message, include_thinking: bool) -> usize {
-    message
-        .content
-        .iter()
-        .map(|c| match c {
-            ContentBlock::Text { text, .. } => estimate_message_text_tokens(text),
-            // Replay-capable routes retain reasoning even on text-only
-            // assistant messages and across later user turns.
-            ContentBlock::Thinking { thinking, .. } if include_thinking => {
-                estimate_message_text_tokens(thinking)
-            }
-            ContentBlock::Thinking { .. } => 0,
-            ContentBlock::ToolUse { input, .. } => estimate_json_tokens(input).unwrap_or(100),
-            ContentBlock::ToolResult {
-                content,
-                content_blocks,
-                ..
-            } => estimate_tool_result_tokens(content, content_blocks.as_deref()),
-            // An inline image is real input the model pays for; estimating it
-            // at 0 undercounts the budget and risks overflow in image-heavy
-            // sessions. Use a conservative flat per-image estimate (vision
-            // tiles are typically ~1k tokens); erring high compacts slightly
-            // early rather than overflowing.
-            ContentBlock::ImageUrl { .. } => IMAGE_TOKEN_ESTIMATE,
-            ContentBlock::ServerToolUse { input, .. } => {
-                estimate_json_tokens(input).unwrap_or_default()
-            }
-            ContentBlock::ToolSearchToolResult { content, .. }
-            | ContentBlock::CodeExecutionToolResult { content, .. }
-            | ContentBlock::WebSearchToolResult { content, .. }
-            | ContentBlock::WebFetchToolResult { content, .. } => {
-                estimate_json_tokens(content).unwrap_or_default()
-            }
-            ContentBlock::WebSearchCall {
-                sources,
-                page,
-                action,
-                ..
-            } => {
-                sources.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
-                    + page.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
-                    + action.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
-            }
-            ContentBlock::ServerToolCalls { steps } => {
-                steps.iter().filter_map(estimate_json_tokens).sum()
-            }
-            ContentBlock::File { file_id } => estimate_message_text_tokens(file_id),
-        })
-        .sum::<usize>()
-}
-
-fn estimate_tool_result_tokens(content: &str, blocks: Option<&[serde_json::Value]>) -> usize {
-    let images = blocks
-        .unwrap_or_default()
-        .iter()
-        .filter(|block| block.get("type").and_then(serde_json::Value::as_str) == Some("image"))
-        .count();
-    estimate_message_text_tokens(content) + images * IMAGE_TOKEN_ESTIMATE
-}
-
-fn token_units(bytes: &[u8], ascii_per_token: usize) -> usize {
-    if bytes.is_ascii() {
-        return bytes.len();
-    }
-    bytes
-        .iter()
-        .map(|&byte| match byte {
-            0x00..=0x7f => 1,
-            0x80..=0xbf => 0,
-            _ => ascii_per_token,
-        })
-        .sum()
-}
-
-pub(crate) fn estimate_message_text_tokens(text: &str) -> usize {
-    token_units(text.as_bytes(), 4).div_ceil(4)
-}
-
-#[derive(Default)]
-struct JsonTokenCounter(usize);
-
-impl std::io::Write for JsonTokenCounter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 += token_units(bytes, 4);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(crate) fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<usize> {
-    let mut counter = JsonTokenCounter::default();
-    serde_json::to_writer(&mut counter, value).ok()?;
-    Some(counter.0.div_ceil(4))
-}
-
-/// Conservative flat token estimate for an inline image (`ContentBlock::ImageUrl`).
-/// Vision models bill images by resized tile count; ~1k tokens is a safe
-/// mid-range estimate that keeps the compaction trigger from under-reading an
-/// image-heavy session.
-const IMAGE_TOKEN_ESTIMATE: usize = 1000;
-
-pub fn estimate_tokens(messages: &[Message]) -> usize {
-    // Count every retained reasoning
-    // block: DeepSeek/Kimi replay text-only assistant reasoning too. This
-    // route-neutral estimate cannot assume a transport will omit it.
-    messages
-        .iter()
-        .map(|message| estimate_tokens_for_message(message, true))
-        .sum()
-}
-
-pub fn message_has_tool_use(message: &Message) -> bool {
-    message
-        .content
-        .iter()
-        .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
-}
-
-/// Conservative text estimate using three ASCII characters per token and one
-/// token per non-ASCII scalar. Provider-billed prompt size still informs the
-/// compaction trigger when the provider's tokenizer differs.
-pub fn estimate_text_tokens_conservative(text: &str) -> usize {
-    token_units(text.as_bytes(), 3).div_ceil(3)
-}
-
-fn estimate_system_tokens_conservative(system: Option<&SystemPrompt>) -> usize {
-    match system {
-        Some(SystemPrompt::Text(text)) => estimate_text_tokens_conservative(text),
-        Some(SystemPrompt::Blocks(blocks)) => blocks
-            .iter()
-            .map(|block| estimate_text_tokens_conservative(&block.text))
-            .sum(),
-        None => 0,
-    }
-}
-
-/// Conservative estimate for full request input tokens (messages + system + framing).
-#[must_use]
-pub fn estimate_input_tokens_conservative(
-    messages: &[Message],
-    system: Option<&SystemPrompt>,
-) -> usize {
-    estimate_input_tokens_conservative_with_text(messages, system, "")
-}
-
-pub(crate) fn estimate_input_tokens_conservative_with_text(
-    messages: &[Message],
-    system: Option<&SystemPrompt>,
-    current_text: &str,
-) -> usize {
-    let has_draft = !current_text.trim().is_empty();
-    let draft_tokens = if has_draft {
-        estimate_message_text_tokens(current_text)
-    } else {
-        0
-    };
-    let message_tokens = estimate_tokens(messages)
-        .saturating_add(draft_tokens)
-        .saturating_mul(3)
-        .div_ceil(2);
-    let system_tokens = estimate_system_tokens_conservative(system);
-    let framing_overhead = messages
-        .len()
-        .saturating_add(usize::from(has_draft))
-        .saturating_mul(12)
-        .saturating_add(48);
-    message_tokens
-        .saturating_add(system_tokens)
-        .saturating_add(framing_overhead)
-}
-
-/// Best-effort estimate of real request input tokens, without the 1.5×
-/// safety inflation used by overflow math.
-///
-/// Compaction *pressure* compares against a threshold whose percentage means
-/// "fraction of the context window" on the user-facing meter. Feeding the
-/// inflated overflow estimate into that comparison made an 80% setting fire
-/// at roughly half the real usage. Overflow protection keeps its inflated
-/// estimator; the pressure trigger uses this one, preferring provider-billed
-/// prompt tokens when the caller has them.
-#[must_use]
-pub fn estimate_input_tokens_for_pressure(
-    messages: &[Message],
-    system: Option<&SystemPrompt>,
-) -> usize {
-    let message_tokens = estimate_tokens(messages);
-    let system_tokens = estimate_system_tokens_conservative(system);
-    let framing_overhead = messages.len().saturating_mul(12).saturating_add(48);
-    message_tokens
-        .saturating_add(system_tokens)
-        .saturating_add(framing_overhead)
-}
-
-#[must_use]
-pub fn estimate_request_input_tokens(
-    messages: &[Message],
-    system: Option<&SystemPrompt>,
-    tools: Option<&[Tool]>,
-) -> usize {
-    estimate_input_tokens_for_pressure(messages, system)
-        .saturating_add(tools.and_then(estimate_json_tokens).unwrap_or(0))
-}
-
-pub fn calibrate_token_estimate(estimate: usize, ratio: (usize, usize)) -> usize {
-    let (reported, estimated) = ratio;
-    if reported <= estimated || estimated == 0 {
-        return estimate;
-    }
-    usize::try_from((estimate as u128 * reported as u128).div_ceil(estimated as u128))
-        .unwrap_or(usize::MAX)
-}
+pub use codewhale_core::token_estimate::{
+    IMAGE_TOKEN_ESTIMATE, calibrate_token_estimate, estimate_input_tokens_conservative,
+    estimate_input_tokens_conservative_with_text, estimate_input_tokens_for_pressure,
+    estimate_json_tokens, estimate_message_text_tokens, estimate_request_input_tokens,
+    estimate_system_tokens_conservative, estimate_text_tokens_conservative, estimate_tokens,
+    estimate_tokens_for_message, estimate_tool_result_tokens, message_has_tool_use,
+    with_tool_tokens,
+};
 
 impl PreparedCompactionEnvelope {
     fn retained_recent_tokens(&self, system: Option<&SystemPrompt>) -> usize {
@@ -2601,7 +2395,7 @@ mod tests {
         ];
         crate::runtime_handoff::replace_agent_topology_checkpoint(&mut messages, &[]);
         assert!(
-            crate::runtime_handoff::is_agent_topology_checkpoint(messages.last().unwrap()),
+            codewhale_models::turn_classify::is_agent_topology_checkpoint(messages.last().unwrap()),
             "the pre-anchor save appended the sidecar after the summary"
         );
         let summary = SystemPrompt::Text(build_compaction_summary_block_text("Summary", ""));
@@ -2613,7 +2407,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2630,7 +2424,9 @@ mod tests {
                 .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
             assert!(
                 !(follows_tool_result
-                    && crate::runtime_handoff::is_restored_agent_topology_checkpoint(&pair[1])),
+                    && codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(
+                        &pair[1]
+                    )),
                 "a topology carrier must not follow a tool result: {restored:?}"
             );
         }
@@ -2660,7 +2456,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2684,7 +2480,7 @@ mod tests {
         ];
         crate::runtime_handoff::replace_agent_topology_checkpoint(&mut messages, &[]);
         assert!(
-            crate::runtime_handoff::is_agent_topology_checkpoint(&messages[1]),
+            codewhale_models::turn_classify::is_agent_topology_checkpoint(&messages[1]),
             "save-time anchor places the sidecar directly after the prompt"
         );
         // The projection always rewrites the live envelope into its restored
@@ -2740,7 +2536,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2783,7 +2579,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2821,7 +2617,7 @@ mod tests {
         ];
         crate::runtime_handoff::replace_agent_topology_checkpoint(&mut messages, &[]);
         assert!(
-            crate::runtime_handoff::is_agent_topology_checkpoint(messages.last().unwrap()),
+            codewhale_models::turn_classify::is_agent_topology_checkpoint(messages.last().unwrap()),
             "the pre-anchor save appended the sidecar at the end"
         );
         let restored = restore_compaction_checkpoint(
@@ -2843,7 +2639,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2900,7 +2696,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2957,7 +2753,7 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2999,8 +2795,8 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, message)| {
-                crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
-                    || crate::runtime_handoff::is_agent_topology_checkpoint(message)
+                codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(message)
+                    || codewhale_models::turn_classify::is_agent_topology_checkpoint(message)
             })
             .map(|(index, _)| index)
             .collect();
@@ -3041,8 +2837,10 @@ mod tests {
             history
                 .iter()
                 .filter(|message| {
-                    crate::runtime_handoff::is_agent_topology_checkpoint(message)
-                        || crate::runtime_handoff::is_restored_agent_topology_checkpoint(message)
+                    codewhale_models::turn_classify::is_agent_topology_checkpoint(message)
+                        || codewhale_models::turn_classify::is_restored_agent_topology_checkpoint(
+                            message,
+                        )
                 })
                 .count()
         };
@@ -3062,7 +2860,7 @@ mod tests {
         assert!(
             recompacted
                 .last()
-                .is_some_and(crate::runtime_handoff::is_agent_topology_checkpoint),
+                .is_some_and(codewhale_models::turn_classify::is_agent_topology_checkpoint),
             "the fresh sidecar follows the last retained user turn: {recompacted:?}"
         );
         assert_eq!(recompacted[recompacted.len() - 2], bare_summary);

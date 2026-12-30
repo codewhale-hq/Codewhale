@@ -8,10 +8,13 @@ use crate::tui::app::{App, SidebarRowAction};
 use codewhale_engine::agent_roster::format_tokens;
 use codewhale_localization::{MessageId, tr};
 
-use super::model::{RailPanel, WorkRow, WorkRowId, WorkTone};
+#[cfg(test)]
+use super::model::RailPanel;
+use super::model::{WorkRow, WorkRowId, WorkTone};
 
 /// Views whose tab always shows once the dock is up: the fact views have
 /// something to say in every session, so they are always one click away.
+#[cfg(test)]
 pub(super) const fn view_always_has_content(panel: RailPanel) -> bool {
     matches!(
         panel,
@@ -20,12 +23,15 @@ pub(super) const fn view_always_has_content(panel: RailPanel) -> bool {
 }
 
 /// Files this session edited or read, even before TASKS has been projected.
+#[cfg(test)]
 pub(super) fn files_touched_count(app: &mut App) -> usize {
     app.work_surface.file_activity = super::model::settled_file_activity(app);
     let activity = &app.work_surface.file_activity;
-    edited_files(activity).len() + activity.read.len()
+    let edited = edited_files(activity);
+    edited.len() + read_only_files(activity, &edited).len()
 }
 
+#[cfg(test)]
 pub(super) fn notepad_has_text(app: &App) -> bool {
     !app.workspace_notes.is_empty()
 }
@@ -48,6 +54,19 @@ fn edited_files(
         }
     }
     files
+}
+
+fn read_only_files<'a>(
+    activity: &'a super::model::SettledFileActivity,
+    edited: &[(String, Option<&crate::tui::history::FileMutationReceipt>)],
+) -> Vec<&'a String> {
+    let edited: std::collections::HashSet<&str> =
+        edited.iter().map(|(path, _)| path.as_str()).collect();
+    activity
+        .read
+        .iter()
+        .filter(|path| !edited.contains(path.as_str()))
+        .collect()
 }
 
 /// The FILES view: what this session changed (with each change's size and
@@ -104,16 +123,17 @@ pub(super) fn files_rows(app: &mut App) -> Vec<WorkRow> {
             });
         }
     }
-    if !activity.read.is_empty() {
+    let read = read_only_files(&activity, &edited);
+    if !read.is_empty() {
         out.push(heading(
             "files:read",
             format!(
                 "{} {}",
                 tr(activity.locale, MessageId::FileActivityReadLabel),
-                activity.read.len()
+                read.len()
             ),
         ));
-        for path in &activity.read {
+        for path in read {
             out.push(WorkRow {
                 id: WorkRowId(format!("files:read:{path}")),
                 mark: "·",
@@ -170,12 +190,11 @@ fn heading(id: &str, label: String) -> WorkRow {
 }
 
 /// The context view: the budget, not a fact list. Used/limit and the
-/// compaction threshold from the same snapshot the footer meter reads, a
-/// gauge, the automatic threshold, then the breakdown available per frame —
+/// compaction threshold come from the bar’s snapshot, followed by the breakdown —
 /// system prompt, tool schemas, conversation, tool output, files read — and
 /// the one action that exists as a command, `/compact`.
 pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
-    let Some((used, max, percent)) = crate::tui::ui::context_usage_snapshot(app) else {
+    let Some((used, max, _)) = crate::tui::ui::context_usage_snapshot(app) else {
         app.work_surface.latest_rows.clear();
         return Vec::new();
     };
@@ -194,13 +213,11 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
     let mut out = vec![WorkRow {
         id: WorkRowId("context:budget".to_string()),
         mark: "◔",
-        label: format!(
-            "{} of {} · {}%",
-            format_tokens(used),
-            format_tokens(u64::from(max)),
-            percent.round() as u8
-        ),
-        detail: "/context for the full source map".to_string(),
+        label: app
+            .tr(MessageId::CtxInspUsedTokens)
+            .replace("{used}", &format_tokens(used))
+            .replace("{max}", &format_tokens(u64::from(max))),
+        detail: "/context".to_string(),
         tone: if app.auto_compact && used >= app.compact_threshold as u64 {
             WorkTone::Attention
         } else {
@@ -210,14 +227,18 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
         primary_action: Some(SidebarRowAction::Command("/context".to_string())),
         agent: None,
     }];
-    out.push(fact("gauge", gauge(percent, 24), ""));
     let mut automatic = if app.auto_compact && max > 0 {
         let effective = (app.compact_threshold as f64 * 100.0 / f64::from(max))
             .clamp(0.0, 100.0)
             .round() as u8;
         fact(
             "automatic",
-            format!("auto ~{effective}% · target {threshold}%"),
+            if effective == threshold {
+                app.tr(MessageId::CtxInspAutoCompactAt)
+                    .replace("{threshold}", &effective.to_string())
+            } else {
+                format!("auto ~{effective}% · target {threshold}%")
+            },
             "Current route; live token counts and other routes may differ",
         )
     } else if app.auto_compact {
@@ -284,7 +305,7 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
     out.push(WorkRow {
         id: WorkRowId("context:compact".to_string()),
         mark: "▸",
-        label: "compact now".to_string(),
+        label: app.tr(MessageId::KbCompactContext).into_owned(),
         detail: "/compact".to_string(),
         tone: WorkTone::Live,
         selectable: true,
@@ -293,21 +314,6 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
     });
     app.work_surface.latest_rows = out.clone();
     out
-}
-
-/// `████████░░░░░░░░` — `width` cells, filled to `percent`.
-fn gauge(percent: f64, width: usize) -> String {
-    let filled = ((percent / 100.0) * width as f64)
-        .round()
-        .clamp(0.0, width as f64) as usize;
-    let mut bar = String::with_capacity(width * 3);
-    for _ in 0..filled {
-        bar.push('█');
-    }
-    for _ in filled..width {
-        bar.push('░');
-    }
-    bar
 }
 
 /// `(conversation tokens, tool-output tokens, message count)` from the
@@ -505,18 +511,15 @@ fn git_state_rows(snap: &codewhale_engine::git_status::GitStatusSnapshot) -> Vec
     out
 }
 
-/// The price view. One number everywhere: the session total is the same
-/// `displayed_session_cost_for_currency` the footer chip prints, through the
-/// same `App::format_cost_amount`; per-agent rows come from the roster's
+/// The bar shows the session total. Per-agent rows come from the roster's
 /// usage receipts (`cost_microusd`, absent = no receipt, never `0`).
 pub(super) fn price_rows(app: &mut App) -> Vec<WorkRow> {
     let mut out = Vec::new();
-    let session = app.session_cost_label();
     out.push(WorkRow {
         id: WorkRowId("price:session".to_string()),
-        mark: "$",
-        label: format!("session · {session}"),
-        detail: "/cost for the full ledger".to_string(),
+        mark: "▸",
+        label: app.tr(MessageId::CmdCostDescription).into_owned(),
+        detail: "/cost".to_string(),
         tone: WorkTone::Live,
         selectable: true,
         primary_action: Some(SidebarRowAction::Command("/cost".to_string())),
@@ -582,7 +585,7 @@ pub(super) fn price_rows(app: &mut App) -> Vec<WorkRow> {
         out.push(WorkRow {
             id: WorkRowId("price:rate".to_string()),
             mark: "·",
-            label: format!("{} · {rate}", app.model),
+            label: rate,
             detail: "per million tokens, in / out".to_string(),
             tone: WorkTone::Muted,
             selectable: false,
@@ -922,6 +925,29 @@ mod tests {
         assert_eq!(rows[1].detail, "+12 −3");
         assert!(rows[1].selectable);
         assert_eq!(files_touched_count(&mut app), 2);
+    }
+
+    #[test]
+    fn reading_then_editing_keeps_one_path_and_the_diff_action() {
+        let mut app = app();
+        record_file(&mut app, "read", "read", "widget.rs", None);
+        record_file(
+            &mut app,
+            "edit",
+            "edit",
+            "widget.rs",
+            Some("--- a/widget.rs\n+++ b/widget.rs\n@@ -0,0 +1 @@\n+new\n".into()),
+        );
+        assert_eq!(files_touched_count(&mut app), 1);
+        let rows = files_rows(&mut app);
+        assert_eq!(
+            rows.iter().filter(|row| row.label == "widget.rs").count(),
+            1
+        );
+        assert!(matches!(
+            rows[1].primary_action,
+            Some(SidebarRowAction::InspectWork { .. })
+        ));
     }
 
     #[test]

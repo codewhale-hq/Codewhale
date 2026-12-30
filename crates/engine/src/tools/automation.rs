@@ -48,7 +48,7 @@ pub fn require_dispatch_owner(
 /// Read-only actions — these are the only ones the Plan-mode surface exposes.
 const READ_ACTIONS: &[&str] = &["list", "read"];
 const ALL_ACTIONS: &[&str] = &[
-    "create", "list", "read", "update", "pause", "resume", "adopt", "delete", "run",
+    "create", "list", "read", "update", "pause", "resume", "adopt", "settle", "delete", "run",
 ];
 
 /// Unified automation tool.
@@ -116,7 +116,7 @@ impl ToolSpec for AutomationTool {
         if self.read_only {
             "Inspect durable scheduled automations. Actions: \"list\" (status, next run, last run) and \"read\" (one automation plus recent run records)."
         } else {
-            "Manage durable scheduled automations. Actions: \"create\" (approval; ONCE, HOURLY, WEEKLY, or 5-field CRON; watcher uses EXACT NOTHING_TO_REPORT when unchanged), \"list\", \"read\", and approval-gated \"update\", \"pause\", \"resume\", \"adopt\", \"delete\", \"run\"."
+            "Manage durable scheduled automations. Actions: \"create\" (approval; ONCE, HOURLY, WEEKLY, or 5-field CRON; watcher uses EXACT NOTHING_TO_REPORT when unchanged), \"list\", \"read\", and approval-gated \"update\", \"pause\", \"resume\", \"adopt\", \"settle\", \"delete\", \"run\". \"settle\" marks one unfinished run from another runtime store failed with reason 'owner lost' so its schedule and deletion resume."
         }
     }
 
@@ -202,8 +202,12 @@ impl ToolSpec for AutomationTool {
             );
         }
         properties.insert(
+            "run_id".to_string(),
+            json!({ "type": "string", "description": "Unfinished run id to settle as failed with reason 'owner lost' (action=settle)." }),
+        );
+        properties.insert(
             "automation_id".to_string(),
-            json!({ "type": "string", "description": "Automation id (read/update/pause/resume/adopt/delete/run)." }),
+            json!({ "type": "string", "description": "Automation id (read/update/pause/resume/adopt/settle/delete/run)." }),
         );
         properties.insert(
             "limit".to_string(),
@@ -269,6 +273,7 @@ impl ToolSpec for AutomationTool {
             "pause" => self.execute_simple(context, &input, "pause").await,
             "resume" => self.execute_simple(context, &input, "resume").await,
             "adopt" => self.execute_simple(context, &input, "adopt").await,
+            "settle" => self.execute_settle(&input, context).await,
             "delete" => self.execute_simple(context, &input, "delete").await,
             "run" => self.execute_run(&input, context).await,
             action => Err(ToolError::invalid_input(format!(
@@ -488,6 +493,35 @@ impl AutomationTool {
         ToolResult::json(&automation).map_err(|e| ToolError::execution_failed(e.to_string()))
     }
 
+    async fn execute_settle(
+        &self,
+        input: &Value,
+        context: &ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        let manager = context
+            .runtime
+            .automations
+            .as_ref()
+            .ok_or_else(|| ToolError::not_available("AutomationManager is not attached"))?;
+        let id = required_str(input, "automation_id")?.to_owned();
+        let run_id = required_str(input, "run_id")?.to_owned();
+        let manager = manager.clone().lock_owned().await;
+        require_dispatch_owner(&manager, "settle an automation run")?;
+        let context = context.clone();
+        let run = tokio::task::spawn_blocking(move || {
+            let existing = manager
+                .get_automation(&id)
+                .map_err(|e| ToolError::execution_failed(e.to_string()))?;
+            require_within_session_authority(&context, &existing, "settle")?;
+            manager
+                .settle_owner_lost_run(&id, &run_id, Some(existing.revision))
+                .map_err(|e| ToolError::execution_failed(e.to_string()))
+        })
+        .await
+        .map_err(|e| ToolError::execution_failed(e.to_string()))??;
+        ToolResult::json(&run).map_err(|e| ToolError::execution_failed(e.to_string()))
+    }
+
     async fn execute_run(
         &self,
         input: &Value,
@@ -521,7 +555,7 @@ impl AutomationTool {
     }
 }
 
-/// Refuse to update, resume or run an automation whose stored authority is
+/// Refuse to update, resume, settle or run an automation whose stored authority is
 /// more than this session holds.
 ///
 /// A scheduled run executes the record's prompt with the record's own
@@ -826,6 +860,7 @@ mod tests {
             json!({"action": "update", "automation_id": id, "auto_approve": false, "prompt": "x"}),
             json!({"action": "resume", "automation_id": id}),
             json!({"action": "run", "automation_id": id}),
+            json!({"action": "settle", "automation_id": id, "run_id": "foreign"}),
         ] {
             let err = tool
                 .execute(call.clone(), &lesser)
@@ -923,7 +958,8 @@ mod tests {
             .as_array()
             .expect("action enum");
         for action in [
-            "create", "list", "read", "update", "pause", "resume", "delete", "run",
+            "create", "list", "read", "update", "pause", "resume", "adopt", "settle", "delete",
+            "run",
         ] {
             assert!(
                 actions.iter().any(|value| value.as_str() == Some(action)),
@@ -1066,6 +1102,10 @@ mod tests {
                 "activate an automation",
             ),
             (json!({"action": "resume", "automation_id": "a1"}), "resume"),
+            (
+                json!({"action": "settle", "automation_id": "a1", "run_id": "foreign"}),
+                "settle",
+            ),
         ] {
             let err = tool
                 .execute(input, &ctx)

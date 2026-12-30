@@ -90,7 +90,7 @@ use super::ops::{
     TurnInputAuthorship, TurnSpec, USER_SHELL_TOOL_ID_PREFIX, UserInputProvenance,
 };
 use super::session::Session;
-use super::turn::{TurnContext, format_snapshot_label, post_turn_snapshot};
+use super::turn::{TurnContext, format_snapshot_label};
 use codewhale_core::tool_parser;
 use codewhale_models::Role;
 
@@ -1239,6 +1239,7 @@ pub struct Engine {
     pub(super) cancel_reason: Arc<StdMutex<Option<CancelReason>>>,
     tool_exec_lock: Arc<RwLock<()>>,
     turn_counter: u64,
+    current_pre_turn: crate::tools::revert_turn::TurnBoundary,
     /// Tree of the running turn's latest restore-point snapshot, the base the
     /// next receipt's `changed_paths` is computed against. `None` before a
     /// turn's first snapshot and after one failed, so a span that cannot be
@@ -3062,6 +3063,7 @@ impl Engine {
             cancel_reason: cancel_reason.clone(),
             tool_exec_lock,
             turn_counter: 0,
+            current_pre_turn: Default::default(),
             restore_point_since: None,
             restore_point_landing: None,
             restore_point_batch: None,
@@ -3415,6 +3417,9 @@ impl Engine {
         write_paths: Option<Vec<String>>,
         known_tree: Option<codewhale_snapshot::SnapshotId>,
     ) -> bool {
+        if kind == WorkspaceSnapshotKind::PreTurn {
+            self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Unavailable;
+        }
         if !self.config.snapshots_enabled {
             return false;
         }
@@ -3510,6 +3515,12 @@ impl Engine {
         if record {
             self.restore_point_since = Some(taken.tree.clone());
         }
+        if kind == WorkspaceSnapshotKind::PreTurn {
+            self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Captured(
+                self.turn_counter,
+                taken.tree.clone(),
+            );
+        }
         self.refresh_restore_point_batch_marker(&taken, kind).await;
         let mut snapshot = WorkspaceSnapshotRef::new(kind, &taken, &self.session.id, tool_call_id);
         snapshot.write_paths = write_paths;
@@ -3523,56 +3534,6 @@ impl Engine {
             .send_event(Event::WorkspaceSnapshotTaken { snapshot })
             .await;
         true
-    }
-
-    /// With [`EngineConfig::record_restore_points`], take the post-turn
-    /// snapshot now — before `TurnComplete` — and report it.
-    async fn post_turn_snapshot_before_complete(&mut self, prompt: &str) {
-        if !self.config.record_restore_points {
-            return;
-        }
-        let label = format_snapshot_label("post-turn", self.turn_counter, Some(prompt));
-        self.take_restore_point(WorkspaceSnapshotKind::PostTurn, label, None, None)
-            .await;
-    }
-
-    /// Without [`EngineConfig::record_restore_points`], reserve the post-turn
-    /// snapshot [`Self::post_turn_snapshot_after_complete`] takes. Called
-    /// before `TurnComplete`, so a `/undo` the user types as soon as the
-    /// turn ends waits for that snapshot instead of racing it (#6644).
-    fn reserve_post_turn_snapshot(&self) -> Option<codewhale_snapshot::PendingPostTurnSnapshot> {
-        (self.config.snapshots_enabled && !self.config.record_restore_points)
-            .then(codewhale_snapshot::PendingPostTurnSnapshot::reserve)
-    }
-
-    /// Take the post-turn snapshot reserved by
-    /// [`Self::reserve_post_turn_snapshot`] fire-and-forget: `TurnComplete`
-    /// is already emitted, so the UI is unblocked and the user can type /
-    /// select / paste immediately (#234). The git work proceeds on the
-    /// blocking pool, and the reservation is released once it is done.
-    fn post_turn_snapshot_after_complete(
-        &self,
-        task: &'static str,
-        prompt: String,
-        pending: Option<codewhale_snapshot::PendingPostTurnSnapshot>,
-    ) {
-        let Some(pending) = pending else {
-            return;
-        };
-        let post_workspace = self.session.workspace.clone();
-        let post_seq = self.turn_counter;
-        let post_cap = self.config.snapshots_max_workspace_bytes;
-        let post_sid = self.session.id.clone();
-        codewhale_util::utils::spawn_blocking_supervised(task, move || {
-            post_turn_snapshot(
-                &post_workspace,
-                post_seq,
-                post_cap,
-                Some(&prompt),
-                Some(&post_sid),
-            );
-            drop(pending);
-        });
     }
 
     /// Apply a user/host mode-or-posture change to the live session.
@@ -6992,6 +6953,9 @@ impl Engine {
         let todo_list = self.config.todos.clone();
 
         let mut tool_context = self.build_tool_context_for_turn(input_policy, &route);
+        tool_context
+            .current_pre_turn
+            .clone_from(&self.current_pre_turn);
         if wiring.is_live() {
             if let Some(origin) = self.turn_accounting_origin() {
                 tool_context.accounting_origin = Some(origin);
@@ -8146,6 +8110,7 @@ impl Engine {
             self.child_host.is_some() || self.rlm_host.is_some(),
         );
         self.turn_counter = self.turn_counter.saturating_add(1);
+        self.current_pre_turn = Default::default();
         let turn_started_at = chrono::Utc::now();
         // Mint the route receipt from the client that
         // `install_resolved_runtime_route_async` installed above — the same

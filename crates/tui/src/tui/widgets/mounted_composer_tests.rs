@@ -80,8 +80,22 @@ fn mounted_kit_menu_hitboxes_match_plan_and_stay_inside_the_composer() {
                                     .set_style(Style::default().bg(Color::Rgb(11, 23, 37)));
                             }
                             let widget = ComposerWidget::new(&app, 12, &slash, &mentions);
-                            widget.render(area, &mut actual);
-                            let plan = widget.plan(area);
+                            let plan = widget.render_plan(area, &mut actual);
+                            let line = u16::from(enclosed && height > 2);
+                            let editor =
+                                Rect::new(area.x + 2, area.y + line, width - 4, height - line - 1);
+                            assert_eq!(plan.geometry.text, editor);
+                            assert_eq!(plan.geometry.inner, editor);
+                            assert!(plan.geometry.prompt_x.is_none());
+                            assert_eq!(
+                                plan.geometry.submit,
+                                active_composer_submit_rect(&app, area)
+                            );
+                            if let Some(cursor) = plan.cursor {
+                                assert!(editor.contains(cursor));
+                            }
+                            assert_eq!(actual[(area.x - 1, area.y)].symbol(), "~");
+                            assert_eq!(actual[(area.right(), area.y)].symbol(), "~");
                             let boxes = app.viewport.last_slash_menu_hitboxes.borrow().clone();
                             assert_eq!(boxes, plan.menu_rects);
                             for (_, rect) in boxes {
@@ -95,70 +109,84 @@ fn mounted_kit_menu_hitboxes_match_plan_and_stay_inside_the_composer() {
     }
 }
 #[test]
-fn mounted_home_composer_keeps_native_input_inside_its_tonal_lip() {
-    use codewhale_ratatui::color::ColorDepth::{Ansi16, Ansi256, Monochrome, TrueColor};
-    use palette::ThemeId::{Shoreline, Underwater};
-    for (width, height, theme, depth, ascii, draft, tonal) in [
-        (106, 39, Underwater, TrueColor, false, "", true),
-        (106, 39, Underwater, TrueColor, false, "draft", false),
-        (120, 35, Underwater, Ansi256, false, "", false),
-        (64, 20, Underwater, Ansi16, false, "", false),
-        (64, 20, Underwater, TrueColor, true, "", false),
-        (40, 12, Underwater, Monochrome, false, "", false),
-        (80, 24, Shoreline, TrueColor, false, "", false),
+fn mounted_home_composer_is_the_kit_message_box_across_terminal_tiers() {
+    use codewhale_ratatui::{
+        MessageBox, Plane,
+        color::ColorDepth::{Ansi16, Ansi256, Monochrome, TrueColor},
+    };
+    use palette::ThemeId::{Deep, Shallows, Shoreline, Underwater};
+    for (width, theme, depth, ascii) in [
+        (106, Underwater, TrueColor, false),
+        (106, Deep, TrueColor, false),
+        (80, Shallows, TrueColor, false),
+        (120, Underwater, Ansi256, false),
+        (64, Underwater, Ansi16, false),
+        (64, Underwater, TrueColor, true),
+        (40, Underwater, Monochrome, false),
+        (80, Shoreline, TrueColor, false),
     ] {
-        let area = Rect::new(0, height - 6, width, 4);
-        let mut app = app();
-        app.theme_id = theme;
-        app.ui_theme = theme.ui_theme();
-        app.launch.visible = draft.is_empty();
-        app.composer_border = true;
-        app.input = draft.into();
-        app.cursor_position = draft.len();
-        app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
-            depth,
-            ascii,
-            ..test_native_ocean_caps()
-        });
-        let widget = ComposerWidget::new(&app, 5, &[], &[]);
-        let mut actual = Buffer::empty(area);
-        let plan = widget.render_plan(area, &mut actual);
-        let mut native = Buffer::empty(area);
-        plan.paint(&mut native);
-        let inner = plan.geometry.inner;
-        let text = plan.geometry.text;
-        let permission_row = (draft.is_empty() && text.height >= 2).then(|| text.bottom() - 1);
-        for y in (inner.top()..inner.bottom()).filter(|y| Some(*y) != permission_row) {
-            for x in inner.left()..inner.right() {
-                assert_eq!(actual[(x, y)], native[(x, y)]);
-            }
-        }
-        let left = area.left();
-        let top = area.top();
-        let right = area.right() - 1;
-        let bottom = area.bottom() - 1;
-        if tonal {
-            assert_eq!(actual[(left + 1, top)].symbol(), "▄");
-            assert_ne!(actual[(left + 1, top)].fg, actual[(right - 1, top)].fg);
-            assert_eq!(actual[(left + 1, bottom)].symbol(), "▀");
-            for y in top + 1..bottom {
-                assert_eq!(actual[(left, y)].symbol(), " ");
-                assert_eq!(actual[(right, y)].symbol(), " ");
-            }
-            assert!(active_composer_submit_rect(&app, area).is_none());
-        } else {
-            let waterline = theme == Underwater && !ascii && matches!(depth, TrueColor | Ansi256);
-            for x in [left + 1, right - 1] {
-                assert_eq!(actual[(x, top)].symbol(), native[(x, top)].symbol());
-                assert_eq!(actual[(x, top)].fg != native[(x, top)].fg, waterline);
-            }
-            for cell in [(left, bottom), (right, bottom), (left, top + 1)] {
-                assert_eq!(actual[cell], native[cell]);
-            }
-            if !draft.is_empty() {
-                let submit = active_composer_submit_rect(&app, area).unwrap();
-                for x in submit.left()..submit.right() {
-                    assert_eq!(actual[(x, submit.y)], native[(x, submit.y)]);
+        for draft in ["", "draft"] {
+            let mut app = app();
+            app.theme_id = theme;
+            app.ui_theme = theme.ui_theme();
+            app.launch.visible = draft.is_empty();
+            app.composer_border = true;
+            app.input = draft.into();
+            app.cursor_position = draft.len();
+            app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
+                depth,
+                ascii,
+                ..test_native_ocean_caps()
+            });
+            let palette = crate::tui::ocean::frame_theme(&app);
+            for height in [3, 4, 5] {
+                let widget = ComposerWidget::new(&app, height, &[], &[]);
+                let area = Rect::new(2, 8, width, height);
+                let mut actual = Buffer::empty(area);
+                let plan = widget.render_plan(area, &mut actual);
+                let mut expected = Buffer::empty(area);
+                MessageBox::new("").draw(area, &mut expected, &palette);
+                let text = Rect::new(area.x + 2, area.y + 1, width - 4, height - 2);
+                let foot = Rect::new(text.x, area.bottom() - 1, text.width, 1);
+                let row = text.y + (text.height - 1) / 2;
+                assert_eq!(plan.geometry.text, text);
+                assert_eq!(plan.geometry.inner, text);
+                assert_eq!(plan.geometry.prompt_x, None);
+                assert_eq!(plan.input_rows_budget, usize::from(text.height));
+                assert_eq!(crate::tui::composer_chrome::foot(&app, area), Some(foot));
+                let cursor = plan.cursor.expect("focused draft");
+                assert_eq!((cursor.x, cursor.y), (text.x + draft.len() as u16, row));
+                let submit = plan.geometry.submit;
+                assert_eq!(submit.is_some(), !draft.is_empty());
+                if let Some(rect) = submit {
+                    assert_eq!(rect.intersection(foot), rect);
+                    assert_eq!(rect.right(), foot.right());
+                }
+                plan.paint_editor(&mut expected);
+                for at in area.positions().filter(|at| !foot.contains(*at)) {
+                    assert_eq!(actual[at], expected[at], "{theme:?} {depth:?} {at:?}");
+                }
+                let edge = if palette.ascii() {
+                    "-"
+                } else if palette.plane_shows(Plane::Yours) {
+                    "▄"
+                } else {
+                    "─"
+                };
+                for x in area.left()..area.right() {
+                    assert_eq!(actual[(x, area.y)].symbol(), edge, "{theme:?} {depth:?}");
+                }
+                let ground = palette.plane_color(Plane::Yours).unwrap_or(Color::Reset);
+                let words = if draft.is_empty() {
+                    "Describe a task"
+                } else {
+                    draft
+                };
+                for (offset, ch) in words.chars().enumerate() {
+                    let cell = &actual[(text.x + offset as u16, row)];
+                    assert_eq!(cell.symbol(), ch.to_string());
+                    assert_eq!(cell.fg, app.ui_theme.text_body);
+                    assert_eq!(cell.bg, ground);
                 }
             }
         }
@@ -166,53 +194,59 @@ fn mounted_home_composer_keeps_native_input_inside_its_tonal_lip() {
 }
 
 #[test]
-fn mounted_kit_live_custom_theme_slots_remain_exact() {
+fn mounted_kit_editor_preserves_custom_inks_and_message_box_ground() {
     let mut app = app();
     app.input = "select words".into();
     app.cursor_position = 6;
     app.selection_anchor = Some(0);
     app.composer_border = true;
-    app.ui_theme.composer_bg = Color::Rgb(9, 21, 33);
-    app.ui_theme.accent_primary = Color::Rgb(41, 52, 63);
+    app.ui_theme.text_body = Color::Rgb(212, 225, 248);
     app.ui_theme.selection_bg = Color::Rgb(71, 82, 93);
-    app.ui_theme.info = Color::Rgb(101, 112, 123);
+    app.ui_theme.accent_primary = Color::Rgb(101, 112, 123);
+    app.viewport.ocean_caps = Some(test_native_ocean_caps());
     let widget = ComposerWidget::new(&app, 9, &[], &[]);
     let area = Rect::new(7, 5, 80, 7);
     let mut buf = Buffer::empty(area);
-    widget.render(area, &mut buf);
-    let plan = widget.plan(area);
-    assert_eq!(buf[(area.x, area.y)].fg, app.ui_theme.border);
-    assert_eq!(
-        buf[(plan.geometry.prompt_x.unwrap(), plan.cursor.unwrap().y)].fg,
-        app.ui_theme.accent_primary
-    );
-    assert_eq!(
-        buf[(plan.geometry.text.x, plan.cursor.unwrap().y)].bg,
-        app.ui_theme.selection_bg
-    );
+    let plan = widget.render_plan(area, &mut buf);
+    let inner = Rect::new(9, 6, 76, 5);
+    assert_eq!(plan.geometry.text, inner);
+    assert_eq!(plan.geometry.inner, inner);
+    assert_eq!(plan.geometry.prompt_x, None);
+    let cursor = plan.cursor.unwrap();
+    assert_eq!((cursor.x, cursor.y), (inner.x + 6, inner.y + 2));
+    for (offset, ch) in app.input.chars().enumerate() {
+        let cell = &buf[(inner.x + offset as u16, cursor.y)];
+        assert_eq!(cell.symbol(), ch.to_string());
+        assert_eq!(cell.fg, app.ui_theme.text_body);
+    }
     let submit = plan.geometry.submit.unwrap();
     assert_eq!(
-        buf[(submit.x, submit.y)].fg,
-        palette::chrome_style(&app.ui_theme, palette::ChromeInk::Info)
-            .fg
-            .unwrap()
+        (submit.right(), submit.y),
+        (inner.right(), area.bottom() - 1)
     );
-    for y in area.y..area.bottom() {
+    assert_eq!(
+        buf[(submit.right() - 2, submit.y)].fg,
+        app.ui_theme.accent_primary
+    );
+    let theme = crate::tui::ocean::frame_theme(&app);
+    let ground = theme
+        .plane_color(codewhale_ratatui::Plane::Yours)
+        .unwrap_or(Color::Reset);
+    for y in inner.y..area.bottom() {
         for x in area.x..area.right() {
-            assert_eq!(
-                buf[(x, y)].bg,
-                if x >= plan.geometry.text.x
-                    && x < plan.cursor.unwrap().x
-                    && y == plan.cursor.unwrap().y
-                {
-                    app.ui_theme.selection_bg
-                } else {
-                    app.ui_theme.composer_bg
-                }
-            );
+            if y == submit.y && x >= submit.right() - 3 && x < submit.right() {
+                continue;
+            }
+            let expected = if x >= inner.x && x < cursor.x && y == cursor.y {
+                app.ui_theme.selection_bg
+            } else {
+                ground
+            };
+            assert_eq!(buf[(x, y)].bg, expected, "at {x},{y}");
         }
     }
 }
+
 #[test]
 fn mounted_kit_shared_centered_padding_drives_source_pointer_projection() {
     let mut app = app();
@@ -221,6 +255,7 @@ fn mounted_kit_shared_centered_padding_drives_source_pointer_projection() {
     app.cursor_position = 2;
     let widget = ComposerWidget::new(&app, 9, &[], &[]);
     let plan = widget.plan(Rect::new(7, 5, 40, 7));
+    assert_eq!(plan.geometry.text, Rect::new(9, 6, 36, 5));
     assert_eq!(plan.top_padding, 2);
     let cursor = plan.cursor.unwrap();
     let index = codewhale_ratatui::native_composer_source_at(
@@ -252,6 +287,47 @@ fn mounted_kit_shared_centered_padding_drives_source_pointer_projection() {
     );
     assert_eq!(app.input, "a\t\u{202e}中b");
 }
+#[test]
+fn the_picked_row_of_every_menu_is_lit_from_edge_to_edge() {
+    let slash: Vec<_> = ["/mcp", "/mode"]
+        .map(|name| SlashMenuEntry {
+            name: name.into(),
+            description: "Does one thing".into(),
+            is_skill: false,
+            alias_hint: None,
+        })
+        .into();
+    let mentions = vec!["src/tide.rs".to_owned(), "src/moon.rs".to_owned()];
+    for (draft, slash, mentions) in [
+        ("/m", slash, Vec::new()),
+        ("read @src", Vec::new(), mentions),
+    ] {
+        let mut app = app();
+        app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
+            depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+            ascii: false,
+            appearance: codewhale_ratatui::detect::Appearance::Dark,
+        });
+        app.insert_str(draft);
+        app.slash_menu_selected = 1;
+        app.mention_menu_selected = 1;
+        let area = Rect::new(0, 0, 80, 10);
+        let mut buf = Buffer::empty(area);
+        ComposerWidget::new(&app, 10, &slash, &mentions).render_plan(area, &mut buf);
+        let row = |mark: &str| {
+            (0..area.height)
+                .find(|y| (0..80).any(|x| buf[(x, *y)].symbol() == mark))
+                .expect("a picked row")
+        };
+        let picked = row("▸");
+        let ground = |x, y| buf[(x, y)].bg;
+        assert_ne!(ground(0, picked), ground(0, picked - 1), "{draft}");
+        assert_ne!(ground(0, picked), ground(40, picked), "{draft}");
+        assert_ne!(ground(40, picked), ground(79, picked), "{draft}");
+        assert_eq!(ground(0, picked - 1), ground(79, picked - 1), "{draft}");
+    }
+}
+
 #[test]
 fn mounted_kit_resize_to_empty_withdraws_slash_targets() {
     let mut app = app();

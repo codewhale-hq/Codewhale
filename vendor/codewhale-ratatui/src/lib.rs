@@ -18,11 +18,23 @@
 //! # }
 //! ```
 
+pub mod coat;
 pub mod color;
 pub mod detect;
+pub(crate) mod dock_icons;
+mod dots;
 pub mod glyphs;
+pub mod hue;
 pub mod keys;
+pub mod light;
+mod logo_art;
+mod look;
 pub mod ocean;
+pub mod picture;
+pub mod plane;
+pub mod sea;
+mod sight;
+mod space;
 pub mod tui_palettes;
 pub use tui_palettes::{TuiGround, TuiInk, TuiPalette};
 pub mod ombre;
@@ -43,16 +55,27 @@ mod components;
 pub mod gallery;
 pub mod testing;
 pub mod whale;
+pub(crate) mod whale_body;
+pub(crate) mod whale_dots;
 #[path = "../assets/whale-girl/player.rs"]
 pub mod whale_girl;
 pub mod whale_motion;
+pub(crate) mod whale_outline;
 
 // Every component module is re-exported whole (see `components/mod.rs`), so
 // a package that makes an item `pub` in its own file exports it from here
 // without touching this file.
+pub use coat::{Coat, CoatInk};
 pub use components::*;
+pub use hue::Hue;
+pub use light::{Light, LightFall, LightField, Surface};
+pub use logo_art::LogoArt;
+pub use look::Look;
 pub use ocean::{OceanColumn, OceanPhase, OceanRamp};
 pub use ombre::{Ombre, OmbreDirection, WaterPalette};
+pub use picture::{Picture, PictureProtocol, PictureShelf};
+pub use plane::Plane;
+pub use sea::Sea;
 pub use theme::{Caps, Ground, Role, Theme};
 pub use whale::{Whale, WhaleState};
 

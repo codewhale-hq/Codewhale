@@ -761,15 +761,8 @@ pub fn soonest_frame(due: impl IntoIterator<Item = Option<Instant>>) -> Option<I
     due.into_iter().flatten().min()
 }
 
-/// What one frame may spend, and the earliest redraw anyone asked for.
-///
-/// Kept from the first draft of this package. The host makes one per frame,
-/// each component claims what it draws, and the host reads
-/// [`FrameBudget::next_frame_in`] after the draw. Only the first
-/// [`claim_spinner`](Self::claim_spinner) and
-/// [`claim_horizon`](Self::claim_horizon) return `true`: a second spinner is
-/// drawn as the still `●` plus its word (hiding it would hide real work), and
-/// a second horizon is not drawn.
+/// An optional host helper for finding the earliest redraw and identifying
+/// the first spinner or horizon in a frame. The host decides what to draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameBudget {
     next: Option<Duration>,

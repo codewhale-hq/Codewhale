@@ -1,16 +1,18 @@
+use ratatui::layout::Rect;
+#[cfg(test)]
 use ratatui::{
     Frame,
-    layout::Rect,
     style::{Modifier, Style},
-    widgets::{Block, BorderType, Borders, Widget},
 };
 
 use crate::tui::app::{App, StatusToastLevel};
 
-use super::model::{SIDE_WIDTH_MIN, TOP_HEIGHT_MIN, WorkSurfacePlacement};
+use super::model::WorkSurfacePlacement;
 use super::render::layout::effective_placement;
 
+#[cfg(test)]
 pub(super) const GRIP_WIDTH: u16 = 2;
+#[cfg(test)]
 pub(super) const GRIP_MIN_BAR_WIDTH: u16 = 16;
 const DRAG_THRESHOLD_CELLS: u16 = 2;
 
@@ -39,6 +41,7 @@ impl DockDragState {
     }
 }
 
+#[cfg(test)]
 pub(super) fn grip_rect(area: Rect, framed: bool) -> Option<Rect> {
     if framed && area.width >= GRIP_MIN_BAR_WIDTH && area.height >= 3 {
         Some(Rect::new(area.x.saturating_add(1), area.y, GRIP_WIDTH, 1))
@@ -97,58 +100,7 @@ pub(super) fn target_edge(viewport: Rect, column: u16, row: u16) -> WorkSurfaceP
     }
 }
 
-pub(super) fn preview_rect(
-    viewport: Rect,
-    target: WorkSurfacePlacement,
-    top_height: u16,
-    side_width: u16,
-) -> Option<Rect> {
-    if viewport.width < 4 || viewport.height < 3 {
-        return None;
-    }
-    match target {
-        WorkSurfacePlacement::Top => {
-            let h = top_height
-                .max(TOP_HEIGHT_MIN)
-                .min(viewport.height.saturating_div(2).max(3))
-                .min(viewport.height);
-            Some(Rect::new(viewport.x, viewport.y, viewport.width, h))
-        }
-        WorkSurfacePlacement::Bottom => {
-            let h = top_height
-                .max(TOP_HEIGHT_MIN)
-                .min(viewport.height.saturating_div(2).max(3))
-                .min(viewport.height);
-            Some(Rect::new(
-                viewport.x,
-                viewport.bottom().saturating_sub(h),
-                viewport.width,
-                h,
-            ))
-        }
-        WorkSurfacePlacement::Left => {
-            let w = side_width
-                .max(SIDE_WIDTH_MIN)
-                .min(viewport.width.saturating_div(2).max(4))
-                .min(viewport.width);
-            Some(Rect::new(viewport.x, viewport.y, w, viewport.height))
-        }
-        WorkSurfacePlacement::Right => {
-            let w = side_width
-                .max(SIDE_WIDTH_MIN)
-                .min(viewport.width.saturating_div(2).max(4))
-                .min(viewport.width);
-            Some(Rect::new(
-                viewport.right().saturating_sub(w),
-                viewport.y,
-                w,
-                viewport.height,
-            ))
-        }
-        WorkSurfacePlacement::Off => None,
-    }
-}
-
+#[cfg(test)]
 pub(super) fn render_grip(frame: &mut Frame, grip: Rect, app: &App, ascii: bool) {
     let active = app.work_surface.dock_drag.active || app.work_surface.dock_drag.hovered;
     let bg = app.ui_theme.composer_bg;
@@ -177,67 +129,6 @@ pub(super) fn render_grip(frame: &mut Frame, grip: Rect, app: &App, ascii: bool)
     }
 }
 
-pub fn render_dock_preview(frame: &mut Frame, viewport: Rect, app: &mut App) {
-    app.work_surface.dock_drag.viewport = Some(viewport);
-    if !app.work_surface.dock_drag.active {
-        return;
-    }
-    let Some(target) = app.work_surface.dock_drag.target else {
-        return;
-    };
-    let Some(rect) = preview_rect(
-        viewport,
-        target,
-        app.work_surface.top_height,
-        app.work_surface.side_width,
-    ) else {
-        return;
-    };
-    let bg = app.ui_theme.composer_bg;
-    let fg = codewhale_palette::enforce_contrast(app.ui_theme.accent_primary, bg, 4.5);
-    let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    let label = match target {
-        WorkSurfacePlacement::Top => " Dock Top ",
-        WorkSurfacePlacement::Bottom => " Dock Bottom ",
-        WorkSurfacePlacement::Left => " Dock Left ",
-        WorkSurfacePlacement::Right => " Dock Right ",
-        WorkSurfacePlacement::Off => return,
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(if ascii {
-            BorderType::Plain
-        } else {
-            BorderType::Rounded
-        })
-        .border_style(Style::default().fg(fg).add_modifier(Modifier::BOLD));
-    block.render(rect, frame.buffer_mut());
-    let label_len = label.len() as u16;
-    if rect.width > label_len.saturating_add(2) {
-        let x = rect
-            .x
-            .saturating_add(rect.width.saturating_sub(label_len) / 2);
-        let y = if target == WorkSurfacePlacement::Bottom {
-            rect.top()
-        } else if target == WorkSurfacePlacement::Top {
-            rect.bottom().saturating_sub(1)
-        } else {
-            rect.y.saturating_add(rect.height / 2)
-        };
-        let style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
-        let buf = frame.buffer_mut();
-        for (offset, ch) in label.chars().enumerate() {
-            let col = x.saturating_add(offset as u16);
-            if col >= rect.right().saturating_sub(1) {
-                break;
-            }
-            if let Some(cell) = buf.cell_mut((col, y)) {
-                cell.set_char(ch).set_style(style);
-            }
-        }
-    }
-}
-
 pub(super) fn commit_placement(app: &mut App, target: WorkSurfacePlacement) {
     if target == WorkSurfacePlacement::Off || target == app.work_surface.placement {
         return;
@@ -256,7 +147,7 @@ pub(super) fn commit_placement(app: &mut App, target: WorkSurfacePlacement) {
         Ok(())
     }) {
         app.show_command_result(
-            format!("Failed to save To-do/Sub-agent bar placement: {error}"),
+            format!("Failed to save bar placement: {error}"),
             StatusToastLevel::Error,
         );
     }
@@ -369,137 +260,79 @@ mod tests {
         assert_eq!(target_edge(narrow, 58, 20), WorkSurfacePlacement::Bottom);
     }
 
-    #[test]
-    fn drag_grip_docks_bottom_to_right_left_top_and_side_to_bottom() {
-        let config = Config::default();
-        let viewport = Rect::new(0, 0, 100, 30);
+    fn draw(app: &mut App, width: u16, height: u16) {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                crate::tui::ui::frame::render(frame, app, &Config::default());
+            })
+            .expect("draw");
+    }
 
-        for (start, drag_pos, expected) in [
-            (
-                WorkSurfacePlacement::Bottom,
-                (98, 15),
-                WorkSurfacePlacement::Right,
-            ),
-            (
-                WorkSurfacePlacement::Bottom,
-                (1, 15),
-                WorkSurfacePlacement::Left,
-            ),
-            (
-                WorkSurfacePlacement::Bottom,
-                (50, 1),
-                WorkSurfacePlacement::Top,
-            ),
-            (
-                WorkSurfacePlacement::Right,
-                (50, 28),
-                WorkSurfacePlacement::Bottom,
-            ),
-        ] {
-            let mut app = test_app();
-            app.work_surface.placement = start;
-            app.work_surface.effective_placement = start;
-            add_todos(&mut app, 4);
+    fn drag_app() -> App {
+        let mut app = test_app();
+        app.launch.visible = false;
+        app.onboarding_needs_api_key = false;
+        app.redaction_gate = false;
+        app.work_surface.placement = WorkSurfacePlacement::Top;
+        app.work_surface.explicit_view = false;
+        app.is_loading = true;
+        draw(&mut app, 120, 36);
+        app
+    }
 
-            let mut terminal =
-                Terminal::new(TestBackend::new(viewport.width, viewport.height)).expect("terminal");
-            terminal
-                .draw(|frame| {
-                    let _ = crate::tui::ui::render(frame, &mut app, &config);
-                })
-                .expect("draw");
-            let grip = app.work_surface.dock_drag.grip_area.expect("grip area");
-            assert!(
-                app.work_surface
-                    .dock_tabs
-                    .iter()
-                    .all(|tab| tab.area.left() >= grip.right()),
-                "tabs must not overlap grip for {start:?}"
-            );
-
-            let down = super::super::input::handle_mouse(
-                &mut app,
-                mouse(MouseEventKind::Down(MouseButton::Left), grip.x, grip.y),
-            );
-            assert!(down.consumed);
-            assert!(app.work_surface.dock_drag.active);
-            assert!(!app.work_surface.resizing);
-
-            let drag = super::super::input::handle_mouse(
-                &mut app,
-                mouse(
-                    MouseEventKind::Drag(MouseButton::Left),
-                    drag_pos.0,
-                    drag_pos.1,
-                ),
-            );
-            assert!(drag.consumed);
-            assert_eq!(app.work_surface.dock_drag.target, Some(expected));
-
-            let up = super::super::input::handle_mouse(
-                &mut app,
-                mouse(
-                    MouseEventKind::Up(MouseButton::Left),
-                    drag_pos.0,
-                    drag_pos.1,
-                ),
-            );
-            assert!(up.consumed);
-            assert!(!app.work_surface.dock_drag.active);
-            assert_eq!(
-                app.work_surface.placement, expected,
-                "failed {start:?} -> {expected:?}"
-            );
-        }
+    fn route(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+        let event = mouse(kind, x, y);
+        assert!(!crate::tui::mouse_ui::should_drop_loading_mouse_motion(
+            app, event
+        ));
+        crate::tui::mouse_ui::handle_mouse_event(app, event, std::time::Instant::now());
     }
 
     #[test]
-    fn esc_cancels_dock_drag_and_click_without_drag_is_noop() {
-        let mut app = test_app();
-        app.work_surface.placement = WorkSurfacePlacement::Bottom;
-        app.work_surface.effective_placement = WorkSurfacePlacement::Bottom;
-        add_todos(&mut app, 4);
+    fn loading_bar_keeps_drag_capture_until_escape_or_release() {
+        let mut app = drag_app();
+        let left = MouseButton::Left;
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        route(&mut app, MouseEventKind::Down(left), 0, 0);
+        assert!(app.work_surface.is_resizing());
+        route(&mut app, MouseEventKind::Drag(left), 1, 0);
+        assert!(super::super::handle_key(&mut app, esc).is_none());
+        route(&mut app, MouseEventKind::Up(left), 1, 0);
+        assert!(!app.work_surface.is_resizing());
+        assert!(!app.work_surface.explicit_view);
 
-        let config = Config::default();
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
-        terminal
-            .draw(|frame| {
-                let _ = crate::tui::ui::render(frame, &mut app, &config);
-            })
-            .expect("draw");
-        let grip = app.work_surface.dock_drag.grip_area.expect("grip area");
+        route(&mut app, MouseEventKind::Down(left), 0, 0);
+        route(&mut app, MouseEventKind::Drag(left), 119, 18);
+        draw(&mut app, 120, 36);
+        assert!(app.work_surface.is_resizing());
+        assert!(super::super::handle_key(&mut app, esc).is_some());
+        assert!(!app.work_surface.is_resizing());
+        route(&mut app, MouseEventKind::Up(left), 119, 18);
+        assert_eq!(app.work_surface.placement, WorkSurfacePlacement::Top);
+    }
 
-        let _ = super::super::input::handle_mouse(
-            &mut app,
-            mouse(MouseEventKind::Down(MouseButton::Left), grip.x, grip.y),
-        );
-        let _ = super::super::input::handle_mouse(
-            &mut app,
-            mouse(MouseEventKind::Drag(MouseButton::Left), 98, 15),
-        );
+    #[test]
+    fn resizing_the_terminal_cancels_a_pending_move_and_preserves_side_preference() {
+        let mut app = drag_app();
+        route(&mut app, MouseEventKind::Down(MouseButton::Left), 0, 0);
+        route(&mut app, MouseEventKind::Drag(MouseButton::Left), 119, 18);
+        assert!(app.work_surface.is_resizing());
+        draw(&mut app, 60, 16);
+        assert!(!app.work_surface.is_resizing());
+        assert_eq!(app.work_surface.placement, WorkSurfacePlacement::Top);
+
+        app.work_surface.placement = WorkSurfacePlacement::Right;
+        draw(&mut app, 60, 16);
+        assert_eq!(app.work_surface.placement, WorkSurfacePlacement::Right);
         assert_eq!(
-            app.work_surface.dock_drag.target,
-            Some(WorkSurfacePlacement::Right)
+            app.work_surface.effective_placement,
+            WorkSurfacePlacement::Top
         );
-
-        let cancelled = super::super::input::handle_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        draw(&mut app, 120, 36);
+        assert_eq!(
+            app.work_surface.effective_placement,
+            WorkSurfacePlacement::Right
         );
-        assert!(cancelled.is_some());
-        assert!(!app.work_surface.dock_drag.active);
-        assert!(app.work_surface.dock_drag.target.is_none());
-        assert_eq!(app.work_surface.placement, WorkSurfacePlacement::Bottom);
-
-        let _ = super::super::input::handle_mouse(
-            &mut app,
-            mouse(MouseEventKind::Down(MouseButton::Left), grip.x, grip.y),
-        );
-        let _ = super::super::input::handle_mouse(
-            &mut app,
-            mouse(MouseEventKind::Up(MouseButton::Left), grip.x, grip.y),
-        );
-        assert!(!app.work_surface.dock_drag.active);
-        assert_eq!(app.work_surface.placement, WorkSurfacePlacement::Bottom);
     }
 }

@@ -25,6 +25,17 @@ coalesces decorative frame wakes. The main `ui` poll loop remains the only
 - Working/phase chrome above the composer (TUI-DOG-008) must stay truthful under
   Reduced/Still — calm redraws, not decorative spin.
 
+## The pier
+
+The message box is the pier. Waves appear at the surface above the
+conversation. Sending places the message in the transcript before the whale
+dives. The water deepens with context use. The whale surfaces when Codewhale
+makes room. The work line describes the current activity.
+
+The scene paints around the conversation. Animation never removes a message,
+changes where you are reading or obscures the controls. `Reduced` and
+`Still` keep the same text and controls without the animation.
+
 ## One-shot phase transitions
 
 - A successful turn records the first history index owned by that turn. Tool

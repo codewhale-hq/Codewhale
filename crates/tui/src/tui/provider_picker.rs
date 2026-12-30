@@ -80,6 +80,7 @@ mod key_entry;
 mod list_row;
 mod list_view;
 mod setup_screens;
+mod shelf;
 
 use codewhale_config::descriptors::defaults::{
     DS4_BASE_URL, DS4_DEFAULT_MODEL, LM_STUDIO_BASE_URL,
@@ -2576,7 +2577,7 @@ impl ProviderPickerView {
     }
 
     fn move_selection(&mut self, step: i64) {
-        let visible = self.visible_indices();
+        let visible = self.navigation_indices();
         let has_toggle = self.last_row().is_some();
         let slots = visible.len() + usize::from(has_toggle);
         if slots == 0 {
@@ -2619,7 +2620,7 @@ impl ProviderPickerView {
     }
 
     fn move_selection_clamped(&mut self, step: i64) {
-        let visible = self.visible_indices();
+        let visible = self.navigation_indices();
         let has_toggle = self.last_row().is_some();
         let slots = visible.len() + usize::from(has_toggle);
         if slots == 0 {
@@ -2644,7 +2645,7 @@ impl ProviderPickerView {
 
     fn select_first_visible(&mut self) {
         self.toggle_row_selected = false;
-        if let Some(&index) = self.visible_indices().first() {
+        if let Some(&index) = self.navigation_indices().first() {
             self.selected_idx = index;
         }
     }
@@ -2655,7 +2656,7 @@ impl ProviderPickerView {
             return;
         }
         self.toggle_row_selected = false;
-        if let Some(&index) = self.visible_indices().last() {
+        if let Some(&index) = self.navigation_indices().last() {
             self.selected_idx = index;
         }
     }
@@ -3596,6 +3597,9 @@ impl ProviderPickerView {
         if let Some(action) = self.list_overlay_key(key) {
             return action;
         }
+        if self.move_in_shelf(key) {
+            return ViewAction::None;
+        }
         let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let shortcut = !self.onboarding_mode
             && (from_menu || (!self.search_mode && self.query.is_empty()))
@@ -4244,9 +4248,10 @@ impl ModalView for ProviderPickerView {
     }
 
     fn occupied_region(&self, area: Rect) -> Rect {
-        match self.setup_window() {
+        let shelf = self.provider_shelf(area);
+        match self.setup_window(shelf.as_ref()) {
             Some(window) => window.region(area),
-            None if self.stage == Stage::List => self.everyday_region(area),
+            None if self.stage == Stage::List => self.everyday_region(area, shelf.as_ref()),
             None => area,
         }
     }
@@ -4258,8 +4263,13 @@ impl ModalView for ProviderPickerView {
         *self.toggle_row_hitbox.borrow_mut() = None;
         self.list_screen.forget_hits();
         *self.key_page_hitbox.borrow_mut() = None;
-        if let Some(window) = self.setup_window() {
-            self.render_setup_window(&window, area, buf);
+        let area = area.intersection(buf.area);
+        let shelf = self.provider_shelf(area);
+        if shelf.is_none() {
+            self.list_screen.shelf.borrow_mut().take();
+        }
+        if let Some(window) = self.setup_window(shelf.as_ref()) {
+            self.render_setup_window(&window, area, buf, shelf);
             return;
         }
         let preferred_height = match self.stage {
@@ -4269,7 +4279,7 @@ impl ModalView for ProviderPickerView {
             | Stage::ExternalConsentRevokeConfirm
             | Stage::CustomForm => 12,
             _ => {
-                self.render_list(area, buf);
+                self.render_list(area, buf, shelf);
                 return;
             }
         };
@@ -5679,6 +5689,7 @@ api_key = "fixture-moonshot-key"
 
     #[test]
     fn recovery_model_pick_restores_exact_kimi_code_k3_without_catalog_leakage() {
+        let _catalog = codewhale_engine::provider_lake::lock_live_snapshot();
         let mut config = {
             let __cw_config_init_7_0 = Some("moonshot".to_string());
             let __cw_config_init_7_1 = Some(codewhale_runtime::config::ProvidersConfig {
@@ -7002,6 +7013,7 @@ api_key = "fixture-moonshot-key"
 
     #[test]
     fn model_prices_live_in_the_details_and_not_on_the_list() {
+        let _catalog = codewhale_engine::provider_lake::lock_live_snapshot();
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Ollama);
@@ -8301,7 +8313,7 @@ api_key = "fixture-moonshot-key"
 
         let rendered = render_text(&picker, 96, 20);
 
-        assert!(rendered.contains("Providers"), "{rendered}");
+        assert!(rendered.contains("Connect a provider"), "{rendered}");
         assert!(rendered.contains("Suggested"), "{rendered}");
     }
 
@@ -9742,7 +9754,10 @@ api_key = "fixture-moonshot-key"
         assert_eq!(shown.selected_provider(), ProviderKind::Xai);
         assert!(shown.row_visible(shown.selected_idx));
         let screen = render_text(&shown, 80, 24);
-        assert!(screen.contains("Another app's sign-in"), "{screen}");
+        assert!(
+            screen.contains("Uses a sign-in from another app."),
+            "{screen}"
+        );
         assert!(screen.contains("Enter models"), "{screen}");
 
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
@@ -10292,7 +10307,7 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 80, 23);
 
         assert!(rendered.contains("DeepSeek needs a key."), "{rendered}");
-        assert!(rendered.contains("Suggested"), "{rendered}");
+        assert!(rendered.contains("Connect a provider"), "{rendered}");
         assert!(details(&picker).contains("Default model:"));
     }
 
@@ -10516,7 +10531,11 @@ api_key = "fixture-moonshot-key"
             .positions()
             .map(|position| buf[position].symbol())
             .collect::<String>();
-        let expected_count = format!("{matched} found");
+        let expected_count = if picker.list_screen.shelf.borrow().is_some() {
+            format!("Available providers {matched}")
+        } else {
+            format!("{matched} found")
+        };
         assert!(
             text.contains(&expected_count),
             "expected `{expected_count}` in rendered search header: {text}"
@@ -10737,13 +10756,29 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn the_everyday_list_shows_at_least_ten_providers_in_a_small_terminal() {
+    fn the_catalog_keeps_whole_cards_and_every_provider_reachable() {
         let mut picker = everyday_picker_with_saved_key();
         picker.toggle_view();
-        for (width, height, least) in [(60, 20, 6), (80, 24, 10), (120, 36, 18)] {
+        for (width, height) in [(60, 20), (80, 24), (120, 36)] {
             render_text(&picker, width, height);
-            let shown = picker.list_row_hitboxes.borrow().len();
-            assert!(shown >= least, "{shown} providers at {width}x{height}");
+            picker.handle_key(key(KeyCode::Home));
+            for idx in picker.navigation_indices() {
+                assert_eq!(picker.selected_idx, idx);
+                let rendered = render_text(&picker, width, height);
+                {
+                    let hits = picker.list_row_hitboxes.borrow();
+                    assert!(hits.len() >= 2, "{width}x{height}: {rendered}");
+                    assert!(hits.iter().all(|(rect, _)| rect.height == 3
+                        && rect.right() <= width
+                        && rect.bottom() <= height));
+                    assert!(
+                        hits.iter().any(|(_, hit)| *hit == idx),
+                        "{idx} at {width}x{height}: {rendered}"
+                    );
+                }
+                picker.handle_key(key(KeyCode::Right));
+            }
+            assert_eq!(picker.selected_idx, picker.navigation_indices()[0]);
         }
     }
 

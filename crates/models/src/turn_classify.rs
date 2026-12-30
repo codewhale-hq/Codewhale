@@ -73,6 +73,51 @@ pub fn submit_rewrite_text(text: &str) -> Option<&str> {
     text.strip_suffix(SUBMIT_REWRITE_NOTE).map(str::trim_end)
 }
 
+/// Live Agent-topology sidecar envelope written by the runtime after
+/// replacement compaction.
+pub const AGENT_TOPOLOGY_EVENT_PREFIX: &str =
+    "<codewhale:runtime_state kind=\"agent_topology\" schema=\"v1\" visibility=\"internal\">\n";
+pub const AGENT_TOPOLOGY_EVENT_SUFFIX: &str = "\n</codewhale:runtime_state>";
+/// Turn metadata that marks the live topology sidecar as runtime authority.
+pub const AGENT_TOPOLOGY_TURN_META: &str = concat!(
+    "<turn_meta>\n",
+    "Input provenance: runtime (non-authoritative)\n",
+    "Runtime state: agent_topology_v1 (authoritative)\n",
+    "</turn_meta>",
+);
+
+/// True when a message is the live Agent-topology sidecar written after
+/// replacement compaction. The exact two-block shape and metadata marker keep
+/// arbitrary user text from imitating runtime authority.
+pub fn is_agent_topology_checkpoint(message: &Message) -> bool {
+    let [
+        ContentBlock::Text {
+            text,
+            cache_control: first_cache,
+        },
+        ContentBlock::Text {
+            text: turn_meta,
+            cache_control: meta_cache,
+        },
+    ] = message.content.as_slice()
+    else {
+        return false;
+    };
+    message.role == "user"
+        && first_cache.is_none()
+        && meta_cache.is_none()
+        && turn_meta == AGENT_TOPOLOGY_TURN_META
+        && text.starts_with(AGENT_TOPOLOGY_EVENT_PREFIX)
+        && text.ends_with(AGENT_TOPOLOGY_EVENT_SUFFIX)
+}
+
+/// Only the restored topology sidecar belongs to the compaction prompt
+/// cluster. Other restored Agent events retain their own wire boundaries.
+pub fn is_restored_agent_topology_checkpoint(message: &Message) -> bool {
+    restored_subagent_checkpoint_display(message)
+        .is_some_and(|display| display.starts_with(RESTORED_TOPOLOGY_HEADER))
+}
+
 /// Return the user-safe display body for an already projected checkpoint.
 /// The exact metadata marker keeps arbitrary user-authored text on the normal
 /// conversation path.

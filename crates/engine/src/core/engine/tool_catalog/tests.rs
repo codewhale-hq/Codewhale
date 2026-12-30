@@ -908,6 +908,53 @@ fn eager_wire_tools_never_enter_tool_search_or_activation_cache() {
 }
 
 #[test]
+fn account_mcp_search_reports_the_active_schema_for_the_offered_name() {
+    let canonical = "mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_walk-open__whoami";
+    let alias = "acct-mcp-walk--open__whoami";
+    let mut catalog = [tool(canonical)];
+    catalog[0].defer_loading = Some(false);
+    let mut active = HashSet::from([canonical.to_owned()]);
+    let mut cache = ToolActivationCache::default();
+    for query in [alias, canonical, alias] {
+        let result = execute_tool_search_with_cache(
+            codewhale_tools::names::TOOL_SEARCH_NAME,
+            &json!({"query":query,"match":"bm25"}),
+            &catalog,
+            &mut active,
+            &mut cache,
+        )
+        .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(
+            payload["note"],
+            "This tool is already active. Use its current schema."
+        );
+        assert_eq!(result.metadata.unwrap()["tool_references"], json!([]));
+        assert_eq!(cache.names().count(), 0);
+        assert!(!active.contains(alias));
+    }
+}
+
+#[test]
+fn account_mcp_program_search_matches_the_alias_and_returns_the_runtime_name() {
+    let canonical = "mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_walk-work__readItem";
+    let catalog = [tool(canonical), tool("mcp_workspace_walk-work__readItem")];
+    for (query, kind) in [
+        ("acct-mcp-walk--work__readItem", "bm25"),
+        ("^acct-mcp-walk--work__readItem$", "regex"),
+    ] {
+        let result = super::describe_tools_for_program(
+            &json!({"mode":"search","query":query,"match":kind}),
+            &catalog,
+        )
+        .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(payload["total"], 1);
+        assert_eq!(payload["tools"][0]["name"], canonical);
+    }
+}
+
+#[test]
 fn generic_mcp_search_round_trips_provider_names_without_admitting_a_literal_collision() {
     let canonical = "mcp_plugin-8-demo-mcp-demo_demo_ping";
     let provider = "mcp_plugin--8--demo--mcp--demo_demo_ping";

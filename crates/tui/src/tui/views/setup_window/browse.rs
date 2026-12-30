@@ -140,23 +140,6 @@ impl Table {
         self.rows.len() + self.headings + gaps
     }
 
-    pub(crate) fn cuts_first_cell(
-        &self,
-        index: usize,
-        headers: &[(String, usize)],
-        width: usize,
-    ) -> bool {
-        let columns = self.columns(headers, width);
-        self.rows.get(index).is_some_and(|row| {
-            let room = columns.cells.first().copied().unwrap_or(0).min(
-                columns
-                    .free(row, width)
-                    .saturating_sub(columns.name + columns.gap),
-            );
-            row.cells.first().is_some_and(|cell| cell.width() > room)
-        })
-    }
-
     fn columns(&self, headers: &[(String, usize)], width: usize) -> Columns {
         let mut natural = self.cells.clone();
         let mut name = self.name;
@@ -663,6 +646,11 @@ impl SetupChoices {
 }
 
 impl SetupWindow {
+    pub(crate) fn with_max_width(mut self, width: u16) -> Self {
+        self.widest = width;
+        self
+    }
+
     pub(crate) fn browse(title: impl Into<String>) -> Self {
         Self {
             widest: BROWSE_WIDTH,

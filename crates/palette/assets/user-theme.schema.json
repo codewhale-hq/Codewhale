@@ -8,7 +8,7 @@
   "properties": {
     "schema_version": { "const": 1 },
     "base": {
-      "enum": ["system", "terminal", "dark", "light", "grayscale", "catppuccin-mocha", "tokyo-night", "dracula", "gruvbox-dark", "claude", "matrix", "solarized-light", "uwu"]
+      "enum": ["system", "terminal", "shoreline", "shoreline-light", "underwater", "underwater-retro", "dark", "light", "grayscale", "catppuccin-mocha", "tokyo-night", "dracula", "gruvbox-dark", "claude", "matrix", "solarized-light", "uwu", "deep", "shallows"]
     },
     "colors": {
       "type": "object",

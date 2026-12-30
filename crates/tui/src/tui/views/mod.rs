@@ -197,22 +197,17 @@ impl Drop for ModalThemeScope {
 
 pub(crate) fn modal_border_set() -> border::Set<'static> {
     if crate::tui::color_compat::ascii_safe_enabled() {
-        border::Set {
-            top_left: "+",
-            top_right: "+",
-            bottom_left: "+",
-            bottom_right: "+",
-            vertical_left: "|",
-            vertical_right: "|",
-            horizontal_top: "-",
-            horizontal_bottom: "-",
-        }
+        rounded::ASCII_BORDER_SET
     } else {
         border::ROUNDED
     }
 }
 
-fn active_modal_theme() -> Option<palette::UiTheme> {
+pub(crate) fn active_modal_caps() -> Option<codewhale_ratatui::Caps> {
+    ACTIVE_MODAL_THEME.with(Cell::get).caps
+}
+
+pub(crate) fn active_modal_theme() -> Option<palette::UiTheme> {
     ACTIVE_MODAL_THEME.with(Cell::get).theme
 }
 
@@ -1947,7 +1942,7 @@ impl ViewStack {
         if view.kind() == ModalKind::Approval
             && let Some(dock) = self.approval_dock_canvas
         {
-            return dock.intersection(area);
+            return dock;
         }
         if view.kind() == ModalKind::LaunchResumeConfirm
             && let Some(top) = self.composer_top
@@ -10903,6 +10898,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             "feature_intro_shown",
             "yolo_deprecation_shown",
             "work_surface_bottom_migrated",
+            "work_surface_top_migrated",
             "footer_hint_uses",
         ] {
             assert!(

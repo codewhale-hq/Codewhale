@@ -1,0 +1,178 @@
+use super::*;
+
+fn offering(provider: ProviderKind, id: &str, family: &str, released: &str) -> ModelPickerRow {
+    let mut row = model_row(provider, true);
+    row.id = id.into();
+    row.metadata.maker = model_maker(Some(family));
+    row.metadata.release_date = (!released.is_empty()).then(|| released.into());
+    row
+}
+
+fn key(picker: &mut ModelPickerView, code: KeyCode) -> ViewAction {
+    picker.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+#[test]
+fn deepseek_picker_heading_hides_legacy_family_metadata() {
+    let _env = crate::test_support::lock_test_env();
+    let _catalog = codewhale_engine::provider_lake::lock_live_snapshot();
+    let mut row = model_row(ProviderKind::Deepseek, true);
+    row.id = "deepseek-v4-pro".into();
+    row.metadata = effective_picker_metadata(&Config::default(), row.provider, &row.id);
+    let mut picker = test_picker();
+    picker.set_provider_filter(Some("deepseek".into()));
+    assert_eq!(picker.page_group(&row, "DeepSeek"), "DeepSeek");
+    row.metadata = EffectivePickerMetadata::default();
+    assert_eq!(row_maker(&row), None);
+    assert_eq!(picker.page_group(&row, "DeepSeek"), "Others");
+}
+
+#[test]
+fn provider_groups_makers_by_newest_release_and_keeps_unknowns_last() {
+    let mut picker = test_picker();
+    let route = ProviderKind::Orcarouter;
+    picker.model_rows = vec![
+        offering(route, "older", "qwen-max", "2025-12-01"),
+        offering(route, "router", "auto", "2026-12-01"),
+        offering(route, "different", "glm", "2026-07-20"),
+        offering(route, "undated", "qwen-plus", ""),
+        offering(route, "latest", "qwen-flash", "2026-08-17"),
+    ];
+    picker.follow_provider(0);
+    assert_eq!(picker.provider_filter.as_deref(), Some(route.as_str()));
+    assert_eq!(picker.maker_filter, None);
+    assert_eq!(
+        picker
+            .visible_model_rows()
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["latest", "older", "undated", "different", "router"]
+    );
+    assert_eq!(
+        row_group_key(&picker.model_rows[0]),
+        row_group_key(&picker.model_rows[3])
+    );
+    picker.follow_maker(4);
+    assert_eq!(picker.provider_filter.as_deref(), Some(route.as_str()));
+    assert_eq!(picker.maker_filter, None);
+    picker.follow_maker(0);
+    assert_eq!(picker.maker_filter, Some("qwen"));
+    assert_eq!(picker.provider_filter, None);
+    assert_eq!(picker.model_row_count(), 3);
+    assert!(matches!(key(&mut picker, KeyCode::Esc), ViewAction::None));
+    assert_eq!(picker.provider_filter.as_deref(), Some(route.as_str()));
+}
+
+#[test]
+fn maker_page_lists_all_providers_and_back_preserves_the_exact_route() {
+    let mut picker = test_picker();
+    let first = ProviderKind::Openai;
+    let second = ProviderKind::Anthropic;
+    picker.model_rows = vec![
+        offering(first, "kimi-k3", "kimi", "2026-07-22"),
+        offering(second, "kimi-k3", "kimi", "2026-07-21"),
+        offering(second, "other", "glm", "2026-07-23"),
+    ];
+    picker.model_rows[1].default_rank = None;
+    picker.model_rows[2].default_rank = None;
+    assert_eq!(picker.model_row_count(), 1);
+    picker.follow_maker(0);
+    assert_eq!(picker.maker_filter, Some("moonshot"));
+    assert_eq!(
+        picker
+            .visible_model_rows()
+            .iter()
+            .map(|row| row.provider)
+            .collect::<Vec<_>>(),
+        [Some(first), Some(second)]
+    );
+    picker.follow_provider(1);
+    assert_eq!(picker.provider_filter.as_deref(), Some(second.as_str()));
+    assert_eq!(picker.maker_filter, None);
+    assert_eq!(picker.model_row_count(), 2);
+    assert!(matches!(key(&mut picker, KeyCode::Left), ViewAction::None));
+    assert_eq!(picker.maker_filter, Some("moonshot"));
+    assert_eq!(picker.provider_filter, None);
+    assert_eq!(picker.resolved_provider(), Some(second));
+    assert_eq!(picker.resolved_model(), "kimi-k3");
+    assert!(matches!(key(&mut picker, KeyCode::Esc), ViewAction::None));
+    assert!(!picker.in_page());
+    assert_eq!(picker.view, ModelListView::Configured);
+    assert!(matches!(
+        key(&mut picker, KeyCode::Esc),
+        ViewAction::EmitAndClose(ViewEvent::ModelPickerDismissed { .. })
+    ));
+}
+
+#[test]
+fn maker_search_restores_a_sorted_search_and_esc_clears_local_search_first() {
+    let mut picker = test_picker();
+    picker.model_rows = vec![
+        offering(ProviderKind::Openai, "kimi-k3", "kimi", "2026-07-22"),
+        offering(ProviderKind::Anthropic, "kimi-k2", "kimi", ""),
+        offering(ProviderKind::Openai, "other", "qwen", ""),
+    ];
+    picker.update_query("Moonshot kimi".into());
+    assert_eq!(picker.model_row_count(), 2);
+    picker.sort_column(ModelSortColumn::Model);
+    let sort = picker.sort;
+    picker.follow_maker(1);
+    assert!(picker.query.is_empty());
+    assert!(picker.sort.is_none());
+    picker.update_query("k3".into());
+    assert_eq!(picker.model_row_count(), 1);
+    assert!(matches!(key(&mut picker, KeyCode::Esc), ViewAction::None));
+    assert_eq!(picker.maker_filter, Some("moonshot"));
+    assert_eq!(picker.model_row_count(), 2);
+    picker.follow_provider(0);
+    picker.models_root();
+    assert!(!picker.in_page());
+    assert!(picker.history.is_empty());
+    assert_eq!(picker.sort, sort);
+    assert_eq!(picker.query, "Moonshot kimi");
+    assert_eq!(picker.resolved_model(), "kimi-k3");
+}
+
+#[test]
+fn maker_filters_exclude_unverified_custom_rows_and_reset_stale_click_targets() {
+    let mut picker = test_picker();
+    picker.model_rows = vec![offering(ProviderKind::Openai, "kimi-k3", "kimi", "")];
+    picker.initial_model = "unknown".into();
+    picker.show_custom_model_row = true;
+    assert_eq!(picker.model_row_count(), 2);
+    picker.follow_maker(1);
+    assert!(!picker.in_page());
+    picker
+        .row_hitboxes
+        .get_mut()
+        .push((Rect::new(0, 0, 10, 1), Pane::Model, 1));
+    picker.follow_maker(0);
+    assert!(picker.row_hitboxes.borrow().is_empty());
+    assert_eq!(picker.model_row_count(), 1);
+    assert!(picker.custom_model_row().is_none());
+    picker.back_page();
+    assert_eq!(picker.model_row_count(), 2);
+}
+
+#[test]
+fn opening_the_full_catalog_never_duplicates_a_previously_unlisted_route() {
+    let mut picker = test_picker();
+    picker.model_rows = vec![
+        model_row(ProviderKind::Openai, false),
+        model_row(ProviderKind::Anthropic, true),
+    ];
+    picker.show_custom_model_row = true;
+    assert_eq!(picker.model_row_count(), 2);
+    let (model, identity) = picker.custom_model_row().unwrap();
+    assert_eq!(model, "model");
+    assert_eq!(identity.provider, ProviderKind::Openai);
+    picker.follow_provider(1);
+    assert_eq!(picker.model_row_count(), 1);
+    assert!(picker.custom_model_row().is_none());
+    picker.back_page();
+    assert_eq!(picker.resolved_provider(), Some(ProviderKind::Openai));
+    picker.show_view(ModelListView::Catalog);
+    assert_eq!(picker.model_row_count(), 2);
+    assert!(picker.custom_model_row().is_none());
+}

@@ -1318,6 +1318,7 @@ pub struct ChildJob {
     pub fork_context: bool,
     parking: Option<Arc<std::sync::atomic::AtomicBool>>,
     artifact: Arc<tokio::sync::Mutex<Option<SubAgentTranscriptArtifactWriter>>>,
+    running_transcript_published_at: std::sync::Mutex<Option<Instant>>,
     pub requests: std::sync::atomic::AtomicU32,
     logical_steps: std::sync::atomic::AtomicU32,
     initial_submission_assigned: std::sync::atomic::AtomicBool,
@@ -1331,6 +1332,11 @@ pub struct ChildJob {
 }
 
 const CHILD_TRANSCRIPT_WAIT: Duration = Duration::from_secs(120);
+
+/// Minimum spacing between running transcript-handle snapshots. The running
+/// handle is for inspection; rebuilding its bounded tail on every child message
+/// cost each step a serialization of up to the full transcript budget (#7902).
+const CHILD_RUNNING_TRANSCRIPT_PUBLISH_INTERVAL: Duration = Duration::from_secs(2);
 
 pub(crate) struct PreparedChildHistory {
     artifact: tokio::sync::OwnedMutexGuard<Option<SubAgentTranscriptArtifactWriter>>,
@@ -1373,6 +1379,7 @@ impl ChildJob {
             fork_context,
             parking,
             artifact: Arc::new(tokio::sync::Mutex::new(Some(artifact))),
+            running_transcript_published_at: std::sync::Mutex::new(None),
             requests: std::sync::atomic::AtomicU32::new(0),
             logical_steps: std::sync::atomic::AtomicU32::new(0),
             initial_submission_assigned: std::sync::atomic::AtomicBool::new(false),
@@ -1548,15 +1555,25 @@ impl ChildJob {
         })
         .await
         .map_err(|_| anyhow!("child transcript writer is still busy; checkpoint not advanced"))??;
-        let checkpoint = checkpoint_subagent_progress(
-            &self.authority.runtime,
+        let checkpoint = build_subagent_checkpoint(
             &self.authority.owner_agent_id,
             "Core child Session checkpoint",
             messages,
             steps,
             true,
-        )
-        .await;
+        );
+        let metadata = self
+            .running_transcript_due()
+            .then(|| checkpoint.without_messages(checkpoint.message_count));
+        self.authority
+            .runtime
+            .manager
+            .write()
+            .await
+            .update_checkpoint(&self.authority.owner_agent_id, checkpoint);
+        let Some(checkpoint) = metadata else {
+            return Ok(());
+        };
         let duration_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         insert_subagent_full_transcript_handle_with_metadata(
             &self.authority.runtime,
@@ -1604,13 +1621,56 @@ impl ChildJob {
     }
 
     pub async fn before_replace(&self, old: &[Message], new: &[Message]) -> Result<()> {
-        let mut artifact = self.artifact.lock().await;
-        if let Some(writer) = artifact.as_mut() {
-            writer.sync_messages(old, true)?;
-            writer.record_compaction(old, new)?;
-            writer.append_messages(&[], true)?;
+        let old = old.to_vec();
+        let new = new.to_vec();
+        self.persist_replacement(move |writer| {
+            writer.sync_messages(&old, true)?;
+            writer.record_compaction(&old, &new)
+        })
+        .await
+    }
+
+    pub(crate) async fn before_retract(&self, old: Arc<Vec<Message>>, keep: usize) -> Result<()> {
+        self.persist_replacement(move |writer| {
+            let retained = old
+                .get(..keep)
+                .ok_or_else(|| anyhow!("invalid child retraction index"))?;
+            writer.sync_messages(&old, true)?;
+            writer.record_compaction(&old, retained)
+        })
+        .await
+    }
+
+    async fn persist_replacement(
+        &self,
+        persist: impl FnOnce(&mut SubAgentTranscriptArtifactWriter) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let mut artifact = self.artifact.clone().lock_owned().await;
+        codewhale_runtime::runtime_control::owner_work(move || {
+            if let Some(writer) = artifact.as_mut() {
+                persist(writer)?;
+                writer.append_messages(&[], true)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Running transcript handles publish after the first message and then at
+    /// most once per interval; finish and cancel always publish the end state.
+    fn running_transcript_due(&self) -> bool {
+        let now = Instant::now();
+        let mut last = self
+            .running_transcript_published_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *last {
+            Some(at) if now.duration_since(at) < CHILD_RUNNING_TRANSCRIPT_PUBLISH_INTERVAL => false,
+            _ => {
+                *last = Some(now);
+                true
+            }
         }
-        Ok(())
     }
     pub(crate) fn stop_for_limit(&self, kind: AgentLimitKind) {
         let reason = match kind {
@@ -2234,7 +2294,6 @@ pub(super) async fn run_child_agent(
     parking: Option<Arc<std::sync::atomic::AtomicBool>>,
     input_rx: mpsc::UnboundedReceiver<SubAgentInput>,
 ) -> Result<SubAgentResult> {
-    let allow_mcp = !matches!(agent_type, FleetRole::Scout | FleetRole::Reviewer);
     let (runtime, attachment) = if runtime.cancel_token.is_cancelled() {
         (runtime.clone(), None)
     } else {
@@ -2242,7 +2301,7 @@ pub(super) async fn run_child_agent(
             runtime,
             &assignment,
             &agent_id,
-            allow_mcp,
+            &agent_type,
             allowed_tools.as_deref(),
         )
         .await?
@@ -2851,7 +2910,7 @@ async fn prepare_child_membership(
     runtime: &SubAgentRuntime,
     assignment: &SubAgentAssignment,
     agent_id: &str,
-    allow_mcp: bool,
+    role: &FleetRole,
     allowed_tools: Option<&[String]>,
 ) -> Result<(
     SubAgentRuntime,
@@ -2893,17 +2952,30 @@ async fn prepare_child_membership(
                 .context
                 .clone()
                 .with_plugin_registry(attachment.plugin_view());
-            if allow_mcp && let Some(parent_pool) = runtime.mcp_pool.as_ref() {
+            if !matches!(role, FleetRole::Scout | FleetRole::Reviewer)
+                && let Some(parent_pool) = runtime.mcp_pool.as_ref()
+            {
+                let profile = &runtime.worker_profile;
+                let scope = intersect_explicit_tool_scope(
+                    &profile.tools,
+                    allowed_tools.map(<[String]>::to_vec),
+                );
+                let grant = codewhale_agent_contract::worker_profile::ChildGrant::resolve(
+                    role,
+                    profile,
+                    scope,
+                    !runtime.would_exceed_depth(),
+                );
                 let mut pool = parent_pool
                     .lock()
                     .await
                     .fork_for_plugins(attachment.plugin_view())?
-                    .with_disallowed_tools(runtime.worker_profile.denied_tools.clone());
-                // Discover only this caller's allowed catalog through the
-                // existing Core connection factory before the child registry
-                // snapshots it. Optional connection failures retain Core's
-                // lazy retry behavior.
-                let only = pool.permitted_server_names_for_allowed_tools(allowed_tools);
+                    .with_disallowed_tools(profile.denied_tools.clone());
+                let only = if grant.network {
+                    pool.permitted_server_names_for_allowed_tools(grant.scope.as_deref())
+                } else {
+                    Some(Default::default())
+                };
                 for (name, error) in pool.connect_only(only.as_ref()).await {
                     tracing::warn!("child MCP server {name} unavailable: {error}");
                 }
@@ -3286,7 +3358,7 @@ mod owner_origin_tests {
         runtime.mcp_pool = Some(Arc::new(tokio::sync::Mutex::new(parent)));
         let assignment = SubAgentAssignment::new("fixture".into(), None);
         let (child, _attachment) =
-            prepare_child_membership(&runtime, &assignment, "fixture", true, None)
+            prepare_child_membership(&runtime, &assignment, "fixture", &FleetRole::Worker, None)
                 .await
                 .unwrap();
         let child = child.mcp_pool.unwrap();
@@ -3721,5 +3793,108 @@ mod owner_origin_tests {
             .unwrap();
         assert_eq!(result.status, SubAgentStatus::Completed);
         assert_eq!(result.result.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn running_transcript_handle_is_throttled_but_finish_publishes_the_end_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
+        let agent_id = {
+            manager
+                .write()
+                .await
+                .insert_test_running_agent("throttle-worker", tmp.path())
+        };
+        let mut runtime = super::super::tests::stub_runtime();
+        runtime.manager = manager.clone();
+        runtime.context = ToolContext::new(tmp.path().to_path_buf());
+        let handle_store = runtime.context.runtime.handle_store.clone();
+        let authority = ChildAuthority::capture(
+            runtime,
+            FleetRole::Worker,
+            agent_id.clone(),
+            "throttle-worker".into(),
+            None,
+        );
+        let job = ChildJob::admitted(
+            authority,
+            SubAgentAssignment::new("throttle".into(), None),
+            Instant::now(),
+            4,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        let lookup = VarHandle {
+            kind: "var_handle".to_string(),
+            session_id: format!("agent:{agent_id}"),
+            name: "full_transcript".to_string(),
+            type_name: String::new(),
+            length: 0,
+            repr_preview: String::new(),
+            sha256: String::new(),
+        };
+        let message = |role, text: &str| Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+        };
+        let first = vec![message(Role::User, "first")];
+        job.project(&first, 1).await.unwrap();
+        let payload = {
+            let store = handle_store.lock().await;
+            match &store.get(&lookup).expect("running handle").value {
+                crate::tools::handle::HandleValue::Json(payload) => payload.clone(),
+                _ => panic!("full transcript handle is JSON"),
+            }
+        };
+        assert_eq!(payload["status"], json!("running"));
+        assert_eq!(payload["message_count"], json!(1));
+
+        let second = vec![
+            message(Role::User, "first"),
+            message(Role::Assistant, "second"),
+        ];
+        job.project(&second, 2).await.unwrap();
+        let payload = {
+            let store = handle_store.lock().await;
+            match &store.get(&lookup).expect("running handle").value {
+                crate::tools::handle::HandleValue::Json(payload) => payload.clone(),
+                _ => panic!("full transcript handle is JSON"),
+            }
+        };
+        assert_eq!(
+            payload["message_count"],
+            json!(1),
+            "the running handle is not rebuilt on every child message"
+        );
+
+        let result = job
+            .finish_projected(
+                &second,
+                2,
+                SubAgentStatus::Completed,
+                Some("done".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, SubAgentStatus::Completed);
+        let payload = {
+            let store = handle_store.lock().await;
+            match &store.get(&lookup).expect("terminal handle").value {
+                crate::tools::handle::HandleValue::Json(payload) => payload.clone(),
+                _ => panic!("full transcript handle is JSON"),
+            }
+        };
+        assert_eq!(payload["status"], json!("completed"));
+        assert_eq!(
+            payload["message_count"],
+            json!(2),
+            "finish always publishes the end state"
+        );
     }
 }

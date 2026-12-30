@@ -49,6 +49,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[Bleach4Ever](https://github.com/Bleach4Ever)** — skipped a keyboard probe after Sixel timeouts and fixed YAML quoting in the feedback skill ([#8004](https://github.com/codewhale-hq/Codewhale/pull/8004), [#8006](https://github.com/codewhale-hq/Codewhale/pull/8006)).
 - **[chronostrophe](https://github.com/chronostrophe)** — reduced repeated schema processing and plugin state reads for MCP ([#8013](https://github.com/codewhale-hq/Codewhale/pull/8013)).
 - **[Cowboy9110](https://github.com/Cowboy9110)** — made long Fleet Board lines readable in full ([#8040](https://github.com/codewhale-hq/Codewhale/pull/8040)).
+- **[EvanProgramming](https://github.com/EvanProgramming)** — protected existing server settings in both MCP add commands ([#7997](https://github.com/codewhale-hq/Codewhale/pull/7997)).
 - **[fireheartjerry](https://github.com/fireheartjerry)** — fixed quoted keys in named Fleet files ([#8036](https://github.com/codewhale-hq/Codewhale/pull/8036)).
 - **[gaord](https://github.com/gaord)** — added session role discovery and management to the Runtime API ([#8017](https://github.com/codewhale-hq/Codewhale/pull/8017)).
 - **[ilyazub](https://github.com/ilyazub)** — added SerpApi as an optional Google search backend ([#8025](https://github.com/codewhale-hq/Codewhale/pull/8025)).

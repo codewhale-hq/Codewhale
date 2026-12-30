@@ -166,22 +166,24 @@ pub(crate) fn apply_alt_4_shortcut(app: &mut App, _modifiers: KeyModifiers) {
 }
 
 pub(crate) fn apply_alt_0_shortcut(app: &mut App, modifiers: KeyModifiers) {
-    // Ctrl+Alt+0 toggles the rail off and back to the default bottom
-    // placement. Plain Alt+0 is unbound: it used to select the retired
-    // auto-collapse mode.
     if modifiers.contains(KeyModifiers::CONTROL) {
-        if app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Off {
-            app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-            app.show_command_result(
-                "Workbar: bottom placement".to_string(),
-                StatusToastLevel::Info,
-            );
-        } else {
-            app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Off;
-            app.show_command_result("Workbar is off".to_string(), StatusToastLevel::Info);
-        }
-        app.needs_redraw = true;
+        toggle_workbar(app);
     }
+}
+
+pub(crate) fn toggle_workbar(app: &mut App) {
+    use crate::tui::work_surface::WorkSurfacePlacement;
+    app.work_surface.placement = if app.work_surface.placement == WorkSurfacePlacement::Off {
+        WorkSurfacePlacement::default()
+    } else {
+        crate::tui::work_surface::release_focus(app);
+        let message = app
+            .tr(codewhale_localization::MessageId::OneSeaBarOff)
+            .replace("{command}", "/workbar top");
+        app.show_command_result(message, StatusToastLevel::Info);
+        WorkSurfacePlacement::Off
+    };
+    app.needs_redraw = true;
 }
 
 pub(crate) fn apply_picker_session_rename_to_active_app(
@@ -1718,6 +1720,7 @@ async fn apply_command_result_inner(
             result.action,
             Some(AppAction::OpenCommandReview { .. } | AppAction::ConversationUndo { .. })
         )
+        && (result.is_error || !matches!(result.action, Some(AppAction::CompactContext { .. })))
     {
         let cell = crate::tui::history::command_result_cell(msg, result.is_error);
         app.add_message(cell);
@@ -3833,10 +3836,7 @@ pub(crate) async fn apply_approval_decision(
         ReviewDecision::Abort => {
             engine_handle.cancel();
             mark_active_turn_cancelled_locally(app);
-            app.show_command_result(
-                parent_stop_status(app, "Request cancelled"),
-                StatusToastLevel::Warning,
-            );
+            app.show_turn_cancellation(StatusToastKind::CommandReceipt);
             return false;
         }
         ReviewDecision::Approved | ReviewDecision::ApprovedForSession => {

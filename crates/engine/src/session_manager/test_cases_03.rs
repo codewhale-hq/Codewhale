@@ -551,6 +551,85 @@
     }
 
     #[test]
+    fn checkpoint_promotion_runs_the_import_archive_once() {
+        let tmp = tempdir().expect("tempdir");
+        let manager = SessionManager::new(tmp.path().join("sessions")).expect("new");
+        let mut session = create_saved_session(
+            &[make_test_message("user", "archive before checkpoint promotion")],
+            "test-model",
+            tmp.path(),
+            0,
+            None,
+        );
+        let plan = crate::tools::plan::PlanSnapshot {
+            items: vec![crate::tools::plan::PlanItemArg {
+                step: "Import".to_string(),
+                status: crate::tools::plan::StepStatus::Pending,
+            }],
+            ..crate::tools::plan::PlanSnapshot::default()
+        };
+        let todos = crate::tools::todo::TodoListSnapshot::default();
+        session.work_state = Some(SessionWorkState {
+            graph: None,
+            todos: todos.clone(),
+            plan: plan.clone(),
+        });
+        let path = manager.save_session(&session).expect("save legacy session");
+        let legacy_bytes = fs::read(&path).expect("read legacy bytes");
+        let archive = manager
+            .sessions_dir
+            .join(WORK_GRAPH_IMPORT_ARCHIVE_DIR)
+            .join(path.file_name().expect("session filename"));
+
+        let graph = crate::work_graph::import_legacy(&session.metadata.id, &plan, &todos)
+            .expect("import graph");
+        let mut checkpoint = session.clone();
+        checkpoint.work_state = Some(SessionWorkState {
+            graph: Some(graph),
+            todos,
+            plan,
+        });
+        checkpoint.metadata.updated_at =
+            session.metadata.updated_at + chrono::Duration::seconds(5);
+        manager
+            .save_checkpoint(&checkpoint)
+            .expect("save crash checkpoint");
+        assert!(
+            !archive.exists(),
+            "a graph-bearing checkpoint must not copy the session before it is promoted"
+        );
+
+        manager
+            .promote_interrupted_checkpoint(&session.metadata.id, None)
+            .expect("promote checkpoint");
+        assert_eq!(
+            fs::read(&archive).expect("archive exists after promotion"),
+            legacy_bytes,
+            "promotion archives the pre-import session before its single overwrite"
+        );
+        let promoted: SavedSession =
+            serde_json::from_slice(&fs::read(&path).expect("read promoted session"))
+                .expect("parse promoted session");
+        assert!(
+            promoted
+                .work_state
+                .as_ref()
+                .and_then(|state| state.graph.as_ref())
+                .is_some(),
+            "promotion publishes the graph-bearing checkpoint"
+        );
+
+        manager
+            .save_session(&promoted)
+            .expect("later graph write");
+        assert_eq!(
+            fs::read(&archive).expect("archive still exists"),
+            legacy_bytes,
+            "later graph writes must not replace the pre-import receipt"
+        );
+    }
+
+    #[test]
     fn checkpoints_are_independent_per_session() {
         let tmp = tempdir().expect("tempdir");
         let manager = SessionManager::new(tmp.path().join("sessions")).expect("new");

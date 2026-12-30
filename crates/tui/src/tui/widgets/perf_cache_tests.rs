@@ -197,3 +197,116 @@ fn streaming_thinking_append_at_bumps_target_non_active_entry_and_live_overlay_k
     crate::tui::views::ModalView::render(&overlay, Rect::new(0, 0, 60, 20), &mut buf);
     assert_eq!(buf, settled);
 }
+
+#[test]
+fn long_transcript_scrolls_back_to_first_turn_after_command_output_expires() {
+    use crate::tui::app::ToolDetailRecord;
+
+    let mut app = test_app();
+    app.calm_mode = true;
+    app.add_message(HistoryCell::User {
+        content: "First question".into(),
+    });
+    let command = |status| {
+        let mut cell = exec_cell("cargo test", status);
+        let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut cell else {
+            unreachable!()
+        };
+        exec.output = Some("many lines of output".repeat(2048));
+        cell
+    };
+    app.add_message(command(ToolStatus::Success));
+    app.tool_details_by_cell.insert(
+        1,
+        ToolDetailRecord {
+            tool_id: "original".into(),
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": "cargo test"}),
+            output: Some("detailed output".repeat(2048)),
+        },
+    );
+    app.add_message(HistoryCell::Answer {
+        content: "My first choice".into(),
+    });
+    app.add_message(HistoryCell::Assistant {
+        content: "First reply".into(),
+        streaming: false,
+    });
+    app.add_message(command(ToolStatus::Failed));
+    app.add_message(command(ToolStatus::Running));
+    app.extend_history((0..5_001).map(|index| HistoryCell::User {
+        content: format!("Later question {index}"),
+    }));
+    app.push_history_cell(command(ToolStatus::Success));
+    app.add_message(HistoryCell::Assistant {
+        content: "Last reply".into(),
+        streaming: false,
+    });
+
+    let area = Rect::new(0, 0, 80, 24);
+    let render = |app: &mut App| {
+        let mut buf = Buffer::empty(area);
+        ChatWidget::new(app, area).render(area, &mut buf);
+        buffer_text(&buf, area)
+    };
+    let tail = render(&mut app);
+    assert!(tail.contains("Last reply"), "{tail}");
+    assert!(app.viewport.last_transcript_total > 5_000);
+    app.scroll_up(app.viewport.last_transcript_total);
+    let start = render(&mut app);
+    for words in ["First question", "My first choice", "First reply"] {
+        assert!(start.contains(words), "missing {words}: {start}");
+    }
+    assert_eq!(app.viewport.last_transcript_top, 0);
+    assert!(app.folded_turn_at(1).is_some());
+    let narrow = Rect::new(0, 0, 52, 20);
+    let mut resized = Buffer::empty(narrow);
+    ChatWidget::new(&mut app, narrow).render(narrow, &mut resized);
+    let text = buffer_text(&resized, narrow);
+    assert!(
+        text.contains("First question") && text.contains("First reply"),
+        "{text}"
+    );
+    app.scroll_to_bottom();
+    assert!(render(&mut app).contains("Last reply"));
+    let detail = &app.tool_details_by_cell[&1];
+    assert_eq!(detail.input["command"], "cargo test");
+    assert!(detail.output.is_none());
+    let HistoryCell::Tool(ToolCell::Exec(first)) = &app.history[1] else {
+        panic!("lost command")
+    };
+    assert_eq!(first.command, "cargo test");
+    assert!(first.output.is_none() && first.live_output.is_none());
+    for index in [4, 5, app.history.len() - 2] {
+        assert!(
+            matches!(&app.history[index], HistoryCell::Tool(ToolCell::Exec(exec)) if exec.output.is_some())
+        );
+    }
+}
+
+#[test]
+fn inspector_releases_success_before_older_failure() {
+    use crate::tui::app::ToolDetailRecord;
+    let mut app = test_app();
+    for index in 0..129 {
+        let status = if index == 0 {
+            ToolStatus::Failed
+        } else {
+            ToolStatus::Success
+        };
+        app.push_history_cell(exec_cell("cargo test", status));
+        app.tool_details_by_cell.insert(
+            index,
+            ToolDetailRecord {
+                tool_id: index.to_string(),
+                tool_name: "Bash".into(),
+                input: serde_json::Value::Null,
+                output: Some("x".repeat(64 * 1024)),
+            },
+        );
+    }
+    crate::tui::tool_routing::release_oldest_tool_detail_outputs(&mut app);
+    assert!(app.tool_details_by_cell[&0].output.is_some());
+    assert!(app.tool_details_by_cell[&1].output.is_none());
+    assert!(app.tool_details_by_cell[&128].output.is_some());
+}

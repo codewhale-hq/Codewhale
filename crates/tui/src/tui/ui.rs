@@ -179,7 +179,7 @@ use codewhale_app_server::exec_agent::summarize_tool_output;
 // import the ui-internal entry points used from this file's own body.
 pub(crate) use self::activity_detail::{
     append_transcript_context_menu_entries, completed_assistant_answer_text,
-    copy_cell_to_clipboard, open_details_pager_for_cell, open_focused_cell_pager,
+    copy_cell_to_clipboard, open_details_pager_for_cell, open_focused_cell_pager, open_folded_row,
     read_message_text, turn_handoff_markdown,
 };
 use self::activity_detail::{
@@ -1264,10 +1264,7 @@ pub(crate) fn escape_cancel_request(
         mark_active_turn_cancelled_locally(app);
         current_streaming_text.clear();
         stream_display_clock.reset();
-        app.show_command_result(
-            parent_stop_status(app, "Request cancelled"),
-            StatusToastLevel::Warning,
-        );
+        app.show_turn_cancellation(StatusToastKind::CommandReceipt);
         false
     }
 }

@@ -1,3 +1,4 @@
+mod history;
 mod project;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -22,7 +23,6 @@ use super::{
 use crate::tui::app::LiveFleetBoardState;
 use codewhale_command_contract::fleet_lane::{FleetReview, FleetReviewKind};
 use codewhale_engine::fleet::ledger::FleetLedger;
-use codewhale_engine::runtime_threads::{RuntimeThreadStore, manager::RuntimeThreadManagerConfig};
 use codewhale_engine::tools::subagent::{
     FleetBoardMemberCursor, FleetBoardMemberState, FleetBoardPost, FleetBoardPostKind,
     board::normalize_member_key,
@@ -76,49 +76,6 @@ enum MissionResult {
 enum MissionRow {
     Mission(usize),
     Task(usize),
-}
-
-fn board(workspace: &Path, run_id: &str) -> anyhow::Result<String> {
-    let runtime_dir = RuntimeThreadManagerConfig::from_task_data_dir(
-        codewhale_engine::task_manager::default_tasks_dir(),
-    )
-    .data_dir;
-    let Some(store) = RuntimeThreadStore::open_read_only(runtime_dir)? else {
-        return Ok("No messages in this mission.".into());
-    };
-    let rows = store.recent_mission_mail(workspace, run_id, 50)?;
-    if rows.is_empty() {
-        return Ok("No messages in this mission.".into());
-    }
-    Ok(rows
-        .into_iter()
-        .map(format_mission_mail_row)
-        .collect::<Vec<_>>()
-        .join("\n\n"))
-}
-
-fn format_mission_mail_row(row: codewhale_protocol::agent_mail::MissionMailEvent) -> String {
-    let mail = row.envelope;
-    let summary: String = mail
-        .summary
-        .chars()
-        .filter(|ch| *ch == '\n' || !ch.is_control())
-        .collect();
-    let relationship = if let Some(request) = &mail.in_reply_to {
-        format!("\n{} ↳ {}", mail.sender.identity, request)
-    } else if mail.reply_expires_at.is_some() {
-        format!("\n{}", mail.message_id)
-    } else {
-        String::new()
-    };
-    format!(
-        "{} · {} · {:?}{}\n{}",
-        row.sequence,
-        label(&mail.sender.display_label),
-        mail.status,
-        relationship,
-        summary
-    )
 }
 
 fn label(text: &str) -> String {
@@ -245,9 +202,13 @@ pub(crate) struct FleetMissionsView {
     selected: usize,
     task: Option<usize>,
     hitboxes: RefCell<Vec<(Rect, MissionRow)>>,
+    tab_hitboxes: RefCell<Vec<(Rect, FleetBoardTab)>>,
+    board_post_hitboxes: RefCell<Vec<(Rect, u64)>>,
+    project_body: std::cell::Cell<Option<(u16, usize)>>,
     pinned: Option<String>,
     polling: Option<(Instant, Instant)>,
     pending: Option<oneshot::Receiver<anyhow::Result<Vec<Mission>>>>,
+    history: Option<Box<history::History>>,
     pending_board: Option<(String, oneshot::Receiver<anyhow::Result<MissionResult>>)>,
     error: Option<String>,
 }
@@ -290,11 +251,15 @@ impl FleetMissionsView {
             selected: 0,
             task: None,
             hitboxes: RefCell::default(),
+            tab_hitboxes: RefCell::default(),
+            board_post_hitboxes: RefCell::default(),
+            project_body: std::cell::Cell::new(None),
             polling: pinned
                 .as_ref()
                 .map(|_| (Instant::now(), Instant::now() + Duration::from_secs(60))),
             pinned,
             pending: None,
+            history: None,
             pending_board: None,
             error: None,
         };
@@ -497,35 +462,35 @@ impl FleetMissionsView {
     }
 
     fn open_board(&mut self) {
-        if self.pending_board.is_some() {
-            return;
+        if self.pending_board.is_none()
+            && let Some(mission) = self.missions.get(self.selected)
+        {
+            self.history = Some(Box::new(history::History::open(
+                &self.workspace,
+                mission,
+                self.locale,
+            )));
         }
-        let Some(mission) = self.missions.get(self.selected) else {
-            return;
-        };
-        let workspace = self.workspace.clone();
-        let run_id = mission.id.clone();
-        let (send, receive) = oneshot::channel();
-        tokio::task::spawn_blocking(move || {
-            let _ = send.send(board(&workspace, &run_id).map(MissionResult::Text));
-        });
-        self.pending_board = Some((format!("{} · Board", mission.name), receive));
     }
 
-    fn render_tab_bar(&self) -> Line<'static> {
-        let tabs = [
-            (FleetBoardTab::Overview, "1 Overview"),
+    fn tab_titles(&self) -> Vec<(FleetBoardTab, String)> {
+        vec![
+            (FleetBoardTab::Overview, "1 Overview".to_string()),
             (
                 FleetBoardTab::Board,
                 if self.live_board.posts.is_empty() {
-                    "2 Board"
+                    "2 Board".to_string()
                 } else {
-                    "2 Board ●"
+                    "2 Board ●".to_string()
                 },
             ),
-            (FleetBoardTab::Missions, "3 Missions"),
-            (FleetBoardTab::Project, "4 Project"),
-        ];
+            (FleetBoardTab::Missions, "3 Missions".to_string()),
+            (FleetBoardTab::Project, "4 Project".to_string()),
+        ]
+    }
+
+    fn render_tab_bar(&self) -> Line<'static> {
+        let tabs = self.tab_titles();
         let mut spans = Vec::new();
         for (idx, (tab, title)) in tabs.into_iter().enumerate() {
             if idx > 0 {
@@ -540,7 +505,7 @@ impl FleetMissionsView {
                 ));
             } else {
                 spans.push(Span::styled(
-                    title.to_string(),
+                    title,
                     Style::default().fg(palette::TEXT_MUTED),
                 ));
             }
@@ -734,19 +699,9 @@ impl FleetMissionsView {
         Line::from(spans)
     }
 
-    fn render_board_lines(&self) -> Vec<Line<'static>> {
+    fn render_board_blocks(&self) -> Vec<(u64, Vec<Line<'static>>)> {
         let posts = self.filtered_posts();
-        if posts.is_empty() {
-            return vec![Line::styled(
-                if self.board_filter.is_some() {
-                    "No board messages match this filter. Press f to cycle filters."
-                } else {
-                    "No messages on the live Fleet board yet."
-                },
-                Style::default().fg(palette::TEXT_MUTED),
-            )];
-        }
-        let mut lines = Vec::new();
+        let mut blocks = Vec::new();
         for post in posts {
             let kind_color = match post.kind {
                 FleetBoardPostKind::Brief => palette::WHALE_ACTION,
@@ -785,16 +740,32 @@ impl FleetMissionsView {
                     Style::default().fg(palette::WHALE_ACTION),
                 ));
             }
-            lines.push(Line::from(header));
+            let mut block = vec![Line::from(header)];
             for body_line in post.body.lines() {
-                lines.push(Line::styled(
+                block.push(Line::styled(
                     format!("  {}", board_text(body_line)),
                     Style::default().fg(palette::TEXT_PRIMARY),
                 ));
             }
-            lines.push(Line::from(""));
+            block.push(Line::from(""));
+            blocks.push((post.seq, block));
         }
-        lines
+        blocks
+    }
+
+    fn render_board_lines(&self) -> Vec<Line<'static>> {
+        let blocks = self.render_board_blocks();
+        if blocks.is_empty() {
+            return vec![Line::styled(
+                if self.board_filter.is_some() {
+                    "No board messages match this filter. Press f to cycle filters."
+                } else {
+                    "No messages on the live Fleet board yet."
+                },
+                Style::default().fg(palette::TEXT_MUTED),
+            )];
+        }
+        blocks.into_iter().flat_map(|(_, lines)| lines).collect()
     }
 }
 
@@ -807,9 +778,16 @@ impl ModalView for FleetMissionsView {
         self
     }
 
+    fn input_context_id(&self) -> usize {
+        usize::from(self.history.is_some())
+    }
+
     fn set_locale(&mut self, locale: Locale) {
         if self.locale != locale {
             self.locale = locale;
+            if let Some(history) = &mut self.history {
+                history.set_locale(locale);
+            }
             self.pending = None;
             self.refresh();
         }
@@ -821,6 +799,15 @@ impl ModalView for FleetMissionsView {
                 && matches!(key.code, KeyCode::Char('c') | KeyCode::Enter))
         {
             return ViewAction::None;
+        }
+        if let Some(history) = &mut self.history {
+            return match history.handle_key(key) {
+                ViewAction::Close => {
+                    self.history = None;
+                    ViewAction::Redraw
+                }
+                action => action,
+            };
         }
         if self.tab == FleetBoardTab::Project
             && let Some(action) = self.project.handle(key, &self.workspace)
@@ -991,48 +978,150 @@ impl ModalView for FleetMissionsView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        self.history
+            .as_mut()
+            .is_some_and(|history| history.pager.handle_paste(text))
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
-        if self.tab != FleetBoardTab::Missions || self.pending_board.is_some() {
+        if let Some(history) = &mut self.history {
+            return history.pager.handle_mouse(mouse);
+        }
+        let position = ratatui::layout::Position::new(mouse.column, mouse.row);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(tab) = self
+                .tab_hitboxes
+                .borrow()
+                .iter()
+                .find_map(|(rect, tab)| rect.contains(position).then_some(*tab))
+        {
+            if tab != self.tab {
+                self.change_tab(tab);
+                return ViewAction::Redraw;
+            }
             return ViewAction::None;
         }
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-                let row = self
-                    .hitboxes
-                    .borrow()
-                    .iter()
-                    .find_map(|(rect, row)| rect.contains(position).then_some(*row));
-                match row {
-                    Some(MissionRow::Mission(idx)) if idx < self.missions.len() => {
-                        self.selected = idx;
-                        self.task = None;
-                    }
-                    Some(MissionRow::Task(idx))
-                        if self
-                            .missions
-                            .get(self.selected)
-                            .is_some_and(|mission| idx < mission.tasks.len()) =>
-                    {
-                        self.task = Some(idx);
-                    }
-                    _ => return ViewAction::None,
+        match self.tab {
+            FleetBoardTab::Board => match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let seq = self
+                        .board_post_hitboxes
+                        .borrow()
+                        .iter()
+                        .find_map(|(rect, seq)| rect.contains(position).then_some(*seq));
+                    let Some(post) = seq
+                        .and_then(|seq| self.live_board.posts.iter().find(|post| post.seq == seq))
+                    else {
+                        return ViewAction::None;
+                    };
+                    let content = post
+                        .body
+                        .lines()
+                        .map(board_text)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ViewAction::Emit(ViewEvent::OpenTextPager {
+                        title: format!("Board post #{} @{}", post.seq, label(&post.author)),
+                        content,
+                    })
                 }
-                ViewAction::Redraw
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    self.move_on_board(if mouse.kind == MouseEventKind::ScrollUp {
+                        -1
+                    } else {
+                        1
+                    });
+                    ViewAction::Redraw
+                }
+                _ => ViewAction::None,
+            },
+            FleetBoardTab::Project => match mouse.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let delta = if mouse.kind == MouseEventKind::ScrollUp {
+                        -1
+                    } else {
+                        1
+                    };
+                    if self.project.move_selection(delta) {
+                        ViewAction::Redraw
+                    } else {
+                        ViewAction::None
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let Some((body_y, height)) = self.project_body.get() else {
+                        return ViewAction::None;
+                    };
+                    if mouse.row < body_y {
+                        return ViewAction::None;
+                    }
+                    let row = usize::from(mouse.row - body_y);
+                    if self.project.select_row(row, height) {
+                        ViewAction::Redraw
+                    } else {
+                        ViewAction::None
+                    }
+                }
+                _ => ViewAction::None,
+            },
+            FleetBoardTab::Overview => match mouse.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let code = if mouse.kind == MouseEventKind::ScrollUp {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
+                    };
+                    self.handle_key(KeyEvent::new(code, mouse.modifiers))
+                }
+                _ => ViewAction::None,
+            },
+            FleetBoardTab::Missions => {
+                if self.pending_board.is_some() {
+                    return ViewAction::None;
+                }
+                match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        let row = self
+                            .hitboxes
+                            .borrow()
+                            .iter()
+                            .find_map(|(rect, row)| rect.contains(position).then_some(*row));
+                        match row {
+                            Some(MissionRow::Mission(idx)) if idx < self.missions.len() => {
+                                self.selected = idx;
+                                self.task = None;
+                            }
+                            Some(MissionRow::Task(idx))
+                                if self
+                                    .missions
+                                    .get(self.selected)
+                                    .is_some_and(|mission| idx < mission.tasks.len()) =>
+                            {
+                                self.task = Some(idx);
+                            }
+                            _ => return ViewAction::None,
+                        }
+                        ViewAction::Redraw
+                    }
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                        let code = if mouse.kind == MouseEventKind::ScrollUp {
+                            KeyCode::Up
+                        } else {
+                            KeyCode::Down
+                        };
+                        self.handle_key(KeyEvent::new(code, mouse.modifiers))
+                    }
+                    _ => ViewAction::None,
+                }
             }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let code = if mouse.kind == MouseEventKind::ScrollUp {
-                    KeyCode::Up
-                } else {
-                    KeyCode::Down
-                };
-                self.handle_key(KeyEvent::new(code, mouse.modifiers))
-            }
-            _ => ViewAction::None,
         }
     }
 
     fn tick(&mut self) -> ViewAction {
+        if let Some(history) = &mut self.history {
+            return history.tick();
+        }
         if self.project.poll() {
             return ViewAction::Redraw;
         }
@@ -1117,6 +1206,12 @@ impl ModalView for FleetMissionsView {
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
         self.hitboxes.borrow_mut().clear();
+        self.tab_hitboxes.borrow_mut().clear();
+        self.board_post_hitboxes.borrow_mut().clear();
+        self.project_body.set(None);
+        if let Some(history) = &self.history {
+            return history.pager.render(area, buf);
+        }
         let popup = centered_modal_area(area, 98, 26, 44, 11);
         let (inner, _) = render_rounded_modal(
             area,
@@ -1223,6 +1318,27 @@ impl ModalView for FleetMissionsView {
             width: content.width,
             height: 1,
         };
+        {
+            let mut x = tab_area.x;
+            let mut hitboxes = self.tab_hitboxes.borrow_mut();
+            for (idx, (tab, title)) in self.tab_titles().into_iter().enumerate() {
+                if idx > 0 {
+                    x = x.saturating_add(2);
+                }
+                let width = u16::try_from(title.chars().count()).unwrap_or(u16::MAX)
+                    + if tab == self.tab { 2 } else { 0 };
+                hitboxes.push((
+                    Rect {
+                        x,
+                        y: tab_area.y,
+                        width,
+                        height: 1,
+                    },
+                    tab,
+                ));
+                x = x.saturating_add(width);
+            }
+        }
         Paragraph::new(vec![self.render_tab_bar()]).render(tab_area, buf);
 
         if content.height <= 2 {
@@ -1238,18 +1354,56 @@ impl ModalView for FleetMissionsView {
         let lines: Vec<Line<'_>> = match self.tab {
             FleetBoardTab::Overview => self.render_overview_lines(body_area.height.into()),
             FleetBoardTab::Board => {
-                let board = Paragraph::new(self.render_board_lines()).wrap(Wrap { trim: false });
+                let blocks = self.render_board_blocks();
+                let mut lines = Vec::new();
+                for (_, block) in &blocks {
+                    lines.extend(block.iter().cloned());
+                }
+                let board = Paragraph::new(lines).wrap(Wrap { trim: false });
+                let width = body_area.width.max(1);
                 let max_scroll = board
-                    .line_count(body_area.width.max(1))
+                    .line_count(width)
                     .saturating_sub(usize::from(body_area.height));
                 self.board_max.set(max_scroll);
                 let offset = self.board_scroll.unwrap_or(max_scroll).min(max_scroll);
+                // Record each post's wrapped screen rect so a click opens the
+                // post it landed on.
+                let body_height = usize::from(body_area.height);
+                let mut cursor = 0usize;
+                let mut hitboxes = self.board_post_hitboxes.borrow_mut();
+                for (seq, block) in &blocks {
+                    let height = Paragraph::new(block.clone())
+                        .wrap(Wrap { trim: false })
+                        .line_count(width)
+                        .max(1);
+                    let start = cursor;
+                    let end = cursor.saturating_add(height);
+                    cursor = end;
+                    let visible_start = start.max(offset);
+                    let visible_end = end.min(offset.saturating_add(body_height));
+                    if visible_start < visible_end {
+                        hitboxes.push((
+                            Rect {
+                                x: body_area.x,
+                                y: body_area.y.saturating_add(
+                                    u16::try_from(visible_start - offset).unwrap_or(u16::MAX),
+                                ),
+                                width: body_area.width,
+                                height: u16::try_from(visible_end - visible_start)
+                                    .unwrap_or(u16::MAX),
+                            },
+                            *seq,
+                        ));
+                    }
+                }
                 board
                     .scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0))
                     .render(body_area, buf);
                 return;
             }
             FleetBoardTab::Project => {
+                self.project_body
+                    .set(Some((body_area.y, usize::from(body_area.height))));
                 Paragraph::new(self.project.lines(body_area.height.into())).render(body_area, buf);
                 return;
             }
@@ -1363,48 +1517,6 @@ mod tests {
     use super::*;
     use codewhale_engine::tools::subagent::{FleetPlan, FleetPlanGoal, FleetPlanThread};
     use crossterm::event::KeyModifiers;
-
-    #[test]
-    fn mission_mail_review_links_request_and_attributed_reply() {
-        use codewhale_protocol::agent_mail::{AgentMailMessageId, MissionMailEvent};
-        let address = |thread: &str| {
-            serde_json::json!({
-                "owner_id": "owner", "workspace_id": "workspace", "thread_id": thread,
-                "thread_only": true,
-            })
-        };
-        let mut row: MissionMailEvent = serde_json::from_value(serde_json::json!({
-            "sequence": 1,
-            "envelope": {
-                "message_id": "mail_request", "source": address("coordinator"),
-                "destination": address("reviewer"),
-                "sender": {"identity": "coordinator", "display_label": "Coordinator"},
-                "summary": "Review the patch", "delivery_mode": "queue_only",
-                "trigger_turn": false, "hop_count": 0, "status": "queued",
-                "created_at": "2026-12-01T00:00:00Z"
-            }
-        }))
-        .unwrap();
-        assert_eq!(
-            format_mission_mail_row(row.clone()),
-            "1 · Coordinator · Queued\nReview the patch"
-        );
-        row.envelope.reply_expires_at = Some(chrono::Utc::now());
-        assert!(format_mission_mail_row(row.clone()).contains("\nmail_request\n"));
-        row.sequence = 2;
-        let request_id = row.envelope.message_id.clone();
-        row.envelope.message_id = AgentMailMessageId::new();
-        row.envelope.reply_expires_at = None;
-        row.envelope.in_reply_to = Some(request_id);
-        std::mem::swap(&mut row.envelope.source, &mut row.envelope.destination);
-        row.envelope.sender.identity = "reviewer".into();
-        row.envelope.sender.display_label = "Reviewer".into();
-        row.envelope.summary = "The failing case is covered".into();
-        assert_eq!(
-            format_mission_mail_row(row),
-            "2 · Reviewer · Queued\nreviewer ↳ mail_request\nThe failing case is covered"
-        );
-    }
 
     #[tokio::test]
     async fn mission_outputs_follow_the_current_lease_and_keep_the_retry_session() {
@@ -1561,6 +1673,94 @@ mod tests {
         assert_eq!(view.focused().unwrap().id, "0");
         view.handle_key(key(KeyCode::Char('s')));
         assert!(view.pending_board.is_none());
+    }
+
+    #[tokio::test]
+    async fn fleet_tabs_posts_and_wheel_respond_to_mouse_on_every_tab() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut board = LiveFleetBoardState::default();
+        for seq in 1..=6u64 {
+            board.apply_post(FleetBoardPost {
+                seq,
+                author: "worker".into(),
+                mentions: vec![],
+                channel: None,
+                body: format!("post {seq} line one\nline two\nline three\nline four"),
+                kind: FleetBoardPostKind::Message,
+                created_at_ms: seq,
+            });
+        }
+        let mut view = FleetMissionsView::new(workspace.path().to_owned(), Locale::En, board, true);
+        view.pending = None;
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let tab_rect = |view: &FleetMissionsView, wanted: FleetBoardTab| {
+            view.tab_hitboxes
+                .borrow()
+                .iter()
+                .find_map(|(rect, tab)| (*tab == wanted).then_some(*rect))
+                .unwrap_or_else(|| panic!("missing hitbox for {wanted:?}"))
+        };
+        let click = |rect: Rect| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let board_tab = tab_rect(&view, FleetBoardTab::Board);
+        assert!(matches!(
+            view.handle_mouse(click(board_tab)),
+            ViewAction::Redraw
+        ));
+        assert_eq!(view.tab, FleetBoardTab::Board);
+        view.render(area, &mut buf);
+        let (post_rect, seq) = view
+            .board_post_hitboxes
+            .borrow()
+            .first()
+            .copied()
+            .expect("visible board post hitbox");
+        let action = view.handle_mouse(click(Rect {
+            x: post_rect.x + 1,
+            y: post_rect.y,
+            ..post_rect
+        }));
+        let ViewAction::Emit(ViewEvent::OpenTextPager { title, content }) = action else {
+            panic!("clicking a board post must open it, got {action:?}");
+        };
+        assert!(title.contains(&format!("#{seq}")), "{title}");
+        assert!(
+            content.contains(&format!("post {seq} line one")),
+            "{content}"
+        );
+        assert!(!content.contains('\u{1b}'), "{content}");
+
+        // Wheel scrolls the Board instead of being dropped.
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: post_rect.x + 1,
+            row: post_rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(matches!(view.handle_mouse(wheel), ViewAction::Redraw));
+        assert!(
+            view.board_scroll.is_some(),
+            "wheel moved the board viewport"
+        );
+
+        let project_tab = tab_rect(&view, FleetBoardTab::Project);
+        assert!(matches!(
+            view.handle_mouse(click(project_tab)),
+            ViewAction::Redraw
+        ));
+        assert_eq!(view.tab, FleetBoardTab::Project);
+        view.render(area, &mut buf);
+        // The project body records its origin for entry clicks; wheel moves a
+        // selection once entries exist.
+        let body = view.project_body.get().expect("project body origin");
+        assert!(body.1 > 0);
     }
 
     #[tokio::test]

@@ -21,8 +21,8 @@
 //!     - 7-day default retention (`session_manager` prunes at session
 //!       start via [`prune::prune_older_than`]).
 //!     - `gc.auto = 0` on the side repo (we don't want background gcs
-//!       firing mid-turn) plus an explicit `git gc --prune=now` after
-//!       prune.
+//!       firing mid-turn). Routine count prunes defer packing until a
+//!       post-turn snapshot. Age and size prunes reclaim space immediately.
 //!     - Startup cleanup for stale `tmp_pack_*` files left by interrupted
 //!       git pack operations.
 //!

@@ -27,7 +27,7 @@ impl ModelPickerView {
             .map(|session| session.agent_id.clone());
         self.pinned_models = picker_pins_for_app(app);
         self.personal_pins.clone_from(&app.pinned_models);
-        self.hits.get_mut().forget_actions();
+        self.invalidate_rows();
         self.model_rows = picker_model_rows_for_app(app, config);
         self.apply_fleet_route_rows(app, config);
         let current_is_listed = self.model_rows.iter().any(|row| {
@@ -36,7 +36,6 @@ impl ModelPickerView {
         self.show_custom_model_row =
             self.initial_external_agent_id.is_none() && !current_is_listed && !self.nothing_chosen;
         *self.projection.get_mut() = None;
-        self.last_mouse_selected = None;
         self.configured_providers =
             current_route::other_chosen_providers(config, self.initial_identity.as_ref());
         // Re-anchor to the same exact provider/model after pin sorting changes;

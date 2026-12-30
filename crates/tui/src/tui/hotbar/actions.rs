@@ -1027,20 +1027,7 @@ impl HotbarAction for AppHotbarAction {
                 }
             }
             AppHotbarKind::SidebarToggle => {
-                if app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Off
-                {
-                    app.work_surface.placement =
-                        crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-                    app.show_command_result(
-                        "Workbar: bottom placement".to_string(),
-                        StatusToastLevel::Info,
-                    );
-                } else {
-                    app.work_surface.placement =
-                        crate::tui::work_surface::WorkSurfacePlacement::Off;
-                    app.show_command_result("Workbar is off".to_string(), StatusToastLevel::Info);
-                }
-                app.needs_redraw = true;
+                crate::tui::ui::toggle_workbar(app);
                 Ok(HotbarDispatch::Handled)
             }
             AppHotbarKind::FileTreeToggle => {
@@ -2644,8 +2631,8 @@ mod tests {
             .expect("dispatch rail show");
         assert_eq!(
             app.work_surface.placement,
-            crate::tui::work_surface::WorkSurfacePlacement::Bottom,
-            "toggling the rail back on restores the round-3 default"
+            crate::tui::work_surface::WorkSurfacePlacement::Top,
+            "toggling the bar back on restores the default"
         );
         assert!(sidebar.is_active(&app));
     }

@@ -525,3 +525,20 @@ fn valid_volume_recovery_record_can_restore_and_prune() {
     assert!(!volume_stamp.exists());
     assert!(!folder.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn recovery_round_trips_literal_backslash_suffixes() {
+    for name in ["saved\\", "saved\\."] {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(name);
+        fs::write(&file, b"original").unwrap();
+        let mut batch = RecoveryBatch::open(home.path()).unwrap();
+        batch.move_in(&file).unwrap();
+        batch.finish();
+        assert!(!file.exists());
+        let (_, report) = restore(home.path(), None).unwrap();
+        assert_eq!(report.restored, vec![file.clone()]);
+        assert_eq!(fs::read(file).unwrap(), b"original");
+    }
+}

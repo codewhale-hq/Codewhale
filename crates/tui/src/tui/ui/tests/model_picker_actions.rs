@@ -74,7 +74,7 @@ fn render_picker(app: &mut App) -> String {
 fn row_line<'a>(screen: &'a str, model: &str) -> &'a str {
     screen
         .lines()
-        .find(|line| line.contains('▌') && line.contains(model))
+        .find(|line| line.contains(codewhale_ratatui::glyphs::USER) && line.contains(model))
         .unwrap_or_else(|| panic!("no row for {model}:\n{screen}"))
 }
 
@@ -192,7 +192,7 @@ fn ctrl_f_after_a_search_adds_the_highlighted_row_to_fleet_and_says_so_in_the_pi
         "receipt must be visible inside the picker:\n{screen}"
     );
     assert!(
-        row_line(&screen, &model).contains("fleet · "),
+        row_line(&screen, &model).contains("In use · fleet"),
         "row must carry its Fleet membership:\n{screen}"
     );
 
@@ -211,7 +211,7 @@ fn ctrl_f_after_a_search_adds_the_highlighted_row_to_fleet_and_says_so_in_the_pi
         "{fleet:?}"
     );
     let screen = render_picker(&mut app);
-    assert!(!row_line(&screen, &model).contains("fleet · "), "{screen}");
+    assert!(!row_line(&screen, &model).contains("fleet"), "{screen}");
 }
 
 #[test]

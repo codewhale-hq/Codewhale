@@ -1269,11 +1269,8 @@ selection_copy_markdown = true # true: copy transcript drag selections as Markdo
 # turn_wall_clock_secs = 7200  # cumulative wall clock for one turn, excluding
                                # time blocked on a human approval (30-86400)
 osc8_links = true            # emit OSC 8 escapes around URLs (Cmd+click in iTerm2/Ghostty/Kitty/WezTerm/Terminal.app 13+); set false for terminals that misrender
-# What the bottom chrome shows. Each key is one thing on screen: `mode` is the
-# posture bar's plan/act/operate chip, everything else is a segment of the
-# metrics line under it. Omit the key to use the built-in default; set [] to
-# strip the metrics line down to the help hint. You can also edit this
-# interactively with `/statusline`.
+# Choose the status readings here or with `/statusline`. Omit the key for
+# the default selection. Set [] to clear it.
 # Supported keys: mode, model, context_percent, cost,
 # balance (prepaid providers only: DeepSeek, DeepSeekCN, OpenRouter,
 # SiliconFlow), cache, tokens, ttft, output_rate, workspace, git_branch.
@@ -1282,17 +1279,10 @@ osc8_links = true            # emit OSC 8 escapes around URLs (Cmd+click in iTer
 # last_tool_elapsed, rate_limit — they drove nothing. Old files
 # keep loading; the retired keys are ignored.
 # status_items = ["mode", "model", "context_percent", "cost", "tokens"]
-# Size presets for the two rows themselves (#5950) — composition stays in
-# status_items; these only decide how much of a row paints:
+# Size presets preserve your status_items selection.
 # posture_bar = "full"          # full | compact | hidden (default full)
-#                               # compact keeps the posture chips (and the cap
-#                               # warning) and drops the clocks, counts and hint;
-#                               # hidden gives the row to the transcript.
 # metrics_line = "compact"      # full | compact | hidden (default compact)
-#                               # compact keeps the route, context reading, cost
-#                               # and balance plus selected TTFT/rate when they fit.
-#                               # It drops secondary counts and help; hidden gives the row to the transcript.
-#                               # Also settable at runtime: /config posture_bar compact
+# Adjust them while running with /config posture_bar compact or /config metrics_line hidden.
 # notification_condition = "unfocused" # unfocused | always | never
 #                                    "unfocused" = notify only after this terminal has been
 #                                    in the background for two seconds (default);

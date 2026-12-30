@@ -287,6 +287,12 @@ pub(crate) fn with_suspended_tui<T>(
         use_mouse_capture,
         use_bracketed_paste,
     );
+    if let Err(error) = terminal.backend_mut().clear_graphics() {
+        tracing::debug!(
+            ?error,
+            "could not release terminal pictures before editor handoff"
+        );
+    }
     let _ = disable_raw_mode();
     let _ = super::ui::leave_alt_screen(terminal.backend_mut());
 

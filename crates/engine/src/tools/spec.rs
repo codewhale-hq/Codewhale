@@ -684,6 +684,7 @@ pub struct ToolExecutionState {
     pub features: Features,
     /// Namespace for tool state that should be scoped to the current session/thread.
     pub state_namespace: String,
+    pub(crate) current_pre_turn: super::revert_turn::TurnBoundary,
     /// Effective context window for the active provider/model route. Web tools
     /// use this to keep inline page content below three percent of the route.
     pub route_context_window: Option<u32>,
@@ -846,6 +847,7 @@ impl ToolContext {
                 shell_policy,
                 features: Features::with_defaults(),
                 state_namespace: "workspace".to_string(),
+                current_pre_turn: Default::default(),
                 route_context_window: None,
                 trusted_external_paths: Vec::new(),
                 read_only_roots: Vec::new(),

@@ -6,6 +6,8 @@
 //! one place prevents the default UI from drifting back into a header +
 //! sidebar + dashboard + footer composition with four owners for one fact.
 
+mod lockup;
+
 use std::borrow::Cow;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -171,10 +173,12 @@ fn launch_recent_entries(app: &App) -> (Vec<LaunchRecentEntry>, bool) {
             }
         })
         .collect::<Vec<_>>();
-    // More sessions than the inline cap, or sessions the card's filter
-    // dropped that `/resume` still lists (empty auto-created shells):
-    // either way the see-all row is how the truth stays reachable.
-    let has_more = app.launch.total_workspace_sessions > recent.len()
+    // More sessions than the inline cap, a background read still in flight,
+    // or sessions the card's filter dropped that `/resume` still lists (empty
+    // auto-created shells): either way the see-all row is how the truth stays
+    // reachable.
+    let has_more = app.launch.recent_loading
+        || app.launch.total_workspace_sessions > recent.len()
         || (recent.is_empty() && app.launch.has_scoped_sessions);
     (recent, has_more)
 }
@@ -989,7 +993,7 @@ fn running_tool_facts(app: &App) -> RunningToolFacts {
     facts
 }
 
-fn exec_is_verification(command: &str) -> bool {
+pub(crate) fn exec_is_verification(command: &str) -> bool {
     let trimmed = command.trim_start();
     let mut tokens = trimmed.split_whitespace();
     let first = tokens.next().unwrap_or("");
@@ -1378,6 +1382,7 @@ fn empty_state_caption(
 /// real one.
 pub struct LaunchEmptyState {
     pub lines: Vec<Line<'static>>,
+    mark: std::ops::Range<usize>,
     /// Text lane relative to the paint area. Outer whitespace is not a
     /// control; selection and pointer targets share this lane.
     text_column: Rect,
@@ -1422,16 +1427,26 @@ pub fn empty_state_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     {
         // The first keystroke starts the dissolve clock; the card sinks by
         // ink, not by position — every span eases toward the water behind it
-        // over `LAUNCH_CARD_DISSOLVE_MS`, and at the end the ambient surface
-        // (wordmark, caption, prompt) is what remains. Reduced motion takes
-        // the endpoint at once.
+        // over `LAUNCH_CARD_DISSOLVE_MS`. The whale and its name stay lit.
+        // Reduced motion takes the endpoint at once.
         let dissolve = app
             .launch
             .card_dissolve_progress(app.ambient_clock_ms, motion_allowed);
-        if dissolve < 1.0 {
-            let mut state = launch_empty_state(app, area);
-            if dissolve > 0.0 {
-                fade_lines(&mut state.lines, dissolve, app.ui_theme.surface_bg);
+        let mut state = launch_empty_state(app, area);
+        if dissolve < 1.0 || !state.mark.is_empty() {
+            for (row, line) in state.lines.iter_mut().enumerate() {
+                if state.mark.contains(&row) {
+                    continue;
+                }
+                if dissolve >= 1.0 {
+                    *line = Line::from("");
+                } else if dissolve > 0.0 {
+                    fade_lines(
+                        std::slice::from_mut(line),
+                        dissolve,
+                        app.ui_theme.surface_bg,
+                    );
+                }
             }
             return state.lines;
         }
@@ -1631,15 +1646,17 @@ fn launch_fit(
             9 => fit.context = false,
             10 => fit.heading = false,
             11 => fit.brand = false,
-            12 => {
+            // F1 still opens the guide. Keep the actual recent session and
+            // connector controls clickable for as long as they fit.
+            12 => fit.guide = false,
+            13 => {
                 while fit.shown > 0 && fit.rows() > height {
                     fit.shown -= 1;
                     fit.see_all = true;
                 }
             }
-            13 => fit.extensions = 0,
-            14 => fit.see_all = false,
-            15 => fit.guide = false,
+            14 => fit.extensions = 0,
+            15 => fit.see_all = false,
             16 => fit.setup = false,
             17 => fit.question = false,
             _ => break,
@@ -1686,6 +1703,7 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
     if area.width == 0 || area.height == 0 {
         return LaunchEmptyState {
             lines: Vec::new(),
+            mark: 0..0,
             rows: Vec::new(),
             text_column: Rect::default(),
         };
@@ -1724,6 +1742,7 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
     if text_width == 0 {
         return LaunchEmptyState {
             lines: Vec::new(),
+            mark: 0..0,
             rows: Vec::new(),
             text_column: Rect::default(),
         };
@@ -1734,7 +1753,9 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
     } else {
         (
             Vec::new(),
-            app.launch.has_scoped_sessions || !app.launch.recent.is_empty(),
+            app.launch.recent_loading
+                || app.launch.has_scoped_sessions
+                || !app.launch.recent.is_empty(),
         )
     };
     // Nothing will answer a message until a model is connected; the card
@@ -1759,16 +1780,7 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
         first_run,
     );
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    let mark = if fit.brand && fit.context && !ascii {
-        crate::tui::whales::LaunchWhale::fitting(
-            text_width.saturating_sub(21),
-            height.saturating_sub(fit.rows()) + 2,
-        )
-    } else {
-        None
-    };
-    let mark_width = mark.map_or(0, |mark| mark.width + 2);
-    let header_width = text_width.saturating_sub(mark_width);
+    let header_width = text_width;
     let spacious = fit.blanks == LAUNCH_SEPARATORS;
     let visible: Vec<LaunchRecentEntry> = entries.into_iter().take(fit.shown).collect();
     let mut card_rows = home_card_rows(app, &visible, fit.see_all, fit.setup);
@@ -1802,12 +1814,16 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
     // The text column, in order. `None` is a blank row.
     let mut text: Vec<Option<Line<'static>>> = Vec::new();
     if fit.brand {
-        let brand = "codewhale";
+        let brand = if crate::tui::work_surface::bar_shows_wordmark(app) {
+            ""
+        } else {
+            "codewhale"
+        };
         let mut spans = vec![Span::styled(
             semantic_truncate(brand, header_width),
             Style::default().fg(theme.text_body).bold(),
         )];
-        let room = width.saturating_sub(text_indent + mark_width + brand.len() + 2);
+        let room = width.saturating_sub(text_indent + brand.len() + 2);
         let version = env!("CARGO_PKG_VERSION");
         if let Some(version) = [
             developer_build.then(|| format!("{version} (dev)")),
@@ -1818,7 +1834,11 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
         .find(|v| v.len() < room)
         {
             spans.push(Span::styled(
-                format!("  v{version}"),
+                if brand.is_empty() {
+                    format!("v{version}")
+                } else {
+                    format!("  v{version}")
+                },
                 Style::default().fg(theme.text_soft),
             ));
         }
@@ -1858,66 +1878,13 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
         }
         text.push(Some(Line::from(spans)));
     }
-    if let Some(mark) = mark {
-        use codewhale_ratatui::{
-            color::{mix_oklab, specular_lift},
-            whale_motion::arrival,
-        };
-        let accent = crate::tui::widgets::composer_chat_color(app).unwrap_or(theme.accent_primary);
-        let base = [
-            Color::Reset,
-            mix_oklab(theme.accent_secondary, theme.text_body, 0.72),
-            mix_oklab(accent, theme.accent_secondary, 0.74),
-            accent,
-            mix_oklab(accent, theme.panel_bg, 0.37),
-        ];
-        let mut inks = [Style::default(); 5 * arrival::RIM_LEVELS];
-        let motion = app.motion_policy().allows_decorative()
-            && !app.low_motion
-            && !app.launch.return_to_session;
-        let elapsed = app
-            .launch
-            .mark_reveal_started_at
-            .filter(|_| motion)
-            .map(|start| start.elapsed())
-            .filter(|elapsed| *elapsed < arrival::DURATION);
-        for (i, style) in inks.iter_mut().enumerate().take(if elapsed.is_some() {
-            5 * arrival::RIM_LEVELS
-        } else {
-            5
-        }) {
-            if i % 5 == 0 {
-                continue;
-            }
-            let amount = (i / 5) as f32 / (arrival::RIM_LEVELS - 1) as f32;
-            let ink = base[i % 5];
-            let light = if matches!(
-                theme.mode,
-                codewhale_palette::PaletteMode::Light
-                    | codewhale_palette::PaletteMode::SolarizedLight
-            ) {
-                mix_oklab(ink, theme.text_body, amount * 0.8)
-            } else {
-                specular_lift(ink, theme.text_body, amount * 0.95)
-            };
-            *style = Style::default().fg(light);
-        }
-        let rows = mark.rows(elapsed);
-        let identity = std::mem::take(&mut text);
-        let offset = (rows.len() - identity.len()) / 2;
-        let mut identity = identity.into_iter();
-        for (y, runs) in rows.iter().enumerate() {
-            let mut spans = runs
-                .iter()
-                .map(|(tone, dots)| Span::styled(dots.as_str(), inks[*tone]))
-                .collect::<Vec<_>>();
-            if y >= offset
-                && let Some(Some(line)) = identity.next()
-            {
-                spans.push(Span::raw("  "));
-                spans.extend(line.spans);
-            }
-            text.push(Some(Line::from(spans)));
+    let mut mark_rows = 0;
+    if fit.brand && fit.context {
+        let identity: Vec<_> = text.iter().flatten().rev().cloned().collect();
+        let room = height.saturating_sub(fit.rows()) + 2;
+        if let Some(rows) = lockup::rows(app, area, room, &identity) {
+            mark_rows = rows.len();
+            text = rows.into_iter().map(Some).collect();
         }
     }
     for (line, muted) in whats_new_lines.iter().take(fit.whats_new) {
@@ -2091,11 +2058,31 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
         ))));
     }
 
-    let top = height.saturating_sub(text.len()) / 2;
+    let top = if mark_rows > 0 {
+        if let Some(view) = app.shore.view {
+            let deck = view.deck().intersection(area);
+            let offset = usize::from(deck.y.saturating_sub(area.y));
+            let pad = offset
+                .min(height.saturating_sub(text.len() - mark_rows))
+                .saturating_sub(mark_rows);
+            text.splice(mark_rows..mark_rows, std::iter::repeat_n(None, pad));
+            for (_, y) in &mut rows {
+                *y += pad;
+            }
+        }
+        0
+    } else {
+        height.saturating_sub(text.len()) / 2
+    };
     lines.resize_with(top, || Line::from(""));
     let block_rows = text.len().min(height.saturating_sub(lines.len()));
     let mut row_offsets = Vec::with_capacity(block_rows);
     for (row, line) in text.iter().take(block_rows).enumerate() {
+        if row < mark_rows {
+            row_offsets.push(lines.len());
+            lines.push(line.clone().unwrap_or_default());
+            continue;
+        }
         let action = rows.iter().position(|(_, y)| *y == row);
         let selected = action.is_some_and(|i| enter_row == Some(i));
         let hovered = action.is_some_and(|i| app.launch.hovered_row == Some(i));
@@ -2103,12 +2090,6 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
             codewhale_tui_kit::menu_style::theme_selected_row_style(theme)
         } else if hovered {
             codewhale_tui_kit::menu_style::hovered_row_style().bg(theme.elevated_bg)
-        } else if let Some(index) = action {
-            Style::default().bg(if card_rows[index].prominent {
-                theme.elevated_bg
-            } else {
-                theme.panel_bg
-            })
         } else {
             Style::default()
         };
@@ -2155,6 +2136,7 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
 
     LaunchEmptyState {
         lines,
+        mark: top..top + mark_rows,
         rows,
         text_column: Rect::new(
             block_indent as u16,
@@ -2565,29 +2547,19 @@ mod launch_card_tests {
                 .lines
                 .iter()
                 .map(flatten)
-                .find(|line| line.contains("codewhale  v"))
+                .find(|line| line.contains(&format!("v{release}")))
                 .expect("versioned identity");
-            assert!(
-                identity.ends_with(&format!("codewhale  v{version}")),
-                "{identity}"
-            );
+            assert!(identity.ends_with(&format!("v{version}")), "{identity}");
             assert!(
                 text_display_width(&identity) <= usize::from(width),
                 "{identity}"
             );
             if width == 110 && !crate::tui::color_compat::ascii_safe_enabled() {
-                let rows_with_ink = state
-                    .lines
-                    .iter()
-                    .filter(|line| {
-                        line.spans.iter().any(|span| {
-                            span.content
-                                .chars()
-                                .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-                        })
-                    })
-                    .count();
-                assert!(rows_with_ink > 10, "wide hero lost its largest pose");
+                assert!(
+                    state.lines[state.mark.clone()]
+                        .iter()
+                        .any(|line| flatten(line).contains(release))
+                );
             }
         }
     }
@@ -2776,13 +2748,9 @@ mod launch_card_tests {
                     let ground = state.lines[*row].spans.last().unwrap().style.bg;
                     let selected =
                         codewhale_tui_kit::menu_style::theme_selected_row_style(&app.ui_theme).bg;
-                    let highlighted = ground
-                        == if keyless {
-                            selected
-                        } else {
-                            Some(app.ui_theme.elevated_bg)
-                        };
-                    assert_eq!(highlighted, index == 0, "{width}x{height} row {index}");
+                    let chosen = keyless && index == 0;
+                    let expected = if chosen { selected } else { None };
+                    assert_eq!(ground, expected, "{width}x{height} row {index}");
                 }
                 let text = painted(&app, width, height).join("\n");
                 for absent in ["New session", "Skills", "/fleet", "/mode"] {
@@ -3507,6 +3475,21 @@ pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) ->
             started.elapsed() < codewhale_ratatui::whale_motion::arrival::DURATION
         });
     revealing || dissolving || water_alive
+}
+
+pub(crate) fn launch_light_drifts(
+    app: &App,
+    obscured: bool,
+    _quiet_for: std::time::Duration,
+) -> bool {
+    app.launch.visible
+        && !obscured
+        && app.onboarding == OnboardingState::None
+        && app.view_stack.is_empty()
+        && app.motion_policy().should_request_animation_frames()
+        && crate::tui::ocean::frame_look(crate::tui::ocean::frame_theme(app))
+            .sea
+            .is_some()
 }
 
 #[cfg(test)]

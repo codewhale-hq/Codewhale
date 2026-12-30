@@ -1,6 +1,6 @@
 //! Rendering for reasoning/thinking transcript cells.
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::tui::thinking_checkpoint::{Checkpoints, THINKING_STREAMING_PREVIEW_LINE_LIMIT};
@@ -8,26 +8,13 @@ use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::markdown_render;
 
-/// Reasoning header opener. Replaces the spinner glyph on thinking cells —
-/// reasoning is a slow exhale, not a tool spin.
-pub(super) const REASONING_OPENER: &str = "\u{2026}"; // …
-/// Reasoning body left rail. Dashed (`╎`) instead of the solid `▏` block to
-/// visually separate reasoning from message body and tool output.
-pub(super) const REASONING_RAIL: &str = "\u{254E} "; // ╎ + space
-/// Trailing-line cursor on streaming reasoning. Anchored to the live colour
-/// so the user sees where new tokens land.
-pub(super) const REASONING_CURSOR: &str = "\u{258E}"; // ▎
+pub(super) const REASONING_INDENT: &str = "  ";
+pub(super) const REASONING_RAIL: &str = "\u{2502} ";
+pub(super) const REASONING_CURSOR: &str = "\u{258E}";
 
 const THINKING_SUMMARY_LINE_LIMIT: usize = 4;
 /// Non-calm completed preview; calm mode uses a header-only projection.
 const THINKING_COMPLETED_PREVIEW_LINE_LIMIT: usize = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ThinkingVisualState {
-    Live,
-    Done,
-    Idle,
-}
 
 #[cfg(test)]
 #[must_use]
@@ -135,16 +122,14 @@ pub(crate) fn render_thinking_with_preview_limit(
     palette_mode: palette::PaletteMode,
     checkpoints: Checkpoints,
 ) -> (Vec<Line<'static>>, bool) {
-    let state = thinking_visual_state(streaming, duration_secs);
     let style = thinking_style();
-    // 12% reasoning surface tint over the app ink — the only deliberately
-    // warm element in the transcript. Dropped on Ansi-16 terminals where the
-    // tint would distort the named palette.
-    let depth = cached_color_depth();
-    let body_bg = palette::reasoning_surface_tint(depth);
-    let body_style = match (highlight, body_bg) {
-        (true, Some(bg)) => style.italic().bg(bg),
-        (_, None) | (false, Some(_)) => style.italic(),
+    let body_style = if highlight
+        && !collapsed
+        && palette::reasoning_surface_tint(cached_color_depth()).is_some()
+    {
+        style.bg(palette::SURFACE_PANEL)
+    } else {
+        style
     };
     let mut lines = Vec::new();
 
@@ -159,14 +144,11 @@ pub(crate) fn render_thinking_with_preview_limit(
         tr(locale, MessageId::TranscriptThought).into_owned()
     };
     lines.push(Line::from(vec![
-        Span::styled(
-            format!("{REASONING_OPENER} "),
-            Style::default().fg(thinking_state_accent(state)),
-        ),
-        Span::styled(label, Style::default().fg(thinking_state_accent(state))),
+        Span::raw(REASONING_INDENT),
+        Span::styled(label, thinking_title_style()),
     ]));
 
-    let content_width = width.saturating_sub(3).max(1);
+    let content_width = width.saturating_sub(5).max(1);
     // #6196: compute only the projection being shown. The previous order ran
     // the collapsed preview render first and threw it away whenever the body
     // was expanded — a full extra body render per streaming beat.
@@ -179,19 +161,12 @@ pub(crate) fn render_thinking_with_preview_limit(
         for (index, excerpt) in checkpoints.excerpts.into_iter().enumerate() {
             if let Some(excerpt) = excerpt.and_then(|(from, to)| content.get(from..to)) {
                 let ink = if index == 1 && !low_motion && checkpoints.emphasis != 0 {
-                    codewhale_tui_kit::mark::lerp_color(
-                        palette::TEXT_REASONING,
-                        palette::ACCENT_REASONING_LIVE,
-                        f32::from(checkpoints.emphasis) / 2.0,
-                    )
+                    palette::TEXT_SOFT
                 } else {
-                    palette::TEXT_REASONING
+                    palette::TEXT_MUTED
                 };
                 rows.push(Line::from(vec![
-                    Span::styled(
-                        "› ",
-                        Style::default().fg(thinking_state_accent(ThinkingVisualState::Done)),
-                    ),
+                    Span::styled("› ", thinking_meta_style()),
                     Span::styled(
                         codewhale_tui_kit::ui_text::semantic_truncate(
                             excerpt,
@@ -248,8 +223,8 @@ pub(crate) fn render_thinking_with_preview_limit(
         (body, expandable)
     };
 
-    let rail_style = Style::default().fg(thinking_state_accent(state));
-    let cursor_style = Style::default().fg(palette::ACCENT_REASONING_LIVE);
+    let rail_style = Style::default().fg(palette::BORDER_COLOR);
+    let cursor_style = Style::default().fg(palette::WHALE_ACTION);
 
     if rendered.is_empty() && streaming && !low_motion {
         lines[0]
@@ -259,7 +234,10 @@ pub(crate) fn render_thinking_with_preview_limit(
 
     let last_idx = rendered.len().saturating_sub(1);
     for (idx, line) in rendered.into_iter().enumerate() {
-        let mut spans = vec![Span::styled(REASONING_RAIL.to_string(), rail_style)];
+        let mut spans = vec![
+            Span::raw(REASONING_INDENT),
+            Span::styled(REASONING_RAIL, rail_style),
+        ];
         spans.extend(line.spans);
         // Mark only the live tail; styling every line would churn the block.
         if streaming && !low_motion && idx == last_idx {
@@ -268,12 +246,13 @@ pub(crate) fn render_thinking_with_preview_limit(
         lines.push(Line::from(spans));
     }
 
-    if collapsed && expandable {
+    if expandable {
         // The header owns the reveal affordance: it never displaces a live
         // tail row, and settled calm reasoning remains a single line.
+        let fold = if collapsed { " ›" } else { " ▾" };
         lines[0]
             .spans
-            .push(Span::styled(" ›", Style::default().fg(palette::TEXT_MUTED)));
+            .push(Span::styled(fold, thinking_meta_style()));
     }
 
     (lines, expandable)
@@ -324,7 +303,7 @@ fn collapsed_thinking_body(
     } else {
         markdown_render::render_markdown_tagged_with_palette(
             render_source,
-            width.saturating_sub(3).max(1),
+            width.saturating_sub(5).max(1),
             style,
             palette_mode,
         )
@@ -412,63 +391,41 @@ pub(super) fn render_hidden_thinking_activity(
     low_motion: bool,
     locale: Locale,
 ) -> Vec<Line<'static>> {
-    let state = ThinkingVisualState::Live;
     let mut header_spans = vec![
-        Span::styled(
-            format!("{REASONING_OPENER} "),
-            Style::default().fg(thinking_state_accent(state)),
-        ),
+        Span::raw(REASONING_INDENT),
         Span::styled(
             format!("{}…", tr(locale, MessageId::WhaleStateThinking)),
             thinking_title_style(),
         ),
     ];
     if let Some(dur) = duration_secs {
-        header_spans.push(Span::styled(" · ", Style::default().fg(palette::TEXT_DIM)));
         header_spans.push(Span::styled(
-            codewhale_command_contract::elapsed::format_elapsed_ms((dur * 1000.0) as u64),
+            format!(
+                "  {}",
+                codewhale_command_contract::elapsed::format_elapsed_ms((dur * 1000.0) as u64)
+            ),
             thinking_meta_style(),
         ));
     }
     if !low_motion {
         header_spans.push(Span::styled(
             format!(" {REASONING_CURSOR}"),
-            Style::default().fg(palette::ACCENT_REASONING_LIVE),
+            Style::default().fg(palette::WHALE_ACTION),
         ));
     }
     vec![Line::from(header_spans)]
 }
 
 fn thinking_style() -> Style {
-    Style::default().fg(palette::TEXT_REASONING)
-}
-
-fn thinking_visual_state(streaming: bool, duration_secs: Option<f32>) -> ThinkingVisualState {
-    if streaming {
-        ThinkingVisualState::Live
-    } else if duration_secs.is_some() {
-        ThinkingVisualState::Done
-    } else {
-        ThinkingVisualState::Idle
-    }
+    Style::default().fg(palette::TEXT_MUTED)
 }
 
 fn thinking_title_style() -> Style {
-    Style::default()
-        .fg(palette::TEXT_SOFT)
-        .add_modifier(Modifier::BOLD)
+    Style::default().fg(palette::TEXT_MUTED)
 }
 
 fn thinking_meta_style() -> Style {
     Style::default().fg(palette::TEXT_DIM)
-}
-
-fn thinking_state_accent(state: ThinkingVisualState) -> Color {
-    match state {
-        ThinkingVisualState::Live => palette::ACCENT_REASONING_LIVE,
-        ThinkingVisualState::Done => palette::TEXT_DIM,
-        ThinkingVisualState::Idle => palette::TEXT_DIM,
-    }
 }
 
 /// Once-initialised colour depth for the terminal session. Avoids re-reading
@@ -584,7 +541,7 @@ mod tests {
         // tail slice started inside the open fence they would render as
         // paragraphs and lose it.
         let text = joined_text(&lines);
-        let code_prefix = format!("{REASONING_RAIL}  ");
+        let code_prefix = format!("{REASONING_INDENT}{REASONING_RAIL}  ");
         assert!(
             text.iter().any(|t| t.starts_with(&code_prefix)),
             "visible code rows must keep the code prefix: {text:?}"

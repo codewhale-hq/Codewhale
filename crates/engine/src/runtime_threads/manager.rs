@@ -8896,21 +8896,22 @@ impl RuntimeThreadManager {
     /// (never a scan per thread, #3757), joined against the thread rows in
     /// store order. Archive state is ignored: see [`RunningThread`].
     pub async fn running_threads(&self) -> Result<Vec<RunningThread>> {
-        let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
-            std::collections::BTreeMap::new();
-        for turn in self.store.list_all_turns()? {
-            if turn.status.is_active_work() {
-                active_by_thread
-                    .entry(turn.thread_id.clone())
-                    .or_default()
-                    .push(ActiveTurn {
-                        turn_id: turn.id.clone(),
-                        status: turn.status,
-                    });
-            }
-        }
+        let store = self.store.clone();
         let managers = self.shell_managers_snapshot().await;
-        let mut jobs_by_thread = tokio::task::spawn_blocking(move || {
+        let (mut active_by_thread, mut jobs_by_thread) = tokio::task::spawn_blocking(move || {
+            let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
+                std::collections::BTreeMap::new();
+            for turn in store.list_all_turns()? {
+                if turn.status.is_active_work() {
+                    active_by_thread
+                        .entry(turn.thread_id.clone())
+                        .or_default()
+                        .push(ActiveTurn {
+                            turn_id: turn.id.clone(),
+                            status: turn.status,
+                        });
+                }
+            }
             let mut jobs: std::collections::BTreeMap<String, Vec<ActiveJob>> =
                 std::collections::BTreeMap::new();
             for (thread_id, manager) in managers {
@@ -8929,10 +8930,10 @@ impl RuntimeThreadManager {
                     jobs.insert(thread_id, running);
                 }
             }
-            jobs
+            Ok::<_, anyhow::Error>((active_by_thread, jobs))
         })
         .await
-        .context("running job scan failed")?;
+        .context("running job scan failed")??;
         if active_by_thread.is_empty()
             && !jobs_by_thread
                 .values()

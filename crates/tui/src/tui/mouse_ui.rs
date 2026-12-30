@@ -123,7 +123,7 @@ use codewhale_tui_kit::ui_text::{
 // These functions will need to be imported from ui.rs or we can just import crate::tui::ui::*.
 use crate::tui::ui::{
     append_transcript_context_menu_entries, copy_cell_to_clipboard, open_context_inspector,
-    open_details_pager_for_cell, open_pager_for_selection, read_message_text,
+    open_details_pager_for_cell, open_folded_row, open_pager_for_selection, read_message_text,
 };
 
 const COMPOSER_MOUSE_SCROLL_LINES: usize = 3;
@@ -147,20 +147,6 @@ pub(crate) fn should_drop_loading_mouse_motion(app: &App, mouse: MouseEvent) -> 
         }
         _ => false,
     }
-}
-
-fn toggle_tool_run_expand(app: &mut App, mouse: MouseEvent) -> bool {
-    if !app.tool_collapse_active() {
-        return false;
-    }
-    let Some(rendered_idx) = transcript_cell_index_from_mouse(app, mouse) else {
-        return false;
-    };
-    let original_idx = app.original_cell_index_for_rendered(rendered_idx);
-    if !app.transcript_fold_header_at(original_idx) {
-        return false;
-    }
-    app.toggle_tool_run_expansion_at(original_idx)
 }
 
 /// Map a mouse (column, row) within the composer area to a char index
@@ -331,13 +317,7 @@ pub(crate) fn handle_composer_mouse(app: &mut App, mouse: MouseEvent, now: Insta
     if handle_slash_autocomplete_mouse(app, mouse) {
         return true;
     }
-    // Resolve the border- and submit-aware input plane through the same
-    // persistent prompt geometry used by rendering, cursor placement, and
-    // viewport bookkeeping. The frame records it after reserving `[↵]`.
-    let input_plane = app.viewport.last_composer_content.unwrap_or(area);
-    let text_area =
-        crate::tui::widgets::composer_content_geometry(input_plane, app.is_history_search_active())
-            .text_area;
+    let text_area = app.viewport.last_composer_content.unwrap_or(area);
 
     match mouse.kind {
         // Only claim the wheel while the caret still has somewhere to go. At
@@ -533,6 +513,15 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
         {
             app.needs_redraw = true;
             return match action {
+                InteractionAction::OpenPermissions => {
+                    app.view_stack
+                        .push(crate::tui::views::ConfigView::open_permission_choices(app));
+                    Vec::new()
+                }
+                InteractionAction::OpenThinking => {
+                    crate::tui::shore::toggle_thinking(app);
+                    Vec::new()
+                }
                 InteractionAction::InspectContext => {
                     open_context_inspector(app);
                     Vec::new()
@@ -749,7 +738,9 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
                 return Vec::new();
             }
 
-            if toggle_tool_run_expand(app, mouse) {
+            if transcript_cell_line_from_mouse(app, mouse)
+                .is_some_and(|(rendered, line)| open_folded_row(app, rendered, line))
+            {
                 return Vec::new();
             }
 
@@ -2108,13 +2099,12 @@ fn context_menu_file_reference(
 }
 
 pub(crate) fn transcript_cell_index_from_mouse(app: &App, mouse: MouseEvent) -> Option<usize> {
+    transcript_cell_line_from_mouse(app, mouse).map(|(cell_index, _)| cell_index)
+}
+
+fn transcript_cell_line_from_mouse(app: &App, mouse: MouseEvent) -> Option<(usize, usize)> {
     let point = selection_point_from_mouse(app, mouse)?;
-    app.viewport
-        .transcript_cache
-        .line_meta()
-        .get(point.line_index)
-        .and_then(|meta| meta.cell_line())
-        .map(|(cell_index, _)| cell_index)
+    point.cell_line_at(&app.viewport, mouse.row)
 }
 
 /// What a context-menu action needs from the host after `App` state changed.
@@ -2835,7 +2825,10 @@ pub(crate) fn selection_to_markdown(app: &App) -> Option<(String, usize)> {
         let Some(cell) = app.cell_at_virtual_index(original) else {
             continue;
         };
-        let text = history_cell_to_clipboard_text(cell, width);
+        let text = match app.turn_work_at(original) {
+            Some(work) => work.words(),
+            None => history_cell_to_clipboard_text(cell, width),
+        };
         if !text.trim().is_empty() {
             parts.push(text);
         }
@@ -3327,11 +3320,9 @@ mod tests {
         app.composer_border = true;
         app.input = "ship it".to_string();
         app.cursor_position = app.input.chars().count();
-        let area = Rect::new(0, 20, 80, 4);
+        let area = Rect::new(0, 19, 80, 5);
         app.viewport.last_composer_area = Some(area);
-        // Match the frame's submit-aware input plane: x=74 stays blank,
-        // then the shared `[↵]` target begins at x=75.
-        app.viewport.last_composer_content = Some(Rect::new(1, 21, 73, 2));
+        app.viewport.last_composer_content = Some(Rect::new(2, 20, 76, 1));
         let submit = crate::tui::widgets::active_composer_submit_rect(&app, area)
             .expect("enclosed composer submit");
 

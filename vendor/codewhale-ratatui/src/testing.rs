@@ -254,10 +254,7 @@ pub fn color_allowed(profile: Profile, color: Color) -> bool {
 
 /// The rules every frame keeps, as the list of those `frame` breaks:
 ///
-/// - at most two native surface hairlines (a row of `─` covering more
-///   than half the width), and no `═`, `≈` or `∿` rule;
-/// - authored ASCII-safe output contains only ASCII; native text retains its
-///   source punctuation, including three-dot truncation;
+/// - ASCII-safe output contains only ASCII
 /// - only the colors the profile may show ([`color_allowed`]), and no ground
 ///   painted where the terminal cannot show one.
 #[must_use]
@@ -268,23 +265,6 @@ pub fn rule_violations(frame: &Frame) -> Vec<String> {
     let at = frame.label();
     if profile == Profile::Ascii && !text.is_ascii() {
         broken.push(format!("{at}: non-ASCII glyph in ASCII-safe output"));
-    }
-    for banned in ['═', '≈', '∿'] {
-        if text.contains(banned) {
-            broken.push(format!("{at}: `{banned}` rule"));
-        }
-    }
-    let rules = text
-        .lines()
-        // A horizon runs from the left edge; a panel's edge starts with a
-        // corner.
-        .filter(|l| {
-            l.starts_with('─')
-                && l.chars().filter(|c| *c == '─').count() * 2 > usize::from(frame.width())
-        })
-        .count();
-    if rules > 2 {
-        broken.push(format!("{at}: {rules} horizons; two per frame"));
     }
     for cell in frame.buf.content() {
         for color in [cell.fg, cell.bg] {
@@ -757,7 +737,6 @@ mod svg_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HorizonRule, Paint};
 
     #[test]
     fn frames_cover_every_profile_at_every_width() {
@@ -776,28 +755,6 @@ mod tests {
 
     #[test]
     fn the_rules_catch_what_they_name() {
-        let two_horizons = |area: Rect, buf: &mut Buffer, theme: &Theme| {
-            for y in 0..3 {
-                HorizonRule::new().paint(
-                    Rect {
-                        y,
-                        height: 1,
-                        ..area
-                    },
-                    buf,
-                    theme,
-                );
-            }
-        };
-        let broken: Vec<String> = frames(3, two_horizons)
-            .iter()
-            .flat_map(Frame::violations)
-            .collect();
-        assert!(
-            broken.iter().any(|b| b.contains("3 horizons")),
-            "{broken:?}"
-        );
-
         let dots = |area: Rect, buf: &mut Buffer, _: &Theme| {
             buf.set_string(area.x, area.y, "Loading...", Style::default());
         };

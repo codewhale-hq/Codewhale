@@ -597,16 +597,17 @@ pub struct TuiConfig {
     /// in `~/.codewhale/config.toml`.
     #[serde(default, deserialize_with = "deser_status_items")]
     pub status_items: Option<Vec<StatusItem>>,
-    /// How much of the posture bar — the first row under the composer — to
-    /// paint: `full` (default), `compact`, or `hidden`. `hidden` gives the
-    /// row back to the transcript; `compact` keeps the row and starts its
-    /// shed ladder past the clocks, counts and hints (#5950).
+    /// How much of the posture bar — the bottom line of the message box — to
+    /// paint: `full` (default), `compact`, or `hidden`. `hidden` leaves the
+    /// permission and the keys; `compact` starts its shed ladder past the
+    /// clocks, counts and hints (#5950).
     ///
     /// `status_items` still composes what is *in* the row; this only decides
     /// the row's size. Absent from an older `config.toml` means `full`.
     #[serde(default)]
     pub posture_bar: Option<ChromeRowPreset>,
-    /// The same three settings for the metrics line under the posture bar.
+    /// The same three settings for the metrics line under the message box,
+    /// where `hidden` gives the row back to the transcript.
     /// `compact` is the default: it keeps the route, the context reading, the cost and the
     /// balance, the cache rate, and drops the other telemetry and the help hint (#5950, #6565).
     #[serde(default)]
@@ -644,10 +645,10 @@ pub struct TuiConfig {
     pub composer_arrows_scroll: Option<bool>,
 }
 
-/// How much of one bottom-chrome row to paint (#5950). One value for each
-/// of the two rows under the composer — [`TuiConfig::posture_bar`] and
-/// [`TuiConfig::metrics_line`] — so a small tmux pane can give one or both
-/// rows back to the transcript without touching `status_items`.
+/// How much of one bottom-chrome row to paint (#5950). One value each for the
+/// message box's bottom line ([`TuiConfig::posture_bar`]) and the row under it
+/// ([`TuiConfig::metrics_line`]), so a small tmux pane can quiet the first and
+/// give the second back to the transcript without touching `status_items`.
 ///
 /// `compact` is not a second renderer: it starts the row's existing shed
 /// ladder at a fixed rung and lets width shed the rest, so what it keeps is
@@ -660,7 +661,7 @@ pub enum ChromeRowPreset {
     Full,
     /// The row's shed ladder started past its most expendable rungs.
     Compact,
-    /// No row: the transcript takes the line.
+    /// None of the row's own facts.
     Hidden,
 }
 

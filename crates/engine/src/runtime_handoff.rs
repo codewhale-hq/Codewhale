@@ -10,9 +10,13 @@ use crate::tools::subagent::{AgentWorkerStatus, SubAgentResult, SubAgentStatus};
 use chrono::{DateTime, Utc};
 use codewhale_models::Role;
 use codewhale_models::turn_classify::{
+    AGENT_TOPOLOGY_EVENT_PREFIX, AGENT_TOPOLOGY_EVENT_SUFFIX, AGENT_TOPOLOGY_TURN_META,
     RESTORED_CHECKPOINT_TURN_META, RESTORED_COMPLETION_HEADER, RESTORED_COMPLETIONS_HEADER,
     RESTORED_RUNNING_HEADER, RESTORED_TOPOLOGY_HEADER, UserTurnPromptKind,
     classify_user_turn_prompt, restored_subagent_checkpoint_display,
+};
+pub use codewhale_models::turn_classify::{
+    is_agent_topology_checkpoint, is_restored_agent_topology_checkpoint,
 };
 use codewhale_models::{ContentBlock, Message};
 use codewhale_runtime::safe_label::SafeLabel;
@@ -94,15 +98,6 @@ const SUBAGENT_HANDOFF_TURN_META: &str = concat!(
 const SHELL_COMPLETION_HANDOFF_TURN_META: &str = concat!(
     "<turn_meta>\n",
     "Input provenance: shell_completion (non-authoritative)\n",
-    "</turn_meta>",
-);
-const AGENT_TOPOLOGY_EVENT_PREFIX: &str =
-    "<codewhale:runtime_state kind=\"agent_topology\" schema=\"v1\" visibility=\"internal\">\n";
-const AGENT_TOPOLOGY_EVENT_SUFFIX: &str = "\n</codewhale:runtime_state>";
-const AGENT_TOPOLOGY_TURN_META: &str = concat!(
-    "<turn_meta>\n",
-    "Input provenance: runtime (non-authoritative)\n",
-    "Runtime state: agent_topology_v1 (authoritative)\n",
     "</turn_meta>",
 );
 const MAX_AGENT_TOPOLOGY_ROWS: usize = 24;
@@ -1324,28 +1319,6 @@ fn render_restored_agent_topology(checkpoint: &SavedAgentTopologyCheckpoint) -> 
     display
 }
 
-pub fn is_agent_topology_checkpoint(message: &Message) -> bool {
-    let [
-        ContentBlock::Text {
-            text,
-            cache_control: first_cache,
-        },
-        ContentBlock::Text {
-            text: turn_meta,
-            cache_control: meta_cache,
-        },
-    ] = message.content.as_slice()
-    else {
-        return false;
-    };
-    message.role == "user"
-        && first_cache.is_none()
-        && meta_cache.is_none()
-        && turn_meta == AGENT_TOPOLOGY_TURN_META
-        && text.starts_with(AGENT_TOPOLOGY_EVENT_PREFIX)
-        && text.ends_with(AGENT_TOPOLOGY_EVENT_SUFFIX)
-}
-
 /// True when a message carries a tool result, which strict paired chat
 /// templates treat as the user's half of the tool exchange: the next wire
 /// message must not be `role="user"`.
@@ -2003,13 +1976,6 @@ fn restored_checkpoint_message(display: String) -> Message {
             },
         ],
     }
-}
-
-/// Only the restored topology sidecar belongs to the compaction prompt
-/// cluster. Other restored Agent events retain their own wire boundaries.
-pub fn is_restored_agent_topology_checkpoint(message: &Message) -> bool {
-    restored_subagent_checkpoint_display(message)
-        .is_some_and(|display| display.starts_with(RESTORED_TOPOLOGY_HEADER))
 }
 
 /// Authoritative target selection for edit-last-turn operations.

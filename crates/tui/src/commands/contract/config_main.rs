@@ -501,7 +501,9 @@ impl CommandWorkSurfaceContext for WorkSurfaceAdapter<'_> {
     }
 
     fn panel_title(&self, panel: CommandRailPanel) -> String {
-        from_rail_panel(panel).title().to_string()
+        from_rail_panel(panel)
+            .label(self.host.app.borrow().ui_locale)
+            .into_owned()
     }
 
     fn set_placement(

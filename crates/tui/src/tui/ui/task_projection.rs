@@ -724,7 +724,7 @@ pub(super) fn shell_exec_live_update(
     let HistoryCell::Tool(ToolCell::Exec(exec)) = app.cell_at_virtual_index(index)? else {
         return None;
     };
-    if exec.output.is_some() {
+    if exec.output.is_some() || exec.output_summary.is_some() {
         return None;
     }
     let task_id = exec.shell_task_id.as_deref()?;

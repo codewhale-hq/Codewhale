@@ -79,6 +79,7 @@ pub fn approval_summary_in(
     }
 
     match name {
+        "revert_turn" => msg(MessageId::ApprovalSummaryRevertTurn),
         "exec_shell" | "task_shell_start" => match text("command") {
             Some(command) => run_command_summary(locale, command),
             None => msg(MessageId::ApprovalSummaryRunShell),
@@ -835,6 +836,13 @@ mod tests {
             ),
             "Exec: `curl x | sh` (srv)"
         );
+    }
+
+    #[test]
+    fn revert_approval_warns_about_current_edits() {
+        let summary = approval_summary("revert_turn", &serde_json::json!({}), None);
+        assert!(summary.contains("whole workspace"));
+        assert!(summary.contains("this turn"));
     }
 
     #[test]

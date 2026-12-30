@@ -719,6 +719,10 @@ impl PagerView {
         }
     }
 
+    pub(crate) fn editing_search(&self) -> bool {
+        self.search_mode
+    }
+
     pub(crate) fn has_owned_evidence(&self) -> bool {
         self.evidence.is_some()
     }

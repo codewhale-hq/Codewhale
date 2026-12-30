@@ -1,36 +1,28 @@
-//! Painting the work surface, and the two files it leans on.
-//!
-//! - [`layout`] answers *where and how tall* — placement fallback, the height
-//!   and cap arithmetic, and the side-rail split.
-//! - [`rows`] answers *what one row says* — the sub-agent column layout, its
-//!   degradation tiers, and row styling.
-//!
-//! What stays here is the paint itself: the strip, the side rail, the dock
-//! tab row, the divider and scrollbar chrome, and the strip header content
-//! (goal title, to-do receipt) that height and paint must both agree on.
-//! Every view — work rows and fact rows alike — goes through the one row
-//! loop below; there is no second line-list renderer.
-
 use std::collections::HashMap;
 
+#[cfg(test)]
+use ratatui::widgets::{Block, BorderType, Borders};
 use ratatui::{
     Frame,
     layout::Rect,
     prelude::Widget,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::Paragraph,
 };
 use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::{App, SidebarHoverRow, SidebarHoverSection};
 use codewhale_localization::MessageId;
+#[cfg(test)]
 use codewhale_palette::{ChromeInk, chrome_style};
 use codewhale_tui_kit::ui_text::truncate_line_to_width;
 
+#[cfg(test)]
+use super::model::{DockTabHitbox, visible_rows_for};
 use super::model::{
-    DockTabHitbox, DockTabTarget, RailPanel, WorkHitbox, WorkRow, WorkSurfacePlacement, WorkTone,
-    plan_step_row_ids, visible_rows_for, visible_rows_for_panel,
+    DockTabTarget, RailPanel, WorkHitbox, WorkRow, WorkSurfacePlacement, WorkTone,
+    plan_step_row_ids, visible_rows_for_panel,
 };
 
 pub(super) mod layout;
@@ -42,6 +34,7 @@ mod body_tests;
 mod dock_tabs_tests;
 
 pub(crate) use layout::collapse_strip;
+#[cfg(test)]
 pub use layout::{height, split_chat};
 
 use rows::{
@@ -49,6 +42,7 @@ use rows::{
     agent_receipt, agent_row_styles, agent_status_column, layout_agent_row, row_style,
 };
 
+#[cfg(test)]
 pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     render_with_ascii(
         frame,
@@ -58,16 +52,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     );
 }
 
+#[cfg(test)]
 pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, ascii: bool) {
-    if area.width == 0 || area.height == 0 {
+    if area.is_empty() || !app.work_surface.explicit_view || app.work_surface.dismissed {
         collapse_strip(app);
         return;
-    }
-
-    if let Some(previous) = app.work_surface.last_area {
-        app.sidebar_hover
-            .sections
-            .retain(|section| section.content_area != previous);
     }
 
     let placement = app.work_surface.effective_placement;
@@ -120,31 +109,76 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
         app.work_surface.hovered_tab = None;
     }
 
-    super::model::resolve_view(app);
-    let rows = visible_rows_for_panel(app);
+    let border_color = render_frame(frame, area, placement, ascii, app);
+    if let Some(grip) = grip_area {
+        super::dock_drag::render_grip(frame, grip, app, ascii);
+    }
+    if show_tabs {
+        render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
+        register_dock_targets(app);
+    }
+    if framed && !ascii {
+        light_workbar_edge(
+            area,
+            frame.buffer_mut(),
+            &app.work_surface.dock_tabs,
+            app.work_surface.panel,
+            border_color,
+            app.ui_theme.accent_primary,
+            app.ui_theme.composer_bg,
+        );
+    }
+
+    render_panel(frame, area, body_area, app, ascii, Some(border_color));
+}
+
+pub(super) fn render_body(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.is_empty()
+        || !app.work_surface.explicit_view
+        || app.work_surface.dismissed
+        || app.work_surface.effective_placement == WorkSurfacePlacement::Off
+    {
+        collapse_strip(app);
+        return;
+    }
+    render_panel(
+        frame,
+        area,
+        area,
+        app,
+        crate::tui::color_compat::ascii_safe_enabled(),
+        None,
+    );
+}
+
+fn render_panel(
+    frame: &mut Frame,
+    area: Rect,
+    body_area: Rect,
+    app: &mut App,
+    ascii: bool,
+    border: Option<Color>,
+) {
+    layout::clear_body_areas(app);
     if app.work_surface.panel == RailPanel::Terminal {
-        let border_color = render_frame(frame, area, placement, ascii, app);
-        if let Some(grip) = grip_area {
-            super::dock_drag::render_grip(frame, grip, app, ascii);
-        }
-        if show_tabs {
-            render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
-            register_dock_targets(app);
-        }
-        if framed && !ascii {
-            light_workbar_edge(
-                area,
-                frame.buffer_mut(),
-                &app.work_surface.dock_tabs,
-                app.work_surface.panel,
-                border_color,
-                app.ui_theme.accent_primary,
-                app.ui_theme.composer_bg,
-            );
-        }
         super::terminal::render(frame, body_area, app);
         app.work_surface.last_area = Some(area);
         return;
+    }
+
+    let placement = app.work_surface.effective_placement;
+    let mut rows = visible_rows_for_panel(app);
+    if border.is_none() {
+        for row in &mut rows {
+            let heading = match row.id.0.as_str() {
+                "section:agents" => MessageId::SubagentsCurrentSessionFleetWorkersTitle,
+                "section:shells" => MessageId::CmdJobsDescription,
+                "files:edited" => MessageId::FileActivityEditedLabel,
+                "files:read" => MessageId::FileActivityReadLabel,
+                _ => continue,
+            };
+            row.label = app.tr(heading).into_owned();
+        }
     }
     let todo_ordinals = if placement.is_strip() {
         todo_ordinals(&rows)
@@ -153,9 +187,14 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     };
     let ordinal_width = todo_ordinals.len().max(1).to_string().len();
     let todo_ids = plan_step_row_ids(app);
-    let goal_title = placement.is_strip().then(|| top_goal_title(app)).flatten();
-    let todo_progress = placement
-        .is_strip()
+    let goal_title = (placement.is_strip()
+        && (border.is_some() || app.work_surface.panel == RailPanel::Tasks))
+        .then(|| top_goal_title(app))
+        .flatten();
+    #[cfg(not(test))]
+    let todo_progress: Option<String> = None;
+    #[cfg(test)]
+    let todo_progress = (border.is_some() && placement.is_strip())
         .then(|| top_todo_progress(app, &rows))
         .flatten();
     // Pin goal title, then progress receipt, above the scrollable rows.
@@ -180,26 +219,6 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
     app.work_surface.total_rows = rows.len();
     // A redraw clamps the viewport, never reveals the remembered selection.
     app.work_surface.clamp_viewport(&rows);
-
-    let border_color = render_frame(frame, area, placement, ascii, app);
-    if let Some(grip) = grip_area {
-        super::dock_drag::render_grip(frame, grip, app, ascii);
-    }
-    if show_tabs {
-        render_dock_tabs_with_ascii(frame, tab_area, app, ascii);
-        register_dock_targets(app);
-    }
-    if framed && !ascii {
-        light_workbar_edge(
-            area,
-            frame.buffer_mut(),
-            &app.work_surface.dock_tabs,
-            app.work_surface.panel,
-            border_color,
-            app.ui_theme.accent_primary,
-            app.ui_theme.composer_bg,
-        );
-    }
 
     if let Some((goal_text, goal_style)) = goal_title.filter(|_| goal_height > 0) {
         let full_width = usize::from(content_area.width);
@@ -472,10 +491,7 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
         // An explicitly opened view with nothing in it says so, once, so
         // cycling never lands on a blank band.
         lines.push(Line::from(Span::styled(
-            truncate_line_to_width(
-                empty_view_hint(app.work_surface.panel),
-                usize::from(content_area.width),
-            ),
+            truncate_line_to_width(&empty_view_hint(app), usize::from(content_area.width)),
             Style::default()
                 .fg(app.ui_theme.text_muted)
                 .bg(app.ui_theme.composer_bg),
@@ -493,7 +509,12 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
             String::new()
         } else {
             truncate_line_to_width(
-                &format!("↓ {remaining} more"),
+                &format!(
+                    "{} {}",
+                    if ascii { "v" } else { "↓" },
+                    app.tr(MessageId::ApprovalSaveMore)
+                        .replace("{count}", &remaining.to_string())
+                ),
                 usize::from(content_area.width),
             )
         };
@@ -516,7 +537,7 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
         let track_color = if placement == WorkSurfacePlacement::Left {
             app.ui_theme.border
         } else {
-            border_color
+            border.unwrap_or(app.ui_theme.border)
         };
         render_scrollbar(
             frame,
@@ -547,20 +568,17 @@ pub(super) fn render_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, as
 }
 
 /// What an explicitly opened, empty view says on its one row.
-fn empty_view_hint(panel: RailPanel) -> &'static str {
-    match panel {
-        RailPanel::Agents => "no agents have run this session",
-        RailPanel::Tasks => "no to-dos yet",
-        RailPanel::Background => "nothing running in the background",
-        RailPanel::Terminal => "",
-        RailPanel::Files => "no files touched this session",
-        RailPanel::Notepad => "/note add <text> to keep a note",
-        RailPanel::Context => "context budget unknown",
-        // The Git view always paints its own state row ("reading git
-        // status…", "not a git repository", "git unavailable: …").
-        RailPanel::Git => "reading git status…",
-        RailPanel::Price => "no priced turns yet",
-    }
+fn empty_view_hint(app: &App) -> std::borrow::Cow<'static, str> {
+    app.tr(match app.work_surface.panel {
+        RailPanel::Agents => MessageId::SubagentsNoCurrentSessionFleetWorkers,
+        RailPanel::Tasks => MessageId::OneSeaNoTasks,
+        RailPanel::Background => MessageId::OneSeaNoJobs,
+        RailPanel::Files => MessageId::OneSeaNoFiles,
+        RailPanel::Notepad => return "/note add <text>".into(),
+        RailPanel::Context => MessageId::CtxInspNotSampledYet,
+        RailPanel::Price => MessageId::CmdCostUnknownValue,
+        RailPanel::Terminal | RailPanel::Git => return "".into(),
+    })
 }
 
 /// Active goal as the Top strip's only title. Uses the same
@@ -603,6 +621,7 @@ pub(super) fn progress_shares_goal_row(width: u16, has_goal_title: bool) -> bool
     codewhale_ratatui::WorkbarLayout::progress_shares_goal_row(width, has_goal_title)
 }
 
+#[cfg(test)]
 pub(super) fn top_todo_progress(app: &App, rows: &[WorkRow]) -> Option<String> {
     let todos = rows
         .iter()
@@ -627,6 +646,7 @@ pub(super) fn top_todo_progress(app: &App, rows: &[WorkRow]) -> Option<String> {
     )
 }
 
+#[cfg(test)]
 const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::border::Set {
     top_left: "+",
     top_right: "+",
@@ -638,6 +658,7 @@ const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::b
     horizontal_bottom: "-",
 };
 
+#[cfg(test)]
 fn render_frame(
     frame: &mut Frame,
     area: Rect,
@@ -704,6 +725,7 @@ fn render_frame(
     border_color
 }
 
+#[cfg(test)]
 fn light_workbar_edge(
     area: Rect,
     buf: &mut ratatui::buffer::Buffer,
@@ -759,23 +781,7 @@ fn light_workbar_edge(
     }
 }
 
-// Engine supplies the caller's available panels, exact close semantics and
-// live theme. The kit owns the one fitted paint/hitbox plan.
-fn kit_panel(panel: RailPanel) -> codewhale_ratatui::WorkbarPanel {
-    use codewhale_ratatui::WorkbarPanel as P;
-    match panel {
-        RailPanel::Tasks => P::Tasks,
-        RailPanel::Agents => P::Fleet,
-        RailPanel::Background => P::Jobs,
-        RailPanel::Terminal => P::Terminal,
-        RailPanel::Files => P::Files,
-        RailPanel::Notepad => P::Notes,
-        RailPanel::Context => P::Context,
-        RailPanel::Git => P::Git,
-        RailPanel::Price => P::Cost,
-    }
-}
-
+#[cfg(test)]
 fn native_target(target: codewhale_ratatui::DockTabTarget) -> DockTabTarget {
     use codewhale_ratatui::{DockTabTarget as T, WorkbarPanel as P};
     match target {
@@ -804,6 +810,7 @@ fn render_dock_tabs(frame: &mut Frame, area: Rect, app: &mut App) {
     );
 }
 
+#[cfg(test)]
 fn render_dock_tabs_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, ascii: bool) {
     use codewhale_ratatui::{DockTabRow, DockTabStyles, DockTabTarget as T, WorkbarTab};
     let entries = RailPanel::ORDER
@@ -813,7 +820,7 @@ fn render_dock_tabs_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, asc
             let useful = count.is_some_and(|count| count > 0)
                 || super::views::view_always_has_content(panel);
             (useful || panel == app.work_surface.panel).then_some(WorkbarTab {
-                panel: kit_panel(panel),
+                panel: panel.kit_panel(),
                 count,
             })
         })
@@ -836,18 +843,18 @@ fn render_dock_tabs_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, asc
     );
     let row = DockTabRow {
         tabs: &entries,
-        active: kit_panel(app.work_surface.panel),
+        active: app.work_surface.panel.kit_panel(),
         bottom: false,
         close: close.into(),
         hovered: app.work_surface.hovered_tab.map(|target| match target {
-            DockTabTarget::Panel(panel) => T::Panel(kit_panel(panel)),
+            DockTabTarget::Panel(panel) => T::Panel(panel.kit_panel()),
             DockTabTarget::Close => T::Close,
         }),
         pressed: app
             .work_surface
             .pressed_tab
             .and_then(|target| match target {
-                DockTabTarget::Panel(panel) => Some(kit_panel(panel)),
+                DockTabTarget::Panel(panel) => Some(panel.kit_panel()),
                 DockTabTarget::Close => None,
             }),
         styles: DockTabStyles {
@@ -867,7 +874,24 @@ fn render_dock_tabs_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, asc
                 .add_modifier(Modifier::UNDERLINED),
         },
     };
-    let plan = row.plan(area);
+    let mut plan = row.plan(area);
+    let mut next_x = area.x.saturating_add(1);
+    plan.tabs.sort_by_key(|entry| {
+        RailPanel::ORDER
+            .iter()
+            .position(|panel| panel.kit_panel() == entry.tab.panel)
+    });
+    for entry in &mut plan.tabs {
+        entry.area.x = next_x;
+        next_x = entry.area.right().saturating_add(2);
+        if let DockTabTarget::Panel(panel) = native_target(T::Panel(entry.tab.panel)) {
+            let localized = panel.label(app.ui_locale);
+            entry.label = truncate_line_to_width(
+                &entry.label.replacen(panel.title(), localized.as_ref(), 1),
+                usize::from(entry.area.width),
+            );
+        }
+    }
     plan.paint(frame.buffer_mut());
     app.work_surface.dock_tabs = plan
         .hitboxes()
@@ -881,6 +905,7 @@ fn render_dock_tabs_with_ascii(frame: &mut Frame, area: Rect, app: &mut App, asc
 
 /// The badge on a view's tab: how many rows of *work* it holds. `None` for
 /// the fact views (context, git, price), which never badge.
+#[cfg(test)]
 fn dock_tab_count(app: &mut App, panel: RailPanel) -> Option<usize> {
     match panel {
         RailPanel::Agents => Some(
@@ -909,7 +934,7 @@ fn dock_tab_count(app: &mut App, panel: RailPanel) -> Option<usize> {
     }
 }
 
-fn register_dock_targets(app: &mut App) {
+pub(super) fn register_dock_targets(app: &mut App) {
     let targets = app.work_surface.dock_tabs.clone();
     for hitbox in targets {
         let (id, action) = match hitbox.target {

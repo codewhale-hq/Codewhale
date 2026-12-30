@@ -10,7 +10,7 @@ use codewhale_palette as palette;
 
 use super::{
     RenderMode, TRANSCRIPT_RAIL, ToolStatus, render_card_detail_line_single,
-    render_tool_header_with_family_and_summary, tool_value_style, truncate_text, wrap_text,
+    render_labeled_tool_header, tool_value_style, truncate_text, wrap_text,
 };
 
 pub(crate) fn is_checklist_tool_name(name: &str) -> bool {
@@ -35,7 +35,6 @@ pub(super) struct ChecklistItemSnapshot {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ChecklistSnapshot {
     pub(super) items: Vec<ChecklistItemSnapshot>,
-    pub(super) completion_pct: u8,
     pub(super) completed: usize,
     pub(super) total: usize,
 }
@@ -74,20 +73,9 @@ pub(super) fn parse_checklist_snapshot(output: &str) -> Option<ChecklistSnapshot
         .filter(|item| item.status.eq_ignore_ascii_case("completed"))
         .count();
     let total = items.len();
-    let completion_pct = parsed
-        .get("completion_pct")
-        .and_then(Value::as_u64)
-        .map(|pct| u8::try_from(pct.min(100)).unwrap_or(100))
-        .unwrap_or_else(|| {
-            (completed * 100)
-                .checked_div(total)
-                .and_then(|pct| u8::try_from(pct).ok())
-                .unwrap_or(0)
-        });
 
     Some(ChecklistSnapshot {
         items,
-        completion_pct,
         completed,
         total,
     })
@@ -139,12 +127,10 @@ pub(super) fn render_checklist_change_card(
     locale: Locale,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let header_summary = format!(
-        "{}/{} \u{00B7} {}%",
-        snapshot.completed, snapshot.total, snapshot.completion_pct
-    );
+    let header_summary = format!("{}/{}", snapshot.completed, snapshot.total);
     let family = crate::tui::widgets::tool_card::tool_family_for_name(name);
-    lines.push(render_tool_header_with_family_and_summary(
+    lines.push(render_labeled_tool_header(
+        Some(super::step::tasks_label(locale).as_ref()),
         family,
         Some(&header_summary),
         None,
@@ -243,12 +229,10 @@ pub(super) fn render_checklist_card(
     locale: Locale,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let header_summary = format!(
-        "{}/{} \u{00B7} {}%",
-        snapshot.completed, snapshot.total, snapshot.completion_pct
-    );
+    let header_summary = format!("{}/{}", snapshot.completed, snapshot.total);
     let family = crate::tui::widgets::tool_card::tool_family_for_name(name);
-    lines.push(render_tool_header_with_family_and_summary(
+    lines.push(render_labeled_tool_header(
+        Some(super::step::tasks_label(locale).as_ref()),
         family,
         Some(&header_summary),
         None,

@@ -852,7 +852,7 @@ fn emphasised_chunk(
     source: &[(char, bool)],
     mut cursor: usize,
 ) -> Option<Vec<Span<'static>>> {
-    let emphasis = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+    let emphasis = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
     let mut spans = Vec::new();
     let mut run = String::new();
     let mut run_flag = false;
@@ -1427,7 +1427,7 @@ mod tests {
     fn emphasised_text(line: &Line<'static>) -> String {
         line.spans
             .iter()
-            .filter(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+            .filter(|span| span.style.add_modifier.contains(Modifier::UNDERLINED))
             .map(|span| span.content.as_ref())
             .collect()
     }
@@ -1442,7 +1442,7 @@ mod tests {
         line.spans
             .iter()
             .skip(1)
-            .take_while(|span| !span.style.add_modifier.contains(Modifier::REVERSED))
+            .take_while(|span| !span.style.add_modifier.contains(Modifier::UNDERLINED))
             .map(|span| span.content.as_ref())
             .collect()
     }

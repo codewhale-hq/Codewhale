@@ -103,7 +103,7 @@ pub fn ascii_fallback(symbol: &str) -> Option<&'static str> {
         "▶" | "▷" | "▸" | "›" | "❯" | "→" | "↗" | "↘" | "»" => Some(">"),
         "◀" | "◂" | "‹" | "❮" | "←" | "↖" | "↙" | "«" => Some("<"),
         "▼" | "▾" | "▽" | "↓" => Some("v"),
-        "▲" | "△" | "↑" => Some("^"),
+        "▲" | "▴" | "△" | "↑" => Some("^"),
         "◆" | "◇" | "♦" | "✦" | "◍" | "◉" | "★" | "☆" => Some("*"),
         "■" | "□" | "▪" | "▫" | "◼" | "◻" => Some("#"),
         // Filled marks stay a dot; hollow ones become `o` so CURRENT and
@@ -156,6 +156,7 @@ mod tests {
         for (rich, safe) in [
             (SELECTION, ">"),
             ("▷", ">"),
+            ("▴", "^"),
             (CURRENT, "."),
             (AVAILABLE, "o"),
             (READY, "o"),

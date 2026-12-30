@@ -237,15 +237,28 @@ impl Theme {
         if self.paints_grounds()
             && let Some(palette) = self.native
         {
-            let color = match (self.depth(), palette.ground(ground)) {
-                (ColorDepth::Ansi256, Color::Rgb(r, g, b)) => {
-                    Color::Indexed(crate::color::rgb_to_ansi256(r, g, b))
-                }
-                (_, color) => color,
-            };
-            Style::default().bg(color)
+            Style::default().bg(self.shown(palette, palette.ground(ground), true))
         } else {
             self.bg(ground.fallback_role())
+        }
+    }
+
+    /// A color of `palette` as this terminal shows it. The kit's own two have
+    /// grounds for what each terminal can show. The app's others keep the colors
+    /// they have always had.
+    fn shown(&self, palette: crate::TuiPalette, color: Color, ground: bool) -> Color {
+        let own = matches!(
+            palette,
+            crate::TuiPalette::Deep | crate::TuiPalette::Shallows
+        );
+        match (self.caps.depth, color) {
+            (ColorDepth::Ansi256, Color::Rgb(r, g, b)) if own && ground => {
+                Color::Indexed(crate::color::ground_to_ansi256(r, g, b))
+            }
+            (ColorDepth::Ansi256, Color::Rgb(r, g, b)) => {
+                Color::Indexed(crate::color::rgb_to_ansi256(r, g, b))
+            }
+            (_, color) => color,
         }
     }
 
@@ -256,6 +269,21 @@ impl Theme {
             crate::TuiPalette::WhaleLight
         } else {
             crate::TuiPalette::Underwater
+        })
+    }
+
+    /// Codewhale's own look: the navy sea, [`TuiPalette::Deep`] on a dark
+    /// terminal and [`TuiPalette::Shallows`] on a light one. Pour a
+    /// [`Sea`](crate::Sea) over the finished frame to complete it.
+    ///
+    /// [`TuiPalette::Deep`]: crate::TuiPalette::Deep
+    /// [`TuiPalette::Shallows`]: crate::TuiPalette::Shallows
+    #[must_use]
+    pub const fn sea(self) -> Self {
+        self.tui_palette(if self.light() {
+            crate::TuiPalette::Shallows
+        } else {
+            crate::TuiPalette::Deep
         })
     }
 
@@ -334,13 +362,8 @@ impl Theme {
     #[must_use]
     pub fn color(&self, role: Role) -> Option<Color> {
         if self.caps.paints_tokens() {
-            if self.native.is_some() {
-                return Some(match (self.caps.depth, self.token(role)) {
-                    (ColorDepth::Ansi256, Color::Rgb(r, g, b)) => {
-                        Color::Indexed(crate::color::rgb_to_ansi256(r, g, b))
-                    }
-                    (_, color) => color,
-                });
+            if let Some(palette) = self.native {
+                return Some(self.shown(palette, self.token(role), role.is_ground()));
             }
             return Some(match self.caps.depth {
                 ColorDepth::TrueColor => self.token(role),

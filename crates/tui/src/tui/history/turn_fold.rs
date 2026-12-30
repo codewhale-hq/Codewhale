@@ -1,15 +1,22 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use codewhale_engine::core::authority::ToolCategory;
+use codewhale_engine::core::authority::auto_review::ToolActionKind;
 use codewhale_localization::{Locale, MessageId, tr};
 
-use super::{HistoryCell, SubAgentCell, ToolCell, ToolStatus};
-use crate::tui::widgets::agent_card::AgentLifecycle;
+use super::agent_activity::{agent_never_started, is_agent_inspection};
+use super::{ExecSource, HistoryCell, SubAgentCell, ToolCell, ToolStatus, TranscriptFold};
+use crate::tui::underwater::exec_is_verification;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnFold {
     pub key: usize,
     pub members: Vec<usize>,
+    pub running: bool,
+    pub steps: usize,
+    pub agents: usize,
     pub failed: usize,
     pub files: usize,
     pub added: Option<usize>,
@@ -32,6 +39,7 @@ impl TurnFold {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TurnFoldProjection {
     pub turns: Vec<TurnFold>,
+    pub steps: Vec<usize>,
     pub agents: Vec<usize>,
 }
 
@@ -42,17 +50,55 @@ impl TurnFoldProjection {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct TurnFoldInput<'a> {
+    pub history: &'a [HistoryCell],
+    pub active_entries: &'a [HistoryCell],
+    pub open_tail: bool,
+    pub open_turn_user_index: Option<usize>,
+    pub echoed_queued_users: usize,
+    pub superseded_todos: &'a HashSet<usize>,
+    pub durations: &'a HashMap<usize, Duration>,
+    pub thinking_folds: bool,
+    pub cell_folds: &'a HashMap<usize, TranscriptFold>,
+}
+
+impl TurnFoldInput<'_> {
+    fn subject_at(&self, index: usize) -> Option<String> {
+        let cell = self
+            .history
+            .get(index)
+            .or_else(|| self.active_entries.get(index - self.history.len()));
+        match cell? {
+            HistoryCell::Tool(tool) => subject(tool),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+enum Part {
+    Aside,
+    Agent { count: usize, stays: bool },
+    Step { count: usize, outcome: Outcome },
+}
+
 #[derive(Default)]
 struct OpenTurn {
     key: usize,
-    members: Vec<usize>,
-    agents: Vec<usize>,
-    failed: usize,
+    running: bool,
+    parts: Vec<(usize, Part)>,
     paths: BTreeSet<String>,
     repeated_file: bool,
     added: usize,
     deleted: usize,
-    live: bool,
 }
 
 pub(crate) fn superseded_todo_write_indices(
@@ -144,38 +190,34 @@ fn infer_open_turn_user_index(
     Some(last_user)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[must_use]
-pub fn detect_turn_folds(
-    history: &[HistoryCell],
-    active_entries: &[HistoryCell],
-    open_tail: bool,
-    open_turn_user_index: Option<usize>,
-    echoed_queued_users: usize,
-    superseded_todos: &HashSet<usize>,
-    durations: &HashMap<usize, Duration>,
-) -> TurnFoldProjection {
+pub fn detect_turn_folds(input: TurnFoldInput<'_>) -> TurnFoldProjection {
+    let TurnFoldInput {
+        history,
+        active_entries,
+        ..
+    } = input;
     let mut projection = TurnFoldProjection::default();
-    let open_from = if !open_tail {
+    let open_from = if !input.open_tail {
         None
-    } else if open_turn_user_index.is_some() {
-        open_turn_user_index
+    } else if input.open_turn_user_index.is_some() {
+        input.open_turn_user_index
     } else {
-        infer_open_turn_user_index(history, active_entries, echoed_queued_users)
+        infer_open_turn_user_index(history, active_entries, input.echoed_queued_users)
     };
     let mut current: Option<OpenTurn> = None;
-    let total = history.len().saturating_add(active_entries.len());
-    for index in 0..total {
-        let cell = history
-            .get(index)
-            .or_else(|| active_entries.get(index - history.len()));
-        let Some(cell) = cell else { continue };
+    let cells = history.iter().chain(active_entries).enumerate();
+    for (index, cell) in cells {
         if matches!(cell, HistoryCell::User { .. }) {
+            if current.as_ref().is_some_and(|turn| turn.running) {
+                continue;
+            }
             if let Some(turn) = current.take() {
-                close_turn(turn, open_from, durations, &mut projection);
+                close_turn(turn, input, &mut projection);
             }
             current = Some(OpenTurn {
                 key: index,
+                running: open_from.is_some_and(|open| index >= open),
                 ..OpenTurn::default()
             });
             continue;
@@ -183,19 +225,33 @@ pub fn detect_turn_folds(
         let Some(turn) = current.as_mut() else {
             continue;
         };
-        if superseded_todos.contains(&index) {
+        if input.superseded_todos.contains(&index) {
             continue;
         }
         match cell {
-            HistoryCell::Tool(tool) if tool.is_running() => turn.live = true,
-            HistoryCell::Tool(tool) if tool.is_failed() => turn.failed += 1,
-            HistoryCell::Tool(tool)
-                if matches!(
-                    tool.status(),
-                    Some(ToolStatus::Warning | ToolStatus::Stopped)
-                ) => {}
-            HistoryCell::Tool(ToolCell::PatchSummary(patch)) => {
-                if let Some(receipt) = patch.receipt.as_ref() {
+            HistoryCell::Thinking {
+                streaming: false, ..
+            } if input.thinking_folds
+                && input.cell_folds.get(&index) != Some(&TranscriptFold::Expanded) =>
+            {
+                turn.parts.push((index, Part::Aside));
+            }
+            HistoryCell::ApprovalReceipt(_) => turn.parts.push((index, Part::Aside)),
+            HistoryCell::SubAgent(agent) => {
+                let count = match agent {
+                    SubAgentCell::Delegate(_) => 1,
+                    SubAgentCell::Fanout(card) => card.workers.len(),
+                };
+                let stays = !agent.lifecycle().is_terminal() || agent.needs_attention();
+                turn.parts.push((index, Part::Agent { count, stays }));
+            }
+            HistoryCell::Tool(tool) if stays_whole(tool) || draws_nothing(tool) => {}
+            HistoryCell::Tool(tool) if leaves_the_computer(tool) => projection.steps.push(index),
+            HistoryCell::Tool(tool) => {
+                if let ToolCell::PatchSummary(patch) = tool
+                    && patch.status == ToolStatus::Success
+                    && let Some(receipt) = patch.receipt.as_ref()
+                {
                     for file in &receipt.files {
                         if !turn.paths.insert(file.path.clone()) {
                             turn.repeated_file = true;
@@ -204,112 +260,274 @@ pub fn detect_turn_folds(
                     turn.added += receipt.added;
                     turn.deleted += receipt.deleted;
                 }
-                turn.members.push(index);
-            }
-            HistoryCell::Tool(tool) if tool.is_collapsible_guard() => {}
-            HistoryCell::Tool(_) => {
-                turn.members.push(index);
-            }
-            HistoryCell::SubAgent(agent) => {
-                if !sub_agent_settled(agent) {
-                    turn.live = true;
-                } else if !sub_agent_attention(agent) {
-                    turn.agents.push(index);
-                }
+                turn.parts.push((
+                    index,
+                    Part::Step {
+                        count: match tool {
+                            ToolCell::Exploring(cell) => cell.entries.len().max(1),
+                            _ => 1,
+                        },
+                        outcome: match tool.status() {
+                            Some(ToolStatus::Failed | ToolStatus::Warning) => Outcome::Failed,
+                            Some(ToolStatus::Stopped) => Outcome::Stopped,
+                            Some(status) if status.is_active() => Outcome::Running,
+                            _ => Outcome::Done,
+                        },
+                    },
+                ));
             }
             _ => {}
         }
     }
     if let Some(turn) = current.take() {
-        close_turn(turn, open_from, durations, &mut projection);
+        close_turn(turn, input, &mut projection);
     }
     projection
 }
 
-fn close_turn(
-    turn: OpenTurn,
-    open_from: Option<usize>,
-    durations: &HashMap<usize, Duration>,
-    projection: &mut TurnFoldProjection,
-) {
-    if turn.live || open_from.is_some_and(|open| turn.key >= open) {
-        return;
-    }
-    projection.agents.extend(turn.agents);
-    if turn.members.is_empty() {
-        return;
-    }
-    projection.turns.push(TurnFold {
+fn close_turn(turn: OpenTurn, input: TurnFoldInput<'_>, projection: &mut TurnFoldProjection) {
+    let mut fold = TurnFold {
         key: turn.key,
-        members: turn.members,
-        failed: turn.failed,
+        members: Vec::with_capacity(turn.parts.len()),
+        running: turn.running,
+        steps: 0,
+        agents: 0,
+        failed: 0,
         files: turn.paths.len(),
         added: (!turn.repeated_file).then_some(turn.added),
         deleted: (!turn.repeated_file).then_some(turn.deleted),
-        duration: durations.get(&turn.key).copied(),
-    });
-}
-
-fn sub_agent_settled(agent: &SubAgentCell) -> bool {
-    match agent {
-        SubAgentCell::Delegate(card) => card.status.is_terminal(),
-        SubAgentCell::Fanout(card) => card.aggregate_status_public().is_terminal(),
+        duration: input.durations.get(&turn.key).copied(),
+    };
+    let went_well = |part: &Part| {
+        matches!(
+            part,
+            Part::Step {
+                outcome: Outcome::Done,
+                ..
+            }
+        )
+    };
+    let last_success = turn.parts.iter().rposition(|(_, part)| went_well(part));
+    for (at, (index, part)) in turn.parts.iter().enumerate() {
+        match part {
+            Part::Aside => {}
+            Part::Agent { stays, .. } if *stays && !turn.running => {
+                projection.agents.push(*index);
+                continue;
+            }
+            Part::Agent { count, .. } => fold.agents += count,
+            Part::Step { count, outcome } => {
+                let unsettled = match outcome {
+                    Outcome::Running => true,
+                    Outcome::Failed => last_success.is_none_or(|last| at > last),
+                    Outcome::Done | Outcome::Stopped => false,
+                };
+                if unsettled && !turn.running {
+                    projection.steps.push(*index);
+                    continue;
+                }
+                fold.steps += count;
+                let made_good = || {
+                    let failed = input.subject_at(*index);
+                    turn.parts[at + 1..].iter().any(|(later, part)| {
+                        went_well(part)
+                            && settles(input.subject_at(*later).as_deref(), failed.as_deref())
+                    })
+                };
+                if *outcome == Outcome::Failed && !turn.running && !made_good() {
+                    fold.failed += 1;
+                }
+            }
+        }
+        fold.members.push(*index);
+    }
+    if fold.steps == 0 && fold.members.len() == 1 {
+        if fold.agents > 0 {
+            projection.agents.extend(fold.members);
+        }
+        return;
+    }
+    if !fold.members.is_empty() {
+        projection.turns.push(fold);
     }
 }
 
-fn sub_agent_attention(agent: &SubAgentCell) -> bool {
-    let status = match agent {
-        SubAgentCell::Delegate(card) => card.status,
-        SubAgentCell::Fanout(card) => card.aggregate_status_public(),
+fn stays_whole(tool: &ToolCell) -> bool {
+    match tool {
+        ToolCell::Exec(cell) => cell.source == ExecSource::User,
+        ToolCell::Review(_) | ToolCell::DataDisplay(_) => true,
+        ToolCell::Generic(cell) => cell.waits_for_person() || cell.name == "present",
+        _ => false,
+    }
+}
+
+fn draws_nothing(tool: &ToolCell) -> bool {
+    matches!(tool, ToolCell::Generic(cell) if cell.name == "agent"
+        && !is_agent_inspection(cell)
+        && !agent_never_started(cell))
+}
+
+fn leaves_the_computer(tool: &ToolCell) -> bool {
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, bool>> = RefCell::default();
+    }
+    let (call, name, params, category) = match tool {
+        ToolCell::Exec(cell) => (&cell.command, "bash", true, ToolCategory::Shell),
+        ToolCell::Mcp(cell) => (
+            &cell.tool,
+            cell.tool.as_str(),
+            false,
+            ToolCategory::McpAction,
+        ),
+        _ => return false,
     };
-    matches!(status, AgentLifecycle::Failed | AgentLifecycle::Interrupted)
+    KNOWN.with_borrow_mut(|known| {
+        if let Some(found) = known.get(call) {
+            return *found;
+        }
+        let params = if params {
+            serde_json::json!({ "command": call })
+        } else {
+            serde_json::Value::Null
+        };
+        let found = sends(call)
+            || matches!(
+                ToolActionKind::from_tool_call(name, &params, category, None),
+                ToolActionKind::Publish | ToolActionKind::Destructive
+            );
+        known.insert(call.clone(), found);
+        found
+    })
+}
+
+fn sends(command: &str) -> bool {
+    command.split(['&', ';', '|', '\n']).any(|run| {
+        let mut words = run
+            .split_whitespace()
+            .skip_while(|word| *word == "sudo" || word.contains('='));
+        let program = words.next().unwrap_or_default();
+        let mut names_a_place = false;
+        let mut words = words.filter(|word| {
+            let place = std::mem::replace(
+                &mut names_a_place,
+                matches!(*word, "-C" | "-c" | "-R" | "--repo"),
+            );
+            !place && !word.starts_with('-')
+        });
+        let verb = words.next().unwrap_or_default();
+        match program {
+            "git" => verb == "push",
+            "gh" => words.next().is_some_and(|verb| {
+                matches!(
+                    verb,
+                    "create"
+                        | "merge"
+                        | "close"
+                        | "reopen"
+                        | "edit"
+                        | "comment"
+                        | "review"
+                        | "ready"
+                        | "delete"
+                        | "upload"
+                )
+            }),
+            _ => matches!(verb, "publish" | "deploy"),
+        }
+    })
+}
+
+fn subject(tool: &ToolCell) -> Option<String> {
+    match tool {
+        ToolCell::PatchSummary(patch) => (!patch.path.is_empty()).then(|| patch.path.clone()),
+        ToolCell::Exec(cell) => {
+            let check = cell
+                .command
+                .split("&&")
+                .map(str::trim)
+                .find(|run| exec_is_verification(run))?;
+            let run = check.split(['|', '>', ';', '\n']).next()?;
+            let run = run.split(" -- ").next()?;
+            let words = run.split_whitespace().filter(|word| *word != "2");
+            Some(words.collect::<Vec<_>>().join(" "))
+        }
+        _ => None,
+    }
+}
+
+fn settles(later: Option<&str>, failed: Option<&str>) -> bool {
+    match (later, failed) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(later), Some(failed)) => failed
+            .strip_prefix(later)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
+    }
 }
 
 #[must_use]
 pub fn turn_fold_headline(fold: &TurnFold, locale: Locale) -> String {
-    let steps = super::tool_run::counted(
-        fold.members.len(),
-        locale,
-        MessageId::TurnStepOne,
-        MessageId::TurnStepMany,
-    );
-    let mut parts = Vec::new();
-    if let Some(duration) = fold.duration.filter(|duration| duration.as_secs() > 0) {
-        parts.push(tr(locale, MessageId::TurnWorkedFor).replace(
-            "{duration}",
-            &codewhale_command_contract::elapsed::format_elapsed_secs(duration.as_secs()),
-        ));
-    }
-    parts.push(steps);
-    if fold.failed > 0 {
-        parts.push(
-            tr(locale, MessageId::WorkflowCountFailed).replace("{count}", &fold.failed.to_string()),
-        );
+    let counted = super::tool_run::counted;
+    let agents = (fold.agents > 0).then(|| {
+        counted(
+            fold.agents,
+            locale,
+            MessageId::FooterAgentSingular,
+            MessageId::FooterAgentsPlural,
+        )
+    });
+    let worked = fold
+        .duration
+        .filter(|duration| !fold.running && duration.as_secs() > 0)
+        .map(|duration| {
+            tr(locale, MessageId::TurnWorkedFor).replace(
+                "{duration}",
+                &codewhale_command_contract::elapsed::format_elapsed_secs(duration.as_secs()),
+            )
+        });
+    let steps = (worked.is_none() && fold.steps > 0).then(|| {
+        counted(
+            fold.steps,
+            locale,
+            MessageId::TurnStepOne,
+            MessageId::TurnStepMany,
+        )
+    });
+    let mut parts: Vec<_> = worked.into_iter().chain(steps).chain(agents).collect();
+    if parts.is_empty() {
+        parts.push(tr(locale, MessageId::TranscriptThought).into_owned());
     }
     super::tool_run::sentence_case_activity(parts.join(" \u{00B7} "))
 }
 
 #[must_use]
-pub fn turn_fold_changes(fold: &TurnFold, locale: Locale) -> Option<String> {
-    turn_fold_changes_in(fold, locale, false)
-}
-
-#[must_use]
-pub fn turn_fold_changes_in(fold: &TurnFold, locale: Locale, ascii_safe: bool) -> Option<String> {
-    (fold.files > 0).then(|| {
-        let files = super::tool_run::counted(
+pub fn turn_fold_files(fold: &TurnFold, locale: Locale) -> Option<String> {
+    (fold.files > 0 && !fold.running).then(|| {
+        super::tool_run::counted(
             fold.files,
             locale,
             MessageId::TurnFileChangedOne,
             MessageId::BackgroundFilesChanged,
-        );
-        match (fold.added, fold.deleted) {
-            (Some(added), Some(deleted)) => {
-                let minus = if ascii_safe { "-" } else { "\u{2212}" };
-                format!("{files} +{added} {minus}{deleted}")
-            }
-            _ => files,
+        )
+    })
+}
+
+#[must_use]
+pub fn turn_fold_failed(fold: &TurnFold, locale: Locale) -> Option<String> {
+    (fold.failed > 0).then(|| {
+        tr(locale, MessageId::WorkflowCountFailed).replace("{count}", &fold.failed.to_string())
+    })
+}
+
+#[must_use]
+pub fn turn_fold_changes(fold: &TurnFold, locale: Locale, ascii_safe: bool) -> Option<String> {
+    let files = turn_fold_files(fold, locale)?;
+    Some(match (fold.added, fold.deleted) {
+        (Some(added), Some(deleted)) => {
+            let minus = if ascii_safe { "-" } else { "\u{2212}" };
+            format!("{files} +{added} {minus}{deleted}")
         }
+        _ => files,
     })
 }
 
@@ -368,11 +586,28 @@ mod tests {
         }))
     }
 
+    fn folds(history: &[HistoryCell]) -> TurnFoldProjection {
+        detect_turn_folds(TurnFoldInput {
+            history,
+            active_entries: &[],
+            open_tail: false,
+            open_turn_user_index: None,
+            echoed_queued_users: 0,
+            superseded_todos: &HashSet::new(),
+            durations: &HashMap::new(),
+            thinking_folds: true,
+            cell_folds: &HashMap::new(),
+        })
+    }
+
     #[test]
     fn turn_fold_changes_uses_typographic_minus_and_ascii_fallback() {
         let fold = TurnFold {
             key: 0,
             members: vec![1],
+            running: false,
+            steps: 1,
+            agents: 0,
             failed: 0,
             files: 2,
             added: Some(10),
@@ -380,11 +615,11 @@ mod tests {
             duration: None,
         };
         assert_eq!(
-            turn_fold_changes(&fold, Locale::En).as_deref(),
+            turn_fold_changes(&fold, Locale::En, false).as_deref(),
             Some("2 files changed +10 \u{2212}3")
         );
         assert_eq!(
-            turn_fold_changes_in(&fold, Locale::En, true).as_deref(),
+            turn_fold_changes(&fold, Locale::En, true).as_deref(),
             Some("2 files changed +10 -3")
         );
     }
@@ -398,22 +633,14 @@ mod tests {
             patch_cell("src/a.rs", 5, 2),
             patch_cell("src/a.rs", 3, 1),
         ];
-        let projection = detect_turn_folds(
-            &history,
-            &[],
-            false,
-            None,
-            0,
-            &HashSet::new(),
-            &HashMap::new(),
-        );
+        let projection = folds(&history);
         assert_eq!(projection.turns.len(), 1);
         let fold = &projection.turns[0];
         assert_eq!(fold.files, 1);
         assert_eq!(fold.added, None);
         assert_eq!(fold.deleted, None);
         assert_eq!(
-            turn_fold_changes(fold, Locale::En).as_deref(),
+            turn_fold_changes(fold, Locale::En, false).as_deref(),
             Some("1 file changed")
         );
     }
@@ -444,6 +671,9 @@ mod tests {
         let fold = TurnFold {
             key: 0,
             members: vec![0],
+            running: false,
+            steps: 1,
+            agents: 0,
             failed: 0,
             files: 1,
             added: Some(1),

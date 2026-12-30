@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added the pier (`Pier`, `PierState`, `PierView`, `PierFacts`), the place Codewhale works in. The box you type in is a pier, and the whale waits in the water with its head out. Send something and it dives, you go down with it, and its lights become the work. The water gets darker as the context fills. When room is made, the whale comes up beside the words to breathe and the water starts clear again. The host says what is true once a frame and paints its words; the pier pours the water under them and never moves, covers or removes one. It needs about a millisecond for a frame of 120 by 36 and asks for no redraws in reduced or still motion. Try `cargo run --release --example pier`, or add `-- --tour`.
+- Added `LivingWhale` and `WhalePose`: the logo on the desktop's own spine and outline (`src/whale_outline.rs`, from `codewhale-design`). At rest it is exactly the mark. It breathes, stretches, swims and turns, and it cannot be posed as a thin fish. `WorkShape` uncurls the same way as it turns into the work, and `WorkShape::resting` is the whale with nothing to do.
+- Added `SeaLife`: who lives in the water at each depth. A school, kelp and bubbles near the surface, jellyfish and another whale lower down, and little lamps in the dark. It fades out near words.
+- Added the parts of a quiet conversation: `YourMessage`, `WorkLine` (everything a turn did, as one line that opens into its `Step`s), `LiveLine` (the one line about what is being done now) and `ScrollBack` (where you are, and the way back down). `arrive`, `surfacing` and `freshen` light words that are new.
+- Added `MessageBox`, the edge of the pier: a cursor, how much may happen without asking, and what the keys do now. Hosts with their own editor paint it into the room `MessageBox::draw` returns.
+- Added a bar that starts on top and moves to any edge (`Bar`, `BarState`, `BarPreview`), with the nine workbar panels as live icons from `codewhale-design/icons` (`DockIcon`). In a side column it shows the logo and the name, your conversations, and the tools by name with their numbers. It has no meter: the water says how full the context is.
+- Added `Table` with names that lead to pages, sorting, and `Table::by`, which gathers rows by one column and says each name once: a provider's models by who made them, or a maker's by who runs them. `Crumbs`, `Shelf` and `Logo` go with it. The kit carries no third-party logos; the host decides which may be shown.
+- Added underwater light (`Sea`, `LightField`, `Look`, `Glass`, `Beam`, `Tide`), the whale's `Coat` in the desktop's seven inks, `WhaleMark`, `Lockup` and `WorkShape`, and the `Deep` and `Shallows` themes. `Deep` is the Blue Stage navy. Every other theme gets the same sea in its own hue, as light and as dark at every depth. Light always comes from above, wherever the bar is.
+- `Deep` and `Shallows` use quiet greys for their grounds in 256 colors (`color::ground_to_ansi256`), where the nearest navy is a bold blue. The other themes keep the colors they had.
+- Planes worked out for a theme without its own (`Theme::plane`) carry that theme's accent at the same brightness, so the bar and the message box are its water and not a grey step. `Underwater` takes the blue of the logo.
+- Added terminal pictures (`Picture`, `PictureShelf`) for icons, logos and the Codewhale logo (`PictureShelf::whale`), with plain-character fallbacks. No new runtime dependencies. Try `cargo run --example sea -- --kitty`.
+
 - Added a clock-sampled whale arrival for terminal identities. It poses an existing Braille mark at dot resolution, carries light along the exposed silhouette, and lands on the original poster after 1.44 seconds.
 
 - Optical craft & perceptual light engine for `0.2.2`:

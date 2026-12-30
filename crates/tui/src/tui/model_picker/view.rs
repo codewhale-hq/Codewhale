@@ -1,3 +1,5 @@
+mod doors;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
@@ -12,8 +14,8 @@ use super::{
 };
 use crate::tui::app::StatusToastLevel;
 use crate::tui::views::setup_window::{
-    SetupChoices, SetupHits, SetupOption, SetupSearch, SetupTable, SetupText, SetupWindow, Table,
-    Tone, key_menu_window,
+    SetupChoices, SetupHits, SetupOption, SetupSearch, SetupTable, SetupText, SetupWindow, Tone,
+    key_menu_window,
 };
 use crate::tui::views::{ActionHint, ViewAction};
 
@@ -21,6 +23,7 @@ const LEAST_SEARCH_LINES: u16 = 12;
 
 #[derive(Default)]
 pub(super) struct PickerHits {
+    doors: doors::Doors,
     pub(super) panes: Vec<(Rect, Pane)>,
     pub(super) headers: Vec<(Rect, ModelSortColumn)>,
     pub(super) tabs: Vec<(Rect, ModelListView)>,
@@ -60,17 +63,14 @@ impl ModelPickerView {
     }
 
     fn window_title(&self) -> String {
+        if self.in_page() {
+            return self.crumbs().join(" > ");
+        }
         match &self.assignment_context {
             Some((name, _)) => {
                 tr(self.locale, MessageId::ModelPickerTitleFor).replace("{name}", name)
             }
-            None => {
-                let title = tr(self.locale, MessageId::ModelPickerTitle);
-                match self.provider_filter.as_deref() {
-                    Some(key) => format!("{title} · {}", provider_filter_label(key)),
-                    None => title.into_owned(),
-                }
-            }
+            None => tr(self.locale, MessageId::ModelPickerTitle).into_owned(),
         }
     }
 
@@ -85,18 +85,13 @@ impl ModelPickerView {
             .map(|(id, view)| SetupOption {
                 id,
                 name: self.view_words(view),
-                chosen: self.provider_filter.is_none() && view == shown,
+                chosen: !self.in_page() && view == shown,
             })
             .collect()
     }
 
     fn search_bar(&self) -> SetupSearch {
-        let filter = self.provider_filter.as_deref().map(provider_filter_label);
-        let resting = match &filter {
-            Some(provider) => tr(self.locale, MessageId::ModelPickerSearchProvider)
-                .replace("{provider}", provider),
-            None => tr(self.locale, MessageId::ModelPickerSearch).into_owned(),
-        };
+        let resting = tr(self.locale, MessageId::ModelPickerSearch).into_owned();
         let searching = self.searching();
         SetupSearch {
             typed: self.query.clone(),
@@ -121,9 +116,6 @@ impl ModelPickerView {
     }
 
     fn column_headers(&self) -> Vec<(String, usize)> {
-        let Some(sort) = self.sort else {
-            return Vec::new();
-        };
         [
             (ModelSortColumn::Model, MessageId::ModelPickerColumnModel),
             (
@@ -136,8 +128,15 @@ impl ModelPickerView {
         .enumerate()
         .map(|(id, (column, words))| {
             let mut label = tr(self.locale, words).into_owned();
-            if sort.column == column {
-                label.push_str(if sort.descending { " ↓" } else { " ↑" });
+            if let Some(sort) = self.sort.filter(|sort| sort.column == column) {
+                label.push_str(
+                    match (crate::tui::ocean::modal_theme().ascii(), sort.descending) {
+                        (false, true) => " ↓",
+                        (false, false) => " ↑",
+                        (true, true) => " v",
+                        (true, false) => " ^",
+                    },
+                );
             }
             (label, id)
         })
@@ -188,7 +187,7 @@ impl ModelPickerView {
                 MessageId::ModelPickerActionWhy
             };
             actions.push((
-                ActionHint::new("Enter", words(label)),
+                ActionHint::new("Enter", self.door_label().unwrap_or_else(|| words(label))),
                 plain_key(KeyCode::Enter),
             ));
         }
@@ -215,7 +214,7 @@ impl ModelPickerView {
             MessageId::RouteActionSearchAnyModel
         } else if self.searching() {
             MessageId::PickerActionClearSearch
-        } else if self.provider_filter.is_some() {
+        } else if self.in_page() && self.history.len() <= 1 {
             MessageId::PickerActionBrowseAll
         } else {
             MessageId::SetupActionBack
@@ -231,8 +230,10 @@ impl ModelPickerView {
         self.ensure_projection();
         let selectable = self.selected_model_is_selectable();
         let levels = self.has_thinking_levels();
-        let mut window = SetupWindow::browse(self.window_title());
-        if let Some((_, scope)) = &self.assignment_context {
+        let mut window = SetupWindow::browse(self.window_title()).with_max_width(126);
+        if let Some(logo) = self.page_logo() {
+            window = window.logo(logo);
+        } else if let Some((_, scope)) = &self.assignment_context {
             window = window.aside(scope.as_str());
         } else if area.width >= 96 && selectable && self.highlighted_route().is_some() {
             let chord = if self.searching() { "Alt+D" } else { "Shift+D" };
@@ -263,6 +264,9 @@ impl ModelPickerView {
             hold,
             empty: self.nothing_found(),
         });
+        if self.model_row_count() != 0 {
+            window.custom_table();
+        }
         window.space();
         let is_auto = self.resolved_model() == "auto";
         let most = if self.notice.is_some() || self.checking_list || !selectable || is_auto {
@@ -276,14 +280,9 @@ impl ModelPickerView {
                 SetupText::new(Tone::Normal, tr(self.locale, MessageId::ModelListChecking))
             }
             None => {
-                let mut words = self.highlighted_words(selectable).unwrap_or_default();
-                let provider = self.provider_to_name(&table, window.table_width(area));
-                let keep = provider.is_some() || is_auto;
-                if let Some(provider) = provider.filter(|name| !words.contains(name.as_str())) {
-                    words.insert_str(0, &format!("{provider}. "));
-                }
+                let words = self.highlighted_words(selectable).unwrap_or_default();
                 let words = SetupText::new(Tone::Muted, words);
-                if selectable && !keep {
+                if selectable && !is_auto {
                     words.until_tightest()
                 } else {
                     words
@@ -300,26 +299,6 @@ impl ModelPickerView {
             .unzip::<_, _, Vec<_>, Vec<_>>();
         window.actions(actions);
         (window, keys)
-    }
-
-    fn provider_to_name(&self, table: &Table, width: usize) -> Option<String> {
-        let projection = self.projection.borrow();
-        let rows = &projection.as_ref()?.rows;
-        let index = self.selected_model_idx;
-        let row = rows.get(index)?;
-        let is_agent = self
-            .visible_model_rows()
-            .get(index)
-            .is_some_and(|row| row.external_agent.is_some());
-        let twice = || {
-            rows.iter()
-                .enumerate()
-                .any(|(other, twin)| other != index && twin.primary == row.primary)
-        };
-        (!is_agent
-            && !row.route.is_empty()
-            && (table.cuts_first_cell(index, &self.column_headers(), width) || twice()))
-        .then(|| row.route.clone())
     }
 
     fn thinking_choices(&self) -> SetupChoices {
@@ -365,8 +344,10 @@ impl ModelPickerView {
 
     pub(super) fn paint(&self, area: Rect, buf: &mut Buffer) {
         let (window, keys) = self.shown_window(area);
-        let hits = window.render(area, buf);
+        let mut hits = window.render(area, buf);
+        let doors = self.paint_table(&mut hits, buf);
         self.keep_hits(hits, &keys);
+        self.hits.borrow_mut().doors = doors;
     }
 
     fn keep_hits(&self, hits: SetupHits, keys: &[KeyEvent]) {
@@ -410,12 +391,15 @@ impl ModelPickerView {
         kept.headers = hits
             .headers
             .into_iter()
-            .zip([
-                ModelSortColumn::Model,
-                ModelSortColumn::Provider,
-                ModelSortColumn::Context,
-            ])
-            .map(|((rect, _), column)| (rect, column))
+            .filter_map(|(rect, id)| {
+                [
+                    ModelSortColumn::Model,
+                    ModelSortColumn::Provider,
+                    ModelSortColumn::Context,
+                ]
+                .get(id)
+                .map(|column| (rect, *column))
+            })
             .collect();
         kept.tabs = hits
             .tabs
@@ -430,7 +414,7 @@ impl ModelPickerView {
             .filter(|sort| sort.column != ModelSortColumn::Provider);
         self.search_origin = None;
         self.slash_search = false;
-        self.provider_filter = None;
+        self.clear_pages();
         self.view = view;
         self.focus = Pane::Model;
         self.selected_model_idx = 0;
@@ -448,6 +432,7 @@ impl ModelPickerView {
         let key_row = at(&self.hits.borrow().keys, position);
         match mouse.kind {
             MouseEventKind::Moved => {
+                self.hits.get_mut().doors.hover(position);
                 self.hovered_row = row;
                 self.hovered_key = key_row;
                 ViewAction::None
@@ -483,6 +468,9 @@ impl ModelPickerView {
         row: Option<(Pane, usize)>,
         key_row: Option<usize>,
     ) -> ViewAction {
+        if self.door_click(position) {
+            return ViewAction::None;
+        }
         let hits = self.hits.get_mut();
         hits.keys.clear();
         let actions = std::mem::take(&mut hits.actions);
@@ -494,6 +482,7 @@ impl ModelPickerView {
         if let Some(key) = at(&actions, position) {
             return <Self as crate::tui::views::ModalView>::handle_key(self, key);
         }
+        hits.doors.state.column = None;
         if let Some(view) = tab {
             self.last_mouse_selected = None;
             self.show_view(view);

@@ -272,7 +272,9 @@ impl ModelPickerView {
                 }
                 Some(_) => words(MessageId::ModelPickerSectionExternalAgents),
                 None if pinned || row.provider.is_none() => words(MessageId::ModelPickerYourModels),
-                None => Some(route.to_string()),
+                // End the Agents section explicitly. Each model already has
+                // its provider and maker in the two interactive columns.
+                None => words(MessageId::ModelPickerSectionMore),
             },
             _ => None,
         }

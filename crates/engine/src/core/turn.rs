@@ -153,6 +153,12 @@ pub struct RecentReviewAction {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputPressure {
+    pub(crate) base: usize,
+    pub(crate) live: Option<u64>,
+}
+
 impl TurnContext {
     /// Create a new turn context
     pub fn new(max_steps: u32) -> Self {
@@ -403,6 +409,16 @@ impl TurnContext {
         system_prompt: Option<&codewhale_models::SystemPrompt>,
         session_billed: Option<u32>,
     ) -> Option<u64> {
+        self.input_pressure(messages, system_prompt, session_billed)
+            .live
+    }
+
+    pub(crate) fn input_pressure(
+        &self,
+        messages: &[codewhale_models::Message],
+        system_prompt: Option<&codewhale_models::SystemPrompt>,
+        session_billed: Option<u32>,
+    ) -> InputPressure {
         let billed = self.billed_input_tokens_for_compaction(session_billed);
         let suffix_start = self
             .messages_len_at_last_parent_prompt
@@ -417,12 +433,13 @@ impl TurnContext {
             ))
             .unwrap_or(u64::MAX)
         };
-        let estimated = u64::try_from(self.calibrated_input_tokens(
-            crate::compaction::estimate_input_tokens_for_pressure(messages, system_prompt),
-        ))
-        .unwrap_or(u64::MAX);
+        let base = crate::compaction::estimate_input_tokens_for_pressure(messages, system_prompt);
+        let estimated = u64::try_from(self.calibrated_input_tokens(base)).unwrap_or(u64::MAX);
         let live = estimated.max(billed.unwrap_or(0).saturating_add(growth));
-        (live > 0).then_some(live)
+        InputPressure {
+            base,
+            live: (live > 0).then_some(live),
+        }
     }
 
     /// Drop the turn-local billed receipt after history is rewritten, retaining
@@ -619,6 +636,12 @@ mod usage_tests {
             .live_input_tokens_for_compaction(&with_tool, None, None)
             .expect("calibrated live tokens");
         assert!(calibrated > live);
+        let pressure = turn.input_pressure(&with_tool, None, None);
+        assert_eq!(pressure.live, Some(calibrated));
+        assert_eq!(
+            crate::compaction::with_tool_tokens(pressure.base, Some(&[])),
+            crate::compaction::estimate_request_input_tokens(&with_tool, None, Some(&[]))
+        );
         turn.clear_parent_input_tokens();
         assert_eq!(turn.calibrated_input_tokens(20_000), 40_000);
         turn.last_compaction_step = Some(3);

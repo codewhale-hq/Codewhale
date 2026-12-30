@@ -1546,6 +1546,7 @@ version = "0.2.2"
 dependencies = [
  "codewhale-protocol",
  "crossterm",
+ "image",
  "insta",
  "libc",
  "ratatui",

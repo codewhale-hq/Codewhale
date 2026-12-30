@@ -542,6 +542,9 @@
     "std_fs": 17,
     "thread_sleep": 2
   },
+  "crates/snapshot/src/repo/maintenance.rs": {
+    "std_fs": 2
+  },
   "crates/snapshot/src/size.rs": {
     "std_fs": 2
   },
@@ -597,6 +600,15 @@
   "crates/tui/src/doctor.rs": {
     "std_fs": 1
   },
+  "crates/tui/src/doctor/legacy_state.rs": {
+    "std_fs": 4
+  },
+  "crates/tui/src/doctor/report.rs": {
+    "std_fs": 1
+  },
+  "crates/tui/src/doctor/setup_state.rs": {
+    "std_fs": 1
+  },
   "crates/tui/src/doctor_fix.rs": {
     "std_fs": 12
   },
@@ -608,7 +620,7 @@
   },
   "crates/tui/src/lib.rs": {
     "path_canonicalize": 2,
-    "std_fs": 26,
+    "std_fs": 20,
     "thread_sleep": 1
   },
   "crates/tui/src/tui/app/init.rs": {

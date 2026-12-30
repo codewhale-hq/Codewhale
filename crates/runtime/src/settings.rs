@@ -300,8 +300,7 @@ pub struct Settings {
     /// sprinkles deterministic dots over blank cells there. Static texture,
     /// never obscures text; unknown values fall back to `off` at render time.
     pub focus_texture: String,
-    /// Ocean Tasks / To-do / Workers rail placement: top, left, or right.
-    /// The lower edge remains owned by the composer and phase footer.
+    /// Workbar edge (top by default), or off.
     pub work_surface_placement: String,
     /// Remembered total height (content plus divider) for top Work placement.
     pub work_surface_top_height: u16,
@@ -529,13 +528,10 @@ pub struct Settings {
     pub operate_deprecation_shown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_preferences_notice_shown: Option<String>,
-    /// Round 3 (2026-09-01) moved the work bar under the composer. Every
-    /// settings.toml saved before that carries `work_surface_placement =
-    /// "top"` — the old default, persisted verbatim by ordinary saves, not a
-    /// choice anyone made. This flag records that the one-time `top` →
-    /// `bottom` migration ran, so a user who picks `top` afterwards keeps it.
     #[serde(default)]
     pub work_surface_bottom_migrated: bool,
+    #[serde(default)]
+    pub work_surface_top_migrated: bool,
     /// Plugin names explicitly dismissed from proactive suggestions. Manual
     /// plugin commands remain available. Names are stored in lowercase.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -668,7 +664,7 @@ impl Default for Settings {
             // Round 3 (2026-09-01): the bar's information lives under the
             // composer. Side rails are opt-in and fall back to the top strip
             // on narrow terminals.
-            work_surface_placement: "bottom".to_string(),
+            work_surface_placement: "top".to_string(),
             // Cap, not fixed height: the top strip auto-fits its rows and
             // only grows to this many lines (user request, 2026-07-23).
             work_surface_top_height: 8,
@@ -732,6 +728,7 @@ impl Default for Settings {
             account_preferences_notice_shown: None,
             legacy_operate_default: false,
             work_surface_bottom_migrated: false,
+            work_surface_top_migrated: false,
             dismissed_plugin_suggestions: std::collections::BTreeSet::new(),
             footer_hint_uses: std::collections::BTreeMap::new(),
             agents: AgentSettings::default(),
@@ -764,9 +761,7 @@ fn normalize_work_surface_placement(value: &str) -> &'static str {
         "left" => "left",
         "right" => "right",
         "off" => "off",
-        // Round 3 (2026-09-01): unknown values fall back to the product
-        // default — the bar lives under the composer.
-        _ => "bottom",
+        _ => "top",
     }
 }
 
@@ -1128,15 +1123,6 @@ impl Settings {
             s.status_indicator = normalize_status_indicator(&s.status_indicator).to_string();
             s.work_surface_placement =
                 normalize_work_surface_placement(&s.work_surface_placement).to_string();
-            // Round 3 placement migration: a persisted `top` from before the
-            // default moved is the old default, not a preference. Move it
-            // once and remember; the next ordinary save persists both.
-            if !s.work_surface_bottom_migrated {
-                if s.work_surface_placement == "top" {
-                    s.work_surface_placement = "bottom".to_string();
-                }
-                s.work_surface_bottom_migrated = true;
-            }
             s.rail_panel = normalize_rail_panel(&s.rail_panel).to_string();
             // Migrate the unreadable 2..=4 legacy range in memory. The next
             // ordinary settings transaction persists the normalized value;
@@ -1185,6 +1171,11 @@ impl Settings {
             s.sandbox_mode = s.sandbox_mode.as_deref().and_then(normalize_sandbox_mode);
             s
         };
+        if !settings.work_surface_top_migrated && settings.work_surface_placement == "bottom" {
+            settings.work_surface_placement = "top".into();
+        }
+        settings.work_surface_bottom_migrated = true;
+        settings.work_surface_top_migrated = true;
         // The provenance ledger: keys the document named itself came from
         // user config; everything else is the schema default until `set()`,
         // a CLI flag, or a higher layer says otherwise.
@@ -1798,11 +1789,9 @@ impl Settings {
                     codewhale_config::unset_config_document_value(&mut doc, &[field])?;
                 }
                 if canonical == "work_surface_placement" {
-                    codewhale_config::set_config_document_value(
-                        &mut doc,
-                        &["work_surface_bottom_migrated"],
-                        true,
-                    )?;
+                    for flag in ["work_surface_bottom_migrated", "work_surface_top_migrated"] {
+                        codewhale_config::set_config_document_value(&mut doc, &[flag], true)?;
+                    }
                 }
                 if canonical == "theme" {
                     codewhale_config::unset_config_document_value(&mut doc, &["ocean_treatment"])?;
@@ -1888,6 +1877,8 @@ impl Settings {
                     );
                 }
                 self.work_surface_placement = normalized;
+                self.work_surface_bottom_migrated = true;
+                self.work_surface_top_migrated = true;
             }
             "rail_panel" | "rail" => {
                 let normalized = value.trim().to_ascii_lowercase();

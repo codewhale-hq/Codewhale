@@ -58,6 +58,9 @@ fn set_api_messages_installs_the_shared_snapshot_without_copying() {
     }]);
     app.set_api_messages(Arc::clone(&snapshot));
     assert!(Arc::ptr_eq(&app.api_messages, &snapshot));
+    let stamps = app.api_message_stamps.clone();
+    assert_eq!(app.set_api_messages(Arc::clone(&snapshot)), 1);
+    assert_eq!(app.api_message_stamps, stamps);
     // Mutating the mirror detaches; the engine snapshot is untouched.
     app.push_api_message(Message {
         role: codewhale_models::Role::Assistant,
@@ -5007,72 +5010,64 @@ fn live_motion_invalidation_only_bumps_live_transcript_rows() {
 }
 
 #[test]
-fn expanded_tool_scenario() {
-    // Scenario consolidation of: expanded_tool_runs_rebase_when_history_prefix_shifts, expanded_tool_runs_prune_when_history_is_truncated
-    // from expanded_tool_runs_rebase_when_history_prefix_shifts
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        app.expanded_tool_runs = std::collections::HashSet::from([2usize, 6usize]);
+fn expanded_tool_runs_prune_when_history_is_truncated() {
+    let mut app = App::new(test_options(false), &Config::default());
+    app.extend_history((0..5).map(|idx| HistoryCell::System {
+        content: format!("cell {idx}"),
+    }));
+    app.expanded_tool_runs = std::collections::HashSet::from([1usize, 4usize]);
 
-        app.shift_history_maps_down(3);
+    app.truncate_history_to(3);
 
-        assert_eq!(app.expanded_tool_runs, std::collections::HashSet::from([4]));
-    }
-    // from expanded_tool_runs_prune_when_history_is_truncated
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        for idx in 0..5 {
-            app.add_message(HistoryCell::System {
-                content: format!("cell {idx}"),
-            });
-        }
-        app.expanded_tool_runs = std::collections::HashSet::from([1usize, 4usize]);
-
-        app.truncate_history_to(3);
-
-        assert_eq!(app.expanded_tool_runs, std::collections::HashSet::from([1]));
-    }
+    assert_eq!(app.expanded_tool_runs, std::collections::HashSet::from([1]));
 }
 
 #[test]
-fn a_rewritten_prompt_follows_the_cells_folding_removes() {
+fn long_history_preserves_prompt_and_expansion_indices_across_active_flush() {
     let mut app = App::new(test_options(false), &Config::default());
-    app.submit_rewrites_by_cell =
-        std::collections::HashMap::from([(2, "folded".to_string()), (6, "kept".to_string())]);
-
-    app.shift_history_maps_down(3);
-
-    assert_eq!(
-        app.submit_rewrites_by_cell,
-        std::collections::HashMap::from([(4, "kept".to_string())])
+    app.add_message(HistoryCell::User {
+        content: "first prompt".into(),
+    });
+    app.add_message(HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
+        name: "run_tests".into(),
+        status: ToolStatus::Success,
+        input_summary: None,
+        output: Some("previous result".into()),
+        prompts: None,
+        spillover_path: None,
+        output_summary: None,
+        is_diff: false,
+    })));
+    app.viewport.pinned_prompt_message = Some(0);
+    app.submit_rewrites_by_cell.insert(0, "original".into());
+    app.expanded_tool_runs.insert(0);
+    let first_revision = app.history_revisions[0];
+    let tool_revision = app.history_revisions[1];
+    app.extend_history(
+        (2..App::COMMAND_OUTPUT_WINDOW).map(|idx| HistoryCell::System {
+            content: format!("cell {idx}"),
+        }),
     );
-}
+    let active = app.active_cell.get_or_insert_with(ActiveCell::new);
+    active.push_untracked(HistoryCell::Answer {
+        content: "keep the file".into(),
+    });
+    active.push_untracked(HistoryCell::Assistant {
+        content: "kept".into(),
+        streaming: false,
+    });
+    app.flush_active_cell();
 
-#[test]
-fn a_pinned_prompt_follows_the_cells_folding_removes() {
-    let mut app = App::new(test_options(false), &Config::default());
-    app.viewport.pinned_prompt_message = Some(6);
-
-    app.shift_history_maps_down(3);
-
-    assert_eq!(
-        app.viewport.pinned_prompt_message,
-        Some(4),
-        "the pin must still name the same cell after the prefix folds"
+    assert_eq!(app.history.len(), App::COMMAND_OUTPUT_WINDOW + 2);
+    assert_eq!(app.history_revisions.len(), app.history.len());
+    assert_eq!(app.history_revisions[0], first_revision);
+    assert_ne!(app.history_revisions[1], tool_revision);
+    assert!(
+        matches!(&app.history[1], HistoryCell::Tool(ToolCell::Generic(tool)) if tool.output.is_none())
     );
-}
-
-#[test]
-fn a_pinned_prompt_inside_the_folded_range_is_dropped() {
-    let mut app = App::new(test_options(false), &Config::default());
-    app.viewport.pinned_prompt_message = Some(2);
-
-    app.shift_history_maps_down(3);
-
-    assert_eq!(
-        app.viewport.pinned_prompt_message, None,
-        "a prompt with no line left must not point at the folded placeholder"
-    );
+    assert_eq!(app.viewport.pinned_prompt_message, Some(0));
+    assert_eq!(app.submit_rewrites_by_cell[&0], "original");
+    assert!(app.expanded_tool_runs.contains(&0));
 }
 
 #[test]
@@ -5125,9 +5120,9 @@ fn tool_run_expansion_toggle_handles_active_run() {
     }
 
     assert!(app.toggle_tool_run_expansion_at(active_start));
-    assert!(app.expanded_tool_runs.contains(&active_start));
+    assert!(app.expanded_tool_runs.contains(&0));
     assert!(app.toggle_tool_run_expansion_at(active_start + 2));
-    assert!(!app.expanded_tool_runs.contains(&active_start));
+    assert!(!app.expanded_tool_runs.contains(&0));
 }
 
 #[test]

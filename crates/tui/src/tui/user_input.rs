@@ -4,13 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::layout::{Position, Rect};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Padding, Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget};
 
 use crate::tui::approval::{ENTER_ARMING_DELAY, ENTER_QUIET_GAP};
 use crate::tui::pager::PagerRows;
-use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent, render_modal_surface};
+use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent};
 use codewhale_engine::purge::PREVIEW_APPLY_LABEL;
 use codewhale_engine::tools::user_input::{
     UserInputAnswer, UserInputAnswerKind, UserInputIntent, UserInputQuestion, UserInputRequest,
@@ -20,20 +20,15 @@ use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
 
-fn modal_block(title: &str) -> Block<'static> {
-    Block::default()
-        .title(Line::from(vec![Span::styled(
-            title.to_string(),
-            Style::default().fg(palette::WHALE_HUMAN).bold(),
-        )]))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(palette::BORDER_COLOR))
-        .style(Style::default().bg(palette::WHALE_BG))
-        .padding(Padding::uniform(1))
-}
+const SHEET_HEAD: u16 = 2;
 
-fn render_modal_chrome(area: Rect, popup_area: Rect, buf: &mut Buffer) {
-    render_modal_surface(area, popup_area, buf);
+fn sheet_inner(popup: Rect, head: u16) -> Rect {
+    Rect {
+        x: popup.x + 2.min(popup.width),
+        y: popup.y + (head + 1).min(popup.height),
+        width: popup.width.saturating_sub(4),
+        height: popup.height.saturating_sub(head + 2),
+    }
 }
 
 fn hint_label(locale: Locale, id: MessageId) -> Span<'static> {
@@ -374,8 +369,8 @@ impl UserInputView {
     /// shows instead of claiming a fixed share of the screen.
     fn content_line_count(&self) -> usize {
         let question = self.current_question();
-        // "Action required" banner, header line, blank, question, blank.
-        let mut count = 5;
+        // Question, blank.
+        let mut count = 2;
         count += question
             .detail
             .as_ref()
@@ -498,12 +493,7 @@ impl UserInputView {
     /// Content-line range that must stay on screen: the highlighted option,
     /// or the typed custom-response row while editing it.
     fn sheet_lines(&self, width: u16) -> usize {
-        let width = usize::from(
-            modal_block("")
-                .inner(Rect::new(0, 0, width, 9))
-                .width
-                .max(1),
-        );
+        let width = usize::from(sheet_inner(Rect::new(0, 0, width, 9), 2).width.max(1));
         let question = [Line::from(self.current_question().question.clone())];
         let (.., rows, _, _) = PagerRows::line_range(&question, width, 0, 0);
         self.content_line_count() + rows.saturating_sub(1)
@@ -530,7 +520,7 @@ impl UserInputView {
             .map(|option| 1 + usize::from(!option.description.is_empty()))
             .sum::<usize>();
         let extra_rows = index.saturating_sub(question.options.len());
-        let start = 5 + detail_lines + option_lines + extra_rows * 2;
+        let start = 2 + detail_lines + option_lines + extra_rows * 2;
         let height = question
             .options
             .get(index)
@@ -845,39 +835,25 @@ impl ModalView for UserInputView {
         let question = self.current_question();
         let locale = self.locale;
         let total = self.request.questions.len();
-        let header = format!(
-            " {} ",
-            tr(locale, MessageId::UserInputQuestionProgress)
-                .replace("{current}", &(self.question_index + 1).to_string())
-                .replace("{total}", &total.to_string())
-        );
+        let progress = if total > 1 {
+            format!(
+                "{}  {}",
+                question.header,
+                tr(locale, MessageId::UserInputQuestionProgress)
+                    .replace("{current}", &(self.question_index + 1).to_string())
+                    .replace("{total}", &total.to_string())
+            )
+        } else {
+            question.header.clone()
+        };
 
-        let mut lines: Vec<Line> = Vec::new();
-        lines.push(Line::from(vec![Span::styled(
-            tr(locale, MessageId::UserInputActionRequired),
-            Style::default().fg(palette::WHALE_ACTION).bold(),
-        )]));
-        lines.push(Line::from(vec![
-            Span::styled(
-                question.header.clone(),
+        let mut lines: Vec<Line> = vec![
+            Line::from(Span::styled(
+                question.question.clone(),
                 Style::default().fg(palette::TEXT_PRIMARY).bold(),
-            ),
-            Span::styled(
-                format!(
-                    "  {}",
-                    tr(locale, MessageId::UserInputQuestionProgress)
-                        .replace("{current}", &(self.question_index + 1).to_string())
-                        .replace("{total}", &total.to_string())
-                ),
-                Style::default().fg(palette::TEXT_MUTED),
-            ),
-        ]));
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![Span::styled(
-            question.question.clone(),
-            Style::default().fg(palette::TEXT_PRIMARY).bold(),
-        )]));
-        lines.push(Line::from(""));
+            )),
+            Line::from(""),
+        ];
 
         if let Some(detail) = &question.detail {
             lines.extend(detail.lines().map(|line| {
@@ -1015,9 +991,12 @@ impl ModalView for UserInputView {
             }
         }
 
-        let popup_area = sheet_rect(area, self.sheet_lines(area.width));
-        let inner_h = popup_area.height.saturating_sub(4) as usize;
-        let width = modal_block(&header).inner(popup_area).width.max(1);
+        let content = self.sheet_lines(area.width);
+        let popup_area = sheet_rect(area, content);
+        let head = SHEET_HEAD;
+        let inner = sheet_inner(popup_area, head);
+        let inner_h = usize::from(inner.height);
+        let width = inner.width.max(1);
         let (start, end) = self.focused_line_range();
         let (first, focus_end, total_rows, escaped, continued) =
             PagerRows::line_range(&lines, usize::from(width), start, end);
@@ -1036,7 +1015,6 @@ impl ModalView for UserInputView {
         };
         self.scroll_offset.set(scroll);
         self.max_scroll.set(max_scroll);
-        let inner = modal_block(&header).inner(popup_area);
         let window = scroll..scroll + inner_h;
         *self.option_hitboxes.borrow_mut() = (0..self.option_count())
             .map(|index| {
@@ -1062,17 +1040,23 @@ impl ModalView for UserInputView {
                 Style::default().fg(palette::TEXT_MUTED),
             )));
         }
-        let paragraph = Paragraph::new(visible)
-            .alignment(Alignment::Left)
-            .block(modal_block(&header));
-
-        render_modal_chrome(area, popup_area, buf);
-        paragraph.render(popup_area, buf);
+        crate::tui::shore::rise(
+            popup_area,
+            head,
+            &tr(locale, MessageId::OneSeaWaitingAnswer),
+            &progress,
+            buf,
+        );
+        Paragraph::new(visible).render(inner, buf);
+        if self.mode == InputMode::Selecting
+            && let Some(rows) = self.option_hitboxes.borrow().get(self.selected)
+        {
+            crate::tui::shore::choose(*rows, buf, &crate::tui::ocean::modal_theme());
+        }
     }
 
     fn occupied_region(&self, area: Rect) -> Rect {
-        // Bottom sheet plus the one-cell drop shadow `render_modal_surface`
-        // draws at +1/+1. Transcript above the sheet stays undimmed.
+        // Transcript above the sheet stays undimmed.
         let popup = sheet_rect(area, self.sheet_lines(area.width));
         Rect {
             x: popup.x,
@@ -1186,8 +1170,8 @@ mod tests {
     fn user_input_modal_calls_out_required_action_and_controls() {
         let rendered = render_view(&sample_view(), 110, 36);
 
-        assert!(rendered.contains("Action required"));
-        assert!(rendered.contains("Question 1 of 1"));
+        assert!(rendered.contains("Waiting for you"));
+        assert!(!rendered.contains("Question 1 of 1"));
         assert!(rendered.contains("quick pick"));
         // allow_free_text=true surfaces the Other row.
         assert!(rendered.contains("Other"));

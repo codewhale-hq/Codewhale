@@ -3,7 +3,7 @@
   "commit": "2ad795b37782990844fd9cc2d78bac460929365a",
   "version": "0.2.2",
   "upstream_version": "0.2.2",
-  "version_note": "version identifies the current Engine vendored Cargo package. The top-level commit/files and earlier update records retain historical snapshot provenance. runtime_update records the selected current upstream behavior and retained Engine adaptations; this is not a whole-repository mirror.",
+  "version_note": "The version identifies the Engine package. The top-level commit and files describe the original snapshot. Subsequent updates preserve its history. one_sea_update records the current redesign pin and Engine adaptations.",
   "license": "MIT",
   "files": {
     "BENCHMARKS.md": "e9512637752467a627d1d15b3d3b6e23af72741ef713a243862ac600cbd6b9b7",
@@ -413,6 +413,127 @@
       "CHANGELOG.md": "e9ee5467a8af6421a089762b44ce2c5cc0d82b95537f44efda7316549579f752",
       "src/whale_motion/arrival.rs": "b33207a0cf4c0c8f15230d77dc7463c09aa8b95c8633e4d171729627ff2bcb8c",
       "src/whale_motion/mod.rs": "835bc0633b72d6ae746a9c3b998ba09748e9de1e6dbda684ca1e6c0fd373fdd0"
+    }
+  },
+  "one_sea_update": {
+    "commit": "37c855d9f11d62590123f91f43712c027f8cde35",
+    "scope": "The pier, context depth, sea life, living whale, movable bar, model and provider views, message box, and quiet conversation. Source, palette data, examples and component tests only.",
+    "local_changes": "files contains upstream SHA-256 digests. Engine-specific files have separate digests below. Preview media and the standalone pet gallery remain outside this import.",
+    "files": {
+      "CHANGELOG.md": "a3ed6ce9cf45bafd0ce9d386b0a4442635e530dbb0d074cfad62a7af9f5bf8e3",
+      "COMPONENTS.md": "0f73440237daf0fd4274a2975ff76d5049e0583f804a4d07abee0ceb0b86aca6",
+      "CONTRIBUTING-COMPONENTS.md": "402ff16134b44cac1779c206aeb915de20b168b2213d1ae6ee609e7b650a2455",
+      "Cargo.lock": "f56310036177ca018b2f90ada92061bab824a87059b42a24e221b46060465d0c",
+      "Cargo.toml": "fb8d5d887678dec67ea6b9f4ef0a07cea6a64dfcfcc791fe5a9aaff1da381ae3",
+      "README.md": "54988f7846d4b5d1716d3f2971d98b1755a1a22b417d6f5590e3eff0b1822425",
+      "assets/avatar-pack/contract.rs": "5e82cf05ebffdf92de8a046ca16fbfdd8bcdf25ce1d4982d8e15c17f7b7b50dd",
+      "assets/kit-palettes.json": "11a526313bfa3acae27a01e9ca6ffae1cb7d044c176e6074d1e9ca19ede7810b",
+      "assets/tui-palettes.json": "62c349098041b9ef74aa6f00eb565d71e8c7d0da5b18541475c340d7183df0ff",
+      "assets/wordmark.json": "f462f5c8e89f95afec5e8f26c654c7ffb21b205d13b7bf5a9b09a879983de3ad",
+      "examples/pier.rs": "0e541522d192e7cf53c4f1c39a11fe3cef74151865356939a097dc8750a33968",
+      "examples/sea.rs": "02b73cb565e8795e193260615d3cb5f3d8c79a3a63cae43302e733c99c980c84",
+      "src/coat.rs": "a7a2d846b0c925d26a493010b4b2519d55496a838d951c9b250b644813c3a062",
+      "src/color.rs": "81bb14eec1e43a47ab7567c01ca5782b0f07f5da5178d2136f4364e43ebb52d6",
+      "src/components/approval.rs": "4e1a33c360b465e8fa992a386e4d6f3a7a8e44ec0a823ba8ae93099c962172ad",
+      "src/components/bar.rs": "d93b69025da7156c17de69809b538ad6e5438e55eda51c86abd4ffdc26b9ee0b",
+      "src/components/beam.rs": "75a6a5d4d16b02551cd63fd1fcdc9eaf0f843bb3931b5967afb32d725e21c8b8",
+      "src/components/conversation.rs": "6d94686e352d1c7dad74249d6ffb7f3844966242f6987e25226acf88b2416798",
+      "src/components/crumbs.rs": "e2204044f7af6930caac5c51bdec31d80ab7f6a8e9ab345f9128d899a18c3bab",
+      "src/components/dock_icon.rs": "0021b4bd8f6b70daf97e4445e1a07d5b1eb7a007370fada650513dec7dc04ee4",
+      "src/components/glass.rs": "554ae173ba59daae6f772ae7e2f6d1e3ebcef304d4d809cb80fb84a9e2851925",
+      "src/components/live_line.rs": "dc32a46d80ef0180f77c2b8ec52d5abba0bf19c7c7f987f602a2e4b48a63c24d",
+      "src/components/living_whale.rs": "e0bbdcb20c0911a14226ceb5914bd3baaba298610662e611d469dd106bc03505",
+      "src/components/logo.rs": "e17603f8d130710da8ceff32ab3b87e82a4aefd5d0368b44685879611a434723",
+      "src/components/message_box.rs": "e893d2f5d6254e93878b89eb28175da35bc75a88419eb34eaa3486284a53d0bc",
+      "src/components/mod.rs": "af998a0ac98824058d8cde3ca9d0755054a6fc6da4f178154b6b2a922e0ad7d4",
+      "src/components/motion.rs": "1f5e0dc0e4028f35045e776ea9ec0eaf63a5995453e263f994531e261a8c7685",
+      "src/components/native_composer.rs": "54c1b6d0d37a5ee4efa1cd93a3492b8a3de0791f7533f1f372ff9075b010db35",
+      "src/components/pier.rs": "a469f82a946a073f3db2e6d1192d1916581f2379c9b6dd3ca8f2fa327d599ad0",
+      "src/components/pier_scene.rs": "2313456b14f75ea547599537f7257aa7f48f7acc082ea49d16167306598c2d26",
+      "src/components/pier_swim.rs": "492b9a673b03567635e2c26a47c0b6af1152d069b5dbe11648a62a36155dbfc5",
+      "src/components/posture.rs": "acd785253dfaa20fc866ec5b40952dd339a31d6322011c4f48a8516c4a2b375f",
+      "src/components/sea_life.rs": "5042c976b88b30619d5ea054d628aa8c61b882ae48cc8dc4766d6e4739d7146f",
+      "src/components/shelf.rs": "7f03b379833780180e83e77422547172aca1025e5ad34b42b0d0e800f0ec3f13",
+      "src/components/surface.rs": "93b3a947746d945726655f74738b665084a56c0d2cee8c05f45e5f43ed739624",
+      "src/components/table.rs": "0c9bcc2aef7de3e7bd2f1893c19b433fdc6fa6d376f1b55d6eaacdf43afa63b0",
+      "src/components/whale_mark.rs": "d57ebb45a9a51ea8e3296d8d4a72fbe22651469c2c672348a31c0458880803d5",
+      "src/components/work_shape.rs": "b62000f51e4bdac67ae2f1ba3c72e6dee6e2d5ba9983555f01dbd36421361dde",
+      "src/dock_icons.rs": "eb55da80a1772480cbdc7a96498e8116d120206003fe760e846810666607acc0",
+      "src/dots.rs": "f68eaf22913555676768f4a2fe2e7396a5c1b7d0f044ae83758aec52ac990d3d",
+      "src/gallery/mod.rs": "6e795ac47f2731eee12e1cf5f0de537a83f987f81748eba5e68f36e1446e953a",
+      "src/gallery/pier.rs": "fde5e0f9aa2c29379b3e87ab91f56cb5171a9448ed7dfea8377e2c7a5ec4ad37",
+      "src/gallery/sea.rs": "75e05c48635eeb0dfef8b867d0d1fb5d059583700e77a7c5eab59d52b39afca1",
+      "src/gallery/showcase.rs": "b6e59aa11023cd699890927732350e1a3693044d2d776158df83c11dbac3f484",
+      "src/gallery/tui_palettes.rs": "71b8e8fa87c42353a7ff0bb7a0b1b6f035c52ed6e2582f1cdec4fc6bc38978a5",
+      "src/glyphs.rs": "e5e05d0d6c190e4ddd66747fe0ddc2e3ec974a6936eebd5f8082a6e57068416f",
+      "src/hue.rs": "9593f4412d6796a3b5e10b3629a10455f170c77ef3c0577e0609b3f8fe922438",
+      "src/lib.rs": "6b78bcd435bbb4c4d4ece40f47776b79d357b32603ff51b5a0553354bb8dfb4d",
+      "src/light.rs": "d915f061625b5b370b2adec2e8439ba16f693746d61df8271dab6aa26c669162",
+      "src/logo_art.rs": "e6ace3572294c8182002ab338e8fdcae6f3b032283c568b808cc47c04d14d3e9",
+      "src/look.rs": "7b9ce894563e6ad5582ce86869c8a770ec9242d0c1e15ce6c2b121a006c08d55",
+      "src/picture.rs": "e823de26ab5bc93ebba5181fb7297ac5dc3225be7109873ad67d8ad5ea22cc49",
+      "src/plane.rs": "bd7058026dff55e0e1eb24e2d6dab17fb40e506da3029f0246b5c0425ab2f4d1",
+      "src/sea.rs": "772a1cc777c84f3c117b26b49cbe893e80c634ce74778ad980b4028bff0d8525",
+      "src/sight.rs": "d57d613435523f6f3685af6f906d6709a9113851676663152f34e13923d0db1a",
+      "src/space.rs": "230cae240ca8692c3d5f9074e30e44628e08a42e0fa18ccc9deee60cb2d1a07f",
+      "src/testing.rs": "c64a73e8299e551d53a7f38d840359f85053bed6ca34d048d5c99df48672363b",
+      "src/theme.rs": "71204035f3f3fd985e187951f6ac095051b3e6287ec2e5b5df7219641c8aee70",
+      "src/tui_palettes.rs": "8cf6ca72ce136fffb5d3fb7a44d3119b144ebaff34c7d166da919eb2a89dce2c",
+      "src/whale_body.rs": "c5460eb876fcb043da0d5a3702187071dc2f25f2d868920615370641aebdc8ad",
+      "src/whale_dots.rs": "c23d8648c338431769b355c3c795211402f7f130f6733e1e75e74f521071931b",
+      "src/whale_outline.rs": "a58ae6e6c19180122290cc0e2eafadb79d940863ab81ce0c5463c5ef4d199498",
+      "tests/bar_dock.rs": "4b5bee2f39b6cd645808d3db6a131909a598d579f252098575d47cca55002357",
+      "tests/contract.rs": "e826ff406e740e4ea688fc47421c3f9d107978e3620c5baa21bbbac346f05adf",
+      "tests/conversation.rs": "887b6b54e1b60142870192a19a866de5395794fab6fe80e5a47ca176646fb4e3",
+      "tests/living_whale.rs": "469b51a99e16fe4b7e079ee4a4c591a5610617f5b5b5ca7ef5f70c7fd7a38f98",
+      "tests/pier.rs": "7b505410a31ded497a73cd7c33e34c9e6a7e20a902cdc44f758b0b20ce0ab4e6",
+      "tests/sea.rs": "789b607648bd3869905b681f7eb5a91f97e6d5c97cf5b10bd797232e38a3b1d8",
+      "tests/sea_components.rs": "768c89ccd5c1f014e50529718b21b6069084d6fe078bf6bf6efceac2930e08c5",
+      "tests/tui_palettes.rs": "dab3f1f289c4362e48718aac6e8a5acb962f2c7cae114dee811a633371402cd1",
+      "vendor/codewhale-design/icons/agents.svg": "5b10976c6e90409880db8740cbb76282f547debce8fda86fc3a869d80b1fb543",
+      "vendor/codewhale-design/icons/context.svg": "75085f1fa5cdb1490cba45d752d5aee47bbb4a1add03cdfefef3c885540a5e56",
+      "vendor/codewhale-design/icons/files.svg": "ff87172595bd19be8a4555de8a9533085ef3a0192c0a75b3b2c17c4395cd6641",
+      "vendor/codewhale-design/icons/git.svg": "c498d1aaf30156549e2acf1c1d41a758677944a2571fe8bfcba7fe1fbb3d6fec",
+      "vendor/codewhale-design/icons/model.svg": "4939dc3696b079a5596e965a5b5adcefc9c9477880f054afa61354eaba85907d",
+      "vendor/codewhale-design/icons/notes.svg": "66f1ef19cfc25651c35f8ddc2bd1ee06862fbeec12d1003f4e87eeac98a6a010",
+      "vendor/codewhale-design/icons/shell.svg": "64dcadacbeb235937f778aa57418d237a909044521a777a079ad1beda7588a2e",
+      "vendor/codewhale-design/icons/sonar.svg": "86308bc331926b8b9656c78df34f89d7d10f5f699a967c70aa69b61866df3a79",
+      "vendor/codewhale-design/icons/tasks.svg": "adf97add7e2b739bb29b8b65cc4ca80cabf0f7364ce18d9ffe8ced1e5d2a4b09",
+      "vendor/codewhale-design/icons/terminal.svg": "78947f46d285e077b23f55134b1ca9cfbd92712514e5f820372145739bc37e68"
+    },
+    "retained_engine_adaptations": {
+      "Cargo.lock": {
+        "reason": "Retain the Engine protocol graph and add the upstream PNG test dependencies. Cargo uses the workspace lockfile for local builds.",
+        "sha256": "c9f4cf352bf6c4b04188f2a578d64ff10d7e10c14cd28849b3be1dff39e68537"
+      },
+      "Cargo.toml": {
+        "reason": "Keep the local protocol dependency, notices, sha2 0.11 and Engine package files. Include the dock sources and palette and wordmark data. The PNG decoder is for tests and the example only.",
+        "sha256": "087bb0da30e7ffcac71eae307b296aebed75bdd40bfc2edea8767ee2978af7b6"
+      },
+      "README.md": {
+        "reason": "Apply the new kit overview without importing preview media or unrelated standalone documentation.",
+        "sha256": "db786ae00a7bbeb73bfa64107e5f14258c417cdbc680b70106dff9eb078b0ee8"
+      },
+      "assets/avatar-pack/contract.rs": {
+        "reason": "Keep the Engine re-export of the protocol avatar types.",
+        "sha256": "63714076e962206fa3e0a8b3e5427ca088e3a5ae18e9e758a7ee4eb08ee1f8ab"
+      },
+      "src/components/native_composer.rs": {
+        "reason": "Reuse native editing, wrapping and menu geometry inside a host-painted message box.",
+        "sha256": "838a23dfbf3ae9ff1ea0c852ed1372d96e51d9ec0eed801f5ca43fc70e252d4b"
+      },
+      "src/components/posture.rs": {
+        "reason": "Keep the localized context warning and decision clock reservation. Omit the permission marker when the message box already shows it.",
+        "sha256": "6899c0b0ca26656ab41b2db37328a205cca29dd394e9508fc9583ce890e2d5b7"
+      },
+      "src/gallery/mod.rs": {
+        "reason": "Add the sea gallery and named palettes while leaving the standalone pet gallery out.",
+        "sha256": "5861675b81e34c799e4819210e4689a6dacebd1a65d31c07de65bf2c565e8c54"
+      },
+      "src/gallery/showcase.rs": {
+        "reason": "Retain the Engine gallery without the standalone avatar and ocean demo changes.",
+        "sha256": "f213d7565978a1b23bc3ccf0203e1323bef38a2701a32a88c82e05c63fab1d9f"
+      }
     }
   }
 }

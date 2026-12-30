@@ -30,6 +30,24 @@ impl GenericToolCell {
     }
 }
 
+impl super::HistoryCell {
+    pub(crate) fn waits_for_answer(&self) -> bool {
+        matches!(self, Self::Tool(ToolCell::Generic(cell)) if cell.waits_for_person())
+    }
+}
+
+pub(crate) fn question_asked(input: &serde_json::Value) -> Option<String> {
+    let questions = input.get("questions")?.as_array()?;
+    let first = questions.first()?.get("question")?.as_str()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    Some(match questions.len() - 1 {
+        0 => first.to_owned(),
+        more => format!("{first}  +{more}"),
+    })
+}
+
 impl ToolCell {
     pub(crate) fn timeline_status(&self, locale: Locale) -> Option<Cow<'static, str>> {
         match self {

@@ -1960,14 +1960,6 @@ const TURN_INDEX_SCHEMA_VERSION: u32 = 1;
 /// The cached turn index, beside the directories it describes.
 const TURN_INDEX_CACHE_FILE: &str = "turn-index.json";
 
-/// The fields a whole-directory turns read needs to build the index, without
-/// materializing the rest of a potentially large turn record.
-#[derive(Debug, Deserialize)]
-struct TurnIndexReference {
-    thread_id: String,
-    created_at: DateTime<Utc>,
-}
-
 impl RuntimeThreadStore {
     pub fn open(root: PathBuf) -> Result<Self> {
         let root = checked_runtime_store_root(root)?;
@@ -2106,18 +2098,7 @@ impl RuntimeThreadStore {
         run_id: &str,
         limit: usize,
     ) -> Result<Vec<codewhale_protocol::agent_mail::MissionMailEvent>> {
-        anyhow::ensure!((1..=100).contains(&limit), "Invalid mission mail limit");
-        let root = self
-            .threads_dir
-            .parent()
-            .context("Runtime store has no root")?;
-        let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
-        let Some(owner_id) = read_runtime_store_owner(&owner_path)? else {
-            return Ok(Vec::new());
-        };
-        let scope = format!("{}:{run_id}", manager::agent_mail_workspace_id(workspace)?);
-        self.mail_store
-            .recent_mission_events(&scope, &owner_id, limit)
+        self.mission_mail_before(workspace, run_id, None, limit)
     }
 
     fn open_diagnostic_file(&self, path: &Path) -> Result<File> {
@@ -2876,6 +2857,7 @@ impl RuntimeThreadStore {
         let _turn_mutation = self.turn_mutation.lock();
         let path = self.turn_path(&turn.id)?;
         let stored = Self::turn_storage_value(turn)?;
+        self.invalidate_cold_turn_cache(turn, &path);
         write_json_atomic(&path, &stored).with_context(|| {
             RuntimeStoreRecordFailure::new(
                 RuntimeStoreOperation::Write,
@@ -2905,6 +2887,7 @@ impl RuntimeThreadStore {
             let path = self.turn_path(&turn.id)?;
             reject_symlinked_store_file(&path)?;
             let payload = serde_json::to_vec_pretty(&Self::turn_storage_value(turn)?)?;
+            self.invalidate_cold_turn_cache(turn, &path);
             files.push((format!("{}.json", turn.id), payload));
         }
         let Some((first, _)) = files.first() else {
@@ -3981,13 +3964,6 @@ impl RuntimeThreadStore {
         Ok((out, skipped))
     }
 
-    pub fn list_turns_for_thread(&self, thread_id: &str) -> Result<Vec<TurnRecord>> {
-        validated_record_id(thread_id, "thread id")?;
-        let mut out = self.list_all_turns()?;
-        out.retain(|turn| turn.thread_id == thread_id);
-        Ok(out)
-    }
-
     /// Every turn in the store, sorted by creation time. One directory scan;
     /// callers that need multiple threads' turns (boot recovery) use this
     /// instead of paying a full scan per thread (#3757).
@@ -4012,22 +3988,7 @@ impl RuntimeThreadStore {
             turn.validate_output_token_limit()?;
             out.push(turn);
         }
-        out.sort_by(|left, right| {
-            let left_parent = runtime_usage_partition_parent(left);
-            let right_parent = runtime_usage_partition_parent(right);
-            (
-                left.created_at,
-                left_parent.unwrap_or(left.id.as_str()),
-                left_parent.is_some(),
-                left.id.as_str(),
-            )
-                .cmp(&(
-                    right.created_at,
-                    right_parent.unwrap_or(right.id.as_str()),
-                    right_parent.is_some(),
-                    right.id.as_str(),
-                ))
-        });
+        turn_index::sort_turns_by_creation(&mut out);
         Ok(out)
     }
 
@@ -5094,116 +5055,6 @@ impl RuntimeThreadStore {
         Ok(self
             .open_event_log(thread_id)?
             .map(|(file, committed_len)| BufReader::new(file.take(committed_len))))
-    }
-
-    /// The thread's event log and its committed length.
-    fn open_event_log(&self, thread_id: &str) -> Result<Option<(File, u64)>> {
-        let path = self.events_path(thread_id)?;
-        self.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
-            reject_symlinked_store_dir(&self.events_dir)?;
-            if !path.exists() {
-                return Ok(None);
-            }
-            let file = open_runtime_store_file(&path, "Runtime event replay", |options| {
-                options.read(true);
-            })?;
-            let committed_len = file
-                .metadata()
-                .with_context(|| format!("Failed to inspect {}", path.display()))?
-                .len();
-            Ok(Some((file, committed_len)))
-        })
-    }
-
-    /// Like [`Self::open_event_reader`], but without the history a client that
-    /// has seen `since_seq` already holds. A few events up to `since_seq` can
-    /// still come first.
-    ///
-    /// Every event is numbered and appended under the store's event lock, so
-    /// sequence numbers rise in file order and the end of the log is enough.
-    fn open_event_reader_after(
-        &self,
-        thread_id: &str,
-        since_seq: Option<u64>,
-    ) -> Result<Option<RuntimeEventReader>> {
-        let Some((mut file, committed_len)) = self.open_event_log(thread_id)? else {
-            return Ok(None);
-        };
-        let mut offset = 0;
-        if let Some(since) = since_seq {
-            let path = self.events_path(thread_id)?;
-            offset = Self::find_from_log_end(&mut file, committed_len, |reader, offset| {
-                if offset == 0 {
-                    return Ok(Some(0));
-                }
-                let first = read_complete_event(reader, &path)?;
-                Ok(first.filter(|event| event.seq <= since).map(|_| offset))
-            })?;
-        }
-        file.seek(SeekFrom::Start(offset))?;
-        Ok(Some(BufReader::new(file.take(committed_len - offset))))
-    }
-
-    /// Read ever larger windows at the end of an event log until `read`
-    /// answers. It gets a reader at the start of a line and that line's
-    /// offset. The last window is the whole log, at offset 0, where `read`
-    /// must answer.
-    fn find_from_log_end<T>(
-        file: &mut File,
-        committed_len: u64,
-        mut read: impl FnMut(&mut BufReader<std::io::Take<&mut File>>, u64) -> Result<Option<T>>,
-    ) -> Result<T> {
-        let mut window = EVENT_LOG_TAIL_WINDOW;
-        loop {
-            let mut offset = committed_len.saturating_sub(window);
-            if offset > 0 {
-                // Move on to the next line. Starting one byte early keeps a
-                // line that begins exactly at the window.
-                offset -= 1;
-                file.seek(SeekFrom::Start(offset))?;
-                let mut reader = BufReader::new((&mut *file).take(committed_len - offset));
-                offset += u64::try_from(reader.skip_until(b'\n')?).unwrap_or(u64::MAX);
-            }
-            file.seek(SeekFrom::Start(offset))?;
-            let mut reader = BufReader::new((&mut *file).take(committed_len - offset));
-            if let Some(answer) = read(&mut reader, offset)? {
-                return Ok(answer);
-            }
-            anyhow::ensure!(offset > 0, "Runtime event log search gave no answer");
-            window = window.saturating_mul(4);
-        }
-    }
-
-    /// Whether the log holds the turn's completion. It can only follow the
-    /// turn's creation, so the log is read back to there. A log that never
-    /// recorded the turn's start is read in full.
-    fn contains_turn_completed(
-        &self,
-        thread_id: &str,
-        turn_id: &str,
-        turn_created_at: DateTime<Utc>,
-    ) -> Result<bool> {
-        let Some((mut file, committed_len)) = self.open_event_log(thread_id)? else {
-            return Ok(false);
-        };
-        let path = self.events_path(thread_id)?;
-        Self::find_from_log_end(&mut file, committed_len, |reader, offset| {
-            let mut reaches_past_creation = None;
-            let mut started = false;
-            while let Some(event) = read_complete_event(reader, &path)? {
-                reaches_past_creation.get_or_insert(event.timestamp < turn_created_at);
-                if event.turn_id.as_deref() != Some(turn_id) {
-                    continue;
-                }
-                match event.event.as_str() {
-                    "turn.completed" => return Ok(Some(true)),
-                    "turn.started" => started = true,
-                    _ => {}
-                }
-            }
-            let complete = offset == 0 || (started && reaches_past_creation == Some(true));
-            Ok(complete.then_some(false))
-        })
     }
 
     fn contains_event(&self, thread_id: &str, expected: &RuntimeEventMatch) -> Result<bool> {
@@ -7063,6 +6914,7 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
 }
 
 mod agent_mail_store;
+mod event_log_tail;
 pub mod job_operations;
 pub mod manager;
 mod pull_request;

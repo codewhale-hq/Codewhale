@@ -36,6 +36,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod list_headers;
 mod offline_queue;
 pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
 
@@ -4529,7 +4530,6 @@ impl SessionManager {
                 let persisted = self.load_session_write_metadata(&id)?;
                 Self::prepare_session_write(&mut session, &persisted, true)?;
                 let session_path = self.validated_session_path(&id)?;
-                self.archive_before_first_graph_write(&session, &session_path)?;
                 fs::create_dir_all(self.checkpoints_dir())?;
                 let path = self.validated_checkpoint_path(&id)?;
                 let already_persisted = path.exists() || session_path.exists();
@@ -5299,7 +5299,6 @@ impl SessionManager {
             let mut durable_session = session;
             Self::prepare_session_write(&mut durable_session, &persisted, true)?;
             let session_path = self.validated_session_path(&session_id)?;
-            self.archive_before_first_graph_write(&durable_session, &session_path)?;
             fs::create_dir_all(self.checkpoints_dir())?;
             let already_persisted = path.exists() || session_path.exists();
             self.hydrate_approval_receipts(&mut durable_session)?;
@@ -7482,86 +7481,7 @@ impl SessionManager {
         std::collections::HashSet<String>,
         Option<String>,
     )> {
-        let catalog = self.scan_session_records()?;
-        let mut warning = catalog.warning();
-        let mut sessions: Vec<_> = catalog
-            .records
-            .into_iter()
-            .map(|(_, mut metadata)| {
-                self.apply_late_usage_to_metadata(&mut metadata);
-                metadata
-            })
-            .collect();
-        let mut positions: std::collections::HashMap<String, usize> = sessions
-            .iter()
-            .enumerate()
-            .map(|(index, session)| (session.id.clone(), index))
-            .collect();
-        let saved: std::collections::HashSet<String> = positions.keys().cloned().collect();
-        let mut recovery = std::collections::HashSet::new();
-        let checkpoints = match self.list_checkpoints() {
-            Ok(checkpoints) => checkpoints,
-            Err(error) => {
-                warning.get_or_insert_with(|| error.to_string());
-                Vec::new()
-            }
-        };
-        for checkpoint in checkpoints {
-            if let CheckpointSource::Session(id) = &checkpoint.source
-                && self.is_session_live_anywhere(id)
-            {
-                continue;
-            }
-            let metadata = match self.checkpoint_metadata(&checkpoint) {
-                Ok(Some(metadata)) => metadata,
-                Ok(None) => continue,
-                Err(error) => {
-                    warning.get_or_insert_with(|| error.to_string());
-                    continue;
-                }
-            };
-            let id = &metadata.id;
-            if self.is_session_live_anywhere(id) {
-                continue;
-            }
-            if let Some(index) = positions.get(id).copied() {
-                let existing = &mut sessions[index];
-                if saved.contains(id) && metadata.updated_at > existing.updated_at {
-                    if !workspace_scope_matches(&metadata.workspace, &existing.workspace) {
-                        warning.get_or_insert_with(|| "recovery checkpoint and saved session belong to different workspaces".to_string());
-                        continue;
-                    }
-                    recovery.insert(id.clone());
-                    let mut metadata = metadata;
-                    metadata.title = existing.title.clone();
-                    metadata.title_is_custom = existing.title_is_custom;
-                    metadata.archived = existing.archived;
-                    metadata.created_at = existing.created_at;
-                    metadata.parent_session_id = existing.parent_session_id.clone();
-                    metadata.forked_from_message_count = existing.forked_from_message_count;
-                    metadata.runtime_store = existing.runtime_store.clone();
-                    *existing = metadata;
-                } else if recovery.contains(id)
-                    && !saved.contains(id)
-                    && metadata.updated_at > existing.updated_at
-                {
-                    *existing = metadata;
-                }
-                continue;
-            }
-            let Ok(path) = self.validated_session_path(id) else {
-                continue;
-            };
-            if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
-            {
-                continue;
-            }
-            recovery.insert(id.clone());
-            positions.insert(id.clone(), sessions.len());
-            sessions.push(metadata);
-        }
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-        Ok((sessions, recovery, warning))
+        self.catalog_with_recovery(true)
     }
 
     pub fn checkpoint_metadata(

@@ -8,8 +8,6 @@ use std::borrow::Cow;
 use codewhale_config::AppMode;
 use codewhale_execpolicy::ApprovalMode;
 use codewhale_localization::{Locale, MessageId, tr};
-use codewhale_ratatui::NativeComposerPlan;
-use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::App;
@@ -195,42 +193,13 @@ pub(crate) fn permission_line(app: &App) -> MessageId {
     }
 }
 
+#[cfg(test)]
 fn first_sentence(text: &str) -> Option<&str> {
     text.find(". ")
         .map(|at| at + 1)
         .or_else(|| text.find('。').map(|at| at + '。'.len_utf8()))
         .or_else(|| text.find("। ").map(|at| at + '।'.len_utf8()))
         .map(|end| &text[..end])
-}
-
-/// On the launch screen, say what the permission mode means on the spare row
-/// under the empty prompt. A composer without that row goes without the line.
-pub(crate) fn paint_permission_line(app: &App, plan: &NativeComposerPlan, buf: &mut Buffer) {
-    let text = plan.geometry.text;
-    if !app.launch.visible
-        || app.launch.return_to_session
-        || app.launch.dissolve_started_ms.is_some()
-        || !app.composer_display_input().is_empty()
-        || app.is_history_search_active()
-        || text.height < 2
-    {
-        return;
-    }
-    let line = tr(app.ui_locale, permission_line(app));
-    let Some(line) = [Some(line.as_ref()), first_sentence(&line)]
-        .into_iter()
-        .flatten()
-        .find(|line| line.width() <= usize::from(text.width))
-    else {
-        return;
-    };
-    let row = Rect::new(text.x, text.bottom() - 1, text.width, 1);
-    buf.set_span(
-        row.x,
-        row.y,
-        &Span::styled(line, Style::default().fg(app.ui_theme.text_muted)),
-        row.width,
-    );
 }
 
 /// The permission key and what it does, for a prompt with `room` cells free.

@@ -1,7 +1,7 @@
 # Adding a component
 
-Several packages add components at once. Each package owns its own files and
-nothing else, so work never collides.
+Use the nearest component and gallery entry as examples. Check for other
+changes before editing shared files and stage only your own work.
 
 ## The contract
 
@@ -26,18 +26,16 @@ nothing else, so work never collides.
    `fn handle_key(&mut self, key: crossterm::event::KeyEvent, ..) -> Outcome`
    that ignores `KeyEventKind::Release`. The host decides what an outcome
    does. `PickerState::handle_key` and `PickerOutcome` are the model.
-5. **No new runtime dependency without the lead.** `ratatui`, `ratatui-core`, `crossterm`,
-   `unicode-width`, `unicode-segmentation`, native character decoding through
-   `serde`/`serde_json` (and `libc` on unix). `tests/contract.rs` and CI
-   (`cargo tree` must show one ratatui and one crossterm) enforce it.
-6. **Names are unique crate-wide.** Everything `pub` in your module is
-   re-exported from the crate root, so prefix it: `TextInputWords`, not
-   `Words`.
-7. **At most two native surface hairlines per frame; no `═`; preserve source
-   punctuation (native lists use `...`);** ASCII
-   output stays ASCII. `testing::assert_rules` checks all of it.
+   A state that owns a unique canonical performance clock, such as
+   `SubagentViewState`'s `Stage`, deliberately omits `Clone`; document that
+   ownership boundary instead of copying a running Director.
+5. **Check type compatibility.** Hosts pass Ratatui buffers and Crossterm events
+   directly. If you change dependencies, check that the host can still use the
+   same types and choose its terminal backend.
+6. **Check public names.** Components re-exported from the crate root need
+   distinct names such as `TextInputWords`.
 
-## Your files
+## Where to look
 
 | Package | Component files (`src/components/`) | Gallery (`src/gallery/`) | Tests (`tests/`) |
 |---|---|---|---|
@@ -48,12 +46,9 @@ nothing else, so work never collides.
 | Approval | `approval.rs` | `approval.rs` | `approval.rs` |
 | Motion | `motion.rs` | `motion.rs` | `motion.rs` |
 
-Make an item `pub` in your module and it is exported; no other file changes.
-**Never edit** `src/components/mod.rs`, `src/lib.rs`, `src/gallery/mod.rs`,
-`src/testing.rs`, `Cargo.toml`, `Cargo.lock`, `src/roles.rs`, `tests/contract.rs`,
-`tests/generated.rs`, `tests/snapshots.rs` or another package's files without
-the lead. If you need a new `Role`, a testing helper or a dependency, ask.
-Stage only the paths you changed.
+Add the module and its public exports in `src/components/mod.rs` and register
+gallery entries in `src/gallery/mod.rs` as needed. For generated files such
+as `src/roles.rs`, update the source and regenerate the output.
 
 ## Gallery entries
 
@@ -155,5 +150,4 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings
 cargo test --test <package>        # your own file; CI runs the whole suite
 ```
 
-Format only your files (`rustfmt --edition 2024 <path>`), not the crate: other
-packages' files are in flight.
+Use `rustfmt --edition 2024 <path>` to format individual files.

@@ -3752,6 +3752,10 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/automations/{id}/resume", post(resume_automation))
         .route("/v1/automations/{id}/adopt", post(automations::adopt))
         .route("/v1/automations/{id}/runs", get(list_automation_runs))
+        .route(
+            "/v1/automations/{id}/runs/{run_id}/settle",
+            post(automations::settle_run),
+        )
         .route("/v1/automations/missed", get(automations::list_missed))
         .route("/v1/automations/{id}/missed", get(automations::get_missed))
         .route(

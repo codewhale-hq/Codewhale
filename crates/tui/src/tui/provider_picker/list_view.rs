@@ -60,7 +60,8 @@ pub(super) struct ListScreen {
     tabs: RefCell<Vec<(Rect, ProviderListView)>>,
     pub(super) actions: RefCell<Vec<(Rect, KeyEvent)>>,
     keys: RefCell<Vec<(Rect, usize)>>,
-    keys_selected: Option<usize>,
+    pub(super) keys_selected: Option<usize>,
+    pub(super) shelf: RefCell<Option<shelf::DrawnShelf>>,
     hovered_key: Option<usize>,
     resting_lines: Cell<u16>,
 }
@@ -364,7 +365,7 @@ impl ProviderPickerView {
         rows
     }
 
-    fn model_count_words(&self, row: &ProviderDashboardRow) -> String {
+    pub(super) fn model_count_words(&self, row: &ProviderDashboardRow) -> String {
         match (&row.catalog_status, row.available_model_count) {
             _ if row.is_custom_placeholder() => String::new(),
             (ProviderCatalogStatus::Bundled, 1) => {
@@ -631,7 +632,10 @@ impl ProviderPickerView {
         }
     }
 
-    fn everyday_window(&self) -> (SetupWindow, Vec<KeyEvent>) {
+    fn everyday_window(
+        &self,
+        shelf: Option<&shelf::ProviderShelf>,
+    ) -> (SetupWindow, Vec<KeyEvent>) {
         if let Some(selected) = self.list_screen.keys_selected {
             let aside = if self.on_last_row() || !self.row_visible(self.selected_idx) {
                 ""
@@ -646,50 +650,77 @@ impl ProviderPickerView {
                 self.list_screen.hovered_key,
             );
         }
-        let mut window = SetupWindow::browse(self.tr(MessageId::ProviderListTitle));
-        window.search(self.list_search());
-        window.space();
-        let (table, selected, hovered) = self.list_table();
-        let hold = if self.searching() {
-            Some(self.list_screen.resting_lines.get().max(LEAST_SEARCH_LINES))
-        } else {
-            self.list_screen
-                .resting_lines
-                .set(u16::try_from(table.lines(true)).unwrap_or(u16::MAX));
-            None
+        let title = match (self.view, shelf.is_some()) {
+            (ProviderListView::Catalog, true) => MessageId::OneSeaConnectProvider,
+            (ProviderListView::Local, true) => MessageId::ConnectionSetupLocalTitle,
+            _ => MessageId::ProviderListTitle,
         };
-        window.table(SetupTable {
-            table: Rc::new(table),
-            selected: selected.unwrap_or(0),
-            hovered,
-            resting: false,
-            headers: Vec::new(),
-            hold,
-            empty: vec![
-                SetupText::new(Tone::Normal, self.tr(MessageId::ProviderNoMatchesTitle)),
-                SetupText::new(Tone::Muted, self.tr(MessageId::ProviderNoMatchesHint)),
-            ],
-        });
+        let mut window = SetupWindow::browse(self.tr(title));
+        let mut search = self.list_search();
+        if shelf.is_some() {
+            search.found.clear();
+        }
+        window.search(search);
+        window.space();
+        let hold = self
+            .searching()
+            .then(|| self.list_screen.resting_lines.get().max(LEAST_SEARCH_LINES));
+        if let Some(cards) = shelf {
+            if hold.is_none() {
+                self.list_screen.resting_lines.set(cards.height());
+            }
+            self.add_shelf(&mut window, cards, hold.unwrap_or(0));
+        } else {
+            let (table, selected, hovered) = self.list_table();
+            if hold.is_none() {
+                self.list_screen
+                    .resting_lines
+                    .set(u16::try_from(table.lines(true)).unwrap_or(u16::MAX));
+            }
+            window.table(SetupTable {
+                table: Rc::new(table),
+                selected: selected.unwrap_or(0),
+                hovered,
+                resting: false,
+                headers: Vec::new(),
+                hold,
+                empty: vec![
+                    SetupText::new(Tone::Normal, self.tr(MessageId::ProviderNoMatchesTitle)),
+                    SetupText::new(Tone::Muted, self.tr(MessageId::ProviderNoMatchesHint)),
+                ],
+            });
+        }
         window.space();
         let words = self
             .connection_check_words()
             .unwrap_or_else(|| self.selected_words());
         window.text(words.between(2, 4));
-        let (actions, keys) = self
+        let (mut actions, keys) = self
             .list_actions()
             .into_iter()
             .unzip::<_, _, Vec<_>, Vec<_>>();
+        if shelf.is_some() && self.connection_check.is_none() {
+            actions.push(ActionHint::new(
+                "↑↓←→",
+                self.tr(MessageId::PickerActionMove),
+            ));
+        }
         window.actions(actions);
         (window, keys)
     }
 
-    pub(super) fn everyday_region(&self, area: Rect) -> Rect {
-        self.everyday_window().0.region(area)
+    pub(super) fn everyday_region(&self, area: Rect, shelf: Option<&shelf::ProviderShelf>) -> Rect {
+        self.everyday_window(shelf).0.region(area)
     }
 
-    pub(super) fn render_list(&self, area: Rect, buf: &mut Buffer) {
+    pub(super) fn render_list(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        shelf: Option<shelf::ProviderShelf>,
+    ) {
         self.list_usage.show(area);
-        let (window, keys) = self.everyday_window();
+        let (window, keys) = self.everyday_window(shelf.as_ref());
         let hits = window.render(area, buf);
         *self.list_screen.actions.borrow_mut() = hits
             .actions
@@ -705,6 +736,15 @@ impl ProviderPickerView {
             .into_iter()
             .filter_map(|(rect, index)| VIEWS.get(index).map(|view| (rect, *view)))
             .collect();
+        if let (Some(cards), Some(slot)) = (shelf, hits.shelf) {
+            self.paint_shelf(
+                cards,
+                slot,
+                hits.options.first().map(|(rect, _)| *rect),
+                buf,
+            );
+            return;
+        }
         let shown = self.filtered_rows();
         let mut rows = self.list_row_hitboxes.borrow_mut();
         for (rect, index) in hits.rows {

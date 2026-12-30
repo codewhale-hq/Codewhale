@@ -1,11 +1,4 @@
-//! One owner per fact: the full metrics preset paints each session fact in exactly
-//! one chrome row (SHELL-DESIGN-20260901 §2.0 item 3, §2.2, §2.3, §2.3b).
-//!
-//! Under the composer: row 1 is the posture bar (permission, mode, live
-//! counts, the one hint that applies now), row 2 is the metrics line (model,
-//! context, cost, ttft, tok/s, output tokens); the roster and to-do rows follow
-//! only when they have content. Every fact below is asserted to appear in
-//! the composed frame exactly once.
+//! Each selected fact appears once in the composed frame.
 
 // These tests print the composed frame as failure evidence. They run under
 // `cargo test`, never inside the alt-screen, so `tui/mod.rs`'s
@@ -32,6 +25,7 @@ fn frame_app() -> App {
     });
     app.onboarding = crate::tui::app::OnboardingState::None;
     app.launch.visible = false;
+    app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Off;
     app.ui_locale = codewhale_localization::Locale::En;
     app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Full;
     app.status_items.extend([
@@ -152,18 +146,8 @@ fn count_rows_containing(rows: &[String], needle: &str) -> usize {
     rows.iter().filter(|row| row.contains(needle)).count()
 }
 
-/// Every chrome fact paints in exactly one row of the composed default
-/// frame: the context reading, the permission dial chip, the model,
-/// the cost, the agent count, and the help hint.
-///
-/// 160 columns joins the blocker sizes so both working-clock halves can
-/// paint together when the session half is present; at 80 and 120 the
-/// clocks shed by design (#5914) against the pinned scope notice. The
-/// #6084 shed-order fix (sole turn clock uses the session rung) is pinned
-/// in `phase_strip::tideline_tests`, where the narrower permission chip
-/// exposes the width band the one-owner fixture's notice collapses.
 #[test]
-fn composed_frame_paints_each_fact_in_exactly_one_row() {
+fn composed_frame_paints_each_fact_once() {
     for (width, height) in [(80u16, 24u16), (120, 32), (160, 40), (200, 40)] {
         let mut app = working_app();
         let rows = draw(&mut app, width, height);
@@ -174,17 +158,18 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
         // 1% up (#5950 — it used to go silent below 50%).
         assert!(pct > 0, "the fixture carries a real reading");
         let mut facts = vec![
-            // Mark 8: the permission in force is marked `●` and followed by
-            // what its key does, not a parenthesised chord.
-            ("permission chip", format!("● {permission}")),
+            ("permission chip", permission.clone()),
             ("model", model),
             ("cost", super::session_cost_label(&app)),
             ("ttft", "ttft 400ms".to_string()),
         ];
         facts.push(("context reading", format!("context {pct}%")));
         facts.push(("output rate", "40 avg tok/s".to_string()));
+        facts.push(("agent count", "2 agents".to_string()));
+        facts.push(("interrupt", "Esc to interrupt".to_string()));
+        facts.push(("scope", "files: workspace (unenforced)".to_string()));
+        facts.push(("turn clock", "1m 15s".to_string()));
         if width >= 120 {
-            facts.push(("agent count", "2 agents".to_string()));
             assert_eq!(
                 count_rows_containing(
                     &rows,
@@ -199,74 +184,27 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
                 continue;
             }
             assert_eq!(
-                count_rows_containing(&rows, &needle),
+                rows.iter()
+                    .map(|row| row.matches(&needle).count())
+                    .sum::<usize>(),
                 1,
-                "{width}x{height}: {name} {needle:?} must paint in exactly one row:\n{}",
+                "{width}x{height}: {name} {needle:?} must appear once:\n{}",
                 rows.join("\n")
             );
         }
-        // Rows under the composer: posture bar, then metrics line, then the
-        // roster — never the other way round.
-        let posture = rows
-            .iter()
-            .position(|row| row.contains("● "))
-            .expect("posture bar");
-        let metrics = rows
-            .iter()
-            .position(|row| row.contains("context "))
-            .expect("metrics line");
-        let composer = app
-            .viewport
-            .last_composer_area
-            .expect("composer area")
-            .bottom();
-        assert_eq!(
-            posture,
-            usize::from(composer),
-            "posture bar is row 1 under the composer"
-        );
-        assert_eq!(metrics, posture + 1, "metrics line is row 2");
-        // The scope notice is pinned on, not inherited from the host: if
-        // this ever goes quiet the widths below stop meaning what they say.
-        assert!(
-            rows[posture].contains("files: workspace (unenforced)"),
-            "{width}x{height}: the fixture must pin the scope notice: {}",
-            rows[posture]
-        );
-        // First turn: the turn half names the phase and stays; the session
-        // reading is the identical duration, so it is suppressed rather than
-        // stated twice (#6041). The shed-order contract itself lives in
-        // tideline_tests.
-        let turn_needle = "agents underway 1m 15s";
-        assert!(rows[posture].contains(turn_needle), "{}", rows[posture]);
-        assert_eq!(
-            count_rows_containing(&rows, turn_needle),
-            1,
-            "{width}x{height}: {turn_needle:?} paints in exactly one row:\n{}",
-            rows.join("\n")
-        );
-        assert!(
-            !rows[posture].contains("worked 1m 15s"),
-            "{width}x{height}: the duplicate session reading must not be stated: {}",
-            rows[posture]
-        );
-        // After a finished turn the totals differ and the worked chip
-        // returns: 1m of finished turns plus the live 1m 15s reads 2m 15s.
+        assert_eq!(count_rows_containing(&rows, "Working with 2 agents"), 1);
+        // One clock at a time (#6041): the turn's while it runs, the
+        // session's total once it rests.
         let mut worked = working_app();
         worked.cumulative_turn_duration = Duration::from_secs(60);
         let rows = draw(&mut worked, width, height);
-        if width >= 200 {
-            let worked_needle = "worked 2m 15s";
-            assert!(rows[posture].contains(worked_needle), "{}", rows[posture]);
-            assert_eq!(
-                count_rows_containing(&rows, worked_needle),
-                1,
-                "{width}x{height}: {worked_needle:?} paints in exactly one row:\n{}",
-                rows.join("\n")
-            );
-        }
-        assert!(rows[posture].contains(turn_needle), "{}", rows[posture]);
-        assert!(!rows[metrics].contains('⑂'), "{}", rows[metrics]);
+        assert_eq!(count_rows_containing(&rows, "worked"), 0, "{rows:#?}");
+        assert_eq!(count_rows_containing(&rows, "1m 15s"), 1, "{rows:#?}");
+        worked.is_loading = false;
+        worked.turn_started_at = None;
+        worked.subagent_cache.clear();
+        let rows = draw(&mut worked, width, height);
+        assert_eq!(count_rows_containing(&rows, "worked 1m"), 1, "{rows:#?}");
         // No dead key hints anywhere in the frame.
         for row in &rows {
             assert!(!row.contains("F1"), "F1 is not receivable: {row}");
@@ -275,10 +213,8 @@ fn composed_frame_paints_each_fact_in_exactly_one_row() {
     }
 }
 
-/// Idle: the two rows are there, the roster is not, and the last turn's
-/// metrics survive between turns.
 #[test]
-fn idle_frame_keeps_two_chrome_rows_and_last_turn_metrics() {
+fn idle_frame_keeps_permissions_and_last_turn_metrics() {
     let mut app = working_app();
     app.is_loading = false;
     app.turn_started_at = None;
@@ -287,41 +223,15 @@ fn idle_frame_keeps_two_chrome_rows_and_last_turn_metrics() {
     // mark 8) are wider than the bare ones, so at 100 columns the output
     // count (shed priority 7, ahead of the help hint) is shed by design.
     let rows = draw(&mut app, 120, 32);
-    let composer = app.viewport.last_composer_area.unwrap().bottom() as usize;
-    assert!(rows[composer].contains("● "), "{}", rows[composer]);
-    // The idle fixture sits at 4% context and says so: the reading is on
-    // the row from 1% up (#5950), not only once it is a problem.
-    assert!(
-        rows[composer + 1].contains("context 4%"),
-        "{}",
-        rows[composer + 1]
-    );
-    assert!(
-        rows[composer + 1].contains("40 avg tok/s"),
-        "{}",
-        rows[composer + 1]
-    );
-    assert!(
-        rows[composer + 1].contains("↓ 1.2K"),
-        "{}",
-        rows[composer + 1]
-    );
-    assert_eq!(
-        composer + 2,
-        rows.len(),
-        "nothing under the metrics line when idle"
-    );
-    assert!(
-        !rows[composer].contains("Esc to interrupt"),
-        "{}",
-        rows[composer]
-    );
+    let permission = crate::tui::underwater::dial_chip(&app).0;
+    for reading in [permission.as_ref(), "context 4%", "40 avg tok/s", "↓ 1.2K"] {
+        assert_eq!(count_rows_containing(&rows, reading), 1, "{rows:?}");
+    }
+    assert_eq!(count_rows_containing(&rows, "Esc to interrupt"), 0);
 }
 
-/// At the cap the posture bar's hint says what to do; the reading still
-/// paints once, in the metrics line.
 #[test]
-fn context_cap_warns_once_in_the_posture_bar() {
+fn context_cap_warns_once() {
     let mut app = working_app();
     app.active_route_limits = Some(codewhale_config::route::RouteLimits {
         context_tokens: Some(60),
@@ -347,104 +257,58 @@ fn context_cap_warns_once_in_the_posture_bar() {
     );
 }
 
-/// `tui.posture_bar` / `tui.metrics_line` (#5950): `hidden` gives a row
-/// back to the transcript — one row per hidden preset, two for both — and
-/// `compact` keeps the row with its first shed rungs already gone. Every
-/// other row of the frame stays where it was, so the composer is never
-/// displaced by the choice.
 #[test]
 fn row_presets_reclaim_rows_and_quiet_them_in_the_composed_frame() {
     use codewhale_runtime::config::ChromeRowPreset;
-    // 160 columns joins the blocker sizes above: the working clock's two
-    // halves only both fit beside the pinned unenforced-scope permission
-    // chip from that width up, and this test asserts the full row's clocks.
     let (width, height) = (160u16, 32u16);
-    let posture_row = |rows: &[String]| rows.iter().position(|row| row.contains("● "));
-    let metrics_row = |rows: &[String]| rows.iter().position(|row| row.contains("context "));
-
     let mut app = working_app();
+    let permission = crate::tui::underwater::dial_chip(&app).0.into_owned();
+    let (_, model) = app.effective_route_identity_display();
+    let context = format!("context {}%", super::info_context_percent(&app));
     let full = draw(&mut app, width, height);
-    let posture = posture_row(&full).expect("full frame paints the posture bar");
-    let metrics = metrics_row(&full).expect("full frame paints the metrics line");
-    assert_eq!(
-        metrics,
-        posture + 1,
-        "the metrics line sits under the posture bar"
-    );
-    // The full row's live facts: a turn clock (this fixture waits on
-    // sub-agents, so #5914 words it `sub-agents underway` rather than
-    // `working`), the live counts and the hint — the three compact drops.
-    assert!(full[posture].contains("1m 15s"), "{:?}", full[posture]);
-    assert!(full[posture].contains("2 agents"), "{:?}", full[posture]);
-    assert!(
-        full[posture].contains("Esc to interrupt"),
-        "{:?}",
-        full[posture]
-    );
-    assert!(full[metrics].contains("tok/s"), "{:?}", full[metrics]);
+    let full_height = app.viewport.last_transcript_area.unwrap().height;
+    for fact in [permission.as_str(), "Esc to interrupt", "tok/s", &context] {
+        assert_eq!(count_rows_containing(&full, fact), 1, "{full:?}");
+    }
 
-    // Hide the posture bar: the metrics line takes its row, and the
-    // transcript above gains one.
     app.posture_bar = ChromeRowPreset::Hidden;
     let rows = draw(&mut app, width, height);
-    assert_eq!(posture_row(&rows), None, "no posture bar: {rows:#?}");
-    assert_eq!(
-        metrics_row(&rows),
-        Some(metrics),
-        "the metrics line keeps its row"
-    );
-    assert_eq!(
-        count_rows_containing(&rows, "context "),
-        1,
-        "the context reading is still painted once"
-    );
+    for fact in [permission.as_str(), "1m 15s", &context] {
+        assert_eq!(count_rows_containing(&rows, fact), 1, "{rows:?}");
+    }
+    assert_eq!(count_rows_containing(&rows, "Esc to interrupt"), 0);
 
-    // Hide both: two rows reclaimed.
     app.metrics_line = ChromeRowPreset::Hidden;
     let rows = draw(&mut app, width, height);
-    assert_eq!(posture_row(&rows), None);
-    assert_eq!(metrics_row(&rows), None);
-    assert_eq!(count_rows_containing(&rows, "deepseek-v4-pro"), 0);
+    assert_eq!(
+        app.viewport.last_transcript_area.unwrap().height,
+        full_height + 1
+    );
+    assert_eq!(count_rows_containing(&rows, &context), 0);
+    assert_eq!(count_rows_containing(&rows, &model), 0);
 
-    // Compact both: the rows are back, quieter — the posture and the
-    // route/reading/price and measured performance, without secondary counts.
     app.posture_bar = ChromeRowPreset::Compact;
     app.metrics_line = ChromeRowPreset::Compact;
     let rows = draw(&mut app, width, height);
-    let posture = posture_row(&rows).expect("compact paints the posture bar");
-    let metrics = metrics_row(&rows).expect("compact paints the metrics line");
-    assert_eq!(metrics, posture + 1);
-    let permission = crate::tui::underwater::dial_chip(&app);
-    assert!(rows[posture].contains(permission.0.as_ref()));
-    for gone in ["working", "2 agents", "Esc to interrupt"] {
-        assert!(
-            !rows[posture].contains(gone),
-            "{gone} in {:?}",
-            rows[posture]
-        );
+    assert_eq!(
+        app.viewport.last_transcript_area.unwrap().height,
+        full_height
+    );
+    for fact in [
+        permission.as_str(),
+        &model,
+        &context,
+        "ttft 400ms",
+        "40 avg tok/s",
+    ] {
+        assert_eq!(count_rows_containing(&rows, fact), 1, "{rows:?}");
     }
-    assert!(
-        rows[metrics].contains("deepseek-v4-pro"),
-        "{:?}",
-        rows[metrics]
-    );
-    let pct = super::info_context_percent(&app);
-    assert!(
-        rows[metrics].contains(&format!("context {pct}%")),
-        "{:?}",
-        rows[metrics]
-    );
-    assert!(rows[metrics].contains("ttft 400ms"), "{}", rows[metrics]);
-    assert!(rows[metrics].contains("40 avg tok/s"), "{}", rows[metrics]);
     for gone in [
+        "Esc to interrupt",
         "↓ 1.2K",
         crate::tui::shell_key_routing::info_help_hint(app.ui_locale).as_str(),
     ] {
-        assert!(
-            !rows[metrics].contains(gone),
-            "{gone} in {:?}",
-            rows[metrics]
-        );
+        assert_eq!(count_rows_containing(&rows, gone), 0, "{gone} in {rows:?}");
     }
 }
 
@@ -500,13 +364,13 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
                 "posture-hidden",
                 ChromeRowPreset::Hidden,
                 ChromeRowPreset::Full,
-                1,
+                0,
             ),
             (
                 "both-hidden",
                 ChromeRowPreset::Hidden,
                 ChromeRowPreset::Hidden,
-                2,
+                1,
             ),
             (
                 "both-compact",
@@ -627,7 +491,6 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
                 assert_eq!(model.mouse_action, Some(InteractionAction::OpenModelPicker));
                 for target in [context, model] {
                     assert_eq!(target.keyboard_action, target.mouse_action);
-                    assert_eq!(target.area.y, height - 1, "{evidence}");
                     assert_eq!(
                         app.viewport
                             .interaction_targets
@@ -640,14 +503,12 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
             }
             if metrics == ChromeRowPreset::Compact {
                 if width >= 60 {
-                    assert!(rows[usize::from(height - 1)].contains("ttft"), "{evidence}");
-                    assert!(
-                        rows[usize::from(height - 1)].contains("avg tok/s"),
-                        "{evidence}"
-                    );
+                    for fact in ["ttft", "avg tok/s"] {
+                        assert_eq!(count_rows_containing(&rows, fact), 1, "{evidence}");
+                    }
                 }
                 for shed in ["↓ 1.2K", "Ctrl+/ help"] {
-                    assert!(!rows[usize::from(height - 1)].contains(shed), "{evidence}");
+                    assert_eq!(count_rows_containing(&rows, shed), 0, "{evidence}");
                 }
             }
             if name == "full-restored" {
@@ -707,7 +568,7 @@ fn statusline_cost_shows_confirmed_dollars_only() {
             "{width}: an unpriced session shows no money"
         );
         let (rows, _) = draw_into(&mut app, &mut terminal);
-        let metrics = rows.last().unwrap();
+        let metrics = rows.join("\n");
         let reading = format!("context {}%", super::info_context_percent(&app));
         assert!(metrics.contains(&reading), "{metrics}");
         assert!(!metrics.contains('$'), "{width}: {metrics}");
@@ -742,7 +603,7 @@ fn statusline_cost_shows_confirmed_dollars_only() {
         );
         let (priced, _) = draw_into(&mut app, &mut terminal);
         if width >= 60 {
-            assert!(priced.last().unwrap().contains(&label), "{priced:?}");
+            assert_eq!(count_rows_containing(&priced, &label), 1, "{priced:?}");
         }
         assert_eq!(app.session.cost_unpriced_turns, 1);
     }
@@ -830,7 +691,6 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
                 app.ui_theme.text_soft
             };
             if let Some(context) = context {
-                assert_eq!(context.area.y, height - 1, "{evidence}");
                 let buffer = terminal.backend().buffer();
                 // The value starts after the "context " label.
                 for (x, expected) in [(context.area.x, label_fg), (context.area.x + 8, value_fg)] {
@@ -989,5 +849,316 @@ fn a_first_request_shows_the_whole_permission_line_while_it_runs() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn message_box_and_dock_give_permission_one_clickable_home() {
+    use crate::tui::tideline::{InteractionAction, InteractionTargetId};
+    use crate::tui::views::ModalKind;
+    use crate::tui::work_surface::WorkSurfacePlacement::{Bottom, Left, Off, Right, Top};
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    for (width, height) in [(80, 24), (120, 36), (160, 44)] {
+        for edge in [Top, Left, Right, Bottom, Off] {
+            let mut app = frame_app();
+            app.composer_border = true;
+            app.work_surface.placement = edge;
+            let rows = draw(&mut app, width, height);
+            let text = rows.join("\n");
+            let permissions: Vec<_> = app
+                .viewport
+                .interaction_targets
+                .iter()
+                .filter(|target| target.id == InteractionTargetId::PERMISSIONS)
+                .copied()
+                .collect();
+            assert_eq!(permissions.len(), 1, "{edge:?} {text}");
+            let target = permissions[0];
+            assert_eq!(
+                target.mouse_action,
+                Some(InteractionAction::OpenPermissions)
+            );
+            let mode = crate::tui::underwater::dial_chip(&app).0;
+            let permission = mode.split(" · ").next().unwrap();
+            assert_eq!(text.matches(permission).count(), 1, "{edge:?} {text}");
+            let input = app.viewport.last_composer_content.unwrap();
+            assert!(!input.intersects(target.area), "{edge:?} {text}");
+            assert!(
+                rows[usize::from(target.area.y)].contains(permission),
+                "{edge:?} {text}"
+            );
+            assert_eq!(
+                text.matches("Describe a task").count(),
+                1,
+                "{edge:?} {text}"
+            );
+            let old = app.approval_mode;
+            crate::tui::mouse_ui::handle_mouse_event(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: target.area.x,
+                    row: target.area.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                Instant::now(),
+            );
+            assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Config));
+            assert_eq!(app.approval_mode, old);
+        }
+    }
+}
+
+fn foot(app: &mut App, width: u16, height: u16) -> String {
+    draw(app, width, height);
+    draw(app, width, height).pop().unwrap()
+}
+
+fn quiet_app() -> App {
+    let mut app = frame_app();
+    app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Hidden;
+    app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Top;
+    app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
+    app
+}
+
+#[test]
+fn a_notice_in_the_foot_keeps_the_sentence_that_says_what_to_do() {
+    use crate::tui::app::StatusToastLevel::{Info, Warning};
+    let mut app = quiet_app();
+    app.push_status_toast(
+        "Account not loaded. Run codewhale login. Your provider key still works.",
+        Warning,
+        Some(60_000),
+    );
+    for (width, says) in [
+        (80, "Account not loaded. Run codewhale login."),
+        (120, "Your provider key still works."),
+    ] {
+        let foot = foot(&mut app, width, 24);
+        assert!(foot.contains(says), "{width}: {foot}");
+    }
+    let mut app = quiet_app();
+    app.approval_mode = codewhale_execpolicy::ApprovalMode::Suggest;
+    app.push_status_toast(
+        "Saved for later. Connect a provider to send.",
+        Info,
+        Some(60_000),
+    );
+    let foot = foot(&mut app, 40, 12);
+    assert!(foot.contains("Saved for later."), "{foot}");
+}
+
+#[test]
+fn the_foot_names_what_the_keys_do_now_and_never_half_a_key() {
+    let mut app = quiet_app();
+    for width in 40..=120 {
+        let foot = foot(&mut app, width, 24);
+        for (key, whole) in [("Shift", "Shift+Tab Permissions"), ("/ C", "/ Commands")] {
+            assert_eq!(foot.contains(key), foot.contains(whole), "{width}: {foot}");
+        }
+    }
+    app.insert_str("/mo");
+    for (width, says) in [
+        (40, &["Run [↵]"][..]),
+        (
+            80,
+            &["Tab Complete", "↑↓ Select", "Esc Keep typing", "Run [↵]"],
+        ),
+    ] {
+        let foot = foot(&mut app, width, 24);
+        for words in says {
+            assert!(foot.contains(words), "{width}: {foot}");
+        }
+        assert!(!foot.contains("Send"), "{width}: {foot}");
+    }
+    app.slash_menu_hidden = true;
+    let foot = foot(&mut app, 80, 24);
+    assert!(foot.contains("Send") && !foot.contains("Select"), "{foot}");
+}
+
+#[test]
+fn there_is_nothing_to_reply_to_before_anybody_has_spoken() {
+    let mut app = quiet_app();
+    app.history = vec![HistoryCell::System {
+        content: "contextual_tips = false".into(),
+    }];
+    app.resync_history_revisions();
+    let rows = draw(&mut app, 80, 24).join("\n");
+    assert!(rows.contains("Describe a task"), "{rows}");
+    app.add_message(HistoryCell::User {
+        content: "audit the shell".into(),
+    });
+    let rows = draw(&mut app, 80, 24).join("\n");
+    assert!(
+        rows.contains("Reply") && !rows.contains("Describe a task"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn a_panel_in_a_short_window_gets_all_of_it() {
+    use crate::tui::views::HelpView;
+    use crate::tui::work_surface::bar_visible;
+    let mut app = quiet_app();
+    for (height, stays) in [(12, false), (24, true)] {
+        draw(&mut app, 40, height);
+        assert!(bar_visible(&app), "{height}");
+        app.view_stack.push(HelpView::new_for_locale(app.ui_locale));
+        let rows = draw(&mut app, 40, height);
+        assert_eq!(bar_visible(&app), stays, "{}", rows.join("\n"));
+        app.view_stack.pop();
+        draw(&mut app, 40, height);
+        assert!(bar_visible(&app), "{height}");
+    }
+}
+
+#[test]
+fn mounted_message_maps_clicks_to_the_same_wide_and_wrapped_source() {
+    use crate::tui::work_surface::WorkSurfacePlacement::{Bottom, Left, Top};
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    for edge in [Top, Left, Bottom] {
+        let mut app = frame_app();
+        app.composer_border = true;
+        app.work_surface.placement = edge;
+        app.input = format!("a鲸x\n{}", "letter ".repeat(240));
+        app.cursor_position = 0;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let (rows, cursor) = draw_into(&mut app, &mut terminal);
+        let text = rows.join("\n");
+        let input = app.viewport.last_composer_content.unwrap();
+        let start = cursor.expect("draft has focus");
+        assert_eq!(start.0, input.x);
+        assert!(input.height > 1, "{text}");
+        assert!(crate::tui::mouse_ui::handle_composer_mouse(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: start.0 + 3,
+                row: start.1,
+                modifiers: KeyModifiers::NONE,
+            },
+            Instant::now()
+        ));
+        assert_eq!(app.cursor_position, 2, "{text}");
+        app.cursor_position = app.input.chars().count();
+        let (_, cursor) = draw_into(&mut app, &mut terminal);
+        assert!(
+            app.viewport.last_composer_scroll_offset > 0,
+            "{edge:?} {input:?}"
+        );
+        assert!(input.contains(cursor.unwrap().into()));
+    }
+}
+
+#[test]
+fn the_pier_shows_the_whale_and_readable_actions_on_both_sea_palettes() {
+    use codewhale_palette::{DEEP_UI_THEME, SHALLOWS_UI_THEME, ThemeId};
+    use codewhale_ratatui::{Caps, color::ColorDepth, detect::Appearance};
+    for (id, palette, appearance) in [
+        (ThemeId::Deep, DEEP_UI_THEME, Appearance::Dark),
+        (ThemeId::Shallows, SHALLOWS_UI_THEME, Appearance::Light),
+    ] {
+        let mut app = frame_app();
+        app.theme_id = id;
+        app.ui_theme = palette;
+        app.viewport.ocean_caps = Some(Caps {
+            depth: ColorDepth::TrueColor,
+            ascii: false,
+            appearance,
+        });
+        app.launch.visible = true;
+        app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Top;
+        for (width, height) in [(40, 12), (80, 24), (120, 36)] {
+            let rows = draw(&mut app, width, height);
+            let screen = rows.join("\n");
+            // This local project offers task starters. The help action is
+            // present on both the project and empty-workspace menus.
+            assert!(screen.contains("What Codewhale can do"), "{screen}");
+            if width >= 80 {
+                let whale = rows
+                    .iter()
+                    .skip(1)
+                    .flat_map(|row| row.chars().skip(width as usize / 2))
+                    .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+                    .count();
+                assert!(whale > 0, "the whale disappeared on {id:?}: {screen}");
+            }
+        }
+    }
+}
+
+#[test]
+fn panel_and_checkpoint_text_is_readable_on_the_first_animated_frame() {
+    use crate::tui::history::NoticeCell;
+    use crate::tui::work_surface::{self, RailPanel, WorkSurfacePlacement};
+    use codewhale_engine::tools::todo::TodoStatus;
+    use codewhale_palette::{DEEP_UI_THEME, SHALLOWS_UI_THEME, ThemeId};
+    use codewhale_ratatui::{Caps, color::ColorDepth, detect::Appearance};
+
+    fn assert_readable(app: &mut App, word: &str) {
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let (rows, _) = draw_into(app, &mut terminal);
+        let buf = terminal.backend().buffer();
+        let cells = buf
+            .content
+            .chunks_exact(usize::from(buf.area.width))
+            .flat_map(|row| row.windows(word.len()))
+            .find(|cells| cells.iter().map(|c| c.symbol()).collect::<String>() == word)
+            .unwrap_or_else(|| panic!("missing {word}\n{}", rows.join("\n")));
+        // TestBackend stores palette tokens. Apply the terminal backend's
+        // remapping before measuring the visible colors, especially on Shallows.
+        for mut cell in cells.iter().cloned() {
+            crate::tui::color_compat::adapt_cell_colors(
+                &mut cell,
+                codewhale_palette::ColorDepth::TrueColor,
+                app.ui_theme.mode,
+                app.theme_id,
+                &app.ui_theme,
+                None,
+            );
+            let contrast = codewhale_palette::contrast_ratio(cell.fg, cell.bg)
+                .expect("truecolor text on the panel surface");
+            assert!(
+                contrast >= codewhale_palette::AA_BODY_CONTRAST,
+                "{word} at {contrast}: {cell:?}"
+            );
+        }
+    }
+
+    for (id, palette, appearance) in [
+        (ThemeId::Deep, DEEP_UI_THEME, Appearance::Dark),
+        (ThemeId::Shallows, SHALLOWS_UI_THEME, Appearance::Light),
+    ] {
+        let mut app = frame_app();
+        app.theme_id = id;
+        app.ui_theme = palette;
+        app.viewport.ocean_caps = Some(Caps {
+            depth: ColorDepth::TrueColor,
+            ascii: false,
+            appearance,
+        });
+        app.low_motion = false;
+        app.fancy_animations = true;
+        app.work_surface.placement = WorkSurfacePlacement::Top;
+        app.add_message(HistoryCell::User {
+            content: "Keep the station name".into(),
+        });
+        app.todos
+            .try_lock()
+            .unwrap()
+            .add("Calibration".into(), TodoStatus::InProgress);
+        work_surface::select_dock_panel(&mut app, RailPanel::Tasks);
+        work_surface::release_focus(&mut app);
+        assert_readable(&mut app, "Calibration");
+
+        let index = app.virtual_cell_count();
+        app.add_message(HistoryCell::Notice(NoticeCell::made_room(
+            "station",
+            "Saved a checkpoint".into(),
+            Some("Northwash".into()),
+        )));
+        assert!(crate::tui::ui::open_details_pager_for_cell(&mut app, index));
+        assert_readable(&mut app, "Northwash");
     }
 }

@@ -56,7 +56,7 @@ use super::wire::{
 };
 use super::wire::{extract_sse_data_value, flush_sse_line, push_sse_event_data, take_sse_line};
 use codewhale_config::route::RouteLimits;
-use codewhale_models::Role;
+use codewhale_models::{Role, turn_classify};
 mod cache_markers;
 fn apply_provider_token_limit(
     body: &mut Value,
@@ -3231,7 +3231,7 @@ fn build_chat_messages_with_reasoning(
         .rev()
         .find_map(|(index, message)| {
             (index > 0
-                && codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message)
+                && turn_classify::is_wire_compaction_checkpoint_message(message)
                 && messages[index - 1]
                     .content
                     .iter()
@@ -3242,8 +3242,8 @@ fn build_chat_messages_with_reasoning(
         messages[..summary_index]
             .iter()
             .rposition(|message| {
-                codewhale_models::turn_classify::classify_user_turn_prompt(message)
-                    != codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
+                turn_classify::classify_user_turn_prompt(message)
+                    != turn_classify::UserTurnPromptKind::NotPrompt
             })
             .or_else(|| {
                 messages[..summary_index]
@@ -3507,11 +3507,9 @@ fn build_chat_messages_with_reasoning(
                 }
                 if (Some(message_index) == summary_index
                     || Some(message_index) == summary_target
-                    || codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(
-                        message,
-                    )
-                    || crate::runtime_handoff::is_agent_topology_checkpoint(message)
-                    || crate::runtime_handoff::is_restored_agent_topology_checkpoint(message))
+                    || turn_classify::is_wire_compaction_checkpoint_message(message)
+                    || turn_classify::is_agent_topology_checkpoint(message)
+                    || turn_classify::is_restored_agent_topology_checkpoint(message))
                     && let Some(previous) = out.last_mut()
                     && previous.get("role").and_then(Value::as_str) == Some("user")
                 {
@@ -8150,8 +8148,9 @@ mod image_block_wire_tests {
         ChatWireBody, ProviderKind, build_chat_messages, build_chat_wire_body, from_api_tool_name,
         map_tool_choice_for_chat, to_api_tool_name,
     };
-    use codewhale_models::Role;
-    use codewhale_models::{ContentBlock, ImageUrlContent, Message, MessageRequest, Tool};
+    use codewhale_models::{
+        ContentBlock, ImageUrlContent, Message, MessageRequest, Role, Tool, turn_classify,
+    };
     use serde_json::{Value, json};
 
     const DATA_URL: &str = "data:image/png;base64,QUJD";
@@ -8317,8 +8316,8 @@ mod image_block_wire_tests {
     fn quoted_compaction_marker_does_not_reorder_user_wire_messages() {
         // The current marker, and the legacy one older sessions still carry.
         for marker in [
-            codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER,
-            codewhale_models::turn_classify::LEGACY_V2_COMPACTION_SUMMARY_MARKER,
+            turn_classify::COMPACTION_SUMMARY_MARKER,
+            turn_classify::LEGACY_V2_COMPACTION_SUMMARY_MARKER,
         ] {
             let quote = format!("Please explain: {marker}");
             let messages: Vec<Message> = serde_json::from_value(serde_json::json!([

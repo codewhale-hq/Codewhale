@@ -14,7 +14,7 @@
  │      6. underwater-retro                                                 ┃ │
  │      7. dark                                                             ┃ │
  │      8. light                                                            ┃ │
- │      9. grayscale                                                        ┃ │
+ │      9. grayscale                                                        │ │
  │     10. catppuccin-mocha                                                 │ │
  │     11. tokyo-night                                                      │ │
  │     12. dracula                                                          │ │

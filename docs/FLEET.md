@@ -148,10 +148,16 @@ path, Fleet stops and names both owners. No project files are overwritten.
 
 ## Project Coordinator and Shared Context
 
-Open `/fleet board` and press **2** to follow the live discussion. Scroll
-up to pause following and press End to see the latest replies. Press **4**
-to see saved project notes and the current mission’s posts, newest first
-in each group. Arrows move the selection. Enter reads the whole post.
+Open `/fleet board` and press **2** to follow the live discussion. The
+feed keeps the latest 500 posts in memory. Scroll up to pause following
+and press End to see the latest replies. When a worker mentions
+`@coordinator` or `@all` on the current board, a brief notice shows the post
+number and mention. The author and message stay on the board. Reopening
+the board does not repeat notices. Coordinator and system posts do not
+trigger them.
+
+Press **4** to see saved project notes and the current mission’s posts,
+newest first in each group. Arrows move the selection. Enter reads the whole post.
 On a live post, press **p** to pin a finding or **d** to save a decision,
 then Enter to confirm. On a saved note, **x** followed by Enter removes
 it. Press **4** to refresh.
@@ -292,12 +298,21 @@ role assignment and saved profile documents are unchanged.
 Open `/fleet board` and choose the Missions tab. Use the arrow keys to
 highlight a mission. Press Enter to select it for this project and inspect
 its assignment settings, attempts and saved session links. Press `d` for
-recorded changes, `v` for checks, `r` to refresh or `b` for the latest
-50 board events from the local Runtime. Press `t` or click an assignment
-to focus its results. Use the arrow keys to change assignments. With a
-task focused, `d` and `v` show just that task and `s` opens the matching
-session in the session picker when available. Esc returns to the mission. Use `/fleet members` for the saved
-roster, `/fleet teams` for named teams and `/agents` or `/whales` for saved
+recorded changes, `v` for checks or `r` to refresh.
+
+Press `b` to browse the selected mission’s saved mail in the local
+Runtime. This history is separate from the live board. It opens on the
+latest 50 events in chronological order. Delivery and read updates count
+as events. Use Left for older events, Right for newer ones and `/` to
+search within the current page. Esc leaves search or returns to Missions.
+Close and reopen the history to include events that arrived while you
+were reading.
+
+Press `t` or click an assignment to focus its results. Use the arrow keys
+to change assignments. With a task focused, `d` and `v` show just that task
+and `s` opens the matching session in the session picker when available.
+Esc returns to the mission. Use `/fleet members` for the saved roster,
+`/fleet teams` for named teams and `/agents` or `/whales` for saved
 specialist profiles.
 
 When a mission member requests a review through the [Runtime API](RUNTIME_API.md),

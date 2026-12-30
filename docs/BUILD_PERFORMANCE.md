@@ -334,6 +334,17 @@ directly, outside these scripts, does not take it, and on platforms without
 
 ## Measured and deliberately not adopted
 
+- Boxing the full `Engine::run_turn` future or the runtime-thread turn-start
+  future a second time as `BoxFuture` (#7925). The cloud three-run warm checks
+  gave medians of 43.044 s baseline, 40.202 s for the Engine change and
+  50.729 s for the manager change, so neither edit showed a clear gain. Both
+  spots already sit inside `Box::pin` boundaries from the 0.10.2 shared Engine
+  future boundary (`crates/engine/src/core/engine.rs:8759`,
+  `crates/engine/src/runtime_threads/manager.rs:14693`), kept for Windows
+  stack headroom. A local repeat on a 14-core Apple M4 Max (rustc 1.100.0,
+  base `edd913cb9bc`) was not practical on 2026-12-30: the one-minute load
+  average was ~59 from concurrent worktree builds, so the existing types are
+  retained unless a clean repeat shows a gain.
 - `[profile.dev.package."*"] opt-level = 1` (dependencies optimized once,
   workspace crates untouched). Paired measurement, back to back, same
   target layout: cold `cargo test -p codewhale-tui --lib --no-run` from an
@@ -375,6 +386,60 @@ table above (cold build, incremental build, incremental test build,
 `cargo test -p codewhale-tui --lib --no-run`). Expected win: the tui
 frontend time drops with lines removed; the test-binary link is unchanged
 until the tests that live with those modules move with them.
+
+## Provider-module links removed for a future provider crate (#7920)
+
+Four internal cuts reduce the links between the provider-facing modules
+(`client`, `client/chat`, `client/system_one`, `cost_status`, `compaction`,
+`runtime_handoff`, `model_routing`, `image_attach`) and the rest of the engine:
+
+- Request token estimators and their private helpers moved to
+  `codewhale_core::token_estimate`. `engine::compaction` re-exports the same
+  items, so existing callers keep their paths, and `client.rs` calls the core
+  module directly. `codewhale-core`'s unrelated `fragments::estimate_tokens`
+  is untouched.
+- `is_agent_topology_checkpoint`, `is_restored_agent_topology_checkpoint` and
+  their envelope constants moved to `codewhale_models::turn_classify`, beside
+  the existing restored-topology header and display parser. `runtime_handoff`
+  re-exports the checks for its own projection code.
+- `AutoRouterFailure`, `ValidChoice`, `validated_choice` and `probability_bp`
+  moved to `engine::client::system_one`, next to the decision transport and
+  answer types they validate.
+- `cost_status` publishes runtime usage, missing-usage and decision receipts
+  through `SessionUsagePersistence`; `session_usage_store` is the single
+  `SessionManager`-backed adapter and preserves the existing write order.
+
+Source scan of `crates/engine/src`, production edges outside `#[cfg(test)]`
+modules, at base `edd913cb9bc` versus the four commits:
+
+| Link | Before | After |
+| --- | ---: | ---: |
+| `client.rs` -> `compaction` estimators | 4 | 0 |
+| topology checks via `runtime_handoff` (production / test) | 2 / 17 | 0 / 0 |
+| routing validation via `model_routing` or `model_inventory::probability_bp` | 7 | 0 |
+| `cost_status.rs` -> `session_manager` (production / test) | 3 / 9 | 0 / 9 |
+
+The `cost_status.rs` test module still opens `SessionManager` directly to check
+persistence; that is a test-only link.
+
+Remaining production links from these modules, still to cut before a separate
+provider crate exists:
+
+- `client.rs` -> `compaction::progress::mark` (2 sites).
+- `client/system_one.rs` -> `model_routing::decision_usage_batch` (2 sites), so
+  decision receipts keep sharing the routed-usage ledger.
+- `model_routing.rs` -> `client::CodewhaleClient` and `client::system_one`.
+- `compaction.rs` -> `runtime_handoff` (topology relocation on restore, 1 site),
+  `session_manager` (2 sites) and `engine::core`.
+- `runtime_handoff.rs` -> `tools::subagent`, `tools::shell`, `compaction`, `mcp`
+  and `client` (14 production references).
+- `image_attach.rs` -> `tools::read_media` and `tools::codemode` (7 sites).
+- `client/chat.rs` tests -> `compaction`, `runtime_handoff` and `session_manager`
+  (24 test-only references).
+
+No build-time saving was measured for these cuts; the engine still rebuilds as
+one crate. Creating and naming the provider crate remains a later maintainer
+decision.
 
 ## Hosted CI: keep the rust-cache when a test fails (2026-11-16)
 

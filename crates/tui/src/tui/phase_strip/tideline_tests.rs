@@ -100,27 +100,18 @@ fn current_permission_is_identifiable_without_color() {
     }
 }
 
-/// The bar carries no cost and no context reading: the metrics line owns
-/// both. The elapsed reading is this bar's again (#5914) — a fixed row is
-/// the only place a glancing user can find it during a multi-hour session —
-/// so it is asserted here rather than excluded.
 #[test]
-fn posture_bar_states_no_cost_or_context_reading() {
+fn activity_stays_visible_below_the_context_warning() {
     for pct in [0u8, 12, 61, 79] {
         let mut fixture = working();
         fixture.context_percent = pct;
         let text = draw(120, 32, &fixture.widget(&UI_THEME));
-        assert!(!text.contains(&format!("{pct}%")), "{pct}: {text}");
-        assert!(!text.contains("<·>"), "{text}");
-        assert!(!text.contains('$'), "{text}");
         assert!(text.contains("working 1m 15s"), "{text}");
         assert!(text.contains("worked 41m 12s"), "{text}");
         assert!(text.contains("2 agents"), "{text}");
     }
 }
 
-/// At the cap the bar's hint slot says what to do, outranking the
-/// interrupt hint; the reading itself still is not here.
 #[test]
 fn posture_bar_warns_at_eighty_percent_cap() {
     let mut fixture = working();
@@ -128,7 +119,6 @@ fn posture_bar_warns_at_eighty_percent_cap() {
     let text = draw(100, 30, &fixture.widget(&UI_THEME));
     assert!(text.contains("▲ surface soon — /compact"), "{text}");
     assert!(!text.contains("Esc to interrupt"), "{text}");
-    assert!(!text.contains("83%"), "{text}");
 }
 
 /// The cap warning outranks the clock: a working session that cannot start

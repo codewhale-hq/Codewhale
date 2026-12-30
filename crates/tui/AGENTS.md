@@ -5,18 +5,15 @@ Read the repository guidance first.
 
 ## UI contracts
 
-- One owner per fact: mode, permission and live counts in the posture bar
-  (`phase_strip.rs`, row 1 under the composer); model, context and the
-  session metrics — cost, ttft, tok/s, output tokens — in the metrics line
-  (`infoline.rs`, row 2); the roster and to-do in the work surface; receipts,
-  the active row and the phase in the transcript. Key hints come from the
-  `shell_key_routing` binding table, never from a string literal.
-- Status-bar ink goes through `codewhale_palette::grammar` (`docs/design/STATUS_BAR_COLOR_GRAMMAR.md`).
-  Do not invent an eighth semantic or spend Failure red on non-failure chrome.
+- Show each fact once across the visible controls. Key hints come from
+  `shell_key_routing`.
+- Keep text readable on its actual background. Use words and symbols that
+  preserve meaning without color. Reserve failure red for errors and keep
+  permission states distinct. See [status colors](../../docs/design/STATUS_BAR_COLOR_GRAMMAR.md).
 - Derive state from typed enums such as `ShellPhase` and `OceanTreatment`.
   Renderers must not infer state from English strings or invent lifecycle state.
-- Keep settled output still. Motion is semantic, bounded, and fully disabled by
-  reduced-motion settings.
+- Keep the conversation readable and scrollable throughout animation.
+  Reduced and still motion show the same words without animation.
 - Route notices through the toast system, with typed level and lifetime; do not
   add new writes to the legacy `status_message` sink.
 - Compact layouts remove chrome before content. Selectable rows need recorded

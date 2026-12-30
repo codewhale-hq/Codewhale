@@ -879,8 +879,8 @@ pub fn workbar(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigComman
         [value] => {
             let value = value.to_ascii_lowercase();
             let placement = match value.as_str() {
-                "top" => Some(CommandWorkSurfacePlacement::Top),
-                "bottom" | "on" | "show" | "visible" => Some(CommandWorkSurfacePlacement::Bottom),
+                "top" | "on" | "show" | "visible" => Some(CommandWorkSurfacePlacement::Top),
+                "bottom" => Some(CommandWorkSurfacePlacement::Bottom),
                 "left" => Some(CommandWorkSurfacePlacement::Left),
                 "right" => Some(CommandWorkSurfacePlacement::Right),
                 "off" | "hide" | "hidden" | "closed" | "none" => {
@@ -928,7 +928,7 @@ pub fn workbar(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigComman
 fn rail_status(facet: &dyn CommandWorkSurfaceContext) -> String {
     let placement = facet.placement();
     if placement == CommandWorkSurfacePlacement::Off {
-        return "Workbar is off — no panel renders (/workbar bottom|top|left|right to show it)"
+        return "Workbar is off — no panel renders (/workbar top|left|right|bottom to show it)"
             .to_string();
     }
     let panel = facet.panel();
@@ -942,11 +942,7 @@ fn rail_status(facet: &dyn CommandWorkSurfaceContext) -> String {
         message.push_str(" — side placements need a wider terminal, showing top for now");
     }
     if !facet.area_present() {
-        if panel == CommandRailPanel::Tasks {
-            message.push_str(" (currently hidden — no work to show)");
-        } else {
-            message.push_str(" (renders next frame)");
-        }
+        message.push_str(" (Ctrl+] cycles panels)");
     }
     message
 }

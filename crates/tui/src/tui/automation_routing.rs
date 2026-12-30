@@ -302,6 +302,9 @@ fn action_failed(
 }
 
 fn next_run_display(locale: Locale, view: &AutomationRecordView) -> String {
+    if let Some(reason) = view.schedule_block_reason.as_deref() {
+        return reason.to_string();
+    }
     if view.record.status == AutomationStatus::Active && !view.scheduled_here {
         let id = match view.execution_ownership {
             AutomationExecutionOwnership::OtherRuntime => {
@@ -337,6 +340,9 @@ fn format_list(locale: Locale, records: &[AutomationRecordView]) -> String {
                 next_run_display(locale, view)
             );
             if let Some(reason) = view.paused_reason {
+                line.push_str(&format!("\n    {reason}"));
+            }
+            if let Some(reason) = view.schedule_block_reason.as_deref() {
                 line.push_str(&format!("\n    {reason}"));
             }
             line
@@ -384,6 +390,9 @@ fn format_detail(
         format!("  {}:", tr(locale, MessageId::AutomationPromptLabel)),
     ];
     if let Some(reason) = view.paused_reason {
+        lines.insert(1, format!("  {reason}"));
+    }
+    if let Some(reason) = view.schedule_block_reason.as_deref() {
         lines.insert(1, format!("  {reason}"));
     }
     lines.extend(
@@ -744,6 +753,29 @@ mod tests {
         let text = format_list(Locale::En, &[view_of(record(AutomationStatus::Paused))]);
         assert!(text.contains("auto_1  [paused]  Nightly checks"));
         assert!(text.contains("next: -"));
+    }
+
+    #[test]
+    fn list_and_detail_surface_foreign_schedule_block() {
+        let mut view = view_of(record(AutomationStatus::Active));
+        view.blocking_foreign_runs =
+            vec![codewhale_engine::automation_manager::ForeignBlockingRun {
+                run_id: "run_foreign".into(),
+                status: AutomationRunStatus::Running,
+                execution_scope: Some("scope-a".into()),
+                task_id: Some("task_1".into()),
+                scheduled_for: Utc::now(),
+            }];
+        view.schedule_block_reason = Some(
+            "Scheduled runs are blocked by 1 unfinished run from another runtime store (scope-a): run_foreign (running)"
+                .into(),
+        );
+        let list = format_list(Locale::En, &[view.clone()]);
+        assert!(list.contains("run_foreign"), "{list}");
+        assert!(list.contains("another runtime store"), "{list}");
+        let detail = format_detail(Locale::En, &view, Some(&[]));
+        assert!(detail.contains("another runtime store"), "{detail}");
+        assert!(detail.contains("run_foreign"), "{detail}");
     }
 
     #[test]

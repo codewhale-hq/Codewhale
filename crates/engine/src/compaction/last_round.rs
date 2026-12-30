@@ -1102,7 +1102,7 @@ mod tests {
         assert_eq!(last_round_start(&first), 0);
         let topology = first
             .iter()
-            .find(|message| crate::runtime_handoff::is_agent_topology_checkpoint(message))
+            .find(|message| codewhale_models::turn_classify::is_agent_topology_checkpoint(message))
             .expect("first compaction topology checkpoint")
             .clone();
         assert!(

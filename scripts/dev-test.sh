@@ -190,6 +190,10 @@ if [ "$area" != plugins ] && [ -e "$area" ] || printf '%s' "$area" | grep -q /; 
       area=tui
       extra=commands::
       ;;
+    crates/tui/src/doctor/*)
+      area=tui
+      extra=doctor::
+      ;;
     crates/tui/src/*)
       area=tui
       extra=$(basename "$rel" .rs)::

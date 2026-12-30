@@ -23,8 +23,8 @@
  │     15. matrix                                                                                                     │
  │     16. solarized-light                                                                                            │
  │     17. uwu                                                                                                        │
- │                                                                                                                    │
- │                                                                                                                    │
+ │     18. deep                                                                                                       │
+ │     19. shallows                                                                                                   │
  │                                                                                                                    │
  │ [ Apply ]  [ Cancel ]                                                                                              │
  │ ↑/↓ or click choose · Enter/Apply · Esc/Cancel · 1-9 jump                                                          │

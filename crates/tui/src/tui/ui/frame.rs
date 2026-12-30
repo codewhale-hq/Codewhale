@@ -87,8 +87,13 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     let tier = crate::tui::underwater::ShellTier::for_chrome_width(width);
     let quiet = app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet;
     let shows = |item: StatusItem| {
-        app.status_items.contains(&item)
-            && (item == StatusItem::Model || app.cloud_thread.is_none())
+        !(crate::tui::work_surface::bar_visible(app)
+            && matches!(
+                item,
+                StatusItem::Model | StatusItem::ContextPercent | StatusItem::Cost
+            ))
+            && app.status_items.contains(&item)
+            && app.cloud_thread.is_none()
             && (!quiet
                 || match item {
                     StatusItem::Model | StatusItem::ContextPercent => true,
@@ -439,12 +444,17 @@ fn render_info_row(
         app.viewport.last_infoline_hitboxes.clear();
         return InfoLineInteractionHitboxes::default();
     }
-    // The two bottom rows share the composer's one-cell inset. Paint the
-    // full band before insetting so hover/click geometry uses the same area.
+    // The row shares the message box's inset. Paint the full band before
+    // insetting so hover/click geometry uses the same area.
     Block::default()
         .style(Style::default().bg(app.ui_theme.header_bg))
         .render(area, f.buffer_mut());
-    let area = area.inner(ratatui::layout::Margin::new(u16::from(area.width >= 8), 0));
+    let inset = match area.width {
+        0..=7 => 0,
+        8..=60 => 1,
+        _ => 2,
+    };
+    let area = area.inner(ratatui::layout::Margin::new(inset, 0));
     let mut segments = info_segments(app, area.width);
     if identity_only {
         segments.retain(|segment| {
@@ -1752,6 +1762,8 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     // `/config mini_window.keep_*`). The message stream takes the rest.
     let mini = crate::tui::window_control::pinned();
     let mini_cfg = app.mini_window.clone();
+    let foot_holds_posture = !pet_main && (!mini || mini_cfg.keep_input);
+    crate::tui::shore::tick(app, size.as_size(), !foot_holds_posture);
     // The info line owns the shell's last row as exactly one row (spec §5b:
     // `Constraint::Length(1)`). It used to be the header; the founder moved
     // it to the bottom (SHELL-DESIGN-20260901 §2.0) so scrolling up reads as
@@ -1773,16 +1785,10 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     } else {
         info_row_height_for(size.height)
     };
-    // The merged Tideline footer is the single bottom row (spec §3: slots
-    // 6+8 collapsed; §5b `Constraint::Length(1)`): phase·cost·posture on the
-    // left, depth·keys on the right. It hides with the rest of the footer
-    // chrome in mini mode, never with the composer.
-    // `tui.posture_bar = "hidden"` likewise (#5950).
-    let footer_height = if pet_main {
-        crate::tui::phase_strip::height()
-    } else if (mini && !mini_cfg.keep_footer)
-        || app.posture_bar == codewhale_runtime::config::ChromeRowPreset::Hidden
-    {
+    let posture_hidden = !pet_main
+        && ((mini && !mini_cfg.keep_footer)
+            || app.posture_bar == codewhale_runtime::config::ChromeRowPreset::Hidden);
+    let footer_height = if foot_holds_posture || posture_hidden {
         0
     } else {
         crate::tui::phase_strip::height()
@@ -1795,37 +1801,42 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         app.mention_menu_selected = mention_menu_entries.len().saturating_sub(1);
     }
     let rail_budget = rail_row_budget(app, shell_area.width, shell_area.height, idle_empty);
-    let top_work_strip_height = if pet_main {
-        crate::tui::work_surface::collapse_strip(app);
-        0
-    } else if mini && !mini_cfg.keep_todo {
-        // Mini mode hides the strip; when the side rail is also hidden (the
-        // default), drop the work-surface interaction state so stale
-        // hitboxes from the pre-pin layout cannot swallow transcript clicks
-        // or trigger phantom strip actions (review M1). A visible rail/strip
-        // refreshes that state during its own render.
-        if !mini_cfg.keep_sidebar {
-            crate::tui::work_surface::collapse_strip(app);
-        }
+    let panel_fills_window = size.height < 16
+        && !app.view_stack.is_empty()
+        && app.view_stack.top_docked_height(shell_area.width) == 0;
+    let hide_bar = pet_main
+        || panel_fills_window
+        || (mini
+            && if app.work_surface.placement.is_strip() {
+                !mini_cfg.keep_todo
+            } else {
+                !mini_cfg.keep_sidebar
+            });
+    let look = crate::tui::ocean::frame_look(crate::tui::ocean::frame_theme(app));
+    let initial =
+        crate::tui::work_surface::prepare_bar(app, shell_area, hide_bar, rail_budget, look.theme);
+    if !pet_main && look.sea.is_some() {
+        look.begin(size, f.buffer_mut());
+    }
+    // At the 40×12 floor keep actionable Home rows and queued drafts in
+    // view. The bar already carries the route. Preserve update notices.
+    let info_height = if crate::tui::work_surface::bar_visible(app)
+        && ((((idle_empty && app.launch.visible) || !app.queued_messages.is_empty())
+            && size.height < 16
+            && app.update_available.is_none())
+            || info_segments(app, shell_area.width).is_empty())
+    {
         0
     } else {
-        crate::tui::work_surface::height(app, shell_area.width, shell_area.height, rail_budget)
+        info_height
     };
-
-    // Nothing paints above the stage any more, so the body is the whole
-    // shell area. The old two-pass split existed only to pin a header to row
-    // zero against ratatui's Flex defaults (#1834); with no header there is
-    // nothing to pin.
-    let body_area = shell_area;
-
-    let body_height = body_area.height;
+    let body_height = initial.content.height;
     let density_rows = crate::tui::widgets::composer_max_height(app.composer_density);
     let composer_max_height = body_height
         .saturating_sub(
             MIN_CHAT_HEIGHT
                 .saturating_add(footer_height)
-                .saturating_add(info_height)
-                .saturating_add(top_work_strip_height),
+                .saturating_add(info_height),
         )
         .max(MIN_COMPOSER_HEIGHT)
         .min((body_height / 2).max(density_rows));
@@ -1838,8 +1849,11 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             &slash_menu_entries,
             &mention_menu_entries,
         );
-        composer_widget.desired_height(shell_area.width)
+        composer_widget.desired_height(initial.content.width)
     };
+    let bar_layout = crate::tui::work_surface::paint_bar(f, app, initial);
+    let body_area = bar_layout.content;
+    let body_height = body_area.height;
 
     // Pending-input preview (queued / steered messages). Empty when nothing's
     // queued, so zero height when idle. Phase 2 of #85 — solves the
@@ -1849,7 +1863,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     let desired_preview_height = if !pet_main && mini {
         0
     } else {
-        pending_preview.desired_height(shell_area.width)
+        pending_preview.desired_height(body_area.width)
     };
 
     // The background-work chip (#5286) that used to pin a row above the
@@ -1858,7 +1872,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     // and the composer that is not a queued draft or an expanded panel.
 
     // The workbar (#4121): one row per workflow run, directly under the
-    // posture bar, so live progress sits beside the controls that act on it
+    // message box, so live progress sits beside the controls that act on it
     // and never between the transcript and the composer. Zero rows when no
     // run is showing.
     let desired_workbar_height = if pet_main || mini {
@@ -1872,9 +1886,16 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         app.plugin_cta_row_height()
     };
     let approval_height = app.view_stack.top_docked_height(body_area.width);
+    // A queued message needs both the next-draft row and its controls.
+    // On a short screen let it borrow one transcript row so its count
+    // remains visible even after the transient submit notice goes away.
+    let chat_floor = if size.height < 16 && !pending_preview.queued_messages.is_empty() {
+        MIN_CHAT_HEIGHT.saturating_sub(1)
+    } else {
+        MIN_CHAT_HEIGHT
+    };
     let auxiliary_budget = body_height.saturating_sub(
-        top_work_strip_height
-            .saturating_add(MIN_CHAT_HEIGHT)
+        chat_floor
             .saturating_add(composer_height)
             .saturating_add(footer_height)
             .saturating_add(info_height)
@@ -1898,7 +1919,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             app,
             &attached_images,
         )
-        .map(|widget| widget.desired_height(shell_area.width))
+        .map(|widget| widget.desired_height(body_area.width))
         .unwrap_or(0)
     };
     let attachment_preview_height = desired_attachment_preview_height
@@ -1915,64 +1936,55 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             .saturating_sub(preview_height),
     );
 
-    // Two pinned rows bracket the composer from below (SHELL-DESIGN-20260901
-    // §2.0 item 3, §2.3b): the posture bar — permission · mode · live counts
-    // · the one hint that applies now, with the remote-control state or a
-    // live notice pinned right — then the metrics line — model · ctx · cost
-    // · ttft · tok/s · ↓ tokens, with the help hint pinned right. Both rows
-    // are reserved in every phase, so a turn moving between idle, thinking,
-    // tool use, approval, completion, failure, and cancellation rewrites
-    // text inside fixed rows — the composer is never displaced.
-    // The work surface (roster, to-do) lives BELOW those two rows by default
-    // and only when it has content — scrolling up is intentional history —
-    // while `top` placement keeps the strip above the transcript. The strip
-    // owns a slot at each end and only one has height, so every other slot
-    // keeps its index in both placements (the stage and preview are
-    // addressed by position below).
-    // Bottom never falls back (only side rails do), so the configured
-    // placement is the effective one here.
-    let strip_below =
-        app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-    let (strip_above_height, strip_below_height) = if strip_below {
-        (0, top_work_strip_height)
-    } else {
-        (top_work_strip_height, 0)
-    };
     let body_chunks = Layout::default()
         .direction(Direction::Vertical)
         .flex(ratatui::layout::Flex::Start)
         .constraints([
-            Constraint::Length(strip_above_height), // Tasks + To-do above transcript (`top`)
-            Constraint::Min(1),                     // Chat area
-            Constraint::Length(preview_height),     // Pending input preview (0 if empty)
+            Constraint::Min(1),                            // Chat area
+            Constraint::Length(preview_height),            // Pending input preview (0 if empty)
             Constraint::Length(attachment_preview_height), // Image thumbnail (0 if none)
-            Constraint::Length(plugin_cta_height),  // Live plugin CTA (0 unless matched)
+            Constraint::Length(plugin_cta_height),         // Live plugin CTA (0 unless matched)
             Constraint::Length(approval_height),
-            Constraint::Length(composer_height),    // Composer
-            Constraint::Length(footer_height),      // Posture bar
-            Constraint::Length(workbar_height),     // Workbar: one row per workflow run
-            Constraint::Length(info_height),        // Metrics line
-            Constraint::Length(strip_below_height), // Roster + To-do under the chrome (`bottom`)
+            Constraint::Length(composer_height), // Composer
+            Constraint::Length(footer_height),   // Posture bar
+            Constraint::Length(workbar_height),  // Workbar: one row per workflow run
+            Constraint::Length(info_height),     // Metrics line
         ])
         .split(body_area);
-    let strip_slot = if strip_below { 10 } else { 0 };
-    let preview_slot = 2;
-    let attachment_preview_slot = 3;
-    let plugin_cta_slot = 4;
-    let approval_slot = 5;
-    let composer_slot = 6;
-    let footer_slot = 7;
-    let workbar_slot = 8;
-    let info_slot = 9;
+    let preview_slot = 1;
+    let attachment_preview_slot = 2;
+    let plugin_cta_slot = 3;
+    let approval_slot = 4;
+    let composer_area = body_chunks[5];
+    let water = crate::tui::composer_chrome::water(app, composer_area);
+    let room = bar_layout.room();
+    let ledge = water
+        .pool
+        .y
+        .saturating_sub(u16::from(!water.shore.is_empty()));
+    app.shore.view = Some(codewhale_ratatui::PierView::new(
+        room,
+        room.bottom().saturating_sub(ledge),
+    ));
+    let footer_slot = 6;
+    let workbar_slot = 7;
+    let info_slot = 8;
 
+    let floats = approval_height > 0 && !water.shore.is_empty();
     if approval_height > 0 {
         let dock_area = body_chunks[approval_slot];
+        let bottom = if floats {
+            water.pool.y
+        } else {
+            dock_area.bottom()
+        };
         let dock_canvas = Rect::new(
             dock_area.x,
             body_area.y,
             dock_area.width,
-            dock_area.bottom().saturating_sub(body_area.y),
-        );
+            bottom.saturating_sub(body_area.y),
+        )
+        .intersection(size);
         app.view_stack.set_approval_dock_canvas(Some(dock_canvas));
     } else {
         app.view_stack.set_approval_dock_canvas(None);
@@ -1981,40 +1993,23 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         app.view_stack.top_kind(),
         Some(ModalKind::Approval | ModalKind::UserInput)
     ) {
-        app.viewport.last_prompt_area = app.view_stack.top_occupied_region(size);
+        app.viewport.last_prompt_area = app.view_stack.top_occupied_region(body_area);
     }
+    let raised = app
+        .viewport
+        .last_prompt_area
+        .filter(|_| floats)
+        .map(|request| crate::tui::composer_chrome::shore_over(water.shore, request, body_area));
     // Bottom prompts cover part of the ordinary chat slot. Resolve scrolling
     // against the rows that remain visible, or End leaves the newest content
     // underneath the prompt and PageUp counts rows the user cannot see.
-    let mut visible_chat_area = body_chunks[1];
-    if let Some(prompt) = app.viewport.last_prompt_area {
+    let mut visible_chat_area = body_chunks[0];
+    if let Some(prompt) = raised.or(app.viewport.last_prompt_area) {
         visible_chat_area.height = visible_chat_area
             .height
             .min(prompt.y.saturating_sub(visible_chat_area.y));
     }
-    let (work_chat_area, side_work_area) = if pet_main || (mini && !mini_cfg.keep_sidebar) {
-        // Mini mode without the side rail: the transcript takes the whole
-        // chat row. split_chat is skipped so the rail never reserves columns.
-        (visible_chat_area, None)
-    } else {
-        crate::tui::work_surface::split_chat(
-            app,
-            visible_chat_area,
-            rail_min_chat_width(idle_empty),
-        )
-    };
-
-    if top_work_strip_height > 0 {
-        crate::tui::work_surface::render(f, body_chunks[strip_slot], app);
-    } else if let Some(work_area) = side_work_area {
-        crate::tui::work_surface::render(f, work_area, app);
-    }
-
-    // Render the transcript and optional file-tree sidecar. The underwater
-    // default deliberately has no legacy right sidebar: Tasks and To-do own
-    // the strip above, Fleet owns `/fleet`, and dense context owns its
-    // inspector. Keeping the sidebar here was the architectural reason the
-    // rejected build still read as the old TUI under a gradient.
+    let work_chat_area = visible_chat_area;
     let shell_ocean;
     {
         // Defensive backstop (#400): fill the entire body area with ink
@@ -2072,7 +2067,9 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             let parked_scroll_delta = app.viewport.pending_scroll_delta;
             app.viewport.pending_scroll_delta = 0;
             {
-                let chat_widget = ChatWidget::new(app, chat_area).with_ocean_viewport(size);
+                let chat_widget = ChatWidget::new(app, chat_area)
+                    .with_ocean_viewport(size)
+                    .with_frame_sea();
                 shell_ocean = chat_widget.ocean_column();
             }
             app.viewport.pending_scroll_delta = parked_scroll_delta;
@@ -2098,10 +2095,14 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                     .mark_reveal_started_at
                     .get_or_insert_with(std::time::Instant::now);
             }
-            let chat_widget = ChatWidget::new(app, chat_area).with_ocean_viewport(size);
+            let chat_widget = ChatWidget::new(app, chat_area)
+                .with_ocean_viewport(size)
+                .with_frame_sea();
             shell_ocean = chat_widget.ocean_column();
             let buf = f.buffer_mut();
             chat_widget.render(chat_area, buf);
+            let said = u16::try_from(app.viewport.last_transcript_total).unwrap_or(u16::MAX);
+            app.shore.view = app.shore.view.map(|view| view.said(said));
         }
         // The launch card's rows are clickable where they painted. The row
         // offsets come from the same builder that produced the lines, so a
@@ -2156,20 +2157,27 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             &slash_menu_entries,
             &mention_menu_entries,
         );
-        composer_widget.render_plan(body_chunks[composer_slot], f.buffer_mut())
+        composer_widget.render_plan(composer_area, f.buffer_mut())
     };
     let cursor_pos = composer_plan.cursor.map(|pos| (pos.x, pos.y));
-    app.viewport.last_composer_area = Some(body_chunks[composer_slot]);
-    app.view_stack
-        .set_composer_top(Some(body_chunks[composer_slot].y));
+    crate::tui::shore::register(app, water.shore);
+    app.shore.pool = (look.sea.is_some() && !water.shore.is_empty()).then_some(water.pool);
+    app.viewport.last_composer_area = Some(composer_area);
+    app.view_stack.set_composer_top(Some(composer_area.y));
     app.viewport.last_composer_content = Some(composer_plan.geometry.inner);
     app.viewport.last_composer_scroll_offset = composer_plan.scroll_offset;
     app.viewport.last_composer_top_padding = composer_plan.top_padding;
-    // The posture bar is the first row under the composer: permission chip
-    // (never sheds), mode, live counts, the one hint that applies now, with
-    // the remote-control state or a live notice pinned right.
-    if footer_height > 0 {
-        let area = body_chunks[footer_slot];
+    if let Some(rect) = crate::tui::composer_chrome::permission_rect(app, composer_area) {
+        crate::tui::composer_chrome::register_permission(app, rect);
+    }
+    let posture_area = if footer_height > 0 {
+        Some(body_chunks[footer_slot])
+    } else if posture_hidden {
+        None
+    } else {
+        crate::tui::composer_chrome::foot_rest(app, composer_area)
+    };
+    if let Some(area) = posture_area {
         let mut facts = crate::tui::phase_strip::tideline_footer_from_app(app, area.width);
         if pet_main {
             // The pet header owns phase and notices. This row retains the
@@ -2181,11 +2189,15 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                 facts.hint = None;
             }
         }
-        let working_glow = if matches!(
-            crate::tui::underwater::ShellPhase::from_app(app),
-            crate::tui::underwater::ShellPhase::Working
-                | crate::tui::underwater::ShellPhase::Verifying
-        ) {
+        if footer_height == 0 {
+            facts.settle_in_foot(app);
+        }
+        let working_glow = if facts.turn_clock.is_some()
+            && matches!(
+                crate::tui::underwater::ShellPhase::from_app(app),
+                crate::tui::underwater::ShellPhase::Working
+                    | crate::tui::underwater::ShellPhase::Verifying
+            ) {
             app.viewport
                 .ocean_caps
                 .zip(app.turn_started_at)
@@ -2216,11 +2228,15 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             && matches!(app.ui_theme.footer_bg, ratatui::style::Color::Rgb(..))
             && matches!(app.ui_theme.text_body, ratatui::style::Color::Rgb(..));
         let buf = f.buffer_mut();
-        Block::default()
-            .style(Style::default().bg(app.ui_theme.footer_bg))
-            .render(area, buf);
-        let count_rects = crate::tui::phase_strip::render_tideline_footer(area, buf, &footer);
-        register_footer_count_targets(app, &facts, &count_rects);
+        if footer_height > 0 {
+            Block::default()
+                .style(Style::default().bg(app.ui_theme.footer_bg))
+                .render(area, buf);
+        }
+        if footer_height > 0 || facts.make_room(area, buf) {
+            let count_rects = crate::tui::phase_strip::render_tideline_footer(area, buf, &footer);
+            register_footer_count_targets(app, &facts, &count_rects);
+        }
     }
 
     if workbar_height > 0 {
@@ -2241,89 +2257,13 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     }
     register_info_interaction_targets(app, info_interactions);
 
-    // The underwater shell is one water column, not a stack of independently
-    // shaded panels. Continue the transcript's absolute-row ramp through each
-    // ordinary shell surface after its foreground has rendered. Semantic
-    // backgrounds remain exact through different-ground guards and the
-    // frame-derived explicit styled-surface mask, including aliased colors.
-    if let Some(column) = shell_ocean {
-        app.viewport
-            .ocean_semantic_surfaces
-            .push(body_chunks[composer_slot]);
-        // The working canvas may keep a small responsive gutter, but the water
-        // does not stop at that content edge. One full-frame `surface_bg` pass
-        // paints the cleared terminal floor and every ordinary surface band
-        // so wide layouts read as one ocean rather than a blue card floating
-        // between black banks. `paint_matching` leaves every semantic widget
-        // background untouched.
-        column.paint_matching_native(
-            size,
-            f.buffer_mut(),
-            app.ui_theme.surface_bg,
-            &app.ui_theme,
-            &app.viewport.ocean_semantic_surfaces,
-        );
-        if plugin_cta_height > 0 {
-            column.paint_matching_native(
-                body_chunks[plugin_cta_slot],
-                f.buffer_mut(),
-                app.ui_theme.composer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if footer_height > 0 {
-            column.paint_matching_native(
-                body_chunks[footer_slot],
-                f.buffer_mut(),
-                app.ui_theme.footer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if workbar_height > 0 {
-            column.paint_matching_native(
-                body_chunks[workbar_slot],
-                f.buffer_mut(),
-                app.ui_theme.footer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if info_height > 0 {
-            column.paint_matching_native(
-                body_chunks[info_slot],
-                f.buffer_mut(),
-                app.ui_theme.header_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if top_work_strip_height > 0 {
-            column.paint_matching_native(
-                body_chunks[strip_slot],
-                f.buffer_mut(),
-                app.ui_theme.composer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        } else if let Some(work_area) = side_work_area {
-            column.paint_matching_native(
-                work_area,
-                f.buffer_mut(),
-                app.ui_theme.composer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-    }
     register_clickable_chrome_for_hover(app);
     crate::tui::hover_layer::apply_resolved_effects(
         f.buffer_mut(),
         app.effective_low_motion_for_status(),
         &app.ui_theme,
     );
-    crate::tui::work_surface::render_dock_preview(f, shell_area, app);
+    let tip = crate::tui::work_surface::paint_bar_overlay(f, app);
     if !app.view_stack.is_empty() {
         // The live transcript overlay snapshots the app's history + active
         // cell on each render so streaming mutations propagate. Other views
@@ -2339,14 +2279,29 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             shell_ocean,
             app.viewport.ocean_caps,
         );
-        app.view_stack.render(size, buf);
-        // Any view on the stack owns the keyboard and paints over the
-        // composer, and no view draws its own text caret, so the composer's
-        // caret must not surface through the modal (#6545).
-        return None;
+        if let Some(raised) = raised {
+            crate::tui::shore::raise(app, raised, buf);
+        }
+        app.view_stack.render(body_area, buf);
+        if raised.is_some()
+            && let Some(region) = app.view_stack.top_occupied_region(body_area)
+        {
+            crate::tui::shore::soak(region, water.pool, buf);
+        }
     }
-
-    cursor_pos
+    if !pet_main {
+        crate::tui::shore::refresh_reading(app);
+        crate::tui::ocean::settle_grounds(app, &look, f.buffer_mut());
+    }
+    if !pet_main {
+        let light = crate::tui::work_surface::frame_light(app, size, bar_layout, tip);
+        crate::tui::ocean::finish(app, &look, light, f.buffer_mut());
+    }
+    if app.view_stack.is_empty() {
+        cursor_pos
+    } else {
+        None
+    }
 }
 
 /// Hide the real terminal caret before ratatui applies a frame diff.
@@ -2427,7 +2382,9 @@ pub(super) fn draw_frame_with_repaint<W: Write>(
         terminal.clear()?;
     }
     let previous_links = terminal.backend_mut().take_previous_frame_links();
+    let graphics = terminal.backend().graphics_frame();
     terminal.draw(|frame| {
+        let _graphics = graphics.enter();
         render(frame);
         if repaint == FrameRepaint::Recapture {
             for cell in &mut frame.buffer_mut().content {
@@ -2491,7 +2448,9 @@ pub(crate) fn draw_app_frame_inner(
         })?;
         finish_frame_cursor(terminal, cursor_pos)?;
         if cursor_pos.is_none()
-            && let Some(anchor) = app.view_stack.cursor_anchor(frame_area)
+            && let Some(anchor) = app
+                .view_stack
+                .cursor_anchor(crate::tui::work_surface::modal_room(app, frame_area))
         {
             terminal.set_cursor_position(anchor)?;
         }
@@ -2918,12 +2877,12 @@ mod tests {
         );
         app.launch.visible = false;
         app.composer_border = true;
-        let area = ratatui::layout::Rect::new(0, 20, 80, 4);
+        let area = ratatui::layout::Rect::new(0, 19, 80, 5);
+        app.input = "ship it".to_string();
         app.viewport.last_composer_area = Some(area);
-        app.viewport.last_composer_content = Some(ratatui::layout::Rect::new(1, 21, 73, 2));
-        let submit = codewhale_ratatui::native_composer_geometry(area, true, false)
-            .submit
-            .expect("enclosed composer submit");
+        app.viewport.last_composer_content = Some(ratatui::layout::Rect::new(2, 20, 76, 1));
+        let submit =
+            crate::tui::widgets::active_composer_submit_rect(&app, area).expect("live submit");
 
         // Empty draft: the click path refuses, so the pointer must not promise.
         app.input.clear();

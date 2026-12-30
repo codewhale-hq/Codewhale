@@ -1,9 +1,6 @@
-//! Closed color vocabulary for status-bar chrome.
+//! Theme colors for status-bar chrome.
 //!
-//! Five visual families: surface, neutral text, action, live/outcome, and
-//! attention. Semantic roles stay explicit even when they share a hue;
-//! modes and outcomes are named by their labels, not extra rainbow lanes.
-//! Attention preserves each theme's permission, warning and danger shades.
+//! Permission, warning and failure states keep their distinct theme shades.
 //!
 //! Contract: `docs/design/STATUS_BAR_COLOR_GRAMMAR.md`.
 
@@ -11,7 +8,7 @@ use ratatui::style::{Color, Style};
 
 use super::themes::UiTheme;
 
-/// The five visual families. Surface is the canvas, not a foreground ink.
+/// Visual roles for surfaces and text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemanticFamily {
     Surface,
@@ -21,19 +18,7 @@ pub enum SemanticFamily {
     Attention,
 }
 
-impl SemanticFamily {
-    #[cfg(test)]
-    pub const ALL: [Self; 5] = [
-        Self::Surface,
-        Self::Neutral,
-        Self::Action,
-        Self::Live,
-        Self::Attention,
-    ];
-}
-
-/// Named status-bar inks. Each variant is an existing `UiTheme` slot, not a
-/// new theme. Adding a variant requires assigning one of the five families.
+/// Named status-bar inks from the active theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromeInk {
     Outcome,
@@ -56,27 +41,6 @@ pub enum ChromeInk {
 }
 
 impl ChromeInk {
-    #[cfg(test)]
-    pub const ALL: [Self; 17] = [
-        Self::Outcome,
-        Self::PermissionAsk,
-        Self::PermissionAutoReview,
-        Self::PermissionFullAccess,
-        Self::Waiting,
-        Self::Attention,
-        Self::Active,
-        Self::PolicyAct,
-        Self::PolicyPlan,
-        Self::PolicyOperate,
-        Self::Identity,
-        Self::Info,
-        Self::MetadataValue,
-        Self::Metadata,
-        Self::MetadataHint,
-        Self::MetadataDim,
-        Self::Failure,
-    ];
-
     #[must_use]
     pub const fn family(self) -> SemanticFamily {
         match self {
@@ -136,49 +100,12 @@ mod tests {
     use crate::ids::SELECTABLE_THEMES;
 
     #[test]
-    fn chrome_has_five_visual_families_with_explicit_safety_roles() {
-        assert_eq!(SemanticFamily::ALL.len(), 5);
-        for ink in ChromeInk::ALL {
-            assert!(SemanticFamily::ALL.contains(&ink.family()));
-        }
+    fn permission_and_failure_get_attention() {
         assert_eq!(ChromeInk::Failure.family(), SemanticFamily::Attention);
         assert_eq!(
             ChromeInk::PermissionFullAccess.family(),
             SemanticFamily::Attention
         );
-        assert_eq!(ChromeInk::PolicyOperate.family(), SemanticFamily::Action);
-        assert_eq!(ChromeInk::Outcome.family(), SemanticFamily::Live);
-    }
-
-    #[test]
-    fn every_selectable_theme_limits_ordinary_chrome_to_action_and_live() {
-        for id in SELECTABLE_THEMES {
-            let theme = id.ui_theme();
-            // Changing a mode or finishing work must not add a third hue.
-            for ink in [
-                ChromeInk::Identity,
-                ChromeInk::Info,
-                ChromeInk::PolicyAct,
-                ChromeInk::PolicyPlan,
-                ChromeInk::PolicyOperate,
-            ] {
-                assert_eq!(
-                    ink.color(&theme),
-                    theme.accent_primary,
-                    "{} {ink:?}",
-                    id.name()
-                );
-            }
-            for ink in [ChromeInk::Active, ChromeInk::Outcome] {
-                assert_eq!(
-                    ink.color(&theme),
-                    theme.status_working,
-                    "{} {ink:?}",
-                    id.name()
-                );
-            }
-            assert_eq!(ChromeInk::Metadata.color(&theme), theme.text_muted);
-        }
     }
 
     #[test]

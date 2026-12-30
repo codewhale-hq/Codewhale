@@ -99,6 +99,10 @@ pub(crate) struct CloudThread {
 }
 
 impl CloudThread {
+    pub(crate) fn title(&self) -> &str {
+        &self.info.title
+    }
+
     pub(crate) fn header(&self, app: &App) -> (String, String) {
         let state = if let Some(start) = self.starting() {
             Some(start.stage)
@@ -309,7 +313,7 @@ fn restart(app: &mut App, thread: &mut CloudThread) {
     let content = thread.intro(app);
     app.add_message(HistoryCell::System { content });
     let folder = thread.view.folder.take();
-    thread.view = ThreadView::new(thread.info.computer.clone(), app.history.len());
+    thread.view = ThreadView::new(thread.info.computer.clone());
     thread.view.folder = folder;
     thread.view.read_only = thread.info.shared;
     if let Some(start) = &mut thread.start {

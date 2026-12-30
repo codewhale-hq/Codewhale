@@ -2,13 +2,13 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "db1c1f18d9653371554486657806bf1e45379cbb3ea934b989d53f5b267ed700"
+    "sha256": "5a60b65f93c1fd5b3c1e6c1070ccdaefaaba07c1e7e42600e1646c7ec45ce442"
   },
   "features": [
     {
       "id": "undo-range",
       "name": "Request range undo",
-      "summary": "/undo select rewinds the chosen request and all later ones. Codewhale checks for intervening edits first.",
+      "summary": "/undo select checks for intervening edits before rewinding a chosen request and all later requests.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -34,7 +34,7 @@
     {
       "id": "install-cleanup",
       "name": "Installation cleanup",
-      "summary": "codewhale doctor --installs lists copies and owners. Use --fix to move old backups and --restore to recover them.",
+      "summary": "doctor --installs lists copies and owners. Cleanup and restore check that backups stay in the recovery folder.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -153,7 +153,7 @@
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "Manage servers in ~/.codewhale/mcp.json. Use /mcp to inspect tools, reconnect or switch OAuth accounts.",
+      "summary": "Use /mcp to inspect tools, reconnect or switch OAuth accounts. Account tools use shorter provider names.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -167,7 +167,7 @@
     {
       "id": "mcp-security-hardening",
       "name": "MCP security hardening",
-      "summary": "Project servers need approval. Filters unsafe names and metadata, refuses used names, limits OAuth to HTTPS or loopback.",
+      "summary": "Project servers need approval. Adding a duplicate name keeps the old settings. OAuth requires HTTPS or loopback.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -195,7 +195,7 @@
     {
       "id": "mcp-apps",
       "name": "MCP Apps",
-      "summary": "Open sandboxed MCP views in chat or the side panel on Desktop and web. Models cannot call app-only tools.",
+      "summary": "Desktop and web open MCP views in a sandbox. Only the owning view can call its app-only tools.",
       "status": "experimental",
       "surfaces": {
         "desktop": "preview",
@@ -568,7 +568,7 @@
     {
       "id": "terminal-discovery",
       "name": "What Codewhale can do",
-      "summary": "Choose /provider, /view, /role or /rc in Help to fill the prompt without sending it.",
+      "summary": "Help fills the prompt with /provider, /view, /role or /rc. Review permissions below the message box.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -594,7 +594,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow missions on the board, save model routes to roles and see which review request a reply answers.",
+      "summary": "Follow live mentions, page through saved mail, match review replies to their requests and save model routes.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -675,7 +675,7 @@
     {
       "id": "thread-scheduled-turns",
       "name": "Reminders into the same thread",
-      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations live in ~/.codewhale by default.",
+      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations report runs blocking them.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -851,7 +851,7 @@
     {
       "id": "sessions-migrate",
       "name": "Workspace session migration",
-      "summary": "After renaming a workspace, run codewhale sessions migrate to move session, checkpoint and Runtime thread references.",
+      "summary": "After renaming a workspace, codewhale sessions migrate moves session, checkpoint and thread refs; search ignores case.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -975,7 +975,7 @@
     {
       "id": "lsp",
       "name": "LSP diagnostics",
-      "summary": "Feeds diagnostics for a tool call's edits to the agent once you approve each server for a folder; you can add servers.",
+      "summary": "Approve a language server for a folder to share diagnostics after edits. Late reports cannot replace newer ones.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1054,7 +1054,7 @@
     {
       "id": "hidden-noninteractive-sessions",
       "name": "Scripted sessions stay out of default lists",
-      "summary": "exec and stream-json sessions stay hidden from default session lists until resumed interactively.",
+      "summary": "exec and stream-json sessions stay hidden from default session lists until resumed; title search matches Unicode case.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1120,7 +1120,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "Schema-driven Settings with opt-in real inline diff paths. Invalid config fails early; saving drops retired tip counts.",
+      "summary": "A saved bottom workbar moves to the top once. Settings keeps your next choice and reports invalid configuration.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1147,7 +1147,7 @@
     {
       "id": "themes",
       "name": "Themes",
-      "summary": "Choose a theme with /theme or use /theme import to convert a terminal color scheme and check its contrast.",
+      "summary": "Choose Deep or Shallows with /theme, or check the contrast of a terminal color scheme with /theme import.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1173,7 +1173,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "15 locales cover Home, Help, tool activity and external-path settings. Simplified Chinese includes MCP sign-in/out.",
+      "summary": "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1253,7 +1253,7 @@
     {
       "id": "home-question-resume",
       "name": "Answer-required row on Home",
-      "summary": "An unanswered request_user_input shows a row on Home, in place of the examples, that reopens the same question sheet.",
+      "summary": "When a question is waiting, choose it on Home to reopen the original question and answer it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1279,7 +1279,7 @@
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Sign in with codewhale login or /login; /connect adds any other model. Device approval is opt-in for account models.",
+      "summary": "Use codewhale login or /login for your account and /connect to choose a model provider. Device approval is optional.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1384,7 +1384,7 @@
     {
       "id": "live-thinking",
       "name": "Live thinking",
-      "summary": "Use /verbose on to see live thinking in full when available. Use /verbose off for a compact transcript.",
+      "summary": "Press Space to open live thinking. Use /verbose on for the full text when available, or /verbose off for compact output.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1425,7 +1425,7 @@
     {
       "id": "terminal-dock",
       "name": "Terminal dock",
-      "summary": "/workbar terminal shows workspace PTYs with live output, human input, session selection and a fresh shell; macOS/Linux.",
+      "summary": "Open /workbar terminal on macOS or Linux to switch shells, read live output, type commands or start a shell.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1490,7 +1490,7 @@
     {
       "id": "mistral-vibe-sign-in",
       "name": "Sign in with Mistral Vibe",
-      "summary": "Search for Vibe during setup or open /connect mistral to choose the installed Vibe agent or a Mistral API key.",
+      "summary": "Choose Mistral in /connect or run /connect mistral to use the installed Vibe agent or enter a Mistral API key.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1829,7 +1829,7 @@
     {
       "id": "cloud-session-view",
       "name": "Cloud conversation in the terminal",
-      "summary": "codewhale --cloud runs a conversation on a cloud computer in your account, and codewhale resume opens it again.",
+      "summary": "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"

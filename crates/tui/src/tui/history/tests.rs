@@ -21,11 +21,10 @@
 use super::constants::{TOOL_OUTPUT_HEAD_LINES, TOOL_OUTPUT_LINE_LIMIT, TOOL_OUTPUT_TAIL_LINES};
 use super::thinking::cached_color_depth;
 use super::{
-    ASSISTANT_GLYPH, ExecCell, ExecSource, GenericToolCell, HistoryCell, PlanUpdateCell,
-    REASONING_CURSOR, REASONING_OPENER, REASONING_RAIL, RenderMode, ToolCell, ToolStatus,
-    TranscriptFold, TranscriptRenderOptions, WebSearchCell, assistant_label_style_for,
-    extract_reasoning_summary, render_spillover_annotation, render_thinking,
-    render_thinking_with_analysis, render_tool_header_with_summary,
+    ExecCell, ExecSource, GenericToolCell, HistoryCell, PlanUpdateCell, REASONING_CURSOR,
+    REASONING_INDENT, REASONING_RAIL, RenderMode, ToolCell, ToolStatus, TranscriptFold,
+    TranscriptRenderOptions, WebSearchCell, extract_reasoning_summary, render_spillover_annotation,
+    render_thinking, render_thinking_with_analysis, render_tool_header_with_summary,
 };
 use crate::tui::motion::MotionMode;
 use codewhale_engine::session_manager::{SessionManager, create_saved_session};
@@ -1077,23 +1076,19 @@ fn the_copy_prefix_skips_every_decoration_and_keeps_the_payload() {
         );
     }
 
-    // Wrapped CJK code: the prefix is two *display* columns, not two bytes.
+    // Wrapped CJK code: the prefix is four *display* columns, not bytes.
     let cjk_fence = HistoryCell::Assistant {
         content: "```text\n  中文 = 1\n```".to_string(),
         streaming: false,
     };
     let (copied, prefix) = copied_line(&cjk_fence, 24, "中文");
-    assert_eq!(
-        prefix, 2,
-        "the continuation prefix is the role marker's two display columns"
-    );
+    assert_eq!(prefix, 4, "the text column, then the code's own indent");
     assert!(
-        copied.starts_with("    中文"),
+        copied.starts_with("  中文"),
         "wide-character indentation was mis-sliced: {copied:?}"
     );
 
-    // Tool receipt: status and family chrome are prefix, the receipt text is
-    // payload.
+    // Tool receipt: the status mark is prefix, the receipt text is payload.
     let receipt = {
         let mut exec = exec_tool("printf 'receipt'", ToolStatus::Success);
         exec.output = Some("receipt".to_string());
@@ -1102,8 +1097,8 @@ fn the_copy_prefix_skips_every_decoration_and_keeps_the_payload() {
     let rendered = receipt.lines_with_copy_metadata(80, TranscriptRenderOptions::default());
     let header = rendered.first().expect("tool receipt header");
     assert!(
-        header.copy_prefix_width >= 4,
-        "status and family chrome should be measured as prefix, got {}",
+        header.copy_prefix_width >= 2,
+        "the status mark should be measured as prefix, got {}",
         header.copy_prefix_width
     );
     let body = line_to_plain(&ratatui::text::Line::from(
@@ -1117,7 +1112,7 @@ fn the_copy_prefix_skips_every_decoration_and_keeps_the_payload() {
     ));
     let copied = slice_visible_columns(&body, header.copy_prefix_width, text_visible_width(&body));
     assert!(
-        copied.contains("run done"),
+        copied.starts_with("Run"),
         "receipt text was clipped away: {copied:?}"
     );
     for glyph in decorations {
@@ -1223,7 +1218,7 @@ fn authored_text_keeps_its_shape_on_both_sides_of_the_turn() {
     );
 
     // A stray newline streamed between reasoning and a tool call used to render
-    // as a bare role glyph with nothing after it.
+    // as an empty row of its own.
     for content in ["", "   ", "\n", "\n\n", " \t \n"] {
         for streaming in [false, true] {
             let cell = HistoryCell::Assistant {
@@ -1242,9 +1237,9 @@ fn authored_text_keeps_its_shape_on_both_sides_of_the_turn() {
         streaming: false,
     };
     assert_eq!(
-        real.lines(80)[0].spans[0].content.as_ref(),
-        ASSISTANT_GLYPH,
-        "real content still gets its role marker"
+        line_text(&real.lines(80)[0]),
+        "  hi",
+        "an answer stands in the text column, with nothing in the mark column"
     );
 }
 
@@ -1261,12 +1256,12 @@ fn reasoning_is_marked_apart_from_both_the_prompt_and_the_answer() {
 
     let header = line_text(&reasoning[0]);
     assert!(
-        header.starts_with(REASONING_OPENER),
-        "the reasoning header opens with its own marker: {header:?}"
+        header.starts_with(REASONING_INDENT) && header.contains("Thought for 1s"),
+        "the reasoning header says what it is: {header:?}"
     );
     let body = line_text(&reasoning[1]);
     assert!(
-        body.starts_with(REASONING_RAIL),
+        body.starts_with(&format!("{REASONING_INDENT}{REASONING_RAIL}")),
         "the reasoning body carries its own rail: {body:?}"
     );
 
@@ -1398,8 +1393,7 @@ fn reduced_and_still_motion_render_a_frame_that_does_not_move() {
          prove nothing"
     );
 
-    // The same contract for the two other animated surfaces: the streaming
-    // reasoning cursor and the assistant role marker's pulse.
+    // The same contract for the streaming reasoning cursor.
     let cursor_off = lines_text(&render_thinking(
         "ongoing reasoning...",
         80,
@@ -1411,78 +1405,6 @@ fn reduced_and_still_motion_render_a_frame_that_does_not_move() {
     assert!(
         !cursor_off.contains(REASONING_CURSOR),
         "low motion must suppress the streaming reasoning cursor: {cursor_off}"
-    );
-    assert_eq!(
-        assistant_label_style_for(true, true).fg,
-        assistant_label_style_for(false, false).fg,
-        "a streaming assistant marker under low motion must look exactly like an \
-         idle one — no pulse"
-    );
-}
-
-/// Dual of the low-motion freeze above: when the cell is streaming and
-/// motion is allowed, the assistant marker must actually pulse. The deleted
-/// test slept up to 1s sampling `SystemTime` until the 2s sine dipped; the
-/// property is that the streaming+motion color is `pulse_brightness` of the
-/// idle source, which we can check without waiting on the wall clock.
-///
-/// Around the sine crest, `pulse_brightness` rounds back to the source
-/// (~70ms of a 2s cycle). Matching the current instant would then also pass
-/// a renderer that never pulsed, so we only compare once the pure function
-/// itself is off the crest — a busy wait, not a sleep.
-#[test]
-fn assistant_marker_pulses_when_streaming_and_motion_is_allowed() {
-    use codewhale_palette::{self as palette, pulse_brightness};
-
-    let idle = assistant_label_style_for(false, false).fg;
-    assert_eq!(
-        idle,
-        Some(palette::WHALE_ACTION),
-        "the idle marker is the unpulsed source; pulsing everything would make \
-         the streaming assertion vacuously true"
-    );
-    assert_eq!(
-        assistant_label_style_for(true, true).fg,
-        idle,
-        "low motion must keep the streaming marker at the unpulsed source"
-    );
-
-    let epoch_ms = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    };
-    let deadline = Instant::now() + Duration::from_millis(250);
-    let (t0, actual) = loop {
-        assert!(
-            Instant::now() < deadline,
-            "pulse_brightness stayed at the source color through a 250ms spin; \
-             the 2s cycle leaves the crest in ~70ms"
-        );
-        let t0 = epoch_ms();
-        // Skip the crest and a few ms of margin so the product read of
-        // SystemTime cannot land back on identity between this sample and
-        // the call under test.
-        let near_crest = (t0.saturating_sub(8)..=t0.saturating_add(8))
-            .any(|ms| pulse_brightness(palette::WHALE_ACTION, ms) == palette::WHALE_ACTION);
-        if near_crest {
-            continue;
-        }
-        break (t0, assistant_label_style_for(true, false).fg);
-    };
-    let t1 = epoch_ms();
-    let matches_pulse =
-        (t0..=t1.max(t0)).any(|ms| actual == Some(pulse_brightness(palette::WHALE_ACTION, ms)));
-    assert!(
-        matches_pulse,
-        "streaming + motion must apply pulse_brightness to the assistant \
-         marker, got {actual:?}"
-    );
-    assert_ne!(
-        actual, idle,
-        "streaming + motion must not sit at the idle color once the pulse \
-         is off its crest"
     );
 }
 
@@ -1527,14 +1449,15 @@ fn the_still_marker_rewrite_never_consumes_braille_tool_output() {
 fn a_card_verb_agrees_with_its_own_label_in_every_locale() {
     use codewhale_localization::Locale;
 
-    for (label, expected_en, expected_zh, forbidden_en) in [
+    for (label, target, expected_en, expected_zh, forbidden_en) in [
         (
             "Searching for `TranscriptScroll`",
-            "find done",
-            "搜索 完成",
-            "read done",
+            "TranscriptScroll",
+            "Find",
+            "搜索",
+            "Read",
         ),
-        ("Reading src/foo.rs", "read done", "读取 完成", "find done"),
+        ("Reading src/foo.rs", "src/foo.rs", "Read", "读取", "Find"),
     ] {
         let cell = super::ExploringCell {
             entries: vec![super::ExploringEntry {
@@ -1555,8 +1478,8 @@ fn a_card_verb_agrees_with_its_own_label_in_every_locale() {
             "{label:?} must not be paired with {forbidden_en:?}: {header_en:?}"
         );
         assert!(
-            header_en.contains(label),
-            "the label itself must survive: {header_en:?}"
+            header_en.ends_with(target) && !header_en.contains(label),
+            "the verb is said once and what it was done to survives: {header_en:?}"
         );
 
         let header_zh = line_text(&cell.lines_with_motion_and_locale(80, true, Locale::ZhHans)[0]);
@@ -1569,8 +1492,8 @@ fn a_card_verb_agrees_with_its_own_label_in_every_locale() {
             "zh-Hans must not leak the English status word: {header_zh:?}"
         );
         assert!(
-            header_zh.contains(label),
-            "the label itself must survive localization: {header_zh:?}"
+            header_zh.contains(target),
+            "what it was done to must survive localization: {header_zh:?}"
         );
     }
 }
@@ -1654,7 +1577,7 @@ fn receipts_count_only_what_they_actually_counted() {
 
 /// The same truthfulness contract through the real shell render path, where a
 /// formatter has already rewritten the output: the header still reports a plain
-/// localized completion and never a fabricated line count or stream name.
+/// completion and never a fabricated line count or stream name.
 #[test]
 fn shell_headers_stay_truthful_through_the_output_formatters() {
     use codewhale_localization::Locale;
@@ -1677,14 +1600,14 @@ fn shell_headers_stay_truthful_through_the_output_formatters() {
         cell.output = Some(output.to_string());
         cell.duration_ms = Some(42);
 
-        for (locale, done, unit) in [
-            (Locale::En, "done", "lines"),
-            (Locale::ZhHans, "完成", " 行"),
+        for (locale, verb, unit) in [
+            (Locale::En, "Run", "lines"),
+            (Locale::ZhHans, "运行", " 行"),
         ] {
             let header = line_text(&cell.render_with_locale(80, true, RenderMode::Live, locale)[0]);
             assert!(
-                header.contains(done),
-                "[{label}] header must carry the localized completion: {header}"
+                header.contains(&format!("✓ {verb}")),
+                "[{label}] header must carry the completion: {header}"
             );
             assert!(
                 !header.contains(unit) && !header.contains("stdout") && !header.contains("stderr"),
@@ -1766,9 +1689,10 @@ fn agent_cards_stay_one_line_and_spawn_cards_yield_to_the_delegate_card() {
 
     let collapsing = agent("action: peek role: delegate", None);
     let text = lines_text(&collapsing.lines_with_mode(80, true, RenderMode::Live));
-    assert!(
-        text.contains(" agent "),
-        "the agent family label should appear once in the summary: {text:?}"
+    assert_eq!(
+        text.to_lowercase().matches("agent ").count(),
+        2,
+        "the agent is named once, beside what it is: {text:?}"
     );
     let mut failed = agent("action: peek agent_id: agent_scout_1", Some("failed"));
     failed.status = ToolStatus::Failed;
@@ -1938,7 +1862,10 @@ fn error_envelope_code_renders_muted_badge_without_duplication() {
 
     let lines = cell.lines(80);
     let rendered = lines_text(&lines);
-    assert!(rendered.contains("Error [llm_network_error]"), "{rendered}");
+    assert!(
+        rendered.contains("Error  [llm_network_error]"),
+        "{rendered}"
+    );
     assert!(rendered.contains("after 45s"), "{rendered}");
     for line in &lines {
         assert!(line.width() <= 80, "line overflowed 80 cols: {line:?}");
@@ -2279,7 +2206,6 @@ fn a_checklist_update_shows_only_the_item_that_changed() {
                 status: "pending".to_string(),
             },
         ],
-        completion_pct: 33,
         completed: 1,
         total: 3,
     };
@@ -2320,7 +2246,6 @@ fn a_checklist_update_shows_only_the_item_that_changed() {
             content: "only item".to_string(),
             status: "pending".to_string(),
         }],
-        completion_pct: 0,
         completed: 0,
         total: 1,
     };
@@ -2427,7 +2352,7 @@ fn an_activity_group_renders_as_a_single_metadata_line() {
     let lines = cell.lines_with_mode(120, true, RenderMode::Live);
 
     assert_eq!(lines.len(), 1);
-    assert_eq!(lines_text(&lines), "Explored 2 files, 1 search ›");
+    assert_eq!(lines_text(&lines), "✓ Explored 2 files, 1 search ›");
     assert!(!lines_text(&lines).contains("activity_group"));
     cell.input_summary = None;
     let localized = cell.lines_with_mode_and_locale(
@@ -2777,7 +2702,6 @@ fn the_answer_projection_copies_authored_text_and_nothing_else() {
         "raw tool result body",
         "runtime status note",
         "still streaming partial",
-        ASSISTANT_GLYPH,
     ] {
         assert!(
             !copied.contains(excluded),
@@ -3073,7 +2997,7 @@ fn the_card_helpers_accept_their_documented_forms_and_decline_the_rest() {
         (column, header)
     };
     let (still, quick) = summary_column(0);
-    assert!(quick.trim_end().ends_with("READINESS.md"), "{quick:?}");
+    assert!(quick.ends_with("READINESS.md · running"), "{quick:?}");
     for secs in [5u64, 65] {
         let (column, header) = summary_column(secs);
         assert_eq!(column, still, "summary moved at {secs}s: {header:?}");
@@ -4961,5 +4885,37 @@ fn an_unreserved_spelling_a_third_party_could_own_is_not_replayed_as_an_answer()
                 "{name}: a tool outside the reserved name must not speak for the person, got {cells:?}"
             );
         };
+    }
+}
+
+#[test]
+fn streaming_emphasis_preserves_themes_and_markdown_across_a_split() {
+    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::text::{Line, Span};
+    let ink = Style::default().fg(Color::Rgb(27, 32, 62));
+    let link = Style::default()
+        .fg(Color::Blue)
+        .add_modifier(Modifier::UNDERLINED);
+    let mut line = Line::from(vec![
+        Span::styled("Opening the tide log ", ink),
+        Span::styled("here", link),
+        Span::raw(" 🐳"),
+    ]);
+    let words = line.to_string();
+    super::apply_hot_tail_to_line(&mut line);
+    assert_eq!(line.to_string(), words);
+    assert!(
+        line.spans
+            .iter()
+            .any(|span| span.style.add_modifier.contains(Modifier::BOLD))
+    );
+    for span in &line.spans {
+        let expected = match span.content.as_ref() {
+            "here" => link,
+            " 🐳" => Style::default(),
+            _ => ink,
+        };
+        assert_eq!(span.style.fg, expected.fg);
+        assert!(span.style.add_modifier.contains(expected.add_modifier));
     }
 }

@@ -217,6 +217,56 @@ impl Project {
         hints
     }
 
+    /// The entry index range painted under the fixed title line. Shared by
+    /// the painter and mouse hitboxes so clicks land on the visible entry.
+    pub(super) fn visible_rows(&self, height: usize) -> std::ops::Range<usize> {
+        let count = self.entries.len() + self.incoming.len();
+        let available = height.saturating_sub(1);
+        let start = self
+            .selected
+            .saturating_sub(available / 2)
+            .min(count.saturating_sub(available));
+        start..count.min(start + available)
+    }
+
+    /// Move the selection (wheel scroll) when entries are present and idle.
+    pub(super) fn move_selection(&mut self, delta: isize) -> bool {
+        if self.pending.is_some() || self.confirmation.is_some() {
+            return false;
+        }
+        let count = self.entries.len() + self.incoming.len();
+        if count == 0 {
+            return false;
+        }
+        let next = (self.selected as isize + delta).clamp(0, count as isize - 1) as usize;
+        if next == self.selected {
+            return false;
+        }
+        self.selected = next;
+        if self.board.is_some() {
+            self.status.clear();
+        }
+        true
+    }
+
+    /// Select the entry painted on `body_row` (row 0 is the fixed title line)
+    /// of a body `height` rows tall.
+    pub(super) fn select_row(&mut self, body_row: usize, height: usize) -> bool {
+        if self.pending.is_some() || self.confirmation.is_some() || body_row == 0 {
+            return false;
+        }
+        let visible = self.visible_rows(height);
+        let index = visible.start.saturating_add(body_row - 1);
+        if !visible.contains(&index) || self.selected == index {
+            return false;
+        }
+        self.selected = index;
+        if self.board.is_some() {
+            self.status.clear();
+        }
+        true
+    }
+
     pub(super) fn lines(&self, height: usize) -> Vec<Line<'static>> {
         let title = match &self.confirmation {
             Some(Operation::Save(EntryKind::Decision, _)) => {
@@ -236,13 +286,7 @@ impl Project {
             title.to_owned(),
             Style::default().fg(palette::TEXT_SECONDARY),
         )];
-        let count = self.entries.len() + self.incoming.len();
-        let available = height.saturating_sub(1);
-        let start = self
-            .selected
-            .saturating_sub(available / 2)
-            .min(count.saturating_sub(available));
-        for i in start..count.min(start + available) {
+        for i in self.visible_rows(height) {
             let (kind, body) = if let Some(entry) = self.entries.get(i) {
                 (
                     match entry.kind {
@@ -299,6 +343,28 @@ impl FleetMissionsView {
 mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
+
+    #[test]
+    fn mouse_selection_and_wheel_use_the_painted_project_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut view = pinning_view(root.path(), &["a live finding", "another finding"]);
+        view.poll();
+        let height = 8;
+        let rows = view.visible_rows(height);
+        assert!(rows.contains(&0));
+        assert!(view.move_selection(1));
+        assert_eq!(view.selected, 1);
+        assert!(view.move_selection(-5));
+        assert_eq!(view.selected, 0);
+        assert!(
+            !view.select_row(0, height),
+            "the title line selects nothing"
+        );
+        assert!(view.select_row(2, height), "row 2 is the second entry");
+        assert_eq!(view.selected, 1);
+        assert!(!view.select_row(1, height), "already selected");
+        assert!(!view.select_row(99, height));
+    }
 
     #[test]
     fn empty_board_allows_switching_and_pending_save_keeps_the_receipt_visible() {

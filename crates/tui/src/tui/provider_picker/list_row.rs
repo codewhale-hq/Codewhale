@@ -103,22 +103,32 @@ mod tests {
     }
 
     fn row_text(buf: &Buffer, row: Rect) -> String {
-        (row.left()..row.right())
-            .map(|x| buf[(x, row.y)].symbol())
+        row.positions()
+            .map(|position| buf[position].symbol())
             .collect()
     }
 
     fn row_uses(buf: &Buffer, row: Rect, color: Color) -> bool {
-        (row.left()..row.right()).any(|x| buf[(x, row.y)].fg == color)
+        row.positions().any(|position| buf[position].fg == color)
     }
 
-    fn state_ink(buf: &Buffer, row: Rect, state: &str) -> Color {
-        let text = row_text(buf, row);
-        let start = text
-            .find(state)
-            .unwrap_or_else(|| panic!("{state}: {text}"));
-        let column = u16::try_from(text[..start].chars().count()).unwrap();
-        buf[(row.left() + column, row.y)].fg
+    fn state_ink(buf: &Buffer, row: Rect, state: &str) -> (Color, Modifier) {
+        for y in row.top()..row.bottom() {
+            let line = row_text(
+                buf,
+                Rect {
+                    y,
+                    height: 1,
+                    ..row
+                },
+            );
+            if let Some(start) = line.find(state) {
+                let column = u16::try_from(line[..start].chars().count()).unwrap();
+                let cell = &buf[(row.left() + column, y)];
+                return (cell.fg, cell.modifier);
+            }
+        }
+        panic!("{state}: {}", row_text(buf, row));
     }
 
     fn deepseek_row(picker: &mut ProviderPickerView) -> &mut ProviderDashboardRow {

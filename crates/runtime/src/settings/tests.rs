@@ -423,11 +423,9 @@ fn flat_ocean_treatment_leaves_the_theme_alone_and_is_dropped() {
 }
 
 #[test]
-fn work_surface_placement_persists_all_placements_with_bottom_default() {
+fn work_surface_placement_persists_all_placements_with_top_default() {
     let mut settings = Settings::default();
-    // Round 3 (2026-09-01): the bar's information lives under the
-    // composer, so Bottom is the default.
-    assert_eq!(settings.work_surface_placement, "bottom");
+    assert_eq!(settings.work_surface_placement, "top");
 
     for placement in ["bottom", "top", "left", "right", "off"] {
         settings
@@ -437,6 +435,7 @@ fn work_surface_placement_persists_all_placements_with_bottom_default() {
         let body = toml::to_string(&settings).expect("serialize settings");
         let restored: Settings = toml::from_str(&body).expect("restore settings");
         assert_eq!(restored.work_surface_placement, placement);
+        assert!(restored.work_surface_top_migrated && restored.work_surface_bottom_migrated);
     }
 
     let err = settings
@@ -617,6 +616,67 @@ fn thinking_shows_by_default_and_a_saved_choice_survives_reload_and_other_saves(
 }
 
 #[test]
+fn work_surface_migration_is_read_only_until_an_ordinary_save() {
+    let _g = config_path_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("settings.toml");
+    let _config = EnvVarRestore::set("DEEPSEEK_CONFIG_PATH", tmp.path().join("config.toml"));
+    assert_eq!(Settings::load().unwrap().work_surface_placement, "top");
+    assert!(!path.exists());
+
+    for (prior, expected) in [
+        ("top", "top"),
+        ("bottom", "top"),
+        ("left", "left"),
+        ("right", "right"),
+        ("off", "off"),
+        ("unknown", "top"),
+    ] {
+        for flag in [
+            "",
+            "work_surface_bottom_migrated = true\n",
+            "work_surface_top_migrated = true\n",
+        ] {
+            let original = format!("work_surface_placement = \"{prior}\"\n{flag}");
+            std::fs::write(&path, &original).unwrap();
+            let settings = Settings::load().unwrap();
+            let actual = if prior == "bottom" && flag.starts_with("work_surface_top_") {
+                prior
+            } else {
+                expected
+            };
+            assert_eq!(settings.work_surface_placement, actual, "{original}");
+            assert!(settings.work_surface_bottom_migrated && settings.work_surface_top_migrated);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+    }
+    std::fs::write(&path, "work_surface_placement = \"bottom\"\n").unwrap();
+    Settings::transact(|s| s.set("locale", "en")).unwrap();
+    let saved: Settings = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.work_surface_placement, "top");
+    assert!(saved.work_surface_bottom_migrated && saved.work_surface_top_migrated);
+}
+
+#[test]
+fn work_surface_explicit_bottom_sticks_before_the_first_save() {
+    let _g = config_path_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("settings.toml");
+    let _config = EnvVarRestore::set("DEEPSEEK_CONFIG_PATH", tmp.path().join("config.toml"));
+    Settings::transact(|s| {
+        s.work_surface_placement = "bottom".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(Settings::load().unwrap().work_surface_placement, "bottom");
+    std::fs::write(&path, "work_surface_placement = \"bottom\"\n").unwrap();
+    Settings::edit_persisted_key("work_surface_placement", Some("bottom")).unwrap();
+    let saved: Settings = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.work_surface_top_migrated && saved.work_surface_bottom_migrated);
+    assert_eq!(Settings::load().unwrap().work_surface_placement, "bottom");
+}
+
+#[test]
 fn settings_load_keeps_top_placement_chosen_after_the_bottom_migration() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -647,9 +707,7 @@ fn settings_load_migrates_unreadable_top_work_surface_height() {
     let loaded = Settings::load().expect("load settings");
 
     assert_eq!(loaded.work_surface_top_height, WORK_SURFACE_TOP_HEIGHT_MIN);
-    // Round 3: a persisted `top` from before the default moved is the
-    // old default, migrated once to `bottom` (0.9.12 defect #9).
-    assert_eq!(loaded.work_surface_placement, "bottom");
+    assert_eq!(loaded.work_surface_placement, "top");
     assert!(loaded.work_surface_bottom_migrated);
     // `pinned` folded into the tasks view (2026-09-02 dock views).
     assert_eq!(loaded.rail_panel, "tasks");
@@ -2982,7 +3040,7 @@ fn settings_load_migrates_legacy_saved_auto_sidebar_focus_to_rail() {
     // A settings.toml that only names `sidebar_focus = "auto"` — the
     // shipped default — must not silently earn an always-on rail strip.
     assert_eq!(loaded.rail_panel, "tasks");
-    assert_eq!(loaded.work_surface_placement, "bottom");
+    assert_eq!(loaded.work_surface_placement, "top");
 }
 
 #[test]

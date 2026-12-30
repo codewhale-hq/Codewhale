@@ -8,6 +8,18 @@ use super::qa_harness::{
     keys,
 };
 
+const WAIT: Duration = Duration::from_secs(5);
+const EMPTY_TASKS: &str = "Nothing planned yet";
+const EMPTY_FLEET: &str = "No agents in this session.";
+
+fn wait_for_panel(tui: &mut Harness, panel: &str, body: &str) {
+    tui.wait_for(
+        |frame| frame.find_text_in_row(0, panel).is_some() && frame.contains(body),
+        WAIT,
+    )
+    .unwrap_or_else(|error| panic!("{panel} did not open: {error}\n{}", tui.diagnostics()));
+}
+
 #[test]
 fn work_bar_opens_from_launch_with_legacy_and_enhanced_keys() {
     for (rows, cols) in [(12, 40), (16, 60), (24, 80), (32, 100), (40, 140)] {
@@ -32,46 +44,51 @@ fn work_bar_opens_from_launch_with_legacy_and_enhanced_keys() {
             .spawn()
             .expect("start TUI");
         super::launch_card_pty::wait_for_home(&mut tui);
-        tui.wait_for_idle(Duration::from_millis(250), Duration::from_secs(5))
-            .unwrap();
+        tui.wait_for_idle(Duration::from_millis(250), WAIT).unwrap();
 
         super::launch_card_pty::capture(&mut tui, "workbar-closed");
 
         // Legacy Ctrl+] is one byte, decoded by crossterm as Ctrl+5.
         tui.send([0x1d]).unwrap();
-        tui.wait_for_text("no agents have run this session", Duration::from_secs(5))
-            .unwrap_or_else(|error| panic!("{cols}x{rows}: legacy Ctrl+] failed: {error}"));
+        wait_for_panel(&mut tui, "Fleet", EMPTY_FLEET);
 
         super::launch_card_pty::capture(&mut tui, "workbar-fleet");
 
         // The enhanced backward chord must work on the same launch screen.
         tui.send(b"\x1b[9;6u").unwrap();
-        tui.wait_for_text("no to-dos yet", Duration::from_secs(5))
-            .unwrap();
+        wait_for_panel(&mut tui, "Tasks", EMPTY_TASKS);
         super::launch_card_pty::capture(&mut tui, "workbar-tasks");
-        // The visible close control and keyboard Escape share the close action.
-        let (row, col) = tui.frame().find_text("×").expect("visible close control");
-        tui.send(keys::mouse::click(row, col)).unwrap();
+        let tasks = tui
+            .frame()
+            .find_text_in_row(0, "Tasks")
+            .expect("active Tasks fact");
+        tui.send(keys::mouse::click(0, tasks)).unwrap();
         tui.wait_for(
-            |frame| !frame.contains("no to-dos yet"),
-            Duration::from_secs(5),
+            |frame| frame.find_text_in_row(0, "Tasks").is_none() && !frame.contains(EMPTY_TASKS),
+            WAIT,
         )
         .unwrap();
 
         tui.send(b"\x1b[93;5u").unwrap();
-        tui.wait_for_text("no agents have run this session", Duration::from_secs(5))
-            .unwrap_or_else(|error| panic!("{cols}x{rows}: enhanced Ctrl+] failed: {error}"));
+        wait_for_panel(&mut tui, "Fleet", EMPTY_FLEET);
 
         // Ordinary bracket/digit text still reaches the composer; the legacy
         // chord also works after typing has dismissed the launch card.
         tui.send("draft ]5").unwrap();
-        tui.wait_for_text("draft ]5", Duration::from_secs(5))
-            .unwrap();
-        tui.wait_for_idle(Duration::from_millis(250), Duration::from_secs(5))
-            .unwrap();
+        tui.wait_for_text("draft ]5", WAIT).unwrap();
+        tui.wait_for_idle(Duration::from_millis(250), WAIT).unwrap();
         tui.send([0x1d]).unwrap();
-        tui.wait_for_text("nothing running in the background", Duration::from_secs(5))
-            .unwrap();
+        wait_for_panel(&mut tui, "Terminal", "No live terminals.");
+        super::launch_card_pty::capture(&mut tui, "workbar-terminal");
+        tui.send([0x1d]).unwrap();
+        wait_for_panel(&mut tui, "Files", "No files touched this session.");
+        assert!(tui.frame().contains("draft ]5"));
+        tui.send(keys::key::esc()).unwrap();
+        tui.wait_for(
+            |frame| frame.find_text_in_row(0, "Files").is_none() && frame.contains("draft ]5"),
+            WAIT,
+        )
+        .unwrap();
         tui.shutdown();
     }
 }

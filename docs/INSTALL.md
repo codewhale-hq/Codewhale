@@ -865,8 +865,10 @@ installations it can:
   recovery) and record an install receipt for that directory.
 
 Every move prints its own undo command; `codewhale doctor --restore <stamp>`
-(or `--restore` for the newest) puts the whole folder back. Recovery folders
-are deleted by a later `doctor --fix` after 30 days, and `doctor` shows when.
+(or `--restore` for the newest) puts the saved files back. A later
+`doctor --fix` cleans up recovery folders after 30 days. Both operations
+check that each saved item belongs to its recovery folder. Restore refuses
+an invalid path and cleanup skips it.
 Nothing is deleted on the spot, user data (`~/.codewhale`, `~/.deepseek`) is
 never touched, and package-managed, desktop-app and foreign files are only
 reported.

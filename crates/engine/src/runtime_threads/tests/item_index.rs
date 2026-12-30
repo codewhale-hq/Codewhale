@@ -267,3 +267,188 @@ fn a_reused_turn_id_leaves_its_old_thread_bucket() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn opening_a_thread_reads_only_its_own_turn_files() {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone()).expect("open store");
+    let base = Utc::now();
+    for (index, (thread_id, turn_id)) in [
+        ("thr_own", "trn_own_1"),
+        ("thr_other", "trn_other_1"),
+        ("thr_own", "trn_own_2"),
+        ("thr_other", "trn_other_2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut turn = sample_turn(thread_id, turn_id, RuntimeTurnStatus::Completed);
+        turn.created_at = base + chrono::Duration::seconds(index as i64);
+        store.save_turn(&turn).expect("save turn");
+    }
+    store.cache_turn_index().expect("cache turn index");
+
+    store
+        .turn_dir_files_read
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let own = store
+        .list_turns_for_thread("thr_own")
+        .expect("list own turns");
+    assert_eq!(
+        own.iter().map(|turn| turn.id.as_str()).collect::<Vec<_>>(),
+        ["trn_own_1", "trn_own_2"]
+    );
+    assert_eq!(
+        store
+            .turn_dir_files_read
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "opening a thread must read no turn record from another thread"
+    );
+
+    // A turn written after the index was claimed joins its thread's listing.
+    let mut late = sample_turn("thr_own", "trn_own_late", RuntimeTurnStatus::Queued);
+    late.created_at = base + chrono::Duration::seconds(10);
+    store.save_turn(&late).expect("save late turn");
+    let own = store
+        .list_turns_for_thread("thr_own")
+        .expect("list own turns");
+    assert_eq!(
+        own.iter().map(|turn| turn.id.as_str()).collect::<Vec<_>>(),
+        ["trn_own_1", "trn_own_2", "trn_own_late"]
+    );
+    let scanned = store
+        .list_all_turns()
+        .expect("list all turns")
+        .into_iter()
+        .filter(|turn| turn.thread_id == "thr_own")
+        .map(|turn| turn.id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        own.into_iter().map(|turn| turn.id).collect::<Vec<_>>(),
+        scanned,
+        "indexed listing keeps the whole-store scan's order"
+    );
+
+    store.remove_turn("trn_own_2").expect("remove turn");
+    let own = store
+        .list_turns_for_thread("thr_own")
+        .expect("list own turns");
+    assert_eq!(
+        own.iter().map(|turn| turn.id.as_str()).collect::<Vec<_>>(),
+        ["trn_own_1", "trn_own_late"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reused_turn_id_saved_before_the_first_lookup_lists_under_its_new_thread() {
+    let dir = test_runtime_dir();
+    {
+        let store = RuntimeThreadStore::open(dir.clone()).expect("open store");
+        store
+            .save_turn(&sample_turn(
+                "thr_old",
+                "trn_reused",
+                RuntimeTurnStatus::Completed,
+            ))
+            .expect("save old turn");
+        store.cache_turn_index().expect("cache turn index");
+    }
+
+    let check = |store: &RuntimeThreadStore| {
+        let all = store.list_all_turns().expect("full scan");
+        for thread in ["thr_old", "thr_new"] {
+            let mut expected: Vec<String> = all
+                .iter()
+                .filter(|turn| turn.thread_id == thread)
+                .map(|turn| turn.id.clone())
+                .collect();
+            expected.sort();
+            let mut listed: Vec<String> = store
+                .list_turns_for_thread(thread)
+                .expect("list thread turns")
+                .into_iter()
+                .map(|turn| turn.id)
+                .collect();
+            listed.sort();
+            assert_eq!(
+                listed, expected,
+                "thread listing for {thread} must agree with the full scan"
+            );
+        }
+    };
+
+    let store = RuntimeThreadStore::open(dir.clone()).expect("reopen store");
+    store
+        .save_turn(&sample_turn(
+            "thr_new",
+            "trn_reused",
+            RuntimeTurnStatus::Completed,
+        ))
+        .expect("save reused turn before the first lookup");
+    check(&store);
+    assert!(
+        store
+            .list_turns_for_thread("thr_old")
+            .expect("old turns")
+            .is_empty(),
+        "the reused turn must leave its old thread's listing"
+    );
+    assert_eq!(
+        store
+            .list_turns_for_thread("thr_new")
+            .expect("new turns")
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        ["trn_reused"],
+        "the reused turn must appear under the thread that saved it"
+    );
+    drop(store);
+
+    let store = RuntimeThreadStore::open(dir.clone()).expect("reopen again");
+    check(&store);
+    assert_eq!(
+        store
+            .list_turns_for_thread("thr_new")
+            .expect("new turns")
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        ["trn_reused"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn turn_owner_changes_survive_a_writer_that_never_opens_the_index() -> Result<()> {
+    for batch in [false, true] {
+        let dir = test_runtime_dir();
+        let mut turn = sample_turn("thr_old", "trn_moving", RuntimeTurnStatus::Completed);
+        {
+            let store = RuntimeThreadStore::open(dir.clone())?;
+            store.save_turn(&turn)?;
+            store.cache_turn_index()?;
+        }
+        {
+            let writer = RuntimeThreadStore::open(dir.clone())?;
+            writer.save_turn(&turn)?;
+            assert!(writer.turn_index_path().expect("cache path").exists());
+            turn.thread_id = "thr_new".to_owned();
+            if batch {
+                writer.save_seed_turns_batch(&[turn])?;
+            } else {
+                writer.save_turn(&turn)?;
+            }
+            assert!(writer.turn_index.read().pending.is_empty());
+        }
+        let reader = RuntimeThreadStore::open(dir.clone())?;
+        assert!(reader.list_turns_for_thread("thr_old")?.is_empty());
+        let turns = reader.list_turns_for_thread("thr_new")?;
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].id, "trn_moving");
+        std::fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}

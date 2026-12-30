@@ -11,6 +11,26 @@ pub struct TranscriptSelectionPoint {
     pub column: usize,
 }
 
+impl TranscriptSelectionPoint {
+    /// A clamped drag endpoint below the final row isn't a click on its cell.
+    pub(super) fn cell_line_at(
+        self,
+        viewport: &super::app::ViewportState,
+        row: u16,
+    ) -> Option<(usize, usize)> {
+        let row = usize::from(row.checked_sub(viewport.last_transcript_area?.y)?)
+            .checked_sub(viewport.last_transcript_padding_top)?;
+        if viewport.last_transcript_top.saturating_add(row) != self.line_index {
+            return None;
+        }
+        viewport
+            .transcript_cache
+            .line_meta()
+            .get(self.line_index)
+            .and_then(|meta| meta.cell_line())
+    }
+}
+
 /// Current selection state in the transcript view.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TranscriptSelection {

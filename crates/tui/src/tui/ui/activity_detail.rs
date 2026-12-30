@@ -11,7 +11,9 @@ use crate::tui::app::App;
 use crate::tui::context_menu::ContextMenuEntry;
 use crate::tui::footer_ui::one_line_summary;
 use crate::tui::history::text::{history_cell_to_clipboard_text, history_cell_to_text};
-use crate::tui::history::{HistoryCell, NoticeKind, ToolCell, ToolStatus, tool_status_label};
+use crate::tui::history::{
+    HistoryCell, NoticeKind, ToolCell, ToolStatus, TurnWorkCell, TurnWorkRow, tool_status_label,
+};
 use crate::tui::pager::{PagerPage, PagerView};
 use crate::tui::views::ContextMenuAction;
 use crate::tui::widgets::tool_card::tool_display_label;
@@ -309,7 +311,34 @@ pub(super) fn spillover_pager_reference(app: &App, cell_index: usize) -> Option<
     Some((session_id.to_string(), reference.to_string()))
 }
 
+fn open_compaction_receipt(app: &mut App, cell_index: usize) -> bool {
+    let Some(HistoryCell::Notice(notice)) = app.cell_at_virtual_index(cell_index) else {
+        return false;
+    };
+    let Some(detail) = notice.compaction_detail() else {
+        return false;
+    };
+    let width = app
+        .viewport
+        .last_transcript_area
+        .map(|area| area.width)
+        .unwrap_or(80);
+    let pager = PagerView::from_text(
+        app.tr(MessageId::NoticeWhatItKept),
+        &detail,
+        width.saturating_sub(2),
+    );
+    app.view_stack.push(pager);
+    true
+}
+
 pub(crate) fn open_details_pager_for_cell(app: &mut App, cell_index: usize) -> bool {
+    if open_compaction_receipt(app, cell_index) {
+        return true;
+    }
+    if let Some(turn) = app.folded_turn_at(cell_index) {
+        return open_turn_inspector_page(app, Some(turn.key));
+    }
     if let Some(detail) = crate::tui::shell_job_routing::shell_job_for_cell(app, cell_index) {
         crate::tui::shell_job_routing::open_shell_job_pager(app, &detail);
         return true;
@@ -421,21 +450,106 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
     let Some(cell_index) = detail_target_cell_index(app) else {
         return false;
     };
-    if let Some(turn) = app.folded_turn_at(cell_index) {
-        let Some(title) = crate::tui::history::turn_fold_changes(&turn, app.ui_locale) else {
-            return false;
-        };
-        let diff = crate::tui::history::turn_fold_diff_with_external_paths(
-            &turn,
-            |index| app.cell_at_virtual_index(index).cloned(),
-            app.inline_diff_external_paths,
-        );
-        super::overlays::open_diff_pager(app, title, &diff);
+    if app.folded_turn_at(cell_index).is_some() {
+        return open_turn_changes(app, cell_index);
+    }
+    open_cell_page(app, cell_index)
+}
+
+pub(crate) fn open_folded_row(app: &mut App, rendered: usize, line: usize) -> bool {
+    let index = app.original_cell_index_for_rendered(rendered);
+    if open_compaction_receipt(app, index) {
+        return true;
+    }
+    if !app.tool_collapse_active() {
+        return false;
+    }
+    match app.turn_work_at(index).and_then(|work| work.row(line)) {
+        Some(TurnWorkRow::Fold) => app.toggle_tool_run_expansion_at(index),
+        Some(TurnWorkRow::Earlier) => open_details_pager_for_cell(app, index),
+        Some(TurnWorkRow::Step(step)) => open_cell_page(app, step),
+        Some(TurnWorkRow::Changes) => open_turn_changes(app, index),
+        None => app.transcript_fold_header_at(index) && app.toggle_tool_run_expansion_at(index),
+    }
+}
+
+fn open_turn_changes(app: &mut App, host: usize) -> bool {
+    let Some(turn) = app.folded_turn_at(host) else {
+        return false;
+    };
+    let ascii_safe = crate::tui::color_compat::ascii_safe_enabled();
+    let Some(title) = crate::tui::history::turn_fold_changes(&turn, app.ui_locale, ascii_safe)
+    else {
+        return false;
+    };
+    let diff = crate::tui::history::turn_fold_diff_with_external_paths(
+        &turn,
+        |index| app.cell_at_virtual_index(index).cloned(),
+        app.inline_diff_external_paths,
+    );
+    super::overlays::open_diff_pager(app, title, &diff);
+    true
+}
+
+fn step_text(app: &App, cell_index: usize, tool: &ToolCell) -> Option<String> {
+    let recorded = app
+        .tool_detail_record_for_cell(cell_index)
+        .and_then(|detail| detail.output.as_deref())
+        .filter(|output| !output.trim().is_empty());
+    match tool {
+        ToolCell::Exec(exec) => {
+            let output = recorded
+                .or(exec.output.as_deref())
+                .or(exec.live_output.as_deref())
+                .unwrap_or_default();
+            Some(format!(
+                "$ {}\n\n{}",
+                exec.command.trim(),
+                output.trim_end()
+            ))
+        }
+        ToolCell::Exploring(cell) if cell.entries.len() > 1 => None,
+        ToolCell::Review(_) | ToolCell::DataDisplay(_) => None,
+        _ if tool.is_durable_work_receipt() => None,
+        _ => recorded.map(str::to_owned),
+    }
+}
+
+fn open_cell_page(app: &mut App, cell_index: usize) -> bool {
+    if open_compaction_receipt(app, cell_index) {
         return true;
     }
     let Some(cell) = app.cell_at_virtual_index(cell_index) else {
         return false;
     };
+    if matches!(cell, HistoryCell::Tool(tool) if tool.is_running())
+        && let Some(job) = crate::tui::shell_job_routing::shell_job_for_cell(app, cell_index)
+    {
+        crate::tui::shell_job_routing::open_shell_job_pager(app, &job);
+        return true;
+    }
+    let row = || {
+        TurnWorkCell::alone(cell_index, cell, app.transcript_render_options())
+            .words()
+            .trim()
+            .to_owned()
+    };
+    if let HistoryCell::Tool(ToolCell::PatchSummary(patch)) = cell
+        && let Some(receipt) = patch.receipt.as_ref()
+        && !receipt
+            .display_diff_for(app.inline_diff_external_paths)
+            .trim()
+            .is_empty()
+    {
+        let (title, diff) = (
+            row(),
+            receipt
+                .display_diff_for(app.inline_diff_external_paths)
+                .to_owned(),
+        );
+        super::overlays::open_diff_pager(app, title, &diff);
+        return true;
+    }
     let title = match cell {
         HistoryCell::User { .. } => "You".to_string(),
         HistoryCell::Answer { .. } => "Your answer".to_string(),
@@ -443,8 +557,8 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
         HistoryCell::System { .. } => NoticeKind::Information.word(app.ui_locale).into_owned(),
         HistoryCell::Error { .. } => NoticeKind::Error.word(app.ui_locale).into_owned(),
         HistoryCell::Notice(notice) => notice.kind.word(app.ui_locale).into_owned(),
-        HistoryCell::Thinking { .. } => "Reasoning".to_string(),
-        HistoryCell::Tool(_) => "Tool".to_string(),
+        HistoryCell::Tool(ToolCell::Exec(exec)) => exec.headline(),
+        HistoryCell::Thinking { .. } | HistoryCell::Tool(_) => row(),
         HistoryCell::SubAgent(_) => "Sub-agent".to_string(),
         HistoryCell::Automation(_) => tr(app.ui_locale, MessageId::AutomationNoun).into_owned(),
         HistoryCell::ApprovalReceipt(_) => "Approval".to_string(),
@@ -455,14 +569,18 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
         .last_transcript_area
         .map(|area| area.width)
         .unwrap_or(80);
-    let content = if matches!(cell, HistoryCell::Tool(_)) {
-        history_cell_to_clipboard_text(cell, width)
-    } else {
-        history_cell_to_text(cell, width)
+    let content = match cell {
+        HistoryCell::Tool(tool) => step_text(app, cell_index, tool)
+            .unwrap_or_else(|| history_cell_to_text(cell, width.saturating_sub(4))),
+        HistoryCell::Thinking { content, .. } => content.clone(),
+        _ => history_cell_to_text(cell, width),
     };
     let mut pager = PagerView::from_text(title, &content, width.saturating_sub(2));
     if let Some(answer) = completed_assistant_answer_text(cell, width) {
         pager = pager.with_copy_answer(answer);
+    }
+    if let Some((session, reference)) = spillover_pager_reference(app, cell_index) {
+        pager = pager.with_owned_evidence(app.workspace.clone(), session, reference);
     }
     app.view_stack.push(pager);
     true
@@ -499,7 +617,10 @@ pub(crate) fn copy_cell_to_clipboard(app: &mut App, cell_index: usize) -> bool {
         .last_transcript_area
         .map(|area| area.width)
         .unwrap_or(80);
-    let text = history_cell_to_clipboard_text(cell, width);
+    let text = match app.turn_work_at(cell_index) {
+        Some(work) => work.words(),
+        None => history_cell_to_clipboard_text(cell, width),
+    };
     if text.trim().is_empty() {
         app.show_copy_notice(
             "Message is empty",
@@ -649,6 +770,7 @@ pub(crate) fn detail_target_label(app: &App, cell_index: usize) -> Option<String
         HistoryCell::Tool(ToolCell::Mcp(mcp)) => {
             Some(format!("tool {}", tool_display_label(&mcp.tool)))
         }
+        HistoryCell::Tool(ToolCell::TurnWork(_)) => None,
         HistoryCell::Tool(ToolCell::ViewImage(image)) => {
             Some(format!("image {}", image.path.display()))
         }
@@ -667,6 +789,9 @@ pub(crate) fn detail_target_label(app: &App, cell_index: usize) -> Option<String
             ),
         ),
         HistoryCell::SubAgent(_) => Some("sub-agent".to_string()),
+        HistoryCell::Notice(notice) if notice.kind == NoticeKind::MadeRoom => {
+            Some(app.tr(MessageId::NoticeWhatItKept).into_owned())
+        }
         cell if cell.reports_failure() => Some("full error message".to_string()),
         _ => None,
     }
@@ -705,6 +830,10 @@ pub(super) fn extract_reasoning_header(text: &str) -> Option<String> {
 /// pager — no new modal system. Always succeeds: an empty transcript still
 /// yields a coherent (degraded) overview rather than a dead keypress.
 pub(super) fn open_turn_inspector_pager(app: &mut App) -> bool {
+    open_turn_inspector_page(app, None)
+}
+
+fn open_turn_inspector_page(app: &mut App, user_index: Option<usize>) -> bool {
     let width = app
         .viewport
         .last_transcript_area
@@ -712,6 +841,9 @@ pub(super) fn open_turn_inspector_pager(app: &mut App) -> bool {
         .unwrap_or(80);
     let ranges = turn_ranges(app);
     let page_count = ranges.len();
+    let shown = user_index
+        .and_then(|user| ranges.iter().position(|(start, _)| *start == user))
+        .unwrap_or_else(|| page_count.saturating_sub(1));
     let pages = ranges
         .into_iter()
         .enumerate()
@@ -736,8 +868,7 @@ pub(super) fn open_turn_inspector_pager(app: &mut App) -> bool {
             }
         })
         .collect();
-    app.view_stack
-        .push(PagerView::from_pages(pages, page_count.saturating_sub(1)));
+    app.view_stack.push(PagerView::from_pages(pages, shown));
     true
 }
 
@@ -1329,6 +1460,7 @@ fn timeline_tool_summary(app: &App, idx: usize, tool: &ToolCell) -> (&'static st
             "MCP tool",
             truncate_line_to_width(&tool_display_label(&mcp.tool), 88),
         ),
+        ToolCell::TurnWork(work) => ("turn", truncate_line_to_width(&work.words(), 88)),
         ToolCell::ViewImage(image) => (
             "image",
             truncate_line_to_width(&image.path.display().to_string(), 88),
@@ -1941,9 +2073,9 @@ mod tests {
                 codewhale_engine::model_routing::AutoRouteHeuristicReason::DeclaredDefault,
             ),
             decision: None,
-            router_failure: Some(codewhale_engine::model_routing::AutoRouterFailure::Http {
-                status: 402,
-            }),
+            router_failure: Some(
+                codewhale_engine::client::system_one::AutoRouterFailure::Http { status: 402 },
+            ),
             ..receipt
         });
         let joined = turn_route_lines(&app).join("\n");

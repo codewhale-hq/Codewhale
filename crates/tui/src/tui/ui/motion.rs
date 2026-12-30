@@ -11,11 +11,12 @@ use super::*;
 pub(crate) fn rail_panel_shortcut(app: &mut App, panel: crate::tui::work_surface::RailPanel) {
     crate::tui::work_surface::select_dock_panel(app, panel);
     app.needs_redraw = true;
-    let mut message = format!("Workbar panel: {}", panel.as_setting());
     if app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Off {
-        message.push_str(" (workbar is off — /workbar top to show)");
+        let message = app
+            .tr(codewhale_localization::MessageId::OneSeaBarOff)
+            .replace("{command}", "/workbar top");
+        app.show_command_result(message, StatusToastLevel::Info);
     }
-    app.show_command_result(message, StatusToastLevel::Info);
 }
 
 /// #3033: gate progress-driven repaints to at most one per 100ms.
@@ -110,24 +111,15 @@ pub(crate) fn rail_row_budget(
     } else {
         MIN_CHAT_HEIGHT
     };
-    let composer_floor = crate::tui::composer_chrome::desired_height(
-        1,
-        0,
-        terminal_height,
-        app.composer_density,
-        crate::tui::widgets::composer_enclosure_enabled(app),
-    );
+    let composer_floor = crate::tui::composer_chrome::minimum_height(app, terminal_height);
     terminal_height
         .saturating_sub(info_row_height_for(terminal_height))
-        // The merged Tideline footer is one row (spec §3: slots 6+8
-        // collapsed into it) — the shell no longer brackets the composer
-        // with two standing bands.
         .saturating_sub(crate::tui::phase_strip::height())
         .saturating_sub(composer_floor)
         .saturating_sub(chat_floor)
 }
 
-/// The info line is one row under the posture row (spec §5b:
+/// The info line is one row under the message box (spec §5b:
 /// `Constraint::Length(1)`), at every terminal height. Shared so the rail
 /// budget charges the same chrome the layout actually reserves.
 pub(crate) fn info_row_height_for(_terminal_height: u16) -> u16 {
@@ -136,6 +128,7 @@ pub(crate) fn info_row_height_for(_terminal_height: u16) -> u16 {
 
 /// Column-axis twin of [`rail_row_budget`]: the columns a side rail must
 /// leave the transcript.
+#[cfg(test)]
 pub(crate) fn rail_min_chat_width(idle_empty: bool) -> u16 {
     if idle_empty {
         crate::tui::underwater::AMBIENT_MIN_CHAT_WIDTH
@@ -172,67 +165,25 @@ pub(crate) fn activity_sweep_allowed(app: &App) -> bool {
         && matches!(app.ui_theme.text_body, ratatui::style::Color::Rgb(..))
 }
 
-fn composer_border_lit(app: &App) -> bool {
-    app.turn_started_at.is_some()
-        && crate::tui::widgets::composer_enclosure_enabled(app)
-        && app.composer_display_input().trim().is_empty()
-}
-
-pub(crate) fn composer_border_breathes(app: &App) -> bool {
-    composer_border_lit(app)
-        && activity_sweep_allowed(app)
-        && !app.viewport.activity_sweep_visible
-        && app.viewport.transcript_scroll.is_at_tail()
-        && !decision_prompt_waiting(app)
-        && matches!(app.ui_theme.border, ratatui::style::Color::Rgb(..))
-        && matches!(app.ui_theme.status_working, ratatui::style::Color::Rgb(..))
-}
-
-pub(crate) fn composer_live_border(app: &App) -> Option<ratatui::style::Color> {
-    use codewhale_ratatui::tokens::{MOTION_DURATION_PANEL_MS, MOTION_LOOP_BREATHE_MS};
-    let started = app.turn_started_at.filter(|_| composer_border_lit(app))?;
-    if decision_prompt_waiting(app) {
-        return Some(app.ui_theme.accent_action);
-    }
-    let (border, lit) = (app.ui_theme.border, app.ui_theme.status_working);
-    if !matches!(
-        (border, lit),
-        (
-            ratatui::style::Color::Rgb(..),
-            ratatui::style::Color::Rgb(..)
-        )
-    ) {
-        return Some(lit);
-    }
-    let elapsed = started.elapsed();
-    let mut level = 0.5;
-    if composer_border_breathes(app) {
-        let since = elapsed.saturating_sub(std::time::Duration::from_millis(
-            codewhale_tui_kit::spinner::LIVE_MARKER_DELAY_MS,
-        ));
-        let phase =
-            (since.as_millis() % MOTION_LOOP_BREATHE_MS as u128) as f32 / MOTION_LOOP_BREATHE_MS;
-        let swing = 0.5 - 0.5 * (std::f32::consts::TAU * phase).cos();
-        level = 0.3 + (swing * 7.0).round() / 7.0 * 0.4;
-    }
-    if activity_sweep_allowed(app) {
-        let arrive = (elapsed.as_millis() as f32 / MOTION_DURATION_PANEL_MS).min(1.0);
-        level *= codewhale_ratatui::MotionEasing::EaseOut.apply(arrive);
-    }
-    Some(codewhale_ratatui::color::mix_oklab(border, lit, level))
-}
-
 fn activity_motion_visible(app: &App) -> bool {
     activity_sweep_allowed(app)
         && (app.viewport.activity_sweep_visible
             || app.viewport.settle_flash_visible
-            || working_clock_has_glow(app)
-            || composer_border_breathes(app))
+            || working_clock_has_glow(app))
+}
+
+pub(crate) fn shore_moves(app: &App) -> bool {
+    app.motion_policy().should_request_animation_frames()
+        && (app.shore.opened() < 1.0
+            || crate::tui::work_surface::bar_glows(app)
+            || (app.shore.moves() && app.viewport.transcript_scroll.is_at_tail()))
 }
 
 pub(crate) fn status_animation_interval_ms(app: &App) -> u64 {
     if app.effective_low_motion_for_status() {
         crate::tui::display_refresh::adaptive_animation_interval_ms(true)
+    } else if shore_moves(app) {
+        app.shore.interval()
     } else if decision_prompt_waiting(app)
         || !(app.is_loading
             || app.is_compacting
@@ -335,19 +286,19 @@ pub(crate) fn should_tick_status_animation(
     active_cell_has_live_motion: bool,
     translation_placeholder_has_live_motion: bool,
 ) -> bool {
-    !matches!(app.motion_policy().mode(), MotionMode::Still)
-        && app.viewport.transcript_scroll.is_at_tail()
-        && (app.is_loading
-            || working_clock_has_glow(app)
-            || composer_border_breathes(app)
-            || app.viewport.settle_flash_visible
-            || has_running_agents
-            || app.is_compacting
-            || app.is_purging
-            || history_has_live_motion
-            || active_cell_has_live_motion
-            || translation_placeholder_has_live_motion
-            || visible_background_task_has_live_motion(app))
+    shore_moves(app)
+        || !matches!(app.motion_policy().mode(), MotionMode::Still)
+            && app.viewport.transcript_scroll.is_at_tail()
+            && (app.is_loading
+                || working_clock_has_glow(app)
+                || app.viewport.settle_flash_visible
+                || has_running_agents
+                || app.is_compacting
+                || app.is_purging
+                || history_has_live_motion
+                || active_cell_has_live_motion
+                || translation_placeholder_has_live_motion
+                || visible_background_task_has_live_motion(app))
 }
 
 pub(crate) fn visible_background_task_has_live_motion(app: &App) -> bool {

@@ -28,7 +28,9 @@ use crate::tui::approval::{
     ApprovalOption, ApprovalRequest, ApprovalView, ElevationOption, ElevationRequest,
 };
 use crate::tui::color_compat::ascii_safe_enabled;
-use crate::tui::history::{GenericToolCell, HistoryCell, ToolCell, ToolRun, ToolStatus};
+use crate::tui::history::{
+    GenericToolCell, HistoryCell, ToolCell, ToolRun, ToolStatus, TurnWorkCell,
+};
 use crate::tui::underwater::ShellPhase;
 #[cfg(test)]
 use codewhale_config::ProviderKind;
@@ -52,8 +54,6 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const SEND_FLASH_DURATION: Duration = Duration::from_millis(500);
-#[cfg(test)]
-const COMPOSER_PANEL_HEIGHT: u16 = 2;
 pub struct ChatWidget {
     content_area: Rect,
     /// Scrollable/selectable transcript geometry. When the last prompt is
@@ -66,6 +66,7 @@ pub struct ChatWidget {
     jump_to_latest_button: Option<Rect>,
     background: Color,
     ocean_column: Option<crate::tui::ocean::OceanColumn>,
+    frame_sea: bool,
     ocean_paint_theme: palette::UiTheme,
     ocean_protected: Vec<Rect>,
     /// Live-activity shape of the ambient scene (thinking/tools/subagents).
@@ -237,7 +238,7 @@ impl ChatWidget {
             .with_session_depth(session_depth)
         });
         let scroll_track = app.ui_theme.border;
-        let scroll_thumb = app.ui_theme.status_working;
+        let scroll_thumb = app.ui_theme.text_hint;
         let jump_border = app.ui_theme.border;
         let jump_arrow = app.ui_theme.status_working;
         let visible_lines = content_area.height as usize;
@@ -272,6 +273,7 @@ impl ChatWidget {
                 jump_to_latest_button: None,
                 background,
                 ocean_column,
+                frame_sea: false,
                 ocean_activity,
                 ambient_ink,
                 ocean_elapsed_ms,
@@ -346,7 +348,9 @@ impl ChatWidget {
             && app.tool_run_cache.open_tail == open_tail
             && app.tool_run_cache.open_turn_user_index == open_turn_user_index
             && app.tool_run_cache.echoed_queued_users == echoed_queued_users
-            && app.tool_run_cache.turn_durations_revision == app.turn_durations_revision;
+            && app.tool_run_cache.turn_durations_revision == app.turn_durations_revision
+            && app.tool_run_cache.thinking_folds == app.thinking_folds()
+            && app.tool_run_cache.cell_folds == app.cell_folds;
         if !cache_key_matches {
             let superseded_todos =
                 crate::tui::history::superseded_todo_write_indices(&app.history, active_entries);
@@ -359,68 +363,72 @@ impl ChatWidget {
             } else {
                 Vec::new()
             };
-            let folds = if app.tool_collapse_active() {
-                crate::tui::history::detect_turn_folds(
-                    &app.history,
-                    active_entries,
-                    open_tail,
-                    open_turn_user_index,
-                    echoed_queued_users,
-                    &superseded_todos,
-                    &app.turn_work_durations,
-                )
-            } else {
-                crate::tui::history::TurnFoldProjection::default()
-            };
+            let folds = app.turn_folds(active_entries, &superseded_todos);
             let cell_at = |index: usize| {
                 app.history
                     .get(index)
                     .or_else(|| active_entries.get(index.checked_sub(history_len)?))
             };
+            let summary_revision = |seed: u64, members: &[usize], salt: u64| {
+                members_summary_revision(
+                    seed,
+                    members.iter().copied(),
+                    salt,
+                    &app.history_revisions,
+                    history_len,
+                    active_revisions,
+                    app.active_cell_revision,
+                )
+            };
+            let mut kept = if app.tool_run_cache.locale == app.ui_locale {
+                std::mem::take(&mut app.tool_run_cache.summaries)
+            } else {
+                Default::default()
+            };
+            let mut reuse = |index: usize, revision: u64| {
+                let (cell, was) = kept.remove(&index)?;
+                (was == revision && matches!(cell, HistoryCell::Tool(ToolCell::TurnWork(_))))
+                    .then_some(cell)
+            };
             let mut fold_summaries: Vec<(usize, HistoryCell, u64)> = Vec::new();
             let mut fold_hidden: HashSet<usize> = HashSet::new();
             let mut folded_members: HashSet<usize> = HashSet::new();
             for turn in &folds.turns {
-                if app.expanded_tool_runs.contains(&turn.key) {
-                    continue;
-                }
                 let Some(host) = turn.host() else {
                     continue;
                 };
                 folded_members.extend(turn.members.iter().copied());
                 fold_hidden.extend(turn.members.iter().copied().skip(1));
-                fold_summaries.push((
-                    host,
-                    turn_fold_summary_cell(turn, app.ui_locale),
-                    members_summary_revision(
-                        0x7E12_F01D_0000_2231 ^ ((turn.key as u64) << 24),
-                        turn.members.iter().copied(),
-                        turn.duration.map_or(0, |duration| duration.as_secs()),
-                        &app.history_revisions,
-                        history_len,
-                        active_revisions,
-                        app.active_cell_revision,
-                    ),
-                ));
+                let open = app.expanded_tool_runs.contains(&turn.key);
+                let seconds = turn.duration.map_or(0, |duration| duration.as_secs());
+                let revision = summary_revision(
+                    0x7E12_F01D_0000_2231 ^ ((turn.key as u64) << 24),
+                    &turn.members,
+                    (seconds << 2) | (u64::from(turn.running) << 1) | u64::from(open),
+                );
+                let cell = reuse(host, revision).unwrap_or_else(|| {
+                    HistoryCell::Tool(ToolCell::TurnWork(if open {
+                        TurnWorkCell::opened(turn, cell_at, render_options)
+                    } else {
+                        TurnWorkCell::closed(turn, app.ui_locale)
+                    }))
+                });
+                fold_summaries.push((host, cell, revision));
             }
-            for &index in &folds.agents {
-                if app.expanded_tool_runs.contains(&index) {
+            for &index in folds.steps.iter().chain(&folds.agents) {
+                folded_members.insert(index);
+                if app.expanded_tool_runs.contains(&index)
+                    || matches!(cell_at(index), Some(HistoryCell::Tool(tool)) if tool.is_failed())
+                {
                     continue;
                 }
-                if let Some(HistoryCell::SubAgent(agent)) = cell_at(index) {
-                    fold_summaries.push((
-                        index,
-                        agent_line_summary_cell(agent, app.ui_locale),
-                        members_summary_revision(
-                            0xA6E7_11FE_0000_2233,
-                            std::iter::once(index),
-                            0,
-                            &app.history_revisions,
-                            history_len,
-                            active_revisions,
-                            app.active_cell_revision,
-                        ),
-                    ));
+                if let Some(cell) = cell_at(index) {
+                    let revision = summary_revision(0xA6E7_11FE_0000_2233, &[index], 0);
+                    let row = reuse(index, revision).unwrap_or_else(|| {
+                        let row = TurnWorkCell::alone(index, cell, render_options);
+                        HistoryCell::Tool(ToolCell::TurnWork(row))
+                    });
+                    fold_summaries.push((index, row, revision));
                 }
             }
             if app.calm_mode {
@@ -442,6 +450,7 @@ impl ChatWidget {
                 }
             }
             let projection_history_version = app.projection_history_version();
+            let thinking_folds = app.thinking_folds();
             let cache = &mut app.tool_run_cache;
             #[cfg(test)]
             {
@@ -494,6 +503,8 @@ impl ChatWidget {
             cache.open_turn_user_index = open_turn_user_index;
             cache.echoed_queued_users = echoed_queued_users;
             cache.turn_durations_revision = app.turn_durations_revision;
+            cache.thinking_folds = thinking_folds;
+            cache.cell_folds.clone_from(&app.cell_folds);
         }
         // v0.9.1: do not collapse concurrent sub-agent cards into an Enter-
         // expand shelf. Count lives in header chrome; full cards stay visible;
@@ -830,6 +841,7 @@ impl ChatWidget {
             jump_to_latest_button,
             background,
             ocean_column,
+            frame_sea: false,
             ocean_activity,
             ambient_ink,
             ocean_elapsed_ms,
@@ -855,6 +867,12 @@ impl ChatWidget {
         self.ocean_column = self
             .ocean_column
             .map(|column| column.with_viewport(viewport));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_frame_sea(mut self) -> Self {
+        self.frame_sea = true;
         self
     }
 
@@ -914,81 +932,6 @@ fn tool_run_summary_cell(run: &ToolRun, locale: codewhale_localization::Locale) 
         prompts: None,
         spillover_path: None,
         output_summary: Some(format!("+{}", run.count)),
-        is_diff: false,
-    }))
-}
-
-fn turn_fold_summary_cell(
-    turn: &crate::tui::history::TurnFold,
-    locale: codewhale_localization::Locale,
-) -> HistoryCell {
-    let changes = crate::tui::history::turn_fold_changes_in(turn, locale, ascii_safe_enabled())
-        .map(|changes| {
-            format!(
-                "{changes} \u{00B7} {}",
-                codewhale_localization::tr(
-                    locale,
-                    codewhale_localization::MessageId::TurnReviewChanges
-                )
-            )
-        });
-    HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
-        name: "turn_work".to_string(),
-        status: ToolStatus::Success,
-        input_summary: Some(crate::tui::history::turn_fold_headline(turn, locale)),
-        output: None,
-        prompts: None,
-        spillover_path: None,
-        output_summary: changes,
-        is_diff: false,
-    }))
-}
-
-fn agent_line_summary_cell(
-    agent: &crate::tui::history::SubAgentCell,
-    locale: codewhale_localization::Locale,
-) -> HistoryCell {
-    use crate::tui::history::SubAgentCell;
-    let (tag, rest) = match agent {
-        SubAgentCell::Delegate(card) => {
-            let mut rest = format!(" \u{00B7} {}", card.status.label_in(locale));
-            if let (Some(started), Some(finished)) = (card.started_at, card.finished_at) {
-                rest.push_str(" \u{00B7} ");
-                rest.push_str(&codewhale_command_contract::elapsed::format_elapsed_ms(
-                    finished.duration_since(started).as_millis() as u64,
-                ));
-            }
-            if let Some(summary) = card
-                .summary
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                rest.push_str(" \u{00B7} ");
-                rest.push_str(summary.lines().next().unwrap_or(summary));
-            }
-            (
-                codewhale_agent_contract::role::public_role_label(&card.agent_type),
-                rest,
-            )
-        }
-        SubAgentCell::Fanout(card) => (
-            card.kind.clone(),
-            format!(
-                " \u{00B7} {} \u{00B7} {}",
-                card.workers.len(),
-                card.aggregate_status_public().label_in(locale)
-            ),
-        ),
-    };
-    HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
-        name: "agent_line".to_string(),
-        status: ToolStatus::Success,
-        input_summary: Some(rest),
-        output: None,
-        prompts: None,
-        spillover_path: None,
-        output_summary: Some(tag),
         is_diff: false,
     }))
 }
@@ -1081,11 +1024,13 @@ fn scrolled_user_prompt_pin(
             Span::styled(
                 format!("{} ", codewhale_tui_kit::glyphs::USER),
                 Style::default()
-                    .fg(palette::WHALE_HUMAN)
+                    .fg(palette::WHALE_ACTION)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(shown, Style::default().fg(palette::TEXT_PRIMARY)),
-        ]),
+            Span::raw(" ".repeat(usize::from(width).saturating_sub(used + 3))),
+        ])
+        .style(Style::default().bg(palette::SURFACE_ELEVATED)),
         orig_idx,
     ))
 }
@@ -1154,7 +1099,9 @@ impl ChatWidget {
     /// surface, Solarized Light keeps canonical Base3, and Terminal keeps its
     /// inherited background without inherited aquarium decoration.
     fn render_underwater_field(&self, area: Rect, buf: &mut Buffer) {
-        if let Some(column) = self.ocean_column {
+        if let Some(column) = self.ocean_column
+            && !self.frame_sea
+        {
             // Cache per-row ocean colors; invalidate only on phase/size/breath.
             let phase_tag = column.phase_tag();
             let fingerprint = column.ramp_fingerprint();
@@ -1176,6 +1123,7 @@ impl ChatWidget {
         }
 
         if self.ambient_life
+            && !self.frame_sea
             && let (Some(ink), Some(column)) = (self.ambient_ink, self.ocean_column)
             && let Some(theme) = column.paint_theme(self.background)
         {
@@ -1223,28 +1171,16 @@ fn fish_heading(previous_x: u16, current_x: u16, next_x: u16, fallback_right: bo
     }
 }
 
-#[cfg(test)]
-const COMPOSER_PANEL_MIN_WIDTH: u16 = codewhale_ratatui::NATIVE_COMPOSER_PANEL_MIN_WIDTH;
-
 /// Existing configuration remains host authority; all geometry is kit-owned.
 pub(crate) fn composer_enclosure_enabled(app: &App) -> bool {
     app.composer_border
 }
+pub(crate) use message::permission_room as composer_permission_room;
 pub(crate) fn active_composer_submit_rect(app: &App, area: Rect) -> Option<Rect> {
     if !app.composer_shows_send() {
         return None;
     }
-    codewhale_ratatui::native_composer_geometry(area, composer_enclosure_enabled(app), false).submit
-}
-#[cfg(test)]
-fn enclosed_composer_panel_fits(enclosed: bool, width: u16, height: u16) -> bool {
-    codewhale_ratatui::native_composer_geometry(Rect::new(0, 0, width, height), enclosed, false)
-        .submit
-        .is_some()
-}
-#[cfg(test)]
-fn composer_inner_area(area: Rect, panel: bool) -> Rect {
-    codewhale_ratatui::native_composer_geometry(area, panel, false).inner
+    message::submit(app, area)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ComposerContentGeometry {
@@ -1257,15 +1193,15 @@ impl ComposerContentGeometry {
         usize::from(self.text_area.width.max(1))
     }
 }
-pub(crate) fn composer_content_geometry(inner: Rect, history: bool) -> ComposerContentGeometry {
-    let (text_area, _prompt_inset) =
-        codewhale_ratatui::native_composer_content_geometry(inner, history);
+pub(crate) fn composer_content_geometry(inner: Rect, _history: bool) -> ComposerContentGeometry {
     ComposerContentGeometry {
-        text_area,
+        text_area: inner,
         #[cfg(test)]
-        prompt_inset: _prompt_inset,
+        prompt_inset: 0,
     }
 }
+
+mod message;
 fn composer_native_density(density: ComposerDensity) -> codewhale_ratatui::NativeComposerDensity {
     match density {
         ComposerDensity::Compact => codewhale_ratatui::NativeComposerDensity::Compact,
@@ -1338,18 +1274,6 @@ impl<'a> ComposerWidget<'a> {
 
     fn wants_enclosed_panel(&self) -> bool {
         composer_enclosure_enabled(self.app)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_panel(&self, area: Rect) -> bool {
-        enclosed_composer_panel_fits(self.wants_enclosed_panel(), area.width, area.height)
-    }
-
-    /// The border- and submit-aware input rectangle shared by rendering,
-    /// cursor mapping, and the frame's persistent mouse geometry.
-    #[cfg(test)]
-    pub(crate) fn inner_area(&self, area: Rect) -> Rect {
-        composer_inner_area(area, self.has_panel(area))
     }
 
     fn owns_focus(&self) -> bool {
@@ -1526,9 +1450,7 @@ impl<'a> ComposerWidget<'a> {
         } else {
             None
         };
-        let border = crate::tui::ui::motion::composer_live_border(self.app)
-            .or(chat_color)
-            .unwrap_or(theme.border);
+        let border = chat_color.unwrap_or(theme.border);
         let prompt = if focused {
             Style::default()
                 .fg(chat_color.unwrap_or(theme.accent_primary))
@@ -1549,7 +1471,7 @@ impl<'a> ComposerWidget<'a> {
             enclosed: self.wants_enclosed_panel(),
             density: composer_native_density(self.app.composer_density),
             history_search: history,
-            focused: true,
+            focused,
             can_submit,
             ascii: crate::tui::color_compat::ascii_safe_enabled(),
             top_title,
@@ -1577,90 +1499,9 @@ impl<'a> ComposerWidget<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn plan(&self, area: Rect) -> codewhale_ratatui::NativeComposerPlan {
-        let frame = self.frame(false);
-        let source = frame.source_plan(area);
-        if source.rows.len() > frame.input_rows_budget(area)
-            && frame.hint.is_none()
-            && frame.quiet_hint.is_none()
-            && composer_submit_hint(self.app, true).is_some()
-        {
-            self.frame(true).plan_with_source(area, source)
-        } else {
-            frame.plan_with_source(area, source)
-        }
-    }
-
-    fn paint_ocean_composer_surface(
-        &self,
-        plan: &codewhale_ratatui::NativeComposerPlan,
-        buf: &mut Buffer,
-    ) {
-        let area = plan.area;
-        use codewhale_ratatui::color::{ColorDepth, blend, mix_oklab};
-        let Some(caps) = self.app.viewport.ocean_caps else {
-            return;
-        };
-        if self.app.theme_id != palette::ThemeId::Underwater
-            || area.width < 4
-            || area.height < 2
-            || caps.ascii
-            || !matches!(caps.depth, ColorDepth::TrueColor | ColorDepth::Ansi256)
-        {
-            return;
-        }
-        let theme = &self.app.ui_theme;
-        let body = theme.composer_bg;
-        let home = self.app.launch.visible
-            && !self.app.is_loading
-            && self.app.launch.dissolve_started_ms.is_none()
-            && self.app.composer_display_input().is_empty()
-            && !self.app.is_history_search_active()
-            && self.app.agent_focus.is_none()
-            && plan.geometry.submit.is_some()
-            && caps.depth == ColorDepth::TrueColor;
-        if !home {
-            crate::tui::composer_chrome::paint_waterline(
-                area,
-                buf,
-                theme,
-                crate::tui::composer_chrome::waterline_phase(self.app).unwrap_or_default(),
-            );
-            return;
-        }
-        let lip = mix_oklab(
-            body,
-            theme.accent_secondary,
-            if self.owns_focus() { 0.23 } else { 0.11 },
-        );
-        let shadow = mix_oklab(body, theme.footer_bg, 0.75);
-        let left = area.left();
-        let right = area.right() - 1;
-        let top = area.top();
-        let bottom = area.bottom() - 1;
-        for x in left..=right {
-            let (upper, lower) = if x == left {
-                ("▗", "▝")
-            } else if x == right {
-                ("▖", "▘")
-            } else {
-                ("▄", "▀")
-            };
-            let weight = f32::from(right - x) / f32::from(area.width - 1);
-            buf[(x, top)]
-                .set_symbol(upper)
-                .set_fg(blend(lip, body, weight))
-                .set_bg(theme.surface_bg);
-            buf[(x, bottom)]
-                .set_symbol(lower)
-                .set_fg(body)
-                .set_bg(shadow);
-        }
-        for y in top + 1..bottom {
-            for x in [left, right] {
-                buf[(x, y)].set_symbol(" ").set_bg(body);
-            }
-        }
+        self.message_plan(area, &mut Buffer::empty(area))
     }
 
     /// Publish pointer targets from the same plan that actually painted.
@@ -1669,17 +1510,7 @@ impl<'a> ComposerWidget<'a> {
         area: Rect,
         buf: &mut Buffer,
     ) -> codewhale_ratatui::NativeComposerPlan {
-        let plan = self.plan(area.intersection(buf.area));
-        plan.paint(buf);
-        self.paint_ocean_composer_surface(&plan, buf);
-        crate::tui::discovery::paint_permission_line(self.app, &plan, buf);
-        if let Some(submit) = plan.geometry.submit
-            && !self.app.composer_shows_send()
-        {
-            for x in submit.left()..submit.right() {
-                buf[(x, submit.y)].set_symbol(" ");
-            }
-        }
+        let plan = self.message_plan(area.intersection(buf.area), buf);
         *self.app.viewport.last_slash_menu_hitboxes.borrow_mut() = plan.menu_rects.clone();
         for (rect, label) in &plan.truncated {
             crate::tui::hover_layer::register_rect(
@@ -1698,7 +1529,7 @@ impl Renderable for ComposerWidget<'_> {
         self.render_plan(area, buf);
     }
     fn desired_height(&self, width: u16) -> u16 {
-        self.frame(false).desired_height(width, self.max_height)
+        self.message_height(width)
     }
     #[cfg(test)]
     fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {
@@ -1747,10 +1578,8 @@ impl<'a> ApprovalWidget<'a> {
             || self.request.stakes() == crate::tui::approval::ApprovalStakes::Critical
         {
             if ascii { "| ! " } else { "┃ ! " }
-        } else if ascii {
-            "| * "
         } else {
-            "┃ ⛯ "
+            self.drawer_edge_glyph(ascii)
         }
     }
 
@@ -2164,7 +1993,10 @@ impl<'a> ApprovalWidget<'a> {
             ))
         };
 
-        let selected_pill = menu_style::selected_row_style().add_modifier(Modifier::REVERSED);
+        let selected_pill = Style::default()
+            .fg(palette::WHALE_ACTION)
+            .bg(palette::WHALE_BG)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED);
         let wide = bar_area.width >= 100;
         let padded = wide;
         let once = tr(locale, MessageId::CloudAllowOnce);
@@ -2253,7 +2085,7 @@ impl<'a> ApprovalWidget<'a> {
                     .fg(palette::WHALE_HUMAN)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(palette::TEXT_MUTED)
+                Style::default().fg(palette::TEXT_SOFT)
             },
             kind: ControlKind::Details,
         });
@@ -2276,7 +2108,7 @@ impl<'a> ApprovalWidget<'a> {
                         .fg(palette::WHALE_HUMAN)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(palette::TEXT_MUTED)
+                    Style::default().fg(palette::TEXT_SOFT)
                 },
                 kind: ControlKind::Scopes,
             });
@@ -2287,7 +2119,7 @@ impl<'a> ApprovalWidget<'a> {
             style: if selected_option == Some(ApprovalOption::Deny) {
                 selected_pill
             } else {
-                Style::default().fg(palette::TEXT_SECONDARY)
+                Style::default().fg(palette::TEXT_SOFT)
             },
             kind: ControlKind::OptionIndex(deny_index),
         });
@@ -2297,17 +2129,19 @@ impl<'a> ApprovalWidget<'a> {
                 style: if selected_option == Some(ApprovalOption::Abort) {
                     selected_pill
                 } else {
-                    Style::default().fg(palette::TEXT_MUTED)
+                    Style::default().fg(palette::TEXT_SOFT)
                 },
                 kind: ControlKind::OptionIndex(2),
             });
         }
 
+        let margin = if bar_area.width > 60 { 2 } else { 0 };
         let controls_width: usize = controls
             .iter()
             .map(|c| c.text.width())
             .sum::<usize>()
-            .saturating_add(controls.len().saturating_sub(1));
+            .saturating_add(controls.len().saturating_sub(1))
+            .saturating_add(margin);
 
         let mut left_spans: Vec<Span<'static>> = Vec::with_capacity(6);
         let mut left_used: usize = 0;
@@ -2325,7 +2159,7 @@ impl<'a> ApprovalWidget<'a> {
             left_spans.push(Span::styled(
                 tag,
                 Style::default()
-                    .fg(palette::TEXT_SECONDARY)
+                    .fg(palette::TEXT_SOFT)
                     .add_modifier(Modifier::BOLD),
             ));
         }
@@ -2383,7 +2217,7 @@ impl<'a> ApprovalWidget<'a> {
             let verb_color = if outside_workspace {
                 edge_color
             } else {
-                palette::TEXT_SECONDARY
+                palette::TEXT_SOFT
             };
             left_spans.push(Span::styled(
                 verb_trunc,
@@ -2402,7 +2236,7 @@ impl<'a> ApprovalWidget<'a> {
         if !permission_hint.is_empty() {
             left_spans.push(Span::styled(
                 permission_hint,
-                Style::default().fg(palette::TEXT_HINT),
+                Style::default().fg(palette::TEXT_SOFT),
             ));
         }
 
@@ -3568,36 +3402,32 @@ fn composer_top_padding(content_lines: usize, rows_budget: usize) -> usize {
     codewhale_ratatui::native_composer_top_padding(content_lines, rows_budget)
 }
 
-/// Placeholder text shown when the composer input is empty.
-#[cfg(test)]
-const COMPOSER_PLACEHOLDER: &str = "Write a task or use /.";
-
-/// How many visual rows the empty-input placeholder occupies after wrapping.
-#[cfg(test)]
-fn placeholder_visual_lines(content_width: usize) -> usize {
-    placeholder_visual_lines_for(COMPOSER_PLACEHOLDER, content_width)
-}
-
-#[cfg(test)]
-fn placeholder_visual_lines_for(placeholder: &str, content_width: usize) -> usize {
-    wrap_text(placeholder, content_width).len().max(1)
-}
-
 pub(crate) fn composer_empty_hint_text(app: &App) -> Cow<'static, str> {
     if let Some(placeholder) = crate::tui::agent_focus::composer_placeholder(app) {
         Cow::Owned(placeholder)
     } else if app.is_history_search_active() {
         app.tr(MessageId::HistorySearchPlaceholder)
-    } else if !app.offline_mode && app.queued_draft.is_none() && !app.queued_messages.is_empty() {
-        app.tr(MessageId::ComposerPlaceholderSendNow)
-    } else if app.is_loading && app.fleet_coordination_mode {
-        app.tr(MessageId::ComposerPlaceholderFleetFollowUp)
-    } else if app.is_loading {
-        app.tr(MessageId::ComposerPlaceholderFollowUp)
     } else if app.fleet_coordination_mode {
-        app.tr(MessageId::ComposerPlaceholderFleet)
+        app.tr(if app.is_loading {
+            MessageId::ComposerPlaceholderFleetFollowUp
+        } else {
+            MessageId::ComposerPlaceholderFleet
+        })
+    } else if !app.history.iter().any(|cell| {
+        matches!(
+            cell,
+            HistoryCell::User { .. } | HistoryCell::Assistant { .. }
+        )
+    }) && !app.is_loading
+        && app.queued_messages.is_empty()
+        && app
+            .active_cell
+            .as_ref()
+            .is_none_or(crate::tui::active_cell::ActiveCell::is_empty)
+    {
+        app.tr(MessageId::OneSeaDescribeTask)
     } else {
-        app.tr(MessageId::ComposerPlaceholder)
+        app.tr(MessageId::OneSeaReply)
     }
 }
 
@@ -3679,15 +3509,6 @@ pub(crate) fn composer_submit_hint(app: &App, clipped: bool) -> Option<ComposerS
     Some(ComposerSubmitHint { text, color })
 }
 
-#[cfg(test)]
-pub(crate) fn empty_composer_visual_rows(
-    _hint: Option<&str>,
-    _content_width: usize,
-    _rows_budget: usize,
-) -> usize {
-    1
-}
-
 pub(crate) fn composer_chat_color(app: &App) -> Option<Color> {
     let name = app.composer_color.as_deref()?;
     let (dark, light, ansi) = match name {
@@ -3717,36 +3538,6 @@ pub(crate) fn composer_chat_color(app: &App) -> Option<Color> {
 
 pub(crate) fn composer_max_height(density: ComposerDensity) -> u16 {
     composer_native_density(density).max_rows()
-}
-
-#[cfg(test)]
-fn composer_height(
-    input: &str,
-    area_width: u16,
-    available_height: u16,
-    extra_lines: usize,
-    density: ComposerDensity,
-    show_panel: bool,
-) -> u16 {
-    let has_panel = enclosed_composer_panel_fits(show_panel, area_width, available_height);
-    // Measure through the same border- and submit-aware plane that rendering,
-    // cursor placement, the frame viewport, and mouse mapping use. A draft
-    // that wraps here therefore cannot consume the painted `[↵]` cells later.
-    let measurement_area = Rect::new(0, 0, area_width, if has_panel { 3 } else { 1 });
-    let content_width =
-        composer_content_geometry(composer_inner_area(measurement_area, has_panel), false)
-            .text_width();
-    let mut line_count = wrap_input_lines(input, content_width).len();
-    if line_count == 0 {
-        line_count = 1;
-    }
-    crate::tui::composer_chrome::desired_height(
-        line_count,
-        extra_lines,
-        available_height,
-        density,
-        has_panel,
-    )
 }
 
 /// A single entry in the slash-command autocomplete popup.
@@ -4415,15 +4206,13 @@ use codewhale_ratatui::native_composer_wrap_text as wrap_text;
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_REVISION_DOMAIN, ApprovalWidget, COMPOSER_PANEL_HEIGHT, COMPOSER_PLACEHOLDER,
-        ChatWidget, ComposerWidget, Renderable, SETTLE_FLASH_DURATION, SlashMenuEntry,
-        active_composer_submit_rect, active_entry_revision, apply_activity_sweep,
-        apply_selection_to_line, apply_send_flash, apply_settle_flash, approval_palette,
-        approval_truncation_hint, build_empty_state_lines, composer_content_geometry,
-        composer_empty_hint_text, composer_height, composer_inner_area, composer_max_height,
-        composer_submit_hint, composer_top_padding, cursor_row_col, empty_composer_visual_rows,
-        enclosed_composer_panel_fits, fish_heading, fish_mark, history_entry_revision,
-        layout_input, layout_input_with_scroll, placeholder_visual_lines, push_command_entry,
+        ACTIVE_REVISION_DOMAIN, ApprovalWidget, ChatWidget, ComposerWidget, Renderable,
+        SETTLE_FLASH_DURATION, SlashMenuEntry, active_composer_submit_rect, active_entry_revision,
+        apply_activity_sweep, apply_selection_to_line, apply_send_flash, apply_settle_flash,
+        approval_palette, approval_truncation_hint, build_empty_state_lines,
+        composer_content_geometry, composer_empty_hint_text, composer_max_height,
+        composer_submit_hint, composer_top_padding, cursor_row_col, fish_heading, fish_mark,
+        history_entry_revision, layout_input, layout_input_with_scroll, push_command_entry,
         receipt_is_settling, revision_in_domain, should_render_empty_state, slash_completion_hints,
         test_native_ocean_caps, tool_run_summary_revision, wrap_input_lines,
         wrap_input_lines_for_mouse, wrap_text,
@@ -4435,6 +4224,7 @@ mod tests {
     };
     use crate::tui::history::{
         ExecCell, ExecSource, GenericToolCell, HistoryCell, ToolCell, ToolRun, ToolStatus,
+        TurnWorkRow,
     };
     use crate::tui::views::ModalView;
     use codewhale_config::ProviderKind;
@@ -4474,33 +4264,6 @@ mod tests {
         app.ui_theme = palette::UNDERWATER_UI_THEME;
         app.viewport.ocean_caps = Some(test_native_ocean_caps());
         app
-    }
-
-    #[test]
-    fn waterline_drifts_after_the_aquarium_settles_and_obeys_motion_settings() {
-        use crate::tui::composer_chrome::waterline_phase;
-        let mut app = create_test_app();
-        app.onboarding = crate::tui::app::OnboardingState::None;
-        app.synchronized_output_enabled = true;
-        app.viewport.last_composer_area = Some(Rect::new(0, 10, 100, 4));
-        app.fancy_animations = true;
-        app.low_motion = false;
-        app.ambient_life_held_ms = Some(500);
-        app.ambient_clock_ms = 4000;
-        if crate::tui::underwater::ambient_motion_terminal_supported(&app) {
-            assert_eq!(
-                waterline_phase(&app),
-                Some(std::time::Duration::from_secs(2))
-            );
-        }
-        app.low_motion = true;
-        assert_eq!(waterline_phase(&app), None);
-        app.low_motion = false;
-        app.fancy_animations = false;
-        assert_eq!(waterline_phase(&app), None);
-        app.fancy_animations = true;
-        app.synchronized_output_enabled = false;
-        assert_eq!(waterline_phase(&app), None);
     }
 
     fn buffer_text(buf: &Buffer, area: Rect) -> String {
@@ -4674,12 +4437,12 @@ mod tests {
             );
             assert_eq!(
                 spacer_rows_after_transcript_cell(&app, 0),
-                3,
+                2,
                 "the top-level user turn needs a breathing row at width={width}"
             );
             assert_eq!(
                 spacer_rows_after_transcript_cell(&app, 1),
-                2,
+                1,
                 "answer to tool-group transition needs a breathing row at width={width}"
             );
             assert_eq!(
@@ -4689,7 +4452,7 @@ mod tests {
             );
             assert_eq!(
                 spacer_rows_after_transcript_cell(&app, 3),
-                2,
+                1,
                 "the completed tool group needs a breathing row at width={width}"
             );
             assert!(
@@ -4751,21 +4514,19 @@ mod tests {
     }
 
     #[test]
-    fn activity_sweep_lights_verb_and_status_but_never_the_summary() {
+    fn activity_sweep_lights_the_name_and_nothing_beside_it() {
         let header = || {
             Line::from(vec![
                 Span::styled("\u{28E4} ", Style::default().fg(palette::WHALE_ACTION)),
-                Span::styled("\u{2315} ", Style::default().fg(palette::WHALE_ACTION)),
                 Span::styled(
-                    "find",
+                    "Find",
                     Style::default()
                         .fg(palette::TEXT_SOFT)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(" "),
-                Span::styled("running", Style::default().fg(palette::WHALE_ACTION)),
+                Span::styled("  READINESS.md", Style::default().fg(palette::TEXT_MUTED)),
                 Span::styled(" \u{00B7} ", Style::default().fg(palette::TEXT_DIM)),
-                Span::styled("READINESS.md", Style::default().fg(palette::TEXT_MUTED)),
+                Span::styled("running", Style::default().fg(palette::WHALE_ACTION)),
                 Span::styled("  12s", Style::default().fg(palette::TEXT_DIM)),
             ])
         };
@@ -4826,17 +4587,13 @@ mod tests {
         assert_eq!(
             midway[summary..],
             plain[summary..],
-            "summary and elapsed stay still"
+            "the target, the state and the time stay still"
         );
         assert!(
             midway[..summary] != plain[..summary],
-            "the verb and status brighten mid-sweep"
+            "the name brightens mid-sweep"
         );
-        assert_eq!(
-            midway[..4],
-            plain[..4],
-            "the spinner and glyph keep their ink"
-        );
+        assert_eq!(midway[..2], plain[..2], "the spinner keeps its ink");
     }
 
     #[test]
@@ -4963,7 +4720,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_sweep_and_breath_stop_under_reduced_motion() {
+    fn activity_sweep_stops_under_reduced_motion() {
         let mut app = create_test_app();
         app.ui_theme = palette::UNDERWATER_UI_THEME;
         app.viewport.ocean_caps = Some(test_native_ocean_caps());
@@ -4975,29 +4732,7 @@ mod tests {
             app.low_motion = low_motion;
             app.fancy_animations = fancy;
             assert!(!crate::tui::ui::motion::activity_sweep_allowed(&app));
-            assert!(!crate::tui::ui::motion::composer_border_breathes(&app));
-            let first = crate::tui::ui::motion::composer_live_border(&app);
-            std::thread::sleep(Duration::from_millis(30));
-            assert_eq!(crate::tui::ui::motion::composer_live_border(&app), first);
         }
-    }
-
-    #[test]
-    fn composer_border_holds_still_while_the_transcript_is_scrolled_away() {
-        let mut app = create_test_app();
-        app.ui_theme = palette::UNDERWATER_UI_THEME;
-        app.viewport.ocean_caps = Some(test_native_ocean_caps());
-        app.low_motion = false;
-        app.fancy_animations = true;
-        app.turn_started_at = Some(std::time::Instant::now());
-        assert!(crate::tui::ui::motion::composer_border_breathes(&app));
-
-        app.viewport.transcript_scroll = codewhale_tui_kit::scrolling::TranscriptScroll::at_line(0);
-        assert!(!crate::tui::ui::motion::composer_border_breathes(&app));
-
-        app.viewport.transcript_scroll =
-            codewhale_tui_kit::scrolling::TranscriptScroll::to_bottom();
-        assert!(crate::tui::ui::motion::composer_border_breathes(&app));
     }
 
     #[test]
@@ -5367,25 +5102,32 @@ mod tests {
             .insert(0, std::time::Duration::from_secs(72));
         let area = Rect::new(0, 0, 80, 12);
 
+        let drawn = |app: &mut App| {
+            let mut buf = Buffer::empty(area);
+            ChatWidget::new(app, area).render(area, &mut buf);
+            buffer_text(&buf, area)
+        };
         app.is_loading = true;
-        let mut live = Buffer::empty(area);
-        ChatWidget::new(&mut app, area).render(area, &mut live);
-        assert!(!buffer_text(&live, area).contains("Worked for"));
+        let live = drawn(&mut app);
+        assert!(live.contains("3 steps \u{203A}"), "{live}");
+        assert!(!live.contains("Worked for"), "{live}");
+        assert!(!live.contains("1 file changed"), "{live}");
 
         app.is_loading = false;
-        let mut buf = Buffer::empty(area);
-        ChatWidget::new(&mut app, area).render(area, &mut buf);
-        let rendered = buffer_text(&buf, area);
+        let rendered = drawn(&mut app);
         assert_eq!(app.collapsed_cell_map, vec![0, 1, 4]);
         assert!(
-            rendered.contains("Worked for 1m 12s \u{00B7} 3 steps \u{203A}"),
+            rendered.contains("Worked for 1m 12s \u{00B7} 1 file changed +3 \u{2212}1 \u{203A}"),
             "{rendered}"
         );
-        assert!(
-            rendered.contains("1 file changed +3 \u{2212}1 \u{00B7} Enter to review"),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("full output from"), "{rendered}");
+        for hidden in [
+            "full output from",
+            "3 steps",
+            "src/count.rs",
+            "Enter to review",
+        ] {
+            assert!(!rendered.contains(hidden), "{hidden}: {rendered}");
+        }
         assert!(rendered.contains("Fixed the counter."), "{rendered}");
         let turn = app.folded_turn_at(1).expect("summary row hosts the fold");
         assert!(
@@ -5397,37 +5139,190 @@ mod tests {
 
         assert!(app.transcript_fold_header_at(1));
         assert!(app.toggle_tool_run_expansion_at(1));
-        let _ = ChatWidget::new(&mut app, area);
-        assert_eq!(app.collapsed_cell_map, vec![0, 1, 2, 3, 4]);
-        assert!(app.folded_turn_at(1).is_none());
-        assert!(app.toggle_tool_run_expansion_at(3));
-        let _ = ChatWidget::new(&mut app, area);
+        let opened = drawn(&mut app);
         assert_eq!(app.collapsed_cell_map, vec![0, 1, 4]);
+        assert!(opened.contains("Worked for 1m 12s"), "{opened}");
+        assert!(opened.contains("src/count.rs"), "{opened}");
+        assert!(opened.contains("Enter to review \u{203A}"), "{opened}");
+        assert!(!opened.contains("full output from"), "{opened}");
+        let work = app.turn_work_at(1).expect("one cell holds the open list");
+        let rows: Vec<_> = (0..6).map(|line| work.row(line)).collect();
+        assert_eq!(
+            rows,
+            vec![
+                Some(TurnWorkRow::Fold),
+                Some(TurnWorkRow::Step(1)),
+                Some(TurnWorkRow::Step(2)),
+                Some(TurnWorkRow::Step(3)),
+                Some(TurnWorkRow::Changes),
+                None,
+            ]
+        );
+        assert!(app.toggle_tool_run_expansion_at(3));
+        assert_eq!(drawn(&mut app), rendered);
     }
 
     #[test]
-    fn a_failed_step_stays_visible_beside_the_fold() {
+    fn opening_a_turn_never_pushes_its_line_off_the_screen() {
+        let mut app = create_test_app();
+        app.tool_collapse_mode = ToolCollapseMode::Compact;
+        for turn in 0..4 {
+            app.add_message(HistoryCell::User {
+                content: format!("turn {turn}"),
+            });
+            for _ in 0..20 {
+                app.add_message(success_tool_cell("read_file"));
+            }
+            app.add_message(HistoryCell::Assistant {
+                content: format!("answer {turn}"),
+                streaming: false,
+            });
+        }
+        let area = Rect::new(0, 0, 80, 14);
+        let drawn = |app: &mut App| {
+            let mut buf = Buffer::empty(area);
+            ChatWidget::new(app, area).render(area, &mut buf);
+            let text = buffer_text(&buf, area);
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let shut = drawn(&mut app);
+        let host = *app
+            .collapsed_cell_map
+            .iter()
+            .rfind(|index| app.turn_work_at(**index).is_some())
+            .unwrap();
+        let row = shut
+            .iter()
+            .rposition(|line| line.contains("20 steps \u{203A}"))
+            .expect("a folded turn in view");
+        assert!(app.toggle_tool_run_expansion_at(host));
+        let open = drawn(&mut app);
+        assert!(open[row].contains("20 steps \u{25BE}"), "{open:?}");
+        assert!(open[row + 1].contains("+8 steps \u{203A}"), "{open:?}");
+    }
+
+    fn step_cell(name: &str, status: ToolStatus) -> HistoryCell {
+        let HistoryCell::Tool(ToolCell::Generic(mut cell)) = success_tool_cell(name) else {
+            unreachable!()
+        };
+        cell.status = status;
+        HistoryCell::Tool(ToolCell::Generic(cell))
+    }
+
+    fn command_cell(command: &str, status: ToolStatus, output: &str) -> HistoryCell {
+        let HistoryCell::Tool(ToolCell::Exec(mut exec)) = running_user_shell_cell() else {
+            unreachable!()
+        };
+        exec.source = ExecSource::Assistant;
+        exec.command = command.to_string();
+        exec.status = status;
+        exec.output = Some(output.to_string());
+        HistoryCell::Tool(ToolCell::Exec(exec))
+    }
+
+    fn finished_turn(cells: Vec<HistoryCell>) -> (App, String) {
         let mut app = create_test_app();
         app.tool_collapse_mode = ToolCollapseMode::Compact;
         app.add_message(HistoryCell::User {
-            content: "run it".to_string(),
+            content: "go".to_string(),
         });
-        app.add_message(success_tool_cell("read_file"));
-        let HistoryCell::Tool(ToolCell::Generic(mut failed)) = success_tool_cell("run_tests")
-        else {
-            unreachable!()
-        };
-        failed.status = ToolStatus::Failed;
-        app.add_message(HistoryCell::Tool(ToolCell::Generic(failed)));
-        let area = Rect::new(0, 0, 80, 12);
+        for cell in cells {
+            app.add_message(cell);
+        }
+        app.turn_work_durations
+            .insert(0, std::time::Duration::from_secs(9));
+        let area = Rect::new(0, 0, 100, 16);
+        let mut buf = Buffer::empty(area);
+        ChatWidget::new(&mut app, area).render(area, &mut buf);
+        let rendered = buffer_text(&buf, area);
+        (app, rendered)
+    }
+
+    #[test]
+    fn an_unresolved_failure_keeps_its_wrapped_reason_at_eighty_columns() {
+        let reason = "error: cannot read the generated configuration for the workspace while building the requested package because the output directory is missing";
+        let (mut app, _) = finished_turn(vec![
+            success_tool_cell("read_file"),
+            command_cell("./build.sh", ToolStatus::Failed, reason),
+        ]);
+        let area = Rect::new(0, 0, 80, 24);
         let mut buf = Buffer::empty(area);
         ChatWidget::new(&mut app, area).render(area, &mut buf);
         let rendered = buffer_text(&buf, area);
         assert_eq!(app.collapsed_cell_map, vec![0, 1, 2]);
-        assert!(
-            rendered.contains("1 step \u{00B7} 1 failed \u{203A}"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("Worked for 9s \u{203A}"), "{rendered}");
+        assert!(rendered.contains("./build.sh"), "{rendered}");
+        let mut words = rendered.split_whitespace();
+        for word in reason.split_whitespace() {
+            assert!(words.any(|w| w == word), "missing {word}: {rendered}");
+        }
+    }
+
+    #[test]
+    fn a_failure_put_right_later_folds_away() {
+        let (app, rendered) = finished_turn(vec![
+            command_cell("./build.sh", ToolStatus::Failed, "error: no such crate"),
+            success_tool_cell("read_file"),
+        ]);
+        assert_eq!(app.collapsed_cell_map, vec![0, 1]);
+        assert!(!rendered.contains("no such crate"), "{rendered}");
+        assert!(!rendered.contains("failed"), "{rendered}");
+    }
+
+    #[test]
+    fn a_check_that_never_passed_is_counted_whatever_ran_after_it() {
+        let failed = || {
+            command_cell(
+                "cd app && cargo test -p tide rows 2>&1 | tail -5",
+                ToolStatus::Failed,
+                "1 failed",
+            )
+        };
+        let ran = |command: &str| command_cell(command, ToolStatus::Success, "ok");
+        for (after, counted) in [
+            ("git status --short", true),
+            ("cargo test -p tide other", true),
+            ("cargo test -p tide rows", false),
+            ("cargo test -p tide", false),
+            ("cargo test", false),
+        ] {
+            let (app, rendered) = finished_turn(vec![failed(), ran(after)]);
+            assert_eq!(app.collapsed_cell_map, vec![0, 1], "{after}");
+            assert_eq!(
+                rendered.contains("Worked for 9s \u{00B7} 1 failed \u{203A}"),
+                counted,
+                "{after}: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn thinking_folds_with_the_work_and_stays_where_it_was_opened() {
+        let thought = |content: &str| HistoryCell::Thinking {
+            content: content.to_string(),
+            streaming: false,
+            duration_secs: Some(3.0),
+        };
+        let (mut app, rendered) = finished_turn(vec![
+            thought("the cache is keyed by path"),
+            success_tool_cell("read_file"),
+            thought("so a rename misses it"),
+        ]);
+        assert_eq!(app.collapsed_cell_map, vec![0, 1]);
+        assert!(!rendered.contains("Thought"), "{rendered}");
+
+        app.cell_folds
+            .insert(3, crate::tui::history::TranscriptFold::Expanded);
+        let area = Rect::new(0, 0, 100, 16);
+        let mut buf = Buffer::empty(area);
+        ChatWidget::new(&mut app, area).render(area, &mut buf);
+        let opened = buffer_text(&buf, area);
+        assert_eq!(app.collapsed_cell_map, vec![0, 1, 3]);
+        assert!(opened.contains("so a rename misses it"), "{opened}");
+
+        let (app, alone) = finished_turn(vec![thought("the cache is keyed by path")]);
+        assert_eq!(app.collapsed_cell_map, vec![0, 1]);
+        assert!(alone.contains("Thought for 3s"), "{alone}");
     }
 
     #[test]
@@ -5474,12 +5369,10 @@ mod tests {
         });
         app.is_loading = true;
         let area = Rect::new(0, 0, 80, 12);
-        let mut buf = Buffer::empty(area);
-        ChatWidget::new(&mut app, area).render(area, &mut buf);
-        let rendered = buffer_text(&buf, area);
+        let _ = ChatWidget::new(&mut app, area);
         assert!(
-            !rendered.contains("2 steps"),
-            "running turn folded: {rendered}"
+            app.folded_turn_at(1).is_some_and(|turn| turn.running),
+            "a queued message does not end the turn it waits for"
         );
 
         app.active_turn_user_index = Some(0);
@@ -5487,92 +5380,75 @@ mod tests {
             content: "working on it".to_string(),
             streaming: false,
         });
-        app.history_version = app.history_version.wrapping_add(1);
-        let mut buf2 = Buffer::empty(area);
-        ChatWidget::new(&mut app, area).render(area, &mut buf2);
-        let rendered2 = buffer_text(&buf2, area);
-        assert!(
-            !rendered2.contains("2 steps"),
-            "active_turn_user_index must keep running turn open even after queued echo: {rendered2}"
-        );
-    }
-
-    #[test]
-    fn adv_warning_and_stopped_steps_hide_inside_fold() {
-        let mut app = create_test_app();
-        app.tool_collapse_mode = ToolCollapseMode::Compact;
-        app.add_message(HistoryCell::User {
-            content: "a".to_string(),
-        });
-        app.add_message(success_tool_cell("read_file"));
-        let HistoryCell::Tool(ToolCell::Generic(mut warn)) = success_tool_cell("run_tests") else {
-            unreachable!()
-        };
-        warn.status = ToolStatus::Warning;
-        app.add_message(HistoryCell::Tool(ToolCell::Generic(warn)));
-        let HistoryCell::Tool(ToolCell::Generic(mut stopped)) = success_tool_cell("long_task")
-        else {
-            unreachable!()
-        };
-        stopped.status = ToolStatus::Stopped;
-        app.add_message(HistoryCell::Tool(ToolCell::Generic(stopped)));
-        let area = Rect::new(0, 0, 80, 12);
+        app.add_message(success_tool_cell("list_dir"));
         let mut buf = Buffer::empty(area);
         ChatWidget::new(&mut app, area).render(area, &mut buf);
         let rendered = buffer_text(&buf, area);
-        assert!(
-            app.collapsed_cell_map.contains(&2),
-            "warning step hidden: {rendered}"
-        );
-        assert!(
-            app.collapsed_cell_map.contains(&3),
-            "stopped step hidden: {rendered}"
-        );
+        let turn = app.folded_turn_at(1).expect("the running turn");
+        assert!(turn.running);
+        assert_eq!(turn.members, vec![1, 2, 5]);
+        assert!(rendered.contains("3 steps \u{203A}"), "{rendered}");
+        assert!(rendered.contains("queued follow-up"), "{rendered}");
+        assert!(rendered.contains("working on it"), "{rendered}");
     }
 
     #[test]
-    fn adv_exec_command_hidden_inside_fold() {
-        let mut app = create_test_app();
-        app.tool_collapse_mode = ToolCollapseMode::Compact;
-        app.add_message(HistoryCell::User {
-            content: "a".to_string(),
-        });
-        app.add_message(success_tool_cell("read_file"));
-        let HistoryCell::Tool(ToolCell::Exec(mut exec)) = running_user_shell_cell() else {
-            unreachable!()
-        };
-        exec.command = "git push --force origin main".to_string();
-        exec.status = ToolStatus::Success;
-        app.add_message(HistoryCell::Tool(ToolCell::Exec(exec)));
-        let area = Rect::new(0, 0, 80, 12);
-        let mut buf = Buffer::empty(area);
-        ChatWidget::new(&mut app, area).render(area, &mut buf);
-        let rendered = buffer_text(&buf, area);
-        assert!(rendered.contains("git push"), "exec hidden: {rendered}");
+    fn a_step_with_an_issue_keeps_its_row_and_a_stopped_one_folds() {
+        let (app, rendered) = finished_turn(vec![
+            success_tool_cell("read_file"),
+            step_cell("run_tests", ToolStatus::Warning),
+            step_cell("long_task", ToolStatus::Stopped),
+        ]);
+        assert_eq!(app.collapsed_cell_map, vec![0, 1, 2], "{rendered}");
     }
 
     #[test]
-    fn adv_failed_sub_agent_is_dimmed() {
+    fn a_command_that_leaves_the_computer_keeps_its_row() {
+        for (command, stays) in [
+            ("git push --force origin main", true),
+            ("git add -A && git push origin tide", true),
+            ("git -C ../tide push", true),
+            ("gh pr create --fill", true),
+            ("gh pr view 12", false),
+            ("npm publish", true),
+            ("wrangler deploy", true),
+            ("rm -rf /", true),
+            ("rm -rf target/tmp", false),
+            ("git stash push -m wip", false),
+            ("cargo test -p tide", false),
+            ("grep -rn push src", false),
+        ] {
+            let (app, rendered) = finished_turn(vec![
+                success_tool_cell("read_file"),
+                command_cell(command, ToolStatus::Success, "To github.com:tide/tide"),
+            ]);
+            let shown = app.collapsed_cell_map.contains(&2);
+            assert_eq!(shown, stays, "{command}: {rendered}");
+            assert_eq!(rendered.contains(command), stays, "{command}: {rendered}");
+            assert!(!rendered.contains("To github.com"), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn a_failed_agent_keeps_its_row_and_says_why() {
         use crate::tui::widgets::agent_card::{AgentLifecycle, DelegateCard};
-        let mut app = create_test_app();
-        app.tool_collapse_mode = ToolCollapseMode::Compact;
-        app.add_message(HistoryCell::User {
-            content: "a".to_string(),
-        });
         let mut card = DelegateCard::new("agent_1", "reviewer");
         card.status = AgentLifecycle::Failed;
         card.summary = Some("crashed".to_string());
-        app.add_message(HistoryCell::SubAgent(
-            crate::tui::history::SubAgentCell::Delegate(card),
-        ));
-        let area = Rect::new(0, 0, 80, 8);
+        let agent =
+            || HistoryCell::SubAgent(crate::tui::history::SubAgentCell::Delegate(card.clone()));
+        let (mut app, rendered) = finished_turn(vec![success_tool_cell("read_file"), agent()]);
+        assert_eq!(app.collapsed_cell_map, vec![0, 1, 2]);
+        let row = rendered
+            .lines()
+            .find(|line| line.contains("crashed"))
+            .unwrap_or_else(|| panic!("{rendered}"));
+        assert!(row.contains("\u{2715}"), "{row}");
+        assert!(app.toggle_tool_run_expansion_at(2));
+        let area = Rect::new(0, 0, 100, 16);
         let mut buf = Buffer::empty(area);
         ChatWidget::new(&mut app, area).render(area, &mut buf);
-        let rendered = buffer_text(&buf, area);
-        assert!(
-            rendered.contains('\u{2570}'),
-            "failed sub-agent folded to dim line: {rendered}"
-        );
+        assert!(buffer_text(&buf, area).contains('\u{2570}'));
     }
 
     #[test]
@@ -7055,51 +6931,50 @@ mod tests {
 
     #[test]
     fn composer_layout_helpers_stay_consistent() {
-        let input = "line one wraps nicely\nline two wraps as well";
-        let width = 16;
-        let available_height = 6;
-        let menu_lines = 2;
-
-        let height = composer_height(
-            input,
-            width,
-            available_height,
-            menu_lines,
-            ComposerDensity::Comfortable,
-            true,
+        let mut app = create_test_app();
+        app.composer_border = true;
+        app.composer_density = ComposerDensity::Comfortable;
+        app.insert_str("line one wraps nicely\nline two wraps as well");
+        let mentions = vec!["one".into(), "two".into()];
+        let widget = ComposerWidget::new(&app, 9, &[], &mentions);
+        let area = Rect::new(1, 3, 20, widget.desired_height(20));
+        let mut buf = Buffer::empty(area);
+        let plan = widget.render_plan(area, &mut buf);
+        let text = plan.geometry.text;
+        let (visible, row, col) = layout_input(
+            &app.input,
+            app.cursor_position,
+            usize::from(text.width),
+            plan.input_rows_budget,
         );
-        let has_panel = enclosed_composer_panel_fits(true, width, available_height);
-        let chrome_height = if has_panel {
-            usize::from(COMPOSER_PANEL_HEIGHT)
-        } else {
-            1
-        };
-        let measurement_area = Rect::new(0, 0, width, if has_panel { 3 } else { 1 });
-        let content_width =
-            composer_content_geometry(composer_inner_area(measurement_area, has_panel), false)
-                .text_width();
-        let input_height_budget = usize::from(height)
-            .saturating_sub(menu_lines)
-            .saturating_sub(chrome_height)
-            .max(1);
-        let (visible, cursor_row, cursor_col) = layout_input(
-            input,
-            input.chars().count(),
-            content_width,
-            input_height_budget,
-        );
-
-        assert!(visible.len().saturating_add(menu_lines) <= usize::from(height));
-        assert!(!visible.is_empty());
-        assert!(cursor_row < visible.len());
-        assert!(cursor_col < content_width.max(1));
-        assert!(height >= 5);
+        let cursor = plan.cursor.expect("draft cursor");
+        assert_eq!(text, Rect::new(3, 4, 16, 7));
+        assert_eq!(usize::from(cursor.x - text.x), col);
+        assert_eq!(usize::from(cursor.y - text.y), row + plan.top_padding);
+        assert_eq!(visible.len(), 1);
+        assert!(plan.scroll_offset > 0);
+        assert!(row_text(&buf, area, cursor.y).contains(visible[row].as_str()));
+        assert!(buffer_text(&buf, text).contains("@one"));
+        assert!(buffer_text(&buf, text).contains("@two"));
     }
 
     #[test]
     fn composer_height_prefers_panel_shape_when_space_allows() {
-        let height = composer_height("", 40, 8, 0, ComposerDensity::Comfortable, true);
-        assert_eq!(height, 4);
+        let mut app = create_test_app();
+        app.composer_border = true;
+        for (density, expected) in [
+            (ComposerDensity::Compact, 3),
+            (ComposerDensity::Comfortable, 3),
+            (ComposerDensity::Spacious, 4),
+        ] {
+            app.composer_density = density;
+            let widget = ComposerWidget::new(&app, 8, &[], &[]);
+            let height = widget.desired_height(40);
+            assert_eq!(height, expected);
+            let plan = widget.plan(Rect::new(0, 0, 40, height));
+            assert_eq!(plan.geometry.text.height, height - 2);
+            assert_eq!(plan.geometry.submit, None);
+        }
     }
 
     #[test]
@@ -7107,138 +6982,87 @@ mod tests {
         let mut app = create_test_app();
         app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(&app, 8, &slash_menu_entries, &mention_menu_entries);
-
-        for (width, expected_panel, expected_height) in
-            [(11, false, 3), (12, true, 4), (13, true, 4), (14, true, 4)]
-        {
+        app.insert_str("edit");
+        let widget = ComposerWidget::new(&app, 8, &[], &[]);
+        for (width, margin) in [(7, 0), (11, 0), (12, 0), (16, 0), (17, 2), (24, 2)] {
             let height = widget.desired_height(width);
-            let area = Rect::new(0, 0, width, height);
-
-            assert_eq!(height, expected_height, "width={width}");
-            assert_eq!(widget.has_panel(area), expected_panel, "width={width}");
-            assert_eq!(
-                widget.inner_area(area).height,
-                2,
-                "width={width} comfortable composer reserves two input rows plus \
-                 every rendered border row"
-            );
-
+            let area = Rect::new(3, 5, width, height);
             let mut buf = Buffer::empty(area);
-            widget.render(area, &mut buf);
+            let plan = widget.render_plan(area, &mut buf);
+            assert_eq!(height, 3, "width={width}");
+            let text = Rect::new(3 + margin, 6, width - 2 * margin, 1);
+            assert_eq!(plan.geometry.inner, text);
+            assert_eq!(plan.geometry.text, text);
+            assert!(plan.geometry.prompt_x.is_none());
+            assert_eq!(widget.cursor_pos(area), Some((text.x + 4, text.y)));
+            assert_eq!(row_text(&buf, text, text.y).trim_end(), "edit");
+            assert_eq!(plan.geometry.submit.is_some(), width >= 12);
             assert_eq!(
-                buf[(1, area.bottom().saturating_sub(1))].symbol() == "\u{2500}",
-                expected_panel,
-                "width={width} bottom border disagrees with height policy"
+                plan.geometry.submit,
+                active_composer_submit_rect(&app, area)
             );
-            if expected_panel {
-                assert_eq!(
-                    widget.inner_area(area),
-                    Rect::new(1, 1, area.width.saturating_sub(7), 2),
-                    "width={width} panel input area must reserve the send control and breathing cell"
-                );
-                assert_eq!(buf[(area.left(), area.top())].symbol(), "\u{256d}");
-                assert_eq!(
-                    buf[(area.right().saturating_sub(1), area.top())].symbol(),
-                    "\u{256e}"
-                );
-                assert_eq!(
-                    buf[(area.left(), area.bottom().saturating_sub(1))].symbol(),
-                    "\u{2570}"
-                );
-                assert_eq!(
-                    buf[(
-                        area.right().saturating_sub(1),
-                        area.bottom().saturating_sub(1)
-                    )]
-                        .symbol(),
-                    "\u{256f}"
-                );
-                assert_eq!(
-                    buf[(area.left(), area.y.saturating_add(1))].symbol(),
-                    "\u{2502}"
-                );
-                assert_eq!(
-                    buf[(area.right().saturating_sub(1), area.y.saturating_add(1))].symbol(),
-                    "\u{2502}"
-                );
-            } else {
-                assert_eq!(
-                    widget.inner_area(area),
-                    Rect::new(area.x, area.y.saturating_add(1), area.width, 2),
-                    "width={width} compact fallback must keep its full input width"
-                );
-                assert_ne!(buf[(area.left(), area.top())].symbol(), "\u{256d}");
-            }
+            assert!(
+                !row_text(&buf, area, 7).trim().is_empty(),
+                "permission row at {width}"
+            );
         }
     }
 
     #[test]
-    fn composer_height_wraps_to_the_rounded_panel_content_width() {
-        // At the minimum viable panel width, the side rails, prompt gutter,
-        // shared `[↵]` control, and its breathing cell leave three text
-        // columns. Measuring against the old width would render extra lines
-        // without allocating their rows.
-        let height = composer_height(
-            "123456789",
-            super::COMPOSER_PANEL_MIN_WIDTH,
-            8,
-            0,
-            ComposerDensity::Comfortable,
-            true,
-        );
-        assert_eq!(height, 6);
+    fn composer_height_wraps_to_the_message_box_content_width() {
+        let mut app = create_test_app();
+        app.composer_border = true;
+        app.composer_density = ComposerDensity::Comfortable;
+        app.insert_str("1234567890123");
+        let widget = ComposerWidget::new(&app, 8, &[], &[]);
+        let height = widget.desired_height(12);
+        assert_eq!(height, 4);
+        let area = Rect::new(0, 0, 12, height);
+        let mut buf = Buffer::empty(area);
+        let plan = widget.render_plan(area, &mut buf);
+        assert_eq!(plan.geometry.text, Rect::new(0, 1, 12, 2));
+        assert_eq!(row_text(&buf, area, 1).trim(), "123456789012");
+        assert_eq!(row_text(&buf, area, 2).trim(), "3");
+        assert_eq!(widget.cursor_pos(area), Some((1, 2)));
     }
 
     #[test]
     fn composer_expands_for_multiline_input_and_collapses_again() {
-        let height_for =
-            |input| composer_height(input, 40, 12, 0, ComposerDensity::Comfortable, true);
-
-        let collapsed = height_for("short");
-        let expanded = height_for("one\ntwo\nthree\nfour\nfive\nsix");
-        let collapsed_again = height_for("short");
-
-        // Comfortable: two input rows + top/bottom panel borders.
-        assert_eq!(collapsed, 4);
-        // Six content rows + two borders, still under the Comfortable cap of 9.
-        assert_eq!(expanded, 8);
-        assert!(expanded > collapsed);
-        assert_eq!(collapsed_again, collapsed);
+        let mut app = create_test_app();
+        app.composer_border = true;
+        app.composer_density = ComposerDensity::Comfortable;
+        for (draft, height) in [
+            ("short", 3),
+            ("one\ntwo\nthree\nfour\nfive\nsix", 8),
+            ("short", 3),
+        ] {
+            app.clear_input();
+            app.insert_str(draft);
+            let widget = ComposerWidget::new(&app, 12, &[], &[]);
+            assert_eq!(widget.desired_height(40), height);
+            assert_eq!(widget.plan(Rect::new(0, 0, 40, height)).scroll_offset, 0);
+        }
     }
 
-    /// Issue #4809 acceptance: the composer auto-fits its content through the
-    /// real widget path — typed input, `submit_input`, `clear_input` — not just
-    /// through the pure height helper.
     #[test]
     fn composer_auto_fits_typed_lines_and_returns_to_density_floor_on_submit_or_clear() {
         const WIDTH: u16 = 40;
         const AVAILABLE: u16 = 24;
 
         fn measure(app: &App) -> (u16, u16) {
-            let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-            let mention_menu_entries = Vec::<String>::new();
-            let widget =
-                ComposerWidget::new(app, AVAILABLE, &slash_menu_entries, &mention_menu_entries);
+            let widget = ComposerWidget::new(app, AVAILABLE, &[], &[]);
             let total = widget.desired_height(WIDTH);
-            let inner = widget.inner_area(Rect::new(0, 0, WIDTH, total)).height;
-            (total, inner)
+            let plan = widget.plan(Rect::new(0, 0, WIDTH, total));
+            assert!(plan.geometry.text.contains(plan.cursor.unwrap()));
+            (total, plan.geometry.text.height)
         }
 
         let mut app = create_test_app();
         app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
-
-        // Empty composer: one input row and one quiet row inside the borders.
-        assert_eq!(measure(&app), (4, 2), "empty composer");
-
+        assert_eq!(measure(&app), (3, 1), "empty composer");
         app.insert_str("one line");
-        assert_eq!(measure(&app), (4, 2), "single-line composer");
-
-        // Typing N lines grows the composer to N input rows while N is under
-        // the Comfortable cap of 9 total rows (7 input rows + 2 borders).
+        assert_eq!(measure(&app), (3, 1), "single-line composer");
         for n in 2..=7u16 {
             app.clear_input();
             let text = (1..=n)
@@ -7248,36 +7072,31 @@ mod tests {
             app.insert_str(&text);
             assert_eq!(measure(&app), (n + 2, n), "{n} typed lines");
         }
-
         app.clear_input();
-        app.insert_str(&vec!["over"; 40].join("\n"));
-        assert_eq!(
-            measure(&app),
-            (AVAILABLE, AVAILABLE - 2),
-            "content beyond the cap"
-        );
-
-        // Submitting returns the composer to its stable density floor.
+        app.insert_str(&["over"; 40].join("\n"));
+        assert_eq!(measure(&app), (AVAILABLE, AVAILABLE - 2));
+        app.max_input_history = 0;
         assert!(app.submit_input().is_some());
-        assert_eq!(measure(&app), (4, 2), "after submit");
-
-        // So does clearing a fresh multi-line draft.
+        assert_eq!(measure(&app), (3, 1), "after submit");
         app.insert_str("a\nb\nc\nd");
         assert_eq!(measure(&app), (6, 4), "four-line draft");
         app.clear_input();
-        assert_eq!(measure(&app), (4, 2), "after clear");
+        assert_eq!(measure(&app), (3, 1), "after clear");
     }
 
     #[test]
-    fn composer_height_uses_quiet_rule_when_panel_is_not_needed() {
-        let with_border = composer_height("", 40, 8, 0, ComposerDensity::Comfortable, true);
-        let without_border = composer_height("", 40, 8, 0, ComposerDensity::Comfortable, false);
-
-        // Quiet composer keeps a single top rule over the comfortable
-        // input floor; the panel shape adds its bottom border.
-        assert_eq!(with_border, 4);
-        assert_eq!(without_border, 3);
-        assert!(without_border < with_border);
+    fn composer_bare_mode_spends_no_row_on_a_waterline() {
+        let mut app = create_test_app();
+        app.composer_density = ComposerDensity::Comfortable;
+        for (border, height, text) in [
+            (true, 3, Rect::new(2, 1, 36, 1)),
+            (false, 2, Rect::new(2, 0, 36, 1)),
+        ] {
+            app.composer_border = border;
+            let widget = ComposerWidget::new(&app, 8, &[], &[]);
+            assert_eq!(widget.desired_height(40), height);
+            assert_eq!(widget.plan(Rect::new(0, 0, 40, height)).geometry.text, text);
+        }
     }
 
     #[test]
@@ -7289,12 +7108,12 @@ mod tests {
     }
 
     #[test]
-    fn composer_content_geometry_is_the_single_prompt_adjusted_text_rect() {
+    fn composer_content_geometry_uses_the_entire_editor_without_a_prompt_gutter() {
         let inner = Rect::new(10, 4, 7, 3);
         let normal = composer_content_geometry(inner, false);
-        assert_eq!(normal.prompt_inset, 2);
-        assert_eq!(normal.text_area, Rect::new(12, 4, 5, 3));
-        assert_eq!(normal.text_width(), 5);
+        assert_eq!(normal.prompt_inset, 0);
+        assert_eq!(normal.text_area, inner);
+        assert_eq!(normal.text_width(), 7);
 
         let history = composer_content_geometry(inner, true);
         assert_eq!(history.prompt_inset, 0);
@@ -7308,7 +7127,7 @@ mod tests {
     #[test]
     fn composer_wrap_boundary_cursor_scroll_and_mouse_lines_share_text_width() {
         let geometry = composer_content_geometry(Rect::new(0, 0, 7, 2), false);
-        let input = "abcde";
+        let input = "abcdefg";
         let cursor = input.chars().count();
         let width = geometry.text_width();
 
@@ -7325,139 +7144,54 @@ mod tests {
     }
 
     #[test]
-    fn empty_composer_keeps_prompt_and_hint_on_one_row() {
+    fn empty_composer_limits_even_a_wrapped_hint_to_the_editor_row() {
         let mut app = create_test_app();
-        // Pin density so the test is independent of any loaded user settings.
+        app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);
-
-        // Use a wide area so the placeholder fits on one line (no wrapping).
-        let area = Rect {
-            x: 0,
-            y: 0,
-            width: 40,
-            height: 5,
-        };
-
-        // The two border rows carry independent permission/mode signals.
-        // inner_area: {x:1, y:1, w:38, h:3}
-        // input_rows_budget = 3
-        // The prompt and hint share one quiet row.
-        assert_eq!(
-            empty_composer_visual_rows(Some(COMPOSER_PLACEHOLDER), 40, 3),
-            1
-        );
-        assert_eq!(widget.cursor_pos(area), Some((3, 2)));
+        for (width, margin) in [(40, 2), (14, 0)] {
+            let widget = ComposerWidget::new(&app, 5, &[], &[]);
+            let area = Rect::new(0, 0, width, widget.desired_height(width));
+            let mut buf = Buffer::empty(area);
+            let plan = widget.render_plan(area, &mut buf);
+            let text = plan.geometry.text;
+            let hint = composer_empty_hint_text(&app);
+            assert_eq!(text, Rect::new(margin, 1, width - margin * 2, 1));
+            assert!(plan.geometry.prompt_x.is_none());
+            assert_eq!(widget.cursor_pos(area), Some((margin, 1)));
+            assert_eq!(plan.input_rows_budget, 1);
+            assert_eq!(plan.scroll_offset, 0);
+            let shown = row_text(&buf, text, text.y);
+            assert!(!shown.trim().is_empty());
+            assert!(hint.starts_with(shown.trim_end()));
+            if width == 40 {
+                assert_eq!(shown.trim_end(), hint);
+            } else {
+                assert!(hint.width() > usize::from(text.width));
+            }
+            assert!(!row_text(&buf, area, text.bottom()).trim().is_empty());
+            assert_eq!(buf[(text.x, text.y)].fg, app.ui_theme.text_body);
+            assert!(!buf[(text.x, text.y)].modifier.contains(Modifier::ITALIC));
+            assert_eq!(active_composer_submit_rect(&app, area), None);
+        }
     }
 
     #[test]
-    fn empty_composer_cursor_accounts_for_wrapped_placeholder_hint() {
+    fn composer_keeps_the_first_keystroke_at_the_empty_caret() {
         let mut app = create_test_app();
+        app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);
-
-        // Narrow area forces the placeholder to wrap.
-        let area = Rect {
-            x: 0,
-            y: 0,
-            width: 14,
-            height: 5,
-        };
-
-        // inner_area: {x:1, y:1, w:12, h:3}
-        // input_rows_budget = 3
-        // placeholder_visual_lines(12) = 3
-        // The narrow fallback still reserves one composer row; Paragraph
-        // clipping keeps it from growing the shell.
-        assert_eq!(placeholder_visual_lines(12), 3);
-        assert_eq!(
-            empty_composer_visual_rows(Some(COMPOSER_PLACEHOLDER), 14, 3),
-            1
-        );
-        assert_eq!(widget.cursor_pos(area), Some((3, 2)));
-    }
-
-    #[test]
-    fn empty_composer_renders_prompt_and_hint_on_cursor_row() {
-        let mut app = create_test_app();
-        app.composer_density = ComposerDensity::Comfortable;
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);
-        let area = Rect {
-            x: 0,
-            y: 0,
-            width: 40,
-            height: 5,
-        };
-        let mut buf = Buffer::empty(area);
-
-        widget.render(area, &mut buf);
-        let Some((cursor_x, cursor_y)) = widget.cursor_pos(area) else {
-            panic!("empty composer should expose cursor position");
-        };
-        let rendered = buffer_text(&buf, area);
-        let placeholder = composer_empty_hint_text(&app).into_owned();
-        let first_placeholder_cell = placeholder
-            .chars()
-            .next()
-            .expect("composer placeholder should not be empty")
-            .to_string();
-
-        assert_eq!(buf[(cursor_x, cursor_y)].symbol(), first_placeholder_cell);
-        assert_eq!(
-            buf[(cursor_x, cursor_y)].fg,
-            app.ui_theme.text_body,
-            "the idle prompt should use the body-text role"
-        );
-        assert!(
-            !buf[(cursor_x, cursor_y)]
-                .modifier
-                .contains(Modifier::ITALIC),
-            "the idle prompt should remain upright at distance"
-        );
-        assert!(
-            rendered.contains(&placeholder),
-            "placeholder hint should render on the prompt row: {rendered}"
-        );
-        assert!(
-            row_text(&buf, area, cursor_y).contains(&placeholder),
-            "prompt and hint should share one row: {rendered}"
-        );
-        let inner = widget.inner_area(area);
-        let quiet_row = cursor_y.saturating_add(1);
-        assert!(active_composer_submit_rect(&app, area).is_none());
-        assert!(
-            quiet_row < inner.bottom()
-                && (inner.left()..area.right() - 1).all(|x| buf[(x, quiet_row)].symbol() == " "),
-            "unavailable Send leaves the row blank: {rendered}"
-        );
-    }
-
-    #[test]
-    fn composer_keeps_prompt_anchored_after_first_keystroke() {
-        let mut app = create_test_app();
-        app.composer_density = ComposerDensity::Comfortable;
-        app.input = "hello".to_string();
-        app.cursor_position = app.input.len();
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);
         let area = Rect::new(0, 0, 40, 5);
-        let mut buf = Buffer::empty(area);
-
-        widget.render(area, &mut buf);
-        let (cursor_x, cursor_y) = widget
+        let start = ComposerWidget::new(&app, 5, &[], &[])
             .cursor_pos(area)
-            .expect("composer with input should expose a cursor");
-
-        assert_eq!(buf[(1, cursor_y)].symbol(), "❯");
-        assert_eq!(buf[(3, cursor_y)].symbol(), "h");
-        assert_eq!(cursor_x, 8, "cursor keeps the prompt gutter reserved");
+            .unwrap();
+        app.insert_str("hello");
+        let widget = ComposerWidget::new(&app, 5, &[], &[]);
+        let mut buf = Buffer::empty(area);
+        let plan = widget.render_plan(area, &mut buf);
+        assert!(plan.geometry.prompt_x.is_none());
+        assert_eq!(buf[start].symbol(), "h");
+        assert_eq!(widget.cursor_pos(area), Some((start.0 + 5, start.1)));
+        assert_eq!(row_text(&buf, area, start.1).trim(), "hello");
     }
 
     fn render_composer(app: &App, width: u16, height: u16) -> String {
@@ -7471,27 +7205,19 @@ mod tests {
     }
 
     #[test]
-    fn composer_empty_hint_names_a_follow_up_while_a_turn_is_running() {
+    fn composer_names_an_initial_task_and_then_a_reply_even_with_queued_work() {
         let mut app = create_test_app();
-        assert_eq!(
-            composer_empty_hint_text(&app).as_ref(),
-            "Describe a task or type /"
-        );
-
+        assert_eq!(composer_empty_hint_text(&app).as_ref(), "Describe a task");
         app.is_loading = true;
-        assert_eq!(composer_empty_hint_text(&app).as_ref(), "Type a follow-up…");
-
+        assert_eq!(composer_empty_hint_text(&app).as_ref(), "Reply");
         app.queue_message(QueuedMessage::new("later".to_string(), None));
-        assert_eq!(
-            composer_empty_hint_text(&app).as_ref(),
-            "Enter send now · type another"
-        );
-
-        app.is_loading = false;
-        assert_eq!(
-            composer_empty_hint_text(&app).as_ref(),
-            "Enter send now · type another"
-        );
+        for loading in [true, false] {
+            app.is_loading = loading;
+            assert_eq!(composer_empty_hint_text(&app).as_ref(), "Reply");
+            let rendered = render_composer(&app, 80, 5);
+            assert_eq!(rendered.matches("Reply").count(), 1);
+            assert!(!rendered.contains("Enter send now"));
+        }
     }
 
     #[test]
@@ -7601,106 +7327,98 @@ mod tests {
     }
 
     #[test]
-    fn composer_prompt_tracks_focus_on_each_theme_surface() {
-        let slash = Vec::<SlashMenuEntry>::new();
-        let mentions = Vec::<String>::new();
-        let area = Rect::new(0, 0, 40, 5);
+    fn composer_focus_follows_the_message_box_on_each_theme_surface() {
+        let area = Rect::new(0, 0, 80, 3);
         for theme_id in palette::SELECTABLE_THEMES {
             let mut app = create_test_app();
             app.theme_id = *theme_id;
             app.ui_theme = theme_id.ui_theme();
+            app.composer_border = true;
             app.launch.visible = true;
             for selected in [None, Some(0)] {
                 app.launch.menu_selected = selected;
-                let widget = ComposerWidget::new(&app, 5, &slash, &mentions);
+                let focused = selected.is_none();
+                let widget = ComposerWidget::new(&app, 5, &[], &[]);
                 let mut buf = Buffer::empty(area);
-                widget.render(area, &mut buf);
-                let prompt = widget.plan(area).cursor.unwrap();
-                let expected = if selected.is_none() {
-                    app.ui_theme.accent_primary
-                } else {
-                    app.ui_theme.text_muted
-                };
+                let plan = widget.render_plan(area, &mut buf);
+                let theme = crate::tui::ocean::frame_theme(&app);
+                let mut expected = Buffer::empty(area);
+                codewhale_ratatui::MessageBox::new("").draw(area, &mut expected, &theme);
+                let text = Rect::new(2, 1, 76, 1);
+                assert_eq!(plan.geometry.inner, text);
+                assert_eq!(plan.geometry.text, text);
+                assert_eq!(plan.geometry.prompt_x, None);
                 assert_eq!(
-                    buf[(1, prompt.y)].fg,
-                    expected,
+                    plan.cursor.is_some(),
+                    focused,
                     "{} {selected:?}",
                     theme_id.name()
                 );
-                assert_eq!(
-                    buf[(1, prompt.y)].modifier.contains(Modifier::BOLD),
-                    selected.is_none()
-                );
-                if app.theme_id == palette::ThemeId::Underwater {
-                    assert_eq!(buf[(1, 0)].symbol(), "▄");
-                    assert_eq!(buf[(1, 4)].symbol(), "▀");
-                    assert_eq!(buf[(1, 0)].bg, app.ui_theme.surface_bg);
-                    assert_eq!(buf[(1, 4)].fg, app.ui_theme.composer_bg);
-                    for x in [0, 39] {
-                        assert_eq!(buf[(x, 1)].symbol(), " ");
-                        assert_eq!(buf[(x, 1)].bg, app.ui_theme.composer_bg);
-                    }
-                } else {
-                    for cell in [(1, 0), (1, 4), (0, 1), (39, 1)] {
-                        assert_eq!(
-                            buf[cell].fg,
-                            app.ui_theme.border,
-                            "{} {selected:?}",
-                            theme_id.name()
-                        );
-                    }
+                if let Some(cursor) = plan.cursor {
+                    assert_eq!((cursor.x, cursor.y), (text.x, text.y));
                 }
+                assert_eq!(buf[(text.x, text.y)].fg, app.ui_theme.text_body);
+                assert_eq!(buf[(1, 0)].symbol(), expected[(1, 0)].symbol());
+                for cell in [(1, 2), (0, 1), (79, 1), (79, 2)] {
+                    assert_eq!(
+                        buf[cell],
+                        expected[cell],
+                        "{} {selected:?} {cell:?}",
+                        theme_id.name()
+                    );
+                }
+                let rendered = buffer_text(&buf, area);
+                assert!(!rendered.contains('❯'));
+                assert!(
+                    row_text(&buf, text, text.y).contains(composer_empty_hint_text(&app).as_ref())
+                );
             }
         }
     }
 
     #[test]
-    fn composer_border_keeps_mode_titles_contextual() {
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let area = Rect {
-            x: 0,
-            y: 0,
-            width: 96,
-            height: 5,
-        };
-
-        let mut normal_app = create_test_app();
-        normal_app.composer_density = ComposerDensity::Comfortable;
-        let normal_widget =
-            ComposerWidget::new(&normal_app, 5, &slash_menu_entries, &mention_menu_entries);
-        let mut normal_buf = Buffer::empty(area);
-        normal_widget.render(area, &mut normal_buf);
-        let normal_rendered = buffer_text(&normal_buf, area);
-        assert!(!normal_rendered.contains("Composer"));
-        assert!(!normal_rendered.contains("Draft"));
-        assert!(
-            !normal_rendered
-                .contains(&*normal_app.tr(codewhale_localization::MessageId::HistorySearchTitle))
-        );
-
-        let mut draft_app = create_test_app();
-        draft_app.composer_density = ComposerDensity::Comfortable;
-        draft_app.insert_str("first line\nsecond line");
-        let draft_widget =
-            ComposerWidget::new(&draft_app, 5, &slash_menu_entries, &mention_menu_entries);
-        let mut draft_buf = Buffer::empty(area);
-        draft_widget.render(area, &mut draft_buf);
-        // Multi-line drafts no longer announce themselves with a block title;
-        // the user can see the draft. Only history search keeps its title.
-        assert!(!buffer_text(&draft_buf, area).contains("Draft"));
-
-        let mut search_app = create_test_app();
-        search_app.composer_density = ComposerDensity::Comfortable;
-        search_app.start_history_search();
-        let search_widget =
-            ComposerWidget::new(&search_app, 5, &slash_menu_entries, &mention_menu_entries);
-        let mut search_buf = Buffer::empty(area);
-        search_widget.render(area, &mut search_buf);
-        assert!(
-            buffer_text(&search_buf, area)
-                .contains(&*search_app.tr(codewhale_localization::MessageId::HistorySearchTitle))
-        );
+    fn composer_only_names_history_search_in_search_mode() {
+        use codewhale_localization::MessageId;
+        let mut app = create_test_app();
+        app.composer_border = true;
+        app.composer_density = ComposerDensity::Comfortable;
+        let title = app.tr(MessageId::HistorySearchTitle);
+        for draft in ["", "first line\nsecond line"] {
+            app.clear_input();
+            app.insert_str(draft);
+            let rendered = render_composer(&app, 96, 8);
+            assert!(!rendered.contains("Composer"));
+            assert!(!rendered.contains("Draft"));
+            assert!(!rendered.contains(title.as_ref()));
+            for line in draft.lines() {
+                assert!(rendered.contains(line));
+            }
+        }
+        app.clear_input();
+        app.input_history.clear();
+        app.draft_history.clear();
+        app.start_history_search();
+        let rendered = render_composer(&app, 96, 8);
+        for id in [
+            MessageId::HistorySearchTitle,
+            MessageId::HistorySearchPlaceholder,
+            MessageId::HistoryNoMatches,
+            MessageId::HistoryHintMove,
+            MessageId::HistoryHintAccept,
+            MessageId::HistoryHintRestore,
+        ] {
+            assert_eq!(
+                rendered.matches(app.tr(id).as_ref()).count(),
+                1,
+                "{id:?} in {rendered}"
+            );
+        }
+        let entry = "Review the draft";
+        app.input_history.push(entry.into());
+        app.draft_history.push_back(entry.into());
+        let rendered = render_composer(&app, 96, 8);
+        assert_eq!(rendered.matches(entry).count(), 1);
+        assert!(!rendered.contains(app.tr(MessageId::HistoryNoMatches).as_ref()));
     }
 
     #[test]
@@ -7712,7 +7430,7 @@ mod tests {
         for (width, height) in [(40_u16, 12), (60, 16), (80, 24), (100, 32), (120, 32)] {
             let rendered = render_composer(&app, width, height);
             assert!(
-                rendered.contains("[↵]"),
+                rendered.contains("Send  ↵ "),
                 "missing send affordance at {width}x{height}:\n{rendered}"
             );
             assert!(
@@ -7736,22 +7454,25 @@ mod tests {
             let mut buf = Buffer::empty(area);
             widget.render(area, &mut buf);
             let ready = app.composer_draft_is_submittable();
-            let submit = widget.plan(area).geometry.submit.unwrap();
+            let foot = crate::tui::composer_chrome::foot(&app, area).expect("footer");
+            let submit = Rect::new(foot.right() - 8, foot.y, 8, 1);
+            let plan = widget.plan(area);
+            assert_eq!(plan.geometry.submit, ready.then_some(submit));
             assert_eq!(
                 active_composer_submit_rect(&app, area),
-                ready.then_some(submit)
+                plan.geometry.submit
             );
+            assert!(plan.geometry.text.bottom() <= submit.y);
             let painted: String = (submit.x..submit.right())
                 .map(|x| buf[(x, submit.y)].symbol())
                 .collect();
-            assert_eq!(painted, if ready { "[↵]" } else { "   " });
-            assert_eq!(
-                buf[(submit.x, submit.y)].modifier.contains(Modifier::BOLD),
-                ready
-            );
+            assert_eq!(painted == "Send  ↵ ", ready, "{painted:?}");
+            let key = (submit.right() - 2, submit.y);
+            assert_eq!(ready, buf[key].symbol() == "↵");
             if ready {
+                assert!(buf[key].modifier.contains(Modifier::BOLD));
                 assert_eq!(
-                    buf[(submit.x, submit.y)].fg,
+                    buf[key].fg,
                     codewhale_palette::chrome_style(
                         &app.ui_theme,
                         codewhale_palette::ChromeInk::Info
@@ -7764,7 +7485,7 @@ mod tests {
         app.input.clear();
         app.queue_message(QueuedMessage::new("next".to_string(), None));
         assert!(active_composer_submit_rect(&app, area).is_some());
-        assert!(render_composer(&app, area.width, area.height).contains("[↵]"));
+        assert!(render_composer(&app, area.width, area.height).contains(" ↵ "));
     }
 
     #[test]
@@ -7783,92 +7504,95 @@ mod tests {
         let painted: String = (submit.x..submit.x + submit.width)
             .map(|x| buf[(x, submit.y)].symbol().to_string())
             .collect();
-        assert_eq!(painted, "[↵]", "geometry must cover the painted send cells");
+        assert_eq!(
+            painted, "Send  ↵ ",
+            "geometry must cover the painted send cells"
+        );
     }
 
     #[test]
-    fn enclosed_composer_reserves_submit_cells_for_a_74_character_draft() {
+    fn enclosed_composer_uses_full_width_for_drafts_and_the_foot_for_submit() {
         let mut app = create_test_app();
         app.composer_border = true;
-        let draft = "x".repeat(74);
-        app.input = draft.clone();
-        app.cursor_position = app.input.chars().count();
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(&app, 8, &slash_menu_entries, &mention_menu_entries);
         let area = Rect::new(0, 0, 80, 8);
-        let mut buf = Buffer::empty(area);
-        widget.render(area, &mut buf);
-
-        let submit = active_composer_submit_rect(&app, area).expect("enclosed composer submit");
-        let input_plane = widget.inner_area(area);
-        let text_area = composer_content_geometry(input_plane, false).text_area;
-        assert_eq!(
-            text_area.right(),
-            submit.x.saturating_sub(1),
-            "one blank cell must remain between draft text and submit"
-        );
-
-        let (cursor_x, cursor_y) = widget.cursor_pos(area).expect("draft cursor");
-        assert!(
-            cursor_x < submit.x || cursor_x >= submit.right() || cursor_y != submit.y,
-            "cursor {cursor_x},{cursor_y} must not land in submit {submit:?}"
-        );
-        assert_eq!(app.input, draft, "rendering must retain the full draft");
-
-        let first_line: String = (text_area.x..text_area.right())
-            .map(|x| buf[(x, cursor_y.saturating_sub(1))].symbol().to_string())
-            .collect();
-        let continuation: String = (text_area.x..text_area.x.saturating_add(3))
-            .map(|x| buf[(x, cursor_y)].symbol().to_string())
-            .collect();
-        assert_eq!(first_line, "x".repeat(71), "first wrapped draft row");
-        assert_eq!(
-            continuation, "xxx",
-            "draft continuation must remain visible"
-        );
-        let painted: String = (submit.x..submit.right())
-            .map(|x| buf[(x, submit.y)].symbol().to_string())
-            .collect();
-        assert_eq!(painted, "[↵]", "submit stays intact beside the draft");
-    }
-
-    #[test]
-    fn composer_send_hitbox_only_exists_where_the_panel_paints() {
-        let mut app = create_test_app();
-        app.composer_border = true;
-        app.input = "draft".into();
-        // Widths 6–11 fail COMPOSER_PANEL_MIN_WIDTH: the painter sheds the
-        // enclosure there, so no invisible hit target may remain.
-        for width in 6..12_u16 {
-            let area = Rect::new(0, 0, width, 4);
-            assert!(
-                active_composer_submit_rect(&app, area).is_none(),
-                "no hitbox without the painted panel at width {width}"
+        for length in [74, 76, 79] {
+            app.input = "x".repeat(length);
+            app.cursor_position = length;
+            let widget = ComposerWidget::new(&app, area.height, &[], &[]);
+            let mut buf = Buffer::empty(area);
+            let plan = widget.render_plan(area, &mut buf);
+            let text = plan.geometry.text;
+            let submit = active_composer_submit_rect(&app, area).expect("draft send action");
+            assert_eq!(plan.geometry.submit, Some(submit));
+            assert_eq!(text, Rect::new(2, 1, 76, 6));
+            assert_eq!(submit, Rect::new(70, 7, 8, 1));
+            assert_eq!(text.bottom(), submit.y);
+            let cursor = plan.cursor.expect("draft cursor");
+            let first = text.y + u16::try_from(plan.top_padding).unwrap();
+            assert_eq!(cursor.x, text.x + (length % 76) as u16);
+            assert_eq!(cursor.y, first + (length / 76) as u16);
+            assert!(!submit.contains(cursor));
+            assert_eq!(
+                row_text(&buf, text, first).trim_end(),
+                "x".repeat(length.min(76))
             );
+            if length >= 76 {
+                assert_eq!(
+                    row_text(&buf, text, first + 1).trim_end(),
+                    "x".repeat(length - 76)
+                );
+            }
+            assert_eq!(app.input, "x".repeat(length));
+            assert_eq!(row_text(&buf, submit, submit.y), "Send  ↵ ");
         }
-        let area = Rect::new(0, 0, 12, 4);
-        assert!(
-            active_composer_submit_rect(&app, area).is_some(),
-            "the minimum panel width hosts the hitbox"
-        );
-        // Short composer rows and the quiet opt-out shed the hitbox too.
-        assert!(active_composer_submit_rect(&app, Rect::new(0, 0, 80, 2)).is_none());
-        app.composer_border = false;
-        assert!(active_composer_submit_rect(&app, Rect::new(0, 0, 80, 4)).is_none());
     }
 
     #[test]
-    fn quiet_composer_does_not_paint_a_fake_send_control() {
+    fn composer_send_hitbox_exists_wherever_there_is_a_foot_with_room() {
+        let mut app = create_test_app();
+        app.insert_str("draft");
+        for border in [false, true] {
+            app.composer_border = border;
+            let widget = ComposerWidget::new(&app, 8, &[], &[]);
+            for width in [6, 11, 12, 13, 14, 16, 80] {
+                for height in 1..=6 {
+                    let area = Rect::new(7, 4, width, height);
+                    let mut buf = Buffer::empty(area);
+                    let plan = widget.render_plan(area, &mut buf);
+                    let hitbox = active_composer_submit_rect(&app, area);
+                    let fits = width >= 12 && height >= 2;
+                    assert_eq!(hitbox.is_some(), fits, "{area:?}, border={border}");
+                    assert_eq!(hitbox, plan.geometry.submit);
+                    assert_eq!(
+                        buffer_text(&buf, area).matches(" ↵ ").count(),
+                        usize::from(fits)
+                    );
+                    if let Some(rect) = hitbox {
+                        assert_eq!(rect.intersection(area), rect);
+                        assert!(row_text(&buf, rect, rect.y).ends_with(" ↵ "));
+                        assert!(rect.y >= plan.geometry.text.bottom());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_composer_sends_from_the_foot_beside_the_permission() {
         let mut app = create_test_app();
         app.composer_border = false;
-        app.input = "ship it".to_string();
-        app.cursor_position = app.input.chars().count();
-        let rendered = render_composer(&app, 80, 4);
-        assert!(
-            !rendered.contains("[↵]"),
-            "compact composer must shed the send chrome:\n{rendered}"
-        );
+        app.insert_str("ship it");
+        let widget = ComposerWidget::new(&app, 4, &[], &[]);
+        let area = Rect::new(0, 0, 80, widget.desired_height(80));
+        let mut buf = Buffer::empty(area);
+        let plan = widget.render_plan(area, &mut buf);
+        assert_eq!(area.height, 2);
+        assert_eq!(row_text(&buf, area, 0).trim(), "ship it");
+        assert_eq!(plan.geometry.submit, Some(Rect::new(70, 1, 8, 1)));
+        let (mode, _) = crate::tui::underwater::dial_chip(&app);
+        let foot = row_text(&buf, area, 1);
+        assert!(foot.trim().starts_with(mode.as_ref()));
+        assert!(foot.trim_end().ends_with('↵'));
     }
 
     #[test]
@@ -7923,7 +7647,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_composer_cursor_follows_idle_prompt_when_border_disabled() {
+    fn empty_bare_composer_cursor_starts_in_the_column_of_the_words_above() {
         let mut app = create_test_app();
         app.composer_density = ComposerDensity::Comfortable;
         app.composer_border = false;
@@ -7938,7 +7662,7 @@ mod tests {
             height: 3,
         };
 
-        assert_eq!(widget.cursor_pos(area), Some((2, 1)));
+        assert_eq!(widget.cursor_pos(area), Some((2, 0)));
     }
 
     #[test]
@@ -9767,7 +9491,7 @@ mod tests {
                 }
                 "┃" => {
                     saw_thumb = true;
-                    assert_eq!(cell.fg, palette::LIGHT_UI_THEME.status_working);
+                    assert_eq!(cell.fg, palette::LIGHT_UI_THEME.text_hint);
                 }
                 _ => {}
             }
@@ -10030,15 +9754,16 @@ mod tests {
         let selected_row = (area.y..area.y.saturating_add(area.height))
             .find(|&y| {
                 (area.x..area.x.saturating_add(area.width))
-                    .any(|x| buf[(x, y)].bg == palette::SELECTION_BG)
+                    .any(|x| buf[(x, y)].modifier.contains(Modifier::REVERSED))
             })
-            .expect("selected approval row should use selection background");
+            .expect("the selected approval button should be filled");
         let highlighted_cells = (area.x..area.x.saturating_add(area.width))
             .filter(|&x| {
                 let cell = &buf[(x, selected_row)];
                 !cell.symbol().trim().is_empty()
-                    && cell.bg == palette::SELECTION_BG
-                    && cell.fg == palette::SELECTION_TEXT
+                    && cell.modifier.contains(Modifier::REVERSED)
+                    && cell.fg == palette::WHALE_ACTION
+                    && cell.bg == palette::WHALE_BG
             })
             .count();
 
@@ -10062,7 +9787,7 @@ mod tests {
         let mut buf = Buffer::empty(area);
         ApprovalWidget::new(&request, &view).render(area, &mut buf);
         let bar = buffer_text(&buf, area);
-        assert!(bar.contains("┃ ⛯"), "{bar}");
+        assert!(bar.contains("┃ Run"), "{bar}");
 
         view.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
         let mut menu_buf = Buffer::empty(area);

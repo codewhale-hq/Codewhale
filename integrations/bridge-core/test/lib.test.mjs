@@ -1134,3 +1134,24 @@ test("ThreadStore handles direct save, duplicate ordering, rollback precondition
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a pending save cannot let a late cursor clear a new turn", async () => {
+  for (const bridge of ["feishu", "wecom"]) {
+    const { patchTurnCursor } = await import("../../" + bridge + "-bridge/src/lib.mjs");
+    const store = new ThreadStore("unused");
+    let release;
+    store.writeSnapshot = async () => {};
+    await store.setChat("c", { threadId: "a", activeTurnId: "a1" });
+    const held = new Promise((resolve) => { release = resolve; });
+    store.writeSnapshot = () => held;
+    const pending = store.setCursor("unrelated", 1);
+    const next = { threadId: "b", activeTurnId: "b1", lastSeq: 0 };
+    const rebound = store.setChat("c", next);
+    const stale = patchTurnCursor(store, "c", "a", "a1", { activeTurnId: null, lastSeq: 90 });
+    const finish = store.finishObservedTurn("c", "a", "a1");
+    release();
+    await Promise.all([pending, rebound, finish]);
+    assert.equal(await stale, bridge === "feishu" ? false : null);
+    assert.deepEqual(await store.getChat("c"), next);
+  }
+});

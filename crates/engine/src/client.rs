@@ -3285,13 +3285,13 @@ impl CodewhaleClient {
             &request.model,
             self.image_account_scope().as_deref(),
         );
+        let total = codewhale_models::image_window::count_request_images(&request.messages);
+        if total == 0 {
+            return self.prepare_outbound_request_body(request, stream);
+        }
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;
         if original_bytes <= prepared::REQUEST_BODY_BYTE_TRIGGER {
-            return Ok(prepared);
-        }
-        let total = codewhale_models::image_window::count_request_images(&request.messages);
-        if total == 0 {
             return Ok(prepared);
         }
         let mut candidate = request.clone();
@@ -3396,7 +3396,7 @@ impl CodewhaleClient {
             &self.wire_model_for_route(&request.model),
             request_route_limits,
             request.max_tokens,
-            crate::compaction::estimate_request_input_tokens(
+            codewhale_core::token_estimate::estimate_request_input_tokens(
                 &request.messages,
                 request.system.as_ref(),
                 request.tools.as_deref(),
@@ -4196,7 +4196,7 @@ impl CodewhaleClient {
             &model,
             self.route_limits_for_model(&model),
             max_tokens,
-            crate::compaction::estimate_request_input_tokens(
+            codewhale_core::token_estimate::estimate_request_input_tokens(
                 &probe.messages,
                 probe.system.as_ref(),
                 None,
@@ -5555,7 +5555,10 @@ impl CodewhaleClient {
         let cacheable = allow_response_cache
             && self.device_models.is_none()
             && codewhale_runtime::llm_response_cache::request_is_cacheable(&request);
-        let mut prepared = self.prepare_outbound_request(request.clone(), false)?;
+        let image_retry_source =
+            (codewhale_models::image_window::count_request_images(&request.messages) > 0)
+                .then(|| request.clone());
+        let mut prepared = self.prepare_outbound_request(request, false)?;
         let mut warning = prepared.tool_projection_warning();
         if let Some(warning) = &warning {
             tracing::warn!(
@@ -5567,8 +5570,12 @@ impl CodewhaleClient {
         }
         let mut response = match self.dispatch_prepared_message(&prepared, cacheable).await {
             Err(error) => {
-                let Some(retry) =
-                    self.prepare_image_elision_retry(request, false, &prepared, &error)?
+                let Some(retry) = self.prepare_image_retry_for_source(
+                    image_retry_source,
+                    false,
+                    &prepared,
+                    &error,
+                )?
                 else {
                     return Err(error);
                 };
@@ -5581,6 +5588,21 @@ impl CodewhaleClient {
         };
         response.tool_projection_warning = warning;
         Ok(response)
+    }
+
+    /// The one-shot HTTP 413 image-elision retry. A request without images kept
+    /// no source copy because eliding images could never shrink it (#7904).
+    fn prepare_image_retry_for_source(
+        &self,
+        source: Option<MessageRequest>,
+        stream: bool,
+        previous: &PreparedOutboundRequest,
+        error: &anyhow::Error,
+    ) -> Result<Option<PreparedOutboundRequest>> {
+        match source {
+            Some(request) => self.prepare_image_elision_retry(request, stream, previous, error),
+            None => Ok(None),
+        }
     }
 
     fn prepare_image_elision_retry(
@@ -5783,11 +5805,18 @@ impl LlmClient for CodewhaleClient {
     ) -> Result<crate::llm_client::StreamEventBox> {
         let inference = self.acquire_remote_control_inference_permit().await;
         let permit = self.acquire_provider_request_permit().await;
-        let mut prepared = self.prepare_outbound_request(request.clone(), true)?;
+        let image_retry_source =
+            (codewhale_models::image_window::count_request_images(&request.messages) > 0)
+                .then(|| request.clone());
+        let mut prepared = self.prepare_outbound_request(request, true)?;
         let stream = match self.dispatch_prepared_stream(&prepared).await {
             Err(error) => {
-                let Some(retry) =
-                    self.prepare_image_elision_retry(request, true, &prepared, &error)?
+                let Some(retry) = self.prepare_image_retry_for_source(
+                    image_retry_source,
+                    true,
+                    &prepared,
+                    &error,
+                )?
                 else {
                     return Err(error);
                 };
@@ -8294,8 +8323,10 @@ impl CodewhaleClient {
             &model,
             self.route_limits_for_model(&model),
             max_tokens.min(self.effective_max_output_tokens(&model)),
-            crate::compaction::estimate_text_tokens_conservative(prompt)
-                .saturating_add(crate::compaction::estimate_text_tokens_conservative(suffix)),
+            codewhale_core::token_estimate::estimate_text_tokens_conservative(prompt)
+                .saturating_add(
+                    codewhale_core::token_estimate::estimate_text_tokens_conservative(suffix),
+                ),
         )?;
         let body = json!({
             "model": model,
@@ -9109,60 +9140,7 @@ mod openrouter_vendor_tests {
 }
 
 #[cfg(test)]
-mod deepseek_output_ceiling_tests {
-    use super::*;
-    use codewhale_runtime::config::{ProviderConfig, ProvidersConfig};
-
-    #[test]
-    fn deepseek_max_ceiling_is_consistent_for_admission_and_outbound_clamp() {
-        let _lock = crate::test_support::lock_test_env();
-        let _codewhale = crate::test_support::EnvVarGuard::remove("CODEWHALE_MAX_OUTPUT_TOKENS");
-        let _deepseek = crate::test_support::EnvVarGuard::remove("DEEPSEEK_MAX_OUTPUT_TOKENS");
-        let mut config = Config::default();
-        config.provider = Some("deepseek".to_string());
-        config.default_text_model = Some("deepseek-v4-pro".to_string());
-        config.providers = Some(ProvidersConfig {
-            deepseek: ProviderConfig {
-                api_key: Some("deepseek-local-fixture".to_string()),
-                base_url: Some("https://api.deepseek.com".to_string()),
-                model: Some("deepseek-v4-pro".to_string()),
-                ..ProviderConfig::default()
-            },
-            ..ProvidersConfig::default()
-        });
-        let client = CodewhaleClient::new(&config).expect("deepseek client");
-        assert_eq!(
-            client.effective_max_output_tokens_for_effort("deepseek-v4-pro", Some("max")),
-            131_072
-        );
-        assert_eq!(
-            client.effective_max_output_tokens("deepseek-v4-pro"),
-            65_536
-        );
-        let route_limits = client.route_limits();
-        let window = client.context_window_for_model("deepseek-v4-pro");
-        for (requested, expected) in [
-            (None, 131_072u32),
-            (Some(100_000), 100_000),
-            (Some(131_072), 131_072),
-            (Some(16_000), 16_000),
-        ] {
-            let allowance = requested.and_then(std::num::NonZeroU32::new);
-            let admitted = crate::route_budget::effective_max_output_tokens_for_turn_with_window(
-                ProviderKind::Deepseek,
-                "deepseek-v4-pro",
-                route_limits,
-                window,
-                allowance,
-                Some("max"),
-            );
-            let outbound = admitted
-                .min(client.effective_max_output_tokens_for_effort("deepseek-v4-pro", Some("max")));
-            assert_eq!(admitted, expected, "admission requested={requested:?}");
-            assert_eq!(outbound, expected, "outbound requested={requested:?}");
-        }
-    }
-}
+mod deepseek_output_ceiling_tests;
 
 #[cfg(test)]
 mod command_code_route_tests;

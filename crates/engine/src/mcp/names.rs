@@ -134,15 +134,43 @@ pub fn computer_use_operation(name: &str) -> Option<&str> {
 }
 
 const COMPUTER_USE_WIRE: &str = "computer_use-";
+const ACCOUNT_WIRE: &str = "acct-mcp-";
 
-pub(crate) fn provider_alias(name: &str) -> Option<String> {
-    computer_use_operation(name).map(|op| format!("{COMPUTER_USE_WIRE}{op}"))
+fn account_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| {
+        let server = qualified_plugin_server_name("codewhale-account-plugins", "codewhale-plugins");
+        super::McpPool::mcp_model_tool_name(&server, "")
+    })
 }
 
-pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
+pub(crate) fn provider_alias(name: &str) -> Option<String> {
+    if let Some(op) = computer_use_operation(name) {
+        return Some(format!("{COMPUTER_USE_WIRE}{op}"));
+    }
+    let op = name
+        .strip_prefix(account_prefix())
+        .filter(|op| is_safe_mcp_name(op))?;
+    let encoded = crate::client::wire::encode_delimited_tool_name(op);
+    Some(format!("{ACCOUNT_WIRE}{encoded}"))
+}
+
+fn resolve_computer_use_alias(name: &str) -> Option<String> {
     name.strip_prefix(COMPUTER_USE_WIRE)
         .filter(valid_operation)
         .map(|op| format!("{}{op}", computer_use_prefix()))
+}
+
+fn resolve_account_alias(name: &str) -> Option<String> {
+    let suffix = name.strip_prefix(ACCOUNT_WIRE)?;
+    let op = crate::client::wire::decode_delimited_tool_name(suffix);
+    (is_safe_mcp_name(&op)
+        && crate::client::wire::encode_delimited_tool_name(&op).eq_ignore_ascii_case(suffix))
+    .then(|| format!("{}{op}", account_prefix()))
+}
+
+pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
+    resolve_computer_use_alias(name).or_else(|| resolve_account_alias(name))
 }
 
 /// A double hyphen in a program is literal. A provider uses it to encode
@@ -165,6 +193,9 @@ pub(crate) fn exact_mcp_query(surface: SearchNames, query: &str, regex: bool) ->
     } else {
         term.to_owned()
     };
+    if name.starts_with(ACCOUNT_WIRE) {
+        return resolve_account_alias(&name);
+    }
     // At least one byte on each side of a possible separator. A server
     // prefix on its own is a keyword search. Names can begin with '_'.
     let (_, operation) = name.strip_prefix("mcp_")?.get(1..)?.split_once('_')?;
@@ -176,7 +207,7 @@ pub(crate) fn exact_mcp_query(surface: SearchNames, query: &str, regex: bool) ->
     }
     let canonical = crate::client::wire::from_api_tool_name(&name);
     (canonical != name
-        && crate::client::wire::to_api_tool_name(&canonical).eq_ignore_ascii_case(&name))
+        && crate::client::wire::encode_delimited_tool_name(&canonical).eq_ignore_ascii_case(&name))
     .then_some(canonical)
 }
 
@@ -195,12 +226,12 @@ pub(crate) fn computer_use_query(query: &str) -> bool {
 pub(crate) fn computer_use_search(query: &str, regex: bool) -> bool {
     let query = query.trim().to_ascii_lowercase();
     if !regex {
-        return computer_use_query(&query) || resolve_provider_alias(&query).is_some();
+        return computer_use_query(&query) || resolve_computer_use_alias(&query).is_some();
     }
     query
         .strip_prefix('^')
         .and_then(|q| q.strip_suffix('$'))
-        .and_then(|name| resolve_provider_alias(&name.replace(r"\-", "-")))
+        .and_then(|name| resolve_computer_use_alias(&name.replace(r"\-", "-")))
         .is_some()
 }
 
@@ -254,6 +285,115 @@ pub(crate) fn program_name(name: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::{qualified_plugin_server_name, split_qualified_plugin_server_name};
+
+    #[test]
+    fn account_mcp_tools_keep_their_connection_and_round_trip_on_the_wire() {
+        use crate::client::wire::{
+            encode_delimited_tool_name, from_api_tool_name, to_api_tool_name,
+        };
+        let mut names = std::collections::HashSet::new();
+        for (op, offered) in [
+            (
+                "aws-knowledge-work__aws___get_regional_availability",
+                "acct-mcp-aws--knowledge--work__aws___get_regional_availability",
+            ),
+            ("walk-open__whoami", "acct-mcp-walk--open__whoami"),
+            ("walk-token__whoami", "acct-mcp-walk--token__whoami"),
+            (
+                "walk-token-alt__whoami",
+                "acct-mcp-walk--token--alt__whoami",
+            ),
+            ("walk--token__whoami", "acct-mcp-walk----token__whoami"),
+            ("walk.token__whoami", "acct-mcp-walk-x00002E-token__whoami"),
+            (
+                "walk-x00002E-token__whoami",
+                "acct-mcp-walk--x00002E--token__whoami",
+            ),
+            ("_x00002E__a", "acct-mcp-_x00002E__a"),
+        ] {
+            let canonical =
+                format!("mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_{op}");
+            let legacy = encode_delimited_tool_name(&canonical);
+            assert!(legacy.len() > 64);
+            assert_eq!(to_api_tool_name(&canonical), offered);
+            assert!(offered.len() <= 64);
+            assert!(names.insert(offered));
+            assert_eq!(from_api_tool_name(offered), canonical);
+            assert_eq!(from_api_tool_name(&legacy), canonical);
+            assert_ne!(to_api_tool_name(offered), offered);
+            assert_eq!(from_api_tool_name(&to_api_tool_name(offered)), offered);
+            assert_eq!(super::program_name(&canonical), canonical.as_str());
+        }
+    }
+
+    #[test]
+    fn account_mcp_aliases_are_scoped_and_still_obey_provider_limits() {
+        use crate::client::wire::{to_api_tool_name, tool_name_exceeds_limit};
+        let full = format!("{}{}", super::account_prefix(), "x".repeat(55));
+        assert_eq!(to_api_tool_name(&full).len(), 64);
+        assert!(!tool_name_exceeds_limit(&full, 64));
+        assert!(tool_name_exceeds_limit(&format!("{full}x"), 64));
+        for name in [
+            "mcp_account_walk-open__whoami",
+            "mcp_plugin-25-codewhale-account-plugins-other_walk-open__whoami",
+            "mcp_plugin-24-codewhale-account-plugins-codewhale-plugins_walk-open__whoami",
+            "mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_",
+        ] {
+            assert!(super::provider_alias(name).is_none());
+        }
+        for name in [
+            "acct-mcp-",
+            "acct-mcp-walk-open__whoami",
+            "acct-mcp-.invalid",
+            "acct-mcp-invalid.op",
+            "acct-mcp-a-x00002D-b",
+            "acct-mcp-a-x00002F-b",
+            "acct-mcp-a-x00002E",
+            "acct-mcp-a b",
+        ] {
+            assert!(super::resolve_provider_alias(name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn account_mcp_search_preserves_runtime_names_and_the_computer_use_namespace() {
+        use super::{SearchNames, computer_use_search, exact_mcp_query};
+        let canonical = format!("{}walk-open__whoami", super::account_prefix());
+        for (query, regex) in [
+            ("acct-mcp-walk--open__whoami", false),
+            ("^acct-mcp-walk--open__whoami$", true),
+            (r"^acct\-mcp\-walk\-\-open__whoami$", true),
+        ] {
+            assert_eq!(
+                exact_mcp_query(SearchNames::Provider, query, regex).as_ref(),
+                Some(&canonical)
+            );
+            assert!(!computer_use_search(query, regex));
+            assert_eq!(
+                exact_mcp_query(SearchNames::Program, query, regex).as_ref(),
+                Some(&canonical)
+            );
+        }
+        let legacy = crate::client::wire::encode_delimited_tool_name(&canonical);
+        assert_eq!(
+            exact_mcp_query(SearchNames::Provider, &legacy, false).as_ref(),
+            Some(&canonical)
+        );
+        assert_eq!(
+            exact_mcp_query(SearchNames::Program, &legacy, false),
+            Some(legacy)
+        );
+        assert!(exact_mcp_query(SearchNames::Provider, "^acct-mcp-.*$", true).is_none());
+        assert!(
+            exact_mcp_query(
+                SearchNames::Provider,
+                r"^account\-mcp\-walk\-\-open__whoami$",
+                true
+            )
+            .is_none()
+        );
+        assert!(computer_use_search("computer_use-click", false));
+    }
 
     #[tokio::test]
     async fn computer_use_batch_instructions_use_the_offered_program_name() {

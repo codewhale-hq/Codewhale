@@ -766,7 +766,7 @@ fn semantic_boundary_matrix_has_four_deliberate_rhythm_levels() {
     );
     assert_eq!(
         spacer_rows_for_boundary(Turn, TranscriptSpacing::Spacious),
-        3
+        2
     );
     assert_eq!(
         spacer_rows_for_boundary(Activity, TranscriptSpacing::Compact),
@@ -774,7 +774,7 @@ fn semantic_boundary_matrix_has_four_deliberate_rhythm_levels() {
     );
     assert_eq!(
         spacer_rows_for_boundary(Activity, TranscriptSpacing::Spacious),
-        2
+        1
     );
     assert_eq!(
         spacer_rows_for_boundary(GroupedTool, TranscriptSpacing::Compact),
@@ -902,7 +902,7 @@ fn durable_work_starts_a_new_activity_rail_without_wasting_compact_rows() {
     );
     assert_eq!(
         spacer_rows_after_cell(&spacious, 1),
-        2,
+        1,
         "durable Work needs a semantic activity break outside compact density"
     );
 }
@@ -1050,7 +1050,7 @@ fn hidden_reasoning_keeps_visible_rhythm_without_phantom_tail_rows() {
 
     cache.ensure(&cells, &revisions, 80, hidden);
     let hidden_lines = plain_lines(&cache);
-    assert_eq!(spacer_rows_after_cell(&cache, 0), 3);
+    assert_eq!(spacer_rows_after_cell(&cache, 0), 2);
     assert!(
         hidden_lines.last().is_some_and(|line| !line.is_empty()),
         "hidden cells must not leave a trailing blank row: {hidden_lines:?}"
@@ -1123,7 +1123,7 @@ fn transcript_rhythm_is_width_and_reduced_motion_invariant() {
     // user | reasoning | answer | tool | work | answer | user.
     // Turn seams breathe widest; activity seams are the interior of one turn.
     let expected_compact = [1, 0, 0, 0, 0, 1, 0];
-    let expected_spacious = [3, 2, 2, 2, 2, 3, 0];
+    let expected_spacious = [2, 1, 1, 1, 1, 2, 0];
 
     for width in [40, 80, 100, 140] {
         for low_motion in [false, true] {
@@ -1186,7 +1186,7 @@ fn streaming_state_transitions_do_not_move_neighbor_boundaries() {
 
     cache.ensure(&cells, &revisions, 80, options);
     let first = boundary_rows(&cache);
-    assert_eq!(first, [3, 2, 3]);
+    assert_eq!(first, [2, 1, 2]);
 
     cells[1] = assistant_cell("I inspected the candidate.", true);
     revisions[1] += 1;

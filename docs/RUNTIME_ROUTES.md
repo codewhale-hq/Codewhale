@@ -94,6 +94,7 @@ registration index.
 | POST | `/v1/automations/{id}/resume` |
 | POST | `/v1/automations/{id}/run` |
 | GET | `/v1/automations/{id}/runs` |
+| POST | `/v1/automations/{id}/runs/{run_id}/settle` |
 | GET | `/v1/automations/missed` |
 | GET | `/v1/changes` |
 | GET | `/v1/child-outcomes` |
@@ -181,6 +182,8 @@ registration index.
 | GET | `/v1/references` |
 | GET | `/v1/remote` |
 | POST | `/v1/remote/connect` |
+| GET | `/v1/roles` |
+| DELETE / GET / PUT | `/v1/roles/{id}` |
 | GET | `/v1/runtime/info` |
 | GET / POST / PUT | `/v1/sessions` |
 | DELETE / GET / PATCH | `/v1/sessions/{id}` |
@@ -309,4 +312,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 289 distinct literal paths in this table.
+The source contains 292 distinct literal paths in this table.

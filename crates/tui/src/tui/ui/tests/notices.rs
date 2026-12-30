@@ -645,6 +645,52 @@ async fn command_results_reach_the_conversation_as_the_right_kind() {
     }
 }
 
+#[tokio::test]
+async fn slash_compact_leaves_only_the_completed_receipt() {
+    let mut backend = ColorCompatBackend::new(
+        std::io::stdout(),
+        codewhale_palette::ColorDepth::Monochrome,
+        codewhale_palette::PaletteMode::Dark,
+    );
+    backend.set_terminal_size(ratatui::layout::Size::new(80, 24));
+    let mut terminal = Terminal::new(backend).unwrap();
+    for (input, focus) in [("/compact", None), ("/compact tides", Some("tides"))] {
+        let mut app = create_test_app();
+        let mut engine = mock_engine_handle();
+        let mut config = configure_manual_compaction_test_route(&mut app);
+        let before = app.history.len();
+        let result = commands::execute_with_config(input, &mut app, &config);
+        apply_command_result(
+            &mut terminal,
+            &mut app,
+            &mut engine.handle,
+            &mut config,
+            result,
+        )
+        .await
+        .unwrap();
+        let codewhale_engine::core::ops::Op::CompactContext { id, compaction, .. } =
+            engine.rx_op.try_recv().expect("compact request")
+        else {
+            panic!("expected a compact request");
+        };
+        assert_eq!(compaction.focus.as_deref(), focus);
+        apply_compaction_started(&mut app, id.clone(), false);
+        assert_eq!(app.history.len(), before);
+        apply_compaction_completed(
+            &mut app,
+            &id,
+            false,
+            "6 → 3 messages".into(),
+            Some(6),
+            Some(3),
+            Some("tide observations".into()),
+        );
+        assert_eq!(app.history.len(), before + 1);
+        assert_eq!(last_notice(&app).compaction_id(), Some(id.as_str()));
+    }
+}
+
 #[test]
 fn details_open_a_visible_tool_before_a_failure_notice() {
     let failure = |title: &str| HistoryCell::Notice(NoticeCell::new(NoticeKind::Error, title, ""));

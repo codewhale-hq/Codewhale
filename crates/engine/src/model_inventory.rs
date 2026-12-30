@@ -476,17 +476,6 @@ impl AutoRouterSetupIssue {
     }
 }
 
-/// Probability or confidence (0..=1) as basis points, so receipts and the
-/// inventory stay `Eq` and never re-render a float.
-#[must_use]
-pub fn probability_bp(value: f64) -> u16 {
-    if !value.is_finite() {
-        return 0;
-    }
-    // Bounded to 0..=10000 before the cast.
-    (value.clamp(0.0, 1.0) * 10_000.0).round() as u16
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInventory {
     pub active_provider: ProviderKind,
@@ -897,7 +886,8 @@ impl ModelInventory {
 
         let cross_provider_auto = config.auto_cross_provider();
         let router_timeout_secs = config.auto_router_timeout_secs();
-        let router_min_confidence_bp = probability_bp(config.auto_router_min_confidence());
+        let router_min_confidence_bp =
+            crate::client::system_one::probability_bp(config.auto_router_min_confidence());
 
         Ok(Self {
             active_provider,

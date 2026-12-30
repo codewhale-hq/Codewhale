@@ -176,6 +176,7 @@ fn tool_display_name(tool: &ToolCell) -> &str {
         ToolCell::PlanUpdate(_) => "update_plan",
         ToolCell::PatchSummary(_) => "apply_patch",
         ToolCell::Review(_) => "review",
+        ToolCell::TurnWork(_) => "turn_work",
     }
 }
 
@@ -324,7 +325,7 @@ pub fn tool_run_summary(run: &ToolRun, locale: Locale) -> String {
         );
         clauses.push(tr(locale, MessageId::ActivityDelegated).replace("{items}", &count));
     }
-    if activity.metadata > 0 || activity.other > 0 || clauses.is_empty() {
+    if clauses.is_empty() {
         clauses.push(tr(locale, MessageId::ActivityUpdatedMetadata).into_owned());
     }
     sentence_case_activity(clauses.join(&tr(locale, MessageId::ActivityClauseSeparator)))
@@ -339,7 +340,10 @@ fn with_activity_families(
     let mut families: Vec<String> = Vec::new();
     for family in &run.tool_families {
         let label = super::tool_display_label(family).replace('_', " ");
-        if activities.contains(&classify_tool_name_activity(family)) && !families.contains(&label) {
+        if label != "explore"
+            && activities.contains(&classify_tool_name_activity(family))
+            && !families.contains(&label)
+        {
             families.push(label);
         }
     }

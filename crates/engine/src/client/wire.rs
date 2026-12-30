@@ -323,7 +323,7 @@ pub fn to_api_tool_name(name: &str) -> String {
     crate::mcp::names::provider_alias(name).unwrap_or_else(|| encode_delimited_tool_name(name))
 }
 
-fn encode_delimited_tool_name(name: &str) -> String {
+pub(crate) fn encode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -339,7 +339,7 @@ fn encode_delimited_tool_name(name: &str) -> String {
     out
 }
 
-fn decode_delimited_tool_name(name: &str) -> String {
+pub(crate) fn decode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     let mut iter = name.chars().peekable();
     while let Some(ch) = iter.next() {

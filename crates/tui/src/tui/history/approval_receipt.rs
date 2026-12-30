@@ -2,7 +2,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use super::{ToolStatus, tool_glyph_color};
 use crate::tui::color_compat::ascii_safe_enabled;
+use crate::tui::widgets::tool_card::ToolFamily;
 use codewhale_palette as palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,28 +59,24 @@ impl ApprovalReceiptCell {
 
     pub(crate) fn render(&self, width: u16) -> Vec<Line<'static>> {
         let ascii = ascii_safe_enabled();
-        let leader = if ascii { "- " } else { "─ " };
-        let sep = if ascii { " - " } else { " · " };
-        let prefix = format!(
-            "{leader}{} {}{sep}",
-            self.outcome.glyph(ascii),
-            self.outcome.label()
-        );
-        let prefix_width = UnicodeWidthStr::width(prefix.as_str());
-        let budget = usize::from(width);
-        if budget <= prefix_width {
-            let truncated = codewhale_localization::truncate_to_width(&prefix, budget);
-            return vec![Line::from(Span::styled(
-                truncated,
-                Style::default().fg(palette::TEXT_MUTED),
-            ))];
-        }
-        let subject_budget = budget.saturating_sub(prefix_width);
+        let mark = format!("{} ", self.outcome.glyph(ascii));
+        let label = format!("{}  ", self.outcome.label());
+        let budget = usize::from(width).saturating_sub(mark.width());
+        let label = codewhale_localization::truncate_to_width(&label, budget);
         let visible_subject = codewhale_ratatui::visible_text(&self.subject, ascii);
-        let subject = codewhale_localization::truncate_to_width(&visible_subject, subject_budget);
+        let subject = codewhale_localization::truncate_to_width(
+            &visible_subject,
+            budget.saturating_sub(label.width()),
+        );
+        let ink = if self.outcome == ApprovalReceiptOutcome::Denied {
+            palette::STATUS_WARNING
+        } else {
+            tool_glyph_color(ToolStatus::Success, ToolFamily::Run)
+        };
         vec![Line::from(vec![
-            Span::styled(prefix, Style::default().fg(palette::TEXT_MUTED)),
-            Span::styled(subject, Style::default().fg(palette::TEXT_PRIMARY)),
+            Span::styled(mark, Style::default().fg(ink)),
+            Span::styled(label, Style::default().fg(palette::TEXT_SOFT)),
+            Span::styled(subject, Style::default().fg(palette::TEXT_MUTED)),
         ])]
     }
 }

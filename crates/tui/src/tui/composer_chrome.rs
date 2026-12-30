@@ -1,149 +1,129 @@
-//! Compatibility policy facade over the adopted kit composer plan.
-use crate::tui::app::ComposerDensity;
-use codewhale_ratatui::{NativeComposerDensity, native_composer_height};
-fn density(value: ComposerDensity) -> NativeComposerDensity {
-    match value {
-        ComposerDensity::Compact => NativeComposerDensity::Compact,
-        ComposerDensity::Comfortable => NativeComposerDensity::Comfortable,
-        ComposerDensity::Spacious => NativeComposerDensity::Spacious,
-    }
-}
-pub fn desired_height(
-    rows: usize,
-    menus: usize,
-    available: u16,
-    value: ComposerDensity,
-    panel: bool,
-) -> u16 {
-    native_composer_height(rows, menus, available, density(value), panel)
+use super::app::App;
+use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Water {
+    pub(super) shore: Rect,
+    pub(super) pool: Rect,
+    pub(super) text: Rect,
+    pub(super) foot: Option<Rect>,
 }
 
-pub(super) fn waterline_phase(app: &crate::tui::app::App) -> Option<std::time::Duration> {
-    (!app.launch.visible
-        && crate::tui::underwater::ambient_life_motion_enabled(app)
-        && crate::tui::underwater::ambient_motion_terminal_supported(app)
-        && app.viewport.ocean_caps.is_some_and(|caps| !caps.ascii)
-        && app
-            .viewport
-            .last_composer_area
-            .is_some_and(|area| area.width >= 4 && area.height >= 2))
-    .then(|| {
-        std::time::Duration::from_millis(
-            u64::try_from(app.ambient_clock_ms / 2).unwrap_or_default(),
-        )
-    })
+fn bare(app: &App) -> bool {
+    !super::widgets::composer_enclosure_enabled(app)
 }
 
-pub(super) fn paint_waterline(
-    area: ratatui::layout::Rect,
-    buf: &mut ratatui::buffer::Buffer,
-    theme: &codewhale_palette::UiTheme,
-    elapsed: std::time::Duration,
-) {
-    let area = area.intersection(buf.area);
-    if area.width < 4 || area.height < 2 {
-        return;
-    }
-    use codewhale_ratatui::{
-        color::{blend, mix_oklab},
-        ocean::ocean_volumetric_caustic,
+pub(super) fn water(app: &App, area: Rect) -> Water {
+    let foot = u16::from(area.height > 1 && area.width > 0);
+    let shore = if bare(app) || area.height < foot + 2 {
+        0
+    } else {
+        1 + app.shore.rows().min(area.height - foot - 2)
     };
-    let body = theme.composer_bg;
-    let crest = mix_oklab(body, theme.accent_secondary, 0.71);
-    let trough = mix_oklab(body, theme.accent_primary, 0.32);
-    let surface = mix_oklab(body, theme.accent_secondary, 0.18);
-    for x in area.left()..area.right() {
-        let cell = &mut buf[(x, area.top())];
-        if cell.fg == theme.border && matches!(cell.symbol(), "─" | "╭" | "╮") {
-            let light = ocean_volumetric_caustic(elapsed, x - area.left(), 0, area.width, 1);
-            cell.set_fg(blend(crest, trough, light))
-                .set_bg(blend(surface, body, light));
-        }
+    let pool = Rect {
+        y: area.y + shore,
+        height: area.height - shore,
+        ..area
+    };
+    let rest = pool.height - foot;
+    let air = u16::from(rest > 1 && app.shore.roomy() && !bare(app));
+    let inset = if area.width > 16 { 2 } else { 0 };
+    let inside = |y, height| Rect::new(area.x + inset, y, area.width - 2 * inset, height);
+    Water {
+        shore: Rect {
+            height: shore,
+            ..area
+        },
+        pool,
+        text: inside(pool.y, rest - air),
+        foot: (foot > 0).then(|| inside(pool.bottom() - 1, 1)),
     }
 }
 
-#[cfg(test)]
-pub use codewhale_ratatui::native_composer_top_padding as top_padding;
+pub(super) fn shore_over(shore: Rect, request: Rect, page: Rect) -> Rect {
+    let room = request.y.saturating_sub(page.y);
+    let height = if room >= shore.height + 4 {
+        shore.height
+    } else {
+        shore.height.min(2)
+    };
+    let height = if room >= height { height } else { 0 };
+    Rect {
+        y: request.y - height,
+        height,
+        ..shore
+    }
+}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub(super) fn foot_rest(app: &App, area: Rect) -> Option<Rect> {
+    let foot = foot(app, area)?;
+    let said = super::widgets::composer_permission_room(app, area).map_or(0, |room| {
+        (permission_words(app).width() as u16).min(room.width) + 2
+    });
+    let taken = said.min(foot.width);
+    let submit = super::widgets::active_composer_submit_rect(app, area);
+    let right = submit.map_or(foot.right() + 1, |rect| rect.x.saturating_sub(1));
+    let left = foot.x + taken;
+    (right > left + 8).then(|| Rect::new(left, foot.y, right - left, 1))
+}
 
-    #[test]
-    fn waterline_only_lights_the_native_neutral_outline() {
-        use codewhale_palette::UNDERWATER_UI_THEME as theme;
-        use ratatui::{buffer::Buffer, layout::Rect};
-        let area = Rect::new(3, 4, 106, 4);
-        let mut buf = Buffer::empty(area);
-        for x in area.left()..area.right() {
-            buf[(x, area.y)]
-                .set_symbol("─")
-                .set_fg(theme.border)
-                .set_bg(theme.composer_bg);
-        }
-        buf[(7, 4)].set_fg(theme.warning);
-        buf[(8, 4)].set_symbol("S");
-        buf[(9, 5)].set_symbol("─").set_fg(theme.border);
-        let before = buf.clone();
-        paint_waterline(area, &mut buf, &theme, std::time::Duration::ZERO);
-        let mut drifting = before.clone();
-        paint_waterline(
+pub(super) fn paints_water(app: &App) -> bool {
+    !bare(app)
+}
+
+pub(super) fn minimum_height(app: &App, height: u16) -> u16 {
+    let lines = if app.composer_density == super::app::ComposerDensity::Spacious {
+        2
+    } else {
+        1
+    };
+    let shore = if app.composer_border {
+        1 + app.shore.rows()
+    } else {
+        0
+    };
+    height.min(shore + lines + u16::from(app.shore.roomy()) + 1)
+}
+
+pub(super) fn foot(app: &App, area: Rect) -> Option<Rect> {
+    water(app, area).foot
+}
+
+pub(super) fn permission_words(app: &App) -> std::borrow::Cow<'static, str> {
+    match &app.cloud_thread {
+        Some(thread) => thread.header(app).1.into(),
+        None => super::underwater::dial_chip(app).0,
+    }
+}
+
+pub(super) fn permission_rect(app: &App, area: Rect) -> Option<Rect> {
+    let mut rect = super::widgets::composer_permission_room(app, area)?;
+    if app.cloud_thread.is_some() {
+        return None;
+    }
+    rect.width = rect.width.min(permission_words(app).width() as u16);
+    Some(rect)
+}
+
+pub(super) fn permission_visible(app: &App) -> bool {
+    app.viewport
+        .last_composer_area
+        .is_some_and(|area| foot(app, area).is_some())
+}
+
+pub(super) fn register_permission(app: &mut App, area: Rect) {
+    use super::tideline::{
+        InspectDetail, InteractionAction, InteractionFocus, InteractionTarget, InteractionTargetId,
+    };
+    app.viewport
+        .interaction_targets
+        .register(InteractionTarget {
+            id: InteractionTargetId::PERMISSIONS,
             area,
-            &mut drifting,
-            &theme,
-            std::time::Duration::from_millis(750),
-        );
-        assert_ne!(drifting, buf);
-        for x in area.left()..area.right() {
-            assert_eq!(drifting[(x, 4)].symbol(), before[(x, 4)].symbol());
-        }
-        for pos in [(7, 4), (8, 4), (9, 5)] {
-            assert_eq!(buf[pos], before[pos]);
-            assert_eq!(drifting[pos], before[pos]);
-        }
-        assert_ne!(buf[(3, 4)].fg, before[(3, 4)].fg);
-        assert_ne!(buf[(3, 4)].fg, buf[(21, 4)].fg);
-    }
-
-    #[test]
-    fn short_composer_respects_density_and_keeps_padding_below_the_caret() {
-        for (density, height) in [
-            (ComposerDensity::Compact, 2),
-            (ComposerDensity::Comfortable, 3),
-            (ComposerDensity::Spacious, 4),
-        ] {
-            assert_eq!(desired_height(1, 0, 8, density, false), height);
-        }
-        assert_eq!(
-            top_padding(1, 2),
-            0,
-            "one spare row belongs below the input"
-        );
-        assert_eq!(top_padding(1, 3), 1);
-    }
-
-    #[test]
-    fn compact_height_sheds_border_before_content() {
-        // Only two rows available: keep a border + one content row.
-        let height = desired_height(1, 0, 2, ComposerDensity::Comfortable, false);
-        assert_eq!(height, 2);
-    }
-
-    #[test]
-    fn content_growth_expands_past_the_density_cap_up_to_available_room() {
-        // Six content rows + border fits under the Comfortable cap of 9.
-        let height = desired_height(6, 0, 12, ComposerDensity::Comfortable, false);
-        assert_eq!(height, 7, "typed content must grow the composer: {height}");
-
-        let comfortable = desired_height(20, 0, 30, ComposerDensity::Comfortable, false);
-        assert_eq!(comfortable, 21, "Comfortable grows past its cap of 9");
-        let spacious = desired_height(20, 0, 30, ComposerDensity::Spacious, false);
-        assert_eq!(spacious, 21, "Spacious grows past its cap of 12");
-    }
-
-    #[test]
-    fn spacious_panel_reserves_input_padding_and_both_borders() {
-        let height = desired_height(1, 0, 12, ComposerDensity::Spacious, true);
-        assert_eq!(height, 5, "panel = 2 borders + 3 input rows, got {height}");
-    }
+            focus: InteractionFocus::Direct,
+            keyboard_action: Some(InteractionAction::OpenPermissions),
+            mouse_action: Some(InteractionAction::OpenPermissions),
+            inspect_detail: InspectDetail::Permissions,
+        });
 }

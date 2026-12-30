@@ -19742,21 +19742,6 @@ fn build_subagent_checkpoint(
     }
 }
 
-async fn checkpoint_subagent_progress(
-    runtime: &SubAgentRuntime,
-    agent_id: &str,
-    reason: impl Into<String>,
-    messages: &[Message],
-    steps_taken: u32,
-    continuable: bool,
-) -> SubAgentCheckpoint {
-    let checkpoint =
-        build_subagent_checkpoint(agent_id, reason, messages, steps_taken, continuable);
-    let mut manager = runtime.manager.write().await;
-    manager.update_checkpoint(agent_id, checkpoint.clone());
-    checkpoint
-}
-
 /// Render a checkpoint's message tail as readable prose for re-seeding a
 /// resumed session. Text and tool blocks are shown; images and internal
 /// thinking blocks are summarized/omitted (thinking was already consumed by

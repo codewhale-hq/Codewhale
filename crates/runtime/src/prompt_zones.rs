@@ -225,36 +225,65 @@ impl AppendLog {
     /// mutation for prefix-cache stability — it extends the byte sequence
     /// without disturbing earlier turns.
     pub fn push(&mut self, message: Message) {
-        Arc::make_mut(&mut self.messages).push(message);
+        self.append(std::iter::once(message));
     }
 
     /// Append multiple messages in one operation (fewer cache-line
     /// invalidations than repeated `push`).
     pub fn push_batch(&mut self, batch: Vec<Message>) {
-        Arc::make_mut(&mut self.messages).extend(batch);
+        self.append(batch.into_iter());
+    }
+
+    fn append(&mut self, batch: impl ExactSizeIterator<Item = Message>) {
+        if batch.len() == 0 {
+            return;
+        }
+        if Arc::strong_count(&self.messages) == 1 {
+            Arc::make_mut(&mut self.messages).extend(batch);
+        } else {
+            let mut messages = Vec::with_capacity(self.messages.len() + batch.len());
+            messages.extend_from_slice(&self.messages);
+            messages.extend(batch);
+            self.messages = Arc::new(messages);
+        }
     }
 
     /// Truncate to keep only the first `new_len` messages.
     /// Discards newer messages (and their prefix-cache contribution)
     /// from the tail.
     pub fn truncate_to(&mut self, new_len: usize) {
-        Arc::make_mut(&mut self.messages).truncate(new_len);
+        if new_len >= self.messages.len() {
+            return;
+        }
+        if let Some(messages) = Arc::get_mut(&mut self.messages) {
+            messages.truncate(new_len);
+        } else {
+            self.messages = Arc::new(self.messages[..new_len].to_vec());
+        }
     }
 
     /// Remove `count` messages from the front (oldest first).
     /// Cache-destroying: drops the prefix that earlier turns share.
     pub fn trim_front(&mut self, count: usize) {
-        let messages = Arc::make_mut(&mut self.messages);
-        if count >= messages.len() {
-            messages.clear();
-        } else {
+        if count == 0 {
+            return;
+        }
+        if count >= self.messages.len() {
+            self.clear();
+        } else if let Some(messages) = Arc::get_mut(&mut self.messages) {
             messages.drain(0..count);
+        } else {
+            self.messages = Arc::new(self.messages[count..].to_vec());
         }
     }
 
     /// Remove all messages. Resets cache state completely.
     pub fn clear(&mut self) {
-        Arc::make_mut(&mut self.messages).clear();
+        if let Some(messages) = Arc::get_mut(&mut self.messages) {
+            messages.clear();
+        } else {
+            self.messages = Arc::new(Vec::new());
+        }
     }
 
     /// Return a mutable reference to the last message, if any.
@@ -445,6 +474,24 @@ mod tests {
     }
 
     // ── AppendLog ────────────────────────────────────────────────
+
+    #[test]
+    fn held_history_survives_trimming_and_no_op_edits_do_not_detach() {
+        let mut log = AppendLog::from_messages(vec![
+            make_message("user", "first"),
+            make_message("assistant", "last"),
+        ]);
+        let snapshot = log.snapshot();
+        log.trim_front(0);
+        log.truncate_to(2);
+        log.push_batch(Vec::new());
+        assert!(Arc::ptr_eq(&snapshot, &log.snapshot()));
+        log.trim_front(1);
+        assert_eq!(log[0], snapshot[1]);
+        log.clear();
+        assert!(log.is_empty());
+        assert_eq!(snapshot.len(), 2);
+    }
 
     #[test]
     fn append_log_snapshot_shares_and_mutation_detaches() {

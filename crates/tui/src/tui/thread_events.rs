@@ -60,7 +60,6 @@ pub(crate) struct ThreadView {
     cards: HashMap<String, Card>,
     settled: HashSet<String>,
     turn: Option<String>,
-    length: usize,
     opened: usize,
     unannounced: bool,
     pub stopping: bool,
@@ -72,10 +71,9 @@ fn text(value: &Value) -> &str {
 }
 
 impl ThreadView {
-    pub(crate) fn new(computer: String, length: usize) -> Self {
+    pub(crate) fn new(computer: String) -> Self {
         Self {
             computer,
-            length,
             ..Self::default()
         }
     }
@@ -365,7 +363,7 @@ impl ThreadView {
             Body::Failure => failure_cell(content),
         };
         let index = row.index;
-        let index = self.place(app, index, cell);
+        let index = Self::place(app, index, cell);
         if let Some(row) = self.rows.get_mut(id) {
             row.index = index;
         }
@@ -416,7 +414,7 @@ impl ThreadView {
         };
         let content = self.card_text(app, card, outcome);
         let index = card.index;
-        let index = self.place(app, index, HistoryCell::System { content });
+        let index = Self::place(app, index, HistoryCell::System { content });
         if let Some(card) = self.cards.get_mut(id) {
             card.index = index;
         }
@@ -476,58 +474,22 @@ impl ThreadView {
             self.draw_row(app, &id, false);
         }
         if let Some(error) = record["error"].as_str().filter(|error| !error.is_empty()) {
-            self.place(app, None, failure_cell(error.to_string()));
+            Self::place(app, None, failure_cell(error.to_string()));
         }
         for row in self.rows.values_mut().filter(|row| row.turn == turn) {
             row.text = String::new();
         }
     }
 
-    fn place(&mut self, app: &mut App, index: Option<usize>, cell: HistoryCell) -> Option<usize> {
-        let had = index.is_some();
-        let before = app.history.len();
-        let shifted = self.follow_folds(before);
-        let index = index.and_then(|index| shift(index, shifted));
-        if had {
-            let index = index?;
+    fn place(app: &mut App, index: Option<usize>, cell: HistoryCell) -> Option<usize> {
+        if let Some(index) = index {
             *app.history.get_mut(index)? = cell;
             app.bump_history_cell(index);
-            app.needs_redraw = true;
             return Some(index);
         }
         app.add_message(cell);
-        app.needs_redraw = true;
-        let after = app.history.len();
-        self.length = before + 1;
-        self.follow_folds(after);
-        after.checked_sub(1)
+        app.history.len().checked_sub(1)
     }
-
-    fn follow_folds(&mut self, now: usize) -> usize {
-        let mut shifted = 0;
-        while now + shifted < self.length {
-            shifted += App::HISTORY_FOLD_BATCH - 1;
-        }
-        self.length = now;
-        if shifted > 0 {
-            for index in self
-                .rows
-                .values_mut()
-                .map(|row| &mut row.index)
-                .chain(self.cards.values_mut().map(|card| &mut card.index))
-            {
-                *index = index.and_then(|index| shift(index, shifted));
-            }
-        }
-        shifted
-    }
-}
-
-fn shift(index: usize, by: usize) -> Option<usize> {
-    if by == 0 {
-        return Some(index);
-    }
-    index.checked_sub(by).filter(|index| *index > 0)
 }
 
 fn input_id(payload: &Value) -> &str {
@@ -652,6 +614,9 @@ fn mark(cell: &mut HistoryCell, status: ToolStatus) {
         ToolCell::Mcp(cell) => cell.status = status,
         ToolCell::WebSearch(cell) => cell.status = status,
         ToolCell::Generic(cell) => cell.status = status,
-        ToolCell::PlanUpdate(_) | ToolCell::ViewImage(_) | ToolCell::DataDisplay(_) => {}
+        ToolCell::PlanUpdate(_)
+        | ToolCell::ViewImage(_)
+        | ToolCell::DataDisplay(_)
+        | ToolCell::TurnWork(_) => {}
     }
 }

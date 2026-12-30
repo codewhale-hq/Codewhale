@@ -13,10 +13,14 @@ quiet motion, and a little life in the water.
 
 </details>
 
-**One component or a whole workspace.** The original eight-panel workbar,
-composer, sessions, settings, approvals and results share the same native
-colors and backgrounds. All 16 TUI themes, fish, jellyfish, spinners and whale
-actions are included. Your app owns the state and clock.
+**One component or a whole workspace.** The movable edge bar (`Bar`, `DockIcon`,
+`BarTooltip`) with all nine workbar panels as live icons, clickable tables
+(`Table`, `Crumbs`, `Shelf`) of models by maker and provider, a message box
+(`MessageBox`), provider logos (`Logo`, `PictureShelf`), underwater
+light (`Sea`, `LightField`, `Glass`, `Tide`), plus the native composer, sessions,
+settings, approvals and all 18 TUI themes (including `Deep` and `Shallows`) are
+included. Try the interactive sea demo with `cargo run --example sea -- --kitty`.
+Your app owns the state and clock.
 
 [Components](#explore-the-components) · [Terminal view guide](VIEWS.md) ·
 [Design](DESIGN.md) · [Quality](QUALITY.md) · [Benchmarks](BENCHMARKS.md)

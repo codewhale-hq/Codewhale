@@ -305,7 +305,7 @@ fn workbar_rows_sit_under_the_status_row_one_per_workflow() {
     // No progress card sits between the transcript and the composer, and the
     // transcript carries no run rows.
     let composer = app.viewport.last_composer_area.expect("composer area");
-    let status = usize::from(composer.y + composer.height);
+    let status = usize::from(composer.bottom()) - 1;
     assert!(
         rows[status].contains("Esc to interrupt") && !rows[status].contains("to manage"),
         "the status row teaches Esc first and one key at a time: {:?}",
@@ -390,28 +390,21 @@ fn composer_rows_stay_pinned_across_turn_state_transitions() {
             .last_composer_area
             .expect("idle frame records the composer area");
 
-        // The info line is the screen's last row and owns the route; the
-        // posture row (merged footer) sits directly above it and carries the
-        // phase verb plus cost, never the route. Nothing paints above the
-        // stage (SHELL-DESIGN-20260901 §2.0).
         let (_, model) = idle.effective_route_identity_display();
-        let info_row = idle_rows.last().expect("info row");
-        assert!(
-            info_row.contains(model.as_str()),
-            "{width}x{height} info line lost the route {model:?}: {info_row:?}"
-        );
-        assert!(
-            !info_row.contains("CODEWHALE"),
-            "{width}x{height} info line carries no wordmark: {info_row:?}"
-        );
-        let footer_row = &idle_rows[idle_rows.len() - 2];
-        assert!(
-            !footer_row.contains(model.as_str()),
-            "{width}x{height} footer duplicated the route: {footer_row:?}"
-        );
+        let assert_route = |rows: &[String]| {
+            assert_eq!(
+                rows.join("\n").matches(model.as_str()).count(),
+                1,
+                "{width}x{height}: {rows:#?}"
+            );
+            assert!(
+                rows[0].contains(model.as_str()),
+                "{width}x{height}: {:?}",
+                rows[0]
+            );
+        };
+        assert_route(&idle_rows);
 
-        // A live turn: the composer keeps its exact rows, the info line keeps
-        // the route, and the posture row carries the phase verb.
         let mut working = frame_app();
         working.is_loading = true;
         working.turn_started_at = Some(std::time::Instant::now());
@@ -421,13 +414,7 @@ fn composer_rows_stay_pinned_across_turn_state_transitions() {
             Some(composer),
             "{width}x{height}: sending a prompt displaced the composer"
         );
-        assert!(
-            working_rows
-                .last()
-                .expect("info row")
-                .contains(model.as_str()),
-            "{width}x{height}: sending a prompt dropped the route from the info line"
-        );
+        assert_route(&working_rows);
         let working_footer = &working_rows[working_rows.len() - 2];
         assert!(
             !working_footer.contains(model.as_str()),
@@ -447,14 +434,7 @@ fn composer_rows_stay_pinned_across_turn_state_transitions() {
             Some(composer),
             "{width}x{height}: completion displaced the composer"
         );
-        assert!(
-            done_rows.last().expect("info row").contains(model.as_str()),
-            "{width}x{height}: completion dropped the route from the info line"
-        );
-        assert!(
-            !done_rows[done_rows.len() - 2].contains(model.as_str()),
-            "{width}x{height}: completion leaked the route into the footer"
-        );
+        assert_route(&done_rows);
     }
 }
 
@@ -492,11 +472,9 @@ fn cjk_composer_cursor_and_mouse_geometry_agree_in_compact_and_wide_frames() {
             .expect("render records composer area");
         let submit = crate::tui::widgets::active_composer_submit_rect(&app, composer)
             .expect("enclosed composer exposes submit geometry");
-        assert_eq!(
-            text_area.right(),
-            submit.x.saturating_sub(1),
-            "{width}x{height}: frame must retain one blank cell before submit"
-        );
+        assert_eq!(text_area.right(), submit.right());
+        assert_eq!(composer.bottom() - 1, submit.y, "submit sits in the foot");
+        assert!(text_area.bottom() <= submit.y);
         assert_eq!(
             first_cursor.0,
             text_area.x + 6,
@@ -2226,11 +2204,11 @@ fn bottom_prompts_keep_transcript_tail_visible_through_resize_and_navigation() {
                 .collect();
             assert!(above_prompt.contains("TRANSCRIPT_TAIL_VISIBLE"));
         }
-        let covered_top = app.viewport.last_prompt_area.unwrap().y;
+        let covered = app.viewport.last_transcript_area.unwrap().bottom();
         app.view_stack.pop();
         let surface = render_test_app(&mut app, &config, 141, 38);
         assert!(app.viewport.last_prompt_area.is_none());
-        assert!(app.viewport.last_transcript_area.unwrap().bottom() > covered_top);
+        assert!(app.viewport.last_transcript_area.unwrap().bottom() > covered);
         assert!(surface.contains("TRANSCRIPT_TAIL_VISIBLE"));
     }
 }
@@ -2247,7 +2225,8 @@ fn user_input_wheel_routes_by_painted_sheet_and_preserves_side_surface_ownership
             .viewport
             .last_prompt_area
             .expect("painted question sheet");
-        assert_eq!(Some(sheet), app.view_stack.top_occupied_region(area));
+        let content = crate::tui::work_surface::modal_room(&app, area);
+        assert_eq!(Some(sheet), app.view_stack.top_occupied_region(content));
 
         // The visible sheet outranks any work surface painted beneath it.
         app.work_surface.last_area = Some(area);
@@ -2273,15 +2252,16 @@ fn user_input_wheel_routes_by_painted_sheet_and_preserves_side_surface_ownership
         );
         assert_eq!(app.view_stack.top_kind(), Some(ModalKind::UserInput));
 
-        if sheet.y > 0 {
-            app.work_surface.last_area = Some(Rect::new(0, 0, width / 2, sheet.y));
+        if sheet.y > content.y {
+            app.work_surface.last_area =
+                Some(Rect::new(0, content.y, width / 2, sheet.y - content.y));
             for (column, expected) in [(1, 0), (width - 1, -3)] {
                 handle_mouse_event(
                     &mut app,
                     MouseEvent {
                         kind: MouseEventKind::ScrollUp,
                         column,
-                        row: 0,
+                        row: content.y,
                         modifiers: KeyModifiers::NONE,
                     },
                     Instant::now(),
@@ -2298,6 +2278,10 @@ fn closing_work_inspector_pager_clears_opened_row_owner() {
     app.todos.try_lock().expect("To-do state").add(
         "Inspect me".to_string(),
         codewhale_engine::tools::todo::TodoStatus::InProgress,
+    );
+    crate::tui::work_surface::select_dock_panel(
+        &mut app,
+        crate::tui::work_surface::RailPanel::Tasks,
     );
     let _ = render_underwater_test_app(&mut app, 100, 32);
     let _ = crate::tui::work_surface::handle_key(
@@ -4672,7 +4656,7 @@ fn selection_to_text_copies_rendered_transcript_block() {
     });
 
     let selected = selection_to_text(&app).expect("selection text");
-    assert!(selected.contains("Note copy system"), "{selected:?}");
+    assert!(selected.contains("copy system"), "{selected:?}");
     assert!(selected.contains("copy user"), "{selected:?}");
     // Calm keeps settled reasoning behind its disclosure. Copying the
     // collapsed transcript must not reveal a body the reader cannot see.
@@ -4685,7 +4669,7 @@ fn selection_to_text_copies_rendered_transcript_block() {
         !selected.contains("Ctrl+O"),
         "detail affordance leaked into the selection: {selected:?}"
     );
-    assert!(selected.contains("run done · cargo check"), "{selected:?}");
+    assert!(selected.contains("Run  cargo check"), "{selected:?}");
     assert!(selected.contains("copy assistant"), "{selected:?}");
     // #1163: tool-card middle lines are rendered with a `│ ` left rail
     // glyph, but that decoration must not leak into copied text. Assert
@@ -5874,7 +5858,7 @@ fn multiline_draft_down_at_last_line_scrolls_transcript() {
 }
 
 #[test]
-fn composer_mouse_first_visible_character_maps_to_zero_after_prompt_gutter() {
+fn composer_mouse_first_visible_character_maps_to_zero_without_a_prompt() {
     let mut app = create_test_app();
     app.input = "abcdef".to_string();
     app.cursor_position = app.input.chars().count();
@@ -5884,8 +5868,6 @@ fn composer_mouse_first_visible_character_maps_to_zero_after_prompt_gutter() {
         width: 12,
         height: 4,
     });
-    // Border-aware inner rect. The shared composer geometry reserves x=10..12
-    // for the persistent prompt and places the first visible character at 12.
     app.viewport.last_composer_content = Some(Rect {
         x: 10,
         y: 11,
@@ -5899,7 +5881,7 @@ fn composer_mouse_first_visible_character_maps_to_zero_after_prompt_gutter() {
         &mut app,
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: 12,
+            column: 10,
             row: 11,
             modifiers: KeyModifiers::NONE,
         },
@@ -5917,7 +5899,7 @@ fn composer_mouse_first_visible_character_maps_to_zero_after_prompt_gutter() {
         &mut app,
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: 13,
+            column: 11,
             row: 11,
             modifiers: KeyModifiers::NONE,
         },
@@ -6802,10 +6784,13 @@ fn mcp_problems_are_announced_once_per_session_and_never_pinned_in_the_footer() 
         "MCP · {}: slack · failed: supabase · /mcp",
         crate::tui::session_boot::mcp_auth_required_state_label(codewhale_localization::Locale::En)
     );
+    app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
+    let narrow = render_underwater_test_app(&mut app, 60, 30);
+    assert!(narrow.contains("/mcp"), "{narrow}");
+    assert!(!narrow.contains("slack · failed"), "{narrow}");
+    let wide = render_underwater_test_app(&mut app, 120, 30);
+    assert!(wide.contains(&expected), "{wide}");
     assert_eq!(announcements, vec![expected]);
-    let rendered_80 = render_underwater_test_app(&mut app, 80, 30);
-    assert!(rendered_80.contains("/mcp"), "{rendered_80}");
-    assert!(!rendered_80.contains("slack · failed"), "{rendered_80}");
     app.status_toasts.clear();
     for generation in 2..=5 {
         super::event_loop::apply_mcp_session_boot_event(
@@ -6830,9 +6815,6 @@ fn mcp_problems_are_announced_once_per_session_and_never_pinned_in_the_footer() 
 
 #[test]
 fn bottom_placement_draws_the_work_strip_under_the_composer() {
-    // Round 3 (2026-09-01): the bar's information lives under the composer.
-    // `top` keeps the strip above the transcript; `bottom` (the default)
-    // moves the same strip below the composer and above the footer.
     for (placement, below) in [
         (crate::tui::work_surface::WorkSurfacePlacement::Bottom, true),
         (crate::tui::work_surface::WorkSurfacePlacement::Top, false),
@@ -6842,6 +6824,10 @@ fn bottom_placement_draws_the_work_strip_under_the_composer() {
         app.onboarding = OnboardingState::None;
         app.work_surface.placement = placement;
         app.goal.objective = Some("ship the release".to_string());
+        crate::tui::work_surface::select_dock_panel(
+            &mut app,
+            crate::tui::work_surface::RailPanel::Tasks,
+        );
         let config = Config::default();
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("test terminal");
         terminal
@@ -6852,7 +6838,7 @@ fn bottom_placement_draws_the_work_strip_under_the_composer() {
         let strip = app
             .work_surface
             .last_area
-            .expect("a live goal draws a strip in every strip placement");
+            .expect("an explicit choice opens the body on either edge");
         let composer = app
             .viewport
             .last_composer_area
@@ -6921,6 +6907,11 @@ fn wide_underwater_canvas_carries_the_ocean_to_both_terminal_edges() {
     app.ui_theme = codewhale_palette::UNDERWATER_UI_THEME;
     app.onboarding_workspace_trust_gate = false;
     app.onboarding = OnboardingState::None;
+    app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
+        depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+        ascii: false,
+        appearance: codewhale_ratatui::detect::Appearance::Dark,
+    });
     let surface_bg = app.ui_theme.surface_bg;
     let config = Config::default();
     let mut terminal = Terminal::new(TestBackend::new(200, 32)).expect("wide test terminal");
@@ -7639,9 +7630,9 @@ fn raw_paste_beginning_with_space_preserves_payload_over_reasoning_action() {
 
 #[test]
 fn paste_safety_window_keeps_the_submit_cue_steady_while_routing_waits() {
-    // #6397: the `[↵]` chip follows the time-independent draft predicate,
-    // so an open paste-burst window (re-extended on every fast keystroke)
-    // must not flip it to `[·]`. Enter routing still waits on the window.
+    // #6397: the send key follows the time-independent draft predicate, so an
+    // open paste-burst window (re-extended on every fast keystroke) must not
+    // hide it. Enter routing still waits on the window.
     let mut app = create_test_app();
     app.use_paste_burst_detection = true;
     app.insert_str("/mcp");
@@ -7650,8 +7641,7 @@ fn paste_safety_window_keeps_the_submit_cue_steady_while_routing_waits() {
     assert!(!app.composer_enter_would_submit(true, Instant::now()));
     assert!(app.composer_draft_is_submittable());
     let waiting = render_underwater_test_app(&mut app, 80, 24);
-    assert!(waiting.contains("[↵]"), "{waiting}");
-    assert!(!waiting.contains("[·]"), "{waiting}");
+    assert!(waiting.contains('↵'), "{waiting}");
     app.needs_redraw = false;
     assert!(flush_paste_burst_before_composer(
         &mut app,
@@ -7660,7 +7650,7 @@ fn paste_safety_window_keeps_the_submit_cue_steady_while_routing_waits() {
     assert!(app.needs_redraw);
     assert!(app.composer_enter_would_submit(true, Instant::now()));
     let ready = render_underwater_test_app(&mut app, 80, 24);
-    assert!(ready.contains("[↵]"), "{ready}");
+    assert!(ready.contains('↵'), "{ready}");
     assert_eq!(app.input, "/mcp");
     assert_eq!(
         app.paste_burst_next_flush_delay_if_enabled(now + Duration::from_millis(121)),
@@ -7787,11 +7777,16 @@ fn empty_shell_keeps_model_identity_without_session_metrics() {
             !body.contains("context 0%"),
             "empty metrics must stay quiet: {body}"
         );
-        assert!(
-            app.viewport
-                .last_infoline_hitboxes
-                .iter()
-                .any(|hitbox| hitbox.id == crate::tui::infoline::InfoSegmentId::Model)
+        let model_targets: Vec<_> = app
+            .viewport
+            .interaction_targets
+            .iter()
+            .filter(|target| target.id == crate::tui::tideline::InteractionTargetId::HEADER_MODEL)
+            .collect();
+        assert_eq!(model_targets.len(), 1, "{width}x{height}: {body}");
+        assert_eq!(
+            model_targets[0].mouse_action,
+            Some(crate::tui::tideline::InteractionAction::OpenModelPicker)
         );
     }
 }
@@ -7907,8 +7902,14 @@ fn active_streaming_reasoning_keeps_its_visible_owner_across_a_delta() {
             .join("\n"),
     );
     let rendered_epoch = app.transcript_identity_epoch;
-    let _ = render_underwater_test_app(&mut app, 60, 16);
-    assert_eq!(reasoning_hint_cells(&app), vec![1]);
+    let surface = render_underwater_test_app(&mut app, 60, 16);
+    assert!(surface.contains("Thinking"), "{surface}");
+    assert!(!surface.contains("active line"), "{surface}");
+    assert_eq!(
+        reasoning_hint_cells(&app),
+        Vec::<usize>::new(),
+        "live thinking is named over the message box, not twice"
+    );
 
     crate::tui::streaming_thinking::append(&mut app, entry, "\nnew delta before redraw");
     let rendered_version = app.history_version;
@@ -7932,8 +7933,16 @@ fn interrupted_active_reasoning_remains_actionable_after_flush() {
             .join("\n"),
     );
     let surface = render_underwater_test_app(&mut app, 60, 16);
-    assert_eq!(reasoning_hint_cells(&app), vec![0]);
-    assert!(surface.contains("Space:expand"));
+    assert!(surface.contains("Thinking"), "{surface}");
+    assert!(!surface.contains("interrupted line"), "{surface}");
+    for open in [TranscriptFold::Expanded, TranscriptFold::Collapsed] {
+        assert!(
+            handle_transcript_space(&mut app),
+            "Space both opens and closes"
+        );
+        assert_eq!(app.cell_folds.get(&0), Some(&open));
+        let _ = render_underwater_test_app(&mut app, 60, 16);
+    }
     let epoch = app.transcript_identity_epoch;
     app.finalize_active_cell_as_interrupted();
     assert!(app.active_cell.is_none());
@@ -7963,12 +7972,12 @@ fn pending_scroll_retargets_reasoning_in_the_same_frame() {
 
     // Now force a real viewport boundary and prove the fixture's geometry.
     app.viewport.transcript_scroll = TranscriptScroll::to_bottom();
-    let _ = render_underwater_test_app(&mut app, 60, 5);
+    let _ = render_underwater_test_app(&mut app, 60, 4);
     assert_eq!(app.viewport.last_transcript_visible, 1);
     assert!(app.viewport.last_transcript_top > 0);
     assert_eq!(reasoning_hint_cells(&app), vec![1]);
     app.viewport.pending_scroll_delta = -1_000_000;
-    let surface = render_underwater_test_app(&mut app, 60, 5);
+    let surface = render_underwater_test_app(&mut app, 60, 4);
     assert_eq!(app.viewport.last_transcript_top, 0);
     assert_eq!(reasoning_hint_cells(&app), vec![0]);
     assert!(surface.contains("Space:expand"), "{surface}");
@@ -7986,7 +7995,7 @@ fn visible_older_reasoning_owns_space_over_a_newer_offscreen_tool() {
     let mut app = create_test_app();
     app.history = vec![long_reasoning("visible", false), running_exec_cell()];
     app.resync_history_revisions();
-    let _ = render_underwater_test_app(&mut app, 60, 5);
+    let _ = render_underwater_test_app(&mut app, 60, 4);
     assert_eq!(app.viewport.last_transcript_visible, 1);
     assert_eq!(
         app.transcript_action_owner().map(|owner| owner.cell_index),
@@ -7996,7 +8005,7 @@ fn visible_older_reasoning_owns_space_over_a_newer_offscreen_tool() {
     // The settled calm header owns Space when the newer tool is genuinely
     // outside the viewport. A 60x8 frame now fits both compact cells.
     app.viewport.transcript_scroll = TranscriptScroll::at_line(0);
-    let surface = render_underwater_test_app(&mut app, 60, 5);
+    let surface = render_underwater_test_app(&mut app, 60, 4);
     assert_eq!(app.viewport.last_transcript_top, 0);
     assert!(first_line_for_cell(&app, 1) >= app.viewport.last_transcript_visible);
     assert_eq!(reasoning_hint_cells(&app), vec![0]);
@@ -8340,7 +8349,8 @@ async fn session_denied_cache_auto_deny_explains_the_cached_rejection() {
 
     let rendered = render_underwater_test_app(&mut app, 40, 12);
     assert!(rendered.contains("Auto-denied"), "{rendered:?}");
-    assert!(rendered.contains("Send a new message"), "{rendered:?}");
+    let words = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Send a new message"), "{rendered:?}");
 }
 
 #[tokio::test]
@@ -13909,8 +13919,9 @@ fn closed_engine_mailbox_reports_manual_compaction_unavailable() {
 }
 
 #[test]
-fn automatic_compaction_stays_quiet_until_a_real_failure() {
+fn automatic_compaction_leaves_one_receipt_without_a_toast() {
     let mut app = create_test_app();
+    let first = app.history.len();
 
     apply_compaction_started(&mut app, "compact-new".to_string(), true);
     assert!(app.is_compacting);
@@ -13933,6 +13944,7 @@ fn automatic_compaction_stays_quiet_until_a_real_failure() {
     );
     assert!(app.is_compacting, "stale id must not clear newer activity");
     assert!(app.visible_notice_text().is_none());
+    assert_eq!(app.history.len(), first);
 
     apply_compaction_completed(
         &mut app,
@@ -13952,6 +13964,22 @@ fn automatic_compaction_stays_quiet_until_a_real_failure() {
             .as_ref()
             .is_some_and(|receipt| receipt.auto)
     );
+    assert_eq!(app.history.len(), first + 1);
+    assert!(app.cell_has_detail_target(first));
+    assert!(open_focused_cell_pager(&mut app));
+    assert!(pop_pager_body(&mut app).contains("126 → 12 messages"));
+    app.report_engine_status("Auto-compaction complete: 126 → 12 messages".to_string());
+    assert!(app.status_toasts.is_empty());
+    apply_compaction_completed(
+        &mut app,
+        "compact-new",
+        true,
+        "replayed".into(),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(app.history.len(), first + 1);
     let cells_before = app.history.len();
     apply_compaction_failed(
         &mut app,
@@ -13969,6 +13997,99 @@ fn automatic_compaction_stays_quiet_until_a_real_failure() {
     assert!(app.sticky_status.is_none());
     assert!(app.status_toasts.is_empty());
     assert!(app.visible_notice_text().is_none());
+}
+
+#[test]
+fn compaction_receipts_open_the_checkpoint_retained_at_each_pass() {
+    use crate::tui::app::ToolCollapseMode;
+
+    let mut app = create_test_app();
+    app.add_message(HistoryCell::User {
+        content: "keep this".into(),
+    });
+    let first = app.history.len();
+    app.tool_collapse_threshold = 2;
+    app.tool_collapse_mode = ToolCollapseMode::Compact;
+    let mut active = ActiveCell::new();
+    active.push_untracked(running_exec_cell());
+    active.push_untracked(running_exec_cell());
+    app.active_cell = Some(active);
+    let receipt = app.virtual_cell_count();
+    apply_compaction_completed(
+        &mut app,
+        "auto",
+        true,
+        "first receipt".into(),
+        Some(20),
+        Some(5),
+        Some("first checkpoint".into()),
+    );
+    assert_eq!(app.history.len(), first);
+    assert!(
+        app.turn_fold_projection()
+            .turn_containing(receipt)
+            .is_none()
+    );
+    assert!(open_details_pager_for_cell(&mut app, receipt));
+    assert_eq!(
+        pop_pager_body(&mut app),
+        "first checkpoint\n\nfirst receipt"
+    );
+    app.flush_active_cell();
+    assert!(matches!(app.history[first], HistoryCell::Tool(_)));
+    assert!(matches!(app.history[receipt], HistoryCell::Notice(_)));
+
+    apply_compaction_started(&mut app, "manual".into(), false);
+    apply_compaction_completed(
+        &mut app,
+        "manual",
+        false,
+        "second receipt".into(),
+        Some(12),
+        Some(6),
+        Some("second checkpoint".into()),
+    );
+    assert!(app.status_toasts.is_empty());
+    assert!(open_focused_cell_pager(&mut app));
+    assert_eq!(
+        pop_pager_body(&mut app),
+        "second checkpoint\n\nsecond receipt"
+    );
+    app.collapsed_cell_map = vec![first, receipt, receipt + 1];
+    assert!(open_folded_row(&mut app, 1, 0));
+    assert_eq!(
+        pop_pager_body(&mut app),
+        "first checkpoint\n\nfirst receipt"
+    );
+}
+
+#[test]
+fn compaction_receipt_click_opens_prune_details_in_expanded_mode() {
+    let mut app = create_test_app();
+    app.tool_collapse_mode = crate::tui::app::ToolCollapseMode::Expanded;
+    let index = app.history.len();
+    let kept = "prune-only; last round kept: 3 messages (1 tool result)";
+    apply_compaction_completed(&mut app, "prune", true, kept.into(), Some(6), Some(3), None);
+    app.viewport.transcript_cache.ensure(
+        &app.history,
+        &app.history_revisions,
+        80,
+        app.transcript_render_options(),
+    );
+    app.viewport.last_transcript_area = Some(Rect::new(0, 2, 80, 24));
+    app.viewport.last_transcript_visible = 24;
+    app.viewport.last_transcript_total = app.viewport.transcript_cache.total_lines();
+    let row = 2 + first_line_for_cell(&app, index) as u16;
+    let click = |row| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 4,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    handle_mouse_event(&mut app, click(row), Instant::now());
+    assert_eq!(pop_pager_body(&mut app), kept);
+    handle_mouse_event(&mut app, click(row + 2), Instant::now());
+    assert!(app.view_stack.is_empty());
 }
 
 #[test]
@@ -17892,10 +18013,8 @@ fn ctrl_alt_4_selects_pinned_rail_panel_without_switching_modes() {
         app.work_surface.panel,
         crate::tui::work_surface::RailPanel::Files
     );
-    assert_eq!(
-        app.visible_notice_text().as_deref(),
-        Some("Workbar panel: files")
-    );
+    assert!(app.work_surface.explicit_view);
+    assert!(app.visible_notice_text().is_none());
 }
 
 #[test]
@@ -18180,11 +18299,11 @@ fn ctrl_alt_0_turns_rail_off() {
         app.work_surface.placement,
         crate::tui::work_surface::WorkSurfacePlacement::Off
     );
-    assert_eq!(app.visible_notice_text().as_deref(), Some("Workbar is off"));
+    assert!(app.visible_notice_text().unwrap().contains("/workbar top"));
 }
 
 #[test]
-fn ctrl_alt_0_restores_bottom_rail_when_already_off() {
+fn ctrl_alt_0_restores_top_bar_when_already_off() {
     let mut app = create_test_app();
     app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Off;
 
@@ -18192,12 +18311,9 @@ fn ctrl_alt_0_restores_bottom_rail_when_already_off() {
 
     assert_eq!(
         app.work_surface.placement,
-        crate::tui::work_surface::WorkSurfacePlacement::Bottom
+        crate::tui::work_surface::WorkSurfacePlacement::Top
     );
-    assert_eq!(
-        app.visible_notice_text().as_deref(),
-        Some("Workbar: bottom placement")
-    );
+    assert!(app.visible_notice_text().is_none());
 }
 
 #[test]
@@ -25029,7 +25145,7 @@ fn completed_exec_tool_result_still_renders_run_done() {
 
     assert_eq!(exec.status, ToolStatus::Success);
     let text = rendered_text(&exec.lines_with_motion(100, true));
-    assert!(text.contains("run done"), "{text}");
+    assert!(text.contains("✓ Run"), "{text}");
     assert!(!text.contains("loaded, not run"), "{text}");
 }
 
@@ -25116,8 +25232,8 @@ fn hydrated_exec_tool_result_renders_retry_required_not_run_done() {
 
     assert_eq!(exec.status, ToolStatus::Hydrated);
     let text = rendered_text(&exec.lines_with_motion(120, true));
-    assert!(text.contains("run loaded, not run"), "{text}");
-    assert!(!text.contains("run done"), "{text}");
+    assert!(text.contains("cargo test · loaded, not run"), "{text}");
+    assert!(!text.contains("done"), "{text}");
 }
 
 #[test]
@@ -25154,8 +25270,8 @@ fn hydrated_tool_with_validation_body_still_uses_hydrated_status() {
 
     assert_eq!(generic.status, ToolStatus::Hydrated);
     let text = rendered_text(&HistoryCell::Tool(ToolCell::Generic(generic.clone())).lines(120));
-    assert!(text.contains("tool loaded, not run"), "{text}");
-    assert!(!text.contains("tool done"), "{text}");
+    assert!(text.contains("· loaded, not run"), "{text}");
+    assert!(!text.contains("done"), "{text}");
 }
 
 #[test]
@@ -25190,7 +25306,7 @@ fn failed_tool_result_with_hydration_metadata_stays_failed() {
 
     assert_eq!(generic.status, ToolStatus::Failed);
     let text = rendered_text(&HistoryCell::Tool(ToolCell::Generic(generic.clone())).lines(120));
-    assert!(text.contains("tool failed"), "{text}");
+    assert!(text.contains("deferred_tool · failed"), "{text}");
     assert!(!text.contains("loaded, not run"), "{text}");
 }
 
@@ -32161,10 +32277,6 @@ fn checklist_write_renders_dedicated_card() {
         "header must include completed/total: {joined}"
     );
     assert!(
-        joined.contains("33%"),
-        "header must include percent: {joined}"
-    );
-    assert!(
         joined.contains("Plan it out"),
         "items must render content: {joined}"
     );
@@ -32383,7 +32495,7 @@ fn composer_arrow_down_at_last_line_preserves_multiline_draft() {
 
 // A long single-line prompt spans several visual rows; Up/Down must step
 // between them instead of recalling history (which reads as deletion). Inner
-// composer width 22 -> text width 20 after the prompt gutter, so a 45-char
+// composer text width is 20, so a 45-char
 // unbroken line wraps to visual rows [0..20), [20..40), [40..45).
 #[test]
 fn composer_arrow_up_in_wrapped_line_moves_cursor_not_history() {
@@ -32392,7 +32504,7 @@ fn composer_arrow_up_in_wrapped_line_moves_cursor_not_history() {
     app.input = "a".repeat(45);
     app.cursor_position = 45;
     app.input_history.push("previous prompt".to_string());
-    app.viewport.last_composer_content = Some(Rect::new(0, 0, 22, 5));
+    app.viewport.last_composer_content = Some(Rect::new(0, 0, 20, 5));
 
     assert!(handle_composer_history_arrow(
         &mut app,
@@ -32413,7 +32525,7 @@ fn composer_arrow_down_in_wrapped_line_moves_cursor_not_history() {
     app.input = "a".repeat(45);
     app.cursor_position = 25;
     app.input_history.push("previous prompt".to_string());
-    app.viewport.last_composer_content = Some(Rect::new(0, 0, 22, 5));
+    app.viewport.last_composer_content = Some(Rect::new(0, 0, 20, 5));
 
     assert!(handle_composer_history_arrow(
         &mut app,
@@ -32434,7 +32546,7 @@ fn composer_arrow_up_on_first_visual_row_still_recalls_history() {
     app.input = "a".repeat(45);
     app.cursor_position = 5;
     app.input_history.push("previous prompt".to_string());
-    app.viewport.last_composer_content = Some(Rect::new(0, 0, 22, 5));
+    app.viewport.last_composer_content = Some(Rect::new(0, 0, 20, 5));
 
     assert!(handle_composer_history_arrow(
         &mut app,
@@ -32453,7 +32565,7 @@ fn composer_arrow_down_on_last_visual_row_preserves_wrapped_draft() {
     app.input = "a".repeat(45);
     app.cursor_position = 45;
     app.input_history.push("previous prompt".to_string());
-    app.viewport.last_composer_content = Some(Rect::new(0, 0, 22, 5));
+    app.viewport.last_composer_content = Some(Rect::new(0, 0, 20, 5));
 
     assert!(handle_composer_history_arrow(
         &mut app,
@@ -32492,7 +32604,7 @@ fn composer_arrows_scroll_wrapped_line_navigates_not_scrolls() {
     app.composer_arrows_scroll = true;
     app.input = "a".repeat(45);
     app.cursor_position = 45;
-    app.viewport.last_composer_content = Some(Rect::new(0, 0, 22, 5));
+    app.viewport.last_composer_content = Some(Rect::new(0, 0, 20, 5));
 
     assert!(handle_composer_history_arrow(
         &mut app,
@@ -34772,12 +34884,6 @@ fn backtrack_depths_ignore_answer_cells() {
     );
 }
 
-/// The idle BlueWhale needs 16 transcript rows. Everything above the
-/// transcript is paid out of those rows, so a rail strip that reserves a
-/// fixed band evicts the whale on exactly the terminal sizes the release
-/// evidence is captured at. These tests pin the operator-visible threshold at
-/// 80 columns; the row-by-row arithmetic lives in `ui::rail_row_budget`.
-///
 /// The module is named `work_surface` on purpose. The rail regression these
 /// tests exist to catch shipped anyway because the work-surface change was
 /// verified with `cargo test -- work_surface::`, which matches only
@@ -34786,589 +34892,282 @@ fn backtrack_depths_ignore_answer_cells() {
 mod work_surface {
     use super::*;
     use crate::tui::ui::{rail_min_chat_width, rail_row_budget};
-    use crate::tui::underwater::AMBIENT_MIN_CHAT_WIDTH;
+    use crate::tui::underwater::{AMBIENT_MIN_CHAT_WIDTH, empty_state_mark_visible};
     use crate::tui::widgets::should_render_empty_state;
-    use crate::tui::work_surface::{RailPanel, WorkSurfacePlacement};
+    use crate::tui::work_surface::{self as bar, RailPanel, WorkSurfacePlacement};
+    use codewhale_engine::tools::subagent::SubAgentStatus;
 
-    /// The lowest readable Top strip: enough room for the divider and the
-    /// compact goal / to-do / Agent projection.
+    const AGENT_MARK: &str = "railprobe";
     const TOP_HEIGHT_MIN: u16 = codewhale_runtime::settings::WORK_SURFACE_TOP_HEIGHT_MIN;
 
-    fn idle_rail_app(panel: RailPanel) -> App {
+    fn idle_rail_app() -> App {
         let mut app = create_test_app();
         app.ui_locale = codewhale_localization::Locale::En;
-        // Pin the chrome the budget charges for: `App::new` reads the developer's
-        // real settings.toml, and a host with `composer_border = false` would
-        // shift every threshold below by a row.
+        app.launch.visible = false;
+        app.onboarding_needs_api_key = false;
+        app.redaction_gate = false;
         app.composer_border = true;
         app.composer_density = crate::tui::app::ComposerDensity::Comfortable;
-        // Same reason, and it bites harder: `work_surface_top_height` is
-        // user-settable over 5..=16 and drag-resizing the divider persists it. A
-        // developer whose settings.toml carries a short strip asks for a short
-        // strip and gets one, at a *lower* row threshold than the default 8 — so
-        // leaving this unpinned makes the thresholds below depend on whoever runs
-        // the suite. Pin the shipped default.
         app.work_surface.top_height = 8;
+        app.work_surface.side_width = 34;
         app.work_surface.placement = WorkSurfacePlacement::Top;
-        app.work_surface.panel = panel;
+        app.work_surface.panel = RailPanel::Tasks;
+        app.work_surface.explicit_view = false;
         app
     }
 
-    /// The nickname the seeded sub-agent renders under. A marker the test owns,
-    /// rather than chrome the shell might stop drawing.
-    const AGENT_MARK: &str = "railprobe";
-
-    /// A rail app whose panel actually has something to show.
-    ///
-    /// Since `4206ebd2c` an empty Top panel collapses to zero rows — "an empty
-    /// panel is not a panel" — so an idle `Agents` (or `Pinned`) panel measures
-    /// 0 at every terminal size. A *yield* rule is only observable when there
-    /// are rows to yield, so these tests seat real content first; without it
-    /// every assertion below would be about a strip that was never going to
-    /// exist.
-    ///
-    /// `Agents` is the panel that can hold content without ending the idle
-    /// session: `should_render_empty_state` looks at history, todos, goal and
-    /// background tasks, and a cached sub-agent is in none of them. A `Pinned`
-    /// panel with content needs a goal or a checklist, either of which puts the
-    /// session to work and takes the ocean away — which is the other half of
-    /// what is being measured here.
-    fn busy_rail_app(panel: RailPanel) -> App {
-        let mut app = idle_rail_app(panel);
-        let mut agent = make_subagent(
-            "agent_rail_probe",
-            codewhale_engine::tools::subagent::SubAgentStatus::Running,
-        );
+    fn start_fleet(app: &mut App) {
+        let mut agent = make_subagent("agent_rail_probe", SubAgentStatus::Running);
         agent.nickname = Some(AGENT_MARK.to_string());
         app.subagent_cache.push(agent);
-        // A fan-out, not a single worker: the yield tests need the panel's
-        // natural height (heading + rows + divider) to sit above the
-        // TOP_HEIGHT_MIN clamp, or "the strip yielded rows" becomes
-        // unobservable now that the Agents panel row projection is more
-        // compact than the old line list.
-        app.subagent_cache.push(make_subagent(
+        for id in [
             "agent_rail_probe_b",
-            codewhale_engine::tools::subagent::SubAgentStatus::Running,
-        ));
-        app.subagent_cache.push(make_subagent(
             "agent_rail_probe_c",
-            codewhale_engine::tools::subagent::SubAgentStatus::Running,
-        ));
-        app.subagent_cache.push(make_subagent(
             "agent_rail_probe_d",
-            codewhale_engine::tools::subagent::SubAgentStatus::Running,
-        ));
-        assert!(
-            should_render_empty_state(&app),
-            "the Agents fixture must leave the session idle — the ocean it is \
-             measured against only draws in the empty state"
-        );
-        app
+        ] {
+            app.subagent_cache
+                .push(make_subagent(id, SubAgentStatus::Running));
+        }
+        assert!(should_render_empty_state(app));
     }
 
-    /// Whether the ambient ocean actually got its floor this frame, measured
-    /// from the empty state's transcript area. The hand-drawn idle whale that
-    /// used to be the on-screen evidence here was deleted per the 2026-08-29
-    /// founder directive; the whale drew exactly when this predicate held, so
-    /// `empty_state_mark_visible` over the recorded transcript area is the
-    /// same visibility, asserted without the deleted art.
-    fn idle_ocean_visible(app: &App) -> bool {
-        app.viewport
-            .last_transcript_area
-            .is_some_and(crate::tui::underwater::empty_state_mark_visible)
-    }
-
-    /// The strip height for this frame, measured the way the shell measures it:
-    /// the idle predicate, then the budget, then `height()` — the same three
-    /// calls, in the same order, that `ui::render` makes.
-    ///
-    /// This replaces the old `rendered.contains(panel.title())` probe, which is
-    /// no longer capable of reporting a strip at all: `4206ebd2c` made the only
-    /// Top title an active goal, so panel chrome ("Agents", "Pinned") is
-    /// deliberately never painted there. Worse than under-reporting, the probe
-    /// *passed* every `!contains(title)` assertion for free, so the negative
-    /// half of the yield rule had quietly stopped testing anything.
-    /// `a_strip_that_measures_nonzero_is_a_strip_that_paints` keeps this
-    /// number honest against what the frame actually contains, and
-    /// `top_placement_never_paints_panel_chrome_as_a_title` is the guard that
-    /// fails if Top starts painting titles again.
-    fn strip_height(app: &mut App, width: u16, rows: u16) -> u16 {
-        let idle_empty = should_render_empty_state(app);
-        let budget = rail_row_budget(app, width, rows, idle_empty);
-        crate::tui::work_surface::height(app, width, rows, budget)
-    }
-
-    /// The rows the panel asks for when nothing constrains it: auto-fitted
-    /// content plus the divider. Derived rather than hard-coded, so adding a
-    /// column or a line to the Agents panel moves the yardstick instead of
-    /// breaking the yield rule that is measured against it.
-    fn natural_strip_rows(panel: RailPanel) -> u16 {
-        let mut app = busy_rail_app(panel);
-        strip_height(&mut app, 80, 48)
+    fn panel_rows(screen: &str, area: Rect) -> impl Iterator<Item = &str> {
+        screen
+            .lines()
+            .skip(usize::from(area.y))
+            .take(usize::from(area.height))
     }
 
     #[test]
-    fn rail_strip_yields_its_rows_so_the_idle_ocean_survives_at_24_rows() {
-        let panel = RailPanel::Agents;
-        let natural = natural_strip_rows(panel);
-        assert!(
-            natural > TOP_HEIGHT_MIN,
-            "the fixture must want more rows than the floor, or 'the strip \
-             yielded rows' is unobservable (natural={natural})"
-        );
+    fn fleet_activity_preserves_the_closed_bar_until_the_user_cycles() {
+        for (width, rows) in [(80, 24), (100, 32), (140, 40)] {
+            let mut app = idle_rail_app();
+            render_underwater_test_app(&mut app, width, rows);
+            let resting = app.viewport.last_transcript_area.expect("transcript");
+            start_fleet(&mut app);
+            let closed = render_underwater_test_app(&mut app, width, rows);
+            assert!(bar::bar_visible(&app), "{closed}");
+            assert_eq!(app.viewport.last_transcript_area, Some(resting));
+            assert!(app.work_surface.last_area.is_none());
+            assert!(!app.work_surface.focused && !app.work_surface.explicit_view);
 
-        // Below the threshold the rail hands rows back to the water: it renders
-        // shorter than it wants, or not at all, and the ocean keeps its floor.
-        // 24 rows is the release-evidence size the rail regression took the
-        // ambient ocean away from.
-        for rows in [22_u16, 23, 24, 25] {
-            let mut app = busy_rail_app(panel);
-            let budget = rail_row_budget(&app, 80, rows, true);
-            let strip = strip_height(&mut app, 80, rows);
+            bar::cycle_view(&mut app, true);
+            let open = render_underwater_test_app(&mut app, width, rows);
+            assert_eq!(app.work_surface.panel, RailPanel::Agents);
+            assert!(app.work_surface.focused && app.work_surface.explicit_view);
+            let body = app.work_surface.last_area.expect("open Fleet");
+            let chat = app.viewport.last_transcript_area.expect("transcript");
             assert!(
-                strip < natural,
-                "at 80x{rows} the {panel:?} strip took its full {natural} rows \
-                 instead of yielding; decorative water outranks a panel nobody \
-                 is watching"
+                chat.height < resting.height && body.bottom() <= chat.y,
+                "{open}"
             );
             assert!(
-                strip <= budget,
-                "at 80x{rows} the {panel:?} strip took {strip} rows out of a \
-                 {budget}-row budget — those rows belong to the transcript"
+                panel_rows(&open, body).any(|row| row.contains(AGENT_MARK)),
+                "{open}"
             );
-            // A surface below the readable floor is not a compact rail; it is
-            // a divider plus hidden work. Yield to zero instead.
-            assert!(
-                strip == 0 || strip >= TOP_HEIGHT_MIN,
-                "at 80x{rows} the strip is {strip} row(s): a divider with no \
-                 panel under it. Yield to zero or keep a content row."
-            );
-            let rendered = render_underwater_test_app(&mut app, 80, rows);
-            assert!(
-                idle_ocean_visible(&app),
-                "the ambient ocean floor must survive at 80x{rows}: decorative \
-                 water outranks a panel nobody is watching\n{rendered}"
-            );
+            assert!(app.work_surface.total_rows >= 4);
+
+            assert!(bar::handle_key(&mut app, KeyCode::Esc.into()).is_some());
+            app.subagent_cache
+                .push(make_subagent("late_probe", SubAgentStatus::Running));
+            let after = render_underwater_test_app(&mut app, width, rows);
+            assert_eq!(app.viewport.last_transcript_area, Some(resting), "{after}");
+            assert!(!app.work_surface.focused && !app.work_surface.explicit_view);
+            assert!(app.work_surface.last_area.is_none());
+            assert_eq!(app.work_surface.total_rows, 0);
+            let click = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: body.x,
+                row: body.y,
+                modifiers: KeyModifiers::NONE,
+            };
+            assert!(!bar::handle_mouse(&mut app, click).consumed, "{after}");
         }
+    }
 
-        // At and above the threshold the rows are genuinely spare, so the rail
-        // takes its full auto-fit height over an intact 16-row ocean. The
-        // Tideline shell charges one row less than the classic shell did
-        // (one-row info line, merged footer instead of two standing bands), so
-        // the threshold sits one row lower again.
-        for rows in [29_u16, 30, 32] {
-            let mut app = busy_rail_app(panel);
-            let strip = strip_height(&mut app, 80, rows);
+    #[test]
+    fn closed_fleet_keeps_the_idle_ocean_at_every_size_that_had_room() {
+        let mut quiet = idle_rail_app();
+        let mut busy = idle_rail_app();
+        start_fleet(&mut busy);
+        let mut earned = false;
+        for rows in 16..=40 {
+            render_underwater_test_app(&mut quiet, 80, rows);
+            let screen = render_underwater_test_app(&mut busy, 80, rows);
+            let chat = busy.viewport.last_transcript_area.expect("transcript");
             assert_eq!(
-                strip, natural,
-                "the {panel:?} strip must render at its full height once the \
-                 transcript can spare the rows at 80x{rows}"
+                Some(chat),
+                quiet.viewport.last_transcript_area,
+                "80x{rows}\n{screen}"
             );
-            let rendered = render_underwater_test_app(&mut app, 80, rows);
-            assert!(
-                idle_ocean_visible(&app),
-                "the ambient ocean floor must still be earned at 80x{rows}\n{rendered}"
-            );
-            assert!(
-                rendered.contains(AGENT_MARK),
-                "the strip measures {strip} rows at 80x{rows} but the agent it \
-                 is made of is not on screen\n{rendered}"
-            );
+            assert!(busy.work_surface.last_area.is_none());
+            let visible = empty_state_mark_visible(chat);
+            assert!(visible || !earned, "80x{rows}\n{screen}");
+            earned |= visible;
         }
-
-        // 22 rows seats the ocean floor exactly: the idle shell keeps model
-        // identity visible (model 1 + footer 1 + composer 4 + ambient 16).
-        // 21 rows
-        // cannot seat the ocean at any strip height. That is pre-rail
-        // behavior and the yield rule must not pretend otherwise.
-        let mut app = busy_rail_app(panel);
-        assert_eq!(
-            strip_height(&mut app, 80, 22),
-            0,
-            "80x22 seats the ocean floor but has no spare rows for a strip"
-        );
-        let rendered = render_underwater_test_app(&mut app, 80, 22);
-        assert!(
-            idle_ocean_visible(&app),
-            "80x22 is exactly the ocean floor under the idle shell:\n{rendered}"
-        );
-        let mut app = busy_rail_app(panel);
-        assert_eq!(
-            strip_height(&mut app, 80, 21),
-            0,
-            "80x21 has no spare rows for a strip at all"
-        );
-        let rendered = render_underwater_test_app(&mut app, 80, 21);
-        assert!(
-            !idle_ocean_visible(&app),
-            "80x21 has no room for the ocean even with no strip at all\n{rendered}"
-        );
+        assert!(earned);
     }
 
     #[test]
-    fn the_rail_never_costs_the_ocean_a_single_terminal_size() {
-        // The whole point of the row budget, stated directly and swept rather
-        // than sampled: turning the rail on must not remove the whale from any
-        // size it would have had with the rail off. This is what the old
-        // "the strip must be absent at 22..=25" assertion was reaching for —
-        // that framing only worked while the strip was a fixed four-row band,
-        // and it now under-tests (four hand-picked sizes) and over-constrains
-        // (a readable strip that costs the water nothing is fine).
-        //
-        // A rail that never renders costs the ocean nothing either, so pin that
-        // there is a strip to compare against before comparing.
-        let mut probe = busy_rail_app(RailPanel::Agents);
-        assert!(
-            strip_height(&mut probe, 80, 40) > 0,
-            "no strip renders at 80x40, so 'the rail costs the ocean nothing' is \
-             a statement about nothing"
-        );
-
-        for rows in 18_u16..=40 {
-            let mut with_rail = busy_rail_app(RailPanel::Agents);
-            let _ = render_underwater_test_app(&mut with_rail, 80, rows);
-            let with = idle_ocean_visible(&with_rail);
-
-            let mut without_rail = busy_rail_app(RailPanel::Agents);
-            without_rail.work_surface.placement = WorkSurfacePlacement::Off;
-            let _ = render_underwater_test_app(&mut without_rail, 80, rows);
-            let without = idle_ocean_visible(&without_rail);
-
-            assert_eq!(
-                with, without,
-                "at 80x{rows} the rail changed whether the ocean draws \
-                 (rail on: {with}, rail off: {without}) — the strip is spending \
-                 rows the transcript needed"
-            );
-        }
-    }
-
-    #[test]
-    fn rail_strip_and_idle_ocean_never_thrash_across_a_resize() {
-        // A threshold that is not monotonic in terminal height reads as flicker:
-        // drag a terminal edge and the strip blinks in and out. Growing the
-        // terminal may only ever *add* chrome, never take it away, and the same
-        // size must always produce the same answer.
+    fn explicit_body_grows_monotonically_and_restores_its_size_after_resize() {
         for panel in [RailPanel::Tasks, RailPanel::Agents, RailPanel::Context] {
-            for idle_empty in [true, false] {
-                let mut previous_strip = 0_u16;
-                for rows in 8_u16..=48 {
-                    // Content, not an empty fixture: an empty Pinned or Agents
-                    // panel collapses to 0 at every size, and a sweep of zeros
-                    // is monotone for a reason that has nothing to do with the
-                    // budget. `height()` takes `idle_empty` through the budget
-                    // argument, so seeding work here does not disturb the sweep.
-                    let mut app = busy_rail_app(panel);
-                    app.todos.try_lock().expect("todos lock").add(
-                        "rail-checklist-item".to_string(),
-                        codewhale_engine::tools::todo::TodoStatus::InProgress,
-                    );
-                    let budget = rail_row_budget(&app, 80, rows, idle_empty);
-                    let strip = crate::tui::work_surface::height(&mut app, 80, rows, budget);
-                    let again = crate::tui::work_surface::height(&mut app, 80, rows, budget);
-                    assert_eq!(
-                        strip, again,
-                        "{panel:?} at 80x{rows} (idle={idle_empty}) must be a pure \
-                         function of this frame, not of the last one"
-                    );
-                    assert!(
-                        strip >= previous_strip,
-                        "{panel:?} strip shrank from {previous_strip} to {strip} when the \
-                         terminal grew to {rows} rows (idle={idle_empty}); a strip that \
-                         blinks on resize is worse than the eviction bug"
-                    );
-                    previous_strip = strip;
-                }
-                assert!(
-                    previous_strip > 0,
-                    "{panel:?} (idle={idle_empty}) measured 0 across the whole \
-                     8..=48 sweep — the fixture has no content and the \
-                     monotonicity check is vacuous"
-                );
-            }
-        }
-
-        // The ocean floor is monotone too: once the ocean is earned, growing
-        // the terminal never takes it back.
-        let mut seen_ocean = false;
-        for rows in 16_u16..=34 {
-            let mut app = busy_rail_app(RailPanel::Agents);
-            let rendered = render_underwater_test_app(&mut app, 80, rows);
-            let ocean = idle_ocean_visible(&app);
-            assert!(
-                ocean || !seen_ocean,
-                "the ambient ocean floor disappeared again at 80x{rows} after being earned at a \
-                 smaller size\n{rendered}"
-            );
-            seen_ocean |= ocean;
-        }
-        assert!(
-            seen_ocean,
-            "the sweep never earned the ambient ocean at all"
-        );
-    }
-
-    #[test]
-    fn rail_strip_and_ocean_swap_at_the_ambient_width() {
-        // The width gate is a real trade and this test exists so it stays a
-        // decision rather than drifting into an accident.
-        //
-        // `rail_row_budget` charges the ambient floor only when the mark can
-        // actually draw, which needs AMBIENT_MIN_CHAT_WIDTH columns. So on a
-        // terminal tall enough to be interesting but narrower than that floor,
-        // the rail keeps its rows; widening past the floor hands them to the
-        // water. Unlike the height axis — where the same rule would make the
-        // strip vanish as you drag the very axis it is measured in — this fires
-        // on a deliberate horizontal resize with a visible payoff.
-        let panel = RailPanel::Agents;
-        let width_floor = AMBIENT_MIN_CHAT_WIDTH;
-        let rows = 24_u16;
-
-        let mut app = busy_rail_app(panel);
-        let narrow_strip = strip_height(&mut app, width_floor - 1, rows);
-
-        let mut app = busy_rail_app(panel);
-        let wide_strip = strip_height(&mut app, width_floor, rows);
-
-        assert!(
-            narrow_strip > wide_strip,
-            "below {width_floor} columns the ambient mark cannot draw, so the rail should \
-             keep its rows ({narrow_strip}) and yield them at the floor ({wide_strip}); if \
-             these are equal the width gate has stopped doing anything"
-        );
-
-        // And the payoff is real: the rows the rail gave up become water.
-        let mut app = busy_rail_app(panel);
-        let rendered = render_underwater_test_app(&mut app, width_floor, rows);
-        assert!(
-            idle_ocean_visible(&app),
-            "yielding the strip at {width_floor}x{rows} must actually buy the ocean\n{rendered}"
-        );
-    }
-
-    #[test]
-    fn side_rail_yields_the_columns_the_idle_ocean_needs() {
-        // The width axis carried the same defect: a side rail reserves at least
-        // 26 columns while `split_chat` only ever protected a 40-column
-        // transcript, well under the ocean's 60-column floor.
-        let idle_floor = rail_min_chat_width(true);
-        let right = WorkSurfacePlacement::Right;
-
-        // A populated panel for the same reason as the row tests: `split_chat`
-        // reserves no columns at all for an empty panel, so an idle fixture
-        // would report "no rail" for a reason unrelated to the ocean's floor.
-        let mut app = busy_rail_app(RailPanel::Agents);
-        app.work_surface.placement = right;
-        let area = ratatui::layout::Rect::new(0, 0, 80, 40);
-        let (chat, rail) = crate::tui::work_surface::split_chat(&mut app, area, idle_floor);
-        assert!(
-            rail.is_none(),
-            "an 80-column host cannot seat a 26-column rail beside a 60-column ocean"
-        );
-        assert_eq!(chat, area, "the transcript keeps every column");
-
-        // Wide enough for both: the rail comes back and the ocean keeps its floor.
-        let mut app = busy_rail_app(RailPanel::Agents);
-        app.work_surface.placement = right;
-        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
-        let (chat, rail) = crate::tui::work_surface::split_chat(&mut app, area, idle_floor);
-        let rail = rail.expect("a 100-column host seats both");
-        assert!(
-            chat.width >= AMBIENT_MIN_CHAT_WIDTH,
-            "chat kept {} columns, below the ambient floor",
-            chat.width
-        );
-        assert!(rail.width >= 26, "rail kept {} columns", rail.width);
-
-        // With work on screen there is no ambient floor, so the 80-column host
-        // keeps its rail: work never yields to decoration.
-        let mut app = busy_rail_app(RailPanel::Agents);
-        app.work_surface.placement = right;
-        let area = ratatui::layout::Rect::new(0, 0, 80, 40);
-        let (_chat, rail) =
-            crate::tui::work_surface::split_chat(&mut app, area, rail_min_chat_width(false));
-        assert!(rail.is_some(), "a busy 80-column shell keeps its side rail");
-    }
-
-    #[test]
-    fn readable_top_height_is_stable_and_yields_cleanly_when_starved() {
-        // `work_surface_top_height` is a preference over 5..=40 that drag-resizing
-        // persists. Every accepted value has room for actual work, while the
-        // ambient budget may still hide the whole rail to protect the ocean.
-        let panel = RailPanel::Agents;
-
-        // The cliff is charged against ambient room alone, so the size at which
-        // a strip first appears must be the *same* for every requested height.
-        // This is the property the old `strip == 0 || strip == top_height`
-        // assertion was standing in for, and it is stronger: that form was true
-        // of the fixed-height rail but is now false for an honest reason — the
-        // ambient budget can clamp an auto-fitted strip to fewer rows than the
-        // user's ceiling, which is the yield rule working, not the cliff.
-        let mut first_visible_at: Option<(u16, u16)> = None;
-        for top_height in [TOP_HEIGHT_MIN, 8, 16] {
-            let mut first = None;
-            let mut tallest = 0_u16;
-            for rows in 8_u16..=48 {
-                let mut app = busy_rail_app(panel);
-                app.work_surface.top_height = top_height;
-                let strip = strip_height(&mut app, 80, rows);
-                assert!(
-                    strip <= top_height,
-                    "top_height={top_height} at 80x{rows} produced a {strip}-row \
-                     strip: the user's height is a ceiling, not a suggestion"
-                );
-                if strip > 0 && first.is_none() {
-                    first = Some(rows);
-                }
-                tallest = tallest.max(strip);
-            }
-            let first = first.unwrap_or_else(|| {
-                panic!(
-                    "top_height={top_height} never produced a strip at any size in \
-                     8..=48 — the cliff is being charged against the user's preference \
-                     again"
-                )
-            });
-            match first_visible_at {
-                None => first_visible_at = Some((top_height, first)),
-                Some((other_height, other_first)) => assert_eq!(
-                    first, other_first,
-                    "top_height={top_height} first shows a strip at {first} rows but \
-                     top_height={other_height} shows one at {other_first}: the \
-                     requested height is leaking into the collapse threshold"
-                ),
-            }
-            // A ceiling below the panel's natural height must be reachable, or
-            // it is a number the cliff quietly ate.
-            if top_height < natural_strip_rows(panel) {
-                assert_eq!(
-                    tallest, top_height,
-                    "top_height={top_height} never reached its own ceiling across \
-                     8..=48 (tallest was {tallest} rows)"
-                );
-            }
-        }
-
-        // At the 80x24 ambient evidence size there are only two spare rows.
-        // That is below the readable floor, so the rail yields completely and
-        // cannot leave an invisible focus target behind.
-        let mut app = busy_rail_app(panel);
-        app.work_surface.top_height = TOP_HEIGHT_MIN;
-        assert_eq!(
-            strip_height(&mut app, 80, 24),
-            0,
-            "an unreadable strip must yield rather than hide its work at 80x24"
-        );
-        let rendered = render_underwater_test_app(&mut app, 80, 24);
-        assert!(
-            idle_ocean_visible(&app),
-            "a yielded strip must leave the ambient ocean intact at 80x24\n{rendered}"
-        );
-        assert!(app.work_surface.last_area.is_none());
-        assert!(!app.work_surface.focused);
-    }
-
-    #[test]
-    fn a_strip_that_measures_nonzero_is_a_strip_that_paints() {
-        // `strip_height` is the oracle the rest of this module trusts for "the
-        // strip rendered". This is the test that earns that trust: a number
-        // nobody checks against a frame is exactly the mistake the old
-        // `contains(panel.title())` probe made in the other direction.
-        let panel = RailPanel::Agents;
-
-        let mut app = busy_rail_app(panel);
-        let tall = strip_height(&mut app, 80, 30);
-        assert!(tall > 0, "80x30 must have room for a strip");
-        let rendered = render_underwater_test_app(&mut app, 80, 30);
-        assert!(
-            rendered.contains(AGENT_MARK),
-            "strip_height says {tall} rows at 80x30, but the agent that panel is \
-             made of never reached the frame\n{rendered}"
-        );
-
-        let mut app = busy_rail_app(panel);
-        let short = strip_height(&mut app, 80, 22);
-        assert_eq!(short, 0, "80x22 has no spare rows for a strip");
-        let rendered = render_underwater_test_app(&mut app, 80, 22);
-        // Probe the strip's own rows — the first body row, now that nothing
-        // paints above the stage — not the whole frame: the background-work
-        // chip (slot 4) is a different surface and may legitimately spend its
-        // spare row on the same agent's name now that the merged footer
-        // freed one.
-        let strip_slot_row = rendered.lines().next().expect("the first body row");
-        assert!(
-            !strip_slot_row.contains(AGENT_MARK),
-            "strip_height says {short} rows at 80x22, but the panel painted \
-             anyway: {strip_slot_row:?}"
-        );
-    }
-
-    #[test]
-    fn top_placement_never_paints_panel_chrome_as_a_title() {
-        // `4206ebd2c`: the only Top title is an active goal — never a panel name.
-        // Four rail tests were silently reduced to no-ops by that change because
-        // they used `contains(panel.title())` as their "did the strip render"
-        // probe; the assertions that were supposed to fail loudly instead passed
-        // for free. This guard is the inverse and cannot go vacuous: the strip is
-        // proven present by `strip_height` *before* the frame is searched for
-        // chrome, so if Top starts painting "Agents" or "Pinned" again, it fails
-        // here rather than quietly re-arming that trap.
-        for panel in [RailPanel::Agents, RailPanel::Tasks, RailPanel::Context] {
-            let mut app = idle_rail_app(panel);
-            let mut agent = make_subagent(
-                "agent_rail_probe",
-                codewhale_engine::tools::subagent::SubAgentStatus::Running,
-            );
-            agent.nickname = Some(AGENT_MARK.to_string());
-            app.subagent_cache.push(agent);
-            // Goal and checklist so `Pinned` has content too, and so the goal
-            // title — the one title Top *is* allowed to paint — is in play.
-            app.goal.objective = Some("keep the chrome off the strip".to_string());
+            let mut app = idle_rail_app();
+            start_fleet(&mut app);
             app.todos.try_lock().expect("todos lock").add(
                 "rail-checklist-item".to_string(),
                 codewhale_engine::tools::todo::TodoStatus::InProgress,
             );
-
-            let strip = strip_height(&mut app, 100, 34);
-            assert!(
-                strip > 0,
-                "{panel:?} must have a strip at 100x34 for this guard to mean \
-                 anything"
-            );
-            let rendered = render_underwater_test_app(&mut app, 100, 34);
-            // A chrome title would be a row that says nothing but the view's
-            // name. The dock tab row and the `▾ Subagents N` group door both
-            // legitimately contain the lowercase word, so probe whole rows.
-            let strip_body = rendered.lines().skip(1).collect::<Vec<_>>().join("\n");
-            assert!(
-                !strip_body.lines().any(|line| line.trim() == panel.title()),
-                "a {strip}-row {panel:?} strip painted its panel name \
-                 ({:?}) as chrome. Top titles are goals only — and a title \
-                 probe is what let the rail regression through last time\n{rendered}",
-                panel.title()
-            );
+            bar::select_dock_panel(&mut app, panel);
+            let mut heights = Vec::new();
+            for rows in 8..=28 {
+                let screen = render_underwater_test_app(&mut app, 80, rows);
+                let height = app.work_surface.last_area.map_or(0, |body| body.height);
+                assert!(
+                    height >= heights.last().copied().unwrap_or(0),
+                    "{panel:?} at 80x{rows}\n{screen}"
+                );
+                assert!(height <= app.work_surface.top_height - 2);
+                heights.push(height);
+            }
+            assert_eq!(heights.first(), Some(&0));
+            assert_eq!(heights.last(), Some(&6));
+            for rows in [28, 24, 16, 12, 8] {
+                render_underwater_test_app(&mut app, 80, rows);
+                assert_eq!(
+                    app.work_surface.last_area.map_or(0, |body| body.height),
+                    heights[usize::from(rows - 8)],
+                    "{panel:?} at 80x{rows}"
+                );
+            }
         }
     }
 
     #[test]
-    fn the_ambient_floor_is_not_charged_where_the_mark_cannot_draw() {
-        // `should_render_empty_state` knows the session is quiet; it does not
-        // know the terminal is too narrow to draw the mark at all. Charging the
-        // 16-row ambient floor below `AMBIENT_MIN_CHAT_WIDTH` reserves rows for
-        // something that can never appear, and the strip yields for nothing.
-        let app = idle_rail_app(RailPanel::Tasks);
+    fn requested_top_height_caps_the_body_and_a_starved_frame_releases_focus() {
+        for top_height in [TOP_HEIGHT_MIN, 8, 16] {
+            let mut app = idle_rail_app();
+            start_fleet(&mut app);
+            app.work_surface.top_height = top_height;
+            bar::select_dock_panel(&mut app, RailPanel::Agents);
+            let screen = render_underwater_test_app(&mut app, 80, 48);
+            let body = app.work_surface.last_area.expect("visible body");
+            assert_eq!(body.height + 2, top_height, "{screen}");
+            assert!(app.work_surface.focused);
+            render_underwater_test_app(&mut app, 80, 8);
+            assert!(app.work_surface.last_area.is_none());
+            assert!(!app.work_surface.focused);
+            assert_eq!(app.work_surface.visible_rows, 0);
+            assert!(app.work_surface.selected.is_none());
+            render_underwater_test_app(&mut app, 80, 48);
+            assert_eq!(app.work_surface.last_area, Some(body));
+        }
+    }
+
+    #[test]
+    fn side_panels_fall_back_to_top_without_changing_the_saved_edge() {
+        let threshold = codewhale_ratatui::Bar::SIDE_NEEDS;
+        for edge in [WorkSurfacePlacement::Left, WorkSurfacePlacement::Right] {
+            let mut app = idle_rail_app();
+            start_fleet(&mut app);
+            app.work_surface.placement = edge;
+            bar::select_dock_panel(&mut app, RailPanel::Agents);
+            for width in [120, threshold, threshold - 1, 120] {
+                let rendered = render_underwater_test_app(&mut app, width, 40);
+                let chat = app.viewport.last_transcript_area.expect("transcript");
+                let body = app.work_surface.last_area.expect("open Fleet");
+                assert_eq!(app.work_surface.placement, edge);
+                assert!(body.intersection(chat).is_empty(), "{rendered}");
+                if width < threshold {
+                    assert_eq!(
+                        app.work_surface.effective_placement(),
+                        WorkSurfacePlacement::Top
+                    );
+                    assert_eq!(chat.width, width);
+                    assert!(body.bottom() <= chat.y, "{rendered}");
+                } else {
+                    assert_eq!(app.work_surface.effective_placement(), edge);
+                    if edge == WorkSurfacePlacement::Left {
+                        assert!(body.right() <= chat.x, "{rendered}");
+                    } else {
+                        assert!(chat.right() <= body.x, "{rendered}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_side_split_only_reserves_columns_for_explicit_panels() {
+        let mut app = idle_rail_app();
+        start_fleet(&mut app);
+        app.work_surface.placement = WorkSurfacePlacement::Right;
+        let area = Rect::new(0, 0, 100, 40);
+        let idle_floor = rail_min_chat_width(true);
+        assert_eq!(bar::split_chat(&mut app, area, idle_floor), (area, None));
+        bar::select_dock_panel(&mut app, RailPanel::Agents);
+        let (chat, rail) = bar::split_chat(&mut app, area, idle_floor);
+        assert!(chat.width >= AMBIENT_MIN_CHAT_WIDTH);
+        assert!(rail.expect("wide enough for both").width >= 26);
+        let narrow = Rect::new(0, 0, 80, 40);
+        assert_eq!(
+            bar::split_chat(&mut app, narrow, idle_floor),
+            (narrow, None)
+        );
+        assert!(
+            bar::split_chat(&mut app, narrow, rail_min_chat_width(false))
+                .1
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn top_bar_names_the_open_panel_once_above_its_contents() {
+        let mut app = idle_rail_app();
+        start_fleet(&mut app);
+        app.goal.objective = Some("keep the chrome off the strip".to_string());
+        app.todos.try_lock().expect("todos lock").add(
+            "rail-checklist-item".to_string(),
+            codewhale_engine::tools::todo::TodoStatus::InProgress,
+        );
+        for panel in [RailPanel::Agents, RailPanel::Tasks, RailPanel::Context] {
+            bar::select_dock_panel(&mut app, panel);
+            let rendered = render_underwater_test_app(&mut app, 100, 34);
+            let body = app.work_surface.last_area.expect("panel body");
+            let line = rendered.lines().next().expect("top bar");
+            assert_eq!(line.matches(panel.title()).count(), 1, "{rendered}");
+            assert!(
+                !panel_rows(&rendered, body).any(|row| row.trim() == panel.title()),
+                "{rendered}"
+            );
+            assert!(app.work_surface.visible_rows > 0);
+        }
+    }
+
+    #[test]
+    fn explicit_panels_take_priority_over_the_ambient_width_threshold() {
+        let mut app = idle_rail_app();
         let narrow = AMBIENT_MIN_CHAT_WIDTH - 1;
         assert_eq!(
             rail_row_budget(&app, narrow, 24, true),
-            rail_row_budget(&app, narrow, 24, false),
-            "a {narrow}-column terminal cannot draw the mark, so idleness must not \
-             change the rail's budget"
+            rail_row_budget(&app, narrow, 24, false)
         );
         assert!(
             rail_row_budget(&app, AMBIENT_MIN_CHAT_WIDTH, 24, true)
-                < rail_row_budget(&app, narrow, 24, true),
-            "at the ambient width floor the mark can draw, so the budget must shrink"
+                < rail_row_budget(&app, narrow, 24, true)
         );
+        bar::select_dock_panel(&mut app, RailPanel::Tasks);
+        for width in [narrow, AMBIENT_MIN_CHAT_WIDTH, 80] {
+            assert_eq!(
+                rail_row_budget(&app, width, 24, true),
+                rail_row_budget(&app, width, 24, false)
+            );
+            let screen = render_underwater_test_app(&mut app, width, 24);
+            let body = app.work_surface.last_area.expect("explicit Tasks");
+            assert!(
+                panel_rows(&screen, body).any(|row| row.contains("Nothing planned yet")),
+                "{screen}"
+            );
+        }
     }
 }
 
@@ -39479,10 +39278,11 @@ async fn approval_prompt_docks_one_row_and_emits_settled_receipt() {
             .expect("docked approval prompt area");
         let composer = app.viewport.last_composer_area.expect("composer area");
         assert_eq!(prompt.height, 1, "{width} cols: {prompt:?}\n{rendered}");
+        let written = app.viewport.last_composer_content.expect("message text");
         assert_eq!(
             prompt.bottom(),
-            composer.y,
-            "{width} cols: prompt {prompt:?} must sit directly above composer {composer:?}\n{rendered}"
+            written.y,
+            "{width} cols: {prompt:?} sits on the message in {composer:?}\n{rendered}"
         );
         assert!(rendered.contains("Allow"), "{width} cols: {rendered}");
         assert!(rendered.contains("Deny"), "{width} cols: {rendered}");
@@ -39491,15 +39291,15 @@ async fn approval_prompt_docks_one_row_and_emits_settled_receipt() {
     for (key_sequence, expected_receipt) in [
         (
             vec![KeyCode::Char('y')],
-            "Allowed once · cargo test -p codewhale-tui",
+            "Allowed once  cargo test -p codewhale-tui",
         ),
         (
             vec![KeyCode::Char('n')],
-            "Denied · cargo test -p codewhale-tui",
+            "Denied  cargo test -p codewhale-tui",
         ),
         (
             vec![KeyCode::Char('m'), KeyCode::Char('3')],
-            "Always allowed in this repo · cargo test -p codewhale-tui",
+            "Always allowed in this repo  cargo test -p codewhale-tui",
         ),
     ] {
         let tmp = TempDir::new().expect("tempdir");

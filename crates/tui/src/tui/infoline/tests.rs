@@ -160,33 +160,6 @@ fn infoline_matches_goldens_at_blocker_sizes() {
     }
 }
 
-/// The row states no time of day, carries no wordmark, and no longer names
-/// the repository or branch: the launch header and the git bottom view own
-/// those (2026-09-02).
-#[test]
-fn infoline_is_model_context_and_metrics_only() {
-    for (_, segments) in fixtures() {
-        for (w, _h) in BLOCKER_SIZES {
-            let row = render_row(&UI_THEME, w, &segments);
-            assert!(
-                !row.contains(':'),
-                "{w}: the metrics line carries no clock: {row:?}"
-            );
-            assert!(
-                !row.contains("CODEWHALE") && !row.contains("codewhale"),
-                "{w}: no wordmark or repository on this row: {row:?}"
-            );
-            assert!(!row.contains('⑂'), "{w}: no branch on this row: {row:?}");
-        }
-    }
-    let work = render_row(&UI_THEME, 160, &work_segments());
-    assert!(
-        work.starts_with("deepseek-v4 │ ctx 61%   $0.42   ttft 400ms   38 tok/s   ↓ 1.2K  "),
-        "{work:?}"
-    );
-    assert!(work.trim_end().ends_with("/help"), "{work:?}");
-}
-
 /// Secondary counts and help yield before performance readings and cost. The model and `ctx NN%` are the floor at every width.
 #[test]
 fn infoline_sheds_tokens_then_help_then_rate_then_ttft_then_cost() {

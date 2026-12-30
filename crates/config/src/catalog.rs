@@ -56,6 +56,7 @@ use crate::route::{ModelId, ProviderId, ProviderModelOffering, RouteLimits, Wire
 
 pub mod configured;
 pub mod corrections;
+pub mod maker;
 pub mod reviewed;
 
 /// Provenance of a catalog row. Drives layer precedence and UI provenance.

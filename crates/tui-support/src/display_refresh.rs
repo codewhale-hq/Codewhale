@@ -57,15 +57,64 @@ impl DisplayRefreshProbeResult {
 // struct fields today.
 const _: fn(DisplayRefreshProbeResult) -> &'static str = DisplayRefreshProbeResult::outcome;
 
-/// Once per process. Infallible.
+/// What callers observe until the background probe publishes a measurement.
+#[cfg(any(test, not(feature = "test-support")))]
+const PROBING: DisplayRefreshProbeResult = DisplayRefreshProbeResult {
+    hz: None,
+    source: DisplayRefreshSource::None,
+    skip_reason: "probing",
+    duration_ms: 0,
+};
+
+#[cfg(any(test, not(feature = "test-support")))]
+struct ProbeSlot {
+    ready: std::sync::OnceLock<DisplayRefreshProbeResult>,
+}
+
+#[cfg(any(test, not(feature = "test-support")))]
+impl ProbeSlot {
+    const fn new() -> Self {
+        Self {
+            ready: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn current(&self) -> DisplayRefreshProbeResult {
+        self.ready.get().copied().unwrap_or(PROBING)
+    }
+
+    fn publish(&self, result: DisplayRefreshProbeResult) {
+        let _ = self.ready.set(result);
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn start_background(
+        &'static self,
+        probe: impl FnOnce() -> DisplayRefreshProbeResult + Send + 'static,
+    ) {
+        if let Err(error) = std::thread::Builder::new()
+            .name("cw-display-refresh".to_string())
+            .spawn(move || self.publish(probe()))
+        {
+            tracing::warn!(%error, "failed to start display refresh probe");
+            self.publish(DisplayRefreshProbeResult {
+                skip_reason: "error",
+                ..PROBING
+            });
+        }
+    }
+}
+
+/// Once per process. Infallible; never blocks on the host display probe.
 ///
-/// Under `test-support` the host panel is not consulted. The probe is
-/// `OnceLock`-cached and reads real hardware, so a cadence test on a 60 Hz
-/// developer machine computed a different interval than the same test on CI,
-/// with no way to pin the input the way `low_motion` and `fancy_animations`
-/// are already pinned (#5359). Tests get the unmeasured result — the same one
-/// a headless CI runner sees — and any test that wants a specific panel says
-/// so with `DisplayRefreshPin`.
+/// The probe runs on a background thread (#7907) and every caller gets the
+/// unmeasured default until it publishes, so the first frame never waits on a
+/// macOS display query. Under `test-support` the host panel is not consulted:
+/// a cadence test on a 60 Hz developer machine would otherwise compute a
+/// different interval than the same test on CI, with no way to pin the input
+/// the way `low_motion` and `fancy_animations` are already pinned (#5359).
+/// Tests get the unmeasured result and any test that wants a specific panel
+/// says so with [`DisplayRefreshPin`].
 pub fn probe_display_refresh() -> DisplayRefreshProbeResult {
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -73,8 +122,10 @@ pub fn probe_display_refresh() -> DisplayRefreshProbeResult {
     }
     #[cfg(not(any(test, feature = "test-support")))]
     {
-        static CACHE: std::sync::OnceLock<DisplayRefreshProbeResult> = std::sync::OnceLock::new();
-        *CACHE.get_or_init(probe_uncached)
+        static SLOT: ProbeSlot = ProbeSlot::new();
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(|| SLOT.start_background(probe_uncached));
+        SLOT.current()
     }
 }
 
@@ -300,8 +351,9 @@ pub fn animation_interval_for_hz(display_hz: Option<u32>, low_motion: bool) -> D
     }
 }
 
-/// Convenience: probe once and return the animation interval for the current
-/// motion policy. Safe to call every frame — probe is OnceLock-cached.
+/// Convenience: return the animation interval for the current motion policy.
+/// Safe to call every frame — returns the default until the background probe
+/// publishes a measurement.
 #[must_use]
 pub fn adaptive_animation_interval_ms(low_motion: bool) -> u64 {
     let probe = probe_display_refresh();
@@ -453,6 +505,24 @@ mod tests {
             draw_min_interval_for_hz(Some(144), true),
             LOW_MOTION_MIN_FRAME_INTERVAL
         );
+    }
+
+    #[test]
+    fn background_probe_defaults_until_the_measurement_publishes() {
+        let slot = ProbeSlot::new();
+        assert_eq!(slot.current().hz, None);
+        assert_eq!(slot.current().skip_reason, "probing");
+        assert_eq!(
+            animation_interval_for_hz(slot.current().hz, false),
+            Duration::from_millis(FALLBACK_ANIMATION_MS)
+        );
+        slot.publish(DisplayRefreshProbeResult {
+            hz: Some(144),
+            source: DisplayRefreshSource::EnvOverride,
+            skip_reason: "",
+            duration_ms: 1,
+        });
+        assert_eq!(slot.current().hz, Some(144));
     }
 
     #[test]

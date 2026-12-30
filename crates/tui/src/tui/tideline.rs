@@ -144,6 +144,7 @@ impl UiSnapshot {
 pub struct InteractionTargetId(&'static str);
 
 impl InteractionTargetId {
+    pub const PERMISSIONS: Self = Self("composer.permissions");
     pub const HEADER_CONTEXT: Self = Self("header.context");
     /// The rendered route/model segment. This is intentionally an affordance
     /// id only: the provider picker remains the owner of route catalog and
@@ -154,6 +155,7 @@ impl InteractionTargetId {
     pub const HEADER_UPDATE: Self = Self("header.update");
     /// A live count in the posture bar; opens the dock view it counts.
     pub const FOOTER_COUNT: Self = Self("footer.count");
+    pub const LIVE_THINKING: Self = Self("shore.thinking");
     pub const DOCK_TAB_AGENTS: Self = Self("dock.tab.agents");
     pub const DOCK_TAB_TASKS: Self = Self("dock.tab.tasks");
     pub const DOCK_TAB_BACKGROUND: Self = Self("dock.tab.background");
@@ -176,6 +178,8 @@ pub enum InteractionAction {
     /// Open the existing `/model` picker. Same discipline as the provider
     /// entry: an entry point, never a second catalog.
     OpenModelPicker,
+    OpenPermissions,
+    OpenThinking,
     OpenUpdate,
     /// Open the existing automations manager.
     OpenAutomations,
@@ -186,6 +190,16 @@ pub enum InteractionAction {
 impl InteractionAction {
     pub(crate) fn hover_label(self, locale: codewhale_localization::Locale) -> String {
         match self {
+            Self::OpenPermissions => codewhale_localization::tr(
+                locale,
+                codewhale_localization::MessageId::ConfigSectionPermissions,
+            )
+            .into_owned(),
+            Self::OpenThinking => codewhale_localization::tr(
+                locale,
+                codewhale_localization::MessageId::CmdVerboseDescription,
+            )
+            .into_owned(),
             Self::InspectContext => format!(
                 "{} · {}",
                 codewhale_localization::tr(
@@ -244,6 +258,8 @@ pub enum InteractionFocus {
 /// Typed, non-prose evidence made available to an inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectDetail {
+    Permissions,
+    Thinking,
     ContextBudget(ContextBudgetSnapshot),
     /// The topbar exposes a route entry point, not a copied route snapshot.
     /// `ProviderPickerView` remains the authoritative presentation owner.

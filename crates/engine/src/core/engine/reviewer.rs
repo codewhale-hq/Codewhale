@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 
+use crate::client::system_one::{AutoRouterFailure, validated_choice};
 use crate::client::system_one::{
     DecisionRouterRoute, SystemOneAnswer, SystemOneResponse, TYPESAFE_KEY_NAME,
 };
@@ -27,7 +28,6 @@ use crate::core::authority::auto_review::{
 use crate::core::events::ToolGateReviewerEvidence;
 use crate::core::model_client::ModelClient;
 use crate::cost_status::{EffectiveRouteEnvelope, RouteBillingMode};
-use crate::model_routing::{AutoRouterFailure, validated_choice};
 use crate::tools::spec::ToolError;
 use codewhale_models::Role;
 use codewhale_models::{

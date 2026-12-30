@@ -27,14 +27,19 @@ pub(crate) fn exec_receipt_mode(args: &ExecArgs) -> &'static str {
     if args.no_tools { "one-shot" } else { "agent" }
 }
 
-pub(crate) async fn run_exec_command(
-    cli: &Cli,
-    args: ExecArgs,
-    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
-    receipt_written: &std::sync::atomic::AtomicBool,
-) -> Result<()> {
+struct ExecLaunchPrep {
+    config: Config,
+    workspace: PathBuf,
+    explicit_provider: Option<String>,
+    explicit_reasoning: Option<String>,
+    posture: exec_posture::ExecPosture,
+}
+
+/// Read-only configuration preparation for `exec`, safe to overlap with the
+/// prompt's stdin wait: it reads config/environment and canonicalizes paths
+/// but creates no session, task, catalog snapshot or other side effect.
+fn prepare_exec_launch(cli: &Cli, args: &ExecArgs) -> Result<ExecLaunchPrep> {
     let config = load_config_from_cli(cli)?;
-    let plugin_registry = policy_current_registry(plugin_registry);
     let workspace = cli
         .workspace
         .clone()
@@ -52,16 +57,8 @@ pub(crate) async fn run_exec_command(
     }
     let posture = exec_posture::resolve_exec_posture(
         &mut config,
-        exec_posture::ExecPostureRequest::from_launch(cli, &args),
+        exec_posture::ExecPostureRequest::from_launch(cli, args),
     )?;
-    for notice in &posture.notices {
-        eprintln!("codewhale exec: {notice}");
-        if args.output_format == ExecOutputFormat::StreamJson {
-            emit_exec_stream_event(&ExecStreamEvent::Status {
-                message: notice.clone(),
-            })?;
-        }
-    }
     // Honour CODEWHALE_BASE_URL (forwarded by the CLI dispatcher
     // from --base-url) or the user-set legacy DEEPSEEK_BASE_URL.
     if let Ok(env_url) =
@@ -91,18 +88,94 @@ pub(crate) async fn run_exec_command(
         .provider
         .as_deref()
         .map(str::trim)
-        .filter(|provider| !provider.is_empty());
-    if let Some(provider_arg) = explicit_provider {
+        .filter(|provider| !provider.is_empty())
+        .map(str::to_string);
+    if let Some(provider_arg) = explicit_provider.as_deref() {
         apply_exec_provider_override(&mut config, provider_arg)?;
     }
     let explicit_reasoning = args
         .reasoning_effort
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if let Some(reasoning_arg) = explicit_reasoning {
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(reasoning_arg) = explicit_reasoning.as_deref() {
         config.reasoning_effort = normalize_cli_reasoning_effort(reasoning_arg)?;
         config.reasoning_effort_inferred_from_legacy_alias = false;
+    }
+    if !args.add_dir.is_empty() {
+        let mut extra = Vec::with_capacity(args.add_dir.len());
+        for path in &args.add_dir {
+            let canonical = path
+                .canonicalize()
+                .with_context(|| format!("--add-dir {} does not exist", path.display()))?;
+            if !canonical.is_dir() {
+                bail!("--add-dir {} is not a directory", path.display());
+            }
+            extra.push(canonical);
+        }
+        config.extra_trusted_paths = extra;
+    }
+    Ok(ExecLaunchPrep {
+        config,
+        workspace,
+        explicit_provider,
+        explicit_reasoning,
+        posture,
+    })
+}
+
+/// Resolve the prompt on its own thread while read-only launch preparation
+/// runs here, so an idle stdin wait (#7907 step 5) overlaps pure config work.
+/// The prompt result is awaited before any side effect; a preparation error
+/// returns immediately.
+async fn resolve_exec_prompt_overlapped<T>(
+    prompt: impl FnOnce() -> Result<String> + Send + 'static,
+    prepare: impl FnOnce() -> Result<T>,
+) -> Result<(String, T)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("cw-exec-prompt".to_string())
+        .spawn(move || {
+            let _ = tx.send(prompt());
+        })
+        .map_err(|error| anyhow::anyhow!("exec prompt reader thread could not start: {error}"))?;
+    let prepared = prepare()?;
+    let prompt = rx
+        .await
+        .map_err(|_| anyhow::anyhow!("exec prompt reader stopped unexpectedly"))??;
+    Ok((prompt, prepared))
+}
+
+pub(crate) async fn run_exec_command(
+    cli: &Cli,
+    args: ExecArgs,
+    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
+    receipt_written: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let (prompt, prep) = resolve_exec_prompt_overlapped(
+        {
+            let prompt_args = args.clone();
+            move || crate::resolve_exec_prompt(&prompt_args)
+        },
+        || prepare_exec_launch(cli, &args),
+    )
+    .await?;
+    let ExecLaunchPrep {
+        mut config,
+        workspace,
+        explicit_provider,
+        explicit_reasoning,
+        posture,
+    } = prep;
+    let plugin_registry = policy_current_registry(plugin_registry);
+    for notice in &posture.notices {
+        eprintln!("codewhale exec: {notice}");
+        if args.output_format == ExecOutputFormat::StreamJson {
+            emit_exec_stream_event(&ExecStreamEvent::Status {
+                message: notice.clone(),
+            })?;
+        }
     }
     initialize_cloud_facts(&config);
     // #6705: OpenCode Zen's per-model wire comes from its
@@ -124,20 +197,6 @@ pub(crate) async fn run_exec_command(
             "persisted Models.dev cache load did not complete; keeping bundled"
         );
     }
-    if !args.add_dir.is_empty() {
-        let mut extra = Vec::with_capacity(args.add_dir.len());
-        for path in &args.add_dir {
-            let canonical = path
-                .canonicalize()
-                .with_context(|| format!("--add-dir {} does not exist", path.display()))?;
-            if !canonical.is_dir() {
-                bail!("--add-dir {} is not a directory", path.display());
-            }
-            extra.push(canonical);
-        }
-        config.extra_trusted_paths = extra;
-    }
-    let prompt = resolve_exec_prompt(&args)?;
     let requested_transport = tui::external_agent::validate_external_agent_transport(
         args.agent_transport
             .as_deref()
@@ -273,7 +332,7 @@ pub(crate) async fn run_exec_command(
     // silently restores the saved route (cloud-agent e2e,
     // 2026-08-30).
     let (resume_explicit_provider, resume_explicit_model) = exec_resume_route_overrides(
-        explicit_provider,
+        explicit_provider.as_deref(),
         explicit_model,
         codewhale_runtime::config::explicit_launch_provider_override().as_deref(),
         codewhale_runtime::config::explicit_launch_model_override().as_deref(),
@@ -290,7 +349,7 @@ pub(crate) async fn run_exec_command(
     };
     let force_configured_route = should_force_configured_exec_route(
         resume_session.is_some(),
-        explicit_provider,
+        explicit_provider.as_deref(),
         explicit_model,
     );
     let env_tool_surface = exec_tool_surface_from_env();
@@ -780,4 +839,55 @@ fn external_agent_usage(
         reasoning_tokens: count("thought_tokens"),
         ..codewhale_models::Usage::default()
     })
+}
+
+#[cfg(test)]
+mod prompt_overlap_tests {
+    use super::resolve_exec_prompt_overlapped;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn read_only_preparation_overlaps_the_prompt_wait() {
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let prompt = move || -> Result<String> {
+            started_tx.send(()).expect("signal prompt start");
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            Ok("piped prompt".to_string())
+        };
+        let prepared = move || -> Result<u32> {
+            started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("prompt reader runs concurrently with preparation");
+            Ok(7)
+        };
+        let handle = tokio::spawn(resolve_exec_prompt_overlapped(prompt, prepared));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !handle.is_finished(),
+            "launch waits for the prompt even after read-only preparation finished"
+        );
+        release_tx.send(()).expect("release prompt");
+        let (text, value) = handle.await.expect("join").expect("overlap result");
+        assert_eq!(text, "piped prompt");
+        assert_eq!(value, 7);
+    }
+
+    #[test]
+    fn preparation_error_returns_before_the_prompt_arrives() {
+        let (_release_tx, release_rx) = mpsc::channel::<()>();
+        let prompt = move || -> Result<String> {
+            let _ = release_rx.recv_timeout(Duration::from_millis(50));
+            Ok("never used".to_string())
+        };
+        let result = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(resolve_exec_prompt_overlapped(prompt, || -> Result<u32> {
+                anyhow::bail!("bad provider")
+            }));
+        let error = result.expect_err("preparation error wins");
+        assert!(error.to_string().contains("bad provider"));
+    }
 }

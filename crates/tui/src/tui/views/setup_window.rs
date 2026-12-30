@@ -12,6 +12,7 @@ use crate::tui::color_compat::ascii_safe_enabled;
 use crate::tui::onboarding::wrap_words;
 use codewhale_palette as palette;
 use codewhale_ratatui::color::{self as ink, ColorDepth};
+use codewhale_ratatui::{Logo, Paint};
 use codewhale_tui_kit::ui_text::semantic_truncate;
 
 mod browse;
@@ -292,10 +293,13 @@ enum Part {
     Choices(SetupChoices),
     List(Vec<SetupRow>),
     Table(SetupTable),
+    Shelf(u16),
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct SetupHits {
+    pub(crate) title: Option<Rect>,
+    pub(crate) shelf: Option<Rect>,
     pub(crate) rows: Vec<(Rect, usize)>,
     pub(crate) link: Option<Rect>,
     pub(crate) list: Option<Rect>,
@@ -313,6 +317,8 @@ pub(crate) struct SetupWindow {
     actions: Vec<ActionHint>,
     widest: u16,
     browses: bool,
+    custom_table: bool,
+    logo: Option<Logo<'static>>,
 }
 
 struct Look {
@@ -494,6 +500,13 @@ pub(crate) fn dim_behind(area: Rect, window: Rect, buf: &mut Buffer) {
             continue;
         }
         let cell = &mut buf[position];
+        // A one-cell gutter would expose a single letter of the transcript
+        // or editor behind a nearly full-width picker. Keep only its ground.
+        if area.width.saturating_sub(window.width) <= 2
+            && (window.y..window.bottom()).contains(&position.y)
+        {
+            cell.set_char(' ');
+        }
         if caps.depth != ColorDepth::TrueColor {
             cell.modifier.insert(Modifier::DIM);
             continue;
@@ -530,12 +543,27 @@ impl SetupWindow {
             actions: Vec::new(),
             widest: WINDOW_WIDTH,
             browses: false,
+            custom_table: false,
+            logo: None,
         }
     }
 
     pub(crate) fn aside(mut self, aside: impl Into<String>) -> Self {
         self.aside = aside.into();
         self
+    }
+
+    pub(crate) fn logo(mut self, logo: Logo<'static>) -> Self {
+        self.logo = Some(logo);
+        self
+    }
+
+    pub(crate) fn custom_table(&mut self) {
+        self.custom_table = true;
+    }
+
+    pub(crate) fn shelf(&mut self, height: u16) {
+        self.parts.push(Part::Shelf(height));
     }
 
     pub(crate) fn text(&mut self, text: SetupText) {
@@ -618,6 +646,7 @@ impl SetupWindow {
             Part::Space => u16::from(tight < 2),
             Part::Search(_) | Part::Choices(_) => 1,
             Part::Table(table) => table.natural_height(tight),
+            Part::Shelf(height) => *height,
             Part::Text(text) if tight >= text.dropped_at => 0,
             Part::Text(text) => {
                 let mut height = text.shown_height(Self::content_width(width));
@@ -644,8 +673,16 @@ impl SetupWindow {
         }
     }
 
+    fn title_size(&self, content: u16, tight: u8) -> (u16, u16) {
+        let marked =
+            self.logo.is_some() && content >= 40 && (tight == 0 || self.custom_table && tight <= 2);
+        let width = content.saturating_sub(if marked { 10 } else { 0 });
+        let height = rows(self.title_lines(width, tight).len());
+        (width, if marked { height.max(4) } else { height })
+    }
+
     fn chrome_height(&self, width: u16, tight: u8) -> u16 {
-        2 + rows(self.title_lines(Self::content_width(width), tight).len())
+        2 + self.title_size(Self::content_width(width), tight).1
             + rows(action_lines(&self.actions, Self::content_width(width), tight).len())
             + if tight == 0 { 2 } else { 0 }
     }
@@ -688,7 +725,7 @@ impl SetupWindow {
             .parts
             .iter()
             .zip(&heights)
-            .filter(|(part, _)| matches!(part, Part::List(_) | Part::Table(_)))
+            .filter(|(part, _)| matches!(part, Part::List(_) | Part::Table(_) | Part::Shelf(_)))
             .fold(0u16, |sum, (_, height)| sum.saturating_add(*height));
         let chrome = self.chrome_height(width, tight);
         let total = |heights: &[u16]| {
@@ -698,6 +735,7 @@ impl SetupWindow {
         };
         let table = self.parts.iter().find_map(|part| match part {
             Part::Table(table) => Some(table.least_height(tight)),
+            Part::Shelf(height) => Some((*height).min([17, 13, 9, 5, 3][usize::from(tight)])),
             _ => None,
         });
         let long_list = self.has_long_list();
@@ -802,13 +840,38 @@ impl SetupWindow {
         let actions = action_lines(&self.actions, content.width, plan.tight);
         let footer = rows(actions.len()).min(content.height);
         let body_bottom = content.bottom() - footer;
-        let mut y = self.paint_title(content, body_bottom, plan.tight, buf, &look);
+        let (title_width, title_height) = self.title_size(content.width, plan.tight);
+        let title_height = title_height.min(body_bottom.saturating_sub(content.y));
+        let mut title = Rect::new(
+            content.right() - title_width,
+            content.y,
+            title_width,
+            title_height,
+        );
+        if let Some(logo) = &self.logo
+            && title_width < content.width
+            && title_height >= 4
+        {
+            logo.paint(
+                Rect::new(content.x, content.y, 8, 4),
+                buf,
+                &crate::tui::ocean::modal_theme(),
+            );
+            let lines = rows(self.title_lines(title.width, plan.tight).len());
+            title.y += title_height.saturating_sub(lines) / 2;
+            title.height = lines.min(title_height);
+        }
+        self.paint_title(title, title.bottom(), plan.tight, buf, &look);
+        if !title.is_empty() {
+            hits.title = Some(title);
+        }
+        let mut y = content.y + title_height;
         if plan.tight == 0 {
             y += 1;
         }
         for (part, height) in self.parts.iter().zip(&plan.heights) {
             let height = match part {
-                Part::List(_) | Part::Table(_) => plan.list_height,
+                Part::List(_) | Part::Table(_) | Part::Shelf(_) => plan.list_height,
                 _ => *height,
             }
             .min(body_bottom.saturating_sub(y));
@@ -820,6 +883,10 @@ impl SetupWindow {
                 Part::Gap | Part::Space => {}
                 Part::Search(search) => search.paint(rect, buf, &look, &mut hits),
                 Part::Choices(choices) => choices.paint(rect, buf, &look, &mut hits),
+                Part::Shelf(_) => hits.shelf = Some(rect),
+                Part::Table(_) if self.custom_table => {
+                    hits.list = Some(Self::list_rect(rect, side));
+                }
                 Part::Table(table) => {
                     table.paint(
                         Self::list_rect(rect, side),

@@ -500,3 +500,446 @@ fn local_unfinished_run_holds_schedule_without_foreign_block_or_warning() -> Res
     assert!(manager.delete_automation(&automation.id).is_err());
     Ok(())
 }
+
+#[test]
+fn explicit_settlement_of_lost_owner_run_restores_scheduling_and_deletion() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store_a = root.path().join("store-a");
+    let store_b = root.path().join("store-b");
+    fs::create_dir_all(&store_a)?;
+    fs::create_dir_all(&store_b)?;
+    let scope_a = crate::task_manager::test_execution_scope("settle-scope-a");
+    let scope_b = crate::task_manager::test_execution_scope("settle-scope-b");
+
+    let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
+    manager_a.execution_scope = Some(scope_a.clone());
+    let mut automation = fixture_due_automation(&manager_a, "moved-settle", 1);
+    automation.execution_scope = Some(scope_a.clone());
+    manager_a.save_automation(&automation)?;
+    let proposed_a = manager_a.collect_due_runs(Utc::now())?.remove(0);
+    let run_a = manager_a
+        .claim_scheduled_run(&proposed_a.0, proposed_a.1, &store_a)?
+        .context("claim run under scope A")?;
+    let run_a_path = manager_a.run_path(&run_a)?;
+    let run_a_bytes_before = fs::read(&run_a_path)?;
+
+    let mut manager_b = AutomationManager::open(root.path().join("automations"))?;
+    manager_b.execution_scope = Some(scope_b.clone());
+    manager_b.adopt_automation_if(&automation.id, None)?;
+
+    let mut due_now = manager_b.get_automation(&automation.id)?;
+    let due_at = Utc::now() - Duration::minutes(1);
+    due_now.next_run_at = Some(due_at);
+    manager_b.save_automation(&due_now)?;
+    let proposed_b = new_run_record(&due_now.id, due_at, Utc::now());
+
+    // Without the user action the foreign run stays untouched, holds the
+    // schedule and blocks deletion.
+    assert!(
+        manager_b
+            .claim_scheduled_run(&due_now, proposed_b.clone(), &store_b)?
+            .is_none()
+    );
+    assert_eq!(
+        fs::read(&run_a_path)?,
+        run_a_bytes_before,
+        "a lost-owner run is never settled automatically"
+    );
+    assert!(manager_b.delete_automation(&automation.id).is_err());
+    let view = manager_b.get_automation_view(&automation.id)?;
+    assert_eq!(view.blocking_foreign_runs.len(), 1);
+    assert_eq!(view.blocking_foreign_runs[0].run_id, run_a.id);
+    assert!(
+        view.schedule_block_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains(&run_a.id))
+    );
+
+    // Explicit settlement marks only that foreign run failed with the reason.
+    let settled = manager_b.settle_owner_lost_run(&automation.id, &run_a.id, None)?;
+    assert_eq!(settled.status, AutomationRunStatus::Failed);
+    assert_eq!(settled.error.as_deref(), Some(AUTOMATION_OWNER_LOST_REASON));
+    assert_eq!(AUTOMATION_OWNER_LOST_REASON, "owner lost");
+    assert!(settled.ended_at.is_some());
+    let cleared = manager_b.get_automation_view(&automation.id)?;
+    assert!(cleared.blocking_foreign_runs.is_empty());
+    assert!(cleared.schedule_block_reason.is_none());
+    assert!(
+        manager_b
+            .read_missed_state(&automation.id)?
+            .schedule_block
+            .is_none()
+    );
+    assert!(
+        manager_b
+            .settle_owner_lost_run(&automation.id, &run_a.id, None)
+            .is_err(),
+        "settled terminal run cannot be settled twice"
+    );
+    assert!(
+        manager_b
+            .settle_owner_lost_run(&automation.id, "missing-run", None)
+            .is_err()
+    );
+
+    // The schedule fires again, and after that run finishes deletion succeeds.
+    // Settlement updated the automation, so collect a fresh proposal instead
+    // of replaying the pre-settlement snapshot the scheduler would reject.
+    let (observed_b, proposed_b) = manager_b
+        .collect_due_runs(Utc::now())?
+        .into_iter()
+        .find(|(record, _)| record.id == automation.id)
+        .context("fresh due proposal after settlement")?;
+    let claimed = manager_b
+        .claim_scheduled_run(&observed_b, proposed_b, &store_b)?
+        .context("schedule fires after settlement")?;
+    let unfinished = manager_b
+        .list_runs(&automation.id, None)?
+        .into_iter()
+        .filter(|run| {
+            matches!(
+                run.status,
+                AutomationRunStatus::Queued | AutomationRunStatus::Running
+            )
+        })
+        .count();
+    assert_eq!(unfinished, 1, "one scheduled run cannot overlap another");
+    let mut finished = claimed;
+    finished.status = AutomationRunStatus::Completed;
+    finished.ended_at = Some(Utc::now());
+    manager_b.save_run(&finished)?;
+    manager_b.delete_automation(&automation.id)?;
+    Ok(())
+}
+
+#[test]
+fn settlement_refuses_a_live_owner_run_and_keeps_it_untouched() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = root.path().join("store");
+    fs::create_dir_all(&store)?;
+    let manager = AutomationManager::open_for_test(root.path().join("automations"))?;
+    let mut automation = fixture_due_automation(&manager, "live-owner", 1);
+    automation.execution_scope = manager.execution_scope().map(str::to_owned);
+    manager.save_automation(&automation)?;
+
+    let mut live = new_run_record(&automation.id, Utc::now(), Utc::now());
+    bind_run_dispatch(&mut live, &automation, &store, false)?;
+    manager.save_run(&live)?;
+    let live_path = manager.run_path(&live)?;
+    let before = fs::read(&live_path)?;
+
+    let error = manager
+        .settle_owner_lost_run(&automation.id, &live.id, None)
+        .expect_err("a run owned by this live runtime is not lost");
+    assert!(
+        error.to_string().contains("this live runtime"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        fs::read(&live_path)?,
+        before,
+        "live-owner run bytes stay untouched"
+    );
+    let stored = manager
+        .list_runs(&automation.id, None)?
+        .into_iter()
+        .find(|run| run.id == live.id)
+        .context("live run still listed")?;
+    assert!(matches!(
+        stored.status,
+        AutomationRunStatus::Queued | AutomationRunStatus::Running
+    ));
+    assert!(stored.error.is_none());
+    assert!(
+        manager.delete_automation(&automation.id).is_err(),
+        "a live run still blocks deletion"
+    );
+    Ok(())
+}
+
+#[test]
+fn settling_one_of_two_foreign_runs_keeps_the_other_blocking() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store_a = root.path().join("store-a");
+    let store_b = root.path().join("store-b");
+    fs::create_dir_all(&store_a)?;
+    fs::create_dir_all(&store_b)?;
+    let scope_a = crate::task_manager::test_execution_scope("two-scope-a");
+    let scope_b = crate::task_manager::test_execution_scope("two-scope-b");
+
+    let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
+    manager_a.execution_scope = Some(scope_a.clone());
+    let mut automation = fixture_due_automation(&manager_a, "two-blockers", 1);
+    automation.execution_scope = Some(scope_a.clone());
+    manager_a.save_automation(&automation)?;
+    let proposed_a = manager_a.collect_due_runs(Utc::now())?.remove(0);
+    let first = manager_a
+        .claim_scheduled_run(&proposed_a.0, proposed_a.1, &store_a)?
+        .context("first foreign run")?;
+    let mut second = new_run_record(&automation.id, Utc::now(), Utc::now());
+    bind_run_dispatch(&mut second, &automation, &store_a, false)?;
+    second.status = AutomationRunStatus::Running;
+    second.ended_at = None;
+    manager_a.save_run(&second)?;
+
+    let mut manager_b = AutomationManager::open(root.path().join("automations"))?;
+    manager_b.execution_scope = Some(scope_b.clone());
+    manager_b.adopt_automation_if(&automation.id, None)?;
+    let mut due_now = manager_b.get_automation(&automation.id)?;
+    let due_at = Utc::now() - Duration::minutes(1);
+    due_now.next_run_at = Some(due_at);
+    manager_b.save_automation(&due_now)?;
+
+    let view = manager_b.get_automation_view(&automation.id)?;
+    assert_eq!(view.blocking_foreign_runs.len(), 2);
+    let (observed, proposed) = manager_b
+        .collect_due_runs(Utc::now())?
+        .into_iter()
+        .find(|(record, _)| record.id == automation.id)
+        .context("due proposal with two blockers")?;
+    assert!(
+        manager_b
+            .claim_scheduled_run(&observed, proposed, &store_b)?
+            .is_none(),
+        "two foreign runs hold the schedule"
+    );
+
+    let settled_first = manager_b.settle_owner_lost_run(&automation.id, &first.id, None)?;
+    assert_eq!(settled_first.status, AutomationRunStatus::Failed);
+    let remaining = manager_b.get_automation_view(&automation.id)?;
+    assert_eq!(remaining.blocking_foreign_runs.len(), 1);
+    assert_eq!(remaining.blocking_foreign_runs[0].run_id, second.id);
+    let reason = remaining
+        .schedule_block_reason
+        .as_deref()
+        .context("remaining blocker reason")?;
+    assert!(reason.contains(&second.id), "{reason}");
+    assert!(!reason.contains(&first.id), "{reason}");
+    let block_state = manager_b.read_missed_state(&automation.id)?;
+    let block = block_state
+        .schedule_block
+        .as_ref()
+        .context("persisted remaining blocker")?;
+    assert_eq!(block.blocking_runs.len(), 1);
+    assert_eq!(block.blocking_runs[0].run_id, second.id);
+
+    let (observed, proposed) = manager_b
+        .collect_due_runs(Utc::now())?
+        .into_iter()
+        .find(|(record, _)| record.id == automation.id)
+        .context("due proposal with one blocker")?;
+    assert!(
+        manager_b
+            .claim_scheduled_run(&observed, proposed, &store_b)?
+            .is_none(),
+        "the second unfinished foreign run still holds the schedule"
+    );
+    assert_eq!(
+        manager_b
+            .list_runs(&automation.id, None)?
+            .into_iter()
+            .filter(|run| matches!(
+                run.status,
+                AutomationRunStatus::Queued | AutomationRunStatus::Running
+            ))
+            .count(),
+        1,
+        "still only the remaining foreign run is unfinished"
+    );
+
+    let settled_second = manager_b.settle_owner_lost_run(&automation.id, &second.id, None)?;
+    assert_eq!(settled_second.status, AutomationRunStatus::Failed);
+    let cleared = manager_b.get_automation_view(&automation.id)?;
+    assert!(cleared.blocking_foreign_runs.is_empty());
+    assert!(cleared.schedule_block_reason.is_none());
+    assert!(
+        manager_b
+            .read_missed_state(&automation.id)?
+            .schedule_block
+            .is_none()
+    );
+    let (observed, proposed) = manager_b
+        .collect_due_runs(Utc::now())?
+        .into_iter()
+        .find(|(record, _)| record.id == automation.id)
+        .context("due proposal after both settlements")?;
+    let claimed = manager_b
+        .claim_scheduled_run(&observed, proposed, &store_b)?
+        .context("schedule fires after both foreign runs settle")?;
+    let unfinished: Vec<_> = manager_b
+        .list_runs(&automation.id, None)?
+        .into_iter()
+        .filter(|run| {
+            matches!(
+                run.status,
+                AutomationRunStatus::Queued | AutomationRunStatus::Running
+            )
+        })
+        .collect();
+    assert_eq!(unfinished.len(), 1, "no overlapping scheduled run");
+    assert_eq!(unfinished[0].id, claimed.id);
+    Ok(())
+}
+
+#[test]
+fn stale_enqueue_receipt_never_overwrites_owner_lost_settlement() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store_a = root.path().join("store-a");
+    fs::create_dir_all(&store_a)?;
+    let scope_a = crate::task_manager::test_execution_scope("stale-scope-a");
+    let scope_b = crate::task_manager::test_execution_scope("stale-scope-b");
+
+    let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
+    manager_a.execution_scope = Some(scope_a.clone());
+    let mut automation = fixture_due_automation(&manager_a, "stale-receipt", 1);
+    automation.execution_scope = Some(scope_a.clone());
+    manager_a.save_automation(&automation)?;
+    let mut run = new_run_record(&automation.id, Utc::now(), Utc::now());
+    bind_run_dispatch(&mut run, &automation, &store_a, true)?;
+    manager_a.save_run(&run)?;
+    // Snapshot an old dispatcher still holds while its enqueue await resumes.
+    let mut stale = run.clone();
+    stale.status = AutomationRunStatus::Running;
+    stale.error = None;
+    stale.ended_at = None;
+    stale.dispatch.as_mut().expect("dispatch").accepted = true;
+
+    let mut manager_b = AutomationManager::open(root.path().join("automations"))?;
+    manager_b.execution_scope = Some(scope_b.clone());
+    manager_b.adopt_automation_if(&automation.id, None)?;
+    let settled = manager_b.settle_owner_lost_run(&automation.id, &run.id, None)?;
+    assert_eq!(settled.status, AutomationRunStatus::Failed);
+    assert_eq!(settled.error.as_deref(), Some(AUTOMATION_OWNER_LOST_REASON));
+
+    manager_a.finish_scheduled_run(&stale, Utc::now())?;
+    let stored = manager_a
+        .list_runs(&automation.id, None)?
+        .into_iter()
+        .find(|candidate| candidate.id == run.id)
+        .context("settled run still listed")?;
+    assert_eq!(stored.status, AutomationRunStatus::Failed);
+    assert_eq!(
+        stored.error.as_deref(),
+        Some(AUTOMATION_OWNER_LOST_REASON),
+        "a late dispatcher receipt must not overwrite the settlement"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_foreign_dispatch_blocks_settlement_and_new_scheduled_runs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store_a = root.path().join("store-a");
+    let store_b = root.path().join("store-b");
+    fs::create_dir_all(&store_a)?;
+    fs::create_dir_all(&store_b)?;
+    let receipts = root.path().join("executions");
+    let tasks = fixture_tasks(&root.path().join("tasks"), &receipts).await?;
+    let scope_b = crate::task_manager::test_execution_scope("busy-scope-b");
+
+    let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
+    manager_a.bind_task_manager(&tasks)?;
+    let scope_a = manager_a.execution_scope().context("scope a")?.to_owned();
+    let mut automation = fixture_due_automation(&manager_a, "busy-dispatch", 1);
+    automation.execution_scope = Some(scope_a);
+    manager_a.save_automation(&automation)?;
+    let shared_a = Arc::new(Mutex::new(manager_a));
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+    let tick = tokio::spawn({
+        let shared_a = Arc::clone(&shared_a);
+        let tasks = tasks.clone();
+        let mut entered_tx = Some(entered_tx);
+        async move {
+            scheduler_tick_with(&shared_a, &tasks.data_dir(), move |mut run| {
+                let tasks = tasks.clone();
+                let entered_tx = entered_tx.take();
+                let release_rx = Arc::clone(&release_rx);
+                async move {
+                    if let Some(entered_tx) = entered_tx {
+                        let _ = entered_tx.send(run.clone());
+                    }
+                    if let Some(release_rx) = release_rx.lock().await.take() {
+                        let _ = release_rx.await;
+                    }
+                    enqueue_run_task(&mut run, &tasks).await;
+                    run
+                }
+            })
+            .await
+        }
+    });
+    let claimed = tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .context("first enqueue did not start")?
+        .context("enqueue signal")?;
+    let run_a_path = shared_a.lock().await.run_path(&claimed)?;
+    let before = fs::read(&run_a_path)?;
+
+    let mut manager_b = AutomationManager::open(root.path().join("automations"))?;
+    manager_b.execution_scope = Some(scope_b.clone());
+    manager_b.adopt_automation_if(&automation.id, None)?;
+    let mut due_now = manager_b.get_automation(&automation.id)?;
+    due_now.next_run_at = Some(Utc::now() - Duration::minutes(1));
+    manager_b.save_automation(&due_now)?;
+
+    let error = manager_b
+        .settle_owner_lost_run(&automation.id, &claimed.id, None)
+        .expect_err("active dispatch protects the in-flight run");
+    assert!(
+        error.to_string().contains("dispatcher is busy"),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        fs::read(&run_a_path)?,
+        before,
+        "an active dispatch run stays untouched"
+    );
+
+    // The second runtime's scheduler cannot race the held dispatch lock to
+    // start an overlapping scheduled occurrence.
+    let shared_b = Arc::new(Mutex::new(manager_b));
+    scheduler_tick_with(&shared_b, &store_b, |_run| async {
+        panic!("second runtime must not dispatch while the first is active")
+    })
+    .await?;
+    assert!(fixture_executions(&receipts).is_empty());
+    assert_eq!(
+        shared_b
+            .lock()
+            .await
+            .list_runs(&automation.id, None)?
+            .into_iter()
+            .count(),
+        1,
+        "no second scheduled run was claimed"
+    );
+
+    let _ = release_tx.send(());
+    tick.await.context("scheduler task join")??;
+    let task_id = claimed.task_id.clone().context("claimed task id")?;
+    let task = crate::task_manager::wait_for_terminal_state(
+        &tasks,
+        &task_id,
+        std::time::Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(fixture_executions(&receipts), vec![task_id.clone()]);
+    let stored = shared_a.lock().await.list_runs(&automation.id, None)?;
+    assert_eq!(stored.len(), 1, "one run only");
+    assert!(matches!(
+        stored[0].status,
+        AutomationRunStatus::Queued | AutomationRunStatus::Running | AutomationRunStatus::Completed
+    ));
+    assert!(stored[0].error.is_none());
+    assert!(
+        stored[0]
+            .dispatch
+            .as_ref()
+            .is_some_and(|dispatch| dispatch.accepted)
+    );
+    Ok(())
+}

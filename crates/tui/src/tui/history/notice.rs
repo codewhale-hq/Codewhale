@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,14 +17,16 @@ use super::message::{
     system_label_style,
 };
 use super::tool_output::{for_each_wrapped_text, wrap_plain_line};
-use super::{HistoryCell, TRANSCRIPT_RAIL, details_affordance_line};
+use super::{HistoryCell, details_affordance_line};
 
 const LABEL_GAP: &str = "  ";
+const INDENT: &str = "  ";
 const MIN_TITLE_WIDTH: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     Information,
+    MadeRoom,
     NeedsAction,
     Error,
 }
@@ -35,16 +38,22 @@ impl NoticeKind {
             locale,
             match self {
                 Self::Information => MessageId::NoticeWordNote,
+                Self::MadeRoom => MessageId::NoticeMadeRoom,
                 Self::NeedsAction => MessageId::NoticeWordNeedsYou,
                 Self::Error => MessageId::NoticeWordError,
             },
         )
     }
 
+    pub(super) fn lead(self, locale: Locale) -> String {
+        format!("{} {} ", self.glyph(), self.word(locale))
+    }
+
     #[must_use]
     pub const fn glyph(self) -> &'static str {
         match self {
             Self::Information => glyphs::NEUTRAL,
+            Self::MadeRoom => "›",
             Self::NeedsAction => glyphs::ATTENTION,
             Self::Error => glyphs::FAILED,
         }
@@ -54,11 +63,18 @@ impl NoticeKind {
         Style::default()
             .fg(match self {
                 Self::Information => palette::TEXT_ACCENT,
+                Self::MadeRoom => palette::TEXT_MUTED,
                 Self::NeedsAction => palette::STATUS_WARNING,
                 Self::Error => palette::STATUS_ERROR,
             })
             .add_modifier(Modifier::BOLD)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CompactionReceipt {
+    id: String,
+    summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +84,7 @@ pub struct NoticeCell {
     pub body: String,
     pub hint: String,
     pub detail: String,
+    compaction: Option<Arc<CompactionReceipt>>,
 }
 
 impl NoticeCell {
@@ -79,7 +96,29 @@ impl NoticeCell {
             body: body.into(),
             hint: String::new(),
             detail: String::new(),
+            compaction: None,
         }
+    }
+
+    pub(crate) fn made_room(id: &str, message: String, summary: Option<String>) -> Self {
+        let mut notice = Self::new(NoticeKind::MadeRoom, message, "");
+        notice.compaction = Some(Arc::new(CompactionReceipt {
+            id: id.to_owned(),
+            summary: summary.filter(|text| !text.trim().is_empty()),
+        }));
+        notice
+    }
+
+    pub(crate) fn compaction_id(&self) -> Option<&str> {
+        self.compaction.as_ref().map(|receipt| receipt.id.as_str())
+    }
+
+    pub(crate) fn compaction_detail(&self) -> Option<Cow<'_, str>> {
+        let receipt = self.compaction.as_ref()?;
+        Some(match &receipt.summary {
+            Some(summary) => Cow::Owned(format!("{summary}\n\n{}", self.title)),
+            None => Cow::Borrowed(&self.title),
+        })
     }
 
     #[must_use]
@@ -113,9 +152,31 @@ impl NoticeCell {
 
     pub(super) fn render(&self, width: u16, locale: Locale) -> Vec<RenderedTranscriptLine> {
         let width = usize::from(width).max(1);
-        let body_width = width
-            .saturating_sub(UnicodeWidthStr::width(TRANSCRIPT_RAIL))
-            .max(1);
+        if self.kind == NoticeKind::MadeRoom {
+            let mark = if crate::tui::color_compat::ascii_safe_enabled() {
+                ">"
+            } else {
+                self.kind.glyph()
+            };
+            let indent = INDENT.len().min(width.saturating_sub(3));
+            let label =
+                truncate_to_width(&self.kind.word(locale), width.saturating_sub(indent + 2));
+            let words = if label.is_empty() {
+                mark.to_string()
+            } else {
+                format!("{label} {mark}")
+            };
+            return vec![RenderedTranscriptLine {
+                line: Line::from(vec![
+                    Span::raw(&INDENT[..indent]),
+                    Span::styled(words, Style::default().fg(palette::TEXT_MUTED)),
+                ]),
+                links: Vec::new(),
+                copy_prefix_width: indent,
+                copy_separator_after: CopyLineSeparator::Newline,
+            }];
+        }
+        let body_width = width.saturating_sub(INDENT.len()).max(1);
         let label = truncate_to_width(
             &format!("{} {}", self.kind.glyph(), self.kind.word(locale)),
             width,
@@ -241,13 +302,7 @@ impl InlineText {
                     let width = spans.iter().map(Span::width).sum::<usize>();
                     (spans, width)
                 }
-                None => (
-                    vec![Span::styled(
-                        TRANSCRIPT_RAIL,
-                        Style::default().fg(palette::TEXT_DIM),
-                    )],
-                    0,
-                ),
+                None => (vec![Span::raw(INDENT)], INDENT.len()),
             };
             let left = spans.iter().map(Span::width).sum::<usize>();
             spans.extend(self.spans(start, end, style));
@@ -398,7 +453,7 @@ pub(crate) fn command_result_cell(message: String, is_error: bool) -> HistoryCel
 
 pub(super) fn render_system_note(content: &str, width: u16, locale: Locale) -> Vec<Line<'static>> {
     render_message(
-        &NoticeKind::Information.word(locale),
+        &NoticeKind::Information.lead(locale),
         system_label_style(),
         system_body_style(),
         &escape_note_backslashes(content),
@@ -409,18 +464,22 @@ pub(super) fn render_system_note(content: &str, width: u16, locale: Locale) -> V
 /// Label glyph for an error cell. `Critical`/`Error` get the loudest marker;
 /// `Warning` is softer; `Info` is neutral. A word, not a symbol, so it
 /// survives any terminal font fallback.
-fn error_label_text(
-    severity: codewhale_error_taxonomy::ErrorSeverity,
-    locale: Locale,
-) -> Cow<'static, str> {
-    match severity {
+fn error_label_text(severity: codewhale_error_taxonomy::ErrorSeverity, locale: Locale) -> String {
+    let (kind, word) = match severity {
         codewhale_error_taxonomy::ErrorSeverity::Critical
-        | codewhale_error_taxonomy::ErrorSeverity::Error => NoticeKind::Error.word(locale),
-        codewhale_error_taxonomy::ErrorSeverity::Warning => {
-            tr(locale, MessageId::NoticeWordWarning)
+        | codewhale_error_taxonomy::ErrorSeverity::Error => {
+            (NoticeKind::Error, NoticeKind::Error.word(locale))
         }
-        codewhale_error_taxonomy::ErrorSeverity::Info => tr(locale, MessageId::NoticeWordInfo),
-    }
+        codewhale_error_taxonomy::ErrorSeverity::Warning => (
+            NoticeKind::NeedsAction,
+            tr(locale, MessageId::NoticeWordWarning),
+        ),
+        codewhale_error_taxonomy::ErrorSeverity::Info => (
+            NoticeKind::Information,
+            tr(locale, MessageId::NoticeWordInfo),
+        ),
+    };
+    format!("{} {word} ", kind.glyph())
 }
 
 /// Label color for an error cell — drives the leading rail glyph.
@@ -504,7 +563,7 @@ pub(super) fn render_error_message(
     let label_style = error_label_style(severity);
     let body_style = error_body_style(severity);
     let badge = display_error_code(message, code).map(|value| format!("[{value}]"));
-    let prefix_width = UnicodeWidthStr::width(label.as_ref());
+    let prefix_width = UnicodeWidthStr::width(label.as_str());
     let content_width = width.saturating_sub(2 + prefix_width as u16).max(1);
     let mut lines: Vec<Line<'static>> = match badge {
         None => message
@@ -553,10 +612,9 @@ pub(super) fn render_error_message(
         first.spans.insert(0, Span::raw(" "));
         first.spans.insert(0, Span::styled(label, label_style));
     }
-    let rail = format!("{}{}", '\u{258F}', " ".repeat(prefix_width));
-    let rail_style = Style::default().fg(palette::TEXT_DIM);
+    let indent = " ".repeat(prefix_width + 1);
     for line in lines.iter_mut().skip(1) {
-        line.spans.insert(0, Span::styled(rail.clone(), rail_style));
+        line.spans.insert(0, Span::raw(indent.clone()));
     }
     if show_full_error_affordance && lines.len() > 4 {
         lines.push(details_affordance_line(

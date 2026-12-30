@@ -310,6 +310,7 @@ pub(crate) fn pause_terminal(
             first_error.get_or_insert(error);
         }
     };
+    attempt(terminal.backend_mut().clear_graphics());
     attempt(execute!(terminal.backend_mut(), DisableFocusChange));
     attempt(disable_raw_mode());
     attempt(leave_alt_screen(terminal.backend_mut()));

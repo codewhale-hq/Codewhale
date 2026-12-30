@@ -7,7 +7,33 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{checked_existing_runtime_store_dir, reject_symlinked_store_file};
+use super::{
+    AGENT_MAIL_OWNER_FILE, RuntimeThreadStore, checked_existing_runtime_store_dir, manager,
+    read_runtime_store_owner, reject_symlinked_store_file,
+};
+
+impl RuntimeThreadStore {
+    pub fn mission_mail_before(
+        &self,
+        workspace: &Path,
+        run_id: &str,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<MissionMailEvent>> {
+        anyhow::ensure!((1..=100).contains(&limit), "Invalid mission mail limit");
+        let root = self
+            .threads_dir
+            .parent()
+            .context("Runtime store has no root")?;
+        let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
+        let Some(owner_id) = read_runtime_store_owner(&owner_path)? else {
+            return Ok(Vec::new());
+        };
+        let scope = format!("{}:{run_id}", manager::agent_mail_workspace_id(workspace)?);
+        self.mail_store
+            .recent_mission_events(&scope, &owner_id, before, limit)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct AgentMailStore {
@@ -306,13 +332,19 @@ impl AgentMailStore {
         self.read_mission_events(scope, owner_id, after, limit, false)
     }
 
-    pub(super) fn recent_mission_events(
+    fn recent_mission_events(
         &self,
         scope: &str,
         owner_id: &str,
+        before: Option<u64>,
         limit: usize,
     ) -> Result<Vec<MissionMailEvent>> {
-        let mut events = self.read_mission_events(scope, owner_id, 0, limit, true)?;
+        let through = match before {
+            Some(0) => return Ok(Vec::new()),
+            Some(sequence) => i64::try_from(sequence - 1).unwrap_or(i64::MAX),
+            None => i64::MAX,
+        };
+        let mut events = self.read_mission_events(scope, owner_id, through, limit, true)?;
         events.reverse();
         Ok(events)
     }
@@ -321,7 +353,7 @@ impl AgentMailStore {
         &self,
         scope: &str,
         owner_id: &str,
-        after: i64,
+        cursor: i64,
         limit: usize,
         newest_first: bool,
     ) -> Result<Vec<MissionMailEvent>> {
@@ -329,15 +361,19 @@ impl AgentMailStore {
         let Some(connection) = self.connect_for(false, false)? else {
             return Ok(Vec::new());
         };
-        let order = if newest_first { "DESC" } else { "ASC" };
+        let (order, comparison) = if newest_first {
+            ("DESC", "<=")
+        } else {
+            ("ASC", ">")
+        };
         let mut query = connection.prepare(&format!(
             "SELECT sequence, envelope FROM mission_mail_events
-             WHERE mission_scope = ?1 AND sequence > ?2
+             WHERE mission_scope = ?1 AND sequence {comparison} ?2
              AND json_extract(envelope, '$.source.owner_id') = ?3
              AND json_extract(envelope, '$.destination.owner_id') = ?3
              ORDER BY sequence {order} LIMIT ?4"
         ))?;
-        let rows = query.query_map(params![scope, after, owner_id, limit], |row| {
+        let rows = query.query_map(params![scope, cursor, owner_id, limit], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut events = Vec::new();
@@ -548,13 +584,13 @@ mod tests {
         assert_eq!(visible[0].envelope, first);
         assert_eq!(
             restarted
-                .recent_mission_events("workspace-a:mission-1", "owner", 1)
+                .recent_mission_events("workspace-a:mission-1", "owner", None, 1)
                 .unwrap(),
             visible
         );
         assert_ne!(
             restarted
-                .recent_mission_events("workspace-a:mission-2", "owner", 1)
+                .recent_mission_events("workspace-a:mission-2", "owner", None, 1)
                 .unwrap()[0]
                 .envelope
                 .message_id,
@@ -577,6 +613,63 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn mission_pages_keep_their_bounds_across_new_messages_and_a_restart() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().join("runtime");
+        let workspace = fixture.path();
+        let run = "mission-1";
+        let scope = format!("{}:{run}", manager::agent_mail_workspace_id(workspace)?);
+        let writer = RuntimeThreadStore::open(root.clone())?;
+        for i in 0..105 {
+            let mut event = queued_envelope(&writer.owner_id);
+            event.summary = format!("message {i}");
+            writer.mail_store.save_in_scope(&event, Some(&scope))?;
+            if i % 10 == 0 {
+                writer
+                    .mail_store
+                    .save_in_scope(&queued_envelope(&writer.owner_id), Some("elsewhere"))?;
+            }
+        }
+        let reader = RuntimeThreadStore::open_read_only(root.clone())?.unwrap();
+        let page = |before| reader.mission_mail_before(workspace, run, before, 50);
+        let newest = reader.recent_mission_mail(workspace, run, 50)?;
+        assert_eq!(newest, page(None)?);
+        assert_eq!(newest, page(Some(u64::MAX))?);
+        let upper = newest.last().unwrap().sequence + 1;
+        writer
+            .mail_store
+            .save_in_scope(&queued_envelope(&writer.owner_id), Some(&scope))?;
+        let middle = page(Some(newest[0].sequence))?;
+        let oldest = page(Some(middle[0].sequence))?;
+        assert_eq!([oldest.len(), middle.len(), newest.len()], [5, 50, 50]);
+        for (i, event) in oldest.iter().chain(&middle).chain(&newest).enumerate() {
+            assert_eq!(event.envelope.summary, format!("message {i}"));
+        }
+        assert!(page(Some(oldest[0].sequence))?.is_empty());
+        assert!(page(Some(0))?.is_empty());
+        assert!(reader.mission_mail_before(workspace, run, None, 0).is_err());
+        assert!(
+            reader
+                .mission_mail_before(workspace, run, None, 101)
+                .is_err()
+        );
+        assert!(
+            reader
+                .mission_mail_before(workspace, "mission-2", None, 50)?
+                .is_empty()
+        );
+        drop(reader);
+        drop(writer);
+        let reader = RuntimeThreadStore::open_read_only(root)?.unwrap();
+        assert_eq!(
+            reader.mission_mail_before(workspace, run, Some(upper), 50)?,
+            newest
+        );
+        assert_ne!(reader.recent_mission_mail(workspace, run, 50)?, newest);
+        Ok(())
     }
 
     #[test]
@@ -631,6 +724,15 @@ mod tests {
         assert_eq!(ascending.len(), 1);
         assert_eq!(ascending[0].envelope, good);
         assert_eq!(descending, ascending);
+        assert_eq!(
+            reader.mission_mail_before(workspace, run, Some(u64::MAX), 10)?,
+            ascending
+        );
+        assert!(
+            reader
+                .mission_mail_before(workspace, run, Some(descending[0].sequence), 10)?
+                .is_empty()
+        );
         Ok(())
     }
 }
