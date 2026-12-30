@@ -1496,7 +1496,6 @@ dependencies = [
  "uuid",
  "webbrowser",
  "windows",
- "windows-sys 0.101.0",
  "yaml-rust2",
 ]
 
@@ -1883,8 +1882,6 @@ dependencies = [
  "ignore",
  "image",
  "libc",
- "objc2",
- "objc2-foundation",
  "portable-pty",
  "ratatui",
  "regex",
