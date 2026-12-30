@@ -3926,6 +3926,8 @@ function requireLoader() {
   const CHOMPING_CLIP = 1;
   const CHOMPING_STRIP = 2;
   const CHOMPING_KEEP = 3;
+  const MAX_SEQ_KEY_ITEMS = 20;
+  const MAX_SEQ_KEY_LENGTH = 256;
   const PATTERN_NON_PRINTABLE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/;
   const PATTERN_NON_ASCII_LINE_BREAKS = /[\x85\u2028\u2029]/;
   const PATTERN_FLOW_INDICATORS = /[,\[\]{}]/;
@@ -4235,22 +4237,41 @@ function requireLoader() {
       }
     }
   }
-  function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
-    if (Array.isArray(keyNode)) {
-      keyNode = Array.prototype.slice.call(keyNode);
-      for (let index = 0, quantity = keyNode.length; index < quantity; index += 1) {
-        if (Array.isArray(keyNode[index])) {
-          throwError(state, "nested arrays are not supported inside keys");
+  function normalizeKey(key) {
+    if (Array.isArray(key)) {
+      let result = "";
+      for (let index = 0; index < key.length; index++) {
+        if (index === MAX_SEQ_KEY_ITEMS || result.length === MAX_SEQ_KEY_LENGTH) return result + "...";
+        let item = key[index];
+        if (Array.isArray(item)) return null;
+        if (index > 0) result += ",";
+        const remaining = MAX_SEQ_KEY_LENGTH - result.length;
+        if (item === null || item === void 0) {
+          item = "";
+        } else if (typeof item === "object") {
+          const cls = _class(item);
+          if (cls === "[object Object]") item = "[object Object]";
+          else if (cls === "[object Uint8Array]") item = "[Binary]";
         }
-        if (typeof keyNode === "object" && _class(keyNode[index]) === "[object Object]") {
-          keyNode[index] = "[object Object]";
-        }
+        const part = String(item);
+        if (part.length > remaining) return result + part.slice(0, remaining) + "...";
+        result += part;
       }
+      return result;
     }
-    if (typeof keyNode === "object" && _class(keyNode) === "[object Object]") {
-      keyNode = "[object Object]";
+    if (typeof key === "object" && key !== null) {
+      const cls = _class(key);
+      if (cls === "[object Object]") return "[object Object]";
+      if (cls === "[object Uint8Array]") return null;
     }
-    keyNode = String(keyNode);
+    return String(key);
+  }
+  function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
+    const normalizedKey = normalizeKey(keyNode);
+    if (normalizedKey === null) {
+      throwError(state, Array.isArray(keyNode) ? "nested arrays are not supported inside keys" : "binary keys are not supported");
+    }
+    keyNode = normalizedKey;
     if (_result === null) {
       _result = {};
     }

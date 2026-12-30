@@ -32,3 +32,11 @@ bundles, including wrangler's and cf's own `ws` copies, is not covered by the
 lockfile audit or by this patch and changes only when the bundling package is
 upgraded. The literal-symbol inventory cannot prove absence of arbitrarily
 renamed implementations.
+
+## OpenNext file matching
+
+The Cloudflare adapter 1.20.19 declares glob ^14.0.6. Its build and cache
+commands use the named glob and globSync exports. The adapter alone overrides
+glob to 15.0.20 because the affected range extends through 15.0.4. Remove
+the override once the adapter declares a fixed version. This dependency is
+separate from the embedded copies checked during postinstall.
