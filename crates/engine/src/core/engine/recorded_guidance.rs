@@ -17,8 +17,10 @@ const TOOL_GUIDANCE_TRUNCATION_NOTE: &str = "\n[Tool guidance truncated at 8 KiB
 impl Engine {
     pub(super) fn planned_session_role_message(
         role: Option<&SessionRole>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let message = session_role_runtime_message(role?);
         let previous = messages
             .iter()
@@ -55,8 +57,10 @@ impl Engine {
 
     pub(super) fn planned_project_instructions_message(
         assembly: Option<&crate::project_context::InstructionAssembly>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let previous = messages.iter().rev().find(|message| {
             crate::runtime_handoff::project_instructions_display(message).is_some()
         });
@@ -224,9 +228,11 @@ pub(super) fn tool_guidance_message_for_surface(
     catalog: &[Tool],
     active_names: &std::collections::HashSet<String>,
     mode: AppMode,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     goal_active_override: Option<bool>,
 ) -> Option<Message> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if engine.rlm_host.is_some() || engine.api_config.runtime_chat_isolated {
         return None;
     }
@@ -549,7 +555,9 @@ fn tool_guidance_body(message: &Message) -> Option<&str> {
         .strip_suffix(TOOL_GUIDANCE_REMINDER_CLOSE)
 }
 
-fn planned_tool_guidance_message(body: &str, messages: &[Message]) -> Option<Message> {
+fn planned_tool_guidance_message(body: &str, messages: &[impl AsRef<Message>]) -> Option<Message> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let previous = messages.iter().rev().find_map(tool_guidance_body);
     (previous != Some(body)).then(|| tool_guidance_message(body))
 }

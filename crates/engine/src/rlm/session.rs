@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use codewhale_models::{ContentBlock, Message, SystemPrompt};
+use codewhale_runtime::prompt_zones::AppendLog;
 use codewhale_repl::PythonRuntime;
 
 pub type SharedRlmSessionStore = Arc<Mutex<HashMap<String, Arc<Mutex<RlmSession>>>>>;
@@ -113,7 +114,7 @@ pub struct SessionObjectSnapshot {
     pub model: String,
     pub workspace: PathBuf,
     pub system_prompt: Option<SystemPrompt>,
-    pub messages: Arc<Vec<Message>>,
+    pub messages: AppendLog,
 }
 
 impl SessionObjectSnapshot {
@@ -123,7 +124,7 @@ impl SessionObjectSnapshot {
         model: String,
         workspace: PathBuf,
         system_prompt: Option<SystemPrompt>,
-        messages: impl Into<Arc<Vec<Message>>>,
+        messages: impl Into<AppendLog>,
     ) -> Self {
         Self {
             session_id,

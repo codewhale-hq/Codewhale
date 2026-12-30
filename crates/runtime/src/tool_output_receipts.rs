@@ -13,7 +13,9 @@ pub const RAW_TOOL_OUTPUT_RECEIPT_THRESHOLD_CHARS: usize = 12_000;
 
 pub use codewhale_command_contract::config_policy::StatusToolOutputs as ToolOutputStatus;
 
-pub fn tool_output_status(messages: &[Message], artifacts: &[ArtifactRecord]) -> ToolOutputStatus {
+pub fn tool_output_status(messages: &[impl AsRef<Message>], artifacts: &[ArtifactRecord]) -> ToolOutputStatus {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut status = ToolOutputStatus {
         artifact_count: artifacts.len(),
         artifact_bytes: artifacts

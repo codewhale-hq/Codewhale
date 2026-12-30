@@ -9338,13 +9338,15 @@ pub fn create_saved_session_with_mode(
 /// Create a new `SavedSession` using a caller-owned session id.
 pub fn create_saved_session_with_id_and_mode(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     model: &str,
     workspace: &Path,
     total_tokens: u64,
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     create_saved_session_with_id_mode_and_stamps(
         id,
         messages,
@@ -9363,7 +9365,7 @@ pub fn create_saved_session_with_id_and_mode(
 /// live stamp log pass `&[]` and get the historical save-time behavior.
 pub fn create_saved_session_with_id_mode_and_stamps(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     message_stamps: &[DateTime<Utc>],
     model: &str,
     workspace: &Path,
@@ -9371,6 +9373,8 @@ pub fn create_saved_session_with_id_mode_and_stamps(
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     create_saved_session_inner(
         id,
         messages,
@@ -9395,7 +9399,7 @@ pub fn create_saved_session_with_id_mode_and_stamps(
 /// journal-only snapshot directly must run `make_storage_compatible` first.
 pub fn create_saved_session_journal_only(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     journal: SessionJournal,
     model: &str,
     workspace: &Path,
@@ -9403,6 +9407,8 @@ pub fn create_saved_session_journal_only(
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     create_saved_session_inner(
         id,
         messages,
@@ -9442,7 +9448,7 @@ fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
 
 fn create_saved_session_inner(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     journal: SessionJournal,
     model: &str,
     workspace: &Path,
@@ -9451,6 +9457,8 @@ fn create_saved_session_inner(
     mode: Option<&str>,
     fill_messages: bool,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let now = Utc::now();
 
     // Generate title from the first real user message (runtime-owned control
@@ -9499,10 +9507,12 @@ fn create_saved_session_inner(
 /// Update an existing session with new messages
 pub fn update_session(
     mut session: SavedSession,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     total_tokens: u64,
     system_prompt: Option<&SystemPrompt>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     session.schema_version = CURRENT_SESSION_SCHEMA_VERSION;
     session.ensure_journal();
     let old_len = session.messages.len();
@@ -9895,14 +9905,18 @@ pub(crate) fn truncate_title(s: &str, max_len: usize) -> String {
 /// `role = "user"`, but an internal envelope is not what the person typed.
 /// Prompt eligibility comes from the existing user-turn classifier; the live
 /// title fallback shares the same selection through `conversation_title_prompt`.
-fn conversation_derived_title(messages: &[Message]) -> Option<String> {
+fn conversation_derived_title(messages: &[impl AsRef<Message>]) -> Option<String> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     conversation_title_prompt(messages).map(|prompt| truncate_title(prompt, 50))
 }
 
 /// Select the first real user turn's text for persisted and live titles.
 /// Keep an image-only turn as the first user boundary, and strip historical
 /// leading turn metadata without introducing another provenance classifier.
-pub fn conversation_title_prompt(messages: &[Message]) -> Option<&str> {
+pub fn conversation_title_prompt(messages: &[impl AsRef<Message>]) -> Option<&str> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     messages
         .iter()
         .find(|message| {

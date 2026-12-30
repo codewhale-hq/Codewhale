@@ -1240,6 +1240,7 @@ pub struct Engine {
     tool_exec_lock: Arc<RwLock<()>>,
     turn_counter: u64,
     current_pre_turn: crate::tools::revert_turn::TurnBoundary,
+    session_turn_starts: crate::tools::revert_turn::SessionTurnStarts,
     /// Tree of the running turn's latest restore-point snapshot, the base the
     /// next receipt's `changed_paths` is computed against. `None` before a
     /// turn's first snapshot and after one failed, so a span that cannot be
@@ -1247,6 +1248,7 @@ pub struct Engine {
     restore_point_since: Option<codewhale_snapshot::SnapshotId>,
     restore_point_landing: Option<tokio::sync::oneshot::Receiver<()>>,
     restore_point_batch: Option<restore_point_batch::RestorePointBatchMarker>,
+    restore_point_hooks_seen: bool,
     /// Post-edit LSP diagnostics injection (#136). Populated unconditionally
     /// — when LSP is disabled in config, this is an inert manager that
     /// always returns `None` from `diagnostics_for`.
@@ -2161,7 +2163,7 @@ impl Engine {
             && Self::message_content_sha256(message) == mark.content_sha256
             && self.session.messages[mark.index + 1..]
                 .iter()
-                .all(crate::runtime_handoff::is_internal_runtime_handoff)
+                .all(|message| crate::runtime_handoff::is_internal_runtime_handoff(message))
     }
 
     pub(super) fn decorate_auth_error_message(&self, message: String) -> String {
@@ -3064,9 +3066,11 @@ impl Engine {
             tool_exec_lock,
             turn_counter: 0,
             current_pre_turn: Default::default(),
+            session_turn_starts: Default::default(),
             restore_point_since: None,
             restore_point_landing: None,
             restore_point_batch: None,
+            restore_point_hooks_seen: false,
             lsp_manager,
             pending_lsp_blocks: Vec::new(),
             sandbox_backend,
@@ -3417,8 +3421,12 @@ impl Engine {
         write_paths: Option<Vec<String>>,
         known_tree: Option<codewhale_snapshot::SnapshotId>,
     ) -> bool {
+        let mut earlier_turns = Vec::new();
         if kind == WorkspaceSnapshotKind::PreTurn {
             self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Unavailable;
+            earlier_turns = self
+                .session_turn_starts
+                .begin(&self.session.id, self.turn_counter);
         }
         if !self.config.snapshots_enabled {
             return false;
@@ -3516,10 +3524,11 @@ impl Engine {
             self.restore_point_since = Some(taken.tree.clone());
         }
         if kind == WorkspaceSnapshotKind::PreTurn {
-            self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Captured(
-                self.turn_counter,
-                taken.tree.clone(),
-            );
+            self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Captured {
+                number: self.turn_counter,
+                tree: taken.tree.clone(),
+                earlier: earlier_turns,
+            };
         }
         self.refresh_restore_point_batch_marker(&taken, kind).await;
         let mut snapshot = WorkspaceSnapshotRef::new(kind, &taken, &self.session.id, tool_call_id);
@@ -4061,7 +4070,7 @@ impl Engine {
         SessionSnapshot {
             source: self.session.snapshot_source.clone(),
             session_id: self.session.id.clone(),
-            messages: self.session.messages.to_vec(),
+            messages: self.session.messages.to_messages(),
             total_tokens,
             model: self.session.model.clone(),
             model_provider: self.api_provider_identity.as_ref().map_or_else(
@@ -9000,7 +9009,7 @@ impl Engine {
                 })
                 .clone();
 
-            let advisor_messages: Vec<codewhale_models::Message> = self.session.messages.to_vec();
+            let advisor_messages = self.session.messages.to_messages();
             let advisor_config = self.config.advisor_config.clone();
             // This clone is frozen before the detached task starts and keeps
             // every configured provider route available for an explicit
@@ -11085,8 +11094,10 @@ impl Engine {
 
     fn planned_skills_context_message(
         block: Option<&str>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let previous = messages
             .iter()
             .rev()
@@ -11529,7 +11540,9 @@ impl Engine {
         }
     }
 
-    fn instruction_notice_in_history(&self, body: &str, messages: &[Message]) -> bool {
+    fn instruction_notice_in_history(&self, body: &str, messages: &[impl AsRef<Message>]) -> bool {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let header = codewhale_localization::tr(
             codewhale_localization::resolve_locale(&self.config.locale_tag),
             codewhale_localization::MessageId::InstructionNoticeHeader,

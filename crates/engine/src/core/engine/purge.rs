@@ -37,7 +37,7 @@ impl Engine {
             .to_string(),
         )
         .await;
-        let messages_snapshot: Vec<Message> = self.session.messages.to_vec();
+        let messages_snapshot = self.session.messages.to_messages();
         let origin = if let Some(origin) = self.turn_accounting_origin() {
             Some(origin)
         } else {
@@ -128,7 +128,7 @@ impl Engine {
         messages_snapshot: &[Message],
         plan: &PurgePlan,
     ) {
-        if self.session.messages.as_slice() != messages_snapshot {
+        if self.session.messages != *messages_snapshot {
             self.fail_purge(
                 "Purge preview expired: the conversation changed before you confirmed, so nothing was applied. Run /purge again."
                     .to_string(),

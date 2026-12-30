@@ -187,7 +187,7 @@ pub struct TerminalTranscript {
     pub source: Option<crate::core::ops::SessionSnapshotSource>,
     pub session_id: String,
     pub workspace: std::path::PathBuf,
-    pub messages: Arc<Vec<codewhale_models::Message>>,
+    pub messages: codewhale_runtime::prompt_zones::AppendLog,
 }
 
 pub enum TerminalTranscriptLookup {

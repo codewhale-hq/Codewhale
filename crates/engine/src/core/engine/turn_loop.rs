@@ -8930,9 +8930,11 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
     ))
 }
 fn active_turn_protected_start(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     anchor: Option<&UnansweredUserMessage>,
 ) -> usize {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     anchor
         .filter(|mark| {
             messages.get(mark.index).is_some_and(|message| {

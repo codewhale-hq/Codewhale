@@ -52,7 +52,9 @@ impl ConversationPane {
     }
 }
 
-pub(crate) fn project_messages(messages: &[Message], omitted: usize) -> ConversationPane {
+pub(crate) fn project_messages(messages: &[impl AsRef<Message>], omitted: usize) -> ConversationPane {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let start = messages.len().saturating_sub(MAX_PROJECTED_MESSAGES);
     let mut pane = ConversationPane {
         lines: Vec::new(),

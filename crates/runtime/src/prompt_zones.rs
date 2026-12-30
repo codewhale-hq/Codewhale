@@ -185,61 +185,82 @@ impl std::fmt::Display for PrefixDrift {
 
 // ── AppendLog ──────────────────────────────────────────────────────────
 
-/// Append-only conversation history. Derefs to `&[Message]` via
-/// [`Deref`](std::ops::Deref) for transparent read access; mutations go
-/// through explicit methods (`push`, `truncate_to`, `trim_front`, `clear`)
-/// whose names make cache impact obvious.
+/// Append-only conversation history. Derefs to a `Vec<Arc<Message>>` for
+/// transparent read access; mutations go through explicit methods (`push`,
+/// `truncate_to`, `trim_front`, `clear`) whose names make cache impact obvious.
 ///
 /// Phase 4: backing store for `Session.messages` (#2264).
 ///
-/// The history is reference-counted (#6214 T2): snapshots hand out `Arc`
-/// clones instead of deep-copying the transcript per event, and mutations
-/// copy-on-write only while a snapshot is outstanding.
-#[derive(Debug, Clone)]
+/// The list and every message are reference-counted (#6214 T2, #7904).
+/// Snapshots share the list, and a mutation made while a snapshot is
+/// outstanding copies message pointers, never message bodies.
+#[derive(Debug, Clone, Default)]
 pub struct AppendLog {
-    messages: Arc<Vec<Message>>,
+    messages: Arc<Vec<Arc<Message>>>,
 }
 
 impl AppendLog {
     pub fn new() -> Self {
-        Self {
-            messages: Arc::new(Vec::new()),
-        }
+        Self::default()
     }
 
     pub fn from_messages(messages: Vec<Message>) -> Self {
-        Self {
-            messages: Arc::new(messages),
-        }
+        messages.into()
     }
 
     /// Share the current history without copying. The engine hands this to
-    /// `Event::SessionUpdated`; the `Arc` is immutable, so an outstanding
-    /// snapshot can never observe a later mutation.
+    /// `Event::SessionUpdated`; a later mutation of either copy is never
+    /// visible through the other.
     #[must_use]
-    pub fn snapshot(&self) -> Arc<Vec<Message>> {
-        Arc::clone(&self.messages)
+    pub fn snapshot(&self) -> Self {
+        self.clone()
+    }
+
+    /// Whether both logs share one list.
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.messages, &other.messages)
+    }
+
+    /// The shared list, for callers that key a cache on its identity.
+    #[must_use]
+    pub fn downgrade(&self) -> std::sync::Weak<Vec<Arc<Message>>> {
+        Arc::downgrade(&self.messages)
+    }
+
+    /// How many leading messages are equal in both logs. A shared message is
+    /// recognized by its pointer, so only replaced messages are compared.
+    #[must_use]
+    pub fn shared_prefix_len(&self, other: &Self) -> usize {
+        if self.ptr_eq(other) {
+            return self.len();
+        }
+        self.iter()
+            .zip(other.iter())
+            .take_while(|(left, right)| Arc::ptr_eq(left, right) || left == right)
+            .count()
     }
 
     /// Append a message to the log. A single-message push is the cheapest
     /// mutation for prefix-cache stability — it extends the byte sequence
     /// without disturbing earlier turns.
-    pub fn push(&mut self, message: Message) {
+    pub fn push(&mut self, message: impl Into<Arc<Message>>) {
         self.append(std::iter::once(message));
     }
 
     /// Append multiple messages in one operation (fewer cache-line
     /// invalidations than repeated `push`).
-    pub fn push_batch(&mut self, batch: Vec<Message>) {
+    pub fn push_batch(&mut self, batch: Vec<impl Into<Arc<Message>>>) {
         self.append(batch.into_iter());
     }
 
-    fn append(&mut self, batch: impl ExactSizeIterator<Item = Message>) {
+    fn append<M: Into<Arc<Message>>>(&mut self, batch: impl ExactSizeIterator<Item = M>) {
         if batch.len() == 0 {
             return;
         }
-        if Arc::strong_count(&self.messages) == 1 {
-            Arc::make_mut(&mut self.messages).extend(batch);
+        let batch = batch.map(Into::into);
+        if let Some(messages) = Arc::get_mut(&mut self.messages) {
+            messages.extend(batch);
         } else {
             let mut messages = Vec::with_capacity(self.messages.len() + batch.len());
             messages.extend_from_slice(&self.messages);
@@ -286,32 +307,44 @@ impl AppendLog {
         }
     }
 
-    /// Return a mutable reference to the last message, if any.
-    /// Prefer this over `last_mut()` on the inner vec — the name signals
-    /// that only the most recent turn's content is being modified.
+    /// Return a mutable reference to the last message, if any. Only that
+    /// message is copied, and only while a snapshot still shares it.
     #[must_use]
     pub fn last_mut(&mut self) -> Option<&mut Message> {
-        Arc::make_mut(&mut self.messages).last_mut()
+        let last = self.messages.len().checked_sub(1)?;
+        self.get_mut(last)
     }
 
-    /// Consume and return the inner `Vec<Message>`, copying only if a
-    /// snapshot still shares it.
+    /// Return a mutable reference to one message, copying only that message
+    /// and only while a snapshot still shares it.
+    #[must_use]
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Message> {
+        Arc::make_mut(&mut self.messages)
+            .get_mut(index)
+            .map(Arc::make_mut)
+    }
+
+    /// Copy the messages out, for owners that need the bodies.
+    #[must_use]
+    pub fn to_messages(&self) -> Vec<Message> {
+        self.iter().map(|message| (**message).clone()).collect()
+    }
+
+    /// Consume and return the messages, copying only bodies a snapshot still
+    /// shares.
     #[must_use]
     pub fn into_inner(self) -> Vec<Message> {
-        Arc::try_unwrap(self.messages).unwrap_or_else(|shared| (*shared).clone())
-    }
-}
-
-impl Default for AppendLog {
-    fn default() -> Self {
-        Self::new()
+        match Arc::try_unwrap(self.messages) {
+            Ok(messages) => messages.into_iter().map(Arc::unwrap_or_clone).collect(),
+            Err(shared) => shared.iter().map(|message| (**message).clone()).collect(),
+        }
     }
 }
 
 impl From<Vec<Message>> for AppendLog {
     fn from(messages: Vec<Message>) -> Self {
         Self {
-            messages: Arc::new(messages),
+            messages: Arc::new(messages.into_iter().map(Arc::new).collect()),
         }
     }
 }
@@ -323,10 +356,38 @@ impl From<AppendLog> for Vec<Message> {
 }
 
 impl std::ops::Deref for AppendLog {
-    type Target = Vec<Message>;
+    type Target = Vec<Arc<Message>>;
 
     fn deref(&self) -> &Self::Target {
         &self.messages
+    }
+}
+
+impl PartialEq for AppendLog {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.shared_prefix_len(other) == self.len()
+    }
+}
+
+impl PartialEq<[Message]> for AppendLog {
+    fn eq(&self, other: &[Message]) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .zip(other)
+                .all(|(left, right)| **left == *right)
+    }
+}
+
+impl PartialEq<Vec<Message>> for AppendLog {
+    fn eq(&self, other: &Vec<Message>) -> bool {
+        *self == **other
+    }
+}
+
+impl serde::Serialize for AppendLog {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.messages.serialize(serializer)
     }
 }
 
@@ -420,7 +481,7 @@ impl<'a> ThreeZoneRequest<'a> {
         }
 
         for msg in self.log.iter() {
-            messages.push(msg.clone());
+            messages.push(msg.as_ref().clone());
         }
 
         if let Some(ref user_msg) = self.scratch.user_message {
@@ -484,8 +545,8 @@ mod tests {
         let snapshot = log.snapshot();
         log.trim_front(0);
         log.truncate_to(2);
-        log.push_batch(Vec::new());
-        assert!(Arc::ptr_eq(&snapshot, &log.snapshot()));
+        log.push_batch(Vec::<Message>::new());
+        assert!(snapshot.ptr_eq(&log));
         log.trim_front(1);
         assert_eq!(log[0], snapshot[1]);
         log.clear();
@@ -499,11 +560,42 @@ mod tests {
         log.push(make_message("user", "hello"));
         let shared = log.snapshot();
         // No copy: the snapshot aliases the live log.
-        assert!(Arc::ptr_eq(&shared, &log.snapshot()));
+        assert!(shared.ptr_eq(&log));
         log.push(make_message("assistant", "hi"));
         // Copy-on-write: the outstanding snapshot still sees one message.
         assert_eq!(shared.len(), 1);
         assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn mutating_a_shared_append_log_never_copies_an_untouched_message() {
+        let mut log = AppendLog::from(vec![
+            make_message("user", "first"),
+            make_message("assistant", "second"),
+            make_message("user", "third"),
+        ]);
+        let held = log.snapshot();
+        let shares = |log: &AppendLog, index: usize, held_index: usize| {
+            Arc::ptr_eq(&log[index], &held[held_index])
+        };
+        log.push(make_message("assistant", "fourth"));
+        assert!((0..3).all(|index| shares(&log, index, index)));
+        assert_eq!(held.shared_prefix_len(&log), 3);
+
+        *log.get_mut(2).unwrap() = make_message("user", "edited");
+        assert!(shares(&log, 0, 0) && shares(&log, 1, 1));
+        assert_eq!(held[2].as_ref(), &make_message("user", "third"));
+        assert_eq!(held.shared_prefix_len(&log), 2);
+
+        log.trim_front(1);
+        assert!(shares(&log, 0, 1));
+        log.truncate_to(1);
+        assert!(shares(&log, 0, 1));
+        assert_eq!(held.len(), 3);
+        assert_eq!(
+            serde_json::to_string(&held).unwrap(),
+            serde_json::to_string(&held.to_messages()).unwrap()
+        );
     }
 
     // ── FrozenPrefix / PinnedPrefix ────────────────────────────────

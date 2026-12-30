@@ -33,7 +33,9 @@ pub(super) fn effective_auto_model_selection(
 /// Both callers build this context before the draft being classified is
 /// appended to `api_messages`, so every message here is prior context; the
 /// old `.skip(1)` dropped the newest of them, not the draft (U08-m3).
-pub(super) fn recent_auto_router_context(messages: &[Message]) -> String {
+pub(super) fn recent_auto_router_context(messages: &[impl AsRef<Message>]) -> String {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut rows = Vec::new();
     for message in messages.iter().rev() {
         if rows.len() >= 6 {

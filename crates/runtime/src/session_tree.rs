@@ -339,7 +339,9 @@ impl SessionJournal {
 
     /// Keep the shared prefix and its original stamps. A provisional user
     /// entry can gain its Engine stamp until another branch shares it.
-    pub fn rebranch_active_messages(&mut self, messages: &[Message]) -> Rebranch {
+    pub fn rebranch_active_messages(&mut self, messages: &[impl AsRef<Message>]) -> Rebranch {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         self.rebranch_active_messages_stamped(messages, &[])
     }
 
@@ -347,16 +349,18 @@ impl SessionJournal {
     /// suffix, keeping the previous branch reachable.
     pub fn rebranch_active_messages_stamped(
         &mut self,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
         stamps: &[DateTime<Utc>],
     ) -> Rebranch {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let path = self.root_to_leaf();
         let previous_active = path.len();
         let mut shared_prefix: usize = 0;
         let mut kept_recorded_metadata = false;
         let mut refresh = HashMap::new();
         let mut protected_prefix = None;
-        for (index, (entry, incoming)) in path.iter().zip(messages).enumerate() {
+        for (index, (entry, incoming)) in path.iter().zip(messages.iter().copied()).enumerate() {
             if !entry.kind.projects_to(incoming) {
                 break;
             }
@@ -401,7 +405,7 @@ impl SessionJournal {
                 }
             }
         }
-        for (index, message) in messages.iter().enumerate().skip(shared_prefix) {
+        for (index, message) in messages.iter().copied().enumerate().skip(shared_prefix) {
             self.append_stamped(
                 SessionEntryKind::Message {
                     message: message.clone(),

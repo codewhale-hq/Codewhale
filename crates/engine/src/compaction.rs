@@ -586,10 +586,12 @@ impl PreparedCompactionEnvelope {
 }
 
 fn estimate_retained_floor_conservative(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
 ) -> usize {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let config = &prepared.config;
     let retained = last_round::replacement_messages(
         messages,
@@ -627,10 +629,12 @@ fn estimate_retained_floor_conservative(
 /// cleared, even if the remaining transcript cannot support an LLM summary.
 #[must_use]
 pub fn compaction_pressure_reached(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     config: &CompactionConfig,
 ) -> bool {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     compaction_pressure_reached_with_billed(messages, system_prompt, config, None)
 }
 
@@ -644,11 +648,13 @@ pub fn compaction_pressure_reached(
 /// post-prune re-checks pass `None` and fall back to the estimate.
 #[must_use]
 pub fn compaction_pressure_reached_with_billed(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     config: &CompactionConfig,
     billed_input_tokens: Option<u64>,
 ) -> bool {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if !config.enabled {
         return false;
     }
@@ -729,12 +735,14 @@ pub fn compaction_decision_with_billed(
 }
 
 pub(crate) fn compaction_decision_with_todos(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
     billed_input_tokens: Option<u64>,
     todos: &str,
 ) -> CompactionDecision {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let config = &prepared.config;
     if !config.enabled {
         return CompactionDecision::NotNeeded;
@@ -822,7 +830,9 @@ pub(crate) fn compaction_decision_with_todos(
 /// prefix or its newest message, and summarizing it only spends a model call
 /// before the same failure (experience mark 2).
 #[must_use]
-pub fn has_compactable_history(messages: &[Message]) -> bool {
+pub fn has_compactable_history(messages: &[impl AsRef<Message>]) -> bool {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     messages.len() >= MIN_SUMMARIZE_MESSAGES
         || !plan_tool_result_prunes(messages, KEEP_RECENT_MESSAGES).is_empty()
 }
@@ -874,8 +884,10 @@ fn tool_args_preview(input: &serde_json::Value) -> String {
 }
 
 fn collect_tool_uses(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
 ) -> HashMap<codewhale_models::ToolCallKey<'_>, Option<(&str, ToolUseInfo)>> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut tool_uses = HashMap::new();
     for message in messages {
         for block in &message.content {
@@ -997,7 +1009,9 @@ impl PlannedPrune {
 /// replace. The most recent `protected_window` messages stay untouched; older
 /// duplicate results keep the freshest full body; non-duplicates are replaced
 /// only when they exceed the summary snippet size.
-fn plan_tool_result_prunes(messages: &[Message], protected_window: usize) -> Vec<PlannedPrune> {
+fn plan_tool_result_prunes(messages: &[impl AsRef<Message>], protected_window: usize) -> Vec<PlannedPrune> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let cutoff = messages.len().saturating_sub(protected_window);
     if cutoff == 0 {
         return Vec::new();
@@ -1235,11 +1249,13 @@ fn is_transient_error(e: &anyhow::Error) -> bool {
 /// summaries, across retries and cancellation of this future.
 pub async fn compact_messages_safe(
     client: &dyn ModelClient,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
     invocation_usage: &mut Usage,
 ) -> Result<CompactionResult> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     compact_messages_with_todos(
         client,
         messages,
@@ -1253,12 +1269,14 @@ pub async fn compact_messages_safe(
 
 pub(crate) async fn compact_messages_with_todos(
     client: &dyn ModelClient,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
     invocation_usage: &mut Usage,
     todos: &str,
 ) -> Result<CompactionResult> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     // Persist the complete pre-compaction history before any pruning or provider
     // call. Failure leaves the original context intact. The model-authored
     // handoff is saved separately before replacement is returned to the engine.
@@ -1429,10 +1447,12 @@ pub fn retained_user_messages_in_era(
 }
 
 fn retain_user_messages(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     max_tokens: usize,
     is_checkpoint: impl Fn(&Message) -> bool,
 ) -> Vec<Message> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut selected: Vec<Message> = Vec::new();
     let mut remaining = max_tokens;
     for msg in messages.iter().rev() {
@@ -1526,13 +1546,15 @@ async fn compact_messages(
 
 async fn compact_messages_with_metadata(
     client: &dyn ModelClient,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
     quality_retries: &mut u32,
     invocation_usage: &mut Usage,
     todos: &str,
 ) -> Result<(Vec<Message>, Option<SystemPrompt>, CompactionCoverage)> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if messages.is_empty() {
         return Ok((Vec::new(), None, CompactionCoverage::default()));
     }
@@ -1811,12 +1833,14 @@ pub fn compaction_summary_request(
 
 async fn create_summary(
     client: &dyn ModelClient,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
     quality_retries: &mut u32,
     invocation_usage: &mut Usage,
 ) -> Result<String> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let config = &prepared.config;
     let tools = prepared.tools.as_deref();
     let reasoning_effort = prepared.reasoning_effort.as_deref();

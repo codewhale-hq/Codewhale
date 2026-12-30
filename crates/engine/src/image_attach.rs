@@ -419,8 +419,10 @@ pub fn safe_tool_result_content_blocks(
 
 #[must_use]
 pub fn safe_tool_result_message_projection(
-    messages: &[codewhale_models::Message],
+    messages: &[impl AsRef<codewhale_models::Message>],
 ) -> Vec<codewhale_models::Message> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut projected = messages.to_vec();
     for message in &mut projected {
         for block in &mut message.content {

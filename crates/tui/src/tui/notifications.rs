@@ -890,7 +890,9 @@ pub(crate) fn completion_status(
 /// notification-ready summary of its `Text` content. Thinking blocks,
 /// tool calls, and tool results are skipped — only the user-visible
 /// reply contributes to the body.
-pub fn latest_assistant_text(messages: &[Message]) -> Option<String> {
+pub fn latest_assistant_text(messages: &[impl AsRef<Message>]) -> Option<String> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     messages
         .iter()
         .rev()

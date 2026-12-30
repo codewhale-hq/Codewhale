@@ -875,7 +875,9 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
     ));
 }
 
-fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
+fn add_message_entries(builder: &mut ReportBuilder, messages: &[impl AsRef<Message>]) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let active_skills_context = messages
         .iter()
         .rposition(|message| {
@@ -923,9 +925,11 @@ fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
 
 fn add_conversation_message_entries(
     builder: &mut ReportBuilder,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     active_skills_context_index: Option<usize>,
 ) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if messages.is_empty() {
         builder.push(SourceEntry::omitted(
             SourceKind::ConversationHistory,

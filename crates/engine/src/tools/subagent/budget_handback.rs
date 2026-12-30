@@ -111,7 +111,9 @@ fn append_worker_report(digest: &mut String, report: &str) {
     digest.extend(report.chars().take(shown));
 }
 
-fn own_history_start(messages: &[Message], fork_context: bool) -> Option<usize> {
+fn own_history_start(messages: &[impl AsRef<Message>], fork_context: bool) -> Option<usize> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if !fork_context {
         return Some(0);
     }
@@ -127,7 +129,9 @@ fn own_history_start(messages: &[Message], fork_context: bool) -> Option<usize> 
         .map(|index| index + 1)
 }
 
-pub(crate) fn latest_worker_text(messages: &[Message], fork_context: bool) -> Option<String> {
+pub(crate) fn latest_worker_text(messages: &[impl AsRef<Message>], fork_context: bool) -> Option<String> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let own_start = own_history_start(messages, fork_context)?;
     messages[own_start..]
         .iter()
@@ -150,12 +154,14 @@ pub(crate) fn latest_worker_text(messages: &[Message], fork_context: bool) -> Op
 }
 
 pub(super) fn partial_text(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     agent_id: &str,
     fork_context: bool,
     report: Option<&str>,
     redact: impl Fn(&str) -> String,
 ) -> String {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let own_start = own_history_start(messages, fork_context);
     let mut digest = tool_activity(messages, agent_id, own_start, &redact);
     let report = report
@@ -179,11 +185,13 @@ pub(super) fn partial_text(
 }
 
 fn tool_activity(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     agent_id: &str,
     own_start: Option<usize>,
     redact: &impl Fn(&str) -> String,
 ) -> String {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     const MAX_TOOL_ENTRIES: usize = 12;
     const MAX_ACTIVITY_MESSAGES: usize = 256;
     let recent_start = messages.len().saturating_sub(MAX_ACTIVITY_MESSAGES);
@@ -259,11 +267,13 @@ fn tool_activity(
 }
 
 fn retained_result_status(
-    results: &[Message],
+    results: &[impl AsRef<Message>],
     key: ToolCallKey<'_>,
     provider_id: &str,
     call_count: usize,
 ) -> &'static str {
+    let results = codewhale_models::message_refs(results);
+    let results = results.as_slice();
     let mut matching = results
         .iter()
         .filter(|message| message.role == Role::User)

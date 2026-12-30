@@ -216,7 +216,9 @@ pub fn tokens_after_first_change(before: &[Message], after: &[Message]) -> usize
         .sum()
 }
 
-pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -> String {
+pub fn format_prune_context_index(messages: &[impl AsRef<Message>], protected_from: usize) -> String {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut buf = String::with_capacity(messages.len().saturating_mul(160));
     let _ = writeln!(
         buf,
@@ -277,10 +279,12 @@ pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -
 
 fn append_offload_advice(
     buf: &mut String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     token_estimates: &[usize],
     protected_from: usize,
 ) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     const MIN_RESULT_BYTES: usize = 4_096;
     const MAX_SUGGESTIONS: usize = 4;
 
@@ -378,10 +382,12 @@ fn offload_advice_result_bytes(message: &Message, paired_blocks: usize) -> Optio
 }
 
 pub fn prune_ops_touch_protected_range(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     ops: &[PurgeOp],
     protected_from: usize,
 ) -> bool {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut touched: FastHashSet<usize> = FastHashSet::default();
     for op in ops {
         let msg_id = match op {
@@ -750,7 +756,9 @@ fn offloaded_context_pointer(count: usize, handle: &str) -> String {
 }
 
 /// Close removal under unambiguous call/result pairing.
-fn cascade_tool_pair_removals(messages: &[Message], remove_set: &mut FastHashSet<usize>) {
+fn cascade_tool_pair_removals(messages: &[impl AsRef<Message>], remove_set: &mut FastHashSet<usize>) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if !remove_set.is_empty() {
         ToolPairs::new(messages).close(remove_set);
     }
@@ -763,7 +771,9 @@ struct PurgeExpansion {
     implicit_removals: Vec<(usize, usize)>,
 }
 
-fn expand_purge_targets(messages: &[Message], ops: &[PurgeOp]) -> PurgeExpansion {
+fn expand_purge_targets(messages: &[impl AsRef<Message>], ops: &[PurgeOp]) -> PurgeExpansion {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut direct_offloads: FastHashSet<usize> = FastHashSet::default();
     let mut direct_removals: FastHashSet<usize> = FastHashSet::default();
     for op in ops {
@@ -825,7 +835,9 @@ struct ToolPairs {
 }
 
 impl ToolPairs {
-    fn new(messages: &[Message]) -> Self {
+    fn new(messages: &[impl AsRef<Message>]) -> Self {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let mut call_id_to_idx = FastHashMap::default();
         let mut result_id_to_idx = FastHashMap::default();
         for (idx, msg) in messages.iter().enumerate() {

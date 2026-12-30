@@ -49,7 +49,9 @@ fn block_carries_image(block: &ContentBlock) -> bool {
 }
 
 #[must_use]
-pub fn count_request_images(messages: &[Message]) -> usize {
+pub fn count_request_images(messages: &[impl AsRef<Message>]) -> usize {
+    let messages = crate::message_refs(messages);
+    let messages = messages.as_slice();
     messages
         .iter()
         .flat_map(|message| &message.content)

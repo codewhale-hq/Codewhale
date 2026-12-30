@@ -21,6 +21,7 @@ use crate::tools::user_input::UserInputRequest;
 use codewhale_config::ProviderKind;
 use codewhale_error_taxonomy::ErrorEnvelope;
 use codewhale_models::{Message, SystemPrompt, Tool, Usage};
+use codewhale_runtime::prompt_zones::AppendLog;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -973,9 +974,9 @@ pub enum Event {
         source: Option<crate::core::ops::SessionSnapshotSource>,
         checkpoint: Option<Arc<SessionCheckpointRequest>>,
         session_id: String,
-        /// Shared history snapshot (#6214 T2): the engine hands out an `Arc`
+        /// Shared history snapshot (#6214 T2): the engine shares its messages
         /// instead of deep-copying the transcript per event.
-        messages: Arc<Vec<Message>>,
+        messages: AppendLog,
         system_prompt: Option<SystemPrompt>,
         instruction_assembly: Option<Arc<crate::project_context::InstructionAssembly>>,
         model: String,
