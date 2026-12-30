@@ -90,49 +90,40 @@ pub enum HandleValue {
 }
 
 impl HandleValue {
-    /// Describe the value for its symbolic handle. The payload is serialized
-    /// once; length, preview and hash all read that one encoding (#7902).
-    fn describe(&self) -> HandleDescription {
+    fn length(&self) -> usize {
         match self {
-            Self::Text(text) => HandleDescription {
-                type_name: "str".to_string(),
-                length: text.chars().count(),
-                repr_preview: truncate_chars(text, REPR_PREVIEW_CHARS),
-                sha256: sha256_hex(text.as_bytes()),
-                bytes: text.len(),
-            },
-            Self::Json(value) => {
-                let serialized = serde_json::to_string(value).unwrap_or_default();
-                HandleDescription {
-                    type_name: match value {
-                        Value::Array(_) => "list",
-                        Value::Object(_) => "dict",
-                        Value::String(_) => "str",
-                        Value::Bool(_) => "bool",
-                        Value::Number(_) => "number",
-                        Value::Null => "null",
-                    }
-                    .to_string(),
-                    length: match value {
-                        Value::Array(items) => items.len(),
-                        Value::Object(map) => map.len(),
-                        _ => serialized.chars().count(),
-                    },
-                    repr_preview: truncate_chars(&serialized, REPR_PREVIEW_CHARS),
-                    sha256: sha256_hex(serialized.as_bytes()),
-                    bytes: serialized.len(),
-                }
-            }
+            Self::Text(text) => text.chars().count(),
+            Self::Json(Value::Array(items)) => items.len(),
+            Self::Json(Value::Object(map)) => map.len(),
+            Self::Json(value) => value.to_string().chars().count(),
         }
     }
-}
 
-struct HandleDescription {
-    type_name: String,
-    length: usize,
-    repr_preview: String,
-    sha256: String,
-    bytes: usize,
+    fn type_name(&self) -> String {
+        match self {
+            Self::Text(_) => "str".to_string(),
+            Self::Json(Value::Array(_)) => "list".to_string(),
+            Self::Json(Value::Object(_)) => "dict".to_string(),
+            Self::Json(Value::String(_)) => "str".to_string(),
+            Self::Json(Value::Bool(_)) => "bool".to_string(),
+            Self::Json(Value::Number(_)) => "number".to_string(),
+            Self::Json(Value::Null) => "null".to_string(),
+        }
+    }
+
+    fn stable_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Text(text) => text.as_bytes().to_vec(),
+            Self::Json(value) => serde_json::to_vec(value).unwrap_or_default(),
+        }
+    }
+
+    fn repr_preview(&self) -> String {
+        match self {
+            Self::Text(text) => truncate_chars(text, REPR_PREVIEW_CHARS),
+            Self::Json(value) => truncate_chars(&value.to_string(), REPR_PREVIEW_CHARS),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -192,18 +183,17 @@ impl HandleStore {
     ) -> VarHandle {
         let session_id = session_id.into();
         let name = name.into();
-        let described = value.describe();
         let handle = VarHandle {
             kind: "var_handle".to_string(),
             session_id: session_id.clone(),
             name: name.clone(),
-            type_name: described.type_name,
-            length: described.length,
-            repr_preview: described.repr_preview,
-            sha256: described.sha256,
+            type_name: value.type_name(),
+            length: value.length(),
+            repr_preview: value.repr_preview(),
+            sha256: sha256_hex(&value.stable_bytes()),
         };
         let key = HandleKey { session_id, name };
-        let bytes = described.bytes;
+        let bytes = value.stable_bytes().len();
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         if let Some(replaced) = self.records.insert(
@@ -1167,33 +1157,5 @@ mod tests {
             4096,
             "per-session eviction must not leave phantom bytes on the budget"
         );
-    }
-
-    #[test]
-    fn json_handles_describe_the_value_like_a_separate_serialization() {
-        let mut store = HandleStore::default();
-        for value in [
-            json!({"path": "a".repeat(200), "items": [1, 2, 3]}),
-            json!([true, null, "x"]),
-            json!("plain string"),
-            json!(42),
-        ] {
-            let legacy_bytes = serde_json::to_vec(&value).expect("serialize");
-            let legacy_preview = truncate_chars(&value.to_string(), REPR_PREVIEW_CHARS);
-            let handle = store.insert_json("session", "value", value.clone());
-            let record = store.get(&handle).expect("record");
-            assert_eq!(record.handle.sha256, sha256_hex(&legacy_bytes));
-            assert_eq!(record.handle.repr_preview, legacy_preview);
-            assert_eq!(
-                record.handle.length,
-                match &value {
-                    Value::Array(items) => items.len(),
-                    Value::Object(map) => map.len(),
-                    other => other.to_string().chars().count(),
-                }
-            );
-            assert_eq!(record.bytes, legacy_bytes.len());
-            assert_eq!(handle, record.handle);
-        }
     }
 }
