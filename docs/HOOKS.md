@@ -294,7 +294,12 @@ variant, so a new event defaults to observer.
 
 ### Session identity
 
-Every event in one TUI session carries the same `DEEPSEEK_SESSION_ID`. The id
+For Runtime API threads, `tool_call_before`, `tool_call_after` and `on_error`
+report the same thread ID in `CODEWHALE_SESSION_ID` and its compatibility
+alias `DEEPSEEK_SESSION_ID`. Use `CODEWHALE_TOOL_CALL_ID` to match the start
+and finish of a particular call within that thread.
+
+Every event in one TUI session carries the same `CODEWHALE_SESSION_ID`. The id
 is minted once at launch, in the form `sess_xxxxxxxx`, and it survives a
 workspace switch and a trust decision that adds project hooks — both reload
 the hook set without starting a new session. Engine-fired `tool_call_before`
