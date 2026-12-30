@@ -2245,6 +2245,38 @@ locked
         assert_eq!(read_worktrees(&linked), git_worktree_list(&linked));
     }
 
+    /// Linked worktrees follow git's path order, not the order of their
+    /// private ids: ids and paths disagree across parent directories, after
+    /// `git worktree move`, and for names that differ only in letter case.
+    #[test]
+    fn gix_worktree_list_follows_git_path_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let main = base.join("main");
+        std::fs::create_dir(&main).expect("main dir");
+        git(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join("a.txt"), "a\n").expect("write");
+        git(&main, &["add", "-A"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        for (branch, path) in [
+            ("zeta", "a/zeta"),
+            ("alpha", "b/alpha"),
+            ("upper", "c/Beta"),
+            ("lower", "c/alpha"),
+            ("moved", "d/first"),
+        ] {
+            let path = base.join(path).display().to_string();
+            git(&main, &["worktree", "add", "-q", "-b", branch, &path]);
+        }
+        let first = base.join("d/first").display().to_string();
+        let moved = base.join("0/last").display().to_string();
+        std::fs::create_dir(base.join("0")).expect("move parent");
+        git(&main, &["worktree", "move", &first, &moved]);
+        let expected = git_worktree_list(&main);
+        assert_eq!(expected.len(), 6, "{expected:?}");
+        assert_eq!(read_worktrees(&main), expected);
+    }
+
     /// A bare repository is listed first with its git directory and `bare`,
     /// as git does.
     #[test]

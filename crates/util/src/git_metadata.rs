@@ -92,7 +92,7 @@ pub struct GitWorktree {
 
 /// The main and linked worktrees in `git worktree list` order, read in
 /// process: the main worktree first (its git directory when bare), then
-/// each linked worktree by private git directory name.
+/// each linked worktree by path, compared as git's `fspathcmp` does.
 pub fn read_worktrees(
     workspace: &Path,
     cancel: &AtomicBool,
@@ -137,6 +137,25 @@ pub fn read_worktrees(
             branch,
             bare,
             locked,
+        });
+    }
+    let ignore_case = repository
+        .config_snapshot()
+        .boolean("core.ignoreCase")
+        .unwrap_or(false);
+    if let Some(linked) = worktrees.get_mut(1..) {
+        linked.sort_by(|a, b| {
+            let (a, b) = (
+                a.path.as_os_str().as_encoded_bytes(),
+                b.path.as_os_str().as_encoded_bytes(),
+            );
+            if ignore_case {
+                a.iter()
+                    .map(u8::to_ascii_lowercase)
+                    .cmp(b.iter().map(u8::to_ascii_lowercase))
+            } else {
+                a.cmp(b)
+            }
         });
     }
     check_cancelled(cancel)?;
