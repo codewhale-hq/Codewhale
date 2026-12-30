@@ -68,9 +68,12 @@
     "postcss": "^8.5.18",
     "sharp": "0.35.5",
     "terser": "5.51.4",
-    "ws": "8.23.1",
+    "ws": "8.23.4",
     "undici": "7.30.1",
     "postcss-selector-parser": "7.1.8",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@opennextjs/cloudflare": {
+      "glob": "15.0.20"
+    }
   }
 }
