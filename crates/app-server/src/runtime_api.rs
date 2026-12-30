@@ -119,6 +119,8 @@ mod authority;
 mod automations;
 mod avatars;
 mod builtin_commands;
+mod capabilities;
+use self::capabilities::default_runtime_capabilities;
 mod catalog_refresh;
 mod computer_display;
 mod context;
@@ -150,6 +152,7 @@ mod plugins;
 mod remote_control;
 mod remote_pairings;
 pub(crate) mod review;
+mod roles;
 mod secrets;
 mod snapshot_restore;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
@@ -1789,88 +1792,6 @@ async fn runtime_sandbox_info(state: &RuntimeApiState) -> RuntimeSandboxInfo {
     RuntimeSandboxInfo {
         kind,
         tool_launcher: launcher_configured,
-    }
-}
-
-fn default_runtime_capabilities() -> RuntimeCapabilities {
-    RuntimeCapabilities {
-        client_token_intents: true,
-        account_session: true,
-        thread_remote_control: true,
-        computer_remote_control: true,
-        account_model_owner: true,
-        session_provider_keys: false,
-        threads: true,
-        thread_graph: true,
-        thread_child_outcomes: true,
-        thread_child_outcome_close: true,
-        thread_turn_expected_revision: true,
-        thread_pull_request_refs: true,
-        thread_create_idempotency: true,
-        exact_route_thread_create: true,
-        thread_idle_precondition: true,
-        thread_patch_undo_turn_id: true,
-        thread_model_hotswitch: true,
-        thread_scoped_reads: true,
-        thread_scoped_git_writes: true,
-        thread_scoped_file_writes: true,
-        thread_scoped_snapshots: true,
-        // The terminal family follows the routes' own gate: the owner is
-        // `#[cfg(unix)]` end to end, and the Windows and OpenHarmony builds
-        // answer 501. A client must be able to feature-detect that before it
-        // offers a pane, so the flag must never outrun the handler.
-        thread_scoped_terminals: cfg!(all(unix, not(target_env = "ohos"))),
-        worktrees: true,
-        job_operations: true,
-        thread_shell_consent: true,
-        thread_standing_context: true,
-        workspace_customizations: true,
-        turns: true,
-        turn_operation_idempotency: true,
-        turn_operation_lookup: true,
-        watch_event_turns: true,
-        structured_review_turns: true,
-        structured_review_version: 2,
-        automation_mutation_preconditions: true,
-        turn_image_inputs: true,
-        turn_output_token_limit: true,
-        profile_constitution: true,
-        turn_steer: true,
-        turn_interrupt: true,
-        event_replay: true,
-        external_tools: true,
-        environments: false,
-        worker_runtime: true,
-        fleet_run_create: true,
-        fleet_worker_provider_pins: true,
-        fleet_mission_board: true,
-        fleet_worker_model_pool: true,
-        thread_fleet_members: true,
-        thread_fleet_member_durable_operations_v1: true,
-        fleet_run_start: true,
-        fleet_event_replay: true,
-        fleet_event_stream: true,
-        fleet_local_target: true,
-        fleet_worker_thread_executor: true,
-        thread_goals: true,
-        memory: true,
-        mcp_server_management: true,
-        skill_lifecycle: true,
-        skill_detail: true,
-        plugin_management: true,
-        agent_mail: true,
-        // SSE journal frames carry their durable `seq` as the event id, and the
-        // thread event stream resumes from `Last-Event-ID`.
-        event_stream_resume: true,
-        permission_rules: true,
-        approval_remember_workspace: true,
-        approval_grants_list: true,
-        search_consent: true,
-        worker_wake_and_revive: true,
-        fleet_worker_model_hotswitch: true,
-        fleet_saved_whale_revision_check: true,
-        fleet_worker_expected_assignment: true,
-        plugin_expected_installation: true,
     }
 }
 
@@ -3643,6 +3564,13 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/v1/skills", get(list_skills))
         .route("/v1/modes", get(list_modes))
+        .route("/v1/roles", get(roles::list_roles))
+        .route(
+            "/v1/roles/{id}",
+            get(roles::get_role)
+                .put(roles::save_role)
+                .delete(roles::delete_role),
+        )
         .route("/v1/commands", get(list_commands))
         .route("/v1/threads/{id}/commands", post(run_thread_command))
         .route(
