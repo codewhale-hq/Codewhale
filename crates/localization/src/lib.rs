@@ -3611,6 +3611,7 @@ pub enum MessageId {
     AutomationScheduleDays,
     AutomationScheduleWeeks,
     AutomationScheduleMonthly,
+    StreamUnknownOutcomeRetriesOff,
     HelpGroupCapabilities,
     HelpGroupExamples,
     CapabilityPermissions,

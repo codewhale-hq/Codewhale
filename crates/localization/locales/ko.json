@@ -3269,6 +3269,7 @@
   "CmdViewDescription": "에이전트 보기 열기: 모든 대화와 Fleet 워커를 나란히",
   "ConfigLabelAgentViewOnStart": "시작 시 에이전트 보기 열기",
   "ConfigHintAgentViewOnStart": "단일 대화 대신 에이전트 보기로 시작합니다",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically.",
   "HelpGroupCapabilities": "Codewhale로 할 수 있는 일",
   "HelpGroupExamples": "해볼 만한 예시",
   "CapabilityPermissions": "Codewhale이 먼저 물어볼 시점 선택",

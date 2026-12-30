@@ -3475,6 +3475,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::AutomationScheduleDays,
     MessageId::AutomationScheduleWeeks,
     MessageId::AutomationScheduleMonthly,
+    MessageId::StreamUnknownOutcomeRetriesOff,
     MessageId::HelpGroupCapabilities,
     MessageId::HelpGroupExamples,
     MessageId::CapabilityPermissions,

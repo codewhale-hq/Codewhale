@@ -613,6 +613,21 @@ impl Engine {
                             .await;
                     }
                 }
+                let display_message = if unknown_outcome_open_reason.is_some()
+                    && self.rlm_host.is_none()
+                    && self.child_host.is_none()
+                    && !self.cancel_token.is_cancelled()
+                    && progress.stream_unknown_outcome_retry_budget.limit() == 0
+                {
+                    format!(
+                        "{display_message}\n{}",
+                        crate::diagnostics_messages::stream_unknown_outcome_retries_off_note(
+                            &self.config.locale_tag
+                        )
+                    )
+                } else {
+                    display_message
+                };
                 // #6889: this request is not being re-issued. When the same
                 // model has now failed the same way more than once, say so
                 // and name the way out; the provider's own text stays first.
@@ -694,7 +709,8 @@ impl Engine {
             first_token_at,
             first_visible_at,
             request_dispatched_at,
-            stream_error,
+            mut stream_error,
+            deferred_partial_error,
             deferred_unknown_outcome_error,
         } = self
             .process_stream(
@@ -723,7 +739,7 @@ impl Engine {
                 )
                 .await;
         }
-        if let Some((envelope, reason)) = deferred_unknown_outcome_error {
+        if let Some((mut envelope, reason)) = deferred_unknown_outcome_error {
             if !steer_preempted
                 && self.rlm_host.is_none()
                 && self.child_host.is_none()
@@ -756,9 +772,25 @@ impl Engine {
                     ))
                     .await;
             }
+            if progress.stream_unknown_outcome_retry_budget.limit() == 0
+                && !steer_preempted
+                && !self.cancel_token.is_cancelled()
+                && self.rlm_host.is_none()
+                && self.child_host.is_none()
+            {
+                envelope.message = format!(
+                    "{}\n{}",
+                    envelope.message,
+                    crate::diagnostics_messages::stream_unknown_outcome_retries_off_note(
+                        &self.config.locale_tag
+                    )
+                );
+                stream_error = Some(envelope.message.clone());
+            }
             let _ = self.send_stream_event(Event::error(envelope)).await;
         }
         let response_stream_failed = steer_preempted || stream_error.is_some();
+        let prior_error = progress.turn_error.is_some();
         progress.turn_error = progress.turn_error.take().or(stream_error.clone());
         turn.stop_diagnostics
             .observe_provider_response(stop_reason.as_deref(), tool_uses.len());
@@ -1001,6 +1033,15 @@ impl Engine {
 
         if stream_errors == 0 {
             progress.stream_retry_budget.reset();
+            let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
+            if partial_output_retries > 0 {
+                progress.stream_partial_output_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-partial-output recovered after {partial_output_retries} retries"
+                    ))
+                    .await;
+            }
             let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
             if unknown_outcome_retries > 0 {
                 progress.stream_unknown_outcome_retry_budget.reset();
@@ -1272,12 +1313,41 @@ impl Engine {
             .await;
         }
 
-        // C02-05: a failed stream that carried no tool call keeps its text
-        // (above) and ends the turn with the stream's error. It never
-        // runs a ```repl fence from the failed text, and never authorizes
-        // another request for an output-limit continuation, a steer, a
-        // sub-agent completion or a goal continuation.
         if response_stream_failed {
+            let Some(envelope) = deferred_partial_error else {
+                return PhaseResult::Break;
+            };
+            if self.cancel_token.is_cancelled() {
+                return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
+            }
+            let keep_partial =
+                !prior_error && has_sendable_assistant_content && tool_uses.is_empty();
+            if keep_partial
+                && let Some(attempt) = progress.stream_partial_output_retry_budget.authorize()
+            {
+                let limit = progress.stream_partial_output_retry_budget.limit();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry attempt: stream-partial-output {attempt}/{limit}; partial output was kept as context; continuing the response"
+                    ))
+                    .await;
+                if self.cancel_token.is_cancelled() {
+                    return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
+                }
+                turn.stop_diagnostics.stream_resumes =
+                    turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                progress.turn_error = None;
+                return PhaseResult::Retry;
+            }
+            let partial_retried = progress.stream_partial_output_retry_budget.spent();
+            if keep_partial && partial_retried > 0 {
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry exhaustion: stream-partial-output stopped after {partial_retried} retries; partial output stays in the conversation"
+                    ))
+                    .await;
+            }
+            let _ = self.send_stream_event(Event::error(envelope)).await;
             return PhaseResult::Break;
         }
 

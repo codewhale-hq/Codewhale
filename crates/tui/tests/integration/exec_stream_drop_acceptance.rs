@@ -1,7 +1,6 @@
 //! Process-level acceptance for mid-stream provider drops.
 //!
-//! An opened stream that drops after partial content has an unknown provider
-//! outcome, so the engine must not replay it: `codewhale exec` surfaces the
+//! With partial-output continuation disabled, `codewhale exec` surfaces the
 //! failure once and exits 1, and an interactive session accepts the next
 //! manual turn.
 //!
@@ -102,6 +101,8 @@ api_key = "synthetic-loopback-key"
 model = "{MODEL}"
 [retry]
 enabled = false
+[stream]
+partial_output_retries = 0
 [notifications]
 method = "off"
 completion_sound = "off"
@@ -438,7 +439,7 @@ fn run_exec(workspace: &Path, home: &Path, base_url: &str) -> std::process::Outp
     std::fs::create_dir_all(home.join(".deepseek")).expect("legacy config directory");
     std::fs::write(
         home.join(".codewhale/config.toml"),
-        "allow_shell = true\n\n[retry]\nenabled = false\n",
+        "allow_shell = true\n\n[retry]\nenabled = false\n\n[stream]\npartial_output_retries = 0\n",
     )
     .expect("headless test config");
     let mut command = Command::new(crate::binary::codewhale());
