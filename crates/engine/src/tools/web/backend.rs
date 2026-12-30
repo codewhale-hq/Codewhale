@@ -16,11 +16,11 @@ use codewhale_runtime::config::SearchProvider;
 const SEARCH_BACKEND_CONFIGURATION_HINT: &str = concat!(
     "Check network access, or configure `[search] provider` and `[search] api_key` in ",
     "config.toml. Keyed providers include tavily, bocha, metaso, baidu, volcengine, serply, deepseek, ",
-    "searchapi, specstream, tinyfish, and sofya; metaso also accepts METASO_API_KEY, tavily accepts TAVILY_API_KEY, baidu ",
+    "searchapi, specstream, tinyfish, serpapi, and sofya; metaso also accepts METASO_API_KEY, tavily accepts TAVILY_API_KEY, baidu ",
     "accepts BAIDU_SEARCH_API_KEY, volcengine accepts VOLCENGINE_API_KEY / ",
     "VOLCENGINE_ARK_API_KEY / ARK_API_KEY, serply accepts SERPLY_API_KEY, deepseek accepts ",
     "DEEPSEEK_API_KEY, searchapi accepts SEARCHAPI_API_KEY, specstream accepts ",
-    "SPECSTREAM_API_KEY, tinyfish accepts TINYFISH_API_KEY, and sofya ",
+    "SPECSTREAM_API_KEY, tinyfish accepts TINYFISH_API_KEY, serpapi accepts SERPAPI_API_KEY, and sofya ",
     "accepts SOFYA_API_KEY. SearXNG needs a trusted self-hosted `[search] base_url`. For a ",
     "keyless route, use the default `[search] provider = \"firecrawl\"` or ",
     "`[search] provider = \"bing\"`."
@@ -59,6 +59,7 @@ pub enum ConfiguredSearchBackend<'a> {
     SearchApi(BackendContext<'a>),
     SpecStream(BackendContext<'a>),
     TinyFish(BackendContext<'a>),
+    SerpApi(BackendContext<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +90,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             SearchProvider::SearchApi => Self::SearchApi(backend),
             SearchProvider::SpecStream => Self::SpecStream(backend),
             SearchProvider::TinyFish => Self::TinyFish(backend),
+            SearchProvider::SerpApi => Self::SerpApi(backend),
         }
     }
 
@@ -110,6 +112,7 @@ impl<'a> ConfiguredSearchBackend<'a> {
             Self::SearchApi(_) => SearchProvider::SearchApi,
             Self::SpecStream(_) => SearchProvider::SpecStream,
             Self::TinyFish(_) => SearchProvider::TinyFish,
+            Self::SerpApi(_) => SearchProvider::SerpApi,
         }
     }
 
@@ -130,7 +133,8 @@ impl<'a> ConfiguredSearchBackend<'a> {
             | Self::DeepSeek(context)
             | Self::SearchApi(context)
             | Self::SpecStream(context)
-            | Self::TinyFish(context) => context,
+            | Self::TinyFish(context)
+            | Self::SerpApi(context) => context,
         }
     }
 }
@@ -357,6 +361,7 @@ impl SearchBackend for ConfiguredSearchBackend<'_> {
             SearchProvider::SearchApi => BackendId::SearchApi,
             SearchProvider::SpecStream => BackendId::SpecStream,
             SearchProvider::TinyFish => BackendId::TinyFish,
+            SearchProvider::SerpApi => BackendId::SerpApi,
         }
     }
 
@@ -371,7 +376,8 @@ impl SearchBackend for ConfiguredSearchBackend<'_> {
             SearchProvider::Firecrawl
             | SearchProvider::Searxng
             | SearchProvider::SearchApi
-            | SearchProvider::TinyFish => (true, true),
+            | SearchProvider::TinyFish
+            | SearchProvider::SerpApi => (true, true),
             SearchProvider::Tavily => (true, false),
             SearchProvider::Serply | SearchProvider::SpecStream => (false, true),
             SearchProvider::Bing | SearchProvider::DuckDuckGo => (false, true),
@@ -766,6 +772,7 @@ mod tests {
             (SearchProvider::SearchApi, BackendId::SearchApi),
             (SearchProvider::SpecStream, BackendId::SpecStream),
             (SearchProvider::TinyFish, BackendId::TinyFish),
+            (SearchProvider::SerpApi, BackendId::SerpApi),
         ];
 
         for (provider, expected) in cases {
@@ -781,9 +788,10 @@ mod tests {
     }
 
     #[test]
-    fn tinyfish_declares_the_recency_it_sends() {
+    fn keyed_providers_declare_the_recency_they_send() {
         for (provider, expected) in [
             (SearchProvider::TinyFish, QueryCapabilityState::Supported),
+            (SearchProvider::SerpApi, QueryCapabilityState::Supported),
             (
                 SearchProvider::SpecStream,
                 QueryCapabilityState::Unsupported,
@@ -821,6 +829,7 @@ mod tests {
             (SearchProvider::SearchApi, QueryCapabilityState::Supported),
             (SearchProvider::SpecStream, QueryCapabilityState::Supported),
             (SearchProvider::TinyFish, QueryCapabilityState::Supported),
+            (SearchProvider::SerpApi, QueryCapabilityState::Supported),
         ];
         for (provider, expected_locale) in cases {
             let mut context = ToolContext::new(std::path::PathBuf::from("."));
@@ -1133,6 +1142,7 @@ mod tests {
             "searchapi",
             "specstream",
             "tinyfish",
+            "serpapi",
             "sofya",
         ] {
             assert!(
@@ -1154,6 +1164,7 @@ mod tests {
         assert!(message.contains("SEARCHAPI_API_KEY"));
         assert!(message.contains("SPECSTREAM_API_KEY"));
         assert!(message.contains("TINYFISH_API_KEY"));
+        assert!(message.contains("SERPAPI_API_KEY"));
         assert!(message.contains("SOFYA_API_KEY"));
         assert!(message.contains("[search] base_url"));
         assert!(message.contains("provider = \"firecrawl\""));

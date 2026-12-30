@@ -14447,13 +14447,14 @@ async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip()
     Ok(())
 }
 
-const SEARCH_CONSENT_ENV: [&str; 6] = [
+const SEARCH_CONSENT_ENV: [&str; 7] = [
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
     "TAVILY_API_KEY",
     "FIRECRAWL_API_KEY",
     "SERPLY_API_KEY",
+    "SERPAPI_API_KEY",
 ];
 
 async fn get_config_json(client: &reqwest::Client, addr: &SocketAddr) -> Value {
@@ -14472,7 +14473,6 @@ async fn get_config_json(client: &reqwest::Client, addr: &SocketAddr) -> Value {
 async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Result<()> {
     let _lock = lock_test_env();
     let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
-
     let root = std::env::temp_dir().join(format!("codewhale-search-consent-{}", Uuid::new_v4()));
     fs::create_dir_all(&root)?;
     let config_file = root.join("config.toml");
