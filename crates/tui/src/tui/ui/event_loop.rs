@@ -1218,10 +1218,10 @@ pub async fn run_tui(
     // Same window, same reason: the kitty graphics capability query answers
     // on stdin, so it is asked before the input pump exists.
     let kitty_graphics = codewhale_tui_kit::mark::probe_kitty_graphics();
-    // Same window again: the sixel probe is a primary-DA query whose reply
-    // also arrives on stdin. Keep both capability receipts before input starts.
-    let sixel_graphics = codewhale_tui_kit::mark::probe_sixel_graphics();
-    crate::tui::composer_ui::probe_terminal_keyboard_enhancement();
+    let sixel = codewhale_tui_kit::mark::try_probe_sixel_graphics();
+    if sixel != Err(std::io::ErrorKind::TimedOut) {
+        crate::tui::composer_ui::probe_terminal_keyboard_enhancement();
+    }
     let palette_mode = background.mode();
     tracing::debug!(
         ?color_depth,
@@ -1229,7 +1229,7 @@ pub async fn run_tui(
         background_source = ?background.source(),
         background_color = ?background.color(),
         kitty_graphics,
-        sixel_graphics,
+        sixel_graphics = sixel.unwrap_or(false),
         "terminal color profile detected"
     );
     let mut backend = ColorCompatBackend::new(stdout, color_depth, palette_mode);

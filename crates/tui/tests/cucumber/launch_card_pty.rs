@@ -246,6 +246,15 @@ fn click_text(tui: &mut Harness, text: &str) {
 }
 
 #[test]
+fn silent_device_attributes_skip_the_keyboard_query() {
+    let (_workspace, tui) = start_with_titles(24, 80, false, &[]);
+    let bytes = tui.transcript();
+    assert!(bytes.windows(3).any(|part| part == b"\x1b[c"));
+    assert!(!bytes.windows(4).any(|part| part == b"\x1b[?u"));
+    tui.shutdown();
+}
+
+#[test]
 fn local_slash_navigation_does_not_create_rewindable_user_turns() {
     let (_workspace, mut tui) = start_with_titles(24, 80, false, &[]);
     // The first command leaves home; the others use the active-session path.
