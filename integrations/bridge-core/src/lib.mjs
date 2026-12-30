@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { chmod, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { inspect } from "node:util";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 const DEFAULT_ACTION_TTL_MS = 24 * 60 * 60 * 1000;
+const activeSaveWrite = new AsyncLocalStorage();
 
 export const THREAD_NOT_OWNED_MESSAGE = "This chat can only use threads it started. Send /new to start a new thread.";
 
@@ -87,29 +89,35 @@ export class ThreadStore {
       legacyOwnerScope: typeof options.legacyOwnerScope === "function" ? options.legacyOwnerScope : () => ""
     };
     this.data = { chats: {} };
-    this.saveGeneration = 0;
-    this.saveWaiters = [];
+    this.queuedOps = [];
     this.saveRunning = false;
+    this.inFlightSerialized = null;
+    this.pendingFinishCondition = null;
     this.handlingMessages = new Map();
     this.ensureShape();
   }
 
+  ensureShapeOn(target) {
+    const data = target && typeof target === "object" ? target : {};
+    if (!data.chats || typeof data.chats !== "object") data.chats = {};
+    if (!Array.isArray(data.threadOwners)) data.threadOwners = [];
+    if (this.options.messageLimit > 0 && !Array.isArray(data.messages)) {
+      data.messages = [];
+    }
+    if (this.options.messageLimit > 0 && (!data.inflight || typeof data.inflight !== "object" || Array.isArray(data.inflight))) {
+      data.inflight = {};
+    }
+    if (this.options.actions && (!data.actions || typeof data.actions !== "object")) {
+      data.actions = {};
+    }
+    if (data.cursors && typeof data.cursors !== "object") {
+      data.cursors = {};
+    }
+    return data;
+  }
+
   ensureShape() {
-    if (!this.data || typeof this.data !== "object") this.data = {};
-    if (!this.data.chats || typeof this.data.chats !== "object") this.data.chats = {};
-    if (!Array.isArray(this.data.threadOwners)) this.data.threadOwners = [];
-    if (this.options.messageLimit > 0 && !Array.isArray(this.data.messages)) {
-      this.data.messages = [];
-    }
-    if (this.options.messageLimit > 0 && (!this.data.inflight || typeof this.data.inflight !== "object" || Array.isArray(this.data.inflight))) {
-      this.data.inflight = {};
-    }
-    if (this.options.actions && (!this.data.actions || typeof this.data.actions !== "object")) {
-      this.data.actions = {};
-    }
-    if (this.data.cursors && typeof this.data.cursors !== "object") {
-      this.data.cursors = {};
-    }
+    this.data = this.ensureShapeOn(this.data);
   }
 
   async load() {
@@ -125,6 +133,20 @@ export class ThreadStore {
     }
   }
 
+  enqueueOp(op) {
+    return new Promise((resolve, reject) => {
+      this.queuedOps.push({ ...op, resolve, reject });
+      if (!this.saveRunning) {
+        this.saveRunning = true;
+        void this.flushQueue();
+      }
+    });
+  }
+
+  runMutation(apply) {
+    return this.enqueueOp({ kind: "mutation", apply });
+  }
+
   /**
    * Claim one inbound message before acting on it. "new": handle it now (it
    * is recorded as in flight first, durably). "done": a finished duplicate.
@@ -134,35 +156,48 @@ export class ThreadStore {
    */
   async claimMessage(messageKey) {
     if (!messageKey || this.options.messageLimit <= 0) return "new";
-    this.ensureShape();
-    const inflight = this.data.inflight;
-    if (Object.hasOwn(inflight, messageKey)) return "interrupted";
-    if (this.data.messages.includes(messageKey)) return "done";
-    if (Object.keys(inflight).length >= this.options.messageLimit) {
-      throw new Error("Too many unfinished bridge messages. Reconcile their outcomes before accepting more.");
-    }
-    const claimTimestamp = new Date().toISOString();
-    this.data.inflight = { ...inflight, [messageKey]: claimTimestamp };
-    try {
-      await this.save();
-    } catch (error) {
-      if (this.data.inflight?.[messageKey] === claimTimestamp) {
-        delete this.data.inflight[messageKey];
+    return this.runMutation((data) => {
+      const inflight = data.inflight;
+      if (Object.hasOwn(inflight, messageKey)) return { dirty: false, value: "interrupted" };
+      if (data.messages.includes(messageKey)) return { dirty: false, value: "done" };
+      if (Object.keys(inflight).length >= this.options.messageLimit) {
+        throw new Error("Too many unfinished bridge messages. Reconcile their outcomes before accepting more.");
       }
-      throw error;
-    }
-    return "new";
+      const claimTimestamp = new Date().toISOString();
+      inflight[messageKey] = claimTimestamp;
+      return {
+        dirty: true,
+        value: "new",
+        undo: (live) => {
+          if (live.inflight) delete live.inflight[messageKey];
+        }
+      };
+    });
   }
 
   /** Mark a claimed message handled after its action or interruption report finishes. */
   async completeMessage(messageKey) {
-    if (!messageKey || !this.data.inflight || !Object.hasOwn(this.data.inflight, messageKey)) return;
-    delete this.data.inflight[messageKey];
-    if (!this.data.messages.includes(messageKey)) {
-      this.data.messages.push(messageKey);
-      this.data.messages = this.data.messages.slice(-this.options.messageLimit);
-    }
-    await this.save();
+    if (!messageKey || this.options.messageLimit <= 0) return;
+    await this.runMutation((data) => {
+      if (!data.inflight || !Object.hasOwn(data.inflight, messageKey)) {
+        return { dirty: false, value: undefined };
+      }
+      const prevClaim = data.inflight[messageKey];
+      const prevMessages = Array.isArray(data.messages) ? [...data.messages] : null;
+      delete data.inflight[messageKey];
+      if (Array.isArray(data.messages) && !data.messages.includes(messageKey)) {
+        data.messages.push(messageKey);
+        data.messages = data.messages.slice(-this.options.messageLimit);
+      }
+      return {
+        dirty: true,
+        value: undefined,
+        undo: (live) => {
+          if (live.inflight) live.inflight[messageKey] = prevClaim;
+          if (prevMessages !== null) live.messages = prevMessages;
+        }
+      };
+    });
   }
 
   async handleMessageOnce(messageKey, handle, reportInterrupted) {
@@ -185,13 +220,31 @@ export class ThreadStore {
       if (patch) throw new Error("Durable admission requires message retention");
       return false;
     }
-    this.ensureShape();
-    if (this.data.messages.includes(messageKey)) return true;
-    this.data.messages.push(messageKey);
-    this.data.messages = this.data.messages.slice(-this.options.messageLimit);
-    if (chatId && patch) this.data.chats[chatId] = { ...this.data.chats[chatId], ...patch };
-    await this.save();
-    return false;
+    return this.runMutation((data) => {
+      if (data.messages.includes(messageKey)) return { dirty: false, value: true };
+      const nextChat = chatId && patch
+        ? JSON.parse(JSON.stringify({ ...data.chats[chatId], ...patch }))
+        : null;
+      const prevMessages = [...data.messages];
+      const hadChat = Boolean(chatId && patch && Object.hasOwn(data.chats, chatId));
+      const prevChat = hadChat ? data.chats[chatId] : undefined;
+      data.messages.push(messageKey);
+      data.messages = data.messages.slice(-this.options.messageLimit);
+      if (chatId && patch) {
+        data.chats[chatId] = nextChat;
+      }
+      return {
+        dirty: true,
+        value: false,
+        undo: (live) => {
+          live.messages = prevMessages;
+          if (chatId && patch) {
+            if (hadChat) live.chats[chatId] = prevChat;
+            else delete live.chats[chatId];
+          }
+        }
+      };
+    });
   }
 
   getCursor(name, fallback = 0) {
@@ -202,15 +255,32 @@ export class ThreadStore {
 
   async setCursor(name, value) {
     if (!name) return normalizeCursorValue(value);
-    this.ensureShape();
-    if (!this.data.cursors || typeof this.data.cursors !== "object") {
-      this.data.cursors = {};
-    }
     const cursor = normalizeCursorValue(value);
-    if (this.data.cursors[name] === cursor) return cursor;
-    this.data.cursors[name] = cursor;
-    await this.save();
-    return cursor;
+    return this.runMutation((data) => {
+      const hadCursorsObj = Boolean(data.cursors && typeof data.cursors === "object");
+      if (!hadCursorsObj) {
+        data.cursors = {};
+      }
+      if (data.cursors[name] === cursor) {
+        if (!hadCursorsObj) delete data.cursors;
+        return { dirty: false, value: cursor };
+      }
+      const hadCursor = Object.hasOwn(data.cursors, name);
+      const prevCursor = hadCursor ? data.cursors[name] : undefined;
+      data.cursors[name] = cursor;
+      return {
+        dirty: true,
+        value: cursor,
+        undo: (live) => {
+          if (!hadCursorsObj) {
+            delete live.cursors;
+          } else if (live.cursors) {
+            if (hadCursor) live.cursors[name] = prevCursor;
+            else delete live.cursors[name];
+          }
+        }
+      };
+    });
   }
 
   async getChat(chatId) {
@@ -222,16 +292,51 @@ export class ThreadStore {
   }
 
   async setChat(chatId, state) {
-    this.data.chats[chatId] = state;
-    await this.save();
-    return state;
+    return this.runMutation((data) => {
+      const raw = JSON.stringify(state);
+      const next = raw === undefined ? undefined : JSON.parse(raw);
+      const hadChat = Object.hasOwn(data.chats, chatId);
+      const prevChat = hadChat ? data.chats[chatId] : undefined;
+      if (next === undefined) {
+        delete data.chats[chatId];
+      } else {
+        data.chats[chatId] = next;
+      }
+      return {
+        dirty: true,
+        value: state,
+        undo: (live) => {
+          if (hadChat) live.chats[chatId] = prevChat;
+          else delete live.chats[chatId];
+        }
+      };
+    });
   }
 
   async patchChat(chatId, patch) {
-    const current = this.data.chats[chatId] || {};
-    this.data.chats[chatId] = { ...current, ...patch };
-    await this.save();
-    return this.data.chats[chatId];
+    const finishCondition = this.pendingFinishCondition?.chatId === chatId
+      ? this.pendingFinishCondition
+      : null;
+    if (finishCondition) this.pendingFinishCondition = null;
+    return this.runMutation((data) => {
+      const current = data.chats[chatId];
+      if (finishCondition &&
+          (!current || current.threadId !== finishCondition.threadId || current.activeTurnId !== finishCondition.turnId)) {
+        return { dirty: false, value: current || null };
+      }
+      const hadChat = Object.hasOwn(data.chats, chatId);
+      const prevChat = hadChat ? data.chats[chatId] : undefined;
+      const next = JSON.parse(JSON.stringify({ ...(current || {}), ...patch }));
+      data.chats[chatId] = next;
+      return {
+        dirty: true,
+        value: next,
+        undo: (live) => {
+          if (hadChat) live.chats[chatId] = prevChat;
+          else delete live.chats[chatId];
+        }
+      };
+    });
   }
 
   legacyThreadOwners() {
@@ -293,13 +398,22 @@ export class ThreadStore {
       }));
     }
     if (verdicts.size) {
-      this.data.threadOwners = this.data.threadOwners.flatMap((entry) => {
-        if (entry.legacy !== true || !verdicts.has(entry.threadId)) return [entry];
-        if (!verdicts.get(entry.threadId)) return [];
-        const { legacy, ...confirmed } = entry;
-        return [confirmed];
+      await this.runMutation((data) => {
+        const prevOwners = [...data.threadOwners];
+        data.threadOwners = data.threadOwners.flatMap((entry) => {
+          if (entry.legacy !== true || !verdicts.has(entry.threadId)) return [entry];
+          if (!verdicts.get(entry.threadId)) return [];
+          const { legacy, ...confirmed } = entry;
+          return [confirmed];
+        });
+        return {
+          dirty: true,
+          value: undefined,
+          undo: (live) => {
+            live.threadOwners = prevOwners;
+          }
+        };
       });
-      await this.save();
     }
     return this.legacyOwnerCount();
   }
@@ -318,22 +432,44 @@ export class ThreadStore {
 
   async recordThreadOwner(chatId, threadId, scope = "") {
     if (!chatId || !threadId) throw new ThreadOwnershipError(THREAD_NOT_OWNED_MESSAGE);
-    const held = this.data.threadOwners.find((entry) => entry.threadId === threadId);
-    if (held) {
-      if (held.chatId === chatId && held.scope === scope) return;
-      throw new ThreadOwnershipError(THREAD_NOT_OWNED_MESSAGE);
-    }
-    const owners = [...this.data.threadOwners, { threadId, chatId, scope }];
-    const mine = owners.filter((entry) => entry.chatId === chatId);
-    const evicted = new Set(mine.slice(0, Math.max(0, mine.length - this.options.ownerLimit)));
-    this.data.threadOwners = owners.filter((entry) => !evicted.has(entry));
-    await this.save();
+    await this.runMutation((data) => {
+      const held = data.threadOwners.find((entry) => entry.threadId === threadId);
+      if (held) {
+        if (held.chatId !== chatId || held.scope !== scope) {
+          throw new ThreadOwnershipError(THREAD_NOT_OWNED_MESSAGE);
+        }
+        return { dirty: false, value: undefined };
+      }
+      const prevOwners = [...data.threadOwners];
+      const owners = [...data.threadOwners, { threadId, chatId, scope }];
+      const mine = owners.filter((entry) => entry.chatId === chatId);
+      const evicted = new Set(mine.slice(0, Math.max(0, mine.length - this.options.ownerLimit)));
+      data.threadOwners = owners.filter((entry) => !evicted.has(entry));
+      return {
+        dirty: true,
+        value: undefined,
+        undo: (live) => {
+          live.threadOwners = prevOwners;
+        }
+      };
+    });
   }
 
   async finishObservedTurn(chatId, threadId, turnId) {
-    const current = this.data.chats[chatId];
-    if (turnId && current?.threadId === threadId && current.activeTurnId === turnId) {
+    if (!turnId) return;
+    if (!this.saveRunning && this.queuedOps.length === 0) {
+      const current = this.data.chats[chatId];
+      if (!current || current.threadId !== threadId || current.activeTurnId !== turnId) return;
+    }
+    const prev = this.pendingFinishCondition;
+    const condition = { chatId, threadId, turnId };
+    this.pendingFinishCondition = condition;
+    try {
       await this.patchChat(chatId, { activeTurnId: null, updatedAt: new Date().toISOString() });
+    } finally {
+      if (this.pendingFinishCondition === condition) {
+        this.pendingFinishCondition = prev;
+      }
     }
   }
 
@@ -344,123 +480,214 @@ export class ThreadStore {
    * This does not authenticate the platform SDK or pin replacement credentials.
    */
   async recordTurnOrigin(chatId, threadId, turnId, actorId) {
-    const current = this.data.chats[chatId];
-    if (!current || current.threadId !== threadId || !turnId || !actorId) {
-      throw new ApprovalOwnershipError("accepted turn needs its current chat, thread and initiating human");
-    }
-    const origins = Array.isArray(current.turnOrigins) ? current.turnOrigins : [];
-    const existing = origins.find((origin) => origin.threadId === threadId && origin.turnId === turnId);
-    if (existing) {
-      if (existing.actorId !== actorId) throw new ApprovalOwnershipError("turn origin cannot change");
-      return existing;
-    }
-    const origin = { threadId, turnId, actorId };
-    // patchChat mutates synchronously before saving, preserving concurrent turns.
-    await this.patchChat(chatId, {
-      turnOrigins: [...origins.filter((entry) => entry.threadId === threadId), origin].slice(-this.options.actionLimit)
+    return this.runMutation((data) => {
+      const current = data.chats[chatId];
+      if (!current || current.threadId !== threadId || !turnId || !actorId) {
+        throw new ApprovalOwnershipError("accepted turn needs its current chat, thread and initiating human");
+      }
+      const origins = Array.isArray(current.turnOrigins) ? current.turnOrigins : [];
+      const existing = origins.find((origin) => origin.threadId === threadId && origin.turnId === turnId);
+      if (existing) {
+        if (existing.actorId !== actorId) throw new ApprovalOwnershipError("turn origin cannot change");
+        return { dirty: false, value: existing };
+      }
+      const origin = { threadId, turnId, actorId };
+      const hadChat = Object.hasOwn(data.chats, chatId);
+      const prevChat = hadChat ? data.chats[chatId] : undefined;
+      const next = JSON.parse(JSON.stringify({
+        ...current,
+        turnOrigins: [...origins.filter((entry) => entry.threadId === threadId), origin].slice(-this.options.actionLimit)
+      }));
+      data.chats[chatId] = next;
+      return {
+        dirty: true,
+        value: origin,
+        undo: (live) => {
+          if (hadChat) live.chats[chatId] = prevChat;
+          else delete live.chats[chatId];
+        }
+      };
     });
-    return origin;
   }
 
-  turnOrigin(chatId, threadId, turnId) {
-    const state = this.data.chats[chatId];
+  turnOriginOn(data, chatId, threadId, turnId) {
+    const state = data.chats?.[chatId];
     if (!state || state.threadId !== threadId || !turnId) return null;
     return (Array.isArray(state.turnOrigins) ? state.turnOrigins : [])
       .find((origin) => origin.threadId === threadId && origin.turnId === turnId && origin.actorId) || null;
   }
 
-  async putAction(action, owner) {
-    if (!this.options.actions) return "";
-    this.ensureShape();
-    const binding = actionOwner(owner);
-    if (!binding.chatId) throw new ApprovalOwnershipError("button action needs its receiving chat");
-    if (action.kind === "approval" &&
-        (!binding.threadId || !binding.turnId || !binding.actorId ||
-         this.turnOrigin(binding.chatId, binding.threadId, binding.turnId)?.actorId !== binding.actorId)) {
-      throw new ApprovalOwnershipError("approval button needs the accepted turn and initiating human");
-    }
-    const token = randomBytes(16).toString("hex");
-    this.data.actions[token] = {
-      ...action,
-      owner: binding,
-      createdAt: new Date().toISOString()
-    };
-    this.pruneActions();
-    await this.save();
-    return token;
+  turnOrigin(chatId, threadId, turnId) {
+    return this.turnOriginOn(this.data, chatId, threadId, turnId);
   }
 
-  async getAction(token, owner = null) {
+  async putAction(action, owner) {
+    if (!this.options.actions) return "";
+    const binding = actionOwner(owner);
+    if (!binding.chatId) throw new ApprovalOwnershipError("button action needs its receiving chat");
+    return this.runMutation((data) => {
+      if (action.kind === "approval" &&
+          (!binding.threadId || !binding.turnId || !binding.actorId ||
+           this.turnOriginOn(data, binding.chatId, binding.threadId, binding.turnId)?.actorId !== binding.actorId)) {
+        throw new ApprovalOwnershipError("approval button needs the accepted turn and initiating human");
+      }
+      const now = Date.now();
+      const token = randomBytes(16).toString("hex");
+      const record = JSON.parse(JSON.stringify({
+        ...action,
+        owner: binding,
+        createdAt: new Date(now).toISOString()
+      }));
+      const prevActions = { ...(data.actions || {}) };
+      if (!data.actions || typeof data.actions !== "object") data.actions = {};
+      data.actions[token] = record;
+      this.pruneActionsOn(data, now);
+      return {
+        dirty: true,
+        value: token,
+        undo: (live) => {
+          live.actions = prevActions;
+        }
+      };
+    });
+  }
+
+  findActionOn(data, token, owner = null, now = Date.now()) {
     if (!token || !this.options.actions) return null;
-    this.ensureShape();
-    this.pruneActions();
-    const action = this.data.actions[token] || null;
-    if (!action) return null;
+    const cutoff = now - this.options.actionTtlMs;
+    const fresh = Object.entries(data.actions || {}).filter(([, entry]) => {
+      const time = Date.parse(entry?.createdAt || "");
+      return Number.isFinite(time) && time >= cutoff;
+    });
+    const active = fresh.slice(-this.options.actionLimit);
+    const match = active.find(([key]) => key === token);
+    if (!match) return null;
+    const action = match[1];
     // Legacy unbound buttons cannot prove which chat received authority.
     if (!action.owner || !sameOwner(action.owner, owner)) return null;
     if (action.kind === "approval" &&
         (!action.owner.threadId || !action.owner.turnId || !action.owner.actorId ||
-         this.turnOrigin(action.owner.chatId, action.owner.threadId, action.owner.turnId)?.actorId !== action.owner.actorId)) return null;
+         this.turnOriginOn(data, action.owner.chatId, action.owner.threadId, action.owner.turnId)?.actorId !== action.owner.actorId)) return null;
     return action;
+  }
+
+  async getAction(token, owner = null) {
+    this.ensureShape();
+    return this.findActionOn(this.data, token, owner);
   }
 
   async takeAction(token, owner = null) {
-    const action = await this.getAction(token, owner);
-    if (action) {
-      delete this.data.actions[token];
-      await this.save();
-    }
-    return action;
+    if (!token || !this.options.actions) return null;
+    return this.runMutation((data) => {
+      const action = this.findActionOn(data, token, owner);
+      if (!action) return { dirty: false, value: null };
+      const prevActions = { ...(data.actions || {}) };
+      delete data.actions[token];
+      return {
+        dirty: true,
+        value: action,
+        undo: (live) => {
+          live.actions = prevActions;
+        }
+      };
+    });
+  }
+
+  pruneActionsOn(data, now = Date.now()) {
+    if (!this.options.actions) return;
+    const cutoff = now - this.options.actionTtlMs;
+    const fresh = Object.entries(data.actions || {}).filter(([, action]) => {
+      const time = Date.parse(action?.createdAt || "");
+      return Number.isFinite(time) && time >= cutoff;
+    });
+    data.actions = Object.fromEntries(fresh.slice(-this.options.actionLimit));
   }
 
   pruneActions() {
-    if (!this.options.actions) return;
-    const cutoff = Date.now() - this.options.actionTtlMs;
-    const fresh = Object.entries(this.data.actions || {}).filter(([, action]) => {
-      const time = Date.parse(action.createdAt || "");
-      return Number.isFinite(time) && time >= cutoff;
-    });
-    this.data.actions = Object.fromEntries(fresh.slice(-this.options.actionLimit));
+    this.pruneActionsOn(this.data);
   }
 
   save() {
+    const active = activeSaveWrite.getStore();
+    if (active && active.store === this) {
+      return this.writeSnapshot(active.serialized);
+    }
     // Batch bursts of small updates: saves issued while a write is in flight
     // coalesce into a single follow-up write. The returned promise resolves
     // only after this mutation is durable on disk (temp file + rename).
-    const targetGeneration = ++this.saveGeneration;
-    return new Promise((resolve, reject) => {
-      this.saveWaiters.push({ targetGeneration, resolve, reject });
-      if (!this.saveRunning) {
-        this.saveRunning = true;
-        void this.flushSaves();
-      }
-    });
+    return this.enqueueOp({ kind: "save" });
   }
 
-  async flushSaves() {
+  async flushQueue() {
     try {
-      while (this.saveWaiters.length > 0) {
-        const batchGeneration = this.saveGeneration;
-        const batch = this.saveWaiters.filter((waiter) => waiter.targetGeneration <= batchGeneration);
+      while (this.queuedOps.length > 0) {
+        const batch = this.queuedOps.splice(0);
+        const pendingWaiters = [];
+        const undos = [];
+        let needsWrite = false;
         try {
+          this.ensureShape();
+          for (const op of batch) {
+            if (op.kind === "save") {
+              needsWrite = true;
+              pendingWaiters.push({ op, value: undefined });
+              continue;
+            }
+            let outcome;
+            try {
+              outcome = op.apply(this.data);
+            } catch (opError) {
+              op.reject(opError);
+              continue;
+            }
+            if (!outcome.dirty && !needsWrite) {
+              op.resolve(outcome.value);
+              continue;
+            }
+            if (outcome.dirty) {
+              needsWrite = true;
+              if (outcome.undo) undos.push(outcome.undo);
+            }
+            pendingWaiters.push({ op, value: outcome.value });
+          }
+          if (!needsWrite) {
+            continue;
+          }
           const serialized = `${JSON.stringify(this.data, null, 2)}\n`;
-          await this.writeSnapshot(serialized);
+          this.inFlightSerialized = serialized;
+          try {
+            if (this.save === ThreadStore.prototype.save) {
+              await this.writeSnapshot(serialized);
+            } else {
+              await activeSaveWrite.run({ store: this, serialized }, () => this.save());
+            }
+          } finally {
+            this.inFlightSerialized = null;
+          }
         } catch (error) {
-          this.saveWaiters = this.saveWaiters.filter((waiter) => waiter.targetGeneration > batchGeneration);
-          await Promise.resolve();
-          for (const waiter of batch) waiter.reject(error);
+          for (let idx = undos.length - 1; idx >= 0; idx -= 1) {
+            undos[idx](this.data);
+          }
+          const toReject = pendingWaiters.length > 0
+            ? pendingWaiters.map((entry) => entry.op)
+            : batch;
+          for (let idx = toReject.length - 1; idx >= 0; idx -= 1) {
+            toReject[idx].reject(error);
+          }
           await Promise.resolve();
           continue;
         }
-        this.saveWaiters = this.saveWaiters.filter((waiter) => waiter.targetGeneration > batchGeneration);
-        for (const waiter of batch) waiter.resolve();
+        for (const entry of pendingWaiters) {
+          entry.op.resolve(entry.value);
+        }
       }
     } finally {
+      this.inFlightSerialized = null;
       this.saveRunning = false;
     }
   }
 
-  async writeSnapshot(serialized = `${JSON.stringify(this.data, null, 2)}\n`) {
+  async writeSnapshot(serialized = this.inFlightSerialized ?? `${JSON.stringify(this.data, null, 2)}\n`) {
     const dir = path.dirname(this.filePath);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     if (this.options.privateMode) await chmodBestEffort(dir, 0o700);
