@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "cffd050fcf38db5ab3026aefba5f7367d27c3cf9ca90babf6339a4acbf02f5b9"
+    "sha256": "a193022137a95a384ab5739fe19431bd60ec9a7adadc96b9db2af524b3007cb4"
   },
   "features": [
     {
@@ -113,7 +113,7 @@
     {
       "id": "web-search",
       "name": "Web search",
-      "summary": "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream and TinyFish.",
+      "summary": "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream, TinyFish and SerpApi.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

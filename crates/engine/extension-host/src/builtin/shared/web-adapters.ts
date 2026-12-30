@@ -82,6 +82,7 @@ function provider(input: Row): Json {
     case 'sofya': items=array(parsed.results); snippetKeys=['content','description']; trim=false; break
     case 'serply': items=array(parsed.results); urlKeys=['link']; snippetKeys=['description','snippet']; trim=false; break
     case 'searchapi': items=array(parsed.organic_results); urlKeys=['link']; snippetKeys=['snippet']; trim=false; break
+    case 'serpapi': items=array(parsed.organic_results); urlKeys=['link']; snippetKeys=['snippet']; break
     case 'specstream': {
       const data = parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data) ? row(parsed.data) : {}
       items=array(data.sources).map(value=>{
@@ -183,6 +184,19 @@ function request(input: Row): Json {
       pairs=[['query',query],...(minutes===undefined?[]:[['recency_minutes',minutes]]),...(language===undefined||language.length!==2?[]:[['language',language]]),...(region===undefined?[]:[['location',region]])];break
     }
     case 'searchapi':pairs=[['q',query],['engine','google'],['num',String(max)],...(window===undefined?[]:[['time_period',`last_${window}`]]),...(language===undefined?[]:[['hl',language]]),...(region===undefined?[]:[['gl',region.toLowerCase()]])];break
+    case 'serpapi': {
+      let hl=language, gl=region?.toLowerCase()
+      if(language==='fil') hl=gl==='ph'?'fil-ph':'tl'
+      if(language==='nb') hl=gl==='sj'?'nb-sj':'nb-no'
+      if(language==='zh'){
+        const parts=locale?.split(/[-_]/), script=parts?.[1]?.toLowerCase()
+        if(script==='hant'||script==='hans'){
+          hl=script==='hant'?'zh-tw':'zh-cn'
+          gl=parts?.[2] && /^[A-Za-z]{2}$/.test(parts[2]) ? parts[2].toLowerCase() : undefined
+        }else hl=gl && ['tw','hk','mo','sg'].includes(gl) ? `zh-${gl}` : 'zh-cn'
+      }
+      pairs=[['q',query],['engine','google'],...(window===undefined?[]:[['tbs',`qdr:${window[0]}`]]),...(hl===undefined?[]:[['hl',hl]]),...(gl===undefined?[]:[['gl',gl]])];break
+    }
     case 'searxng':pairs=[['q',query],['format','json'],...(window===undefined?[]:[['time_range',window]]),...(locale===undefined?[]:[['language',locale]])];break
     case 'bing':case 'duckduckgo':pairs=[['q',query]];break
     default:throw new Error('unadmitted web request provider')
