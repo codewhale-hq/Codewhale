@@ -11,18 +11,21 @@ impl SnapshotRepo {
     /// write lock: an immediate prune is safe because no other writer that
     /// takes the lock can hold a new, not yet referenced object meanwhile.
     pub(super) fn reclaim_unreachable(&self) {
-        let _ = run_git(
-            &self.git_dir,
-            &self.work_tree,
-            &["reflog", "expire", "--expire=now", "--all"],
-        );
-        let _ = run_git(
-            &self.git_dir,
-            &self.work_tree,
+        let reclaimed = [
+            &["reflog", "expire", "--expire=now", "--all"][..],
             &["gc", "--prune=now", "--quiet"],
-        );
+        ]
+        .into_iter()
+        .all(|args| {
+            run_git(&self.git_dir, &self.work_tree, args)
+                .is_ok_and(|output| output.status.success())
+        });
         forget_store_size(&self.git_dir);
-        let _ = std::fs::remove_file(self.git_dir.join(RECLAIM_PENDING_FILE));
+        if reclaimed {
+            let _ = std::fs::remove_file(self.git_dir.join(RECLAIM_PENDING_FILE));
+        } else {
+            let _ = std::fs::write(self.git_dir.join(RECLAIM_PENDING_FILE), b"");
+        }
     }
 
     pub(super) fn defer_reclaim(&self) {
