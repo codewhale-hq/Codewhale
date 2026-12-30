@@ -30,6 +30,9 @@ use uuid::Uuid;
 use crate::task_manager::{NewTaskRequest, SharedTaskManager, TaskStatus};
 use codewhale_util::utils::spawn_supervised;
 
+mod foreign_runs;
+pub use foreign_runs::ForeignBlockingRun;
+
 #[derive(Clone)]
 pub struct ThreadEventSink(pub Arc<dyn Fn(String, &'static str, serde_json::Value) + Send + Sync>);
 
@@ -263,6 +266,8 @@ struct AutomationMissedState {
     owed: Option<OwedOccurrence>,
     #[serde(default)]
     outcomes: Vec<MissedRunOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule_block: Option<foreign_runs::PersistedScheduleBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,6 +375,10 @@ pub struct AutomationRecordView {
     pub execution_ownership: AutomationExecutionOwnership,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocking_foreign_runs: Vec<ForeignBlockingRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_block_reason: Option<String>,
 }
 
 impl AutomationRecord {
@@ -1432,6 +1441,7 @@ impl AutomationManager {
     pub fn record_view(&self, record: AutomationRecord) -> AutomationRecordView {
         let scheduled_here = self.is_scheduled_here(&record);
         let execution_ownership = self.execution_ownership(&record);
+        let (blocking_foreign_runs, schedule_block_reason) = self.view_foreign_block(&record.id);
         AutomationRecordView {
             record,
             scheduled_here,
@@ -1440,6 +1450,8 @@ impl AutomationManager {
             // Nothing sets it now: the record's own permissions are the owner's
             // choice, not a reason to refuse it.
             paused_reason: None,
+            blocking_foreign_runs,
+            schedule_block_reason,
         }
     }
 
@@ -1645,93 +1657,6 @@ impl AutomationManager {
 
     pub fn adopt_automation(&self, id: &str) -> Result<AutomationRecord> {
         self.adopt_automation_if(id, None)
-    }
-
-    pub fn adopt_automation_if(
-        &self,
-        id: &str,
-        expected_revision: Option<u64>,
-    ) -> Result<AutomationRecord> {
-        self.with_transaction(|| {
-            let scope = self
-                .execution_scope()
-                .context("Automation execution ownership is unverified")?
-                .to_string();
-            let mut existing = self.get_automation(id)?;
-            check_expected_revision(&existing, expected_revision)?;
-            if existing.execution_scope.as_deref() == Some(scope.as_str()) {
-                return Ok(existing);
-            }
-            let now = Utc::now();
-            existing.execution_scope = Some(scope);
-            existing.schema_version =
-                existing
-                    .schema_version
-                    .max(required_automation_schema_version(
-                        &existing.disallowed_tools,
-                    ));
-            existing.updated_at = now;
-            existing.revision = existing.revision.saturating_add(1);
-            let mut missed_event: Option<&'static str> = None;
-            let mut saved = false;
-            if existing.status == AutomationStatus::Active
-                && let Some(due_at) = existing.next_run_at
-                && due_at < now
-            {
-                let mut state = self.read_missed_state(&existing.id)?;
-                if !state
-                    .owed
-                    .as_ref()
-                    .is_some_and(|owed| owed.due_at == due_at)
-                {
-                    match state
-                        .policy
-                        .unwrap_or_else(|| default_missed_policy(&existing))
-                    {
-                        AutomationMissedPolicy::RunOnce => {}
-                        AutomationMissedPolicy::Skip => {
-                            let schedule = AutomationSchedule::parse_rrule(&existing.rrule)?;
-                            state.owed = None;
-                            push_missed_outcome(
-                                &mut state,
-                                MissedRunOutcome {
-                                    due_at,
-                                    decided_at: now,
-                                    outcome: MissedRunOutcomeKind::Skipped,
-                                    decided_by: MissedRunDecider::Policy,
-                                    run_id: None,
-                                },
-                            );
-                            self.save_missed_state(&existing.id, &state)?;
-                            self.advance_automation_after_slot(
-                                &mut existing,
-                                &schedule,
-                                due_at,
-                                now,
-                            )?;
-                            saved = true;
-                            missed_event = Some("automation.missed_skipped");
-                        }
-                        AutomationMissedPolicy::Ask => {
-                            state.owed = Some(OwedOccurrence {
-                                due_at,
-                                detected_at: now,
-                            });
-                            self.save_missed_state(&existing.id, &state)?;
-                            missed_event = Some("automation.missed");
-                        }
-                    }
-                }
-            }
-            if !saved {
-                self.save_automation_unlocked(&existing)?;
-            }
-            self.emit_automation_event("automation.updated", &existing);
-            if let Some(event) = missed_event {
-                self.emit_automation_event(event, &existing);
-            }
-            Ok(existing)
-        })
     }
 
     pub fn update_automation(
@@ -2390,8 +2315,10 @@ impl AutomationManager {
                     AutomationRunStatus::Queued | AutomationRunStatus::Running
                 )
             }) {
+                self.record_foreign_schedule_block_on_hold(&current.id, &history, Utc::now())?;
                 return Ok(None);
             }
+            self.clear_stale_schedule_block(&current.id)?;
             bind_run_dispatch(&mut run, &current, task_data_dir, true)?;
             self.save_run(&run)?;
             // The durable claim is the point of no return. Pausing after

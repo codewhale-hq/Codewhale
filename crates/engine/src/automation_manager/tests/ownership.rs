@@ -218,3 +218,285 @@ async fn accepted_run_with_missing_bound_task_settles_failed() -> Result<()> {
     tasks.shutdown_and_wait().await?;
     Ok(())
 }
+
+#[test]
+fn adopted_automation_surfaces_foreign_unfinished_runs_and_logs_once_per_run() -> Result<()> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let root = tempfile::tempdir()?;
+    let store_a = root.path().join("store-a");
+    let store_b = root.path().join("store-b");
+    fs::create_dir_all(&store_a)?;
+    fs::create_dir_all(&store_b)?;
+
+    let scope_a = crate::task_manager::test_execution_scope("scope-a");
+    let scope_b = crate::task_manager::test_execution_scope("scope-b");
+
+    let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
+    manager_a.execution_scope = Some(scope_a.clone());
+    let mut automation = fixture_due_automation(&manager_a, "moved", 1);
+    automation.execution_scope = Some(scope_a.clone());
+    manager_a.save_automation(&automation)?;
+
+    let proposed_a = manager_a.collect_due_runs(Utc::now())?.remove(0);
+    let run_a = manager_a
+        .claim_scheduled_run(&proposed_a.0, proposed_a.1, &store_a)?
+        .context("claim run under scope A")?;
+    let run_a_path = manager_a.run_path(&run_a)?;
+    let run_a_bytes_before = fs::read(&run_a_path)?;
+
+    let mut manager_b = AutomationManager::open(root.path().join("automations"))?;
+    manager_b.execution_scope = Some(scope_b.clone());
+    let events = Arc::new(std::sync::Mutex::new(
+        Vec::<(String, serde_json::Value)>::new(),
+    ));
+    let captured_events = Arc::clone(&events);
+    manager_b.set_thread_event_sink(ThreadEventSink(Arc::new(move |_thread, event, payload| {
+        captured_events
+            .lock()
+            .expect("events lock")
+            .push((event.to_string(), payload));
+    })));
+    let mut with_dest = manager_b.get_automation(&automation.id)?;
+    with_dest.destination_thread_id = Some("thread-b".into());
+    manager_b.save_automation(&with_dest)?;
+
+    let adopted = manager_b.adopt_automation_if(&automation.id, None)?;
+    assert_eq!(adopted.execution_scope.as_deref(), Some(scope_b.as_str()));
+
+    let adopted_view = manager_b.record_view(adopted.clone());
+    assert!(adopted_view.scheduled_here);
+    assert_eq!(
+        adopted_view.execution_ownership,
+        AutomationExecutionOwnership::Owned
+    );
+    assert_eq!(adopted_view.blocking_foreign_runs.len(), 1);
+    assert_eq!(adopted_view.blocking_foreign_runs[0].run_id, run_a.id);
+    assert_eq!(
+        adopted_view.blocking_foreign_runs[0].status,
+        AutomationRunStatus::Queued
+    );
+    assert_eq!(
+        adopted_view.blocking_foreign_runs[0]
+            .execution_scope
+            .as_deref(),
+        Some(scope_a.as_str())
+    );
+    let reason = adopted_view
+        .schedule_block_reason
+        .as_deref()
+        .context("schedule_block_reason present on adopt view")?;
+    assert!(reason.contains("1 unfinished run"), "{reason}");
+    assert!(reason.contains(&run_a.id), "{reason}");
+    assert!(reason.contains(&scope_a), "{reason}");
+
+    let get_view = manager_b.get_automation_view(&automation.id)?;
+    assert_eq!(get_view.blocking_foreign_runs.len(), 1);
+    assert_eq!(
+        get_view.schedule_block_reason,
+        adopted_view.schedule_block_reason
+    );
+    let listed_views = manager_b.list_automation_views()?;
+    let list_view = listed_views
+        .iter()
+        .find(|view| view.record.id == automation.id)
+        .context("listed automation")?;
+    assert_eq!(list_view.blocking_foreign_runs.len(), 1);
+    assert_eq!(
+        list_view.schedule_block_reason,
+        adopted_view.schedule_block_reason
+    );
+
+    let updated_event = events
+        .lock()
+        .expect("events lock")
+        .iter()
+        .find(|(event, _)| event == "automation.updated")
+        .map(|(_, payload)| payload.clone())
+        .context("automation.updated emitted")?;
+    assert_eq!(
+        updated_event["blocking_foreign_runs"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert!(
+        updated_event["schedule_block_reason"]
+            .as_str()
+            .is_some_and(|text| text.contains(&run_a.id))
+    );
+
+    let mut due_now = manager_b.get_automation(&automation.id)?;
+    let due_at = Utc::now() - Duration::minutes(1);
+    due_now.next_run_at = Some(due_at);
+    manager_b.save_automation(&due_now)?;
+    let proposed_b = new_run_record(&due_now.id, due_at, Utc::now());
+
+    let mut output = tempfile::tempfile()?;
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::new("warn"))
+        .with_writer(std::sync::Mutex::new(output.try_clone()?))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || -> Result<()> {
+        assert!(
+            manager_b
+                .claim_scheduled_run(&due_now, proposed_b.clone(), &store_b)?
+                .is_none()
+        );
+        assert!(
+            manager_b
+                .claim_scheduled_run(&due_now, proposed_b.clone(), &store_b)?
+                .is_none()
+        );
+
+        let mut run_a2 = new_run_record(&automation.id, due_at - Duration::hours(1), Utc::now());
+        run_a2.status = AutomationRunStatus::Running;
+        bind_run_dispatch(
+            &mut run_a2,
+            &manager_a
+                .get_automation(&automation.id)
+                .unwrap_or(due_now.clone()),
+            &store_a,
+            false,
+        )?;
+        run_a2
+            .dispatch
+            .as_mut()
+            .context("dispatch")?
+            .execution_scope = Some(scope_a.clone());
+        manager_a.save_run(&run_a2)?;
+
+        assert!(
+            manager_b
+                .claim_scheduled_run(&due_now, proposed_b.clone(), &store_b)?
+                .is_none()
+        );
+        assert!(
+            manager_b
+                .claim_scheduled_run(&due_now, proposed_b.clone(), &store_b)?
+                .is_none()
+        );
+        Ok(())
+    })?;
+
+    output.seek(SeekFrom::Start(0))?;
+    let mut logs = String::new();
+    output.read_to_string(&mut logs)?;
+    let first_run_logs = logs
+        .lines()
+        .filter(|line| line.contains(&format!("run_id={}", run_a.id)))
+        .count();
+    assert_eq!(
+        first_run_logs, 1,
+        "expected 1 warning for first run:\n{logs}"
+    );
+    let warn_lines = logs
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("another runtime store"))
+        .count();
+    assert_eq!(
+        warn_lines, 2,
+        "expected 1 warning per distinct blocking run:\n{logs}"
+    );
+
+    assert_eq!(
+        fs::read(&run_a_path)?,
+        run_a_bytes_before,
+        "foreign-scope run must remain untouched"
+    );
+    let after_hold = manager_b.get_automation_view(&automation.id)?;
+    assert_eq!(after_hold.blocking_foreign_runs.len(), 2);
+    assert!(
+        after_hold
+            .schedule_block_reason
+            .as_deref()
+            .is_some_and(|text| text.contains("2 unfinished runs") && text.contains(&scope_a))
+    );
+    assert_eq!(
+        manager_b.get_automation(&automation.id)?.next_run_at,
+        Some(due_at)
+    );
+    assert!(manager_b.delete_automation(&automation.id).is_err());
+
+    let mut settled_a = run_a.clone();
+    settled_a.status = AutomationRunStatus::Completed;
+    settled_a.ended_at = Some(Utc::now());
+    manager_a.save_run(&settled_a)?;
+    for run in manager_a.list_runs(&automation.id, None)? {
+        if matches!(
+            run.status,
+            AutomationRunStatus::Queued | AutomationRunStatus::Running
+        ) {
+            let mut finished = run;
+            finished.status = AutomationRunStatus::Completed;
+            finished.ended_at = Some(Utc::now());
+            manager_a.save_run(&finished)?;
+        }
+    }
+
+    let cleared_view = manager_b.get_automation_view(&automation.id)?;
+    assert!(cleared_view.blocking_foreign_runs.is_empty());
+    assert!(cleared_view.schedule_block_reason.is_none());
+
+    let claimed = manager_b.claim_scheduled_run(&due_now, proposed_b, &store_b)?;
+    assert!(claimed.is_some());
+    assert!(
+        manager_b
+            .read_missed_state(&automation.id)?
+            .schedule_block
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn local_unfinished_run_holds_schedule_without_foreign_block_or_warning() -> Result<()> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let root = tempfile::tempdir()?;
+    let store = root.path().join("store");
+    fs::create_dir_all(&store)?;
+    let manager = AutomationManager::open_for_test(root.path().join("automations"))?;
+    let automation = fixture_due_automation(&manager, "local-hold", 1);
+    let proposed = manager.collect_due_runs(Utc::now())?.remove(0);
+    let _active = manager
+        .claim_scheduled_run(&proposed.0, proposed.1, &store)?
+        .context("claim local run")?;
+
+    let mut due_now = manager.get_automation(&automation.id)?;
+    let due_at = Utc::now() - Duration::minutes(1);
+    due_now.next_run_at = Some(due_at);
+    manager.save_automation(&due_now)?;
+    let next = new_run_record(&due_now.id, due_at, Utc::now());
+
+    let mut output = tempfile::tempfile()?;
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::new("warn"))
+        .with_writer(std::sync::Mutex::new(output.try_clone()?))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || -> Result<()> {
+        assert!(
+            manager
+                .claim_scheduled_run(&due_now, next, &store)?
+                .is_none()
+        );
+        Ok(())
+    })?;
+
+    output.seek(SeekFrom::Start(0))?;
+    let mut logs = String::new();
+    output.read_to_string(&mut logs)?;
+    assert!(
+        !logs.contains("another runtime store"),
+        "local unfinished run should not log foreign block warning:\n{logs}"
+    );
+    let view = manager.get_automation_view(&automation.id)?;
+    assert!(view.blocking_foreign_runs.is_empty());
+    assert!(view.schedule_block_reason.is_none());
+    assert!(manager.delete_automation(&automation.id).is_err());
+    Ok(())
+}
