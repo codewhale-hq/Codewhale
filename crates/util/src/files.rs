@@ -4,6 +4,11 @@ use std::fs::File;
 use std::io;
 use std::path::{Component, Path};
 
+#[cfg(all(unix, feature = "test-support"))]
+thread_local! {
+    pub static TEST_SYNC_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct ConfinedDirEntry {
     pub name: String,
     pub is_dir: bool,
@@ -623,6 +628,8 @@ impl WorkspaceFile {
                 }
             }
             io::copy(reader, &mut file)?;
+            #[cfg(feature = "test-support")]
+            TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
             file.sync_all()?;
             if !replace
                 && rename_exclusive(
@@ -786,6 +793,8 @@ impl WorkspaceFile {
     }
 
     pub fn sync_parent(&self) -> io::Result<()> {
+        #[cfg(feature = "test-support")]
+        TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
         self.directory.sync_all()
     }
 }
