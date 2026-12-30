@@ -2231,8 +2231,6 @@ locked
         )
     }
 
-    /// The in-process read lists what `git worktree list --porcelain` lists,
-    /// in the same order, from the main and from a linked worktree.
     #[test]
     fn gix_worktree_list_matches_git() {
         let (dir, main) = worktree_fixture();
@@ -2245,9 +2243,6 @@ locked
         assert_eq!(read_worktrees(&linked), git_worktree_list(&linked));
     }
 
-    /// Linked worktrees follow git's path order, not the order of their
-    /// private ids: ids and paths disagree across parent directories, after
-    /// `git worktree move`, and for names that differ only in letter case.
     #[test]
     fn gix_worktree_list_follows_git_path_order() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2277,8 +2272,6 @@ locked
         assert_eq!(read_worktrees(&main), expected);
     }
 
-    /// A bare repository is listed first with its git directory and `bare`,
-    /// as git does.
     #[test]
     fn gix_worktree_list_matches_git_for_a_bare_repository() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2302,10 +2295,6 @@ locked
         assert_eq!(read_worktrees(&checkout), expected);
     }
 
-    /// Listing worktrees for the chrome starts no `git` process. A child
-    /// test process gets a `git` first on its own `PATH` that records every
-    /// start by name; only the child's control start may reach it. The child
-    /// keeps the override away from tests running in parallel here.
     #[cfg(unix)]
     #[test]
     fn worktree_listing_spawns_no_git() {
@@ -2367,9 +2356,6 @@ locked
         );
     }
 
-    /// A repository gix refuses (for example one owned by another user and
-    /// trusted only through `safe.directory`) falls back to the git listing,
-    /// without a warning; any other gix failure shows no worktrees.
     #[test]
     fn a_refused_gix_read_falls_back_to_git_worktree_list() {
         let (_dir, main) = worktree_fixture();
@@ -2388,9 +2374,6 @@ locked
         assert!(worktrees_from_read(Err(GitReadError::NotRepository), &main).is_empty());
     }
 
-    /// One unreadable linked worktree does not empty the list: a linked
-    /// entry whose HEAD cannot be read keeps its place without a branch, as
-    /// `git worktree list` keeps it.
     #[test]
     fn an_unreadable_linked_head_keeps_the_rest_of_the_list() {
         let (_dir, main) = worktree_fixture();
@@ -2407,8 +2390,6 @@ locked
         assert_eq!(after[0], before[0]);
     }
 
-    /// The read takes no lock and writes nothing: it succeeds while another
-    /// writer holds `index.lock`, and leaves every git directory unchanged.
     #[test]
     fn worktree_listing_takes_no_lock() {
         fn tree(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {

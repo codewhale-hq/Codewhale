@@ -90,9 +90,6 @@ pub struct GitWorktree {
     pub locked: bool,
 }
 
-/// The main and linked worktrees in `git worktree list` order, read in
-/// process: the main worktree first (its git directory when bare), then
-/// each linked worktree by path, compared as git's `fspathcmp` does.
 pub fn read_worktrees(
     workspace: &Path,
     cancel: &AtomicBool,
