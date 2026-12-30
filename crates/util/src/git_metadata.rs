@@ -27,7 +27,7 @@ pub fn git_metadata_name(name: &str, windows: bool) -> bool {
             && name[4..].bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_GITDIR_POINTER_BYTES: u64 = 64 * 1024;
@@ -61,6 +61,105 @@ pub enum GitReadError {
 }
 
 pub fn read_head(workspace: &Path, cancel: &AtomicBool) -> Result<GitHead, GitReadError> {
+    let repository = open_repository(workspace, cancel)?;
+    let head = repository
+        .head()
+        .map_err(|error| GitReadError::Corrupt(error.to_string()))?;
+    let branch = match head.referent_name() {
+        Some(name) => Some(
+            name.as_bstr()
+                .strip_prefix(b"refs/heads/")
+                .and_then(|branch| std::str::from_utf8(branch).ok())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    GitReadError::Corrupt("HEAD does not name a local branch".to_string())
+                })?,
+        ),
+        None => None,
+    };
+    let id = head.id().map(|id| id.to_string());
+    check_cancelled(cancel)?;
+    Ok(GitHead { branch, id })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitWorktree {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub locked: bool,
+}
+
+pub fn read_worktrees(
+    workspace: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<GitWorktree>, GitReadError> {
+    let repository = open_repository(workspace, cancel)?;
+    let repositories = repository
+        .worktrees_including_main()
+        .map_err(|error| GitReadError::Corrupt(error.to_string()))?;
+    let mut worktrees = Vec::new();
+    for (index, worktree) in repositories.enumerate() {
+        check_cancelled(cancel)?;
+        let worktree = match worktree {
+            Ok(worktree) => worktree,
+            Err(_) if index > 0 => continue,
+            Err(error) => return Err(GitReadError::Corrupt(error.to_string())),
+        };
+        let (path, bare) = match worktree.workdir() {
+            Some(path) => (path, false),
+            None if index == 0 => (worktree.git_dir(), true),
+            None => continue,
+        };
+        let path = gix::path::normalize(path.into(), Path::new(""))
+            .map_or_else(|| path.to_path_buf(), std::borrow::Cow::into_owned);
+        let head = match worktree.head() {
+            Ok(head) => Some(head),
+            Err(_) if index > 0 => None,
+            Err(error) => return Err(GitReadError::Corrupt(error.to_string())),
+        };
+        let branch = head
+            .filter(|_| !bare)
+            .and_then(|head| head.referent_name().map(|name| name.as_bstr().to_owned()))
+            .and_then(|name| {
+                name.strip_prefix(b"refs/heads/")
+                    .and_then(|branch| std::str::from_utf8(branch).ok())
+                    .map(str::to_owned)
+            });
+        let locked = worktree
+            .worktree()
+            .is_some_and(|worktree| worktree.is_locked());
+        worktrees.push(GitWorktree {
+            path,
+            branch,
+            bare,
+            locked,
+        });
+    }
+    let ignore_case = repository
+        .config_snapshot()
+        .boolean("core.ignoreCase")
+        .unwrap_or(false);
+    if let Some(linked) = worktrees.get_mut(1..) {
+        linked.sort_by(|a, b| {
+            let (a, b) = (
+                a.path.as_os_str().as_encoded_bytes(),
+                b.path.as_os_str().as_encoded_bytes(),
+            );
+            if ignore_case {
+                a.iter()
+                    .map(u8::to_ascii_lowercase)
+                    .cmp(b.iter().map(u8::to_ascii_lowercase))
+            } else {
+                a.cmp(b)
+            }
+        });
+    }
+    check_cancelled(cancel)?;
+    Ok(worktrees)
+}
+
+fn open_repository(workspace: &Path, cancel: &AtomicBool) -> Result<gix::Repository, GitReadError> {
     check_cancelled(cancel)?;
     precheck_metadata_sizes(workspace)?;
     let options = gix::open::Options::isolated()
@@ -86,24 +185,7 @@ pub fn read_head(workspace: &Path, cancel: &AtomicBool) -> Result<GitHead, GitRe
         return Err(GitReadError::NotRepository);
     }
     check_cancelled(cancel)?;
-    let head = repository
-        .head()
-        .map_err(|error| GitReadError::Corrupt(error.to_string()))?;
-    let branch = match head.referent_name() {
-        Some(name) => Some(
-            name.as_bstr()
-                .strip_prefix(b"refs/heads/")
-                .and_then(|branch| std::str::from_utf8(branch).ok())
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    GitReadError::Corrupt("HEAD does not name a local branch".to_string())
-                })?,
-        ),
-        None => None,
-    };
-    let id = head.id().map(|id| id.to_string());
-    check_cancelled(cancel)?;
-    Ok(GitHead { branch, id })
+    Ok(repository)
 }
 
 fn check_cancelled(cancel: &AtomicBool) -> Result<(), GitReadError> {
