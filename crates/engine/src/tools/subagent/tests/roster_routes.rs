@@ -1962,3 +1962,165 @@ async fn task_provider_gateway_namespace_stays_on_session_provider_and_credentia
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn roster_refresh_measurement() {
+    let repo = init_subagent_git_repo();
+    let worktrees = tempdir().unwrap();
+    for separate in [false, true] {
+        let mut manager = SubAgentManager::new(repo.path().to_path_buf(), 8);
+        let boot = manager.session_boot_id().to_string();
+        for i in 0..8 {
+            let id = format!("child-{i}");
+            insert_prior_session_agent(&mut manager, &id, SubAgentStatus::Running, &boot);
+            let agent = manager.agents.get_mut(&id).unwrap();
+            agent.owner_session_id = "roster-measurement".to_string();
+            if separate {
+                let path = worktrees.path().join(&id);
+                git(
+                    repo.path(),
+                    &["worktree", "add", "-b", &id, path.to_str().unwrap()],
+                );
+                agent.workspace = path;
+            }
+            agent.checkpoint = Some(make_checkpoint(
+                &id,
+                8,
+                (0..8)
+                    .map(|_| text_message("assistant", &"x".repeat(30_000)))
+                    .collect(),
+            ));
+        }
+        for projected in [false, true] {
+            TEST_GIT_BRANCH_READS.with(|reads| reads.set(0));
+            let mut elapsed = Vec::new();
+            let mut bytes = 0;
+            for _ in 0..100 {
+                let start = Instant::now();
+                let agents = if projected {
+                    manager.list_for_session("roster-measurement")
+                } else {
+                    manager
+                        .agents
+                        .values()
+                        .filter(|agent| {
+                            manager.agent_is_owned_by_session(agent, "roster-measurement")
+                        })
+                        .map(|agent| manager.snapshot_for_listing(agent))
+                        .collect()
+                };
+                elapsed.push(start.elapsed().as_micros());
+                bytes += agents
+                    .iter()
+                    .filter_map(|agent| agent.checkpoint.as_ref())
+                    .flat_map(|checkpoint| &checkpoint.messages)
+                    .map(|message| message_text(message).len())
+                    .sum::<usize>();
+                assert_eq!(agents.len(), 8);
+            }
+            let branch_reads = TEST_GIT_BRANCH_READS.with(|reads| reads.get());
+            assert_eq!(branch_reads, if projected && !separate { 100 } else { 800 });
+            assert_eq!(bytes, if projected { 0 } else { 192_000_000 });
+            elapsed.sort_unstable();
+            println!(
+                "separate={separate} projected={projected} refreshes=100 branch_reads={branch_reads} transcript_bytes={bytes} median_us={} p95_us={}",
+                elapsed[50], elapsed[95]
+            );
+        }
+
+        let assert_projection = |listed: &[SubAgentResult], manager: &SubAgentManager| {
+            for entry in listed {
+                let full = manager.get_result(&entry.agent_id).unwrap();
+                let mut expected = serde_json::to_value(&full).unwrap();
+                let mut actual = serde_json::to_value(entry).unwrap();
+                expected.as_object_mut().unwrap().remove("duration_ms");
+                actual.as_object_mut().unwrap().remove("duration_ms");
+                if let Some(checkpoint) = expected.get_mut("checkpoint") {
+                    checkpoint.as_object_mut().unwrap().remove("messages");
+                    checkpoint["omitted_messages"] = checkpoint["message_count"].clone();
+                }
+                assert_eq!(actual, expected);
+                assert_eq!(entry.started_at, full.started_at);
+                assert_eq!(entry.heartbeat_timeout_ms, full.heartbeat_timeout_ms);
+            }
+        };
+        let checkpoint = manager
+            .agents
+            .get_mut("child-0")
+            .unwrap()
+            .checkpoint
+            .as_mut()
+            .unwrap();
+        checkpoint.message_count += 2;
+        checkpoint.omitted_messages = 2;
+        let Event::AgentList { agents, .. } = manager.agent_list_event("roster-measurement") else {
+            panic!("expected roster");
+        };
+        assert_projection(&agents, &manager);
+        let changed_workspace = manager.agents["child-0"].workspace.clone();
+        git(
+            &changed_workspace,
+            &[
+                "checkout",
+                "-b",
+                if separate {
+                    "changed-separate"
+                } else {
+                    "changed-shared"
+                },
+            ],
+        );
+        let listed = manager.list_filtered_for_session("roster-measurement", false);
+        assert_eq!(listed.len(), 8);
+        assert_projection(&listed, &manager);
+
+        let archived = manager.agents.get_mut("child-7").unwrap();
+        archived.status = SubAgentStatus::Completed;
+        archived.session_boot_id = "old-boot".to_string();
+        let foreign = manager.agents.get_mut("child-6").unwrap();
+        foreign.owner_session_id = "other-session".to_string();
+        let default = manager.list_filtered_for_session("roster-measurement", false);
+        assert_eq!(default.len(), 6);
+        assert!(
+            default
+                .iter()
+                .all(|entry| entry.agent_id != "child-6" && entry.agent_id != "child-7")
+        );
+        assert_projection(&default, &manager);
+        let archived = manager.list_filtered_for_session("roster-measurement", true);
+        assert_eq!(archived.len(), 7);
+        assert!(
+            archived
+                .iter()
+                .any(|entry| entry.agent_id == "child-7" && entry.from_prior_session)
+        );
+        assert!(archived.iter().all(|entry| entry.agent_id != "child-6"));
+        assert_projection(&archived, &manager);
+        let other = manager.list_filtered_for_session("other-session", true);
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].agent_id, "child-6");
+        assert_projection(&other, &manager);
+
+        let cancelled_before = manager.get_result("child-0").unwrap();
+        let cancelled = manager
+            .cancel_agent_for_session("roster-measurement", "child-0")
+            .unwrap();
+        assert_eq!(cancelled.status, SubAgentStatus::Cancelled);
+        assert_eq!(cancelled.checkpoint, cancelled_before.checkpoint);
+        let mut completed = manager.get_result("child-1").unwrap();
+        completed.status = SubAgentStatus::Completed;
+        completed.result = Some("finished".to_string());
+        let completed_checkpoint = completed.checkpoint.clone();
+        assert!(
+            manager
+                .finish_terminal_result("child-1", completed, false, false)
+                .unwrap()
+        );
+        let completed = manager.get_result("child-1").unwrap();
+        assert_eq!(completed.status, SubAgentStatus::Completed);
+        assert_eq!(completed.result.as_deref(), Some("finished"));
+        assert_eq!(completed.checkpoint, completed_checkpoint);
+        let listed = manager.list_filtered_for_session("roster-measurement", false);
+        assert_projection(&listed, &manager);
+    }
+}
