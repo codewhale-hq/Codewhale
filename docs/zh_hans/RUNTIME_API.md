@@ -2493,9 +2493,9 @@ git 消息的 `400`）。通过 `commit-tree` 与 `update-ref` 做比较并交�
   一个有界窗口；`tail` 从末尾读取，与 `offset` 互斥；
   `truncated` 意味着返回窗口之后还有字节
   （在 EOF 处做 tail 读取为 `false`），`encoding` 为 `utf-8` 或 `base64`
-- `GET /v1/crashes`、`GET /v1/crashes/{name}` — 在崩溃转储目录上使用同样的
-  列表/读取契约（`~/.codewhale/crashes`，合并旧式的
-  `~/.deepseek/crashes`）
+- `GET /v1/crashes`、`GET /v1/crashes/{name}` — 在规范崩溃转储目录上使用同样的
+  列表/读取契约（`~/.codewhale/crashes` 和活动 profile 的崩溃目录）；
+  不再读取旧的 `~/.deepseek/crashes`
 - `GET /v1/process` → `{pid, version, commit, started_at, uptime_seconds,
   executable, rss_bytes}` — `rss_bytes` 只在平台报告它的地方才有
   （Linux `/proc`）；其他地方是缺失，而不是编造

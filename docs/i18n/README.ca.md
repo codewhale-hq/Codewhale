@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:32048d6057da -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale és un agent de programació de codi obert, escrit en Rust, que pots fer servir en una aplicació d’escriptori o al teu terminal. Funciona amb qualsevol model, pot repartir una tasca entre diversos agents i cada línia de l’agent és teva per llegir-la.**
+**Codewhale és un agent de programació de codi obert, escrit en Rust, que pots fer servir en una aplicació d’escriptori o al teu terminal. Tria un model allotjat o local, reparteix la feina entre agents i revisa'n els resultats.**
 
-Baixa l’[aplicació d’escriptori](https://codewhale.net/install#desktop) per a macOS (Apple silicon o Intel) o Linux x64, o instal·la l’aplicació de terminal a macOS o Linux amb aquesta ordre (a Windows, fes servir winget; consulta [Instal·lació](#installació)):
+Baixa l’[aplicació d’escriptori](https://codewhale.net/install#desktop) per a macOS (Apple silicon o Intel) o Linux x64, o instal·la l’aplicació de terminal a macOS o Linux amb aquesta ordre (a Windows x64, fes servir winget; consulta [Instal·lació](#installació)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -32,6 +32,17 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## Novetats del terminal a la versió 0.10.6
+
+- **Cercar models sense connexió** — `codewhale models --search "hy4.1 flash"`
+- **Veure les converses i els agents** — `F6` · `/view`
+- **Desar el model de l’agent al seu rol** — `/fleet workers` → `S`
+- **Consultar els costos de compactació i els errors de les eines** — `codewhale stats`
+- **Activa o desactiva Computer Use** — `/plugin` → **Computer Use**
+- **Canvia de compte de ChatGPT** — `/connect openai-codex`
+
+[Notes d’actualització i problemes coneguts](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## Instal·lació
 
 ### Aplicació d’escriptori
@@ -40,7 +51,7 @@ Codewhale Desktop es distribueix com a imatge de disc signada i notaritzada per 
 
 ### Aplicació de terminal
 
-L’script d’instal·lació de dalt col·loca el binari verificat amb suma de comprovació `codewhale` i el seu àlies curt `codew` a `~/.local/bin` a macOS i Linux. Si la teva shell indica `command not found`, afegeix `~/.local/bin` al `PATH` ([detalls](../INSTALL.md#put-it-on-your-path)). Actualitza directament amb `codewhale update`.
+L’script d’instal·lació de dalt col·loca el binari verificat amb suma de comprovació `codewhale` i el seu àlies curt `codew` a `~/.local/bin` a macOS i Linux. Si la teva shell indica `command not found`, afegeix `~/.local/bin` al `PATH` ([detalls](../INSTALL.md#put-it-on-your-path)). Si l'has instal·lat directament, cerca actualitzacions amb `codewhale update --check` i instal·la-les amb `codewhale update`. Si has fet servir un gestor de paquets, actualitza'l amb el mateix gestor.
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -48,7 +59,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-Es publiquen binaris precompilats per a Linux, macOS i Windows (x64 i arm64). Scoop, Nix, Homebrew a Linux, Android/Termux (vista prèvia) i les baixades manuals es troben a [docs/INSTALL.md](../INSTALL.md); les imatges de contenidor són a [docs/DOCKER.md](../DOCKER.md). Fes servir un sol mètode d’instal·lació per màquina perquè dos binaris no s’amaguin mútuament al `PATH`.
+Es publiquen binaris precompilats per a Linux, macOS i Windows (x64 i arm64).
+**No s'ha provat la 0.10.6 en dispositius físics amb Windows sobre ARM ni amb les primeres versions de Windows 10 (1607).** A Windows ARM64, fes servir npm amb Node.js natiu per a ARM64.
+Scoop, Nix, Homebrew a Linux, Android/Termux (vista prèvia) i les baixades manuals es troben a [docs/INSTALL.md](../INSTALL.md); les imatges de contenidor són a [docs/DOCKER.md](../DOCKER.md). Fes servir un sol mètode d’instal·lació per màquina perquè dos binaris no s’amaguin mútuament al `PATH`.
 
 ## Inici ràpid
 
@@ -57,21 +70,21 @@ A l’aplicació d’escriptori, tria la carpeta on vols treballar, tria Trust f
 Al terminal:
 
 1. Fes commit o `git stash` de la teva feina i executa `codewhale` des de l’arrel d’un repositori git.
-2. Executa `/connect` per iniciar sessió a Codewhale, fer servir un compte o una clau API que ja tens, o fer servir un model en aquest ordinador. Canvia-ho més tard amb `/provider` o `F3`.
+2. Al terminal de la 0.10.6, tria el primer proveïdor o un model local amb `/connect`. Canvia de proveïdor amb `/provider` o `F3` i de model amb `/model`. Si ja tens un compte de Codewhale, inicia la sessió amb `codewhale login` o `/login`.
 3. Dona-li una tasca:
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-Les ordres de només lectura s’executen immediatament, excepte a Ask, que demana abans de cada ordre. Les ordres de shell que modifiquen l’estat demanen aprovació: `y` executa una vegada, `a` permet ordres coincidents durant la resta de la sessió i `n` denega. Executa `/undo` per revertir l’últim torn i les seves edicions de fitxers, o `/help` per veure ordres i dreceres de teclat.
+Llegeix l'acció abans d'aprovar-la. Prem `d` per als detalls, `y` per permetre-la un cop o `n` per denegar-la. A la 0.10.6, `a` selecciona el permís per a aquesta conversa. Prem `Enter` per confirmar o `Esc` per tornar enrere. Obre la vista d'agents amb `F6` o `/view` per veure quines converses i quins agents esperen una resposta. Consulta `/help` per a més ordres i dreceres.
 
 ## Capacitats
 
-- **Més de 50 proveïdors integrats i models locals:** Anthropic, OpenAI, DeepSeek (`deepseek-flash` / V4.1 Flash per defecte; [detalls](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, qualsevol endpoint compatible amb OpenAI i entorns d’execució locals mitjançant Ollama, vLLM o SGLang. Canvia de model a mitja sessió amb `/model`, encamina per torn amb `/model auto` (`/router`) i inspecciona latència i cost amb `/turn inspect`. Consulta [Proveïdors](../PROVIDERS.md).
-- **Rebuts i reversió:** `/receipts` (o `codewhale receipts --last` en sortir) registra fitxers canviats, ordres, crides web/MCP, subagents, aprovacions i errors. `/undo` reverteix l’últim torn en un sol pas; `/restore` torna l’espai de treball a una instantània anterior (requereix `/trust on` o Full Access). Consulta [Rebuts](../RECEIPTS.md).
-- **Subagents, Fleets i fluxos de treball:** Mantén objectius de diversos torns amb `/goal`, delega feina a [subagents](../SUBAGENTS.md), coordina [Fleets](../FLEET.md) per rol i model o executa [fluxos de treball](../WORKFLOW_AUTHORING.md) versionats al repositori.
-- **MCP, skills, hooks i plugins:** Connecta [servidors MCP](../MCP.md), [skills](../SKILLS.md), [plugins](../PLUGINS.md) i [hooks](../HOOKS.md) de cicle de vida. El mode de codi experimental (`execute_tools`) agrupa diverses crides MCP/plugin sota les teves regles d’aprovació habituals. El complement opcional de macOS [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) resta desactivat fins que el revisis i l’activis explícitament.
+- **Proveïdors i models locals.** Anthropic, OpenAI, DeepSeek (`deepseek-flash` / V4.1 Flash per defecte; [detalls](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, endpoints compatibles amb OpenAI i entorns d’execució locals mitjançant Ollama, vLLM o SGLang. Configura l'encaminament de `/model auto` amb `/router` i consulta la latència i el cost amb `/turn inspect`. Consulta [Proveïdors](../PROVIDERS.md).
+- **Rebuts i reversió:** `/receipts` (o `codewhale receipts --last` en sortir) registra fitxers canviats, ordres, crides web/MCP, subagents, aprovacions i errors. `/undo` comprova els punts de restauració i es nega a sobreescriure canvis posteriors. Tria el punt amb `/undo select`. `/restore` pot sobreescriure canvis posteriors i requereix `/trust on` o Full Access. Consulta [Rebuts](../RECEIPTS.md).
+- **Subagents, Fleets i fluxos de treball:** Mantén objectius de diversos torns amb `/goal`, delega feina a [subagents](../SUBAGENTS.md), coordina [Fleets](../FLEET.md) per rol i model o executa [fluxos de treball](../WORKFLOW_AUTHORING.md) versionats al repositori. Cal que confirmis cada objectiu persistent que proposi un agent, fins i tot amb Full Access.
+- **MCP, skills, hooks i plugins:** Connecta [servidors MCP](../MCP.md), [skills](../SKILLS.md), [plugins](../PLUGINS.md) i [hooks](../HOOKS.md) de cicle de vida. Per defecte, `tool_search` carrega els esquemes de les eines MCP diferides per poder cridar-les directament. Si vols agrupar les crides, `execute_tools` aplica les mateixes regles d’aprovació. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS i versió preliminar per a Windows x64) queda desactivat fins que el revisis i l'activis. Obre `/plugin` per instal·lar l’última versió estable, revisar-ne els permisos i activar-la o desactivar-la. [Configuració i actualitzacions](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **Compatibilitat directa:** Llegeix `AGENTS.md` automàticament. Activa `CLAUDE.md`, `.cursorrules` o `.github/copilot-instructions.md` mitjançant `project_instruction_imports` a [config.example.toml](../../config.example.toml). Importa la configuració i els servidors MCP de Claude Code amb `/import-claude`, o instal·la plugins de Claude Code (skills, ordres, perfils d’agent, MCP) i plugins DeepSeek Harness (DSH) amb `/plugin install` ([detalls](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## Punts d’entrada
@@ -89,13 +102,13 @@ Tots els punts d’entrada comparteixen un únic motor en Rust ([arquitectura](.
 
 ## Permisos, sandboxing i privadesa
 
-`Shift+Tab` alterna els modes de permís: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` només completa). **Accept Edits** (per defecte) aplica edicions dins del repositori git i demana confirmació abans d’executar ordres. **Ask** demana confirmació en cada edició i ordre. **Plan** és de només lectura. **Auto-Review** utilitza regles i un model revisor per aprovar crides rutinàries i bloquejar les d’alt risc. **Full Access** omet les confirmacions i desactiva el sandbox del sistema operatiu (les regles del repositori i la política gestionada continuen vigents). Consulta [Modes](../MODES.md).
+`Shift+Tab` alterna els modes de permís: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` només completa). **Accept Edits** (per defecte) aplica edicions dins del repositori git i demana confirmació abans d’executar ordres. **Ask** demana confirmació abans de fer canvis i executar ordres de l’intèrpret. **Plan** és de només lectura. **Auto-Review** utilitza regles i un model revisor per aprovar crides rutinàries i bloquejar les d’alt risc. **Full Access** omet les aprovacions habituals d'eines i desactiva el sandbox del sistema. Les regles del repositori i la política gestionada continuen vigents. Consulta [Modes](../MODES.md).
 
 A Ask, Accept Edits i Auto-Review, les ordres s’executen dins d’un sandbox del sistema operatiu quan és disponible: Seatbelt a macOS i bubblewrap a Linux (Windows encara no té sandbox del SO). Les ordres en sandbox i les sessions de terminal no poden llegir rutes de credencials com `~/.ssh`, `~/.aws` o fitxers `.env`. Executa `/preview-request` per inspeccionar una petició sortint redactada abans d’enviar-la.
 
-Les claus API afegides amb `/provider` es queden a la teva màquina, i els models locals no requereixen clau. `/cost` i el peu de pàgina segueixen la despesa de la sessió quan el preu és conegut (un preu desconegut es mostra com a desconegut, mai com a gratuït).
+Les claus dels proveïdors es desen localment. Pots triar quines comparteixes amb les sessions al núvol. Iniciar la sessió no les comparteix automàticament. Els models locals no necessiten clau. `/cost` i el peu de pàgina mostren el cost de la sessió quan se'n coneixen les tarifes.
 
-La telemetria agregada està activada per defecte (versió, SO, durada/resultat de la sessió, IDs de proveïdors integrats, IDs de models del catàleg públic integrat (els models personalitzats, privats o locals es compten com `other`), totals de testimonis, recomptes de crides/errors d'eines integrades i comptadors de funcions/errors; ID d'instal·lació aleatori que rota cada 90 dies; mai codi, prompts, converses, noms de models personalitzats/privats, noms de fitxers/repos/branques, credencials ni adreces IP). Desactiva-la amb:
+La telemetria agregada està activada per defecte (versió, SO, durada/resultat de la sessió, IDs de proveïdors integrats, IDs de models del catàleg públic integrat (els models personalitzats, privats o locals es compten com `other`), totals de testimonis, recomptes de crides/errors d'eines integrades i comptadors de funcions/errors; ID d'instal·lació aleatori que rota cada 90 dies; mai codi, prompts, converses, noms de models personalitzats/privats, noms de fitxers/repos/branques, credencials ni adreces IP). Consulta els informes en cua amb `codewhale config telemetry --show-pending`. Per desactivar-ne l'enviament, executa l'ordre següent.
 
 ```bash
 codewhale config set telemetry false
@@ -105,7 +118,7 @@ En iniciar-se, Codewhale també comprova nous llançaments a GitHub (`CODEWHALE_
 
 ## Documentació
 
-Les guies segueixen `main` i poden descriure canvis que encara no són a l’última versió publicada.
+Aquestes guies descriuen el codi font de la 0.10.6. Compara el resultat de `codewhale --version` amb la [darrera versió publicada](https://github.com/codewhale-hq/Codewhale/releases/latest).
 
 | Comença aquí | Referència |
 | --- | --- |

@@ -750,6 +750,7 @@ async fn gemini_keepalives_do_not_extend_the_non_streaming_envelope() {
     let client = CodewhaleClient::new(&config).unwrap();
     let mut request = minimal_zen_request(model);
     request.model = model.to_string();
+    request.reasoning_effort = None;
     let err = client
         .create_message(request.clone())
         .await
@@ -809,6 +810,7 @@ async fn isolated_keepalive_timeout_leaves_foreground_retry_state() {
     let client = CodewhaleClient::new(&config).unwrap();
     let mut request = minimal_zen_request(model);
     request.model = model.to_string();
+    request.reasoning_effort = None;
     let err = client
         .create_message_without_response_cache(
             request,

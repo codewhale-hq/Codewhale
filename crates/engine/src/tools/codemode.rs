@@ -38,7 +38,7 @@
 //! leading text, so a script checks `truncated` before trusting counts. A
 //! failed call's text is bounded and spilled the same way.
 //!
-//! KV-cache effect: `[features] code_mode` (on by default) makes
+//! KV-cache effect: `[features] code_mode` (off by default) makes
 //! `execute_tools` eager from the first request of a session; with the flag
 //! off it is deferred like the interpreter tools. The flag is session config,
 //! so the prefix is stable within a session either way. The definition text
@@ -56,13 +56,16 @@
 //!   sandbox escalation, Computer Use consent/script, MCP sign-in, or
 //!   recursive `execute_tools`. Those stay direct calls; `tools.load` adds a
 //!   deferred one to the next step.
-//! - Rich content blocks (images) from nested results are dropped; text and
-//!   JSON payloads pass through bounded.
+//! - Rich content blocks from a nested call travel to the outer result when
+//!   the program returns that call's result (or a structure containing it);
+//!   text and JSON payloads pass through bounded.
 //! - Available in Plan mode too (every nested call still passes Plan's
 //!   read-only gates and requires the session tool gate). Hidden under a
 //!   worker authority envelope and from a sub-agent whose grant refuses it
 //!   (the evidence surface, or an explicit tool list that leaves it out).
 //!   Those surfaces offer `tool_search` instead.
+
+mod media;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,7 +85,8 @@ use crate::core::events::Event;
 use crate::mcp::McpPool;
 use crate::tools::registry::{ToolRegistry, enforce_tool_authority};
 use crate::tools::spec::{
-    ApprovalRequirement, RichToolResult, ToolContext, ToolError, ToolResult, ToolSpec, required_str,
+    ApprovalRequirement, RichToolResult, ToolContext, ToolError, ToolResult,
+    ToolResultContentBlock, ToolSpec, required_str,
 };
 
 /// Tool name surfaced to the model. Dispatched alongside the synthetic
@@ -143,11 +147,15 @@ pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
-        description: "Run a Python program over tools; only its return value comes back. \
-             Each call starts fresh. Write Python statements at the top level: no wrapper \
+        description: "Run a Python program over tools. Only its return value and a call receipt come back. \
+             Each call starts fresh. No subprocess, OS, direct filesystem, network or clock access. \
+             Discover connected tools here before searching project files for integrations. \
+             Write Python statements at the top level: no wrapper \
              function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. \
              `found = await tools.search(\"prune_context\")` then `return found`. \
-             Use it for MCP tools, tools not in your list, and dependent or batched calls. \
+             Use it for dependent or batched calls. Prefer direct tools for images and interactive prompts. \
+             To send one image, return its complete result or keep its image_ref field. \
+             Only the four most recent image results are available within this program. \
              `await tools.list()` lists names and summaries. Use `await tools.search(query)` or \
              `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or \
              `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` \
@@ -536,12 +544,12 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
         && input.get("interactive").and_then(Value::as_bool) == Some(true)
     {
         return Some(format!(
-            "`{name}` with interactive:true needs the terminal; call it directly"
+            "`{name}` with interactive:true needs the terminal; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if input.get("sandbox_permissions").is_some() {
         return Some(format!(
-            "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly"
+            "`{name}` requests a sandbox escalation, which needs its own exact-call approval; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if crate::tools::approval_cache::deepseek_fetch(name, input) {
@@ -550,15 +558,16 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     if crate::tools::approval_cache::computer_use_user_gate(name, input).is_some()
         || crate::tools::approval_cache::computer_use_batch_hidden_gate(name, input).is_some()
     {
+        let direct = crate::client::wire::to_api_tool_name(name);
         return Some(format!(
-            "Computer Use call `{name}` requires human review; it needs its own approval card, so call it directly and let the user decide"
+            "Computer Use call `{direct}` requires human review. Call it directly to show the approval card. If it is missing, run `return await tools.search(\"computer use\")` and pass the exact listed name to tools.load for your next step."
         ));
     }
     if crate::extension_host::creator_policy::is_creator_plugin_manager_name(&lower)
         && !crate::extension_host::creator_policy::is_list_action(input)
     {
         return Some(format!(
-            "`{name}` changes plugins and is not available inside execute_tools programs; call it directly"
+            "`{name}` changes plugins and is not available inside execute_tools programs; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if McpPool::is_mcp_tool(name)
@@ -737,6 +746,7 @@ pub struct CodemodeInvoker {
     /// share it, mirroring how the engine schedules direct calls.
     order: RwLock<()>,
     receipts: Mutex<Vec<CallReceipt>>,
+    media: Mutex<media::ProgramImages>,
     effects: Mutex<NestedEffects>,
     clock: Arc<Mutex<PauseClock>>,
     spill_prefix: String,
@@ -825,6 +835,7 @@ impl CodemodeInvoker {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
             order: RwLock::new(()),
             receipts: Mutex::new(Vec::new()),
+            media: Mutex::default(),
             effects: Mutex::new(NestedEffects::default()),
             clock: Arc::new(Mutex::new(PauseClock::new())),
             spill_prefix,
@@ -1012,6 +1023,7 @@ impl CodemodeInvoker {
             .origin_tool_call_id
             .clone()
             .unwrap_or_else(|| self.spill_prefix.clone());
+        let retain = self.extra_refusal.is_none();
         let future = async move {
             if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(ToolError::cancelled("Nested dispatch admission cancelled."));
@@ -1041,7 +1053,7 @@ impl CodemodeInvoker {
             };
             let child = registry.admit_child_call(&name, &input, &context).await?;
             let span = span.map(OperationSpanGuard::activate);
-            let outcome = crate::core::engine::Engine::execute_mcp_tool_with_pool(
+            let outcome = crate::core::engine::Engine::execute_mcp_tool_with_pool_and_cancel(
                 pool,
                 &tx_event,
                 &name,
@@ -1054,6 +1066,8 @@ impl CodemodeInvoker {
                 child
                     .as_ref()
                     .and_then(|_| registry.delegated_mcp_read(&name)),
+                cancel.as_ref(),
+                retain.then_some(context.state_namespace.as_str()),
             )
             .await;
             if let Some(span) = span {
@@ -1166,9 +1180,24 @@ impl CodemodeInvoker {
         let elapsed_ms = started.elapsed().as_millis() as u64;
         match outcome {
             Ok(rich) => {
-                let result = rich.into_result();
+                let RichToolResult {
+                    result,
+                    content_blocks,
+                } = rich;
                 let success = result.success;
-                let (payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
+                let (mut payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
+                if success
+                    && !content_blocks.is_empty()
+                    && self.extra_refusal.is_none()
+                    && let Ok(mut media) = self.media.lock()
+                {
+                    media.remember(
+                        seq,
+                        &mut payload,
+                        content_blocks,
+                        McpPool::is_mcp_tool(name),
+                    );
+                }
                 self.record_effects(
                     name,
                     input,
@@ -1582,7 +1611,28 @@ pub fn child_activation_input(input: &Value) -> bool {
 #[async_trait]
 impl ToolInvoker for CodemodeInvoker {
     async fn invoke(&self, request: ToolCallRequest) -> Result<ToolCallResponse, DriverError> {
-        let ToolCallRequest { tool, input } = request;
+        let ToolCallRequest { mut tool, input } = request;
+        if let Some(op) = tool.strip_prefix("computer_use.") {
+            let resolved = self.call(
+                codewhale_tools::names::TOOL_SEARCH_NAME.into(),
+                json!({"mode": "resolve", "namespace": "computer_use", "query": "computer_use", "op": op}),
+                None,
+            ).await.map_err(DriverError::from)?;
+            if !resolved.ok {
+                return Ok(resolved);
+            }
+            let Some(name) = resolved
+                .result
+                .pointer("/content/name")
+                .and_then(Value::as_str)
+                .filter(|name| crate::mcp::computer_use_operation(name) == Some(op))
+            else {
+                return Err(DriverError::Rejected(
+                    "Computer Use operation unavailable".into(),
+                ));
+            };
+            tool = name.to_owned();
+        }
         self.call(tool, input, None)
             .await
             .map_err(DriverError::from)
@@ -1663,9 +1713,12 @@ const SIGNATURE_MAX_VARIANTS: usize = 6;
 const SIGNATURE_MAX_BYTES: usize = 1024;
 
 pub(crate) fn python_signature(tool: &Tool) -> String {
+    python_signature_as(tool, &crate::mcp::names::program_name(&tool.name))
+}
+
+pub(crate) fn python_signature_as(tool: &Tool, name: &str) -> String {
     let signature = format!(
-        "{}(args: {}) -> dict",
-        tool.name,
+        "{name}(args: {}) -> dict",
         python_fields(&tool.input_schema, 0)
     );
     if signature.len() <= SIGNATURE_MAX_BYTES {
@@ -1855,6 +1908,13 @@ fn did_you_mean(code: &str, error: &str) -> Vec<&'static str> {
             hints.push(hint);
         }
     };
+    if error.contains("is unavailable in execute_tools programs")
+        && error.contains("deterministic sandbox")
+    {
+        add(
+            "Use `return await tools.search('operation')` to find a connected tool, then `return await tools.call(name, args)`. Python cannot launch processes or access the host directly.",
+        );
+    }
     for line in code.lines() {
         let trimmed = line.trim();
         if ["const ", "let ", "var "]
@@ -2071,7 +2131,12 @@ fn receipt_payload(
     invoker: &CodemodeInvoker,
     driver: &CodemodeDriver,
 ) -> ToolResult {
-    let calls = invoker.drain();
+    let mut calls = invoker.drain();
+    for call in &mut calls {
+        if let std::borrow::Cow::Owned(name) = crate::mcp::names::program_name(&call.tool) {
+            call.tool = name;
+        }
+    }
     let effects = invoker.take_effects();
     let ran = calls.iter().any(|call| call.status != CallStatus::Refused);
     if !success
@@ -2155,7 +2220,7 @@ pub async fn execute_tools_tool(
     input: &Value,
     registry: &ToolRegistry,
     context: &ToolContext,
-) -> Result<ToolResult, ToolError> {
+) -> Result<RichToolResult, ToolError> {
     if context.execution.nested_call_gate.is_none()
         && context
             .execution
@@ -2183,9 +2248,16 @@ pub async fn execute_tools_tool(
                     "A named batch requires the session tool gate.",
                 ));
             }
+            let mut args = batch.clone();
+            if let Some(op) = batch["tool"]
+                .as_str()
+                .and_then(|name| name.strip_prefix("computer_use."))
+            {
+                args["tool"] = json!(format!("{}{op}", crate::mcp::names::computer_use_prefix()));
+            }
             (
                 "return await tools.call(args['tool'], args['arguments'])",
-                batch.clone(),
+                args,
             )
         }
         None => (required_str(input, "code")?, Value::Null),
@@ -2205,6 +2277,7 @@ pub async fn execute_tools_tool(
     let vm = WorkflowVm::new();
     let mut run =
         Box::pin(vm.run_tools_script(code, args, driver.clone(), invoker.clone(), cancel.clone()));
+    let stop = context.cancel_token.clone().unwrap_or_default();
     let watchdog = async {
         loop {
             let Some(remaining) = invoker.remaining(deadline) else {
@@ -2214,6 +2287,7 @@ pub async fn execute_tools_tool(
                 ));
             };
             tokio::select! {
+                () = stop.cancelled() => return Err("cancellation".into()),
                 result = &mut run => return Ok(result),
                 () = tokio::time::sleep(remaining) => {}
             }
@@ -2228,13 +2302,21 @@ pub async fn execute_tools_tool(
             }),
         None => watchdog.await,
     };
-    let program_result = match outcome {
+    if context
+        .cancel_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        cancel.cancel();
+        return Err(ToolError::cancelled("Tool program cancelled."));
+    }
+    let mut program_result = match outcome {
         Err(stopped_at) => {
             // Stop the VM (and with it every in-flight nested call) before
             // reading the receipt, so the listed state is final.
             cancel.cancel();
             drop(run);
-            return Ok(receipt_payload(
+            return Ok(RichToolResult::plain(receipt_payload(
                 false,
                 json!({
                     "error": format!(
@@ -2244,7 +2326,7 @@ pub async fn execute_tools_tool(
                 }),
                 &invoker,
                 &driver,
-            ));
+            )));
         }
         Ok(Err(err)) => {
             let message = err.to_string();
@@ -2269,10 +2351,17 @@ pub async fn execute_tools_tool(
             if !hints.is_empty() {
                 body["did_you_mean"] = json!(hints);
             }
-            return Ok(receipt_payload(false, body, &invoker, &driver));
+            return Ok(RichToolResult::plain(receipt_payload(
+                false, body, &invoker, &driver,
+            )));
         }
         Ok(Ok(value)) => value,
     };
+    let media = invoker
+        .media
+        .lock()
+        .map_err(|_| ToolError::not_available("Tool image store unavailable."))?
+        .take_returned(&mut program_result);
     let spill_id = format!("{}-return", invoker.spill_prefix);
     let (bounded, truncated) = bound_json(
         program_result,
@@ -2286,12 +2375,13 @@ pub async fn execute_tools_tool(
     {
         invoker.mark_evidence_available();
     }
-    Ok(receipt_payload(
-        true,
-        json!({ "return": bounded, "return_truncated": truncated }),
-        &invoker,
-        &driver,
-    ))
+    let mut body = json!({ "return": bounded, "return_truncated": truncated });
+    let media_blocks = media.unwrap_or_else(|reason| {
+        body["image_omitted"] = json!(reason);
+        Vec::new()
+    });
+    let result = receipt_payload(true, body, &invoker, &driver);
+    Ok(RichToolResult::with_content_blocks(result, media_blocks))
 }
 
 #[cfg(test)]
@@ -2417,6 +2507,17 @@ mod tests {
     use crate::core::engine::tool_catalog::ToolMode;
     use crate::tools::file_tool::{ReadTool, WriteTool};
     use crate::tools::registry::ToolRegistryBuilder;
+
+    #[test]
+    fn computer_use_review_does_not_suggest_an_ambiguous_shortcut() {
+        let advice = super::refusal_before_gate(
+            "mcp_plugin-12-computer-use-computer_consent",
+            &serde_json::json!({"action":"allow","app":"Safari"}),
+        )
+        .unwrap();
+        assert!(advice.contains("computer_use-consent") && advice.contains("tools.search"));
+        assert!(!advice.contains("computer_use.consent") && !advice.contains("plugin-12"));
+    }
 
     fn workspace_with_note() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -3195,6 +3296,24 @@ return {
     }
 
     #[tokio::test]
+    async fn computer_use_import_failure_points_to_live_tool_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new().build(context.clone());
+        let result = execute_tools_tool(&json!({"code":"import subprocess"}), &registry, &context)
+            .await
+            .unwrap();
+        assert!(!result.success);
+        let reply = body(&result);
+        assert!(
+            reply["body"]["did_you_mean"]
+                .to_string()
+                .contains("tools.search"),
+            "{reply}"
+        );
+    }
+
+    #[tokio::test]
     async fn determinism_errors_in_execute_tools_avoid_workflow_wording() {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
@@ -3520,5 +3639,79 @@ except Exception as err:
             "{message}"
         );
         assert!(!message.contains("Promise<"), "{message}");
+    }
+
+    struct ImageProbeTool;
+
+    #[async_trait]
+    impl ToolSpec for ImageProbeTool {
+        fn name(&self) -> &str {
+            "image_probe"
+        }
+        fn description(&self) -> &str {
+            "returns text and an image"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+            vec![crate::tools::spec::ToolCapability::ReadOnly]
+        }
+        async fn execute(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            unreachable!("rich execution is overridden")
+        }
+        async fn execute_rich(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+        ) -> Result<RichToolResult, ToolError> {
+            Ok(RichToolResult::with_content_blocks(
+                ToolResult::success(r#"{"shot":true}"#),
+                vec![ToolResultContentBlock::Image {
+                    mime_type: "image/png".to_string(),
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==".to_string(),
+                }],
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn nested_rich_image_survives_when_the_program_returns_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(ImageProbeTool))
+            .build(context.clone());
+        let code = "r = await tools.call('image_probe', {})\nreturn r";
+        let rich = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(rich.result.success, "{}", rich.result.content);
+        assert_eq!(
+            rich.content_blocks,
+            vec![ToolResultContentBlock::Image {
+                mime_type: "image/png".to_string(),
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn nested_rich_image_is_not_attached_when_the_program_returns_unrelated_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(ImageProbeTool))
+            .build(context.clone());
+        let code = "r = await tools.call('image_probe', {})\nreturn 'only text'";
+        let rich = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        assert!(rich.result.success, "{}", rich.result.content);
+        assert!(rich.content_blocks.is_empty(), "{:?}", rich.content_blocks);
     }
 }

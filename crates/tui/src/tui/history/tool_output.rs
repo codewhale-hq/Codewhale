@@ -4,6 +4,7 @@ use codewhale_app_server::exec_agent::summarize_tool_output;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
+use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -15,6 +16,14 @@ use super::{
     RenderMode, details_affordance_line, looks_like_file_path, render_card_detail_line_single,
     render_card_detail_line_single_styled, tool_value_style, truncate_text,
 };
+
+pub(super) fn shown_name(name: &str, mode: RenderMode) -> Cow<'_, str> {
+    if mode == RenderMode::Source {
+        Cow::Borrowed(name)
+    } else {
+        super::tool_display_label(name)
+    }
+}
 
 /// Columns the first output row gives up to its label: `result: ` or
 /// `output: `. Both labels are the same width, which is what lets one cached
@@ -1069,6 +1078,79 @@ fn last_word_start(row: &str, next: &str, width: usize) -> Option<usize> {
     let start = space + gap.len();
     let fits = UnicodeWidthStr::width(&row[start..]) + UnicodeWidthStr::width(next) <= width;
     (fits && !row[..space].trim().is_empty()).then_some(start)
+}
+
+#[cfg(test)]
+mod computer_use_tests {
+    use super::super::{
+        McpToolCell, RenderMode, ToolStatus, execute_tools_header_summary,
+        format_execute_tools_failure, tool_display_label,
+    };
+    use codewhale_localization::Locale;
+
+    #[test]
+    fn computer_use_cards_and_nested_calls_keep_raw_names_in_source() {
+        let label = "Computer Use · list apps";
+        for name in [
+            "mcp_plugin-12-computer-use-computer_list_apps",
+            "computer_use.list_apps",
+            "tools.computer_use.list_apps",
+        ] {
+            let cell = McpToolCell {
+                tool: name.into(),
+                status: ToolStatus::Success,
+                content: None,
+                is_image: false,
+            };
+            let receipt = serde_json::json!({
+                "calls":[{"tool":name,"ok":false,"status":"refused","note":"cancelled"}]
+            })
+            .to_string();
+            for mode in [RenderMode::Live, RenderMode::Transcript, RenderMode::Source] {
+                let expected = if mode == RenderMode::Source {
+                    name
+                } else {
+                    label
+                };
+                let lines = cell.render(140, false, mode, Locale::En);
+                assert!(
+                    lines[0].spans.iter().any(|span| span.content == expected),
+                    "{lines:?}"
+                );
+                let header = execute_tools_header_summary(&receipt, mode).unwrap();
+                assert_eq!(header, format!("1 call: {expected} · 1 failed"));
+            }
+            assert_eq!(
+                format_execute_tools_failure(&receipt).as_deref(),
+                Some("Computer Use · list apps (refused): cancelled")
+            );
+        }
+    }
+
+    #[test]
+    fn computer_use_label_preserves_unrelated_servers_and_distinguishes_other_plugins() {
+        assert_eq!(
+            tool_display_label("mcp_plugin-6-my_kit-srv_do_thing"),
+            "my_kit · srv_do_thing"
+        );
+        assert_eq!(
+            tool_display_label("mcp_plugin-4-demo-cloud_sync_list_files"),
+            "demo · cloud_sync_list_files"
+        );
+        assert_eq!(
+            tool_display_label("mcp_plugin-4-demo-cloud_ping"),
+            "demo/cloud · ping"
+        );
+        for name in [
+            "mcp_github_read",
+            "mcp_computer_use_list_apps",
+            "tools.computer_use.",
+            "computer_use.malformed.action",
+            "task_shell_wait",
+        ] {
+            assert_eq!(tool_display_label(name), name);
+        }
+    }
 }
 
 #[cfg(test)]

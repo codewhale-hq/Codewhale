@@ -26,8 +26,21 @@ struct ShellPoll {
 pub(super) fn shell_target(command: &str) -> Option<&'static str> {
     let commands = command.split([';', '&', '|', '\n']).map(str::trim_start);
     let mut labels = commands.filter_map(|command| {
-        let mut parts = command.split_whitespace();
-        match (parts.next()?, parts.next(), parts.next()) {
+        let mut parts = command.split_whitespace().skip_while(|part| {
+            matches!(
+                *part,
+                "env"
+                    | "scripts/with-hermetic-test-home.sh"
+                    | "./scripts/with-hermetic-test-home.sh"
+            ) || part.split_once('=').is_some_and(|(key, _)| {
+                !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        });
+        let program = match parts.next()? {
+            "scripts/dev-cargo.sh" | "./scripts/dev-cargo.sh" => "cargo",
+            program => program,
+        };
+        match (program, parts.next(), parts.next()) {
             ("gh", Some("run"), Some("watch")) => Some("gh run watch"),
             ("cargo", Some("check"), _) => Some("cargo check"),
             ("cargo", Some("test"), _) => Some("cargo test"),
@@ -142,6 +155,7 @@ pub(crate) fn shell_clock(app: &App, available: usize) -> Option<String> {
     [
         format!("{full} · /jobs"),
         full,
+        format!("{waiting} · {target} {time}"),
         format!("{waiting} {time}{limit}"),
         format!("{waiting} {time}"),
     ]
@@ -199,6 +213,17 @@ mod tests {
         crate::tui::test_support::test_app_with_options(crate::tui::test_support::test_tui_options(
             ".",
         ))
+    }
+
+    #[test]
+    fn shell_wait_identifies_wrapped_nextest_without_arguments() {
+        for command in [
+            "CARGO_BUILD_JOBS=4 scripts/dev-cargo.sh nextest run -p private",
+            "env RUSTFLAGS=-Dwarnings scripts/with-hermetic-test-home.sh cargo nextest run -p private",
+        ] {
+            assert_eq!(shell_target(command), Some("cargo nextest"));
+        }
+        assert_eq!(shell_target("echo cargo nextest run"), None);
     }
 
     #[test]

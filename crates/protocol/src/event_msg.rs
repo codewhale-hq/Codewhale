@@ -278,6 +278,17 @@ pub enum UserInputClosedOutcome {
     Unavailable,
 }
 
+/// Reviewer confidence and usage attached to a guardian gate decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateReviewerEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_cost_usd: Option<String>,
+}
+
 /// Which permission gate produced a `ToolGateDecision`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -816,6 +827,8 @@ pub enum EventMsg {
         risk: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reviewer_model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewer_evidence: Option<GateReviewerEvidence>,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rule: Option<String>,
@@ -1645,6 +1658,15 @@ mod tests {
                 decision: ToolGateVerdict::Denied,
                 risk: Some("high".into()),
                 reviewer_model: Some("claude-sonnet-5-5".into()),
+                reviewer_evidence: Some(GateReviewerEvidence {
+                    confidence: Some(0.9),
+                    usage: Some(TokenUsage {
+                        input_tokens: 10,
+                        output_tokens: 2,
+                        ..TokenUsage::default()
+                    }),
+                    provider_cost_usd: Some("0.00001".into()),
+                }),
                 reason: "no".into(),
                 rule: Some("guardian".into()),
                 receipt_id: Some("ar-1".into()),

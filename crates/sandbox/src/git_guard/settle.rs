@@ -1,9 +1,37 @@
 use super::access::{Sight, second_look};
 use super::{Path, PathBuf, fs, says_gone, shown};
 use crate::policy::WritableRoot;
+use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
 const PATIENCE: Duration = Duration::from_secs(1);
+
+pub(crate) fn materialize_hooks(roots: &mut [WritableRoot]) {
+    for root in roots {
+        let absent = std::mem::take(&mut root.git.absent);
+        for path in absent {
+            if materialize_hooks_dir(&path) {
+                root.git.read_only.push(path);
+            } else {
+                root.git.absent.push(path);
+            }
+        }
+    }
+}
+
+fn materialize_hooks_dir(path: &Path) -> bool {
+    if path.file_name() != Some(OsStr::new("hooks")) || !path.parent().is_some_and(Path::is_dir) {
+        return false;
+    }
+    match fs::create_dir(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        }
+        Err(_) => false,
+    }
+}
 
 pub(crate) fn settled_roots(
     mut find: impl FnMut() -> Vec<WritableRoot>,

@@ -547,6 +547,14 @@
         "fleet_saved_whale_revision_check": {
           "type": "boolean",
           "default": false
+        },
+        "fleet_worker_expected_assignment": {
+          "type": "boolean",
+          "default": false
+        },
+        "plugin_expected_installation": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -618,7 +626,9 @@
         "search_consent",
         "worker_wake_and_revive",
         "fleet_worker_model_hotswitch",
-        "fleet_saved_whale_revision_check"
+        "fleet_saved_whale_revision_check",
+        "fleet_worker_expected_assignment",
+        "plugin_expected_installation"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
     },

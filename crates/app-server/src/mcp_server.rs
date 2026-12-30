@@ -27,6 +27,7 @@ use codewhale_config::AppMode;
 use codewhale_engine::core::authority::{
     SandboxNetworkAccess, sandbox_policy_for_turn, shell_policy_for_mode,
 };
+use codewhale_engine::tools::codewhale_info::InstallSession;
 use codewhale_engine::tools::shell::new_shared_shell_manager;
 use codewhale_engine::tools::spec::{ToolError, ToolResult};
 use codewhale_engine::tools::{ToolContext, ToolRegistryBuilder};
@@ -76,6 +77,16 @@ struct McpServerSettings {
 impl McpServerSettings {
     fn load() -> Result<Self> {
         let path = default_config_path();
+        if let Some(path) = path.as_deref()
+            && let Some(legacy) = unmigrated_legacy_config(path)
+        {
+            anyhow::bail!(
+                "Legacy MCP server config {} was not migrated to {}; refusing to start with default tools instead of the config's expose_tools list. Move the file to {} and retry.",
+                legacy.display(),
+                path.display(),
+                path.display()
+            );
+        }
         Self::load_from_path(path.as_deref())
     }
 
@@ -156,7 +167,7 @@ fn is_shell_tool_name(internal: &str) -> bool {
 }
 
 #[derive(Clone)]
-struct McpServerSandboxConfig {
+struct McpServerHostConfig {
     sandbox_mode: Option<String>,
     sandbox_network_access: Option<bool>,
     prefer_bwrap: bool,
@@ -164,9 +175,10 @@ struct McpServerSandboxConfig {
     bwrap_extensions: BwrapMountExtensions,
     read_denylist: ReadDenylist,
     sandbox_backend: Option<Arc<dyn SandboxBackend>>,
+    install_session: Option<Arc<InstallSession>>,
 }
 
-impl Default for McpServerSandboxConfig {
+impl Default for McpServerHostConfig {
     fn default() -> Self {
         let config = codewhale_runtime::config::Config::default();
         Self {
@@ -180,11 +192,12 @@ impl Default for McpServerSandboxConfig {
             },
             read_denylist: ReadDenylist::from_config(&config),
             sandbox_backend: None,
+            install_session: None,
         }
     }
 }
 
-impl McpServerSandboxConfig {
+impl McpServerHostConfig {
     fn from_config(config: &codewhale_runtime::config::Config) -> Result<Self> {
         let sandbox_backend = create_backend(config)?.map(Arc::from);
         Ok(Self {
@@ -198,6 +211,10 @@ impl McpServerSandboxConfig {
             },
             read_denylist: ReadDenylist::from_config(config),
             sandbox_backend,
+            install_session: Some(Arc::new(InstallSession {
+                config: config.clone(),
+                route: None,
+            })),
         })
     }
 }
@@ -217,7 +234,7 @@ pub async fn run_mcp_server(
     let mut settings = tokio::task::spawn_blocking(McpServerSettings::load)
         .await
         .context("MCP server settings task failed")??;
-    let sandbox = McpServerSandboxConfig::from_config(config)?;
+    let sandbox = McpServerHostConfig::from_config(config)?;
     set_active_read_denylist(sandbox.read_denylist.clone());
     if sandbox.tool_launcher.is_some() {
         for name in settings.refuse_shell_tools() {
@@ -266,7 +283,7 @@ impl McpServer {
         settings: McpServerSettings,
         skills_dir: PathBuf,
         skills_config: std::sync::Arc<codewhale_runtime::config::SkillsConfig>,
-        sandbox: McpServerSandboxConfig,
+        sandbox: McpServerHostConfig,
     ) -> Result<Self> {
         let mut exposed_tools = build_exposed_tools(&settings.expose_tools);
         if sandbox.tool_launcher.is_some() {
@@ -278,7 +295,8 @@ impl McpServer {
             .collect();
         let mut builder = ToolRegistryBuilder::new()
             .with_file_tools()
-            .with_search_tools();
+            .with_search_tools()
+            .with_codewhale_info_tool();
         if internal_names.contains("apply_patch") {
             builder = builder.with_patch_tools();
         }
@@ -322,6 +340,7 @@ impl McpServer {
         if let Some(backend) = sandbox.sandbox_backend {
             context = context.with_sandbox_backend(backend);
         }
+        context.install_session = sandbox.install_session;
         let registry = builder.build(context);
         let mut tools = Vec::new();
         let mut seen = HashSet::new();
@@ -660,13 +679,28 @@ fn bounded_resource_result<T: Serialize>(result: T) -> Result<T, ErrorData> {
 }
 
 fn default_config_path() -> Option<PathBuf> {
-    codewhale_paths::user_home().map(|home| home.join(".deepseek").join("mcp_server.toml"))
+    codewhale_paths::codewhale_home()
+        .ok()
+        .flatten()
+        .map(|home| home.join("mcp_server.toml"))
+}
+
+fn unmigrated_legacy_config(primary: &std::path::Path) -> Option<PathBuf> {
+    if codewhale_paths::codewhale_home_is_explicit() || primary.exists() {
+        return None;
+    }
+    let legacy = codewhale_paths::legacy_deepseek_home()?.join("mcp_server.toml");
+    legacy.is_file().then_some(legacy)
 }
 
 /// Read-only by default: writing or executing tools must be named in the
 /// operator's config and allowed with `require_approval = false`.
 fn default_expose_tools() -> Vec<String> {
-    vec!["file_read".to_string(), "search".to_string()]
+    vec![
+        "file_read".to_string(),
+        "search".to_string(),
+        "codewhale_info".to_string(),
+    ]
 }
 
 fn build_exposed_tools(names: &[String]) -> Vec<ExposedTool> {
@@ -714,6 +748,24 @@ mod tests {
         AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf,
     };
 
+    #[test]
+    fn default_config_path_uses_codewhale_home_mcp_server_toml() {
+        use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir().expect("temp");
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _userprofile = EnvVarGuard::set("USERPROFILE", tmp.path());
+        let _codewhale_home = EnvVarGuard::remove("CODEWHALE_HOME");
+        let legacy_dir = tmp.path().join(".deepseek");
+        std::fs::create_dir_all(&legacy_dir).expect("legacy dir");
+        std::fs::write(legacy_dir.join("mcp_server.toml"), "[server]\n").expect("legacy file");
+
+        assert_eq!(
+            default_config_path(),
+            Some(tmp.path().join(".codewhale").join("mcp_server.toml"))
+        );
+    }
+
     fn initialize_request() -> Value {
         json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
@@ -726,13 +778,13 @@ mod tests {
     }
 
     fn test_server(workspace: PathBuf, settings: McpServerSettings) -> McpServer {
-        test_server_with_sandbox(workspace, settings, McpServerSandboxConfig::default())
+        test_server_with_sandbox(workspace, settings, McpServerHostConfig::default())
     }
 
     fn test_server_with_sandbox(
         workspace: PathBuf,
         settings: McpServerSettings,
-        sandbox: McpServerSandboxConfig,
+        sandbox: McpServerHostConfig,
     ) -> McpServer {
         let skills_dir = workspace.join(".fixture-skills");
         McpServer::new(
@@ -1010,7 +1062,7 @@ mod tests {
                 scan_codewhale_only: Some(true),
                 ..Default::default()
             }),
-            McpServerSandboxConfig::default(),
+            McpServerHostConfig::default(),
         )
         .unwrap();
         let mut pipe = Pipe::new(server);
@@ -1076,7 +1128,10 @@ mod tests {
 
     #[test]
     fn default_settings_expose_only_read_only_tools() {
-        assert_eq!(default_expose_tools(), vec!["file_read", "search"]);
+        assert_eq!(
+            default_expose_tools(),
+            vec!["file_read", "search", "codewhale_info"]
+        );
         let server = test_server(
             PathBuf::from("."),
             McpServerSettings {
@@ -1085,7 +1140,7 @@ mod tests {
             },
         );
         let names: Vec<&str> = server.tools.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names, vec!["file_read", "search"]);
+        assert_eq!(names, vec!["file_read", "search", "codewhale_info"]);
         assert!(
             server
                 .tools
@@ -1116,7 +1171,7 @@ mod tests {
     fn tool_launcher_blocks_shell_tools_even_in_direct_constructor() {
         let mut config = codewhale_runtime::config::Config::default();
         config.tool_launcher = Some(vec!["/usr/bin/sudo".into(), "-n".into()]);
-        let sandbox = McpServerSandboxConfig::from_config(&config).expect("sandbox config");
+        let sandbox = McpServerHostConfig::from_config(&config).expect("sandbox config");
         let server = test_server_with_sandbox(
             PathBuf::from("."),
             McpServerSettings {
@@ -1149,7 +1204,7 @@ mod tests {
         config.sandbox_mode = Some("read-only".into());
         config.prefer_bwrap = Some(true);
         config.sandbox_backend = Some("unsupported-test-backend".into());
-        let sandbox = McpServerSandboxConfig::from_config(&config).expect("sandbox config");
+        let sandbox = McpServerHostConfig::from_config(&config).expect("sandbox config");
         let server = test_server_with_sandbox(
             workspace.path().to_path_buf(),
             McpServerSettings {
@@ -1200,7 +1255,7 @@ mod tests {
         std::fs::write(&allowed, "PUBLIC_ALLOWED_VALUE").unwrap();
         let mut config = codewhale_runtime::config::Config::default();
         config.sandbox_denied_read_paths = vec![denied.clone()];
-        let sandbox = McpServerSandboxConfig::from_config(&config).expect("sandbox config");
+        let sandbox = McpServerHostConfig::from_config(&config).expect("sandbox config");
         let denylist = sandbox.read_denylist.clone();
         codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -1457,5 +1512,48 @@ mod tests {
         let err = McpServerSettings::load_from_path(Some(&oversized))
             .expect_err("oversized config must be rejected");
         assert!(err.to_string().contains("exceeds the 1 MiB limit"), "{err}");
+    }
+
+    #[test]
+    fn legacy_mcp_server_config_without_migrated_primary_stops_startup() {
+        use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir().expect("temp");
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _userprofile = EnvVarGuard::set("USERPROFILE", tmp.path());
+        let _codewhale_home = EnvVarGuard::remove("CODEWHALE_HOME");
+        let legacy_dir = tmp.path().join(".deepseek");
+        std::fs::create_dir_all(&legacy_dir).expect("legacy dir");
+        let legacy_file = legacy_dir.join("mcp_server.toml");
+        std::fs::write(
+            &legacy_file,
+            "[server]\nexpose_tools = [\"file_read\", \"codewhale_info\"]\n",
+        )
+        .expect("legacy file");
+
+        let error = McpServerSettings::load().expect_err("unmigrated legacy config must fail");
+        let message = error.to_string();
+        assert!(message.contains(".deepseek"), "{message}");
+        assert!(message.contains(".codewhale"), "{message}");
+        assert!(message.contains("mcp_server.toml"), "{message}");
+        assert!(message.contains("expose_tools"), "{message}");
+
+        let primary_dir = tmp.path().join(".codewhale");
+        std::fs::create_dir_all(&primary_dir).expect("primary dir");
+        let primary_file = primary_dir.join("mcp_server.toml");
+        std::fs::write(
+            &primary_file,
+            "[server]\nexpose_tools = [\"file_read\", \"search\"]\n",
+        )
+        .expect("primary file");
+        let migrated = McpServerSettings::load().expect("migrated primary config loads");
+        assert_eq!(migrated.expose_tools, vec!["file_read", "search"]);
+        assert!(migrated.require_approval);
+
+        std::fs::remove_file(&legacy_file).expect("remove legacy");
+        std::fs::remove_file(&primary_file).expect("remove primary");
+        let defaults = McpServerSettings::load().expect("no legacy config uses defaults");
+        assert_eq!(defaults.expose_tools, default_expose_tools());
+        assert!(defaults.require_approval);
     }
 }

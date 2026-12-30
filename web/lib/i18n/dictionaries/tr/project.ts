@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "Korumalı alan kılavuzu",
   manyAgentsWorkInOnePlace: "Birçok ajan aynı yerde çalışır",
   splitAJobAcrossSubAgentsA: "Bir işi alt ajanlar, bir Fleet veya bir Workflow arasında bölüştürün ve ilerlemelerini birlikte izleyin.",
-  otherCodingAgentsCannotRunInsideCodewhale: "Diğer kodlama ajanları henüz Codewhale içinde çalışamıyor, uzun işler yeniden başlatmadan sonra her zaman devam edemiyor ve uzun oturumlarda bağlamın daha iyi korunması gerekiyor.",
+  otherCodingAgentsCannotRunInsideCodewhale: "Uzun işler yeniden başlatmadan sonra her zaman devam edemiyor ve uzun oturumlarda bağlamın daha iyi korunması gerekiyor.",
   bringWhatYouAlreadyHave: "Elinizdekileri kullanmaya devam edin",
   codewhaleReadsAGENTSMdImportsClaudeCode: "Codewhale, AGENTS.md dosyasını okur, Claude Code ayarlarını ve eklentilerini içe aktarır ve MCP sunucularına bağlanır.",
   deepseekHarnessPluginsAreNotYetFully: "DeepSeek Harness eklentileri henüz macOS, Linux ve Windows ile tam uyumlu değildir.",

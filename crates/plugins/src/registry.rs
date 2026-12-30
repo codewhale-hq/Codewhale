@@ -25,6 +25,7 @@ use codewhale_util::path_identity::metadata_is_link_or_reparse;
 use codewhale_util::path_identity::windows_file_identity;
 
 pub mod gc;
+mod revocation;
 mod state_json;
 mod withdrawn;
 
@@ -1246,22 +1247,6 @@ impl PluginRegistry {
         })
     }
 
-    pub fn revoke_trust(&mut self, selector: &str) -> Result<(), String> {
-        let id = self
-            .resolve_id(selector)
-            .cloned()
-            .ok_or_else(|| format!("Plugin bundle `{selector}` was not found"))?;
-        self.commit_state_change(|state| {
-            let entry = state.plugins.entry(id).or_default();
-            entry.generation = entry
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| "Plugin authority generation is exhausted".to_string())?;
-            entry.trust = None;
-            Ok(())
-        })
-    }
-
     pub fn enable(&mut self, selector: &str) -> Result<(), String> {
         self.enable_by(selector, PluginApprover::person(PersonVia::Terminal))
     }
@@ -1412,23 +1397,6 @@ impl PluginRegistry {
                 .ok_or_else(|| "Plugin authority generation is exhausted".to_string())?;
             entry.enabled = true;
             entry.enabled_by = Some(enabled_by);
-            Ok(())
-        })
-    }
-
-    pub fn disable(&mut self, selector: &str) -> Result<(), String> {
-        let id = self
-            .resolve_id(selector)
-            .cloned()
-            .ok_or_else(|| format!("Plugin bundle `{selector}` was not found"))?;
-        self.commit_state_change(|state| {
-            let entry = state.plugins.entry(id).or_default();
-            entry.generation = entry
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| "Plugin authority generation is exhausted".to_string())?;
-            entry.enabled = false;
-            entry.enabled_by = None;
             Ok(())
         })
     }

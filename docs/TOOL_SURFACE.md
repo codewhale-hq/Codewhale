@@ -11,8 +11,19 @@ remains larger than the first-turn catalog so
 saved transcripts can replay and uncommon capabilities can be loaded on demand.
 The model should learn one canonical name for each common operation.
 
-Enable `web_search` in `[features]` to make `Web` and `web.run` available.
-A search returns references you can open with `web.run` in the same session.
+The `web_search` flag in `[features]` is on by default. It makes `Web` and
+`web.run` available when policy permits. You can open search references
+with `web.run` in the same session.
+
+Rust prepares search queries and parses results by default. To try the
+experimental bundled host for supported providers, keep `web_search = true`
+and set `web_search_host = true` in `[features]`. The Engine still handles
+credentials, network requests and approvals.
+
+The host requires a supported runtime. It uses Node.js (`^22.19 || >=24`)
+by default. To use Bun 1.4.0 or later, set `runtime = "bun"` in
+`[extension_host]`. The separate `extension_host` and `web_extract_host`
+flags can stay off.
 
 Implementation sources:
 
@@ -28,13 +39,14 @@ the bundled host. The engine sends the request and writes the audio file.
 
 ## Default-active contract
 
-Current `main` starts new turns with twelve eager native names plus one
-discovery tool: `execute_tools` in code mode (the default, including Plan where
-every nested call still passes Plan's read-only gates), or synthetic
-`tool_search` on a surface without an eager `execute_tools` (
-`code_mode = false`, read-only evidence children, child scopes that leave
-`execute_tools` out, and workers under an authority envelope). The engine
-decides this once per turn on the final, narrowed catalog.
+Current `main` starts new turns with fourteen eager native names plus one
+discovery tool: synthetic `tool_search` by default, which loads deferred MCP,
+plugin and native schemas so they can be called directly, or `execute_tools`
+when code mode is enabled (`code_mode = true`, including Plan where every
+nested call still passes Plan's read-only gates). Surfaces without an eager
+`execute_tools` include read-only evidence children, child scopes that leave
+it out, and workers under an authority envelope. The engine decides this once
+per turn on the final, narrowed catalog.
 
 1. `read`
 2. `write`
@@ -45,23 +57,31 @@ decides this once per turn on the final, narrowed catalog.
 7. `bash`
 8. `agent`
 9. `todo_write`
-10. `create_goal`
-11. `present`
-12. `load_skill`
-13. `execute_tools` (code mode) or `tool_search` (synthetic)
+10. `task_shell_wait`
+11. `retrieve_tool_result`
+12. `create_goal`
+13. `present`
+14. `load_skill`
+15. `tool_search` (default) or `execute_tools` (code mode)
 
-The twelve native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
+The fourteen native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 `crates/engine/src/core/engine/tool_catalog.rs`. An authority boundary may
 remove `agent` at the maximum child depth, and Plan hides shell tools.
-`get_goal`, `update_goal` and `task_shell_wait`
-activate on demand once a goal or background shell exists. Route size alone must not
+`get_goal` and `update_goal`
+activate on demand once a goal exists. `task_shell_wait` and
+`retrieve_tool_result` start eager on Standard and Full surfaces where the mode
+registers them, so a first
+backgrounded command or shortened result does not add a tool mid-session and
+move the cached tool prefix; Compact surfaces defer both, and an explicit tool
+allowlist advertises `retrieve_tool_result` only when named or listed in
+`[tools].always_load`. Route size alone must not
 change this core vocabulary. `workflow` and `context_archive_search` remain
 reachable when policy permits (a program calls them, `tools.load` adds
 `workflow`'s schema, or `tool_search` finds them where it is offered); they are
 no longer eager names.
 
 The table lists top-level inputs from the default Work catalog, its alternative
-discovery tool and three deferred tools. A `?` means the field is optional at
+discovery tool and the deferred goal tools. A `?` means the field is optional at
 the top level. An action can still require it. Values after `=` are explicit
 JSON Schema defaults. Runtime behavior can supply other defaults.
 
@@ -80,6 +100,7 @@ JSON Schema defaults. Runtime behavior can supply other defaults.
 | `get_goal` | none | Read the active goal and its progress. |
 | `update_goal` | `status`, `advisory?`, `blocker?`, `evidence?`, `progress?`, `verification?` | Mark the goal complete or blocked. |
 | `task_shell_wait` | `cancel?`, `command?`, `gate?`, `task_id?`, `task_ids?`, `timeout_ms?`, `until?`, `wait? = false` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
+| `retrieve_tool_result` | `ref`, `context_lines?`, `end_line?`, `expected_sha256?`, `generation?`, `jsonpath?`, `length?`, `line_count?`, `lines?`, `max_bytes?`, `max_matches?`, `mode?`, `offset?`, `query?`, `start_line?` | Inspect retained tool evidence with strict session ownership and bounds. Accepts an artifact id, validated session-relative path, or an ownership-proven legacy call/SHA reference. Unowned legacy-global evidence fails closed. Modes: metadata, summary, head, tail, lines, query, json, bytes. Lines longer than 2 KiB are split into numbered segments. json parses the evidence (JSON text inside it, such as an MCP text block, included) and returns the `jsonpath` selection, cut to max_bytes as valid JSON. bytes returns a bounded base64 slice for exact text or binary recovery. |
 | `present` | `files`, `note?` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
 | `load_skill` | `include_external?`, `name?`, `query?` | Load a skill by name for its full description, `SKILL.md` body and companion file list. A `query` searches names, aliases and full descriptions, including global compatible skills. Omit `name` or use `name="list"` for compact project and Codewhale previews. Add `include_external=true` to list global skills too. |
 | `execute_tools` | `code` | Run a Python program that discovers, loads and calls tools through one gate (code mode). |
@@ -121,6 +142,41 @@ ordinary approval behavior but does not bypass hard safety or repository law.
 
 `tasks`, `Git`, `Run`, `Web`, `remember`, and other specialized capabilities
 are searchable rather than first-turn ceremony.
+
+### Looking up this install (`codewhale_info`)
+
+`codewhale_info` is a deferred, read-only tool for questions about Codewhale
+itself. It works in every mode, Plan and read-only children included, and its
+calls are recorded like any other tool call. Use it instead of reading
+`config.toml` or engine source.
+
+| `action` | Answer |
+|---|---|
+| `overview` | Version and build, session provider, model, mode and permissions, the selected Fleet, where the model list came from and when, and counts. |
+| `providers` | Every provider this build knows, whether it is configured, whether a credential is present and where it was found. |
+| `models` | Rows of the merged model list that match `query`, `provider` or both: exact `provider/model` id, name, price, context, output limit, tool support, and whether this session can route to it. `served_by` names every provider with a match. Page with `limit` (default 25, at most 100) and `offset`. |
+| `agent_routes` | The session route, selected Fleet routes, usable providers, role pins and saved profiles that `agent` accepts. |
+| `docs` | Stable documentation links for a topic, with `https://codewhale.net/` links; the full index is `https://codewhale.net/llms.txt`. |
+
+It never returns a credential value, a base URL or a file's contents.
+`codewhale auth list` and `codewhale_info` use the same credential check.
+"Routable" means that the provider is configured, a credential is present and
+the route resolves. No request is sent to prove that the key works. A custom
+provider that is absent from the model list appears with its configured models.
+
+With no Fleet selected, `agent` accepts the session model or any exact
+`provider/model` this install can route with a credential present; a bare model
+uses the session provider, and selecting another credentialed provider can
+start paid work on that provider. A selected Fleet keeps its route choices,
+and saved profile and manual role pins remain exact.
+
+Documentation links are curated stable URLs; the tool ships no bundled
+documentation excerpts or index. Follow `https://codewhale.net/llms.txt` for
+the full published index.
+
+When no downloaded model list has been saved yet, the first lookup runs the
+same public list check that Codewhale runs at startup, under the same
+[opt-outs](CATALOG_REFRESH.md), and otherwise uses the bundled list.
 
 On the TUI's default (calm) shell card the Bash description is the headline,
 shown as written apart from stripped terminal escapes, collapsed whitespace and
@@ -271,11 +327,9 @@ For a known sequence, prefer a tool’s own batch operation. Use `execute_tools`
 It runs a Python program that accesses tools through the `tools` object:
 `await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, the
 discovery calls `tools.list`, `tools.search` and `tools.describe`, and
-`tools.load`. It is the default way to compose several tool calls — MCP and
-plugin tools included — without round-tripping every intermediate result
-through the conversation. It is available in Plan mode too (every nested call
-still takes Plan's read-only gates) and hidden under a worker authority
-envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
+`tools.load`. A program can combine several calls and return just the
+selected results. Plan mode applies its read-only checks to each nested
+call. Workers under an authority envelope use `tool_search` for discovery.
 
 - **One gate.** In a session turn every nested call is sent back to the turn
   loop and planned exactly like a direct call: deny/allow lists, preparation
@@ -327,13 +381,21 @@ envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
   consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`). The
   refusal names `tools.load` for a deferred one.
 
-Code mode is on by default (`[features] code_mode = true`), which makes
-`execute_tools` eager from the first request and leaves `tool_search` off the
-wire; direct tools stay available either way, and a direct `tool_search` call
-from a resumed session still runs. Set `code_mode = false` (or run with
-`--disable code_mode`) to defer `execute_tools` and offer `tool_search`
-instead. The flag is session configuration, so the prompt prefix stays stable
-within a session.
+By default, `tool_search` loads deferred schemas for direct calls. Use the
+exact function name from the loaded schema. Direct calls preserve normal
+approvals, structured results and server state. Set `code_mode = true` under
+`[features]` to offer `execute_tools` in place of `tool_search` on the first
+request. The flag stays fixed for the session.
+
+For an image, prefer a direct call. Inside `execute_tools`, return the whole
+result of one call, for example `return await tools.call(name, args)`. Each
+image result carries a temporary `image_ref` identifying that call. A program
+can keep this field alongside selected text. Codewhale retains the four most
+recent image results for that program. Returning several distinct images or
+an expired reference produces an omission notice. Returning text alone sends
+only that text. A text-only model can still use browser snapshots or
+accessibility information. After changing the provider, model or signed-in
+account, take a fresh capture.
 
 In the root session, direct calls and Python programs can use
 `prune_context` to inspect older messages. Plan mode allows inspection only.

@@ -685,6 +685,28 @@ fn inline_diffs_default_full_and_persist_exactly_one_mode() {
 }
 
 #[test]
+fn inline_diff_external_paths_defaults_off_and_persists() {
+    let mut settings = Settings::default();
+    assert!(!settings.inline_diff_external_paths);
+
+    settings
+        .set("inline_diff_external_paths", "true")
+        .expect("valid external paths opt-in");
+    assert!(settings.inline_diff_external_paths);
+    let restored: Settings =
+        toml::from_str(&toml::to_string(&settings).expect("serialize settings"))
+            .expect("restore settings");
+    assert!(restored.inline_diff_external_paths);
+
+    settings
+        .set("external_paths", "false")
+        .expect("alias accepts false");
+    assert!(!settings.inline_diff_external_paths);
+    assert!(settings.set("inline_diff_external_paths", "maybe").is_err());
+    assert!(!settings.inline_diff_external_paths);
+}
+
+#[test]
 fn thinking_highlight_is_independently_configurable_and_persisted() {
     let mut settings = Settings::default();
     assert!(settings.thinking_highlight);
@@ -2723,7 +2745,7 @@ fn settings_path_prefers_codewhale_home_even_when_legacy_exists() {
 }
 
 #[test]
-fn settings_load_migrates_legacy_deepseek_home_into_codewhale_home_without_explicit_home() {
+fn settings_load_ignores_legacy_deepseek_home_without_explicit_home() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
     let primary = tmp.path().join(".codewhale").join("settings.toml");
@@ -2737,20 +2759,22 @@ fn settings_load_migrates_legacy_deepseek_home_into_codewhale_home_without_expli
 
     let loaded = Settings::load_persisted().expect("load persisted settings");
 
-    assert!(loaded.low_motion, "legacy settings should still be read");
     assert!(
-        primary.exists(),
-        "settings load should migrate to primary path"
+        !loaded.low_motion,
+        "the legacy ~/.deepseek root is migrated at startup, not read directly"
     );
-    let display = loaded.display(codewhale_localization::Locale::En);
     assert!(
-        display.contains(&format!("Config file: {}", primary.display())),
-        "settings display should surface the canonical codewhale path:\n{display}"
+        !primary.exists(),
+        "settings load must not copy legacy-root settings into the primary path"
+    );
+    assert!(
+        legacy_home.is_file(),
+        "legacy settings stay for startup migration"
     );
 }
 
 #[test]
-fn settings_load_read_only_reads_legacy_home_without_creating_primary() {
+fn settings_load_read_only_ignores_legacy_home_without_creating_primary() {
     let _g = config_path_test_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
     let primary = tmp.path().join(".codewhale").join("settings.toml");
@@ -2765,11 +2789,13 @@ fn settings_load_read_only_reads_legacy_home_without_creating_primary() {
 
     let loaded = Settings::load_read_only().expect("read-only settings load");
 
-    assert_eq!(loaded.default_mode, "plan");
-    assert!(loaded.low_motion, "environment overlays still apply");
+    assert_ne!(
+        loaded.default_mode, "plan",
+        "the legacy ~/.deepseek root is not read by diagnostics"
+    );
     assert!(
         !loaded.fancy_animations,
-        "environment overlays still apply to parsed legacy settings"
+        "environment overlays still apply to default settings"
     );
     assert!(
         !primary.exists(),
@@ -3183,6 +3209,14 @@ fn set_marks_session_provenance_for_every_spelling() {
         (&["pin_last_prompt", "pin_prompt"], "true"),
         (&["show_tool_details", "tool_details"], "true"),
         (&["inline_diffs", "inline_diff", "diffs"], "off"),
+        (
+            &[
+                "inline_diff_external_paths",
+                "inline_diff_external",
+                "external_paths",
+            ],
+            "true",
+        ),
         (&["locale", "language"], "en"),
         (&["theme", "ui_theme"], "terminal"),
         (&["background_color", "background", "bg"], "#1a1b26"),

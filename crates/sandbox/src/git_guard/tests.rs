@@ -52,6 +52,103 @@ fn settings_that_do_not_exist_yet_are_protected() {
     assert!(found.closed.is_empty());
 }
 
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[test]
+fn missing_git_hooks_become_read_only_without_creating_other_missing_entries() {
+    let (_temp, root) = repository();
+    let hooks = root.join(".git/hooks");
+    let config_worktree = root.join(".git/config.worktree");
+    let commondir = root.join(".git/commondir");
+    fs::remove_dir(&hooks).expect("remove hooks");
+    let mut roots = settled_roots(|| workspace_roots(&root)).expect("settled");
+    assert!(roots.iter().any(|found| found.git.absent.contains(&hooks)));
+
+    materialize_hooks(&mut roots);
+
+    assert!(
+        roots
+            .iter()
+            .any(|found| found.git.read_only.contains(&hooks))
+    );
+    assert!(roots.iter().all(|found| !found.git.absent.contains(&hooks)));
+    assert!(fs::symlink_metadata(&hooks).expect("hooks").is_dir());
+    for path in [&config_worktree, &commondir] {
+        assert!(
+            roots.iter().any(|found| found.git.absent.contains(path)),
+            "{}",
+            path.display()
+        );
+        assert!(!path.exists(), "{}", path.display());
+    }
+    assert!(
+        roots
+            .iter()
+            .any(|found| found.git.read_only.contains(&root.join(".git/config")))
+    );
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[test]
+fn only_a_real_hooks_folder_is_promoted_when_one_appears() {
+    for link in [false, true] {
+        let (_temp, root) = repository();
+        let hooks = root.join(".git/hooks");
+        fs::remove_dir(&hooks).expect("remove hooks");
+        let mut roots = settled_roots(|| workspace_roots(&root)).expect("settled");
+        let target = root.join("real-hooks");
+        if link {
+            fs::create_dir(&target).expect("real hooks");
+            std::os::unix::fs::symlink(&target, &hooks).expect("link hooks");
+        } else {
+            fs::create_dir(&hooks).expect("appearing hooks");
+            fs::write(hooks.join("post-merge.sample"), "#!/bin/sh\n").expect("sample");
+        }
+
+        materialize_hooks(&mut roots);
+
+        let promoted = roots
+            .iter()
+            .any(|found| found.git.read_only.contains(&hooks));
+        let absent = roots.iter().any(|found| found.git.absent.contains(&hooks));
+        assert_eq!(promoted, !link);
+        assert_eq!(absent, link);
+        if link {
+            assert!(
+                fs::symlink_metadata(&hooks)
+                    .expect("link")
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(fs::read_dir(&target).expect("target").count(), 0);
+        } else {
+            assert!(hooks.join("post-merge.sample").is_file());
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[test]
+fn a_hooks_path_without_its_parent_stays_absent_and_is_not_created() {
+    let (_temp, root) = repository();
+    let hooks = root.join(".git/hooks");
+    fs::remove_dir(&hooks).expect("remove hooks");
+    let mut roots = settled_roots(|| workspace_roots(&root)).expect("settled");
+    let git_dir = root.join(".git");
+    let moved = root.join(".git-away");
+    fs::rename(&git_dir, &moved).expect("move git dir");
+
+    materialize_hooks(&mut roots);
+
+    assert!(!hooks.exists());
+    assert!(roots.iter().any(|found| found.git.absent.contains(&hooks)));
+    assert!(
+        roots
+            .iter()
+            .all(|found| !found.git.read_only.contains(&hooks))
+    );
+    fs::rename(&moved, &git_dir).expect("restore git dir");
+}
+
 #[test]
 fn submodules_are_protected_at_both_ends() {
     let (_temp, root) = repository();

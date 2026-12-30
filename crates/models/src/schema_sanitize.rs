@@ -1581,8 +1581,12 @@ pub enum KimiParameterSchemaError {
 /// inlined before normalization so we never manufacture the invalid
 /// `type + allOf($ref)` shape rejected by MFJS.
 ///
-/// Unsupported, unresolved, cyclic, and non-object root references fail
-/// closed with a non-secret diagnostic instead of being sent to Moonshot.
+/// Keywords outside the published MFJS contract are projected onto supported
+/// forms before validation: `title` folds into `description`, `$id` is
+/// dropped as an identifier annotation, and length/item/numeric bounds are
+/// disclosed in the node's `description` instead of shipping unsupported
+/// keywords. Schemas carrying keywords with no supported projection still
+/// fail closed with a non-secret diagnostic instead of being sent to Moonshot.
 ///
 /// MFJS differences from JSON Schema:
 /// <https://github.com/MoonshotAI/walle/blob/main/docs/mfjs-walle-vs-draft-2020-12.md>
@@ -1626,11 +1630,13 @@ fn sanitize_kimi_parameters_candidate(
     // composition. This changes model-facing schema guidance only; each tool
     // keeps responsibility for validating its own arguments. allOf fails closed.
     normalize_kimi_compatibility(parameters, true)?;
+    project_mfjs_supported_constraints(parameters)?;
 
     // MFJS requires `type` to live inside each anyOf branch, never alongside
     // the union keyword. The root is composition-free at this point, so this
     // only adjusts valid nested unions.
     sanitize_for_kimi(parameters);
+    project_mfjs_supported_constraints(parameters)?;
 
     // JSON Schema reads an empty `items` schema as "items are unconstrained",
     // which is exactly the MFJS-legal shape with the keyword absent. MFJS
@@ -1864,11 +1870,156 @@ fn normalize_kimi_child_schemas(schema: &mut Value) -> Result<(), KimiParameterS
     Ok(())
 }
 
+pub(crate) fn project_mfjs_supported_constraints(
+    schema: &mut Value,
+) -> Result<(), KimiParameterSchemaError> {
+    let Some(obj) = schema.as_object_mut() else {
+        return Err(KimiParameterSchemaError::InvalidSchemaNode);
+    };
+    if let Some(id) = obj.remove("$id")
+        && !id.is_string()
+    {
+        return Err(KimiParameterSchemaError::InvalidKeywordValue);
+    }
+    if let Some(title) = obj.remove("title") {
+        let title = title
+            .as_str()
+            .ok_or(KimiParameterSchemaError::InvalidKeywordValue)?;
+        let replace_description = match obj.get("description") {
+            None => true,
+            Some(Value::String(description)) => description.trim().is_empty(),
+            Some(_) => false,
+        };
+        if replace_description && !title.trim().is_empty() {
+            obj.insert("description".into(), Value::String(title.to_string()));
+        }
+    }
+
+    let schema_type = obj.get("type").and_then(Value::as_str).map(str::to_owned);
+    let note = match schema_type.as_deref() {
+        Some("string") => {
+            project_mfjs_unsigned_range(obj, "minLength", "maxLength", "String length")?
+        }
+        Some("array") => project_mfjs_unsigned_range(obj, "minItems", "maxItems", "Array length")?,
+        Some("number") => project_mfjs_numeric_range(obj, false)?,
+        Some("integer") => project_mfjs_numeric_range(obj, true)?,
+        _ => None,
+    };
+    if let Some(note) = note {
+        append_mfjs_constraint_note(obj, &note);
+    }
+
+    for map_key in ["properties", "$defs"] {
+        if let Some(children) = obj.get_mut(map_key).and_then(Value::as_object_mut) {
+            for child in children.values_mut() {
+                project_mfjs_supported_constraints(child)?;
+            }
+        }
+    }
+    if let Some(items) = obj.get_mut("items") {
+        project_mfjs_supported_constraints(items)?;
+    }
+    if let Some(additional) = obj.get_mut("additionalProperties")
+        && additional.is_object()
+    {
+        project_mfjs_supported_constraints(additional)?;
+    }
+    if let Some(branches) = obj.get_mut("anyOf").and_then(Value::as_array_mut) {
+        for branch in branches {
+            project_mfjs_supported_constraints(branch)?;
+        }
+    }
+    Ok(())
+}
+
+fn project_mfjs_unsigned_range(
+    obj: &mut Map<String, Value>,
+    minimum_keyword: &str,
+    maximum_keyword: &str,
+    subject: &str,
+) -> Result<Option<String>, KimiParameterSchemaError> {
+    let minimum = obj.get(minimum_keyword);
+    let maximum = obj.get(maximum_keyword);
+    if minimum.is_none() && maximum.is_none() {
+        return Ok(None);
+    }
+    let min = minimum
+        .map(|value| value.as_u64().ok_or(KimiParameterSchemaError::InvalidRange))
+        .transpose()?;
+    let max = maximum
+        .map(|value| value.as_u64().ok_or(KimiParameterSchemaError::InvalidRange))
+        .transpose()?;
+    if min.zip(max).is_some_and(|(min, max)| min > max) {
+        return Err(KimiParameterSchemaError::InvalidRange);
+    }
+    obj.remove(minimum_keyword);
+    obj.remove(maximum_keyword);
+    Ok(Some(match (min, max) {
+        (Some(min), Some(max)) => format!("{subject} must be between {min} and {max}."),
+        (Some(min), None) => format!("{subject} must be at least {min}."),
+        (None, Some(max)) => format!("{subject} must be at most {max}."),
+        (None, None) => unreachable!(),
+    }))
+}
+
+fn project_mfjs_numeric_range(
+    obj: &mut Map<String, Value>,
+    integer: bool,
+) -> Result<Option<String>, KimiParameterSchemaError> {
+    let minimum = obj.get("minimum").cloned();
+    let maximum = obj.get("maximum").cloned();
+    if minimum.is_none() && maximum.is_none() {
+        return Ok(None);
+    }
+    let parse = |value: &Value| {
+        if integer {
+            mfjs_integer_value(value)
+        } else {
+            value.as_number().and_then(serde_json::Number::as_f64)
+        }
+    };
+    let min = minimum
+        .as_ref()
+        .map(|value| parse(value).ok_or(KimiParameterSchemaError::InvalidRange))
+        .transpose()?;
+    let max = maximum
+        .as_ref()
+        .map(|value| parse(value).ok_or(KimiParameterSchemaError::InvalidRange))
+        .transpose()?;
+    if min.zip(max).is_some_and(|(min, max)| min > max) {
+        return Err(KimiParameterSchemaError::InvalidRange);
+    }
+    obj.remove("minimum");
+    obj.remove("maximum");
+    Ok(Some(match (&minimum, &maximum) {
+        (Some(min), Some(max)) => {
+            format!("Value must be between {min} and {max}.")
+        }
+        (Some(min), None) => format!("Value must be at least {min}."),
+        (None, Some(max)) => format!("Value must be at most {max}."),
+        (None, None) => unreachable!(),
+    }))
+}
+
+fn append_mfjs_constraint_note(obj: &mut Map<String, Value>, note: &str) {
+    match obj.get("description") {
+        Some(Value::String(existing)) if !existing.trim().is_empty() => {
+            let merged = format!("{} {note}", existing.trim_end());
+            obj.insert("description".into(), Value::String(merged));
+        }
+        None | Some(Value::String(_)) => {
+            obj.insert("description".into(), Value::String(note.to_string()));
+        }
+        Some(_) => {}
+    }
+}
+
 fn is_mfjs_enum_literal(value: &Value) -> bool {
     value.is_string() || value.is_number()
 }
 
-/// Validate one fully normalized MFJS function-parameters schema.
+/// Validate one fully normalized MFJS function-parameters schema against the
+/// published MFJS keyword set.
 ///
 /// Every error is a fixed enum variant: schemas can originate in MCP or
 /// runtime tools and may contain private names or values, so diagnostics must
@@ -1960,7 +2111,6 @@ impl<'a> MfjsValidationState<'a> {
         }
 
         const ALLOWED_KEYWORDS: &[&str] = &[
-            "$id",
             "$ref",
             "$defs",
             "anyOf",
@@ -1970,13 +2120,6 @@ impl<'a> MfjsValidationState<'a> {
             "type",
             "enum",
             "required",
-            "maxLength",
-            "minLength",
-            "maximum",
-            "minimum",
-            "maxItems",
-            "minItems",
-            "title",
             "description",
             "default",
         ];
@@ -1987,13 +2130,9 @@ impl<'a> MfjsValidationState<'a> {
             return Err(KimiParameterSchemaError::UnsupportedKeyword);
         }
 
-        for annotation in ["title", "description"] {
-            if obj.get(annotation).is_some_and(|value| !value.is_string()) {
-                return Err(KimiParameterSchemaError::InvalidKeywordValue);
-            }
-        }
-        if obj.get("$id").is_some_and(|value| !value.is_string())
-            || (!is_root && obj.contains_key("$id"))
+        if obj
+            .get("description")
+            .is_some_and(|value| !value.is_string())
         {
             return Err(KimiParameterSchemaError::InvalidKeywordValue);
         }
@@ -2020,10 +2159,8 @@ impl<'a> MfjsValidationState<'a> {
             if resolve_mfjs_reference(self.document, reference).is_none() {
                 return Err(KimiParameterSchemaError::InvalidReference);
             }
-            let allowed_ref_sibling = |key: &str| {
-                matches!(key, "$ref" | "title" | "description")
-                    || (is_root && matches!(key, "$defs" | "$id"))
-            };
+            let allowed_ref_sibling =
+                |key: &str| matches!(key, "$ref" | "description") || (is_root && key == "$defs");
             if obj.keys().any(|key| !allowed_ref_sibling(key)) {
                 return Err(KimiParameterSchemaError::InvalidReference);
             }
@@ -2035,10 +2172,8 @@ impl<'a> MfjsValidationState<'a> {
                 .as_array()
                 .filter(|branches| !branches.is_empty() && branches.len() <= MFJS_MAX_ANY_OF_ITEMS)
                 .ok_or(KimiParameterSchemaError::ResourceLimitExceeded)?;
-            let allowed_union_sibling = |key: &str| {
-                matches!(key, "anyOf" | "title" | "description")
-                    || (is_root && matches!(key, "$defs" | "$id"))
-            };
+            let allowed_union_sibling =
+                |key: &str| matches!(key, "anyOf" | "description") || (is_root && key == "$defs");
             if obj.keys().any(|key| !allowed_union_sibling(key)) {
                 return Err(KimiParameterSchemaError::InvalidKeywordValue);
             }
@@ -2134,7 +2269,6 @@ impl<'a> MfjsValidationState<'a> {
             self.validate_schema(items, false, false, property_depth, structural_depth + 1)?;
         }
 
-        validate_mfjs_bounds(obj, schema_type)?;
         Ok(())
     }
 }
@@ -2147,19 +2281,16 @@ fn is_mfjs_concrete_type(schema_type: &str) -> bool {
 }
 
 fn mfjs_keyword_allowed_for_type(keyword: &str, schema_type: &str, is_root: bool) -> bool {
-    if is_root && matches!(keyword, "$defs" | "$id") {
+    if is_root && keyword == "$defs" {
         return true;
     }
-    if matches!(keyword, "type" | "title" | "description") {
+    if matches!(keyword, "type" | "description") {
         return true;
     }
     match schema_type {
         "object" => matches!(keyword, "properties" | "required" | "additionalProperties"),
-        "array" => matches!(keyword, "items" | "minItems" | "maxItems"),
-        "string" => matches!(keyword, "enum" | "default" | "minLength" | "maxLength"),
-        "number" | "integer" => {
-            matches!(keyword, "enum" | "default" | "minimum" | "maximum")
-        }
+        "array" => keyword == "items",
+        "string" | "number" | "integer" => matches!(keyword, "enum" | "default"),
         "boolean" | "null" => keyword == "default",
         _ => false,
     }
@@ -2248,61 +2379,6 @@ fn mfjs_integer_value(value: &Value) -> Option<f64> {
     let value = value.as_number()?.as_f64()?;
     (value.is_finite() && value.fract() == 0.0 && value.abs() <= MFJS_MAX_SAFE_INTEGER)
         .then_some(value)
-}
-
-fn validate_mfjs_bounds(
-    obj: &Map<String, Value>,
-    schema_type: &str,
-) -> Result<(), KimiParameterSchemaError> {
-    validate_mfjs_unsigned_range(obj, schema_type, "string", "minLength", "maxLength")?;
-    validate_mfjs_unsigned_range(obj, schema_type, "array", "minItems", "maxItems")?;
-
-    let minimum = obj.get("minimum");
-    let maximum = obj.get("maximum");
-    if minimum.is_some() || maximum.is_some() {
-        let parse_bound = |value: &Value| match schema_type {
-            "integer" => mfjs_integer_value(value),
-            "number" => value.as_number().and_then(serde_json::Number::as_f64),
-            _ => None,
-        };
-        let minimum = minimum
-            .map(|value| parse_bound(value).ok_or(KimiParameterSchemaError::InvalidRange))
-            .transpose()?;
-        let maximum = maximum
-            .map(|value| parse_bound(value).ok_or(KimiParameterSchemaError::InvalidRange))
-            .transpose()?;
-        if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
-            return Err(KimiParameterSchemaError::InvalidRange);
-        }
-    }
-    Ok(())
-}
-
-fn validate_mfjs_unsigned_range(
-    obj: &Map<String, Value>,
-    schema_type: &str,
-    expected_type: &str,
-    minimum_keyword: &str,
-    maximum_keyword: &str,
-) -> Result<(), KimiParameterSchemaError> {
-    let minimum = obj.get(minimum_keyword);
-    let maximum = obj.get(maximum_keyword);
-    if minimum.is_none() && maximum.is_none() {
-        return Ok(());
-    }
-    if schema_type != expected_type {
-        return Err(KimiParameterSchemaError::InvalidRange);
-    }
-    let minimum = minimum
-        .map(|value| value.as_u64().ok_or(KimiParameterSchemaError::InvalidRange))
-        .transpose()?;
-    let maximum = maximum
-        .map(|value| value.as_u64().ok_or(KimiParameterSchemaError::InvalidRange))
-        .transpose()?;
-    if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
-        return Err(KimiParameterSchemaError::InvalidRange);
-    }
-    Ok(())
 }
 
 fn resolve_mfjs_reference<'a>(document: &'a Value, reference: &str) -> Option<&'a Value> {
@@ -3387,6 +3463,141 @@ mod kimi_tests {
                 KimiParameterSchemaError::InvalidRange
             );
         }
+    }
+
+    #[test]
+    fn kimi_parameters_projects_off_contract_keywords_into_descriptions() {
+        let mut schema = json!({
+            "$id": "urn:private-schema-id",
+            "title": "Root title",
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 64},
+                "code": {
+                    "type": "string",
+                    "description": "Code value.",
+                    "minLength": 2,
+                    "maxLength": 8
+                },
+                "label": {"title": "Label name", "type": "string"},
+                "both": {
+                    "title": "Both title",
+                    "description": "Existing.",
+                    "type": "string"
+                },
+                "round": {"type": "number", "minimum": 0.5, "maximum": 1.5},
+                "count": {"type": "integer", "minimum": 1},
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 3
+                },
+                "choice": {
+                    "type": "string",
+                    "anyOf": [{"minLength": 1}, {"minLength": 2, "maxLength": 4}]
+                }
+            },
+            "required": ["name"]
+        });
+
+        sanitize_for_kimi_parameters(&mut schema).unwrap();
+
+        for keyword in [
+            "$id",
+            "title",
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+            "minimum",
+            "maximum",
+        ] {
+            assert!(
+                !contains_key_anywhere(&schema, keyword),
+                "{keyword} must not ship to MFJS: {schema}"
+            );
+        }
+        let properties = &schema["properties"];
+        assert_eq!(schema["description"], "Root title");
+        assert_eq!(
+            properties["name"]["description"],
+            "String length must be between 1 and 64."
+        );
+        assert_eq!(
+            properties["code"]["description"],
+            "Code value. String length must be between 2 and 8."
+        );
+        assert_eq!(properties["label"]["description"], "Label name");
+        assert_eq!(properties["both"]["description"], "Existing.");
+        assert_eq!(
+            properties["round"]["description"],
+            "Value must be between 0.5 and 1.5."
+        );
+        assert_eq!(
+            properties["count"]["description"],
+            "Value must be at least 1."
+        );
+        assert_eq!(
+            properties["tags"]["description"],
+            "Array length must be between 1 and 3."
+        );
+        assert_eq!(
+            properties["choice"]["anyOf"][0]["description"],
+            "String length must be at least 1."
+        );
+        assert_eq!(
+            properties["choice"]["anyOf"][1]["description"],
+            "String length must be between 2 and 4."
+        );
+        validate_mfjs_parameters(&schema).unwrap();
+    }
+
+    #[test]
+    fn mfjs_validation_rejects_unprojected_off_contract_keywords() {
+        for schema in [
+            json!({"type": "object", "$id": "urn:x"}),
+            json!({"type": "object", "title": "Title"}),
+            json!({
+                "type": "object",
+                "properties": {"value": {"type": "string", "minLength": 1}}
+            }),
+            json!({
+                "type": "object",
+                "properties": {"value": {"type": "array", "minItems": 1}}
+            }),
+            json!({
+                "type": "object",
+                "properties": {"value": {"type": "integer", "minimum": 0}}
+            }),
+        ] {
+            assert_eq!(
+                validate_mfjs_parameters(&schema).unwrap_err(),
+                KimiParameterSchemaError::UnsupportedKeyword
+            );
+        }
+
+        let mut misplaced = json!({
+            "type": "object",
+            "properties": {"value": {"type": "integer", "minLength": 1}}
+        });
+        let original = misplaced.clone();
+        assert_eq!(
+            sanitize_for_kimi_parameters(&mut misplaced).unwrap_err(),
+            KimiParameterSchemaError::UnsupportedKeyword
+        );
+        assert_eq!(misplaced, original);
+
+        let mut malformed = json!({
+            "type": "object",
+            "properties": {"value": {"type": "string", "title": 7}}
+        });
+        let original = malformed.clone();
+        assert_eq!(
+            sanitize_for_kimi_parameters(&mut malformed).unwrap_err(),
+            KimiParameterSchemaError::InvalidKeywordValue
+        );
+        assert_eq!(malformed, original);
     }
 
     #[test]

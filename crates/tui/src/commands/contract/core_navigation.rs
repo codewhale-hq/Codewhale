@@ -206,11 +206,7 @@ impl codewhale_command_contract::navigation::CommandVoiceInputContext for VoiceI
 }
 
 pub(super) fn anchors_path(workspace: &std::path::Path) -> std::path::PathBuf {
-    let primary = workspace.join(".codewhale").join("anchors.md");
-    if primary.symlink_metadata().is_ok() || workspace.join(".codewhale").is_symlink() {
-        return primary;
-    }
-    workspace.join(".deepseek").join("anchors.md")
+    codewhale_config::migrate_project_legacy_entry(workspace, "anchors.md")
 }
 
 pub(super) fn read_anchor_document(workspace: &std::path::Path) -> Result<Option<String>, String> {

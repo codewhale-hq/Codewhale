@@ -19,6 +19,7 @@ use crate::tui::views::rounded::{
     pad_selected_line, render_rounded_footer, render_rounded_surface,
 };
 use crate::tui::views::{ActionHint, ModalKind, ModalView, ViewAction, ViewEvent};
+use crate::tui::widgets::tool_card::tool_display_label;
 use codewhale_core::ContextReferenceSource;
 use codewhale_engine::compaction::{
     CompactionPath, estimate_input_tokens_for_pressure, inspect_compaction_keep,
@@ -710,7 +711,7 @@ fn push_tool_row(out: &mut String, locale: Locale, location: &str, detail: &Tool
         out,
         "- [{}] {} {} ({output_state})",
         location,
-        detail.tool_name,
+        tool_display_label(&detail.tool_name),
         short_tool_id(&detail.tool_id)
     );
 }
@@ -773,7 +774,7 @@ fn push_tool_schema_costs(out: &mut String, app: &App, locale: Locale) {
         let _ = writeln!(
             out,
             "- [mcp:{}] ~{server_tokens} {tokens} ({catalog_tools}/{} announced tools)",
-            server.name,
+            codewhale_engine::mcp::model_server_label(&server.name),
             server.tools.len()
         );
     }

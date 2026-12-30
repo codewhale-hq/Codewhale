@@ -338,7 +338,7 @@ fn with_activity_families(
 ) -> String {
     let mut families: Vec<String> = Vec::new();
     for family in &run.tool_families {
-        let label = family.replace('_', " ");
+        let label = super::tool_display_label(family).replace('_', " ");
         if activities.contains(&classify_tool_name_activity(family)) && !families.contains(&label) {
             families.push(label);
         }

@@ -1958,6 +1958,17 @@ pub(crate) async fn handle_view_events(
 ) -> Result<bool> {
     for event in events {
         match event {
+            ViewEvent::ComputerUseConfirmed(action) => {
+                if !session_confirmation_pending(app) {
+                    Box::pin(super::computer_use::confirm(
+                        app,
+                        config,
+                        engine_handle,
+                        action,
+                    ))
+                    .await;
+                }
+            }
             ViewEvent::CommandPaletteSelected { action } => match action {
                 crate::tui::views::CommandPaletteAction::ExecuteCommand { command } => {
                     if run_selected_command(terminal, app, engine_handle, config, &command).await? {
@@ -3285,6 +3296,15 @@ pub(crate) async fn handle_view_events(
                 // #3802: non-blocking send — refresh op, safe to drop.
                 let _ = engine_handle.try_send(Op::ListSubAgents);
             }
+            ViewEvent::FleetSaveWorkerModelInRole {
+                provider,
+                model,
+                role,
+                agent_id,
+            } => {
+                super::fleet_save_in_role::apply(app, config, &provider, &model, &role, &agent_id)
+                    .await
+            }
             ViewEvent::SidebarAgentCancel { agent_id } => {
                 app.show_command_result(
                     format!("Cancelling {agent_id}..."),
@@ -3615,6 +3635,20 @@ pub(crate) async fn handle_view_events(
             }
             ViewEvent::ProviderPickerChatgptOAuthRequested => {
                 run_chatgpt_pkce_login_from_tui(terminal, app, engine_handle, config).await?;
+            }
+            ViewEvent::ProviderPickerChatgptReauthRequested => {
+                run_chatgpt_pkce_login_from_tui_mode(
+                    terminal,
+                    app,
+                    engine_handle,
+                    config,
+                    codewhale_runtime::oauth::ChatgptLoginMode::ReauthorizeCurrent,
+                )
+                .await?;
+            }
+            ViewEvent::ProviderPickerChatgptRevokeRequested => {
+                run_chatgpt_revoke_from_tui(app, config).await;
+                refresh_config_view_if_open(app, "provider");
             }
             ViewEvent::ProviderPickerPluginOAuthRequested { provider } => {
                 run_plugin_oauth_from_tui(terminal, app, config, provider, false).await?;

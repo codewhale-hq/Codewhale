@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "Sandbox guide",
   manyAgentsWorkInOnePlace: "Many agents work in one place",
   splitAJobAcrossSubAgentsA: "Split a job across sub-agents, a Fleet or a Workflow, and follow their progress together.",
-  otherCodingAgentsCannotRunInsideCodewhale: "Other coding agents cannot run inside Codewhale yet, long work does not always survive a restart, and context needs to hold up better in long sessions.",
+  otherCodingAgentsCannotRunInsideCodewhale: "With 0.10.6, you can start an installed Mistral Vibe agent from /connect. Long tasks still need better recovery after a restart.",
   bringWhatYouAlreadyHave: "Bring what you already have",
   codewhaleReadsAGENTSMdImportsClaudeCode: "Codewhale reads AGENTS.md, imports Claude Code settings and plugins, and connects MCP servers.",
   deepseekHarnessPluginsAreNotYetFully: "DeepSeek Harness plugins are not yet fully compatible on macOS, Linux and Windows.",

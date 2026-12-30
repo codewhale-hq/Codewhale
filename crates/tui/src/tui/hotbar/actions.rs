@@ -1376,7 +1376,11 @@ impl HotbarAction for McpToolHotbarAction {
         HotbarActionMetadata {
             id: self.id.clone(),
             source_id: format!("mcp:{}", self.server),
-            display_name: format!("mcp:{}:{}", self.server, self.tool_name),
+            display_name: format!(
+                "mcp:{}:{}",
+                codewhale_engine::mcp::model_server_label(&self.server),
+                self.tool_name
+            ),
             compact_label: self.short_label.clone(),
             description,
             category: HotbarActionCategory::Mcp,

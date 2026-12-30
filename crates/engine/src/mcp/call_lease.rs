@@ -16,12 +16,16 @@ impl McpLeasedCall {
 pub(super) enum LeaseError {
     Busy(Arc<McpCallLane>),
     Changed,
+    Retired,
 }
 
 impl LeaseError {
     pub(super) fn into_step(self, retry: Option<Box<McpToolRoute>>) -> Result<McpToolCallStep> {
         match self {
             Self::Busy(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry })),
+            Self::Retired => {
+                anyhow::bail!("MCP connection retired before dispatch; prepare a new call")
+            }
             Self::Changed => {
                 anyhow::bail!("MCP authorization changed while waiting; prepare a new call")
             }
@@ -52,6 +56,9 @@ impl McpConnection {
             },
         };
         let transport = Arc::clone(&lane.transport).lock_owned().await;
+        if lane.broken.load(Ordering::SeqCst) || lane.interrupt.is_cancelled() {
+            return Err(LeaseError::Retired);
+        }
         let connection = McpConnection {
             workspace_generation: self.workspace_generation,
             sign_in: self.sign_in,
@@ -69,6 +76,7 @@ impl McpConnection {
             skills: Vec::new(),
             skills_extension: self.skills_extension,
             request_id: Arc::clone(&self.request_id),
+            pending_reply: None,
             state: self.state,
             config: self.config.clone(),
             runtime_registration: self.runtime_registration.clone(),
@@ -88,6 +96,151 @@ impl McpConnection {
             call_lane: None,
         };
         Ok(LeasedConnection { connection, lane })
+    }
+}
+
+impl McpConnection {
+    pub(super) async fn cancel_request(
+        &mut self,
+        id: String,
+        reason: String,
+        budget: Duration,
+    ) -> bool {
+        if self.state != ConnectionState::Ready || self.cancel_token.is_cancelled() {
+            return false;
+        }
+        let notification = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": id, "reason": reason },
+        });
+        if matches!(
+            tokio::time::timeout(budget, self.send_decided(notification, None, budget)).await,
+            Ok(Ok(()))
+        ) {
+            true
+        } else {
+            self.state = ConnectionState::Disconnected;
+            false
+        }
+    }
+}
+
+struct ActiveCallGuard(Option<LeasedConnection>);
+
+impl Drop for ActiveCallGuard {
+    fn drop(&mut self) {
+        let Some(mut leased) = self.0.take() else {
+            return;
+        };
+        leased.lane.broken.store(true, Ordering::SeqCst);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let notified = if let Some(id) = leased.connection.pending_reply.take() {
+                leased
+                    .connection
+                    .cancel_request(
+                        id,
+                        "Caller cancelled the request".into(),
+                        Duration::from_millis(150),
+                    )
+                    .await
+            } else {
+                false
+            };
+            let slot = Arc::clone(&leased.lane.transport);
+            drop(leased);
+            let mut transport = {
+                let mut slot = slot.lock().await;
+                std::mem::replace(&mut *slot, Box::new(DetachedTransport))
+            };
+            if notified {
+                let _ = tokio::time::timeout(Duration::from_millis(75), transport.recv()).await;
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(3), transport.shutdown()).await;
+        });
+    }
+}
+
+impl McpLeasedCall {
+    pub(super) async fn run(
+        self,
+        decision: Option<&crate::core::engine::HumanDecision>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+    ) -> McpToolCallOutcome {
+        let Self {
+            leased,
+            action,
+            timeout,
+            final_attempt,
+        } = self;
+        let lane = Arc::clone(&leased.lane);
+        let target = match &action {
+            McpLeasedAction::Tool { route, .. } => McpCallTarget::Tool(Box::new((**route).clone())),
+            McpLeasedAction::ReadResource {
+                server_name,
+                skill_file,
+                ..
+            } => McpCallTarget::Helper {
+                server_name: server_name.clone(),
+                skill_file: skill_file.clone(),
+            },
+            McpLeasedAction::GetPrompt { server_name, .. } => McpCallTarget::Helper {
+                server_name: server_name.clone(),
+                skill_file: None,
+            },
+        };
+        let perform = async move {
+            let mut active = ActiveCallGuard(Some(leased));
+            let leased = active.0.as_mut().expect("newly acquired MCP call lease");
+            let result = match action {
+                McpLeasedAction::Tool { route, arguments } => {
+                    let result = leased
+                        .connection
+                        .call_tool_decided(&route.tool.name, arguments, timeout, decision)
+                        .await;
+                    if !final_attempt
+                        && let Err(error) = &result
+                        && mcp_call_error_retires_connection(error)
+                    {
+                        leased.lane.broken.store(true, Ordering::SeqCst);
+                    }
+                    result
+                }
+                McpLeasedAction::ReadResource { uri, .. } => {
+                    leased.connection.read_resource(&uri, timeout).await
+                }
+                McpLeasedAction::GetPrompt {
+                    prompt_name,
+                    arguments,
+                    ..
+                } => {
+                    leased
+                        .connection
+                        .get_prompt(&prompt_name, arguments, timeout)
+                        .await
+                }
+            };
+            active.0 = None;
+            result
+        };
+        let result = if let Some(cancel) = cancel {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(anyhow::anyhow!("MCP call was cancelled")),
+                result = perform => result,
+            }
+        } else {
+            perform.await
+        };
+        McpToolCallOutcome {
+            result,
+            lane,
+            target,
+            final_attempt,
+        }
     }
 }
 

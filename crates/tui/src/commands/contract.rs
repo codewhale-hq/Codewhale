@@ -6007,18 +6007,9 @@ mod tests {
         let mut app = test_app();
         app.current_session_id = Some("s1".to_string());
         app.session.total_tokens = 42;
-        app.queue_message(crate::tui::app::QueuedMessage {
-            display: "q".to_string(),
-            skill_instruction: None,
-            fleet_coordination: false,
-            fleet_mission: None,
-            skill_provenance: None,
-            extension_command: None,
-            approved_plan: None,
-            owner_input: false,
-            history_echoed: false,
-            submit_rewrite: None,
-        });
+        app.queue_message(
+            crate::tui::app::QueuedMessage::new("q".to_string(), None).without_owner_input(),
+        );
         {
             let mut bundle = app.command_contexts();
             let mut parts = bundle.parts();

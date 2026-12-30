@@ -399,9 +399,9 @@ command = "echo 'Running tool: $TOOL_NAME'"
 
 ## 配置文件
 
-- `~/.codewhale/config.toml` - 主配置（`~/.deepseek/config.toml` 仍作为遗留回退被读取）
-- `/etc/deepseek/managed_config.toml` - 可选的托管默认值层（Unix）
-- `/etc/deepseek/requirements.toml` - 可选的允许策略约束（Unix）
+- `~/.codewhale/config.toml` - 主配置（启动迁移会把旧的 `~/.deepseek/config.toml` 一次性移动到那里）
+- `/etc/codewhale/managed_config.toml` - 可选的托管默认值层（Unix；Windows 上为 `%ProgramData%\Codewhale`）
+- `/etc/codewhale/requirements.toml` - 可选的允许策略约束（Unix；Windows 上为 `%ProgramData%\Codewhale`）
 - `~/.codewhale/mcp.json` - MCP 服务器配置
 - `~/.codewhale/skills/` - 用户技能目录
 - `~/.codewhale/sessions/` - 会话历史

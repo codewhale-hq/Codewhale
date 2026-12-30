@@ -10,8 +10,35 @@ fn a_regular_relay_file_loads_from_either_path() {
         std::fs::write(&path, "relay body").unwrap();
         let block = load_handoff_block(workspace.path()).expect("relay block");
         assert!(block.contains("relay body"), "{block}");
-        assert!(block.contains(relative), "{block}");
+        assert!(block.contains(".codewhale/handoff.md"), "{block}");
+        assert!(
+            workspace
+                .path()
+                .join(".codewhale")
+                .join("handoff.md")
+                .is_file()
+        );
     }
+}
+
+#[test]
+fn pinned_base_prompt_leaves_tool_guidance_to_the_runtime() {
+    use super::text::{BASE_PROMPT, GOAL_CONTINUATION_PROMPT};
+    for tool in [
+        "`edit`",
+        "`write`",
+        "`read`",
+        "`bash`",
+        "`tool_search`",
+        "`load_skill`",
+        "`agent`",
+        "`create_goal`",
+        "`update_goal`",
+    ] {
+        assert!(!BASE_PROMPT.contains(tool), "base prompt names {tool}");
+    }
+    assert!(!BASE_PROMPT.contains("load_skill"));
+    assert!(!GOAL_CONTINUATION_PROMPT.contains("`agent`"));
 }
 
 #[cfg(unix)]

@@ -895,3 +895,246 @@ fn a_model_the_app_never_heard_of_is_usable_with_no_invented_facts() {
         );
     }
 }
+
+struct BuiltinEnv {
+    _env: Vec<EnvVarGuard>,
+    _home: tempfile::TempDir,
+    _live: LiveSnapshotLock,
+    _lock: TestEnvLock,
+}
+
+impl BuiltinEnv {
+    fn start() -> Self {
+        let lock = lock_test_env();
+        let live = lock_live_snapshot();
+        clear_live_snapshot();
+        set_status(ModelsDevStatus::default());
+        *TEST_DEFAULT_SOURCES.write().unwrap() = None;
+        let home = tempfile::tempdir().expect("tempdir");
+        let env = vec![
+            EnvVarGuard::set("CODEWHALE_HOME", home.path()),
+            EnvVarGuard::remove(ENV_MODELS_DEV_URL),
+            EnvVarGuard::remove(ENV_MODELS_DEV_PATH),
+            EnvVarGuard::remove(ENV_DISABLE_FETCH),
+        ];
+        Self {
+            _env: env,
+            _home: home,
+            _live: live,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for BuiltinEnv {
+    fn drop(&mut self) {
+        *TEST_DEFAULT_SOURCES.write().unwrap() = None;
+        clear_live_snapshot();
+        set_status(ModelsDevStatus::default());
+    }
+}
+
+fn complete_catalog_json() -> String {
+    static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BODY.get_or_init(|| serde_json::to_string(&complete_catalog()).expect("complete catalog"))
+        .clone()
+}
+
+fn save_saved_list(source: &ListSource, body: String, fetched_at: u64, updated_at: Option<u64>) {
+    let path = cache_file(source.cache_file);
+    std::fs::create_dir_all(path.parent().unwrap()).expect("catalog dir");
+    save_cache_file(
+        &path,
+        &PersistedModelsDevCache {
+            schema_version: CACHE_SCHEMA_VERSION,
+            fetched_at,
+            source_fingerprint: source.fingerprint(),
+            source_label: source.label.clone(),
+            etag: Some("\"saved\"".into()),
+            updated_at,
+            body,
+        },
+    )
+    .expect("save");
+}
+
+fn builtin_as_of(builtin: &BuiltinCatalog) -> u64 {
+    builtin.cache.updated_at.unwrap_or(builtin.cache.fetched_at)
+}
+
+#[test]
+fn builtin_public_catalog_is_used_when_no_saved_list_exists() {
+    let _env = BuiltinEnv::start();
+    let builtin = builtin_catalog().expect("embedded builtin catalog");
+    assert_eq!(builtin.cache.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert!(
+        builtin
+            .cache
+            .etag
+            .as_deref()
+            .is_some_and(|etag| !etag.is_empty())
+    );
+    assert!(builtin.cache.fetched_at > 0);
+    assert_eq!(builtin.cache.updated_at, Some(builtin_as_of(builtin)));
+    assert!(builtin.offerings.len() >= MIN_PUBLIC_OFFERINGS);
+
+    maybe_load_persisted_cache();
+
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_ne!(current_status.provenance, ModelsDevProvenance::Live);
+    assert_eq!(current_status.provenance.label(), "bundled_snapshot");
+    assert_eq!(current_status.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(builtin.cache.fetched_at));
+    assert_eq!(current_status.offering_count, builtin.offerings.len());
+    assert_ne!(current_status.freshness, ModelsDevFreshness::Live);
+    assert_eq!(
+        current_status.freshness,
+        if within_ttl(builtin_as_of(builtin), now_unix()) {
+            ModelsDevFreshness::Bundled
+        } else {
+            ModelsDevFreshness::Stale
+        }
+    );
+    assert_eq!(
+        status_at(builtin_as_of(builtin) + DEFAULT_MODELS_DEV_TTL_SECS + 1).freshness,
+        ModelsDevFreshness::Stale
+    );
+    let row = builtin
+        .offerings
+        .iter()
+        .find(|row| ProviderKind::parse(&row.provider).is_some())
+        .expect("routable provider row");
+    let kind = ProviderKind::parse(&row.provider).expect("provider kind");
+    assert!(
+        all_catalog_models_for_provider(kind)
+            .iter()
+            .any(|id| id == &row.wire_model_id)
+    );
+}
+
+#[test]
+fn a_newer_saved_list_still_beats_the_builtin_catalog() {
+    let _env = BuiltinEnv::start();
+    let source = catalog_sources().remove(1);
+    let now = now_unix();
+    save_saved_list(&source, complete_catalog_json(), now, None);
+
+    maybe_load_persisted_cache();
+
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Cache);
+    assert_eq!(current_status.source_label, MODELS_DEV_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(now));
+    assert_eq!(current_status.offering_count, 5_000);
+}
+
+#[test]
+fn an_older_saved_list_loses_to_the_builtin_catalog() {
+    let _env = BuiltinEnv::start();
+    let builtin = builtin_catalog().expect("embedded builtin catalog");
+    let source = catalog_sources().remove(1);
+    let older = builtin_as_of(builtin).saturating_sub(60 * 60);
+    save_saved_list(&source, complete_catalog_json(), older, None);
+
+    maybe_load_persisted_cache();
+
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(builtin.cache.fetched_at));
+    assert_eq!(current_status.offering_count, builtin.offerings.len());
+}
+
+#[test]
+fn a_corrupt_saved_list_falls_back_to_the_builtin_catalog() {
+    let _env = BuiltinEnv::start();
+    let builtin = builtin_catalog().expect("embedded builtin catalog");
+    let source = catalog_sources().remove(1);
+    let now = now_unix();
+    save_saved_list(&source, "{broken".into(), now, None);
+
+    maybe_load_persisted_cache();
+
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.source_label, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(current_status.fetched_at, Some(builtin.cache.fetched_at));
+    assert_eq!(current_status.offering_count, builtin.offerings.len());
+    assert!(current_status.last_error.is_none());
+}
+
+#[test]
+fn url_override_still_replaces_the_builtin_catalog() {
+    let _env = BuiltinEnv::start();
+    let mirror = "https://fixture.test/catalog.json";
+    let _url = EnvVarGuard::set(ENV_MODELS_DEV_URL, mirror);
+
+    maybe_load_persisted_cache();
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.fetched_at, None);
+    assert_eq!(current_status.offering_count, 0);
+    assert_eq!(current_status.source_label, "");
+
+    let source = catalog_sources().remove(0);
+    save_saved_list(&source, catalog("fixture-url-override"), 1, None);
+    maybe_load_persisted_cache();
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Cache);
+    assert_eq!(current_status.source_label, mirror);
+    assert_eq!(current_status.freshness, ModelsDevFreshness::Stale);
+    assert!(shows("fixture-url-override"));
+}
+
+#[tokio::test]
+async fn path_override_still_reads_the_file_instead_of_the_builtin_catalog() {
+    let _env = BuiltinEnv::start();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("catalog.json");
+    std::fs::write(&path, catalog("fixture-path-override")).expect("write");
+    let _path = EnvVarGuard::set(ENV_MODELS_DEV_PATH, &path);
+
+    maybe_load_persisted_cache();
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::Bundled);
+    assert_eq!(current_status.fetched_at, None);
+    assert_eq!(current_status.offering_count, 0);
+
+    refresh(true).await.expect("refresh from path");
+    let current_status = status();
+    assert_eq!(current_status.provenance, ModelsDevProvenance::File);
+    assert_eq!(
+        current_status.source_label,
+        format!("file:{}", path.display())
+    );
+    assert!(shows("fixture-path-override"));
+}
+
+#[test]
+fn builtin_catalog_metadata_matches_its_compressed_body() {
+    use sha2::Digest as _;
+
+    let builtin = builtin_catalog().expect("embedded builtin catalog");
+    let meta: BuiltinCatalogMeta = serde_json::from_str(BUILTIN_CATALOG_META).expect("metadata");
+    assert_eq!(meta.source_url, CODEWHALE_MODELS_CATALOG_URL);
+    assert_eq!(builtin.cache.source_label, meta.source_url);
+    assert_eq!(builtin.cache.fetched_at, meta.fetched_at_unix);
+    assert_eq!(builtin.cache.updated_at, meta.updated_at_unix);
+    assert_eq!(builtin.cache.etag, meta.etag);
+    assert_eq!(
+        builtin_as_of(builtin),
+        builtin.cache.updated_at.unwrap_or(builtin.cache.fetched_at)
+    );
+    assert_eq!(meta.uncompressed_bytes, Some(builtin.cache.body.len()));
+    let digest = hex::encode(sha2::Sha256::digest(builtin.cache.body.as_bytes()));
+    assert_eq!(
+        meta.sha256.as_deref().map(str::to_ascii_lowercase),
+        Some(digest.to_ascii_lowercase())
+    );
+    assert!(
+        decompress_builtin_catalog(BUILTIN_CATALOG_XZ, Some(builtin.cache.body.len() + 1))
+            .is_none()
+    );
+    assert!(decompress_builtin_catalog(b"not xz", None).is_none());
+}

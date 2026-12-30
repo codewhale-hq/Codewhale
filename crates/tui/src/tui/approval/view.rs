@@ -528,8 +528,10 @@ impl ApprovalView {
         self.details_shown.set(true);
         self.goal_shown.set(true);
         ViewAction::Emit(ViewEvent::OpenTextPager {
-            title: tr(locale, MessageId::ApprovalToolParamsTitle)
-                .replace("{tool}", &self.request.tool_name),
+            title: tr(locale, MessageId::ApprovalToolParamsTitle).replace(
+                "{tool}",
+                &crate::tui::widgets::tool_card::tool_display_label(&self.request.tool_name),
+            ),
             content,
         })
     }

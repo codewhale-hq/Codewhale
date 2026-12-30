@@ -25,6 +25,8 @@ use super::spec::{
 use codewhale_models::schema_canonicalize;
 use codewhale_models::schema_sanitize;
 
+mod mcp_media;
+
 // === Types ===
 
 /// Registry that holds all available tools.
@@ -1002,6 +1004,7 @@ pub const RESERVED_TOOL_NAMES: &[&str] = &[
     "Git",
     "diagnostics",
     "tui_help",
+    "codewhale_info",
     "pandoc_convert",
     "image_ocr",
     "read_media",
@@ -1148,8 +1151,8 @@ pub struct AgentToolSurfaceOptions {
     pub vision_config: Option<codewhale_runtime::config::VisionModelConfig>,
     pub speech_output_dir: Option<PathBuf>,
     pub goal_state: Option<SharedGoalState>,
-    pub goal_complete_judge: bool,
-    pub goal_blocked_judge: bool,
+    /// Full config-optional goal gate policy (`[goal]`).
+    pub goal_gate: codewhale_runtime::goal_gates::GoalGateOptions,
     /// `request_user_input` payload ceilings from `[tools]` (#5949). Carried on
     /// the surface options so model-spawned children inherit the parent's
     /// configured limits instead of silently falling back to the defaults.
@@ -1171,8 +1174,7 @@ impl AgentToolSurfaceOptions {
             vision_config: None,
             speech_output_dir: None,
             goal_state: None,
-            goal_complete_judge: false,
-            goal_blocked_judge: false,
+            goal_gate: codewhale_runtime::goal_gates::GoalGateOptions::default(),
             user_input_limits: super::user_input::UserInputLimits::default(),
             request_plugin_install_enabled: true,
         }
@@ -1366,6 +1368,11 @@ impl ToolRegistryBuilder {
     pub fn with_tui_help_tool(self) -> Self {
         use super::tui_help::TuiHelpTool;
         self.with_tool(Arc::new(TuiHelpTool))
+    }
+
+    #[must_use]
+    pub fn with_codewhale_info_tool(self) -> Self {
+        self.with_tool(Arc::new(super::codewhale_info::CodewhaleInfoTool))
     }
 
     /// Include the `pandoc_convert` tool only when the `pandoc`
@@ -1731,6 +1738,7 @@ impl ToolRegistryBuilder {
             .with_git_tools()
             .with_git_history_tools()
             .with_tui_help_tool()
+            .with_codewhale_info_tool()
             .with_lsp_tool()
             .with_skill_tools()
             .with_test_runner_tool()
@@ -1781,11 +1789,7 @@ impl ToolRegistryBuilder {
         }
 
         if let Some(goal_state) = options.goal_state {
-            let gate = super::goal::GoalGate::from_flags(
-                options.goal_complete_judge,
-                options.goal_blocked_judge,
-                None,
-            );
+            let gate = super::goal::GoalGate::from_options(options.goal_gate, None);
             builder = builder.with_goal_tools(goal_state, gate);
         }
         if options.apply_patch_enabled {
@@ -1857,8 +1861,7 @@ impl ToolRegistryBuilder {
 
         let goal_gate_opts = (
             runtime.agent_tool_surface_options.goal_state.clone(),
-            runtime.agent_tool_surface_options.goal_complete_judge,
-            runtime.agent_tool_surface_options.goal_blocked_judge,
+            runtime.agent_tool_surface_options.goal_gate.clone(),
         );
         let mut builder = self
             .with_tool(Arc::new(WorkflowTool::new(
@@ -1869,12 +1872,11 @@ impl ToolRegistryBuilder {
                 Arc::clone(&manager),
                 runtime.clone(),
             )));
-        if let (Some(goal_state), complete, blocked) = goal_gate_opts
-            && (complete || blocked)
+        if let (Some(goal_state), gate_options) = goal_gate_opts
+            && gate_options.any()
         {
-            let gate = super::goal::GoalGate::from_flags(
-                complete,
-                blocked,
+            let gate = super::goal::GoalGate::from_options(
+                gate_options,
                 Some((Arc::clone(&manager), runtime.clone())),
             );
             builder.tools.retain(|tool| tool.name() != "update_goal");
@@ -2059,7 +2061,11 @@ impl ToolSpec for McpToolAdapter {
             )
             .await;
             return match result {
-                Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result(result)),
+                Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result_for_session(
+                    result,
+                    Some(&context.state_namespace),
+                )
+                .await),
                 Err(error) if refused => Err(ToolError::not_available(error.to_string())),
                 Err(error) => Err(ToolError::permission_denied(error.to_string())),
             };
@@ -2078,7 +2084,11 @@ impl ToolSpec for McpToolAdapter {
         )
         .await;
         match result {
-            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result(result)),
+            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result_for_session(
+                result,
+                Some(&context.state_namespace),
+            )
+            .await),
             Err(error) if refused => Err(ToolError::not_available(error.to_string())),
             Err(error) => Err(ToolError::execution_failed(format!(
                 "MCP tool failed: {error}"
@@ -2112,45 +2122,87 @@ fn strip_mcp_reserved_metadata(value: &mut Value) {
 /// duplicated into the JSON text as multi-megabyte base64 strings.
 ///
 /// MCP servers signal tool failure with `isError: true` on an otherwise
-/// successful JSON-RPC response. Error results keep their text payload
-/// verbatim so the model still sees the server's message (#5123-class).
-fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
+/// successful JSON-RPC response.
+fn mcp_result_to_rich_tool_result(mut result: Value, session_id: Option<&str>) -> RichToolResult {
     let mut content_blocks = Vec::new();
     strip_mcp_reserved_metadata(&mut result);
-    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+    let mut media = mcp_media::Retention::new(session_id, &result);
+    let mut collect = |items: &mut [Value]| {
         for item in items {
             let Some(object) = item.as_object_mut() else {
                 continue;
             };
-            if object.get("type").and_then(Value::as_str) != Some("image") {
-                continue;
+            match object.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    let mime_type = object
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let data = object.remove("data");
+                    if data.is_some() {
+                        object.insert(
+                            "data".to_string(),
+                            Value::String(MCP_IMAGE_TEXT_PLACEHOLDER.to_string()),
+                        );
+                    }
+                    // Keep malformed image entries in the typed stream with empty
+                    // fields so the shared rich-result boundary rejects them and
+                    // emits the same visible omission receipt as invalid base64,
+                    // unsupported MIME types, oversized images, and extra images.
+                    // Dropping them here would silently remove the payload before the
+                    // boundary had anything to count.
+                    let data = match data {
+                        Some(Value::String(data)) => data,
+                        _ => String::new(),
+                    };
+                    content_blocks.push(ToolResultContentBlock::Image {
+                        mime_type: mime_type.unwrap_or_default(),
+                        data,
+                    });
+                }
+                Some("audio") => media.audio(object),
+                Some("resource_link") => media.resource(object),
+                Some("resource") => {
+                    if let Some(resource) =
+                        object.get_mut("resource").and_then(Value::as_object_mut)
+                    {
+                        media.resource(resource);
+                    }
+                }
+                _ => {}
             }
-
-            let mime_type = object
-                .get("mimeType")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let data = object.remove("data");
-            if data.is_some() {
-                object.insert(
-                    "data".to_string(),
-                    Value::String(MCP_IMAGE_TEXT_PLACEHOLDER.to_string()),
-                );
+        }
+    };
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        collect(items);
+    }
+    if let Some(messages) = result.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            if let Some(content) = message.get_mut("content") {
+                match content {
+                    Value::Array(items) => collect(items),
+                    item => collect(std::slice::from_mut(item)),
+                }
             }
-            // Keep malformed image entries in the typed stream with empty
-            // fields so the shared rich-result boundary rejects them and
-            // emits the same visible omission receipt as invalid base64,
-            // unsupported MIME types, oversized images, and extra images.
-            // Dropping them here would silently remove the payload before the
-            // boundary had anything to count.
-            let (mime_type, data) = match (mime_type, data) {
-                (Some(mime_type), Some(Value::String(data))) => (mime_type, data),
-                _ => (String::new(), String::new()),
-            };
-            content_blocks.push(ToolResultContentBlock::Image { mime_type, data });
+        }
+    }
+    for key in [
+        "contents",
+        "resources",
+        "templates",
+        "resourceTemplates",
+        "resource_templates",
+    ] {
+        if let Some(contents) = result.get_mut(key).and_then(Value::as_array_mut) {
+            for entry in contents {
+                if let Some(object) = entry.as_object_mut() {
+                    media.resource(object);
+                }
+            }
         }
     }
 
+    media.redact_copies(&mut result, &content_blocks);
     let content = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
     let is_error = result
         .get("isError")
@@ -2168,6 +2220,12 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
                     .join("\n")
             })
             .filter(|text| !text.is_empty())
+            .map(|mut text| {
+                if media.has_payloads() {
+                    text.push_str("\n[MCP binary output not saved because the tool failed.]");
+                }
+                text
+            })
             .unwrap_or(content);
         ToolResult::error(text)
     } else {
@@ -2180,7 +2238,25 @@ fn mcp_result_to_rich_tool_result(mut result: Value) -> RichToolResult {
 /// seam. The registry applies the same boundary to every rich tool; keeping it
 /// here too protects the engine's MCP fast path and text-only adapter callers.
 pub fn mcp_result_to_bounded_rich_tool_result(result: Value) -> RichToolResult {
-    crate::image_attach::bound_rich_tool_result(mcp_result_to_rich_tool_result(result))
+    crate::image_attach::bound_rich_tool_result(mcp_result_to_rich_tool_result(result, None))
+}
+
+pub(crate) async fn mcp_result_to_bounded_rich_tool_result_for_session(
+    result: Value,
+    session_id: Option<&str>,
+) -> RichToolResult {
+    let Some(session_id) = session_id else {
+        return mcp_result_to_bounded_rich_tool_result(result);
+    };
+    let session_id = session_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::image_attach::bound_rich_tool_result(mcp_result_to_rich_tool_result(
+            result,
+            Some(&session_id),
+        ))
+    })
+    .await
+    .unwrap_or_else(|_| RichToolResult::plain(ToolResult::error("MCP result preparation failed")))
 }
 
 #[cfg(test)]

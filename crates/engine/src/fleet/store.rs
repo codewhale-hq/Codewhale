@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use codewhale_config::ProviderKind;
 use codewhale_localization::{Locale, MessageId, tr};
+use codewhale_util::files::WorkspaceFile;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -929,15 +930,49 @@ pub fn save_fleet(
     scope: FleetScope,
     workspace: &Path,
 ) -> Result<PathBuf, FleetStoreError> {
+    save_fleet_checked(fleet, scope, workspace, None)
+}
+
+/// Save a Fleet only when its source still matches `expected_source`.
+///
+/// The lock and exact-content check live in the shared writer so one editor
+/// cannot overwrite a Fleet another editor or paired client changed meanwhile.
+/// `None` keeps the ordinary last-writer-wins path used by direct commands.
+pub fn save_fleet_checked(
+    fleet: &FleetFile,
+    scope: FleetScope,
+    workspace: &Path,
+    expected_source: Option<&str>,
+) -> Result<PathBuf, FleetStoreError> {
     fleet.validate()?;
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
     let path = dir.join(format!("{}.toml", fleet.file_slug()));
+    if let Some(expected) = expected_source {
+        return with_fleet_write_lock(&root, &path, || {
+            let current = read_store_file(&path).unwrap_or_default();
+            if current != expected {
+                return Err(FleetStoreError::Invalid(
+                    "Fleet source changed on disk; reload before saving".to_string(),
+                ));
+            }
+            save_fleet_body(fleet, scope, &root, &path)
+        });
+    }
+    save_fleet_body(fleet, scope, &root, &path)
+}
+
+fn save_fleet_body(
+    fleet: &FleetFile,
+    scope: FleetScope,
+    root: &Path,
+    path: &Path,
+) -> Result<PathBuf, FleetStoreError> {
     if path.is_file() {
         // Only a readable v2 Fleet of this same name may be replaced. Any
         // other non-empty file at this slug (a legacy roster or exact fleet,
         // a Fleet from a newer build, a Fleet mid-edit that no longer parses)
         // is left unchanged.
-        let text = read_store_file(&path).map_err(|e| FleetStoreError::Io {
+        let text = read_store_file(path).map_err(|e| FleetStoreError::Io {
             path: path.display().to_string(),
             message: e.to_string(),
         })?;
@@ -969,8 +1004,8 @@ pub fn save_fleet(
         }
     }
     let rendered = fleet.render_toml()?;
-    write_scoped(scope, &root, &path, rendered.as_bytes())?;
-    Ok(path)
+    write_scoped(scope, root, path, rendered.as_bytes())?;
+    Ok(path.to_path_buf())
 }
 
 /// Delete a saved Fleet (UI confirms first). Returns the removed path.
@@ -1166,6 +1201,36 @@ fn clear_selection_if_matching(scope: FleetScope, workspace: &Path, name: &str) 
     if read_selection(&dir).as_deref() == Some(name.trim()) {
         let _ = fs::remove_file(selected);
     }
+}
+
+fn with_fleet_write_lock<T>(
+    root: &Path,
+    path: &Path,
+    write: impl FnOnce() -> Result<T, FleetStoreError>,
+) -> Result<T, FleetStoreError> {
+    let relative = path.strip_prefix(root).map_err(|_| FleetStoreError::Io {
+        path: path.display().to_string(),
+        message: "a workspace Fleet file must stay within the workspace".to_string(),
+    })?;
+    let file = WorkspaceFile::open_resolved_root(root, relative, true).map_err(|e| {
+        FleetStoreError::Io {
+            path: path.display().to_string(),
+            message: e.to_string(),
+        }
+    })?;
+    let lock = file
+        .sibling(".fleet-write.lock")
+        .and_then(|entry| entry.open_update(true, false))
+        .map_err(|e| FleetStoreError::Io {
+            path: path.display().to_string(),
+            message: e.to_string(),
+        })?;
+    let mut rwlock = fd_lock::RwLock::new(lock);
+    let _guard = rwlock.write().map_err(|e| FleetStoreError::Io {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    write()
 }
 
 /// Write a Fleet or selection file for `scope`. A workspace file goes through

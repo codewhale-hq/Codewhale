@@ -6,8 +6,7 @@ How Codewhale keeps model metadata current — what already auto-updates, what
 is hand-maintained, and what a scheduled catalog job should (and should not) do.
 
 Related docs: [`MODELS_AND_PROVIDERS.md`](./MODELS_AND_PROVIDERS.md) (single
-owner for model-ID resolution, per-provider `models` naming rules, signed
-`registry.json` updates, and the planned Platform registry cutover),
+owner for model-ID resolution and per-provider `models` naming rules),
 [`PROVIDERS.md`](./PROVIDERS.md), RFC
 [`rfcs/UNIFIED_PROVIDER_LOGIN.md`](./rfcs/UNIFIED_PROVIDER_LOGIN.md).
 
@@ -20,6 +19,7 @@ owner for model-ID resolution, per-provider `models` naming rules, signed
 | Do users need a special model just to refresh models? | **No.** |
 | Does Codewhale auto-update the public model catalog? | **Yes, at runtime.** It checks our own list at `https://codewhale.net/api/models/catalog.json` about once an hour and asks [Models.dev](https://models.dev/catalog.json) directly when ours cannot answer. |
 | Can I use a model that is on no list yet? | **Yes.** Type its exact ID with `/model` for a provider you have set up. Codewhale assumes cautious limits and shows no price until a list has the facts. |
+| Is a complete public model list in the binary? | **Yes, as a dated snapshot.** The compressed public catalog is compiled in with its ETag and fetch time. A newer saved or downloaded list wins; with no valid saved list (or an older one), the built-in copy seeds the picker without waiting for the network and is labeled `bundled`, never `live`. |
 | Is the offline bundled seed refreshed automatically? | **Yes, by pull request.** `.github/workflows/catalog-refresh.yml` runs daily, regenerates the seed and opens one PR; a maintainer reviews and merges it. Nothing is pushed to `main`. CI still fails a hand edit (`seed render --check`) and a pin nobody re-locked (`seed age --max-days 30`). |
 | Should an LLM rewrite catalog JSON? | **No.** Ingest is deterministic public JSON. An LLM can *review* a PR, not own the source of truth. |
 
@@ -82,6 +82,8 @@ Key code:
 | Compile + provenance | `crates/config/src/catalog.rs` | Ordered sources, independent price provenance, policy deny, id normalization |
 | Provider lake merge | `crates/engine/src/provider_lake.rs` | Shared catalog projection with exact route-scoped provider authority |
 | Offline seed asset | `crates/config/assets/models_dev.bundled.json` | Compact offline fallback only (`_meta.role` says so) |
+| Built-in public catalog | `crates/engine/src/models_dev_live/builtin_catalog.json.xz` + `builtin_catalog.meta.json` | Compressed dated snapshot compiled into the engine (source URL, ETag, fetch/refresh time, sizes, SHA-256) |
+| Built-in catalog refresh | `scripts/refresh-public-catalog.py` | Downloads, validates completeness and writes the compressed asset and metadata before a release build |
 | Codewhale corrections | `crates/config/assets/catalog_corrections.json` | Field patches applied to every Models.dev row (`crates/config/src/catalog/corrections.rs`) |
 | Validation and generator script | `scripts/catalog/catalog_models_dev.py` | Secret-free fetch/validate, seed lock/render/age and `seed discover` (#4117) |
 | Scheduled refresh | `.github/workflows/catalog-refresh.yml` | Daily PR that re-locks, discovers new models and regenerates the web facts |
@@ -93,8 +95,14 @@ Key code:
 
 When the TUI/runtime starts (and is not disabled):
 
-1. Seed pickers from the **saved lists** if present (even if stale). Nothing at
-   startup waits for the network.
+1. Seed pickers from the **saved lists** if present (even if stale). For the
+   default public sources, a missing, corrupt or older saved list falls back to
+   the **built-in public catalog** compiled into the binary; a saved list at
+   least as new as the built-in copy still wins. The built-in copy carries its
+   own fetch/refresh date and ETag, reports `bundled` provenance (never `live`)
+   and becomes `stale` past the TTL. `CODEWHALE_MODELS_DEV_URL` and
+   `CODEWHALE_MODELS_DEV_PATH` overrides keep using only their own source and
+   cache. Nothing at startup waits for the network.
 2. In the background, check for a newer list when the last check on this
    computer is over **1 hour** old, and about hourly while Codewhale stays open.
    Opening a model picker checks when the last one is over **15 minutes** old.
@@ -110,9 +118,9 @@ When the TUI/runtime starts (and is not disabled):
    treated exactly like the layer-0 seed it supersedes and stays correctable by
    layers 12 and 15. `CatalogSource::Live` is reserved for a provider's own
    credential-scoped `/models` answer at layer 20.
-5. On failure: keep the saved lists or fall back to the **bundled** seed. Model
-   selection never hard-fails because a list is down, and no list ever changes
-   the selected, saved or default model.
+5. On failure: keep the saved lists, or the built-in public catalog, or fall
+   back to the **bundled** seed. Model selection never hard-fails because a
+   list is down, and no list ever changes the selected, saved or default model.
 
 Our list is shown while its last refresh (`x-codewhale-models-updated`) is at
 most 6 hours old, even when Models.dev was fetched directly after that, so a
@@ -157,10 +165,9 @@ In the TUI:
 That checks now, whatever the last check said, and then says whether the list
 changed, was already up to date, could not be updated, or is turned off. It
 dispatches `AppAction::RefreshModelsDevCatalog`, which runs in the background
-and does not block the composer. By default it also checks the signed provider
-list. In `[cloud_facts]`, omitting `enabled` enables only the provider registry.
-Set it to `false` to disable both channels or `true` to enable the registry and
-the model metadata overlay. Signature checks and network restrictions apply.
+and does not block the composer. Provider settings ship with the binary.
+[Signed cloud facts](CLOUD_FACTS.md) are a separate, opt-in source of model
+metadata. Leave `[cloud_facts]` disabled to use just the regular catalog.
 
 Runtime clients use the existing route-scoped endpoint:
 
@@ -191,6 +198,41 @@ New models on an already supported route can appear without a binary update.
 A fresh provider/account roster still owns which IDs that route exposes; public
 metadata cannot grant access or invent a new provider protocol.
 
+### Built-in public catalog
+
+`crates/engine/src/models_dev_live/builtin_catalog.json.xz` is a compressed
+copy of `https://codewhale.net/api/models/catalog.json`, compiled into the
+engine with `builtin_catalog.meta.json` (source URL, ETag, `fetched_at`
+download time, `updated_at` website refresh time, compressed/uncompressed sizes
+and SHA-256). It gives a complete public model list on a first offline boot
+without waiting for the network. The compact offline seed remains the layer-0
+fallback, and provider rosters, account facts and overrides keep their
+authority.
+
+Before a release build, refresh it:
+
+```bash
+python3 scripts/refresh-public-catalog.py
+# validate and print without writing
+python3 scripts/refresh-public-catalog.py --dry-run
+# offline/deterministic fixture run (no network)
+python3 scripts/refresh-public-catalog.py --input catalog.json --dry-run \
+  --etag '"fixture"' --fetched-at 2026-12-27T20:00:00Z \
+  --updated-at 2026-12-27T17:45:40Z
+```
+
+The script refuses incomplete lists with the same minimums as
+`check_public_catalog` in `models_dev_live.rs`: at least 200 providers with
+usable text offerings, 5,000 text offerings and 400 base models, counting only
+rows whose key matches their `id`. It writes the xz asset (preset 9, CRC64) and
+sorted metadata atomically and prints the ETag, dates, counts and sizes. The
+build reads only the committed asset and never uses the network.
+
+At startup (`maybe_load_persisted_cache`), a valid saved list at least as new as
+the built-in copy wins. A missing, corrupt or older saved list falls back to the
+built-in copy for the default public sources. Background checks still replace
+it with a newer downloaded list and write that source's cache as before.
+
 ### Env knobs (tests / dogfood / offline)
 
 | Variable | Effect |
@@ -200,8 +242,8 @@ metadata cannot grant access or invent a new provider protocol.
 | `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | Truthy → never hit the network for either list (`1` / `true` / `yes` / `on`) |
 
 Setting `[catalog] auto_refresh = false` or `DO_NOT_TRACK=1` suppresses automatic
-network checks for model lists and the provider registry. You can still run
-`/model refresh`. In CI, automatic checks and provider downloads are disabled.
+network checks for model lists. You can still run `/model refresh`.
+In CI, automatic checks are disabled.
 
 Defaults:
 
@@ -209,6 +251,8 @@ Defaults:
   `https://models.dev/catalog.json`
 - A list older than `24 * 60 * 60` seconds (`DEFAULT_MODELS_DEV_TTL_SECS`) is
   reported as stale and stays usable
+- The built-in public catalog is reported with `bundled` freshness/provenance
+  and its actual fetch date, never as `live`
 - Files under the Codewhale `catalog` state dir: `codewhale-models.json`,
   `models-dev-catalog.json` and `models-list-check`
 
@@ -224,14 +268,16 @@ These stay hand-maintained or release-lane work. The scheduled PR below refreshe
 | Surface | Why it drifts |
 |---|---|
 | `models_dev.bundled.json` | Offline seed, generated from a reviewed spec and a pinned lock (see below); refreshed by the scheduled PR or a maintainer slice, never at runtime |
+| `builtin_catalog.json.xz` | Compressed built-in public catalog compiled into the engine; refreshed only by `scripts/refresh-public-catalog.py` before a release build, never at runtime |
 | `provider_descriptors.json` default model IDs | Product choice, not pure catalog dump; constant projections are generated |
 | `catalog_corrections.json` `reviewed` | Intrinsic/selector/transport compatibility facts with exact source receipts; the only reviewed-facts table, read alongside the seed |
 | Rust pricing policy | Vendor billing windows, independent USD/CNY rates, withheld/tiered behavior; pure reference observations live in the reviewed supplement |
 | New `ProviderKind` / wire dialect | Needs code, not only JSON |
 
 Runtime live refresh **does not** rewrite those files. Users on a recent
-install with network still see new Models.dev rows; fresh clones offline, CI
-hermetic runs, and first-boot without cache still depend on the seed.
+install with network still see new Models.dev rows; offline installs and CI
+hermetic runs use the dated built-in public catalog, and the compact seed
+remains the final fallback.
 
 ### The failure this guards: a default that silently stops existing
 
@@ -353,8 +399,7 @@ limits for 24 hours. Review the losses before landing that change.
 
 The unsigned file strips connection settings and defaults. A per-model
 `provider.npm` value can only select formats already built into the client.
-The signed [provider registry](CLOUD_FACTS.md#website-transport) is managed
-separately. An early model cannot create a provider.
+An early model cannot create a provider or change its sign-in method.
 
 ## Maintainer tooling (no LLM)
 
@@ -567,6 +612,9 @@ subscription OAuth or Claude Code identity headers.
       `/model refresh` after a big vendor launch.
 - [ ] Offline / CI hermetic: set `CODEWHALE_DISABLE_MODELS_DEV_FETCH=1` or
       point `CODEWHALE_MODELS_DEV_PATH` at a fixture.
+- [ ] Before a release build: `python3 scripts/refresh-public-catalog.py` to
+      refresh the compiled-in public catalog asset and metadata, then commit
+      both files.
 - [ ] Before release: `seed lock --dry-run` to see how far the offline seed
       has drifted from Models.dev, including the default-freshness block —
       a stale default is a broken request, not just a stale price. Re-lock

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::provider_picker::list_view::KeyPlace;
 
 impl ProviderDashboardRow {
     /// One short state per row. The details view already
@@ -21,7 +22,23 @@ impl ProviderDashboardRow {
                 self.default_route.logical_model
             ));
         }
+        if matches!(self.readiness, ResolvedProviderReadiness::SavedUnchecked)
+            && let KeyPlace::SignedIn(Some(account)) = &self.key_place
+            && !account.trim().is_empty()
+        {
+            return Cow::Owned(format!(
+                "{} · {}",
+                tr(locale, MessageId::ProviderRowSignedIn),
+                account.trim()
+            ));
+        }
         let id = match self.readiness {
+            ResolvedProviderReadiness::MissingKey if self.provider == ProviderKind::Mistral => {
+                return Cow::Owned(format!(
+                    "Mistral Vibe / {}",
+                    tr(locale, MessageId::ProviderRowAddKey)
+                ));
+            }
             ResolvedProviderReadiness::MissingKey => MessageId::ProviderRowAddKey,
             ResolvedProviderReadiness::MissingLogin => MessageId::ProviderRowSignIn,
             ResolvedProviderReadiness::ExternalConsentPendingSelection

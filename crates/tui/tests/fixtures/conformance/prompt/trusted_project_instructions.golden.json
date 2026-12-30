@@ -1,10 +1,10 @@
 {
-  "system_sha256": "b266023da239170818311fcd6173aa3b14ea5ec7f409a5745b8613dc513ac675",
-  "system_bytes": 6194,
+  "system_sha256": "e478bc19c35a9ca3b880fb0befe68c6a0f67f91f7e76405f55b745217a169649",
+  "system_bytes": 6192,
   "system_blocks": 4,
-  "tools_sha256": "e1a45baef035e5e75795c7c8d7c1b60d9fdebd5020a6b163b90e5d1058b66b57",
-  "tools_bytes": 15620,
-  "tool_count": 12,
+  "tools_sha256": "ab0a80709624bf0d0bc8f511efad40098ee2494e463a8745c1a561d3e14d6202",
+  "tools_bytes": 18556,
+  "tool_count": 14,
   "tool_names": [
     "bash",
     "create_goal",
@@ -15,11 +15,13 @@
     "load_skill",
     "present",
     "read",
+    "retrieve_tool_result",
+    "task_shell_wait",
     "todo_write",
     "write",
-    "execute_tools"
+    "tool_search"
   ],
-  "prefix_sha256": "04c59dd7020d89c971658cf1c06201e0cbe11d8910735397bdbba43bba244c92",
+  "prefix_sha256": "b38deeb451e04fb1037dc49c161306f174c67689e3efbf861e13a4054190c132",
   "masks": [
     "<WORKSPACE>",
     "<HOME>",

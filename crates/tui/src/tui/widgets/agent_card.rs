@@ -637,10 +637,12 @@ pub fn apply_to_delegate(card: &mut DelegateCard, msg: &MailboxMessage) -> bool 
             }
         }
         MailboxMessage::ToolCallStarted { tool_name, .. } => {
-            card.push_action(format!("{tool_name} running"));
+            let label = super::tool_card::tool_display_label(tool_name);
+            card.push_action(format!("{label} running"));
         }
         MailboxMessage::ToolCallCompleted { tool_name, ok, .. } => {
-            card.push_action(format!("{tool_name} {}", if *ok { "ok" } else { "failed" }));
+            let label = super::tool_card::tool_display_label(tool_name);
+            card.push_action(format!("{label} {}", if *ok { "ok" } else { "failed" }));
         }
         MailboxMessage::Completed { summary, .. } => {
             card.status = AgentLifecycle::Completed;

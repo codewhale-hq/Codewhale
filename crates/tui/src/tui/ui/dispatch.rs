@@ -74,6 +74,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
         // Persistence does not carry this flag; restore may re-echo or rely on
         // pending preview. Live Queue path sets true after painting.
         history_echoed: false,
+        waiting_for_relay: false,
         submit_rewrite: None,
     }
 }
@@ -355,7 +356,9 @@ pub(crate) fn activate_fleet(app: &mut App, new_task: bool) {
         }
         app.fleet_board.mark_pending_starts_fleet(starts_fleet);
     }
-    crate::commands::contract::persist_fleet_coordination_mode(app, true);
+    if !app.fleet_coordination_mode {
+        crate::commands::contract::persist_fleet_coordination_mode(app, true);
+    }
     refresh_fleet_board_view(app);
     app.show_command_result(
         app.tr(MessageId::FleetCoordinationEnabled).into_owned(),
@@ -642,6 +645,43 @@ pub(crate) fn take_next_queued_message(app: &mut App) -> Option<(QueuedMessage, 
     None
 }
 
+pub(crate) fn take_relay_follow_up(app: &mut App) -> Option<QueuedMessage> {
+    if !app.queued_messages.front()?.waiting_for_relay
+        || app.remote_control.status() != codewhale_app_server::remote_control::Status::Connected
+        || app.remote_control.has_active_run()
+        || app.is_loading
+        || app.dispatch_in_flight
+        || app.suppress_stream_events_until_turn_complete
+        || app.runtime_turn_status.as_deref() == Some("in_progress")
+        || app.is_compacting
+        || app.manual_compaction_queued
+        || app.is_purging
+        || app.offline_mode
+        || app.paused
+        || app.redaction_gate
+        || app.pending_fresh_session.is_some()
+        || app.pending_launch.is_some()
+        || app.cloud_thread.is_some()
+        || app.external_agent.is_some()
+        || app.agent_focus.is_some()
+        || !app.view_stack.is_empty()
+    {
+        return None;
+    }
+    app.pop_queued_message()
+}
+
+fn show_relay_wait(app: &mut App) {
+    let queued = app
+        .tr(MessageId::AgentRailQueuedCount)
+        .replace("{count}", &app.queued_message_count().to_string());
+    let status = format!(
+        "Runtime Chat · {} · {queued}",
+        app.tr(MessageId::PhaseFinishing)
+    );
+    app.push_status_toast(status, StatusToastLevel::Info, Some(4_000));
+}
+
 pub(crate) async fn send_next_queued_message_now(
     app: &mut App,
     config: &Config,
@@ -705,6 +745,19 @@ pub(crate) async fn send_taken_queued_message_now(
         return Ok(());
     }
 
+    if app.remote_control.runtime_chat_blocks_local_dispatch() {
+        let mut message = message;
+        message.waiting_for_relay = matches!(
+            recovery,
+            DispatchRecovery::Queued {
+                restore_index: Some(0),
+                was_held: false
+            }
+        );
+        restore_queued_or_draft_message(app, recovery, message);
+        show_relay_wait(app);
+        return Ok(());
+    }
     if app.dispatch_in_flight {
         // A spawned dispatch is still resolving route/sending its op (#4605):
         // there is no turn to steer into yet. Re-queue; the completion/turn
@@ -2058,7 +2111,9 @@ pub(crate) fn attempt_steer_with_queue_fallback(
     };
     if message.fleet_coordination
         && message.fleet_mission.is_some()
-        && (app.sending_mission.is_some()
+        && (app
+            .sending_mission
+            .is_some_and(|mission| app.fleet_board.mission() != mission)
             || app
                 .preparing_steers
                 .iter()
@@ -2329,17 +2384,23 @@ pub(crate) async fn dispatch_composer_message(
     // local message in the queue until that exact turn and its terminal relay
     // receipt have settled, so one attached run never has two inference loops.
     if app.remote_control.runtime_chat_blocks_local_dispatch() {
+        if app.agent_focus.is_some()
+            || ((app.fleet_coordination_mode || !app.fleet_board.is_empty())
+                && message.display.trim_start().starts_with('@'))
+        {
+            app.restore_unsent_message(message);
+            app.push_status_toast(
+                app.tr(MessageId::PhaseFinishing).into_owned(),
+                StatusToastLevel::Info,
+                Some(4_000),
+            );
+            return Ok(());
+        }
         let mut message = message;
+        message.waiting_for_relay = !app.offline_mode;
         echo_queued_user_turn(app, &mut message);
         enqueue_offline_message(app, message);
-        let queued = app
-            .tr(MessageId::AgentRailQueuedCount)
-            .replace("{count}", &app.queued_message_count().to_string());
-        let status = format!(
-            "Runtime Chat · {} · {queued}",
-            app.tr(MessageId::PhaseFinishing)
-        );
-        app.push_status_toast(status, StatusToastLevel::Info, Some(4_000));
+        show_relay_wait(app);
         return Ok(());
     }
 
@@ -2749,7 +2810,7 @@ mod fleet_mission_tests {
     }
 
     #[tokio::test]
-    async fn only_one_mission_can_steer_into_a_turn_even_before_the_first_is_accepted() {
+    async fn a_second_mission_waits_while_the_first_steer_is_preparing_or_unacknowledged() {
         let mut app = app();
         app.is_loading = true;
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
@@ -2798,6 +2859,51 @@ mod fleet_mission_tests {
         let (mut deferred, _) = take_next_queued_message(&mut app).unwrap();
         renew_passed_mission(&mut app, &mut deferred);
         assert!(deferred.fleet_mission > Some(started));
+    }
+
+    #[tokio::test]
+    async fn empty_enter_steers_each_queued_fleet_task_once_the_previous_mission_starts() {
+        let mut app = app();
+        let mut engine = codewhale_engine::core::engine::mock_engine_handle();
+        let config = Config::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        app.dispatch_completion_tx = Some(tx);
+        activate_fleet(&mut app, true);
+        let first = build_queued_message(&mut app, "first".into());
+        app.sending_mission = first.fleet_mission;
+        app.is_loading = true;
+        for text in ["second", "third"] {
+            activate_fleet(&mut app, true);
+            let task = build_queued_message(&mut app, text.into());
+            app.queue_message(task);
+        }
+
+        for (seq, text) in [(1, "second"), (2, "third")] {
+            let running = app.sending_mission.unwrap();
+            let waiting = app.queued_messages[0].fleet_mission.unwrap();
+            assert!(waiting > running);
+            send_next_queued_message_now(&mut app, &config, &engine.handle)
+                .await
+                .unwrap();
+            assert!(app.preparing_steers.is_empty());
+            assert_eq!(app.queued_messages[0].fleet_mission, Some(waiting));
+            assert!(engine.rx_steer.try_recv().is_err());
+
+            app.fleet_board.start_mission(seq, running, 0);
+            send_next_queued_message_now(&mut app, &config, &engine.handle)
+                .await
+                .unwrap();
+            assert_eq!(app.preparing_steers.len(), 1);
+            let settle = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+                .await
+                .expect("steer timed out")
+                .expect("mailbox closed");
+            settle(&mut app, &engine.handle, &config).unwrap();
+            assert_eq!(engine.rx_steer.try_recv().unwrap().to_string(), text);
+            assert_eq!(app.sending_mission, Some(waiting));
+        }
+        assert!(app.queued_messages.is_empty());
+        assert!(engine.rx_steer.try_recv().is_err());
     }
 
     #[test]

@@ -290,6 +290,11 @@ pub(crate) fn apply_compaction_completed(
     summary_prompt: Option<String>,
 ) {
     if settle_compaction(app, id, auto) {
+        if !auto && messages_before.is_some() && messages_after.is_none() {
+            add_compaction_receipt(app, &message);
+            set_explicit_compaction_status(app, message, StatusToastLevel::Info, false);
+            return;
+        }
         // The billed prompt receipt described the pre-compaction context;
         // after the rewrite the local estimate is the honest signal until
         // the next model call bills the new, smaller prompt (#5577).
@@ -531,6 +536,35 @@ mod config_update_tests {
     use codewhale_engine::core::engine::mock_engine_handle;
     use codewhale_engine::core::ops::Op;
 
+    #[test]
+    fn unchanged_manual_compaction_settles_without_resetting_the_context_meter() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(dir.path()),
+            &codewhale_runtime::config::Config::default(),
+        );
+        app.last_billed_input_tokens = Some(4477);
+        app.manual_compaction_queued = true;
+        app.manual_compaction_id = Some("small".into());
+        let before = app.history.len();
+        apply_compaction_completed(
+            &mut app,
+            "small",
+            false,
+            "Kept the original conversation.".into(),
+            Some(16),
+            None,
+            None,
+        );
+        assert!(!app.manual_compaction_queued);
+        assert!(app.manual_compaction_id.is_none());
+        assert_eq!(app.last_billed_input_tokens, Some(4477));
+        assert!(app.last_compaction.is_none());
+        assert_eq!(app.history.len(), before + 1);
+    }
+
     #[tokio::test]
     async fn live_compaction_update_queues_without_waiting_on_engine() {
         let mut mock = mock_engine_handle();
@@ -547,6 +581,8 @@ mod config_update_tests {
             summary_instructions: None,
             retained_user_message_tokens:
                 codewhale_runtime::config::DEFAULT_COMPACTION_RETAINED_USER_MESSAGE_TOKENS,
+            strategy: codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy,
+            fold: codewhale_engine::compaction::fold::FoldConfig::default(),
         };
 
         assert!(try_apply_model_and_compaction_update(

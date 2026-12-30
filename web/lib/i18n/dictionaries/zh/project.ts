@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "沙箱说明",
   manyAgentsWorkInOnePlace: "多个 Agent 在同一处协作",
   splitAJobAcrossSubAgentsA: "把一项工作分给子 Agent、Fleet 或 Workflow，并在同一处查看进度。",
-  otherCodingAgentsCannotRunInsideCodewhale: "其他编码 Agent 还不能在 Codewhale 里运行，长任务在重启后不一定能继续，长会话中的上下文也需要更可靠。",
+  otherCodingAgentsCannotRunInsideCodewhale: "在 0.10.6 中，可以通过 /connect 启动已安装的 Mistral Vibe 智能体。重启后恢复长任务的能力仍需改进。",
   bringWhatYouAlreadyHave: "带上你已有的一切",
   codewhaleReadsAGENTSMdImportsClaudeCode: "Codewhale 读取 AGENTS.md，导入 Claude Code 的设置和插件，并连接 MCP 服务器。",
   deepseekHarnessPluginsAreNotYetFully: "DeepSeek Harness 插件在 macOS、Linux 和 Windows 上还没有完全兼容。",

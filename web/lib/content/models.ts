@@ -3,9 +3,9 @@ import type { ModelFact, ProviderFact } from "../facts";
 
 export const MODELS_COPY = {
   metaTitle: { en: "Models and providers · Codewhale", zh: "模型与提供商 · Codewhale" },
-  metaDescription: { en: "Connect DeepSeek, Anthropic, OpenAI, Google, xAI or any OpenAI-compatible endpoint, and change the provider or model at any time.", zh: "连接 DeepSeek、Anthropic、OpenAI、Google、xAI 或任何兼容 OpenAI 的端点，并随时更换提供商或模型。" },
+  metaDescription: { en: "Connect a hosted provider or a local server. Choose a model, check its limits and switch between turns.", zh: "连接托管提供商或本地服务器，选择模型、查看限制，并在回合之间切换。" },
   title: { en: "Models and providers", zh: "模型与提供商" },
-  lead: { en: "Codewhale works with the model providers you already pay for, and you can change the provider or model at any point in a session.", zh: "Codewhale 使用你已有的模型提供商，会话中随时可以更换提供商或模型。" },
+  lead: { en: "Use a provider account, an API key or a local model. Wait for a reply to finish or stop it before switching providers or models.", zh: "可以使用提供商账号、API 密钥或本地模型。等回复结束或先停止当前回复，再切换提供商或模型。" },
   directoryTitle: { en: "Find a model", zh: "查找模型" },
   directoryLead: {
     en: "Choose a model to see the ID and limits each provider lists. Access depends on your account.",
@@ -19,8 +19,8 @@ export const MODELS_COPY = {
   latestSince: { en: "In Codewhale since {date}", zh: "{date} 起已加入 Codewhale" },
   pickerTitle: { en: "Pick a model by name", zh: "按名称挑选模型" },
   pickerLead: {
-    en: "Search the model picker, and the same model appears under every provider that offers it.",
-    zh: "在模型选择器中搜索，同一个模型会出现在每个提供它的提供商下。",
+    en: "Type /model to search in a session. In 0.10.6, you can also run codewhale models --search \"hy4.1 flash\" in a terminal to compare providers, prices and limits.",
+    zh: "在会话中输入 /model 搜索。使用 0.10.6 时，还可以在终端运行 codewhale models --search \"hy4.1 flash\"，比较提供商、价格和限制。",
   },
   pickerTerminalLabel: {
     en: "Codewhale in a terminal. The model picker, searched for step-5, lists step-5 from StepFun as the current model, and below it step-5 from other providers.",
@@ -36,19 +36,19 @@ export const MODELS_COPY = {
     zh: "桌面应用会从每个已连接的提供商读取模型列表。",
   },
   setupTitle: { en: "Connect a model in three steps", zh: "三步连接模型" },
-  setupLead: { en: "The same steps work for every provider on this page.", zh: "本页的所有提供商都适用同样的步骤。" },
+  setupLead: { en: "Version 0.10.6 includes a dated catalog for offline browsing. A listing alone does not confirm access.", zh: "0.10.6 内置带日期的模型目录，离线时也能浏览。列入目录不代表当前账号可用。" },
   steps: [
     {
-      title: { en: "Save a key", zh: "保存密钥" },
-      detail: { en: "Run `codewhale auth set --provider deepseek`, or the id of another provider from the table below, and paste the key.", zh: "运行 `codewhale auth set --provider deepseek`（或下表中其他提供商的 ID）并粘贴密钥。" },
+      title: { en: "Choose a connection", zh: "选择连接方式" },
+      detail: { en: "Start Codewhale and type `/connect`. For Ollama, start the local server and select it.", zh: "启动 Codewhale，输入 `/connect`。使用 Ollama 时，请先启动本地服务器，再选择它。" },
     },
     {
-      title: { en: "Pick a provider and model", zh: "选择提供商和模型" },
-      detail: { en: "In a session, choose the provider with `/provider` and the model with `/model`.", zh: "在会话中，用 `/provider` 选择提供商，用 `/model` 选择模型。" },
+      title: { en: "Select a model", zh: "选择模型" },
+      detail: { en: "Follow the provider’s sign-in or key instructions, then pick a model your account can use.", zh: "按照提供商的提示登录或输入密钥，再选择账号可用的模型。" },
     },
     {
-      title: { en: "Switch any time", zh: "随时切换" },
-      detail: { en: "Run `/provider` or `/model` again when the task changes. Your session stays open.", zh: "任务变化时再次运行 `/provider` 或 `/model`，会话保持不变。" },
+      title: { en: "Switch or refresh", zh: "切换或刷新" },
+      detail: { en: "Use `/provider` or `/model` to switch. In 0.10.6, `/model refresh` checks for new models without changing your choice.", zh: "用 `/provider` 或 `/model` 切换。在 0.10.6 中，`/model refresh` 会检查新模型，并保留当前选择。" },
     },
   ],
   routeCompatTitle: { en: "Any OpenAI-compatible endpoint", zh: "任何兼容 OpenAI 的端点" },

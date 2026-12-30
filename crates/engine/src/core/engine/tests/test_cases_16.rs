@@ -1803,7 +1803,7 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
             .collect::<Vec<_>>()
     };
 
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     assert!(skills_notes(&engine).is_empty());
 
     let skill_dir = skills_root.path().join("demo-skill");
@@ -1815,7 +1815,7 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
     .expect("write SKILL.md");
 
     let prompt_before = engine.session.system_prompt.clone();
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     assert_eq!(engine.session.system_prompt, prompt_before);
     let recorded = skills_notes(&engine);
     assert_eq!(recorded.len(), 1, "{recorded:?}");
@@ -1828,11 +1828,11 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
             .all(crate::runtime_handoff::is_internal_runtime_handoff)
     );
 
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     assert_eq!(skills_notes(&engine).len(), 1);
 
     engine.session.messages.clear();
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     assert_eq!(skills_notes(&engine).len(), 1);
 
     let mut always_config = skills_config;
@@ -1846,7 +1846,7 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
         },
         &Config::default(),
     );
-    always_engine.record_current_skills_context().await;
+    always_engine.record_current_skills_context(true).await;
     let recorded = skills_notes(&always_engine);
     assert_eq!(recorded.len(), 1, "{recorded:?}");
     assert!(
@@ -1878,7 +1878,7 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
     )
     .expect("write policy");
     always_engine.session.messages.clear();
-    always_engine.record_current_skills_context().await;
+    always_engine.record_current_skills_context(true).await;
     assert!(
         skills_notes(&always_engine)
             .iter()
@@ -1926,7 +1926,7 @@ async fn skills_context_invalidates_immediately_when_skill_state_changes() {
             .collect::<Vec<_>>()
     };
 
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     let first = skills_notes(&engine);
     assert_eq!(first.len(), 1, "{first:?}");
     assert!(first[0].contains("toggle-skill"), "{first:?}");
@@ -1937,7 +1937,7 @@ async fn skills_context_invalidates_immediately_when_skill_state_changes() {
         .set_enabled("toggle-skill", false)
         .expect("disable skill");
 
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     let after_disable = skills_notes(&engine);
     assert_eq!(after_disable.len(), 2, "{after_disable:?}");
     assert!(
@@ -1947,7 +1947,7 @@ async fn skills_context_invalidates_immediately_when_skill_state_changes() {
 
     std::fs::write(home.path().join("skills_state.toml"), "disabled = []\n")
         .expect("simulate out-of-process skill re-enable");
-    engine.record_current_skills_context().await;
+    engine.record_current_skills_context(true).await;
     let after_reenable = skills_notes(&engine);
     assert_eq!(after_reenable.len(), 3, "{after_reenable:?}");
     assert!(
@@ -2050,10 +2050,10 @@ async fn fleet_coordination_context_records_only_on_transitions_and_preserves_pr
     };
 
     let prompt_before = engine.session.system_prompt.clone();
-    assert!(!engine.record_fleet_coordination_context(false));
+    assert!(!engine.record_fleet_coordination_context(false, true));
     assert!(fleet_notes(&engine).is_empty());
 
-    assert!(engine.record_fleet_coordination_context(true));
+    assert!(engine.record_fleet_coordination_context(true, true));
     assert_eq!(engine.session.system_prompt, prompt_before);
     assert_eq!(fleet_notes(&engine).len(), 1);
     assert!(fleet_notes(&engine)[0].contains("Fleet mode is active"));
@@ -2065,15 +2065,15 @@ async fn fleet_coordination_context_records_only_on_transitions_and_preserves_pr
             .all(crate::runtime_handoff::is_internal_runtime_handoff)
     );
 
-    assert!(!engine.record_fleet_coordination_context(true));
+    assert!(!engine.record_fleet_coordination_context(true, true));
     assert_eq!(fleet_notes(&engine).len(), 1);
 
-    assert!(engine.record_fleet_coordination_context(false));
+    assert!(engine.record_fleet_coordination_context(false, true));
     let notes = fleet_notes(&engine);
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[1].contains("Fleet mode is now off"), "{notes:?}");
 
-    assert!(!engine.record_fleet_coordination_context(false));
+    assert!(!engine.record_fleet_coordination_context(false, true));
     assert_eq!(fleet_notes(&engine).len(), 2);
 }
 
@@ -2092,7 +2092,7 @@ async fn fleet_stall_wakes_the_idle_coordinator_once_with_internal_provenance() 
         &Config::default(),
         model.clone(),
     );
-    assert!(engine.record_fleet_coordination_context(true));
+    assert!(engine.record_fleet_coordination_context(true, true));
     let session = engine.session.id.clone();
     let post = {
         let mut manager = engine.subagent_manager.write().await;
@@ -2162,7 +2162,7 @@ async fn fleet_stall_respects_session_mode_host_queue_and_cancellation() {
         model.clone(),
     );
     engine.resume_idle_fleet_coordinator(1).await;
-    assert!(engine.record_fleet_coordination_context(true));
+    assert!(engine.record_fleet_coordination_context(true, true));
     engine.config.runtime_services.active_thread_id = Some("host-managed".into());
     engine.resume_idle_fleet_coordinator(2).await;
     engine.config.runtime_services.active_thread_id = None;
@@ -2176,9 +2176,9 @@ async fn fleet_stall_respects_session_mode_host_queue_and_cancellation() {
     }
     engine.resume_idle_fleet_coordinator(4).await;
     engine.turn_controls.lock().unwrap().pending.clear();
-    assert!(engine.record_fleet_coordination_context(false));
+    assert!(engine.record_fleet_coordination_context(false, true));
     engine.resume_idle_fleet_coordinator(5).await;
-    assert!(engine.record_fleet_coordination_context(true));
+    assert!(engine.record_fleet_coordination_context(true, true));
     handle.cancel();
     engine.resume_idle_fleet_coordinator(6).await;
     assert_eq!(model.call_count(), 0);
@@ -2199,11 +2199,11 @@ async fn fleet_off_turn_members_follow_the_active_conversation_only() {
         },
         &config,
     );
-    assert!(engine.record_fleet_coordination_context(true));
+    assert!(engine.record_fleet_coordination_context(true, true));
     assert!(!engine.turn_fleet_coordination);
     let runtime = engine.off_turn_subagent_runtime().await.unwrap();
     assert!(runtime.background_runtime().fleet_coordination_active());
-    assert!(engine.record_fleet_coordination_context(false));
+    assert!(engine.record_fleet_coordination_context(false, true));
     assert!(
         !engine
             .off_turn_subagent_runtime()
@@ -2211,7 +2211,7 @@ async fn fleet_off_turn_members_follow_the_active_conversation_only() {
             .unwrap()
             .fleet_coordination_active()
     );
-    assert!(engine.record_fleet_coordination_context(true));
+    assert!(engine.record_fleet_coordination_context(true, true));
     let _ = engine.install_synced_session_id("other-session".into());
     assert!(
         !engine

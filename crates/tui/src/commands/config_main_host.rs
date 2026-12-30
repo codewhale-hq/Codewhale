@@ -259,6 +259,9 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "inline_diffs" | "inline_diff" | "diffs" => {
             Some(app.inline_diff_mode.as_setting().to_string())
         }
+        "inline_diff_external_paths" | "inline_diff_external" | "external_paths" => {
+            Some(app.inline_diff_external_paths.to_string())
+        }
         "max_history" | "history" => Some(app.max_input_history.to_string()),
         "work_surface_placement" | "work_surface" | "work_rail" => {
             Some(app.work_surface.placement.as_setting().to_string())
@@ -2773,6 +2776,11 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
         "inline_diffs" | "inline_diff" | "diffs" => {
             app.inline_diff_mode =
                 codewhale_runtime::settings::InlineDiffMode::parse(&settings.inline_diffs);
+            app.mark_history_updated();
+            app.needs_redraw = true;
+        }
+        "inline_diff_external_paths" | "inline_diff_external" | "external_paths" => {
+            app.inline_diff_external_paths = settings.inline_diff_external_paths;
             app.mark_history_updated();
             app.needs_redraw = true;
         }

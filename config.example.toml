@@ -146,6 +146,21 @@ allow_shell = true
 approval_policy = "on-request" # on-request | untrusted | never
 sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-access | external-sandbox
 
+# ─────────────────────────────────────────────────────────────────────────────────
+# Auto-Review
+# ─────────────────────────────────────────────────────────────────────────────────
+# [auto_review]
+# reviewer_model = "claude-sonnet-4-6" # optional; stays on your active provider route
+# environment = ["trusted git remote: github.com/org/repo"]
+# Opt-in System One decision-model guardian; replaces the text reviewer when set.
+# [auto_review.decision]
+# provider = "typesafe"          # openrouter | typesafe (compatible endpoint)
+# model = "jev-latest"
+# base_url = "https://api.typesafe.ai/v1"
+# api_key_env = "AUTO_REVIEW_DECISION_KEY"
+# min_confidence = 0.75
+# timeout_secs = 90
+
 # Whether a workspace-write sandbox also lets shell commands reach the
 # network. Default false: being allowed to edit this repository is not a
 # reason to be allowed to open outbound connections, so `curl`, package
@@ -332,9 +347,9 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # permissions.toml example above).
 max_subagents = 64 # optional (default 64, clamped to 1-128)
 
-# Optional managed policy paths (defaults to /etc/deepseek/*.toml on unix):
-# managed_config_path = "/etc/deepseek/managed_config.toml"
-# requirements_path = "/etc/deepseek/requirements.toml"
+# Optional managed policy paths (defaults to /etc/codewhale/*.toml on unix):
+# managed_config_path = "/etc/codewhale/managed_config.toml"
+# requirements_path = "/etc/codewhale/requirements.toml"
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Product telemetry — optional, enabled by default with a startup disclosure
@@ -406,11 +421,11 @@ max_subagents = 64 # optional (default 64, clamped to 1-128)
 # environment variable overrides that refusal.
 # telemetry_endpoint = "https://telemetry.codewhale.net/v1/telemetry"
 
-# Signed providers refresh by default. False disables both channels, true also enables other facts.
-# Explicit route/model selections and provider-owned rosters keep priority.
+# Signed cloud facts are opt-in and off by default. Explicit route/model selections
+# and provider-owned rosters keep priority.
 # CODEWHALE_DISABLE_CLOUD_FACTS=1 disables cache, local files and network too.
 [cloud_facts]
-# enabled = false
+# enabled = true
 channel = "stable"
 ttl_hours = 6
 # url = "https://codewhale.net/api/facts/v1/{channel}"
@@ -995,7 +1010,10 @@ base_url = "https://api.deepseek.com/beta"
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # OpenAI Codex (ChatGPT) Provider — EXPERIMENTAL
-# Run `codex login`, then explicitly grant read-only access to that exact file:
+# Sign in with `/connect openai-codex`. Once signed in, use the same command
+# to use the current account, switch accounts, reauthorize or sign out.
+# To use an existing Codex CLI login instead, run `codex login` and grant
+# read-only access to that exact file with the following command.
 #   codewhale auth external-consent --provider openai-codex --mode read-only
 # Codewhale never refreshes or rewrites the Codex CLI file. No API key is
 # stored here. Talks to the OpenAI Responses API at /codex/responses.
@@ -1308,7 +1326,9 @@ web_search = true # enables canonical web.run plus the compatibility web_search 
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it and offers tool_search
+# By default, tool_search loads deferred MCP tool schemas for direct calls.
+# Set this to true to offer execute_tools for batching from the first request.
+code_mode = false
 # vision_model = false  # enable vision model for image_analyze tool
 # plugin_creator = true # Beta, on by default. Enable the built-in `plugin_manager`
                         # tool and Creator mode host module independently of
@@ -1412,15 +1432,36 @@ exponential_base = 2.0
 # Bounds each turn, never the number of continuation passes; explicit
 # per-invocation ceilings (exec --max-turns, worker caps) always win.
 # max_steps = 1000
+# Optional independent judges and goal states (#6013), all off by default.
+# complete_judge = false
+# blocked_judge = false
+# after_verify = false
+# after_verify_stage = "bug_hunt"  # bug_hunt | security | custom
+# after_verify_prompt = ""        # required when after_verify_stage = "custom"
+# needs_input = false             # concrete question + options; hands back
+# deferred = false                # recorded milestone; goal stays active
+# stalled = false                 # bounded strategy-switch escalation
+# max_judge_attempts = 2          # 1..=4
+# max_gate_rounds = 5             # 1..=50
+# judge_timeout_seconds = 300     # 1..=3600
+# stalled_max_cycles = 3          # 1..=10
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Context Compaction
 # ─────────────────────────────────────────────────────────────────────────────────
 # Auto-compaction is a saved UI setting edited with `/config` (`auto_compact`).
 # The optional saved threshold setting is `auto_compact_threshold_percent`
-# (default 80). There is no config-file
-# `[compaction]` table yet; runtime compaction budgets are chosen by the TUI
-# from the active model/context window.
+# (default 80); runtime budgets are chosen by the TUI from the active model
+# and context window. `[compaction]` below is opt-in and absent preserves the
+# legacy one-shot layout and the default-off self-compact tool.
+#
+# [compaction]
+# strategy = "legacy"                 # "legacy" (default) or "fold" (#7206)
+# fold_trigger_percent = 45           # clamp 20..=70; below the 80% emergency path
+# fold_growth_tokens = 50000          # clamp 10000..=200000
+# recent_workspace_tokens = 50000     # clamp 10000..=200000; all message types
+# summary_block_budget = 8            # clamp 2..=32; reaching it consolidates via legacy
+# self_compact = false                # model-invoked `self_compact` tool (#6426)
 
 # [context] supports one key, `project_pack` (default false, #4781). The
 # removed seam-manager keys (enabled, verbatim_window_turns, l1/l2/l3_threshold,

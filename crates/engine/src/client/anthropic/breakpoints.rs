@@ -1,12 +1,36 @@
 use serde_json::{Value, json};
 
-/// Maximum `cache_control` breakpoints Anthropic accepts per request.
-pub(super) const MAX_CACHE_BREAKPOINTS: usize = 4;
+/// Maximum `cache_control` breakpoints accepted by a request on the marker routes.
+pub(super) use crate::client::wire::MAX_CACHE_BREAKPOINTS;
 
 fn last_with_role(messages: &[Value], role: &str) -> Option<usize> {
     messages
         .iter()
         .rposition(|message| message.get("role").and_then(Value::as_str) == Some(role))
+}
+
+fn mark_last_system_block(body: &mut Value, convert_text: bool) {
+    let Some(system) = body.get_mut("system") else {
+        return;
+    };
+    if let Some(blocks) = system.as_array_mut() {
+        if let Some(last) = blocks.last_mut().and_then(Value::as_object_mut) {
+            last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+        }
+        return;
+    }
+    if convert_text
+        && let Some(text) = system
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    {
+        *system = json!([{
+            "type": "text",
+            "text": text,
+            "cache_control": { "type": "ephemeral" },
+        }]);
+    }
 }
 
 /// Enforce the prefix-zone breakpoint policy (#3014):
@@ -19,10 +43,12 @@ fn last_with_role(messages: &[Value], role: &str) -> Option<usize> {
 ///    looks back only 20 blocks from a breakpoint, so a step with many
 ///    parallel tool calls would otherwise miss the whole cached history.
 ///
-/// Caller-provided breakpoints are preserved, but the total is capped at
+/// On native Anthropic routes the last system block is also marked so a tool
+/// catalog change does not invalidate the system prefix. Caller-provided
+/// breakpoints are preserved, but the total is capped at
 /// [`MAX_CACHE_BREAKPOINTS`] by dropping the earliest markers first (the
 /// latest markers cover the longest prefixes).
-pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value) {
+pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value, mark_system: bool) {
     // Place breakpoint 1: prefer the last tool; otherwise last system block.
     let mut placed_prefix = false;
     if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut)
@@ -31,11 +57,8 @@ pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value) {
         last["cache_control"] = json!({ "type": "ephemeral" });
         placed_prefix = true;
     }
-    if !placed_prefix
-        && let Some(system) = body.get_mut("system").and_then(Value::as_array_mut)
-        && let Some(last) = system.last_mut()
-    {
-        last["cache_control"] = json!({ "type": "ephemeral" });
+    if mark_system || !placed_prefix {
+        mark_last_system_block(body, mark_system);
     }
 
     // Place breakpoint 2 on the latest user message and breakpoint 3 where the
@@ -128,13 +151,13 @@ mod tests {
             "messages": [message("user", 1), message("assistant", 1), message("user", 2)],
         });
         let mut second = first.clone();
-        apply_anthropic_cache_breakpoints(&mut first);
+        apply_anthropic_cache_breakpoints(&mut first, false);
         assert_eq!(marked(&first), [(0, 0), (2, 1)]);
 
         let messages = second["messages"].as_array_mut().unwrap();
         messages.push(message("assistant", 15));
         messages.push(message("user", 15));
-        apply_anthropic_cache_breakpoints(&mut second);
+        apply_anthropic_cache_breakpoints(&mut second, false);
         assert_eq!(marked(&second), [(2, 1), (4, 14)]);
         for tool in second["tools"].as_array().unwrap() {
             assert!(tool.get("cache_control").is_some(), "{second}");
@@ -144,7 +167,90 @@ mod tests {
     #[test]
     fn a_first_request_marks_only_its_user_turn() {
         let mut body = json!({ "messages": [message("user", 3)] });
-        apply_anthropic_cache_breakpoints(&mut body);
+        apply_anthropic_cache_breakpoints(&mut body, false);
         assert_eq!(marked(&body), [(0, 2)]);
+    }
+
+    #[test]
+    fn native_marker_adds_last_system_block_and_stays_within_four_with_deferred_tool() {
+        let mut body = json!({
+            "tools": [
+                { "name": "eager", "cache_control": { "type": "ephemeral" } },
+                { "name": "eager_last" },
+                { "name": "deferred" },
+            ],
+            "system": [
+                { "type": "text", "text": "base" },
+                { "type": "text", "text": "tail" },
+            ],
+            "messages": [message("user", 1), message("assistant", 1), message("user", 2)],
+        });
+        apply_anthropic_cache_breakpoints(&mut body, true);
+        assert_eq!(
+            body.pointer("/system/1/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral")
+        );
+        assert_eq!(
+            body.pointer("/tools/2/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral")
+        );
+        assert!(body.pointer("/tools/0/cache_control").is_none());
+        let mut total = 0;
+        for array in [
+            body["tools"].as_array().unwrap(),
+            body["system"].as_array().unwrap(),
+        ] {
+            total += array
+                .iter()
+                .filter(|item| item.get("cache_control").is_some())
+                .count();
+        }
+        total += marked(&body).len();
+        assert_eq!(total, MAX_CACHE_BREAKPOINTS);
+
+        let mut custom = json!({
+            "tools": [{ "name": "read" }],
+            "system": [{ "type": "text", "text": "base" }],
+            "messages": [message("user", 1)],
+        });
+        apply_anthropic_cache_breakpoints(&mut custom, false);
+        assert!(custom.pointer("/system/0/cache_control").is_none());
+        assert_eq!(
+            custom
+                .pointer("/tools/0/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral")
+        );
+    }
+
+    #[test]
+    fn native_marker_marks_a_text_system_block() {
+        let mut body = json!({
+            "system": "be helpful",
+            "messages": [message("user", 1)],
+        });
+        apply_anthropic_cache_breakpoints(&mut body, true);
+        assert_eq!(
+            body.pointer("/system/0/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral")
+        );
+        assert_eq!(
+            body.pointer("/system/0/text").and_then(Value::as_str),
+            Some("be helpful")
+        );
+        assert_eq!(marked(&body), [(0, 0)]);
+
+        let mut custom = json!({
+            "system": "be helpful",
+            "messages": [message("user", 1)],
+        });
+        apply_anthropic_cache_breakpoints(&mut custom, false);
+        assert_eq!(
+            custom.pointer("/system").and_then(Value::as_str),
+            Some("be helpful")
+        );
     }
 }

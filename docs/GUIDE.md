@@ -115,9 +115,9 @@ export DEEPSEEK_API_KEY="your-key"
 codewhale
 ```
 
-New Codewhale config is stored under `~/.codewhale/config.toml`. Legacy
-`~/.deepseek/config.toml` files are still supported for users migrating from
-the old name.
+New Codewhale config is stored under `~/.codewhale/config.toml`. The first
+startup migrates a legacy `~/.deepseek/` tree into `~/.codewhale/` once and
+tells you what moved; reads use `~/.codewhale/` afterwards.
 
 Use `/constitution` to review or change standing guidance. After setup, run a
 doctor check:
@@ -155,9 +155,9 @@ that compares legacy session filenames against the current store and reports
 one of `isolated`, `no_legacy_sessions`, `migration_pending`,
 `migration_incomplete`, `migration_complete`, or `scan_failed`; it never reads
 session contents. Use `migration_pending` or `migration_incomplete` as your
-cue to finish moving sessions from `~/.deepseek` to `~/.codewhale`, the same
-legacy-path migration described above. Setting an explicit `CODEWHALE_HOME`
-suppresses this ambient inspection.
+cue to finish the legacy `~/.deepseek` → `~/.codewhale` migration described
+above. Setting an explicit `CODEWHALE_HOME` suppresses this ambient inspection
+and the startup migration.
 
 Next: [INSTALL.md](INSTALL.md) covers platform-specific install paths,
 [CONFIGURATION.md](CONFIGURATION.md) covers config resolution, and
@@ -523,6 +523,9 @@ or no classification request.
 
 Use `/compact` when a session gets long and the model starts carrying too much
 history. Compaction trades raw transcript detail for a concise working summary.
+If the summary would take as much space as the original conversation or more,
+Codewhale keeps the original. The summary request still counts toward usage.
+Use `/compact <focus>` to request a specific handoff even when it takes more space.
 
 Use `/purge` to drop specific messages instead. The model proposes the changes,
 and a preview lists every message that would be removed, shortened or archived,
@@ -842,9 +845,10 @@ python3 your_file.py
 
 ### Where is my config stored?
 
-New Codewhale config uses `~/.codewhale/config.toml`. Legacy
-`~/.deepseek/config.toml` remains supported for compatibility. Project overlays
-can also affect behavior when a workspace config exists.
+New Codewhale config uses `~/.codewhale/config.toml`. The startup migration
+moves a legacy `~/.deepseek/` tree there once; reads use only the canonical
+path afterwards. Project overlays can also affect behavior when a workspace
+config exists.
 
 ### How do I keep costs predictable?
 

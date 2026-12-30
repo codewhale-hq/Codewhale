@@ -399,7 +399,7 @@ pub(super) fn fire_runtime_tool_completion_hooks(
 /// an attachment's `<image path=…>` tags — and everything the engine injects
 /// in its place — compaction checkpoints, runtime-owned control messages —
 /// contributes nothing, because no reconstruction can reproduce it.
-pub(super) fn projected_user_text(message: &Message) -> Option<String> {
+pub fn projected_user_text(message: &Message) -> Option<String> {
     if message.role.as_str() != "user" {
         return None;
     }
@@ -3028,6 +3028,7 @@ pub(super) fn runtime_compaction_config(
     threshold_percent: f64,
 ) -> CompactionConfig {
     let (route_limits, effective_window) = route_budget;
+    let (strategy, fold) = crate::compaction::fold::FoldConfig::from_runtime_config(config);
     CompactionConfig {
         enabled: if auto_compact_explicit {
             auto_compact
@@ -3048,6 +3049,8 @@ pub(super) fn runtime_compaction_config(
         ),
         summary_instructions: config.compaction_summary_instructions(),
         retained_user_message_tokens: config.compaction_retained_user_message_tokens(),
+        strategy,
+        fold,
         ..Default::default()
     }
 }
@@ -12365,15 +12368,23 @@ impl RuntimeThreadManager {
             stamp
         };
 
-        // Group messages into turns. A turn starts with a user message and
-        // includes all subsequent assistant messages (which may contain
-        // thinking, tool_use, tool_result blocks) until the next user message.
+        // Group messages by user prompt. A saved checkpoint keeps runtime
+        // notices verbatim, but those notices must not start imported turns.
         let mut turns: Vec<TurnSeed> = Vec::new();
         let mut current_turn: Option<TurnSeed> = None;
 
         for msg in messages {
             match msg.role.as_str() {
                 "user" => {
+                    if saved_session.is_some()
+                        && codewhale_models::turn_classify::is_runtime_owned_user_message(msg)
+                        && msg
+                            .content
+                            .iter()
+                            .all(|block| matches!(block, ContentBlock::Text { .. }))
+                    {
+                        continue;
+                    }
                     let mut user_text = String::new();
                     let mut tool_results = Vec::new();
                     let image_content: Vec<_> = if msg
@@ -15212,6 +15223,7 @@ impl RuntimeThreadManager {
             codewhale_runtime::settings::Settings::auto_compact_explicitly_configured(),
             settings.auto_compact_threshold_percent,
         );
+        compaction.token_threshold = crate::route_budget::compaction_threshold_for_route_at_percent_with_effort_window(provider, &model, route_limits, Some(route.context_window.tokens), settings.auto_compact_threshold_percent, reasoning_effort.as_deref());
         let now = Utc::now();
         compaction.runtime_cost_owner = Some(turn_id.clone());
         let input_summary = req
@@ -16468,8 +16480,7 @@ source_usage_records: Default::default(),
                 todos: new_shared_todo_list(),
                 plan_state: new_shared_plan_state(),
                 goal_state,
-                goal_complete_judge: cfg.goal_complete_judge(),
-                goal_blocked_judge: cfg.goal_blocked_judge(),
+                goal_gate: cfg.goal_gate_options(),
                 max_spawn_depth: cfg.subagent_max_spawn_depth_for_provider(&route_identity),
                 network_policy,
                 snapshots_enabled: !isolated_chat && cfg.snapshots_config().enabled,

@@ -469,6 +469,54 @@ async fn dropping_a_multi_request_lease_never_recycles_its_last_id() {
     assert_ne!(current, last);
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn disabling_computer_use_stops_its_server_and_preserves_manual_mcp() -> Result<()> {
+    let _env = crate::test_support::lock_test_env();
+    let (root, mut registry, fixture, server) = computer_use_test_fixture();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let _backend = crate::test_support::EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+    let manual = ready_fast_connection(&fixture, "manual", json!({"alive": true}));
+    let mut config = fixture.config.clone();
+    config
+        .servers
+        .insert("manual".into(), manual.config.clone());
+    let mut pool = McpPool::new_with_auth_context(config.clone(), fixture.auth_context())
+        .with_backend(McpBackend::Rust);
+    pool.store_ready_connection("manual".into(), manual)?;
+    pool.get_or_connect(&server).await?;
+    let consent = McpPool::mcp_model_tool_name(&server, "consent");
+    assert!(pool.to_api_tools().iter().any(|tool| tool.name == consent));
+    assert!(pool.connections[&server].is_transport_ready());
+
+    Arc::make_mut(&mut registry)
+        .disable(COMPUTER_USE_PLUGIN_NAME)
+        .map_err(anyhow::Error::msg)?;
+    let remaining: Vec<_> = pool
+        .to_api_tools()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(remaining, ["mcp_manual_run"]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pool.connections[&server].transport.probe_dead() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disabling Computer Use must stop its idle child without another call");
+    assert!(pool.get_or_connect(&server).await.is_err());
+
+    config.servers.remove(&server);
+    let mut next =
+        McpPool::new_with_auth_context(config, pool.auth_context()).with_backend(McpBackend::Rust);
+    assert_eq!(next.adopt_handoff(pool.retire_for_handoff()), 1);
+    let reply = next.call_tool("mcp_manual_run", json!({})).await?;
+    assert_eq!(reply["alive"], true);
+    next.shutdown_all().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn registering_an_unrelated_runtime_server_keeps_a_good_connect() -> Result<()> {
     let GatedServer {

@@ -43,7 +43,7 @@ mod watch;
 pub(crate) use watch::GitWatch;
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-pub(crate) use settle::settled_roots;
+pub(crate) use settle::{materialize_hooks, settled_roots};
 
 const MODULE_WALK_LIMIT: usize = 4096;
 const CONFIG_LIMIT: u64 = 1024 * 1024;

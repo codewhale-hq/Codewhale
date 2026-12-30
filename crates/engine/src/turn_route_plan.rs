@@ -247,6 +247,8 @@ pub async fn plan_turn_route(
             .to_string()
     };
 
+    let (strategy, fold) =
+        crate::compaction::fold::FoldConfig::from_runtime_config(request.route_config);
     let turn_compaction = CompactionConfig {
         enabled: if request.auto_compact_user_configured {
             request.auto_compact
@@ -271,6 +273,8 @@ pub async fn plan_turn_route(
         retained_user_message_tokens: request
             .route_config
             .compaction_retained_user_message_tokens(),
+        strategy,
+        fold,
         ..Default::default()
     };
 

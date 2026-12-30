@@ -53,6 +53,8 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@Zechariah-0703",
 ];
 
+export const RELEASE_UNLINKED_CONTRIBUTORS: string[] = ["Inanna Malick"];
+
 /**
  * Contributors whose work landed after the latest release and before the next
  * one. scripts/check-contributor-credit.py requires them here now; the release

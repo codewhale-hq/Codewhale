@@ -18,6 +18,7 @@ use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
 use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
+use crate::mcp::names::SearchNames;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
     subagent_failure_runtime_message, waiting_for_subagents_runtime_message,
@@ -30,7 +31,7 @@ use codewhale_core::request::{PrimaryTurnRequest, prepare_primary_turn_request};
 use codewhale_execpolicy::canonical_action::canonical_action_alias;
 use codewhale_models::Role;
 use codewhale_runtime::prompt_zones::PinnedPrefix;
-use codewhale_tools::names::PRUNE_CONTEXT_NAME;
+use codewhale_tools::names::{PRUNE_CONTEXT_NAME, SELF_COMPACT_TOOL_NAME};
 
 const MAX_APPROVAL_INTENT_SUMMARY_CHARS: usize = 2_000;
 const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
@@ -121,6 +122,7 @@ struct AcceptedModelStep {
 
 mod continuation;
 mod inline_repl;
+mod mcp_catalog;
 mod model_step;
 mod preparation;
 mod tool_batch;
@@ -1064,77 +1066,18 @@ impl Engine {
         })
     }
 
-    /// A connection completed during inference must be discoverable in this
-    /// turn, without widening its command policy or making every MCP tool eager.
-    pub(super) async fn refresh_boot_mcp_catalog(
-        &mut self,
-        policy: &ToolSurfacePolicy,
-        catalog: &mut Vec<Tool>,
-        active: &mut std::collections::HashSet<String>,
-    ) {
-        if self.is_acp_turn() {
-            return;
-        }
-        self.drain_mcp_boot_updates().await;
-        self.refresh_current_mcp_catalog(policy, catalog, active)
-            .await;
-    }
-
-    pub(super) async fn refresh_current_mcp_catalog(
-        &mut self,
-        policy: &ToolSurfacePolicy,
-        catalog: &mut Vec<Tool>,
-        active: &mut std::collections::HashSet<String>,
-    ) -> bool {
-        if !self.config.features.enabled(Feature::Mcp) {
-            return false;
-        }
-        let Some(pool) = self.mcp_pool.as_ref() else {
-            return false;
-        };
-        let (universe, mut refreshed) = {
-            let pool = pool.lock().await;
-            let refreshed = pool.to_api_tools();
-            (pool.model_tool_names(&refreshed), refreshed)
-        };
-        // A config/authority change during handshake can remove a server;
-        // `replace_runtime_mcp_tools` owns every MCP name already in the
-        // catalog, so its previous names leave this turn's catalog too.
-        if let Some(child) = &self.child_host {
-            refreshed = child
-                .authority
-                .connected_mcp_tools_for_model(&policy.registry, refreshed);
-        }
-        refreshed.retain(|tool| policy.allows_tool(&tool.name));
-        let always_load = self.effective_tools_always_load();
-        let changed = replace_runtime_mcp_tools(
-            catalog,
-            active,
-            &universe,
-            refreshed,
-            self.current_mode,
-            &always_load,
-            self.turn_tool_surface_budget
-                .unwrap_or(crate::model_profile::ToolSurfaceBudget::Standard),
-        );
-        if changed {
-            self.session.pending_prefix_change_reason = Some("mcp-session-boot".to_string());
-        }
-        changed
-    }
-
     /// A gated MCP-focused search is explicit discovery of already configured
     /// servers, not registration of a new process or endpoint. Admission and
     /// catalogue replacement stay with the existing pool and captured policy.
     pub(super) async fn discover_mcp_for_tool_search(
         &mut self,
-        search: (&str, &Value),
+        search: (SearchNames, &Value),
         policy: &ToolSurfacePolicy,
         catalog: &mut Vec<Tool>,
         active: &mut HashSet<String>,
         withdraw: Option<&CancellationToken>,
     ) -> Result<(), ToolError> {
-        let (_name, input) = search;
+        let (surface, input) = search;
         if self.is_acp_turn()
             || self.rlm_host.is_some()
             || self.api_config.runtime_chat_isolated
@@ -1163,7 +1106,7 @@ impl Engine {
             pool.validate_native_caller(context.plugin_registry.as_deref())
                 .map_err(|error| ToolError::not_available(error.to_string()))?;
             let permitted = policy.mcp_discovery_filter();
-            pool.configured_servers_for_search(query, match_kind, |server| {
+            pool.configured_servers_for_search_in(surface, query, match_kind, |server| {
                 permitted(server)
                     // A child cannot discover past its frozen registered surface.
                     && (self.child_host.is_none() || policy.registry.names().iter()
@@ -1475,8 +1418,9 @@ impl Engine {
         )>,
     > {
         use crate::core::authority::auto_review::AutoReviewOutcomeEffect;
-        let reviewer_model = super::reviewer::resolve_reviewer_model(
+        let reviewer_model = super::reviewer::resolve_guardian_model(
             self.config.auto_review_policy.reviewer_model.as_deref(),
+            self.api_config.auto_review_decision(),
             client,
         );
         let context_text =
@@ -1547,6 +1491,7 @@ impl Engine {
                             decision: crate::core::events::ToolGateVerdict::Unavailable,
                             risk: None,
                             reviewer_model: Some(reviewer_model),
+                            reviewer_evidence: None,
                             reason: crate::core::events::bounded_gate_reason(reason),
                             rule: Some("guardian-unavailable".to_string()),
                             receipt_id: recorded.receipt_id,
@@ -1570,7 +1515,6 @@ impl Engine {
             .child_host
             .as_ref()
             .map(|child| child.authority.clone());
-        let review_route = client.effective_route_envelope(&reviewer_model, chrono::Utc::now());
         let origin = if let Some(child) = child_accounting.as_ref() {
             child.usage_origin()
         } else {
@@ -1588,24 +1532,23 @@ impl Engine {
         let observation = source.observation();
         let wire = observation.wire_observations.clone();
         let started = Instant::now();
-        let review = crate::llm_client::observe_request_retries(
+        let review = super::reviewer::consult_reviewer_with_model_and_retry(
+            client,
+            self.config.auto_review_policy.reviewer_model.as_deref(),
+            &self.api_config,
+            &context_text,
+            &self.cancel_token,
+            person_approved_retry,
             Some(observation),
-            super::reviewer::consult_reviewer_with_model_and_retry(
-                client,
-                self.config.auto_review_policy.reviewer_model.as_deref(),
-                &context_text,
-                &self.cancel_token,
-                person_approved_retry,
-            ),
         )
         .await;
         let wire = wire.drain();
         let empty = Usage::default();
         let usage = review.usage.as_ref().unwrap_or(&empty);
         let has_response = review.usage.is_some();
-        let coverage = wire.usage_coverage(usage_has_reported_data(usage), has_response);
+        let coverage = wire.usage_coverage(usage_has_reported_data(usage), review.usage_complete);
         let record = source.prepare_record(
-            &review_route,
+            &review.usage_route,
             usage,
             coverage,
             if has_response {
@@ -1733,6 +1676,19 @@ impl Engine {
                 (None, AutoReviewOutcomeEffect::Continue)
             }
         };
+        let mut audit = json!({
+            "event": "tool.auto_review",
+            "gate": "guardian",
+            "tool_id": tool_id,
+            "rule_id": soft_rule,
+            "reviewer_model": review.reviewer_model.as_str(),
+            "decision": decision,
+            "attempts": attempts,
+            "fallback": fallback_audit,
+            "risk": risk,
+        });
+        review.extend_audit(&mut audit);
+        let reviewer_evidence = review.reviewer_evidence();
         let result = if fallback_prompt_kind.is_some() {
             Ok(review
                 .outcome
@@ -1745,19 +1701,9 @@ impl Engine {
                 Some(soft_rule.unwrap_or("guardian")),
             )
         };
-        emit_tool_audit(json!({
-            "event": "tool.auto_review",
-            "gate": "guardian",
-            "tool_id": tool_id,
-            "rule_id": soft_rule,
-            "reviewer_model": review.reviewer_model.as_str(),
-            "decision": decision,
-            "attempts": attempts,
-            "fallback": fallback_audit,
-            "risk": risk,
-            "reason": result.as_ref().map_or_else(|error| error.to_string(), Clone::clone),
-        }))
-        .await;
+        let reason = super::reviewer::audit_reason(&result);
+        audit["reason"] = json!(reason);
+        emit_tool_audit(audit).await;
         if let Some((verdict, reason, rule, receipt_id, call_digest, action_summary)) = receipt {
             let _ = self
                 .send_event(Event::ToolGateDecision {
@@ -1767,6 +1713,7 @@ impl Engine {
                     gate: crate::core::events::ToolGate::AutoReviewGuardian,
                     decision: verdict,
                     risk: risk.map(str::to_string),
+                    reviewer_evidence,
                     reviewer_model: Some(review.reviewer_model),
                     reason: crate::core::events::bounded_gate_reason(&reason),
                     rule,
@@ -1797,7 +1744,6 @@ impl Engine {
         self.turn_wall_clock =
             codewhale_runtime::turn_budget::TurnWallClock::start(self.config.turn_wall_clock);
         self.turn_heartbeat.begin_turn(&turn.id);
-
         // Only interactive TUI hosts own terminal chrome. Headless exec,
         // app-server, and stream-json stdout must remain byte-clean.
         //
@@ -1812,12 +1758,10 @@ impl Engine {
         if self.config.terminal_chrome_enabled {
             codewhale_runtime::host_terminal::host().begin_turn_chrome();
         }
-
         let client = self
             .model_client
             .clone()
             .expect("model client should be configured");
-
         let turn_error: Option<String> = None;
         // Cleared when the loop continues only for optional runtime work
         // (a goal continuation) after the model already delivered an answer.
@@ -2000,7 +1944,6 @@ impl Engine {
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
-
         let mut progress = TurnLoopProgress {
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
@@ -2029,7 +1972,6 @@ impl Engine {
             image_omission_notified,
             child_request_retries: Default::default(),
         };
-
         loop {
             if let Some(child) = self.child_host.as_ref()
                 && let Some(extension_host) = self.extension_host.as_ref()
@@ -2139,7 +2081,6 @@ impl Engine {
                 }
             }
         }
-
         if self.cancel_token.is_cancelled() {
             self.send_answer_retry_summary(&turn.stop_diagnostics, TurnOutcomeStatus::Interrupted)
                 .await;
@@ -2200,7 +2141,6 @@ impl Engine {
             .await;
         (TurnOutcomeStatus::Completed, None)
     }
-
     /// Plan one streamed batch of tool calls without executing the planned tools.
     ///
     /// This phase resolves tool definitions and policy, runs planning hooks and
@@ -2418,13 +2358,7 @@ impl Engine {
                 )));
             }
 
-            // Fail closed: a tool with no execution path — not MCP, not
-            // an admitted Engine handler, and with no registry spec — must be blocked,
-            // NOT run unguarded. Previously this only checked
-            // `tool_def.is_none()`, so a tool present in the model-facing
-            // catalog but absent from the execution registry (or when the
-            // registry itself is None) fell through every approval branch
-            // with approval_required=false and executed with no gate.
+            // Fail closed: a tool with no execution path must be blocked, not run unguarded.
             let spec = tool_registry.and_then(|registry| registry.get(&tool_name));
             let registry_has_spec = spec.is_some();
             if source == ToolCallSource::Model {
@@ -2434,10 +2368,14 @@ impl Engine {
                     spec.as_deref(),
                 ))));
             }
-            if blocked_error.is_none() && tool_name == PRUNE_CONTEXT_NAME && tool_def.is_some() {
-                if registry_has_spec
-                    || source == ToolCallSource::Extension
-                    || !self.root_session_can_prune(tool_registry)
+            if blocked_error.is_none()
+                && (tool_name == PRUNE_CONTEXT_NAME || tool_name == SELF_COMPACT_TOOL_NAME)
+                && tool_def.is_some()
+            {
+                if tool_name == PRUNE_CONTEXT_NAME
+                    && (registry_has_spec
+                        || source == ToolCallSource::Extension
+                        || !self.root_session_can_prune(tool_registry))
                 {
                     blocked_error = Some(ToolError::permission_denied(
                         "Only the root session can use the built-in prune_context tool",
@@ -3200,6 +3138,7 @@ impl Engine {
                                         decision: crate::core::events::ToolGateVerdict::Denied,
                                         risk: None,
                                         reviewer_model: None,
+                                        reviewer_evidence: None,
                                         reason: crate::core::events::bounded_gate_reason(&reason),
                                         rule: rule.clone(),
                                         receipt_id: recorded.receipt_id,
@@ -3697,7 +3636,7 @@ impl Engine {
         let active_before_search = active_tool_names.clone();
         let discovery = self
             .discover_mcp_for_tool_search(
-                (&plan.name, &plan.input),
+                (SearchNames::Provider, &plan.input),
                 nested_gate_env.tool_policy,
                 tool_catalog,
                 active_tool_names,
@@ -4173,6 +4112,7 @@ impl Engine {
                     let mcp_pool = mcp_pool.clone();
                     let tx_event = self.tx_event.clone();
                     let session_id = self.session.id.clone();
+                    let has_client = self.codewhale_client.is_some();
                     let provider = self.api_provider;
                     let model = self.session.model.clone();
                     let route_limits = self.active_route_limits;
@@ -4284,11 +4224,12 @@ impl Engine {
                         .await;
 
                         let result = match result {
-                            Ok(rich) => Ok(super::tool_media::project(
+                            Ok(rich) => Ok(super::tool_media::project_for_route(
                                 rich,
                                 &session_id,
                                 &plan.id,
                                 &plan.name,
+                                has_client,
                             )
                             .await),
                             Err(error) => Err(error),
@@ -4962,15 +4903,21 @@ impl Engine {
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
-                    } else if tool_name == PRUNE_CONTEXT_NAME {
+                    } else if matches!(
+                        tool_name.as_str(),
+                        PRUNE_CONTEXT_NAME | SELF_COMPACT_TOOL_NAME
+                    ) {
                         let _ = self
                             .send_event(Event::ToolExecutionStarted {
                                 id: tool_id.clone(),
                             })
                             .await;
-                        let result = self
-                            .execute_prune_context(&tool_id, &tool_input, nested_gate_env)
-                            .await;
+                        let result = if tool_name == PRUNE_CONTEXT_NAME {
+                            self.execute_prune_context(&tool_id, &tool_input, nested_gate_env)
+                                .await
+                        } else {
+                            Ok(self.execute_self_compact_tool(&tool_input).await)
+                        };
                         (result.map(RichToolResult::plain), false)
                     } else if (tool_name == EXECUTE_TOOLS_TOOL_NAME
                         || tool_name == crate::tools::rlm::RLM_TOOL_NAME
@@ -5124,11 +5071,12 @@ impl Engine {
                     .await;
 
                     let result = match result {
-                        Ok(rich) => Ok(super::tool_media::project(
+                        Ok(rich) => Ok(super::tool_media::project_for_route(
                             rich,
                             &self.session.id,
                             &tool_id,
                             &tool_name,
+                            self.codewhale_client.is_some(),
                         )
                         .await),
                         Err(error) => Err(error),
@@ -5885,7 +5833,7 @@ impl Engine {
             .await;
             if let Err(error) = self
                 .discover_mcp_for_tool_search(
-                    (&plan.name, &plan.input),
+                    (SearchNames::Program, &plan.input),
                     nested_gate_env.tool_policy,
                     tool_catalog,
                     active_tool_names,
@@ -6386,18 +6334,19 @@ impl Engine {
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
                     if !content_blocks.is_empty()
-                        && crate::tools::approval_cache::computer_use_screen_capture(
-                            &outcome.name,
-                            &tool_input,
-                        )
-                        && let Some(client) = self.codewhale_client.as_ref()
+                        && crate::image_attach::requires_tool_image_scope(&outcome.name)
                     {
-                        crate::image_attach::bind_screen_images(
-                            &mut content_blocks,
-                            self.api_provider.as_str(),
-                            client.base_url(),
-                            &self.session.model,
-                        );
+                        if let Some(c) = &self.codewhale_client {
+                            crate::image_attach::bind_screen_images(
+                                &mut content_blocks,
+                                self.api_provider.as_str(),
+                                c.base_url(),
+                                &self.session.model,
+                                c.image_account_scope().as_deref(),
+                            );
+                        } else {
+                            content_blocks.clear();
+                        }
                     }
                     if let Some(model_call) = outcome.model_call {
                         self.add_session_message(Message {
@@ -6649,7 +6598,6 @@ impl Engine {
         }
         Ok(accounting_record)
     }
-
     async fn process_stream(
         &mut self,
         stream: crate::llm_client::StreamEventBox,
@@ -8703,7 +8651,6 @@ fn moonshot_digit_led_wire_recovery_name(tool_name: &str) -> Option<&str> {
         .is_some_and(u8::is_ascii_digit)
         .then_some(unprefixed)
 }
-
 fn tool_execution_record(
     name: &str,
     definition: Option<&Tool>,
@@ -8718,7 +8665,6 @@ fn tool_execution_record(
         answers: None,
     }
 }
-
 fn resolve_tool_definition<'a>(
     tool_name: &mut String,
     tool_catalog: &'a [Tool],
@@ -9003,7 +8949,6 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
          wait for the user to approve or give new instructions."
     ))
 }
-
 fn active_turn_protected_start(
     messages: &[Message],
     anchor: Option<&UnansweredUserMessage>,
@@ -9017,7 +8962,6 @@ fn active_turn_protected_start(
         })
         .map_or(0, |mark| mark.index)
 }
-
 fn parse_prune_context_ops(
     input: &serde_json::Value,
 ) -> Result<Vec<crate::purge::PurgeOp>, ToolError> {

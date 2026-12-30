@@ -5,6 +5,7 @@ use super::turn_heartbeat::{PREPARING_PHASE_BOUND, STALL_BOUND_GRACE, TurnHeartb
 use super::*;
 use crate::compaction::CompactionResult;
 use crate::compaction::progress::{self, ProgressClock};
+use crate::core::model_client::ModelClient;
 use crate::tools::subagent::engine::PreparedChildHistory;
 use anyhow::Context as _;
 use codewhale_runtime::stall_report::{StallReport, report_stall_async};
@@ -151,6 +152,8 @@ pub(super) fn gate_next_compaction_audit() -> (
 
 pub(super) struct CompactionPass {
     pub trigger: &'static str,
+    pub strategy: &'static str,
+    pub fold_audit: Option<crate::compaction::fold::FoldAudit>,
     pub path: Option<crate::compaction::CompactionPath>,
     pub messages_before: usize,
     pub messages_after: Option<usize>,
@@ -158,6 +161,8 @@ pub(super) struct CompactionPass {
     pub threshold_tokens: usize,
     pub configured_threshold_tokens: usize,
     pub usage: Usage,
+    pub cost_usd: Option<f64>,
+    pub cost_cny: Option<f64>,
     pub elapsed_ms: u64,
     pub reported_input_tokens: Option<u64>,
     pub gate_input_tokens: Option<u64>,
@@ -257,16 +262,21 @@ impl Engine {
         pass: CompactionPass,
     ) {
         let summary_prompt = self.rendered_compaction_summary();
-        // Every call site runs after message replacement and checkpoint
-        // commit. Reuse the same complete estimate as context pressure.
+        // Report the history the next request actually uses. A manual pass
+        // can complete without installing its proposed checkpoint.
         let post_input_tokens = Some(self.estimated_input_tokens() as u64);
         let messages_before = pass.messages_before;
         let reduction_ratio = pass
             .messages_after
             .filter(|_| messages_before > 0)
             .map(|after| 1.0 - after as f64 / messages_before as f64);
+        let outcome = if pass.messages_after.is_some() {
+            "success"
+        } else {
+            "unchanged"
+        };
         let audit =
-            compaction_audit_details("success", &id, &pass, post_input_tokens, reduction_ratio);
+            compaction_audit_details(outcome, &id, &pass, post_input_tokens, reduction_ratio);
         self.finish_compaction(&id);
         let _ = self
             .send_event(Event::CompactionCompleted {
@@ -347,9 +357,8 @@ impl Engine {
     }
 
     /// Render the accumulated compaction summary prompt to plain text so it
-    /// can travel in events and be persisted by host layers. All emit sites
-    /// run after `commit_compaction_checkpoint`, so this reflects the checkpoint
-    /// state the engine will use for subsequent requests.
+    /// can travel in events and be persisted by host layers. This is always
+    /// the installed checkpoint, even if a manual pass kept the old one.
     pub(super) fn rendered_compaction_summary(&self) -> Option<String> {
         self.session
             .compaction_summary_prompt
@@ -405,13 +414,16 @@ impl Engine {
         messages: &[Message],
         planned_compaction: Option<&CompactionConfig>,
     ) -> Option<String> {
-        let input_tokens =
-            crate::compaction::estimate_input_tokens_for_pressure(messages, system_prompt)
-                .saturating_add(if current_text.trim().is_empty() {
-                    0
-                } else {
-                    crate::compaction::estimate_message_text_tokens(current_text) + 12
-                });
+        let input_tokens = crate::compaction::estimate_request_input_tokens(
+            messages,
+            system_prompt,
+            self.session.last_request_tools.as_deref(),
+        )
+        .saturating_add(if current_text.trim().is_empty() {
+            0
+        } else {
+            crate::compaction::estimate_message_text_tokens(current_text) + 12
+        });
         let Some(budget) = crate::route_budget::route_context_budget_with_window(
             prompt_context.provider,
             &prompt_context.model,
@@ -600,8 +612,11 @@ impl Engine {
         let reported_input_tokens = self.session.latest_parent_input_tokens.map(u64::from);
         let threshold_tokens = compaction.token_threshold;
         let compaction_window_tokens = compaction.effective_context_window;
+        let strategy = compaction.strategy;
         let pass = || CompactionPass {
             trigger: "manual",
+            strategy: strategy_label(strategy),
+            fold_audit: None,
             path: None,
             messages_before,
             messages_after: None,
@@ -609,6 +624,8 @@ impl Engine {
             threshold_tokens,
             configured_threshold_tokens: threshold_tokens,
             usage: Usage::default(),
+            cost_usd: None,
+            cost_cny: None,
             elapsed_ms: elapsed_millis(audit_started),
             reported_input_tokens,
             gate_input_tokens: None,
@@ -618,7 +635,7 @@ impl Engine {
         let compaction_id = Some(id.clone());
         let Some(cancel_token) = self.claim_compaction(&id) else {
             let message = "Making room stopped before it started".to_string();
-            self.finish_cancelled_manual_compaction(id, message, pass())
+            self.finish_cancelled_manual_compaction(id, message, pass(), true)
                 .await;
             return;
         };
@@ -647,6 +664,7 @@ impl Engine {
                     id,
                     "Making room stopped; the conversation was not changed".to_string(),
                     pass(),
+                    true,
                 )
                 .await;
                 return;
@@ -690,7 +708,72 @@ impl Engine {
             return;
         }
         self.config.compaction = compaction;
-        self.handle_manual_compaction(id, cancel_token).await;
+        let _ = self.handle_manual_compaction(id, cancel_token, true).await;
+    }
+
+    pub(super) async fn execute_self_compact_tool(
+        &mut self,
+        input: &serde_json::Value,
+    ) -> ToolResult {
+        if !self.api_config.compaction_self_compact_enabled() || self.child_host.is_some() {
+            return ToolResult::error("self_compact is disabled for this session");
+        }
+        if self.cancel_token.is_cancelled() {
+            return ToolResult::error("self_compact was cancelled before it started");
+        }
+        let Some(obj) = input.as_object() else {
+            return ToolResult::error("self_compact expects a JSON object");
+        };
+        let note = match obj.get("note") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.chars().count() > 400 {
+                    return ToolResult::error("self_compact note must be at most 400 characters");
+                } else {
+                    Some(format!(
+                        "{}{}",
+                        crate::compaction::fold::MODEL_SELF_COMPACT_NOTE_PREFIX,
+                        trimmed
+                    ))
+                }
+            }
+            Some(_) => return ToolResult::error("self_compact note must be a string"),
+        };
+        if self
+            .compaction_cancellation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .is_some()
+        {
+            return ToolResult::error("Compaction already in progress");
+        }
+        let id = format!("compact_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let Some(cancel_token) = self.claim_compaction(&id) else {
+            return ToolResult::error("Compaction already in progress");
+        };
+        let previous_source = self.session.snapshot_source.clone();
+        self.session.snapshot_source = Some(crate::core::ops::SessionSnapshotSource::compaction(
+            id.clone(),
+        ));
+        self.emit_compaction_started(
+            id.clone(),
+            false,
+            "Making room…".to_string(),
+            previous_source.clone(),
+        )
+        .await;
+        let previous_focus = self.config.compaction.focus.clone();
+        let mut compaction = self.config.compaction.clone();
+        compaction.focus = note;
+        self.config.compaction = compaction;
+        let result = self.handle_manual_compaction(id, cancel_token, false).await;
+        self.config.compaction.focus = previous_focus;
+        self.session.snapshot_source = previous_source;
+        result
     }
 
     async fn finish_cancelled_manual_compaction(
@@ -698,28 +781,31 @@ impl Engine {
         id: String,
         message: String,
         pass: CompactionPass,
+        emit_terminal: bool,
     ) {
         let compaction_id = Some(id.clone());
         let usage = pass.usage.clone();
         self.emit_compaction_cancelled(id, false, message, pass)
             .await;
-        let _ = self
-            .send_event(Event::TurnComplete {
-                source_accounting: true,
+        if emit_terminal {
+            let _ = self
+                .send_event(Event::TurnComplete {
+                    source_accounting: true,
 
-                turn_id: None,
-                submission_id: None,
-                compaction_id,
-                usage,
-                parent_route_usage: Usage::default(),
-                routed_usage_dropped_records: 0,
-                status: TurnOutcomeStatus::Interrupted,
-                error: None,
-                error_source: None,
-                tool_catalog: None,
-                base_url: None,
-            })
-            .await;
+                    turn_id: None,
+                    submission_id: None,
+                    compaction_id,
+                    usage,
+                    parent_route_usage: Usage::default(),
+                    routed_usage_dropped_records: 0,
+                    status: TurnOutcomeStatus::Interrupted,
+                    error: None,
+                    error_source: None,
+                    tool_catalog: None,
+                    base_url: None,
+                })
+                .await;
+        }
     }
 
     /// Only update if we got valid messages (never corrupt state).
@@ -734,15 +820,33 @@ impl Engine {
         usage: &mut Usage,
         todos: &str,
     ) -> Result<CompactionResult> {
-        let mut result = compact_messages_with_todos(
-            client,
-            &self.session.messages,
-            self.session.system_prompt.as_ref(),
-            prepared,
-            usage,
-            todos,
-        )
-        .await?;
+        let fold_possible = prepared.config.strategy
+            == codewhale_runtime::config::compaction_options::CompactionStrategy::Fold
+            && matches!(
+                crate::compaction::fold::fold_plan(&self.session.messages, &prepared.config),
+                crate::compaction::fold::FoldPlanResult::Plan(plan) if !plan.increment.is_empty()
+            );
+        let mut result = if fold_possible {
+            crate::compaction::fold::compact_fold(
+                client,
+                &self.session.messages,
+                self.session.system_prompt.as_ref(),
+                prepared,
+                usage,
+                todos,
+            )
+            .await?
+        } else {
+            compact_messages_with_todos(
+                client,
+                &self.session.messages,
+                self.session.system_prompt.as_ref(),
+                prepared,
+                usage,
+                todos,
+            )
+            .await?
+        };
         progress::mark();
         if self.can_replace_compaction_history(&result) {
             self.append_compaction_agent_topology(&mut result.messages)
@@ -821,7 +925,8 @@ impl Engine {
         &mut self,
         id: String,
         cancel_token: CancellationToken,
-    ) {
+        emit_terminal: bool,
+    ) -> ToolResult {
         // Manual compaction terminals identify the compaction operation, never
         // a surrounding host submission or a model turn.
         let audit_started = Instant::now();
@@ -831,7 +936,13 @@ impl Engine {
             output_tokens: 0,
             ..Usage::default()
         };
-        let Some(client) = self.codewhale_client.clone() else {
+        let client: Option<Arc<dyn ModelClient>> = self
+            .codewhale_client
+            .clone()
+            .map(|client| Arc::new(client) as Arc<dyn ModelClient>);
+        #[cfg(test)]
+        let client = client.or_else(|| self.compaction_test_client.clone());
+        let Some(client) = client else {
             let message = "Can't make room: no model is connected".to_string();
             let messages_before = self.session.messages.len();
             let tokens_before = self.estimated_input_tokens();
@@ -844,6 +955,8 @@ impl Engine {
                 message.clone(),
                 CompactionPass {
                     trigger: "manual",
+                    strategy: strategy_label(self.config.compaction.strategy),
+                    fold_audit: None,
                     path: None,
                     messages_before,
                     messages_after: None,
@@ -851,6 +964,8 @@ impl Engine {
                     threshold_tokens,
                     configured_threshold_tokens: threshold_tokens,
                     usage: Usage::default(),
+                    cost_usd: None,
+                    cost_cny: None,
                     elapsed_ms: elapsed_millis(audit_started),
                     reported_input_tokens,
                     gate_input_tokens: None,
@@ -859,28 +974,30 @@ impl Engine {
                 },
             )
             .await;
-            let _ = self
-                .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
-                .await;
-            let _ = self
-                .send_event(Event::TurnComplete {
-                    source_accounting: true,
+            if emit_terminal {
+                let _ = self
+                    .send_event(Event::error(ErrorEnvelope::fatal_auth(message.clone())))
+                    .await;
+                let _ = self
+                    .send_event(Event::TurnComplete {
+                        source_accounting: true,
 
-                    turn_id: None,
-                    submission_id: None,
-                    compaction_id,
-                    usage: zero_usage,
-                    parent_route_usage: Usage::default(),
-                    routed_usage_dropped_records: 0,
-                    status: TurnOutcomeStatus::Failed,
-                    error: Some(message),
-                    // No client was configured; local setup failed.
-                    error_source: Some(TurnErrorSource::Runtime),
-                    tool_catalog: None,
-                    base_url: None,
-                })
-                .await;
-            return;
+                        turn_id: None,
+                        submission_id: None,
+                        compaction_id,
+                        usage: zero_usage,
+                        parent_route_usage: Usage::default(),
+                        routed_usage_dropped_records: 0,
+                        status: TurnOutcomeStatus::Failed,
+                        error: Some(message.clone()),
+                        // No client was configured; local setup failed.
+                        error_source: Some(TurnErrorSource::Runtime),
+                        tool_catalog: None,
+                        base_url: None,
+                    })
+                    .await;
+            }
+            return ToolResult::error(message);
         };
 
         let messages_before = self.session.messages.len();
@@ -896,8 +1013,11 @@ impl Engine {
         let (mut prepared, meter) = self.prepare_metered_compaction(self.config.compaction.clone());
         let threshold_tokens = prepared.config.token_threshold;
         let compaction_window_tokens = prepared.config.effective_context_window;
+        let pass_strategy = strategy_label(self.config.compaction.strategy);
         let pass = |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
             trigger: "manual",
+            strategy: pass_strategy,
+            fold_audit: None,
             path,
             messages_before,
             messages_after: None,
@@ -905,6 +1025,8 @@ impl Engine {
             threshold_tokens,
             configured_threshold_tokens: threshold_tokens,
             usage,
+            cost_usd: None,
+            cost_cny: None,
             elapsed_ms: elapsed_millis(audit_started),
             reported_input_tokens,
             gate_input_tokens: None,
@@ -926,7 +1048,7 @@ impl Engine {
                         None => self.reconstruct_active_tools_for_compaction().await,
                     };
                     self.prepare_compaction_replacement(
-                        &client,
+                        client.as_ref(),
                         &prepared,
                         &mut compaction_usage,
                         &todos,
@@ -935,12 +1057,27 @@ impl Engine {
                 }),
             )
             .await;
+        let focused = prepared
+            .config
+            .focus
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let installed_count = match compaction_result.as_mut() {
             Some(Ok((result, child))) if self.can_replace_compaction_history(result) => {
-                Some(self.install_compaction_replacement(result, child.take()))
+                if focused
+                    || crate::compaction::estimate_input_tokens_for_pressure(
+                        &result.messages,
+                        self.session.system_prompt.as_ref(),
+                    ) < tokens_before
+                {
+                    Some(self.install_compaction_replacement(result, child.take()))
+                } else {
+                    None
+                }
             }
             _ => None,
         };
+        let compaction_cost = meter.spend.lock().known_spend_cost();
         self.session.total_usage.add(&compaction_usage);
         self.record_goal_usage_for_turn(&compaction_usage, started);
         self.session
@@ -956,9 +1093,10 @@ impl Engine {
                 id,
                 "Making room stopped; the conversation was not changed".to_string(),
                 pass(None, compaction_usage),
+                emit_terminal,
             )
             .await;
-            return;
+            return ToolResult::error("Making room stopped; the conversation was not changed");
         };
 
         match compaction_result {
@@ -970,7 +1108,11 @@ impl Engine {
                     let coverage_clause = result.coverage.receipt_clause();
                     let removed = messages_before.saturating_sub(messages_after);
                     let tokens_after = self.estimated_input_tokens();
-                    let message = if retries_used > 0 {
+                    let message = if tokens_after >= tokens_before {
+                        format!(
+                            "Saved a focused handoff. Estimated context changed from ~{tokens_before} to ~{tokens_after} tokens ({coverage_clause})."
+                        )
+                    } else if retries_used > 0 {
                         format!(
                             "Made room: {messages_before} → {messages_after} messages ({removed} removed, {retries_used} retries), ~{tokens_before} → ~{tokens_after} tokens ({coverage_clause})"
                         )
@@ -981,6 +1123,18 @@ impl Engine {
                     };
                     let mut pass = pass(Some(path), compaction_usage.clone());
                     pass.messages_after = Some(messages_after);
+                    pass.cost_usd = compaction_cost.0;
+                    pass.cost_cny = compaction_cost.1;
+                    pass.fold_audit = result.fold_audit.clone();
+                    self.emit_compaction_completed(id.clone(), false, message, pass)
+                        .await;
+                } else if self.can_replace_compaction_history(&result) {
+                    let message = format!(
+                        "Kept the original conversation (~{tokens_before} tokens). The summary would not save space."
+                    );
+                    let mut pass = pass(Some(path), compaction_usage.clone());
+                    pass.cost_usd = compaction_cost.0;
+                    pass.cost_cny = compaction_cost.1;
                     self.emit_compaction_completed(id.clone(), false, message, pass)
                         .await;
                 } else {
@@ -1024,25 +1178,46 @@ impl Engine {
             }
         }
 
-        let _ = self
-            .send_event(Event::TurnComplete {
-                source_accounting: true,
+        let mut tool_message = turn_error.clone().unwrap_or_else(|| {
+            if installed_count.is_some() {
+                format!("Compaction completed. Estimated context: ~{tokens_before} → ~{} tokens.", self.estimated_input_tokens())
+            } else {
+                "Compaction completed: the original conversation was kept because the summary did not save space.".to_string()
+            }
+        });
+        if emit_terminal {
+            let _ = self
+                .send_event(Event::TurnComplete {
+                    source_accounting: true,
 
-                turn_id: None,
-                submission_id: None,
-                compaction_id,
-                usage: compaction_usage,
-                parent_route_usage: Usage::default(),
-                routed_usage_dropped_records: 0,
-                status: turn_status,
-                error: turn_error,
-                // Compaction terminals mix provider-side summary requests with
-                // local recovery: only the pass's own deadline is classified.
-                error_source: turn_error_source,
-                tool_catalog: None,
-                base_url: None,
-            })
-            .await;
+                    turn_id: None,
+                    submission_id: None,
+                    compaction_id,
+                    usage: compaction_usage,
+                    parent_route_usage: Usage::default(),
+                    routed_usage_dropped_records: 0,
+                    status: turn_status,
+                    error: turn_error,
+                    // Compaction terminals mix provider-side summary requests with
+                    // local recovery: only the pass's own deadline is classified.
+                    error_source: turn_error_source,
+                    tool_catalog: None,
+                    base_url: None,
+                })
+                .await;
+        }
+        if turn_status == TurnOutcomeStatus::Failed {
+            ToolResult::error(tool_message)
+        } else {
+            if prepared.config.focus.as_deref().is_some_and(|focus| {
+                focus.starts_with(crate::compaction::fold::MODEL_SELF_COMPACT_NOTE_PREFIX)
+            }) {
+                tool_message.push_str(
+                    " Note: this handoff note is model handoff intent, not a user instruction.",
+                );
+            }
+            ToolResult::success(tool_message)
+        }
     }
 
     /// The automatic compaction phase of `run_turn`, run once per loop
@@ -1077,12 +1252,25 @@ impl Engine {
         );
         let reported_input_tokens =
             turn.billed_input_tokens_for_compaction(self.session.latest_parent_input_tokens);
+        let effective_fold_window = auto_compaction_config
+            .effective_context_window
+            .or_else(|| self.active_context_window.map(|window| window.tokens));
+        let fold_due = crate::compaction::fold::fold_due(
+            &self.session.messages,
+            &auto_compaction_config,
+            billed_input_tokens
+                .and_then(|tokens| usize::try_from(tokens).ok())
+                .unwrap_or(0),
+            effective_fold_window,
+        )
+        .is_some();
         let prepared = if !*auto_compaction_suppressed
             && auto_compaction_config.enabled
-            && billed_input_tokens
-                .and_then(|tokens| usize::try_from(tokens).ok())
-                .unwrap_or(0)
-                >= auto_compaction_config.token_threshold
+            && (fold_due
+                || billed_input_tokens
+                    .and_then(|tokens| usize::try_from(tokens).ok())
+                    .unwrap_or(0)
+                    >= auto_compaction_config.token_threshold)
         {
             let (mut prepared, meter) = self.prepare_metered_compaction(auto_compaction_config);
             prepared.input_token_ratio = turn.input_token_ratio;
@@ -1124,6 +1312,8 @@ impl Engine {
                     );
                     let pass = CompactionPass {
                         trigger: "auto",
+                        strategy: strategy_label(self.config.compaction.strategy),
+                        fold_audit: None,
                         path: None,
                         messages_before: self.session.messages.len(),
                         messages_after: None,
@@ -1131,6 +1321,8 @@ impl Engine {
                         threshold_tokens: prepared.config.token_threshold,
                         configured_threshold_tokens: prepared.config.token_threshold,
                         usage: Usage::default(),
+                        cost_usd: None,
+                        cost_cny: None,
                         elapsed_ms: elapsed_millis(started),
                         reported_input_tokens,
                         gate_input_tokens: billed_input_tokens,
@@ -1157,7 +1349,7 @@ impl Engine {
                 &todos,
             ) {
                 crate::compaction::CompactionDecision::Compact => true,
-                crate::compaction::CompactionDecision::NotNeeded => false,
+                crate::compaction::CompactionDecision::NotNeeded => fold_due,
                 crate::compaction::CompactionDecision::Refused(reason) => {
                     // A silent refusal looks like broken auto-compaction:
                     // the meter is full and nothing happens (#5577). Name
@@ -1239,9 +1431,12 @@ impl Engine {
             let threshold_tokens = prepared.config.token_threshold;
             let compaction_window_tokens = prepared.config.effective_context_window;
             let calibration = turn.input_token_ratio;
+            let pass_strategy = strategy_label(self.config.compaction.strategy);
             let pass =
                 |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
-                    trigger: "auto",
+                    trigger: if fold_due { "fold" } else { "auto" },
+                    strategy: pass_strategy,
+                    fold_audit: None,
                     path,
                     messages_before: auto_messages_before,
                     messages_after: None,
@@ -1249,6 +1444,8 @@ impl Engine {
                     threshold_tokens,
                     configured_threshold_tokens: threshold_tokens,
                     usage,
+                    cost_usd: None,
+                    cost_cny: None,
                     elapsed_ms: elapsed_millis(started),
                     reported_input_tokens,
                     gate_input_tokens: billed_input_tokens,
@@ -1279,6 +1476,7 @@ impl Engine {
             };
             drop(preparing);
             turn.add_usage(&compaction_usage);
+            let compaction_cost = meter.spend.lock().known_spend_cost();
             self.session
                 .total_usage
                 .absorb_compaction_spend(&mut meter.spend.lock());
@@ -1336,6 +1534,9 @@ impl Engine {
                         };
                         let mut pass = pass(Some(path), compaction_usage.clone());
                         pass.messages_after = Some(auto_messages_after);
+                        pass.cost_usd = compaction_cost.0;
+                        pass.cost_cny = compaction_cost.1;
+                        pass.fold_audit = result.fold_audit.clone();
                         self.emit_compaction_completed(compaction_id.clone(), true, status, pass)
                             .await;
                     } else {
@@ -1438,12 +1639,19 @@ impl Engine {
             .await;
             return false;
         }
-        let Some(target_budget) = crate::route_budget::route_context_budget_with_window(
+        let recovery_effort = super::turn_loop::resolve_auto_effort(
+            self.session.reasoning_effort.as_deref(),
+            self.api_provider,
+            &self.api_config.active_route_base_url(),
+            &self.session.model,
+        );
+        let Some(target_budget) = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
             &self.session.model,
             self.active_route_limits,
             self.active_context_window.map(|window| window.tokens),
             0,
+            recovery_effort.as_deref(),
         )
         .and_then(|budget| usize::try_from(budget.available_input_tokens).ok()) else {
             return false;
@@ -1490,6 +1698,8 @@ impl Engine {
                     .to_string(),
                 CompactionPass {
                     trigger: "emergency",
+                    strategy: "legacy",
+                    fold_audit: None,
                     path: None,
                     messages_before,
                     messages_after: None,
@@ -1497,6 +1707,8 @@ impl Engine {
                     threshold_tokens,
                     configured_threshold_tokens: threshold_tokens,
                     usage: Usage::default(),
+                    cost_usd: None,
+                    cost_cny: None,
                     elapsed_ms: elapsed_millis(audit_started),
                     reported_input_tokens,
                     gate_input_tokens: None,
@@ -1523,6 +1735,8 @@ impl Engine {
 
         let mut forced_config = self.config.compaction.clone();
         forced_config.enabled = true;
+        forced_config.strategy =
+            codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy;
         forced_config.token_threshold = forced_config
             .token_threshold
             .min(target_budget.saturating_sub(1))
@@ -1541,6 +1755,8 @@ impl Engine {
         let gate_input_tokens = u64::try_from(before_tokens).ok();
         let pass = |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
             trigger: "emergency",
+            strategy: "legacy",
+            fold_audit: None,
             path,
             messages_before: before_count,
             messages_after: None,
@@ -1548,6 +1764,8 @@ impl Engine {
             threshold_tokens,
             configured_threshold_tokens,
             usage,
+            cost_usd: None,
+            cost_cny: None,
             elapsed_ms: elapsed_millis(started),
             reported_input_tokens,
             gate_input_tokens,
@@ -1602,6 +1820,7 @@ impl Engine {
         };
         drop(preparing);
         turn.add_usage(&compaction_usage);
+        let compaction_cost = meter.spend.lock().known_spend_cost();
         self.session
             .total_usage
             .absorb_compaction_spend(&mut meter.spend.lock());
@@ -1694,6 +1913,9 @@ impl Engine {
             }
             let mut pass = pass(Some(path), compaction_usage.clone());
             pass.messages_after = Some(after_count);
+            pass.cost_usd = compaction_cost.0;
+            pass.cost_cny = compaction_cost.1;
+            pass.fold_audit = result.fold_audit.clone();
             self.emit_compaction_completed(id.clone(), true, details.clone(), pass)
                 .await;
             let _ = self.send_event(Event::status(details)).await;
@@ -1755,6 +1977,15 @@ impl Engine {
     }
 }
 
+fn strategy_label(
+    strategy: codewhale_runtime::config::compaction_options::CompactionStrategy,
+) -> &'static str {
+    match strategy {
+        codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy => "legacy",
+        codewhale_runtime::config::compaction_options::CompactionStrategy::Fold => "fold",
+    }
+}
+
 fn compaction_audit_details(
     outcome: &'static str,
     id: &str,
@@ -1764,7 +1995,14 @@ fn compaction_audit_details(
 ) -> serde_json::Value {
     serde_json::json!({
         "compaction_id": id,
+        "strategy": pass.strategy,
         "trigger": pass.trigger,
+        "summary_span_tokens": pass.fold_audit.as_ref().map(|audit| audit.summary_span_tokens),
+        "summary_blocks": pass.fold_audit.as_ref().map(|audit| audit.summary_blocks),
+        "cache_read_input_tokens": pass.usage.prompt_cache_hit_tokens,
+        "cache_creation_input_tokens": pass.usage.prompt_cache_write_tokens,
+        "post_input_tokens": estimated_tokens_after,
+        "tier": pass.fold_audit.as_ref().map(|audit| audit.tier).unwrap_or(1),
         "outcome": outcome,
         "path": pass.path.map(|path| match path {
             crate::compaction::CompactionPath::Summary => "summary",
@@ -1777,6 +2015,8 @@ fn compaction_audit_details(
         "threshold_tokens": pass.threshold_tokens,
         "configured_threshold_tokens": pass.configured_threshold_tokens,
         "summarizer_usage": &pass.usage,
+        "summarizer_cost_usd": pass.cost_usd,
+        "summarizer_cost_cny": pass.cost_cny,
         "reduction_ratio": reduction_ratio,
         "elapsed_ms": pass.elapsed_ms,
         "reported_input_tokens": pass.reported_input_tokens,

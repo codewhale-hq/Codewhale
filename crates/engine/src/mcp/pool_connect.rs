@@ -625,7 +625,10 @@ where
         };
         connected = false;
         call.ensure_sign_in(sign_in)?;
-        let outcome = call.run(decision).await;
+        let outcome = call.run(decision, Some(cancel)).await;
+        if cancel.is_cancelled() {
+            return Err(anyhow::anyhow!("MCP call '{name}' was cancelled"));
+        }
         if let Ok(result) = outcome.result {
             if let McpCallTarget::Helper {
                 skill_file: Some(file),
@@ -689,7 +692,7 @@ pub async fn read_ui_resource_unlocked(
                 }
             }
             McpToolCallStep::Call(call) => {
-                let outcome = call.run(None).await;
+                let outcome = call.run(None, None).await;
                 match outcome.result {
                     Ok(value) => return extract_ui_resource_result(uri, value),
                     Err(err) => {
@@ -792,7 +795,7 @@ pub async fn call_app_tool_unlocked(
             McpToolCallStep::Call(call) => call,
         };
         connected = false;
-        let outcome = call.run(None).await;
+        let outcome = call.run(None, None).await;
         if let Ok(result) = outcome.result {
             return Ok(result);
         }

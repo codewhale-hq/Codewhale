@@ -29,8 +29,7 @@ use crate::tui::provider_picker::ProviderPickerView;
 use crate::tui::shell_key_routing::{
     Focus, SHELL_BINDINGS, ShellBindingId, is_permission_cycle_shortcut,
 };
-use crate::tui::views::ConfigView;
-use crate::tui::views::{HelpView, ModalView, ViewAction};
+use crate::tui::views::{ConfigView, HelpView, ModalView, ViewAction};
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::{
     DEFAULT_OPENROUTER_MODEL, DEFAULT_TEXT_MODEL, DEFAULT_ZAI_MODEL,
@@ -67,6 +66,7 @@ mod notices;
 mod persistence_actor_tests;
 mod plan_handoff;
 mod purge_preview;
+mod remote_queue;
 mod runtime_store_binding;
 mod session_role;
 mod trust_step;

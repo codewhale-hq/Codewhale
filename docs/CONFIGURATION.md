@@ -127,6 +127,20 @@ Each model line in the text report also shows cache read, cache write and
 reasoning tokens, and the cache hit rate over the sources that report cache
 usage; a figure no source reports reads `unknown`.
 
+Each tool line in the text report also shows the truncated and spooled shares
+over executions whose output shape is known, the failure rate over executions
+with a known outcome, and the most frequent failure category. A tool with no
+recorded output shape, judged outcome or failure category prints `unknown` for
+that figure.
+
+Completed compaction lines report observed triggers, message counts, summarizer
+input and output tokens, attributable summarizer cost, and estimated history
+tokens dropped (the reduction between the audit's estimated input before and
+after). The cost comes from the frozen route pricing of the summary call and
+stays `unknown` for a currency whenever a completed summary is unpriced or its
+price is missing. Older audit records and records without before/after
+estimates keep those fields `unknown`.
+
 Coverage is explicit. A missing quote, usage receipt, tool outcome, output
 shape or recovery link is unknown, not zero. New terminal sessions save an
 explicit success or failure flag on tool results. A missing or invalid flag
@@ -140,17 +154,17 @@ are estimates of retained text, not bytes proven to have been replayed on a
 provider request. A Fleet role's usage and cost come from the saved session
 its worker's receipt links and are shown as `usage from N of M tasks`. Each
 source counts once, as the revision the per-model rows select; a session named
-by two tasks stays with the first task visited. Tasks without a linked session
-add nothing, and a currency without an authoritative price for every source
-prints `unknown`. Latest prepared-request
-components and source-linked compaction economics are unavailable where they
-were not captured. The report does not infer provider invoices or prove
-complete historical coverage.
+by two tasks stays with the first task visited. Tasks without a linked session,
+or whose session adds no countable usage, stay out of the sums and surface as
+inspection gaps. A currency without an authoritative price for every source
+prints `unknown`. Latest prepared-request components and compaction economics
+not captured by the audit remain unavailable. The report does not infer
+provider invoices or prove complete historical coverage.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
-workspace is not yet captured, so native money and model subtotals are
-unavailable for that filter, and Fleet role usage and cost stay unset; mutable
-current metadata is not used to assign a charge. Older receipt projections without reliable workspace scope are also
+workspace is not yet captured, so native money, model subtotals and compaction
+attributable cost are unavailable for that filter, and Fleet role usage and
+cost stay unset; mutable current metadata is not used to assign a charge. Older receipt projections without reliable workspace scope are also
 unavailable under this filter. Without it, those legacy receipt views remain
 separate from native subtotals and may overlap one another.
 
@@ -423,7 +437,12 @@ prefer `AGENTS.md` + `.codewhale/constitution.json` above.
 Default config path:
 
 - `~/.codewhale/config.toml`
-- Legacy fallback: `~/.deepseek/config.toml`
+
+The one-time startup migration moves a legacy `~/.deepseek/config.toml` into
+that canonical path (see [LEGACY_PATHS.md](LEGACY_PATHS.md)). The same migration
+moves legacy `~/.deepseek/mcp_server.toml` (stdio MCP server settings) and
+`~/.deepseek/execpolicy.toml` (shell execpolicy rules) to their canonical homes
+`~/.codewhale/mcp_server.toml` and `~/.codewhale/execpolicy.toml`.
 
 Overrides:
 
@@ -484,10 +503,11 @@ project-level `allow_shell = false` can still tighten the session; project-level
 
 When the TUI starts in a workspace that contains a regular-file
 `<workspace>/.codewhale/config.toml`, the safe values declared in that file are
-merged on top of the global config. Legacy
-`<workspace>/.deepseek/config.toml` files are still read when the Codewhale path
-is absent. Symlinked project config files are rejected. This lets a repo suggest
-a model or tighten local safety posture without touching the user's
+merged on top of the global config. A legacy
+`<workspace>/.deepseek/config.toml` is migrated to the canonical project path
+once before reading; reads never fall back to the legacy file. Symlinked
+project config files are rejected. This lets a repo suggest a model or tighten
+local safety posture without touching the user's
 `~/.codewhale/config.toml`. Pass `--no-project-config` to skip the overlay for
 one launch.
 
@@ -527,8 +547,8 @@ The consolidated `codewhale` runtime uses `~/.codewhale/config.toml` for
 provider and model settings. `codewhale auth set --provider deepseek` saves
 the key in the local secret store (a private file under `~/.codewhale/secrets/`
 by default; the OS keychain is an explicit option), rather than writing it
-into that config file. Legacy `~/.deepseek/config.toml` is migrated on first
-launch when needed. `codewhale --model deepseek-v4-flash` is forwarded to the
+into that config file. A legacy `~/.deepseek/config.toml` is moved into
+`~/.codewhale/` by the first startup migration when needed. `codewhale --model deepseek-v4-flash` is forwarded to the
 TUI as `CODEWHALE_MODEL`. With `--agent`, `--model` names one of that agent's
 own models and leaves your provider settings alone. The dispatcher no longer writes `DEEPSEEK_*` twins;
 a value you set yourself remains a legacy alias when its `CODEWHALE_*`
@@ -655,11 +675,11 @@ For the active provider, the runtime resolves the API key in this exact order
 (first match wins):
 
 1. **Route-specific auth contract.** Routes whose `auth_mode` disables API
-   keys stop here with no credential. OAuth routes use their explicitly
-   granted token: the official `openai-codex` plan route accepts only
-   Codewhale-owned credentials from `codewhale auth chatgpt`, bound to its
-   issued registration and verified account. Imported Codex CLI and process
-   tokens cannot authorize this route;
+   keys stop here with no credential. The official `openai-codex` plan route
+   accepts only a verified Codewhale grant from `/connect openai-codex` or
+   `codewhale auth chatgpt`. Imported Codex CLI credentials, process tokens,
+   and API keys cannot authorize this route. The `openai` API key has separate
+   billing.
    `[providers.xai] auth_mode = "oauth"` reads Codewhale's own xAI
    device-login store (or a consent-granted Grok CLI file).
 2. **Explicit CLI key.** `--api-key` forwarded with its source marker wins
@@ -688,8 +708,9 @@ For the active provider, the runtime resolves the API key in this exact order
    with no credential; every other route fails with provider-specific setup
    guidance.
 
-Legacy compatibility: `~/.deepseek/config.toml` is migrated into
-`~/.codewhale/config.toml` on first launch, `DEEPSEEK_*` environment
+Legacy compatibility: the startup migration moves a legacy
+`~/.deepseek/` tree into `~/.codewhale/` once and preserves any primary data it
+finds; normal reads use only `~/.codewhale/` afterwards. `DEEPSEEK_*` environment
 variables remain accepted aliases for the `CODEWHALE_*` forms, and
 `DEEPSEEK_SECRET_BACKEND` is the legacy alias for `CODEWHALE_SECRET_BACKEND`.
 
@@ -1450,7 +1471,8 @@ an exact promise about a provider's remaining context.
 Compaction history is available through `codewhale metrics` (or `--json`) and
 `audit.log` in the Codewhale home. Completed passes record their trigger,
 summary/pruning path, message and estimated-token counts, effective threshold,
-and summarizer token usage. Automatic refusals are recorded once per turn with
+summarizer token usage and, when the route's frozen pricing is authoritative,
+summarizer cost in USD and CNY. Automatic refusals are recorded once per turn with
 their reason. These are local diagnostics, not provider invoice totals; earlier
 artifacts are not retroactively counted. A text-mode `exec` that attempts
 compaction saves its owning session at turn completion so its recovery artifacts
@@ -1461,6 +1483,42 @@ See [Settings File](#settings-file-persistent-ui-preferences) for the
 compaction settings and [Token Quantities and
 Drivers](#token-quantities-and-drivers) for what each displayed token number
 actually measures.
+
+### Compaction strategy
+
+`[compaction] strategy = "fold"` opts into an incremental, cache-stable
+replacement layout (#7206). The existing one-shot `"legacy"` layout stays the
+default and the ~80% emergency path is unchanged. In fold mode a pass fires at
+`fold_trigger_percent` (default 45%) of the effective window *and* after
+`fold_growth_tokens` (default 50K) of new growth. Earlier summary blocks stay
+byte-identical at the front of history, one new block with a block ID and
+archive provenance is appended for the consumed increment, and a recent
+verbatim workspace of all message types (`recent_workspace_tokens`, default
+50K) follows. Only the consumed increment is summarized, through the same
+summarizer, archive and survival contract as legacy compaction; earlier blocks
+are never rewritten. `context_archive_search` and `context_archive_get` recover
+consumed messages by the archive IDs in each block's provenance. A failed or
+cancelled fold leaves history untouched, and growth is derived from the
+transcript so restarts need no separate state. Compaction audit records
+`strategy`, `trigger`, `summary_span_tokens`, `summary_blocks`,
+`cache_read_input_tokens`, `cache_creation_input_tokens`, `post_input_tokens`
+and `tier`. Local token estimates and cached-prefix bytes are proxies; billed
+input and provider cache-hit savings require a live provider measurement and
+are not claimed here.
+
+### Model-invoked self-compact
+
+`[compaction] self_compact = true` opts into the model-facing `self_compact`
+tool (#6426). It is off by default: when off, the catalog and pinned prefix
+are byte-identical to today. When on, the tool definition is session-pinned
+with no volatile thresholds in its description and reuses the existing manual
+`Op::CompactContext` / `handle_manual_compaction` path. Its optional `note`
+(max 400 characters) travels through `CompactionConfig.focus` as a model
+handoff note distinct from user instructions; it does not create a second
+memory store and composes after `[compaction] summary_instructions`. Named-tool
+and disabled-tool restrictions still apply, and redundant calls while a pass
+is active are rejected. Engine-owned auto-compaction, emergency recovery, the
+survival contract and the no-growth guard remain the backstop.
 
 ## Profiles
 
@@ -1689,7 +1747,7 @@ Remaining variables:
 - `OPENAI_CODEX_BASE_URL` or `CODEX_BASE_URL`
 - `OPENAI_CODEX_MODEL` or `CODEX_MODEL`
 - `OPENAI_CODEX_ACCOUNT_ID` or `CODEX_ACCOUNT_ID` (legacy identity hints; ignored by the official ChatGPT plan route)
-- `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` explicitly replaces the single selected ChatGPT registration after a validated browser sign-in
+- `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` is obsolete. `codewhale auth chatgpt` starts a fresh browser sign-in by default. Use `--reauth` to renew the current account. The environment variable cannot override that choice.
 - `ANTHROPIC_API_KEY`
 - `ANTHROPIC_BASE_URL`
 - `ANTHROPIC_MODEL`
@@ -1765,8 +1823,8 @@ the `CODEWHALE_*` value wins.
 - `CODEWHALE_REQUIREMENTS_PATH`
 - `CODEWHALE_MAX_SUBAGENTS` (clamped to `1..=128`)
 - `CODEWHALE_TASKS_DIR` (runtime task queue/artifact storage, default
-  `~/.codewhale/tasks`, with legacy `~/.deepseek/tasks` fallback when only the
-  legacy directory exists)
+  `~/.codewhale/tasks`; startup migration moves a legacy `~/.deepseek/tasks`
+  directory into the canonical root)
 - `CODEWHALE_RUNTIME_DIR` (override the runtime thread store root). Interactive
   sessions default to `$CODEWHALE_HOME/sessions/<session-id>/runtime` so each
   Codewhale process owns its own store (#5630). The store is single-owner: a
@@ -1783,8 +1841,8 @@ the `CODEWHALE_*` value wins.
   and by TUI startup update checks when `[update].update_uri` is not set, or as
   a fallback when that configured URI cannot be fetched)
 - `CODEWHALE_AUTOMATIONS_DIR` (override the automations storage directory; uses
-  `~/.codewhale/automations` by default, with legacy `~/.deepseek/automations`
-  fallback when only the legacy directory exists)
+  `~/.codewhale/automations` by default; startup migration moves a legacy
+  `~/.deepseek/automations` directory into the canonical root)
 - `NO_ANIMATIONS` (`1|true|yes|on` forces `low_motion = true` and
   `fancy_animations = false` at startup, regardless of the saved
   settings; see [`docs/ACCESSIBILITY.md`](./ACCESSIBILITY.md)).
@@ -1819,9 +1877,10 @@ Rules:
   notice. Missing and empty files are skipped with a notice so a stale entry
   doesn't fail the launch.
 - Only user-owned config, profiles, and managed config may set this array.
-  Project config (`<workspace>/.codewhale/config.toml`, or legacy
-  `<workspace>/.deepseek/config.toml`) ignores `instructions` so a cloned repo
-  cannot choose arbitrary local files to place into the prompt.
+  Project config (`<workspace>/.codewhale/config.toml`; a legacy
+  `<workspace>/.deepseek/config.toml` is migrated there before reading) ignores
+  `instructions` so a cloned repo cannot choose arbitrary local files to place
+  into the prompt.
 
 ### Instruction budget (`[instruction_budget]`, #6526)
 
@@ -1829,8 +1888,8 @@ Standing instruction files are assembled into two independent scopes and
 budgeted in **estimated tokens** — the same conservative estimator `/context`
 uses, never a `bytes/4` shortcut, which underestimates Cyrillic by 30–50%.
 
-- **global** — `~/.codewhale/AGENTS.md` (or the `.agents`/`.deepseek`
-  fallbacks), the global `instructions.md` fallbacks, `~/.claude/CLAUDE.md`
+- **global** — `~/.codewhale/AGENTS.md` (or the `.agents`
+  fallback), the global `instructions.md` fallback, `~/.claude/CLAUDE.md`
   as a last resort when `claude_fallback` is on, and the
   `instructions = [...]` array.
 - **project** — the repository-root → workspace `AGENTS.md` chain, co-read
@@ -2291,8 +2350,10 @@ reserve Ctrl+S for Save, so Ctrl+G is the portable default.
 codewhale also stores user preferences in:
 
 - `~/.codewhale/settings.toml` on new installs
-- `~/.deepseek/settings.toml` or the legacy platform config-dir
-  `deepseek/settings.toml` when an existing settings file is present
+- the legacy platform config-dir `deepseek/settings.toml` when that file is
+  present; it is migrated into the canonical path on first load
+- a legacy `~/.deepseek/settings.toml` is moved by the one-time startup
+  migration; settings loading does not read the legacy root directly
 
 Notable settings include `auto_compact`, which uses a model-aware default-on
 policy for known context windows up to the 1M-token V4 class. Automatic
@@ -2436,6 +2497,15 @@ Common settings keys:
   the exact applied change in the selected File receipt's Alt/Option+V detail.
   Failure and cancellation never render a successful diff. Save the choice
   with `/config inline_diffs <mode> --save`.
+- `inline_diff_external_paths` (on/off, default off): when on, successful File
+  mutations outside the workspace show their real path in inline diff headers,
+  rename headers, and the changed-file summary instead of `<external file>`.
+  Stored receipts, shared views, the Work surface, permissions, approval
+  checks, path-traversal guards, and `[redaction] model_bound` are unchanged,
+  and the Alt/Option+V exact detail keeps the same behavior. With this on,
+  absolute home paths and names of sibling projects can appear in the
+  transcript and in anything that copies it. Save the choice with
+  `/config inline_diff_external_paths true --save`.
 - `locale` (`auto`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `pt-BR`, `es-419`, `vi`,
   `ko`; default `auto`): UI chrome locale. `auto` checks `LC_ALL`,
   `LC_MESSAGES`, then `LANG`; unsupported locale selections resolve to English.
@@ -2895,8 +2965,7 @@ deferred follow-up.
   user config, profiles, and managed config replace the whole list; project
   overlays cannot change hotbar bindings. Setup or wizard flows that persist
   hotbar bindings write this same schema to the resolved `~/.codewhale/config.toml`
-  path, preserving legacy `~/.deepseek/config.toml` only when that fallback file
-  is already the active config.
+  path.
 
   ```toml
   [[hotbar]]
@@ -2916,6 +2985,19 @@ deferred follow-up.
   model for guardian reviews on your active provider route; when unset,
   Codewhale selects a capable catalog model on that provider route (or falls
   back to the active session model) without crossing providers or accounts.
+  `[auto_review.decision]` (table, optional; user and managed config only)
+  switches the guardian to a System One decision API on its own route. It
+  requires `provider` (`"openrouter"` or `"typesafe"` for a compatible
+  endpoint) and `model`; optional `base_url` overrides the endpoint,
+  `api_key_env` names an environment variable holding its own API key,
+  `min_confidence` (default 0.75) is the answer confidence floor, and
+  `timeout_secs` (default 90, max 300) bounds the single request. The text
+  reviewer stays the default. The review document is sent as `state` with
+  typed `decision`, `risk_level`, `uncertain`, and `outside_request` questions;
+  missing, malformed, abstained, low-confidence, or failed answers fail closed
+  as review failures, and uncertainty or high or critical risk requires manual
+  review. Audit events and receipts then also carry `confidence`, `usage`, and
+  `provider_cost_usd`.
   `auto_review.environment` (array of strings, optional; user and managed config
   only) lists trusted environment context lines (such as trusted remotes,
   accounts, hosts, or buckets) passed in the guardian's `environment` field to
@@ -2949,6 +3031,15 @@ deferred follow-up.
     "trusted git remote: github.com/org/repo",
     "trusted staging API: https://staging.example.internal",
   ]
+
+  # Opt-in decision-model guardian; replaces reviewer_model when present.
+  # [auto_review.decision]
+  # provider = "typesafe"          # openrouter | typesafe (compatible endpoint)
+  # model = "jev-latest"
+  # base_url = "https://api.typesafe.ai/v1"
+  # api_key_env = "AUTO_REVIEW_DECISION_KEY"
+  # min_confidence = 0.75
+  # timeout_secs = 90
 
   [[auto_review.allow]]
   id = "read-only-inspection"
@@ -2999,7 +3090,10 @@ deferred follow-up.
   pinned Codex, Kimi, and DeepSeek source boundaries are linked from
   [Permission Posture](MODES.md#permission-posture). Reviewer outcomes emit
   `tool.auto_review` audit events with `gate = "guardian"` and `reviewer_model`,
-  and transcript receipts show the resolved reviewer model.
+  and transcript receipts show the resolved reviewer model. A decision-model
+  guardian adds `reviewer_kind = "decision"`, `confidence`, `usage`, and
+  `provider_cost_usd` to the audit event and shows its confidence and usage in
+  the receipt.
 
   Auto-review decisions emit `tool.auto_review` audit events with
   `gate = "deterministic"` when tool
@@ -3131,9 +3225,9 @@ deferred follow-up.
 - `[verifier].enabled` (bool, default `false`): enables automatic
   claim-of-done verifier preview once that runtime trigger is active. The
   manual `run_verifiers` tool is still available when this is false.
-- `mcp_config_path` (string, optional): defaults to `~/.codewhale/mcp.json`, with
-  legacy `~/.deepseek/mcp.json` fallback when the Codewhale path is absent.
-  Custom paths must be absolute; a relative value falls back to the user-global
+- `mcp_config_path` (string, optional): defaults to `~/.codewhale/mcp.json`;
+  startup migration moves a legacy `~/.deepseek/mcp.json` into the canonical
+  home. Custom paths must be absolute; a relative value falls back to the user-global
   path so changing the launch directory cannot silently change the MCP pool.
   It is visible in `/config` and can be changed from the TUI. The new path is
   used immediately by `/mcp`; run `/mcp reload` to rebuild the model-visible
@@ -3156,9 +3250,9 @@ deferred follow-up.
   - `[snapshots].enabled` (bool, default `true`)
   - `[snapshots].max_age_days` (int, default `7`)
   - snapshots live under
-    `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git`, with legacy
-    `~/.deepseek/snapshots/...` fallback when only the legacy state exists, and
-    never use the workspace's own `.git` directory
+    `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git` (startup
+    migration moves a legacy `~/.deepseek/snapshots` tree into the canonical
+    root), and never use the workspace's own `.git` directory
 - `context.*` (optional):
   - `[context].project_pack` (bool, default `false`): include a deterministic
     project context pack (a large pretty-printed directory listing) in the
@@ -3189,6 +3283,36 @@ deferred follow-up.
     last-round survival contract still applies on top. The `/compact` receipt
     names the effective budget and whether operator instructions were applied,
     so you can tell the knob took effect.
+  - `[compaction].strategy` (`"legacy"` or `"fold"`, default `"legacy"`,
+    #7206): the replacement history layout. Unknown values warn and resolve
+    to `"legacy"`. Fold is opt-in; with legacy (the default) no compaction
+    behavior changes.
+  - `[compaction].fold_trigger_percent` (int, default `45`, clamped
+    `20`–`70`): share of the effective context window at which a fold is due,
+    provided growth since the last fold also clears
+    `fold_growth_tokens`. Always stays below the unchanged ~80% emergency
+    one-shot path.
+  - `[compaction].fold_growth_tokens` (int, default `50000`, clamped
+    `10000`–`200000`): minimum tokens in the consumed increment before a fold
+    runs. Growth is derived from the transcript, so a failed, cancelled or
+    restarted fold resets automatically without extra state.
+  - `[compaction].recent_workspace_tokens` (int, default `50000`, clamped
+    `10000`–`200000`): verbatim recent workspace budget in the fold layout,
+    covering **all** message types (user, assistant, tool calls and results).
+    The survival contract, pinned anchors and current user instruction remain
+    on top of this budget.
+  - `[compaction].summary_block_budget` (int, default `8`, clamped `2`–`32`):
+    maximum number of append-only summary blocks. When appending one more
+    block would exceed the budget, the pass consolidates through the existing
+    one-shot compactor instead of silently dropping earlier blocks.
+  - `[compaction].self_compact` (bool, default `false`, #6426): exposes the
+    model-invoked `self_compact` tool. Off by default: when false the tool is
+    absent from the model tool catalog and the pinned prompt is unchanged.
+    When enabled, the tool reuses the manual `/compact <focus>` path with an
+    optional short `note` (max 400 characters) tagged as a model handoff note,
+    not a user instruction. One pass per call; redundant calls while a pass is
+    active are rejected. Engine auto-compaction, emergency recovery, the
+    survival contract and the no-growth guard remain the backstop.
 - `retry.*` (optional): HTTP retry settings. The following backoff fields govern
   ordinary transport retries; HTTP 429 uses the independent policy below:
   - `[retry].enabled` (bool, default `true`)
@@ -3365,8 +3489,8 @@ HTTP-request backoff schedule independently of stream-level budgets.
 ### Workspace notes
 
 `/note` manages a simple notes file in the current workspace at
-`.codewhale/notes.md` (legacy `.deepseek/notes.md` is the fallback path when
-no `.codewhale/notes.md` exists yet).
+`.codewhale/notes.md`. An existing legacy `.deepseek/notes.md` is copied there
+once on access; new writes never target `.deepseek`.
 Existing `/note <text>` usage still appends a note.
 The management forms are:
 
@@ -3446,6 +3570,24 @@ max_steps = 0
 # the goal. Each judged call is billed as auxiliary usage.
 complete_judge = false
 blocked_judge = false
+
+# Optional post-verification stage after an upheld complete judge (#6013).
+# Default: false. Stage: bug_hunt (default) | security | custom.
+# Requires after_verify_prompt when stage = "custom".
+after_verify = false
+after_verify_stage = "bug_hunt"
+
+# Optional goal statuses, all off by default (#6013). With them off the
+# update_goal status enum is unchanged.
+needs_input = false   # concrete question + options; hands the goal back
+deferred = false      # recorded milestone summary; goal stays active
+stalled = false       # bounded strategy-switch escalation
+
+# Gate resilience bounds (defaults shown).
+max_judge_attempts = 2     # 1..=4; malformed verdict re-ask
+max_gate_rounds = 5        # 1..=50; judge calls per goal revision
+judge_timeout_seconds = 300 # 1..=3600; backstop per judge call
+stalled_max_cycles = 3     # 1..=10; consecutive stalls before pause
 ```
 
 The effective delay is capped at 86,400 seconds (24 hours); use an automation
@@ -3483,6 +3625,38 @@ goals start with no prior gaps, and approval-gated checks are denied in
 sessions where nobody can answer. The operator
 `POST /v1/threads/{id}/goal/complete|block` routes and `/goal` commands stay
 ungated.
+
+**Gate resilience.** A malformed or contradictory verdict is re-asked once with
+a strict-JSON instruction (bounded by `max_judge_attempts`); prose-wrapped or
+code-fenced JSON is extracted tolerantly. `unverifiable`, transport failures,
+timeouts (`judge_timeout_seconds`) and exhaustion of `max_gate_rounds` never
+count as `passed`: the goal is handed back as a yield so you can decide.
+Cancellation stops the judge without changing goal state, and bounded retry and
+round counters are carried in the goal snapshot.
+
+**Optional post-verification (`after_verify`).** With `complete_judge = true`
+and `after_verify = true`, an upheld completion runs one additional read-only
+`verifier` sub-agent with a stage-specific prompt (`bug_hunt`, `security`, or
+`custom` using `after_verify_prompt`). `clean` completes; `findings` feeds the
+concrete gaps back to the active goal; an unusable verdict fails closed as a
+yield. When `after_verify` is unset or false, completion happens immediately
+after the complete judge upholds the claim.
+
+**Optional statuses.** With `needs_input = true`, `update_goal(status:
+"needs_input", question, options)` requires a concrete question and at least
+two options, records the pending decision in the goal snapshot and advisory
+history, and hands the goal back as a yield (`goal.pause_reason = "yielded"`)
+for your answer. It does not call `request_user_input` mid-Operate: the
+reported loss of mid-Operate questions is still awaiting a QA reproduction, so
+this status uses the existing reliable hand-back path instead. With
+`deferred = true`, `update_goal(status: "deferred", done_summary, next)`
+requires `done_summary`, records a milestone advisory, and keeps the goal
+active. With `stalled = true`, `update_goal(status: "stalled", reason)` records
+a strategy-switch note and keeps the goal active until `stalled_max_cycles`
+consecutive stalls pause it with `NoProgress`; a `deferred` milestone resets
+that counter. This is distinct from the system-computed `not_achieved` gap
+fingerprint pause. All three statuses require their flag; when off, `update_goal`
+rejects them and existing goals remain unchanged.
 
 The delay starts only after a successful turn while an explicitly created goal
 is still active. `/goal pause`, `/goal done`, `/goal blocked`, `/goal clear`,
@@ -3977,17 +4151,18 @@ web_search = true # enables deferred Web; the flag name is retained for config c
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = false # true makes execute_tools eager and removes tool_search; false keeps direct tools + tool_search
 vision_model = false # true routes image analysis to the [vision_model] model (see above)
 extension_host = false # experimental: run reviewed plugins' native code (see EXTENSIONS.md)
 plugin_creator = true # beta, on by default: built-in plugin_manager tool and Creator mode host module
 ```
 
-`code_mode` is on by default: `execute_tools` is advertised from the first
-request in place of `tool_search`, and nested calls go through the same
-permission gate as direct calls
-(see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)). Set
-`code_mode = false` to defer it behind `tool_search` again.
+`code_mode` is off by default: `tool_search` loads deferred MCP, plugin and
+native schemas so they can be called directly with their full results, and
+`execute_tools` stays deferred for batching or programmatic orchestration.
+Set `code_mode = true` to make `execute_tools` eager from the first request;
+its nested calls go through the same permission gate as direct calls
+(see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)).
 
 `extension_host` is experimental and off by default. Turning it on lets reviewed
 plugins run their `native` TypeScript/JavaScript tool and slash-command code in
@@ -4325,8 +4500,12 @@ codewhale supports a policy layering model:
 3. requirements validation (if present)
 
 By default on Unix:
-- managed config: `/etc/deepseek/managed_config.toml`
-- requirements: `/etc/deepseek/requirements.toml`
+- managed config: `/etc/codewhale/managed_config.toml`
+- requirements: `/etc/codewhale/requirements.toml`
+
+On Windows the default directory is `%ProgramData%\Codewhale`. Legacy
+`/etc/deepseek/` files are not read; administrators move them to the canonical
+directory.
 
 Requirements file shape:
 

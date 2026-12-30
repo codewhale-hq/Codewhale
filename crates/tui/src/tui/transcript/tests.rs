@@ -3472,3 +3472,50 @@ fn repaint_action_hints_bails_out_when_previous_row_was_wrapped() {
         "must rebuild when previous entry spanned 2 rows"
     );
 }
+
+#[test]
+fn toggling_external_paths_remasks_cached_inline_diff_rows() {
+    let result = codewhale_engine::tools::spec::ToolResult::success("ok").with_metadata(
+        serde_json::json!({
+            "mutation": {
+                "diff": "--- a//Users/alice/private.rs\n+++ b//Users/alice/private.rs\n@@ -1 +1 @@\n-old\n+new\n",
+                "files": [{ "path": "/Users/alice/private.rs", "outcome": "updated" }],
+                "renames": []
+            }
+        }),
+    );
+    let receipt = crate::tui::history::FileMutationReceipt::from_success(
+        std::path::Path::new("/workspace/project"),
+        &result,
+    )
+    .expect("receipt");
+    let cells = [HistoryCell::Tool(ToolCell::PatchSummary(
+        crate::tui::history::PatchSummaryCell {
+            path: "<external file>".to_string(),
+            summary: String::new(),
+            status: ToolStatus::Success,
+            error: None,
+            receipt: Some(receipt),
+        },
+    ))];
+    let revisions = [1];
+    let folds = HashMap::new();
+    let mut cache = TranscriptViewCache::new();
+
+    let shown = TranscriptRenderOptions {
+        inline_diff_external_paths: true,
+        ..TranscriptRenderOptions::default()
+    };
+    cache.ensure_split(&[&cells], &revisions, 80, shown, &folds, None, None);
+    let visible = plain_lines(&cache).join("\n");
+    assert!(visible.contains("/Users/alice/private.rs"), "{visible}");
+
+    let redacted = TranscriptRenderOptions {
+        inline_diff_external_paths: false,
+        ..TranscriptRenderOptions::default()
+    };
+    cache.ensure_split(&[&cells], &revisions, 80, redacted, &folds, None, None);
+    let visible = plain_lines(&cache).join("\n");
+    assert!(!visible.contains("alice"), "{visible}");
+    assert!(visible.contains("<external file>"), "{visible}");
+}

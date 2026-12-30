@@ -464,6 +464,23 @@ fn an_unreadable_config_keeps_the_gestures_rather_than_withdrawing_them() {
     assert!(mcp_row_is_mutable(None, "anything"));
 }
 
+fn app_with_local_computer_use(root: &std::path::Path) -> App {
+    let plugin_dir = root.join("plugins/computer-use");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        root.join("plugins"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(
+        plugin_dir.join("plugin.json"),
+        r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
+    )
+    .unwrap();
+    fixture_app(root)
+}
+
 /// The founder's report, as a test: `computer-use` is installed disabled and
 /// never reviewed, and the panel said `disabled` while offering no way
 /// to enable it — "computer use is disabled but i can't enable it. tf?".
@@ -473,26 +490,7 @@ fn an_installed_bundle_says_what_it_needs_and_carries_a_switch() {
     let _env = crate::test_support::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-    let plugin_dir = root.path().join("plugins/computer-use");
-    std::fs::create_dir_all(&plugin_dir).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        root.path().join("plugins"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
-        )
-        .unwrap();
-    let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-        .registry_for_workspace(root.path());
-    let app = App::new_with_plugin_registry(
-        crate::tui::test_support::test_tui_options(root.path()),
-        &codewhale_runtime::config::Config::default(),
-        registry,
-    );
+    let app = app_with_local_computer_use(root.path());
     let plugin = app.plugin_registry.get("computer-use").unwrap();
     assert!(!plugin.enabled && !plugin.trusted(), "fixture precondition");
 
@@ -541,33 +539,17 @@ fn space_runs_the_selected_rows_switch() {
     let _env = crate::test_support::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-    let plugin_dir = root.path().join("plugins/computer-use");
-    std::fs::create_dir_all(&plugin_dir).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        root.path().join("plugins"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
-        )
-        .unwrap();
-    let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-        .registry_for_workspace(root.path());
-    let app = App::new_with_plugin_registry(
-        crate::tui::test_support::test_tui_options(root.path()),
-        &codewhale_runtime::config::Config::default(),
-        registry,
-    );
+    let app = app_with_local_computer_use(root.path());
     let mut view = ExtensionsView::new(&app, ExtensionsTab::Plugins);
-    assert_eq!(
-        view.selected_item().map(|item| item.label.as_str()),
-        Some("agent-teams"),
-        "the Plugins tab lists the bundled Agent Teams plugin first"
-    );
-    for _ in 0..4 {
+    let occupied = view.selected_item().unwrap();
+    assert_eq!(occupied.id, computer_use::PRODUCT_ID);
+    assert!(matches!(
+        occupied.action,
+        Some(ExtensionAction::Status { .. })
+    ));
+    assert!(occupied.toggle.is_none() && occupied.update.is_none());
+    assert!(occupied.description.contains("Another plugin"));
+    for _ in 0..view.visible_entries().len() {
         if view.selected_item().map(|item| item.label.as_str()) == Some("computer-use") {
             break;
         }
@@ -594,26 +576,7 @@ fn marketplace_installed_bundle_uses_local_metadata_and_review_action() {
     let _env = crate::test_support::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
-    let plugin_dir = root.path().join("plugins/computer-use");
-    std::fs::create_dir_all(&plugin_dir).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(
-        root.path().join("plugins"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/plugin.json","name":"computer-use","version":"1.0.0","description":"Locally installed fixture"}"#,
-        )
-        .unwrap();
-    let registry = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
-        .registry_for_workspace(root.path());
-    let app = App::new_with_plugin_registry(
-        crate::tui::test_support::test_tui_options(root.path()),
-        &codewhale_runtime::config::Config::default(),
-        registry,
-    );
+    let app = app_with_local_computer_use(root.path());
     let model = marketplace_model(&app, Locale::En);
     let group = model
         .groups
@@ -814,6 +777,7 @@ fn mcp_row(name: &str, state: &str, detail: &str, action: ExtensionAction) -> Ex
         detail: detail.into(),
         action: Some(action),
         toggle: None,
+        update: None,
         remove: None,
     }
 }
@@ -935,6 +899,7 @@ fn item_with_action(action: ExtensionAction) -> ExtensionItem {
         detail: "detail".into(),
         action: Some(action),
         toggle: None,
+        update: None,
         remove: None,
     }
 }
@@ -1717,7 +1682,7 @@ fn a_marketplace_row_that_cannot_be_installed_says_why() {
 }
 
 #[test]
-fn installed_starts_with_what_you_have_then_a_few_things_to_add() {
+fn installed_pins_computer_use_ahead_of_installed_plugins_and_suggestions() {
     let _env = crate::test_support::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
@@ -1745,7 +1710,7 @@ fn installed_starts_with_what_you_have_then_a_few_things_to_add() {
         .iter()
         .map(|group| group.id.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(ids, ["builtin", "recommended", "browse"]);
+    assert_eq!(ids, ["codewhale", "builtin", "recommended", "browse"]);
 
     let shown = commands(&app);
     assert!(shown.len() <= 3, "{shown:?}");
@@ -1755,13 +1720,45 @@ fn installed_starts_with_what_you_have_then_a_few_things_to_add() {
     ] {
         assert!(shown.iter().any(|shown| shown == command), "{shown:?}");
     }
+    assert!(!shown.iter().any(|command| command.contains("computer-use")));
+    let switch = &snapshot.tab(ExtensionsTab::Plugins).groups[0].items[0];
     assert_eq!(
-        shown
-            .iter()
-            .any(|shown| shown == "/plugin marketplace preview codewhale computer-use"),
-        cfg!(any(target_os = "macos", target_os = "windows")),
-        "{shown:?}"
+        switch,
+        &snapshot.tab(ExtensionsTab::Marketplace).groups[0].items[0]
     );
+    assert_eq!(switch.label, "Computer Use");
+    assert!(switch.state.starts_with("[Off]"));
+    assert!(switch.update.is_none());
+    let supported = codewhale_plugins::install::computer_use::SWITCH_SUPPORTED;
+    assert_eq!(
+        switch.action.as_ref().and_then(ExtensionAction::command),
+        supported.then_some("/plugin computer-use on")
+    );
+    assert_eq!(
+        snapshot
+            .tab(ExtensionsTab::Plugins)
+            .groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .filter(|item| item.label == "Computer Use")
+            .count(),
+        1
+    );
+    let pinned = snapshot
+        .tab(ExtensionsTab::Marketplace)
+        .groups
+        .iter()
+        .find(|group| group.id == "codewhale")
+        .unwrap()
+        .items
+        .iter()
+        .find(|item| item.id == "codewhale:computer-use")
+        .unwrap();
+    assert_eq!(
+        pinned.action.as_ref().and_then(ExtensionAction::command),
+        supported.then_some("/plugin marketplace preview codewhale computer-use")
+    );
+    assert!(!root.path().join("plugins/computer-use").exists());
 
     app.plugin_cta.dismissed.insert("playwright".into());
     std::fs::write(
@@ -1846,4 +1843,171 @@ fn plugin_tabs_render_in_every_pack_at_narrow_widths() {
             }
         }
     }
+}
+
+#[test]
+fn computer_use_switch_keeps_access_review_updates_and_disable_separate() {
+    use crate::tui::views::ExtensionMenuVerb;
+    use codewhale_plugins::types::PluginTrustStatus;
+    use computer_use::Source;
+
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let app = app_with_local_computer_use(root.path());
+    let mut plugin = app.plugin_registry.get("computer-use").unwrap().clone();
+    let switch = |plugin: &codewhale_plugins::types::LoadedPlugin, supported| {
+        computer_use::row(
+            Locale::En,
+            Some(plugin),
+            Some(Source::Marketplace("0.17.6".into())),
+            supported,
+        )
+    };
+    let assert_command = |action: ViewAction, expected: &str| {
+        let ViewAction::Emit(ViewEvent::ExecutePanelCommand {
+            command,
+            pager_title: None,
+        }) = action
+        else {
+            panic!("expected in-place {expected}, got {action:?}");
+        };
+        assert_eq!(command, expected);
+    };
+    let mut view = ExtensionsView::new(&app, ExtensionsTab::Plugins);
+    let plugins = ExtensionsTab::Plugins.index();
+    view.snapshot.tabs[plugins].groups[0].items[0] = switch(&plugin, true);
+    assert_eq!(view.selected_item().unwrap().state, "[Off] · needs review");
+    for code in [KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('e')] {
+        assert_command(
+            view.handle_key(KeyEvent::new(code, KeyModifiers::NONE)),
+            "/plugin computer-use on",
+        );
+    }
+    plugin.trust_status = PluginTrustStatus::Trusted;
+    let disabled = switch(&plugin, true);
+    assert_eq!(disabled.state, "[Off]");
+    assert_eq!(
+        disabled.toggle.as_ref().and_then(ExtensionAction::command),
+        Some("/plugin computer-use on")
+    );
+    plugin.enabled = true;
+    plugin.inventory.skills = 1;
+    plugin.applicable = true;
+    plugin.staged_root = None;
+    let inactive = switch(&plugin, true);
+    assert_eq!(inactive.state, "[On] · Not active");
+    assert_eq!(
+        inactive.toggle.as_ref().and_then(ExtensionAction::command),
+        Some("/plugin computer-use off")
+    );
+    plugin.staged_root = Some(plugin.canonical_root.clone());
+    assert!(plugin.active());
+    view.snapshot.tabs[plugins].groups[0].items[0] = switch(&plugin, true);
+    let screen = view.render_text_for_test(100, 24);
+    assert!(screen.contains("Computer Use [On]"), "{screen}");
+    assert!(screen.contains("u check for updates"), "{screen}");
+    assert_command(
+        view.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE)),
+        "/plugin computer-use update",
+    );
+    let hit = view
+        .hits
+        .borrow()
+        .rows
+        .iter()
+        .find(|(_, row)| *row == view.selected[plugins])
+        .unwrap()
+        .0;
+    let click = |button| MouseEvent {
+        kind: MouseEventKind::Down(button),
+        column: hit.x + 1,
+        row: hit.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_command(
+        view.handle_mouse(click(MouseButton::Left)),
+        "/plugin computer-use off",
+    );
+    let ViewAction::Emit(ViewEvent::OpenContextMenu { entries, .. }) =
+        view.handle_mouse(click(MouseButton::Right))
+    else {
+        panic!("missing computer use menu");
+    };
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Disable", "Open details", "Check for updates"]
+    );
+    assert_command(
+        view.run_menu_verb(computer_use::PRODUCT_ID, ExtensionMenuVerb::Update)
+            .unwrap(),
+        "/plugin computer-use update",
+    );
+    let companion = computer_use::row(
+        Locale::En,
+        Some(&plugin),
+        Some(Source::Companion("0.17.11".into())),
+        true,
+    );
+    assert!(
+        companion
+            .detail
+            .contains("Codewhale Computer Use.app · v0.17.11")
+    );
+    assert!(companion.update.is_none());
+    view.snapshot.tabs[plugins].groups[0].items[0] = companion;
+    assert!(matches!(
+        view.run_menu_verb(computer_use::PRODUCT_ID, ExtensionMenuVerb::Update),
+        Some(ViewAction::None)
+    ));
+    assert_command(view.toggle_selected(), "/plugin computer-use off");
+    let other_platform = switch(&plugin, false);
+    assert!(other_platform.update.is_none());
+    assert_eq!(
+        other_platform
+            .toggle
+            .as_ref()
+            .and_then(ExtensionAction::command),
+        Some("/plugin computer-use off")
+    );
+}
+
+#[test]
+fn computer_use_stays_off_until_requested_even_with_an_unreadable_connector_config() {
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let mut app = fixture_app(root.path());
+    app.plugin_cta.dismissed.insert("computer-use".into());
+    std::fs::write(&app.mcp_config_path, "{").unwrap();
+    for tab in [ExtensionsTab::Plugins, ExtensionsTab::Marketplace] {
+        let view = ExtensionsView::new(&app, tab);
+        let item = view.selected_item().unwrap();
+        assert_eq!(item.id, computer_use::PRODUCT_ID);
+        assert!(
+            view.render_text_for_test(40, 12)
+                .contains("Computer Use [Off]")
+        );
+        assert_eq!(
+            item,
+            &computer_use::row(
+                Locale::En,
+                None,
+                None,
+                codewhale_plugins::install::computer_use::SWITCH_SUPPORTED
+            )
+        );
+    }
+    let option = computer_use::row(Locale::En, None, None, true);
+    assert_eq!(
+        option.toggle.as_ref().and_then(ExtensionAction::command),
+        Some("/plugin computer-use on")
+    );
+    assert!(option.detail.contains("review its access"));
+    let unsupported = computer_use::row(Locale::En, None, None, false);
+    assert!(unsupported.toggle.is_none() && unsupported.update.is_none());
+    assert!(!root.path().join("plugins/computer-use").exists());
 }

@@ -112,7 +112,11 @@ pub(super) fn describe(
 
 pub(super) fn missing(query: &str, mode: Option<AppMode>) -> &'static str {
     let lower = query.to_ascii_lowercase();
-    if mode == Some(AppMode::Plan)
+    if crate::mcp::names::computer_use_search(query, false)
+        || crate::mcp::names::computer_use_search(query, true)
+    {
+        "No new Computer Use tools are available. Use an active schema if present. If /mcp shows Computer Use connecting, retry after it connects. Otherwise check /plugin, /mcp and the current permissions."
+    } else if mode == Some(AppMode::Plan)
         && [
             "command",
             "shell",
