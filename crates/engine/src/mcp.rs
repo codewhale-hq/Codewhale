@@ -6726,11 +6726,8 @@ impl McpPool {
             .filter(|(name, server)| server.is_enabled() && self.server_allowed(name))
             .filter(|(name, _)| {
                 let server_lower = name.to_ascii_lowercase();
-                let prefix = format!("mcp_{server_lower}_");
-                let exact = format!("mcp_{server_lower}");
-                exact_prefixes
-                    .iter()
-                    .any(|rule| rule == &exact || rule.starts_with(&prefix))
+                tool_selection_covers_server(&exact_prefixes, &server_lower)
+                    || exact_prefixes.contains(&format!("mcp_{server_lower}"))
             })
             .map(|(name, _)| name.clone())
             .collect();
