@@ -1875,3 +1875,134 @@ test("the running bridge answers a repeated image message once", async (t) => {
   await replied(/^Codewhale phone bridge commands/);
   assert.equal(stub.state.replies.filter(({ text }) => text.startsWith("Only text messages")).length, 1);
 });
+
+test("reattach still streams and clears activeTurnId when the reattach notice fails", async (t) => {
+  const seenRequests = [];
+  const runtime = await withRuntime(t, async (req, res) => {
+    seenRequests.push(`${req.method} ${req.url}`);
+    res.setHeader("connection", "close");
+    if (req.url === "/v1/threads/thr-1") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "thr-1",
+        latest_seq: 1,
+        turns: [{ id: "turn-1", status: "in_progress" }]
+      }));
+      return;
+    }
+    if (req.url === "/v1/threads/thr-1/events?since_seq=1") {
+      res.setHeader("content-type", "text/event-stream");
+      const events = [
+        { seq: 2, thread_id: "thr-1", turn_id: "turn-1", event: "item.delta", payload: { kind: "agent_message", delta: "recovered reply" } },
+        { seq: 3, thread_id: "thr-1", turn_id: "turn-1", event: "turn.completed", payload: { turn: { status: "completed" } } }
+      ];
+      res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-1");
+    await s.setChat("oc_chat", {
+      threadId: "thr-1",
+      activeTurnId: "turn-1",
+      activeReplyToMessageId: "om_1",
+      lastSeq: 1,
+      responseText: "",
+      authorizedIdentity: makeIdentity("oc_chat", "om_1")
+    });
+  });
+
+  const sent = [];
+  const activeTurnTasks = new Map();
+  const { reattachActiveTurns } = loadFunctions(["reattachActiveTurns", "streamTurnEvents"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    authHeaders: runtime.authHeaders,
+    config: {
+      runtimeUrl: runtime.runtimeUrl,
+      allowlist: ["oc_chat"],
+      allowGroups: false,
+      allowUnlisted: false,
+      maxReplyChars: 3500,
+      turnTimeoutMs: 5000
+    },
+    sendText: async (chatId, text, options) => {
+      if (text.startsWith("Bridge restarted. Reattaching")) {
+        throw new Error("feishu rate limit");
+      }
+      sent.push({ chatId, text, options });
+    }
+  });
+
+  await reattachActiveTurns();
+
+  assert.ok(seenRequests.includes("GET /v1/threads/thr-1/events?since_seq=1"));
+  assert.ok(sent.some((msg) => msg.chatId === "oc_chat" && msg.text === "recovered reply" && msg.options.replyToMessageId === "om_1"));
+  assert.equal((await store.getChat("oc_chat")).activeTurnId, null);
+  assert.equal(activeTurnTasks.size, 0);
+});
+
+test("reattach still clears stale activeTurnId when the missing-turn notice fails", async (t) => {
+  const runtime = await withRuntime(t, async (req, res) => {
+    res.setHeader("connection", "close");
+    if (req.url === "/v1/threads/thr-missing") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        id: "thr-missing",
+        latest_seq: 9,
+        turns: []
+      }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const { store } = await withStore(t, async (s) => {
+    await s.recordThreadOwner("oc_chat", "thr-missing");
+    await s.setChat("oc_chat", {
+      threadId: "thr-missing",
+      activeTurnId: "turn-gone",
+      activeReplyToMessageId: "om_gone",
+      lastSeq: 3,
+      responseText: "partial",
+      authorizedIdentity: makeIdentity("oc_chat", "om_gone")
+    });
+  });
+
+  const activeTurnTasks = new Map();
+  const { reattachActiveTurns } = loadFunctions(["reattachActiveTurns", "streamTurnEvents"], {
+    ...bridgeCore,
+    ...feishuLib,
+    threadStore: store,
+    activeTurnTasks,
+    runtimeJson: runtime.runtimeJson,
+    authHeaders: runtime.authHeaders,
+    config: {
+      runtimeUrl: runtime.runtimeUrl,
+      allowlist: ["oc_chat"],
+      allowGroups: false,
+      allowUnlisted: false,
+      maxReplyChars: 3500,
+      turnTimeoutMs: 5000
+    },
+    sendText: async () => {
+      throw new Error("feishu unavailable");
+    }
+  });
+
+  await reattachActiveTurns();
+
+  const chat = await store.getChat("oc_chat");
+  assert.equal(chat.activeTurnId, null);
+  assert.equal(chat.activeReplyToMessageId, null);
+  assert.equal(chat.lastSeq, 9);
+  assert.equal(chat.responseText, "");
+  assert.equal(activeTurnTasks.size, 0);
+});
