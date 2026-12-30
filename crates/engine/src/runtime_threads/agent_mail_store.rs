@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use codewhale_protocol::agent_mail::{
-    AgentMailAddress, AgentMailEnvelope, AgentMailMessageId, MissionMailEvent,
+    AgentMailAddress, AgentMailEnvelope, AgentMailMessageId, AgentMailStatus, MissionMailEvent,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::fs;
@@ -172,11 +172,70 @@ impl AgentMailStore {
         mail: &AgentMailEnvelope,
         mission_scope: Option<&str>,
     ) -> Result<()> {
-        let connection = self
+        let mut connection = self
             .connect(true)?
             .context("Agent Mail database unavailable")?;
-        Self::write(&connection, mail, mission_scope)?;
+        if let Some(scope) = mission_scope
+            && (mail.reply_expires_at.is_some() || mail.in_reply_to.is_some())
+        {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            Self::validate_review_reply(&transaction, mail, scope)?;
+            Self::write(&transaction, mail, mission_scope)?;
+            transaction.commit()?;
+        } else {
+            Self::write(&connection, mail, mission_scope)?;
+        }
         self.mission_updates.notify_waiters();
+        Ok(())
+    }
+
+    fn validate_review_reply(
+        connection: &Connection,
+        mail: &AgentMailEnvelope,
+        scope: &str,
+    ) -> Result<()> {
+        let now = chrono::Utc::now();
+        if let Some(expires_at) = mail.reply_expires_at {
+            anyhow::ensure!(expires_at > now, "Agent Mail reply deadline has passed");
+        }
+        let Some(request_id) = &mail.in_reply_to else {
+            return Ok(());
+        };
+        let raw: Option<String> = connection
+            .query_row(
+                "SELECT envelope FROM mail WHERE id = ?1 AND mission_scope = ?2",
+                params![request_id.as_str(), scope],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let request = raw
+            .map(|raw| decode(&raw))
+            .transpose()?
+            .context("Agent Mail ownership denied: review request is outside this mission")?;
+        anyhow::ensure!(
+            request.source == mail.destination && request.destination == mail.source,
+            "Agent Mail ownership denied: review reply must reverse the request participants"
+        );
+        anyhow::ensure!(
+            request
+                .reply_expires_at
+                .is_some_and(|deadline| deadline > now)
+                && request.status != AgentMailStatus::Canceled
+                && !(request.status == AgentMailStatus::Failed
+                    && request
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| !failure.retryable)),
+            "Agent Mail review request is closed or expired"
+        );
+        let answered: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mail WHERE mission_scope = ?1
+             AND json_extract(envelope, '$.in_reply_to') = ?2)",
+            params![scope, request_id.as_str()],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(!answered, "Agent Mail review request already has a reply");
         Ok(())
     }
 
@@ -416,6 +475,8 @@ mod tests {
             evidence: Vec::new(),
             delivery_mode: AgentMailDeliveryMode::QueueOnly,
             trigger_turn: false,
+            reply_expires_at: None,
+            in_reply_to: None,
             hop_count: 0,
             status: AgentMailStatus::Queued,
             created_at: Utc::now(),
