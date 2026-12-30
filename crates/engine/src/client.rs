@@ -161,6 +161,14 @@ tokio::task_local! {
     pub(crate) static OPENCODE_CONVERSATION: String;
 }
 
+fn is_command_code_route(identity_key: &str, base_url: &str) -> bool {
+    identity_key.trim().to_ascii_lowercase().replace('_', "-") == "command-code"
+        || reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.commandcode.ai"))
+}
+
 pub(crate) fn opencode_conversation_key(session: &str, child: Option<&str>) -> String {
     let key = serde_json::to_vec(&(session, child)).expect("strings serialize to JSON");
     codewhale_runtime::hashing::sha256_hex(key)
@@ -1992,17 +2000,8 @@ impl CodewhaleClient {
         if let Some(session) = &automatic_opencode_session {
             http_headers.insert("x-opencode-session".to_owned(), session.clone());
         }
-        let is_command_code_route = admitted_identity
-            .key
-            .as_str()
-            .trim()
-            .to_ascii_lowercase()
-            .replace('_', "-")
-            == "command-code"
-            || reqwest::Url::parse(&base_url)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .is_some_and(|host| host.eq_ignore_ascii_case("api.commandcode.ai"));
+        let is_command_code_route =
+            is_command_code_route(admitted_identity.key.as_str(), &base_url);
         let automatic_command_code_session = (is_command_code_route
             && !http_headers.iter().any(|(name, value)| {
                 name.trim().eq_ignore_ascii_case("commandcode-session-id")
@@ -2645,6 +2644,13 @@ impl CodewhaleClient {
                 .clone()
                 .map(|connection| (connection, candidate.endpoint().endpoint_key.clone()));
             rebound.default_model = candidate.wire_model_id().as_str().to_string();
+            if rebound.automatic_command_code_session.is_some()
+                && self.automatic_command_code_session.is_some()
+            {
+                rebound
+                    .automatic_command_code_session
+                    .clone_from(&self.automatic_command_code_session);
+            }
             rebound.route_limits = candidate_limits;
             rebound.context_window = context_window;
             rebound.route_facts = rebound.catalog_facts_for_model(&rebound.default_model);
@@ -9157,3 +9163,6 @@ mod deepseek_output_ceiling_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod command_code_route_tests;
