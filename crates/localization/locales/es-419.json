@@ -3269,6 +3269,7 @@
   "CmdViewDescription": "Abrir la vista de agentes: todas las conversaciones y los workers de Fleet lado a lado",
   "ConfigLabelAgentViewOnStart": "Abrir la vista de agentes al iniciar",
   "ConfigHintAgentViewOnStart": "iniciar en la vista de agentes en lugar de una sola conversación",
+  "StreamUnknownOutcomeRetriesOff": "Unknown-outcome retries are off: the provider may have already received this request, so it is not re-sent by default. Set stream.unknown_outcome_retries to 1-3 (codewhale config set stream.unknown_outcome_retries 1) to re-send such a request automatically.",
   "HelpGroupCapabilities": "Qué puede hacer Codewhale",
   "HelpGroupExamples": "Ejemplos para probar",
   "CapabilityPermissions": "Elegir cuándo pregunta Codewhale",

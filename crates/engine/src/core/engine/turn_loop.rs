@@ -66,6 +66,7 @@ struct TurnLoopProgress {
     stream_open_timeout_retry_budget: StreamRetryBudget,
     stream_unknown_outcome_retry_budget: StreamRetryBudget,
     stream_server_error_retry_budget: StreamRetryBudget,
+    stream_partial_output_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
@@ -203,6 +204,7 @@ struct StreamOutcome {
     first_visible_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    deferred_partial_error: Option<ErrorEnvelope>,
     deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
 
@@ -1905,45 +1907,8 @@ impl Engine {
         // catalog; the policy only carries the declared limit, and `None`
         // (no declared budget) leaves the gate below inert.
         let tool_call_budget = ToolCallBudget::new(tool_policy.max_tool_calls);
-        let goal_continuations_this_turn = 0u32;
-        // Turn-scoped empty REPL guard (NOTE-turn-loop-wrongness §2): persists
-        // across model steps so 3 consecutive empty blocks end the turn, not
-        // just 3 blocks inside one message.
-        let consecutive_empty_repl_rounds: u32 = 0;
-        // Turn-scoped budget for reasoning-only recovery. Some reasoning models
-        // (and OpenAI-shim routes) close a turn after emitting only hidden
-        // reasoning — a protocol-complete but answerless response that reaches
-        // the failure tail with `stream_errors == 0`. A clean stop there
-        // permits a bounded answer-recovery request before surfacing
-        // a hard failure. Each retry may incur provider usage and cost.
-        let reasoning_only_reprompts: u32 = 0;
-        // Turn-scoped budget for a clean terminal stop that carried nothing at
-        // all — no text, no reasoning, no tool call (#6310). Same shape as the
-        // reasoning-only recovery: see `plan_empty_stop_retry`.
-        let empty_stop_retries: u32 = 0;
-        // Nudge for the *next* request only. A reasoning-only reply persists
-        // nothing (a bare Thinking block is not sendable), so the first retry
-        // is an exact cached-prefix re-request. If that comes back answerless
-        // too, an identical third attempt would only reproduce it, so the
-        // retry after that carries a nudge — attached to one outbound request
-        // and dropped, never added to the session. Writing it to the session
-        // would put a message the user never sent into the transcript, the
-        // exports, and every later turn's context. It is still model-visible,
-        // so the request that carries it also emits a durable internal
-        // status receipt with its exact text (C02-04, "model-visible means
-        // logged"): the runtime event log can reconstruct the request.
-        let reasoning_only_nudge: Option<String> = None;
-        let stream_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.max_resumes);
-        let stream_open_timeout_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.open_retries);
-        let stream_unknown_outcome_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.unknown_outcome_retries);
-        let stream_server_error_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.server_error_retries);
-        // The user hears about images the route cannot see once per turn,
-        // not once per step and not for images replayed from history.
-        let image_omission_notified = false;
+        let limits = &self.config.stream_retry_limits;
+        let budget = StreamRetryBudget::with_limit;
         let mut progress = TurnLoopProgress {
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
@@ -1960,16 +1925,17 @@ impl Engine {
             fleet_denial_guard,
             tool_call_budget,
             todo_reminder: Default::default(),
-            goal_continuations_this_turn,
-            consecutive_empty_repl_rounds,
-            reasoning_only_reprompts,
-            empty_stop_retries,
-            reasoning_only_nudge,
-            stream_retry_budget,
-            stream_open_timeout_retry_budget,
-            stream_unknown_outcome_retry_budget,
-            stream_server_error_retry_budget,
-            image_omission_notified,
+            goal_continuations_this_turn: 0,
+            consecutive_empty_repl_rounds: 0,
+            reasoning_only_reprompts: 0,
+            empty_stop_retries: 0,
+            reasoning_only_nudge: None,
+            stream_retry_budget: budget(limits.max_resumes),
+            stream_open_timeout_retry_budget: budget(limits.open_retries),
+            stream_unknown_outcome_retry_budget: budget(limits.unknown_outcome_retries),
+            stream_server_error_retry_budget: budget(limits.server_error_retries),
+            stream_partial_output_retry_budget: budget(limits.partial_output_retries),
+            image_omission_notified: false,
             child_request_retries: Default::default(),
         };
         loop {
@@ -6607,6 +6573,7 @@ impl Engine {
     ) -> StreamOutcome {
         let mut stream = stream;
         let mut stream_error: Option<String> = None;
+        let mut deferred_partial_error = None;
         let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
         let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
@@ -6800,9 +6767,7 @@ impl Engine {
                 Err(e) => {
                     stream_errors = stream_errors.saturating_add(1);
                     let message = self.decorate_auth_error_message(e.to_string());
-                    let unknown_outcome_reason = (!any_content_received
-                        && stop_reason.is_none()
-                        && !provider_response_complete)
+                    let transport_drop = (stop_reason.is_none() && !provider_response_complete)
                         .then(|| {
                             super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
                         })
@@ -6820,8 +6785,20 @@ impl Engine {
                     stream_error.get_or_insert(user_message);
                     let mut envelope = envelope;
                     envelope.recoverable = false;
-                    if let Some(reason) = unknown_outcome_reason {
+                    if let Some(reason) = transport_drop.filter(|_| !any_content_received) {
                         deferred_unknown_outcome_error = Some((envelope, reason));
+                    } else if transport_drop.is_some()
+                        && stream_errors == 1
+                        && !current_text_visible.trim().is_empty()
+                        && tool_uses.is_empty()
+                        && server_blocks.is_empty()
+                        && refusal_text.is_empty()
+                        && self.rlm_host.is_none()
+                        && self.child_host.is_none()
+                        && !tool_parser::has_tool_call_markers(&current_text_raw)
+                        && !contains_fake_tool_wrapper(&current_text_raw)
+                    {
+                        deferred_partial_error = Some(envelope);
                     } else {
                         let _ = self.send_stream_event(Event::error(envelope)).await;
                     }
@@ -6850,6 +6827,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -6871,6 +6849,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -7473,6 +7452,7 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             stream_error,
+            deferred_partial_error,
             deferred_unknown_outcome_error,
         }
     }
