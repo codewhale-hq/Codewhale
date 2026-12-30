@@ -172,6 +172,24 @@ impl TaskExecutor for EngineTaskExecutor {
     }
 }
 
+fn belongs_to_task_turn(event: &RuntimeEventRecord, thread_id: &str, turn_id: &str) -> bool {
+    if event.thread_id != thread_id {
+        return false;
+    }
+    let nested = event
+        .payload
+        .pointer("/turn/id")
+        .or_else(|| event.payload.pointer("/item/turn_id"))
+        .and_then(Value::as_str);
+    if nested.is_some_and(|id| id != turn_id) {
+        return false;
+    }
+    match event.turn_id.as_deref().or(nested) {
+        Some(id) => id == turn_id,
+        None => event.event == RUNTIME_STORE_FAILURE_EVENT,
+    }
+}
+
 pub(super) async fn drive_engine_turn(
     runtime_threads: &RuntimeThreadManager,
     thread_id: &str,
@@ -215,14 +233,7 @@ pub(super) async fn drive_engine_turn(
         let more_pending = batch.len() >= EVENT_CURSOR_BATCH;
         let mut forward_aborted = false;
         for event in batch {
-            if event.thread_id != thread_id {
-                continue;
-            }
-            if event
-                .turn_id
-                .as_deref()
-                .is_some_and(|event_turn| event_turn != turn_id)
-            {
+            if !belongs_to_task_turn(&event, thread_id, turn_id) {
                 continue;
             }
             match event.event.as_str() {
@@ -456,18 +467,11 @@ pub(super) async fn reconcile_terminal_turn(
         else {
             break;
         };
+        let more_pending = batch.len() >= EVENT_CURSOR_BATCH && next_cursor > cursor;
         cursor = next_cursor;
-        let more_pending = batch.len() >= EVENT_CURSOR_BATCH;
         let mut found: Option<(RuntimeTurnStatus, Option<String>)> = None;
         for event in batch {
-            if event.thread_id != thread_id {
-                continue;
-            }
-            if event
-                .turn_id
-                .as_deref()
-                .is_some_and(|event_turn| event_turn != turn_id)
-            {
+            if !belongs_to_task_turn(&event, thread_id, turn_id) {
                 continue;
             }
             update_runtime_task_output(&event, text_sink);
@@ -936,5 +940,34 @@ async fn ingest_runtime_event_bounded(
             (parse_terminal_runtime_event(event), forwarded)
         }
         _ => (parse_terminal_runtime_event(event), forwarded),
+    }
+}
+
+#[cfg(test)]
+mod task_turn_filter_tests {
+    use super::*;
+
+    #[test]
+    fn unscoped_or_conflicting_completions_cannot_settle_a_different_turn() {
+        let mut event = RuntimeEventRecord {
+            schema_version: 1,
+            seq: 1,
+            timestamp: Utc::now(),
+            thread_id: "thread".into(),
+            turn_id: None,
+            item_id: None,
+            event: "turn.completed".into(),
+            payload: json!({}),
+        };
+        assert!(!belongs_to_task_turn(&event, "thread", "current"));
+        event.payload = json!({"turn": {"id": "earlier"}});
+        event.turn_id = Some("current".into());
+        assert!(!belongs_to_task_turn(&event, "thread", "current"));
+        event.turn_id = None;
+        assert!(belongs_to_task_turn(&event, "thread", "earlier"));
+        assert!(!belongs_to_task_turn(&event, "other", "earlier"));
+        event.event = RUNTIME_STORE_FAILURE_EVENT.into();
+        event.payload = json!({"terminal": true});
+        assert!(belongs_to_task_turn(&event, "thread", "current"));
     }
 }
