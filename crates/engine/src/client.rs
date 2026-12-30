@@ -2644,13 +2644,6 @@ impl CodewhaleClient {
                 .clone()
                 .map(|connection| (connection, candidate.endpoint().endpoint_key.clone()));
             rebound.default_model = candidate.wire_model_id().as_str().to_string();
-            if rebound.automatic_command_code_session.is_some()
-                && self.automatic_command_code_session.is_some()
-            {
-                rebound
-                    .automatic_command_code_session
-                    .clone_from(&self.automatic_command_code_session);
-            }
             rebound.route_limits = candidate_limits;
             rebound.context_window = context_window;
             rebound.route_facts = rebound.catalog_facts_for_model(&rebound.default_model);
@@ -2671,6 +2664,13 @@ impl CodewhaleClient {
             rebound
                 .automatic_opencode_session
                 .clone_from(&self.automatic_opencode_session);
+        }
+        if rebound.automatic_command_code_session.is_some()
+            && self.automatic_command_code_session.is_some()
+        {
+            rebound
+                .automatic_command_code_session
+                .clone_from(&self.automatic_command_code_session);
         }
         rebound.route_limits = candidate_limits;
         rebound.context_window = context_window;
