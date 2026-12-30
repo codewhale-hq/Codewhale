@@ -3550,7 +3550,6 @@ impl Engine {
     /// is already emitted, so the UI is unblocked and the user can type /
     /// select / paste immediately (#234). The git work proceeds on the
     /// blocking pool, and the reservation is released once it is done.
-    /// The same task then runs the snapshot gc a count prune deferred.
     fn post_turn_snapshot_after_complete(
         &self,
         task: &'static str,
