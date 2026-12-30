@@ -631,6 +631,21 @@ pub(crate) fn terminal_pause_has_live_owner(app: &App) -> bool {
     })
 }
 
+pub(crate) fn session_picker_poll_timeout(
+    stack: &mut crate::tui::views::ViewStack,
+    timeout: Duration,
+) -> Duration {
+    let timeout = if stack
+        .top_session_picker()
+        .is_some_and(|picker| picker.has_pending_load())
+    {
+        timeout.min(Duration::from_millis(16))
+    } else {
+        timeout
+    };
+    clamp_event_poll_timeout(timeout)
+}
+
 pub(crate) fn active_poll_ms(app: &App) -> u64 {
     if app.low_motion {
         96

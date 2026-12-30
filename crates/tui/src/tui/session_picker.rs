@@ -188,6 +188,10 @@ impl SessionPickerView {
         }
     }
 
+    pub(crate) fn has_pending_load(&self) -> bool {
+        self.pending_list.is_some() || self.pending_preview.is_some()
+    }
+
     /// Apply the store listing once it lands. Returns whether the view changed.
     fn poll_session_list(&mut self) -> bool {
         let Some(pending) = self.pending_list.as_ref() else {
@@ -3686,6 +3690,11 @@ mod tests {
 
         let mut stack = crate::tui::views::ViewStack::new();
         stack.push(view);
+        let idle_timeout = std::time::Duration::from_millis(120);
+        assert_eq!(
+            crate::tui::ui::session_picker_poll_timeout(&mut stack, idle_timeout),
+            std::time::Duration::from_millis(16)
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut redraws = 0;
         loop {
@@ -3702,6 +3711,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(redraws, 1);
+        assert_eq!(
+            crate::tui::ui::session_picker_poll_timeout(&mut stack, idle_timeout),
+            idle_timeout
+        );
         assert!(
             !stack.tick().redraw,
             "an idle tick after the metadata landed must not keep repainting"
