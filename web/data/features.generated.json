@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "a193022137a95a384ab5739fe19431bd60ec9a7adadc96b9db2af524b3007cb4"
+    "sha256": "db1c1f18d9653371554486657806bf1e45379cbb3ea934b989d53f5b267ed700"
   },
   "features": [
     {
@@ -167,7 +167,7 @@
     {
       "id": "mcp-security-hardening",
       "name": "MCP security hardening",
-      "summary": "Project servers need approval. Codewhale filters unsafe names and metadata and limits OAuth to HTTPS or loopback.",
+      "summary": "Project servers need approval. Filters unsafe names and metadata, refuses used names, limits OAuth to HTTPS or loopback.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -594,7 +594,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow each mission on its live board; save exact Fleet model routes into roles and inspect the selected fleet.",
+      "summary": "Follow missions on the board, save model routes to roles and see which review request a reply answers.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1776,7 +1776,7 @@
     {
       "id": "session-roles",
       "name": "Session roles",
-      "summary": "Choose a role such as code reviewer at the start of a chat. It guides the conversation without changing permissions.",
+      "summary": "Choose a role to guide a chat without changing permissions. Runtime clients can list roles and manage workspace and personal role files.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

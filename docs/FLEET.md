@@ -300,6 +300,11 @@ session in the session picker when available. Esc returns to the mission. Use `/
 roster, `/fleet teams` for named teams and `/agents` or `/whales` for saved
 specialist profiles.
 
+When a mission member requests a review through the [Runtime API](RUNTIME_API.md),
+the request shows its message ID. The reply shows the sender’s identity and
+an arrow pointing to that ID. Only the named recipient can reply, once,
+before the deadline. The reply goes to the queue without starting a new turn.
+
 Use `/agents edit <id>` (or `/whales edit <id>`) to create or update a personal ACP agent. Select an installed ACP harness, such as Antigravity or Devin, then press Enter to start its adapter in the trusted workspace and read its offered models. Save the harness default or a listed model. The adapter uses its own authentication. `/subagents` shows children of the current session.
 
 `/fleet status` and `codewhale fleet status` are the **same** command on two

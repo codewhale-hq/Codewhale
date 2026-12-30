@@ -480,7 +480,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow each mission on its live board; save exact Fleet model routes into roles and inspect the selected fleet."
+summary = "Follow missions on the board, save model routes to roles and see which review request a reply answers."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -1307,7 +1307,7 @@ owner = "crates/app-server/src/runtime_api/customizations.rs"
 [[feature]]
 id = "session-roles"
 name = "Session roles"
-summary = "Choose a role such as code reviewer at the start of a chat. It guides the conversation without changing permissions."
+summary = "Choose a role to guide a chat without changing permissions. Runtime clients can list roles and manage workspace and personal role files."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.6"
