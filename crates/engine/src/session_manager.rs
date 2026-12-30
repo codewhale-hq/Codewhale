@@ -2011,6 +2011,12 @@ const MAX_SAVED_TURN_OUTCOME_ERROR_CHARS: usize = 4_000;
 /// export, and the app had no way to say why the turn stopped. The error is
 /// the text the live transcript showed, passed through the shared secret
 /// redactor before it is stored.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedContextDepth {
+    pub at: DateTime<Utc>,
+    pub permille: u16,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedTurnOutcome {
     pub status: crate::core::events::TurnOutcomeStatus,
@@ -2134,6 +2140,8 @@ pub struct SavedSession {
     pub turn_outcomes: Vec<SavedTurnOutcome>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub delegated_writes: std::collections::BTreeMap<u64, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_depths: Vec<SavedContextDepth>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -9435,6 +9443,7 @@ fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
         last_auto_route: None,
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
+        context_depths: Vec::new(),
         agent_preset: None,
         session_role: None,
     }

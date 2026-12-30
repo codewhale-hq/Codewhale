@@ -49,6 +49,7 @@
             last_auto_route: None,
             turn_outcomes: Vec::new(),
             delegated_writes: std::collections::BTreeMap::new(),
+            context_depths: Vec::new(),
             agent_preset: None,
             session_role: None,
         };
@@ -104,6 +105,7 @@
             last_auto_route: None,
             turn_outcomes: Vec::new(),
             delegated_writes: std::collections::BTreeMap::new(),
+            context_depths: Vec::new(),
             agent_preset: None,
             session_role: None,
         };

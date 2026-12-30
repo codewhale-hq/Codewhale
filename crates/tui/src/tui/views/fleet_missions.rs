@@ -1,3 +1,4 @@
+mod board;
 mod history;
 mod project;
 use std::cell::RefCell;
@@ -21,6 +22,7 @@ use super::{
     render_modal_footer, render_rounded_modal,
 };
 use crate::tui::app::LiveFleetBoardState;
+use crate::tui::app::fleet_journal::PostId;
 use codewhale_command_contract::fleet_lane::{FleetReview, FleetReviewKind};
 use codewhale_engine::fleet::ledger::FleetLedger;
 use codewhale_engine::tools::subagent::{
@@ -197,13 +199,15 @@ pub(crate) struct FleetMissionsView {
     project: project::Project,
     board_scroll: Option<usize>,
     board_max: std::cell::Cell<usize>,
+    saved: board::Saved,
     board_filter: Option<String>,
     missions: Vec<Mission>,
     selected: usize,
     task: Option<usize>,
     hitboxes: RefCell<Vec<(Rect, MissionRow)>>,
     tab_hitboxes: RefCell<Vec<(Rect, FleetBoardTab)>>,
-    board_post_hitboxes: RefCell<Vec<(Rect, u64)>>,
+    board_post_hitboxes: RefCell<Vec<(Rect, PostId)>>,
+    overview_hitboxes: RefCell<Vec<(Rect, usize)>>,
     project_body: std::cell::Cell<Option<(u16, usize)>>,
     pinned: Option<String>,
     polling: Option<(Instant, Instant)>,
@@ -246,6 +250,7 @@ impl FleetMissionsView {
             project: project::Project::default(),
             board_scroll: None,
             board_max: std::cell::Cell::new(0),
+            saved: board::Saved::default(),
             board_filter: None,
             missions: Vec::new(),
             selected: 0,
@@ -253,6 +258,7 @@ impl FleetMissionsView {
             hitboxes: RefCell::default(),
             tab_hitboxes: RefCell::default(),
             board_post_hitboxes: RefCell::default(),
+            overview_hitboxes: RefCell::default(),
             project_body: std::cell::Cell::new(None),
             polling: pinned
                 .as_ref()
@@ -325,7 +331,7 @@ impl FleetMissionsView {
 
     fn filter_candidates(&self) -> Vec<String> {
         let mut set = BTreeSet::new();
-        for post in &self.live_board.posts {
+        for post in self.board_posts() {
             let author = post.author.trim();
             if !author.is_empty() {
                 set.insert(format!("@{author}"));
@@ -361,29 +367,28 @@ impl FleetMissionsView {
             .min(max)
             .saturating_add_signed(delta);
         self.board_scroll = (next < max).then_some(next);
+        if delta < 0 && next == 0 {
+            self.load_earlier();
+        }
     }
 
     fn filtered_posts(&self) -> Vec<&FleetBoardPost> {
         let Some(filter) = self.board_filter.as_deref() else {
-            return self.live_board.posts.iter().collect();
+            return self.board_posts().collect();
         };
         if let Some(channel) = filter.strip_prefix('#') {
-            self.live_board
-                .posts
-                .iter()
+            self.board_posts()
                 .filter(|post| post.channel.as_deref() == Some(channel))
                 .collect()
         } else if let Some(author) = filter.strip_prefix('@') {
-            self.live_board
-                .posts
-                .iter()
+            self.board_posts()
                 .filter(|post| {
                     post.author.eq_ignore_ascii_case(author)
                         || post.mentions.iter().any(|m| m.eq_ignore_ascii_case(author))
                 })
                 .collect()
         } else {
-            self.live_board.posts.iter().collect()
+            self.board_posts().collect()
         }
     }
 
@@ -478,10 +483,10 @@ impl FleetMissionsView {
             (FleetBoardTab::Overview, "1 Overview".to_string()),
             (
                 FleetBoardTab::Board,
-                if self.live_board.posts.is_empty() {
-                    "2 Board".to_string()
-                } else {
-                    "2 Board ●".to_string()
+                match self.live_board.unread_mentions() {
+                    0 if self.live_board.posts.is_empty() => "2 Board".to_string(),
+                    0 => "2 Board ●".to_string(),
+                    count => format!("2 Board @{count}"),
                 },
             ),
             (FleetBoardTab::Missions, "3 Missions".to_string()),
@@ -521,8 +526,15 @@ impl FleetMissionsView {
         Line::from(spans)
     }
 
+    #[cfg(test)]
     fn render_overview_lines(&self, height: usize) -> Vec<Line<'static>> {
+        let rows = self.overview_rows(height);
+        rows.into_iter().map(|(_, line)| line).collect()
+    }
+
+    fn overview_rows(&self, height: usize) -> Vec<(Option<usize>, Line<'static>)> {
         let mut lines = Vec::new();
+        let mut member_lines = Vec::new();
         if let Some(plan) = self.live_board.plan.as_ref() {
             if let Some(goal) = plan.goal.as_ref() {
                 lines.push(Line::from(vec![
@@ -569,7 +581,7 @@ impl FleetMissionsView {
                 Style::default().fg(palette::TEXT_MUTED),
             ));
             lines.truncate(height);
-            return lines;
+            return lines.into_iter().map(|line| (None, line)).collect();
         }
 
         let mut shown = BTreeSet::new();
@@ -580,6 +592,7 @@ impl FleetMissionsView {
             if selected {
                 selected_line = lines.len();
             }
+            member_lines.push(lines.len());
             lines.push(self.render_member_line(member, selected));
             row_index += 1;
         };
@@ -635,7 +648,13 @@ impl FleetMissionsView {
             }
         }
         let offset = (selected_line + 1).saturating_sub(height);
-        lines.into_iter().skip(offset).take(height).collect()
+        lines
+            .into_iter()
+            .enumerate()
+            .skip(offset)
+            .take(height)
+            .map(|(at, line)| (member_lines.iter().position(|row| *row == at), line))
+            .collect()
     }
 
     fn render_member_line(&self, member: &FleetBoardMemberCursor, selected: bool) -> Line<'static> {
@@ -697,75 +716,6 @@ impl FleetMissionsView {
             ));
         }
         Line::from(spans)
-    }
-
-    fn render_board_blocks(&self) -> Vec<(u64, Vec<Line<'static>>)> {
-        let posts = self.filtered_posts();
-        let mut blocks = Vec::new();
-        for post in posts {
-            let kind_color = match post.kind {
-                FleetBoardPostKind::Brief => palette::WHALE_ACTION,
-                FleetBoardPostKind::Plan => palette::WHALE_ACTION,
-                FleetBoardPostKind::Stall => palette::STATUS_WARNING,
-                FleetBoardPostKind::System => palette::TEXT_MUTED,
-                FleetBoardPostKind::Message => palette::TEXT_PRIMARY,
-            };
-            let mut header = vec![
-                Span::styled(
-                    format!("#{} ", post.seq),
-                    Style::default()
-                        .fg(palette::TEXT_MUTED)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("@{}", label(&post.author)),
-                    Style::default().fg(kind_color).add_modifier(Modifier::BOLD),
-                ),
-            ];
-            if !post.mentions.is_empty() {
-                let targets = post
-                    .mentions
-                    .iter()
-                    .map(|m| format!("@{m}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                header.push(Span::styled(
-                    format!(" → {targets}"),
-                    Style::default().fg(palette::TEXT_SECONDARY),
-                ));
-            }
-            if let Some(channel) = post.channel.as_deref() {
-                header.push(Span::styled(
-                    format!(" #{channel}"),
-                    Style::default().fg(palette::WHALE_ACTION),
-                ));
-            }
-            let mut block = vec![Line::from(header)];
-            for body_line in post.body.lines() {
-                block.push(Line::styled(
-                    format!("  {}", board_text(body_line)),
-                    Style::default().fg(palette::TEXT_PRIMARY),
-                ));
-            }
-            block.push(Line::from(""));
-            blocks.push((post.seq, block));
-        }
-        blocks
-    }
-
-    fn render_board_lines(&self) -> Vec<Line<'static>> {
-        let blocks = self.render_board_blocks();
-        if blocks.is_empty() {
-            return vec![Line::styled(
-                if self.board_filter.is_some() {
-                    "No board messages match this filter. Press f to cycle filters."
-                } else {
-                    "No messages on the live Fleet board yet."
-                },
-                Style::default().fg(palette::TEXT_MUTED),
-            )];
-        }
-        blocks.into_iter().flat_map(|(_, lines)| lines).collect()
     }
 }
 
@@ -904,6 +854,7 @@ impl ModalView for FleetMissionsView {
                 }
                 KeyCode::Home | KeyCode::Char('g') => {
                     self.board_scroll = Some(0);
+                    self.load_earlier();
                     ViewAction::Redraw
                 }
                 KeyCode::End | KeyCode::Char('G') => {
@@ -986,7 +937,7 @@ impl ModalView for FleetMissionsView {
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         if let Some(history) = &mut self.history {
-            return history.pager.handle_mouse(mouse);
+            return history.handle_mouse(mouse);
         }
         let position = ratatui::layout::Position::new(mouse.column, mouse.row);
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -1005,13 +956,17 @@ impl ModalView for FleetMissionsView {
         match self.tab {
             FleetBoardTab::Board => match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    let seq = self
+                    if self.saved.hit(position) {
+                        self.load_earlier();
+                        return ViewAction::Redraw;
+                    }
+                    let id = self
                         .board_post_hitboxes
                         .borrow()
                         .iter()
-                        .find_map(|(rect, seq)| rect.contains(position).then_some(*seq));
-                    let Some(post) = seq
-                        .and_then(|seq| self.live_board.posts.iter().find(|post| post.seq == seq))
+                        .find_map(|(rect, id)| rect.contains(position).then_some(*id));
+                    let Some(post) =
+                        id.and_then(|id| self.board_posts().find(|post| PostId::of(post) == id))
                     else {
                         return ViewAction::None;
                     };
@@ -1059,6 +1014,8 @@ impl ModalView for FleetMissionsView {
                     let row = usize::from(mouse.row - body_y);
                     if self.project.select_row(row, height) {
                         ViewAction::Redraw
+                    } else if self.project.is_selected_row(row, height) {
+                        self.handle_key(KeyEvent::from(KeyCode::Enter))
                     } else {
                         ViewAction::None
                     }
@@ -1066,6 +1023,25 @@ impl ModalView for FleetMissionsView {
                 _ => ViewAction::None,
             },
             FleetBoardTab::Overview => match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let row = self
+                        .overview_hitboxes
+                        .borrow()
+                        .iter()
+                        .find_map(|(rect, row)| rect.contains(position).then_some(*row));
+                    match row {
+                        Some(row) if row == self.overview_selected => {
+                            self.armed_stop = None;
+                            self.handle_key(KeyEvent::from(KeyCode::Enter))
+                        }
+                        Some(row) => {
+                            self.armed_stop = None;
+                            self.overview_selected = row;
+                            ViewAction::Redraw
+                        }
+                        None => ViewAction::None,
+                    }
+                }
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                     let code = if mouse.kind == MouseEventKind::ScrollUp {
                         KeyCode::Up
@@ -1122,7 +1098,7 @@ impl ModalView for FleetMissionsView {
         if let Some(history) = &mut self.history {
             return history.tick();
         }
-        if self.project.poll() {
+        if self.project.poll() || self.poll_saved() {
             return ViewAction::Redraw;
         }
         if let Some((title, pending)) = self.pending_board.as_mut() {
@@ -1208,9 +1184,11 @@ impl ModalView for FleetMissionsView {
         self.hitboxes.borrow_mut().clear();
         self.tab_hitboxes.borrow_mut().clear();
         self.board_post_hitboxes.borrow_mut().clear();
+        self.overview_hitboxes.borrow_mut().clear();
+        self.saved.clear_hit();
         self.project_body.set(None);
         if let Some(history) = &self.history {
-            return history.pager.render(area, buf);
+            return history.render(area, buf);
         }
         let popup = centered_modal_area(area, 98, 26, 44, 11);
         let (inner, _) = render_rounded_modal(
@@ -1352,55 +1330,18 @@ impl ModalView for FleetMissionsView {
         };
 
         let lines: Vec<Line<'_>> = match self.tab {
-            FleetBoardTab::Overview => self.render_overview_lines(body_area.height.into()),
-            FleetBoardTab::Board => {
-                let blocks = self.render_board_blocks();
-                let mut lines = Vec::new();
-                for (_, block) in &blocks {
-                    lines.extend(block.iter().cloned());
-                }
-                let board = Paragraph::new(lines).wrap(Wrap { trim: false });
-                let width = body_area.width.max(1);
-                let max_scroll = board
-                    .line_count(width)
-                    .saturating_sub(usize::from(body_area.height));
-                self.board_max.set(max_scroll);
-                let offset = self.board_scroll.unwrap_or(max_scroll).min(max_scroll);
-                // Record each post's wrapped screen rect so a click opens the
-                // post it landed on.
-                let body_height = usize::from(body_area.height);
-                let mut cursor = 0usize;
-                let mut hitboxes = self.board_post_hitboxes.borrow_mut();
-                for (seq, block) in &blocks {
-                    let height = Paragraph::new(block.clone())
-                        .wrap(Wrap { trim: false })
-                        .line_count(width)
-                        .max(1);
-                    let start = cursor;
-                    let end = cursor.saturating_add(height);
-                    cursor = end;
-                    let visible_start = start.max(offset);
-                    let visible_end = end.min(offset.saturating_add(body_height));
-                    if visible_start < visible_end {
-                        hitboxes.push((
-                            Rect {
-                                x: body_area.x,
-                                y: body_area.y.saturating_add(
-                                    u16::try_from(visible_start - offset).unwrap_or(u16::MAX),
-                                ),
-                                width: body_area.width,
-                                height: u16::try_from(visible_end - visible_start)
-                                    .unwrap_or(u16::MAX),
-                            },
-                            *seq,
-                        ));
-                    }
-                }
-                board
-                    .scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0))
-                    .render(body_area, buf);
-                return;
+            FleetBoardTab::Overview => {
+                let mut hitboxes = self.overview_hitboxes.borrow_mut();
+                self.overview_rows(body_area.height.into())
+                    .into_iter()
+                    .zip(body_area.rows())
+                    .map(|((member, line), row)| {
+                        hitboxes.extend(member.map(|member| (row, member)));
+                        line
+                    })
+                    .collect()
             }
+            FleetBoardTab::Board => return self.render_board(body_area, buf),
             FleetBoardTab::Project => {
                 self.project_body
                     .set(Some((body_area.y, usize::from(body_area.height))));

@@ -50,6 +50,17 @@ mod tests {
     }
 
     #[test]
+    fn every_seeded_offering_has_a_maker_or_is_a_named_exception() {
+        const NO_ONE_MAKER: &[(&str, &str)] = &[("orcarouter", "orcarouter/free")];
+        let missing: std::collections::BTreeSet<_> = seed_catalog_offerings()
+            .iter()
+            .filter(|row| model_maker(row.family.as_deref()).is_none())
+            .map(|row| (row.provider.as_str(), row.wire_model_id.as_str()))
+            .collect();
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), NO_ONE_MAKER);
+    }
+
+    #[test]
     fn different_providers_and_series_for_one_model_share_a_maker() {
         for (provider, wire_id) in [
             ("deepseek", "deepseek-v4-pro"),

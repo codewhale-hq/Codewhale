@@ -343,7 +343,7 @@ pub(crate) fn paint_bar(f: &mut Frame, app: &mut App, initial: BarLayout) -> Bar
                 target: DockTabTarget::Panel(panel),
                 area: hit.area,
             });
-        } else if index == RailPanel::ORDER.len() {
+        } else if index == RailPanel::ORDER.len() && app.cloud_thread.is_none() {
             app.viewport
                 .interaction_targets
                 .register(InteractionTarget {

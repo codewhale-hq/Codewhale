@@ -56,6 +56,7 @@ struct Row {
 pub(crate) struct ThreadView {
     pub computer: String,
     pub folder: Option<String>,
+    pub model: Option<String>,
     rows: HashMap<String, Row>,
     cards: HashMap<String, Card>,
     settled: HashSet<String>,
@@ -139,6 +140,13 @@ impl ThreadView {
     pub(crate) fn apply_engine(&mut self, app: &mut App, event: &Value) {
         let payload = &event["payload"];
         let turn = text(&event["turn_id"]).to_string();
+        if let Some(model) = payload["turn"]["effective_model"]
+            .as_str()
+            .filter(|model| !model.trim().is_empty())
+            .map(codewhale_runtime::safe_label::sanitize_persisted_route_label)
+        {
+            self.model = Some(model);
+        }
         match text(&event["event"]) {
             "turn.started" => {
                 self.turn = Some(turn);

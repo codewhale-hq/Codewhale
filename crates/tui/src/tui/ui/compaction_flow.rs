@@ -56,10 +56,12 @@ pub(crate) fn set_explicit_compaction_status(
 
 const COMPACTION_PROGRESS: &str = "manual-compaction-progress";
 
-fn show_compaction_progress(app: &mut App, message: String) {
+const QUEUED_NOTICE_MS: u64 = 24 * 60 * 60 * 1_000;
+
+fn show_compaction_progress(app: &mut App, message: String, lasts_ms: u64) {
     app.retire_event_notices(COMPACTION_PROGRESS);
     app.push_status_toast_record(
-        StatusToast::new(message, StatusToastLevel::Info, Some(5_000))
+        StatusToast::new(message, StatusToastLevel::Info, Some(lasts_ms))
             .for_event(COMPACTION_PROGRESS),
     );
 }
@@ -81,7 +83,6 @@ pub(crate) fn try_queue_manual_compaction(
         let text = app
             .tr(MessageId::ContextCompactionAlreadyRunning)
             .into_owned();
-        add_compaction_receipt(app, &text);
         set_explicit_compaction_status(app, text, StatusToastLevel::Warning, false);
         return;
     }
@@ -116,12 +117,12 @@ pub(crate) fn try_queue_manual_compaction(
                 MessageId::ContextManualCompacting
             };
             let text = app.tr(id).into_owned();
-            // Queued-behind-a-turn is a state the user must be able to find
-            // again after the 5s toast: leave it in the transcript too.
-            if app.is_loading {
-                add_compaction_receipt(app, &text);
-            }
-            show_compaction_progress(app, text);
+            let lasts = if app.is_loading {
+                QUEUED_NOTICE_MS
+            } else {
+                5_000
+            };
+            show_compaction_progress(app, text, lasts);
         }
         Err(error) => {
             let full = error
@@ -138,8 +139,7 @@ pub(crate) fn try_queue_manual_compaction(
                 app.manual_compaction_id = Some(request_id);
                 app.deferred_manual_compaction = Some(focus);
                 let text = app.tr(MessageId::ContextCompactionQueued).into_owned();
-                add_compaction_receipt(app, &text);
-                show_compaction_progress(app, text);
+                show_compaction_progress(app, text, QUEUED_NOTICE_MS);
             } else {
                 let text = app.tr(MessageId::ContextCompactionQueueClosed).into_owned();
                 add_compaction_receipt(app, &text);
@@ -236,7 +236,7 @@ pub(crate) fn apply_compaction_started(app: &mut App, id: String, auto: bool) {
     app.shore.compaction_started = true;
     if !auto {
         let text = app.tr(MessageId::ContextManualCompacting).into_owned();
-        show_compaction_progress(app, text);
+        show_compaction_progress(app, text, 5_000);
     }
     let trigger = if auto { "auto" } else { "manual" };
     if let Err(error) = super::observer_hooks::execute_pre_compact_observer_hook(
@@ -266,6 +266,10 @@ pub(crate) fn settle_compaction(app: &mut App, id: &str, auto: bool) -> bool {
     {
         return false;
     }
+    if app.active_compaction.is_none() && app.settled_compaction.as_deref() == Some(id) {
+        return false;
+    }
+    app.settled_compaction = Some(id.to_owned());
     app.active_compaction = None;
     app.is_compacting = false;
     if !auto || app.deferred_manual_compaction.is_some() {
@@ -575,6 +579,108 @@ mod config_update_tests {
     use super::*;
     use codewhale_engine::core::engine::mock_engine_handle;
     use codewhale_engine::core::ops::Op;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Done,
+        Failed,
+        Stopped,
+    }
+
+    #[test]
+    fn every_kind_of_compaction_leaves_one_entry_and_no_pending_notice() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        for still in [false, true] {
+            for auto in [false, true] {
+                for ends in [Ends::Done, Ends::Failed, Ends::Stopped] {
+                    let case = format!("still {still}, auto {auto}, {ends:?}");
+                    let mut app = App::new(
+                        crate::tui::test_support::test_tui_options(dir.path()),
+                        &codewhale_runtime::config::Config::default(),
+                    );
+                    app.low_motion = still;
+                    app.add_message(HistoryCell::User {
+                        content: "keep this".into(),
+                    });
+                    app.add_message(HistoryCell::Assistant {
+                        content: "and this".into(),
+                        streaming: false,
+                    });
+                    let said = app.history.len();
+                    if !auto {
+                        app.manual_compaction_queued = true;
+                        app.manual_compaction_id = Some("pass".into());
+                        show_compaction_progress(&mut app, "queued".into(), QUEUED_NOTICE_MS);
+                    }
+                    apply_compaction_started(&mut app, "pass".into(), auto);
+                    assert_eq!(app.history.len(), said, "{case}");
+                    for _ in 0..2 {
+                        let text = "outcome".to_string();
+                        match ends {
+                            Ends::Done => apply_compaction_completed(
+                                &mut app,
+                                "pass",
+                                auto,
+                                text,
+                                Some(9),
+                                Some(3),
+                                Some("what it kept".into()),
+                            ),
+                            Ends::Failed => apply_compaction_failed(&mut app, "pass", auto, text),
+                            Ends::Stopped => {
+                                apply_compaction_cancelled(&mut app, "pass", auto, text);
+                            }
+                        }
+                    }
+                    assert_eq!(app.history.len(), said + 1, "{case}");
+                    let made_room = matches!(
+                        app.history.last(),
+                        Some(HistoryCell::Notice(notice))
+                            if notice.kind == crate::tui::history::NoticeKind::MadeRoom
+                    );
+                    assert_eq!(made_room, ends == Ends::Done, "{case}");
+                    assert!(
+                        matches!(&app.history[0], HistoryCell::User { content } if content == "keep this")
+                    );
+                    assert!(!app.is_compacting && !app.manual_compaction_queued);
+                    assert!(
+                        app.status_toasts.iter().all(|toast| toast.text != "queued"),
+                        "{case}"
+                    );
+                    if made_room {
+                        assert!(
+                            crate::tui::ui::open_details_pager_for_cell(&mut app, said),
+                            "{case}"
+                        );
+                    }
+                    apply_compaction_started(&mut app, "next".into(), auto);
+                    apply_compaction_failed(&mut app, "next", auto, "later".into());
+                    assert_eq!(app.history.len(), said + 2, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn waiting_behind_a_turn_is_a_notice_and_never_a_second_entry() {
+        let _env = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(dir.path()),
+            &codewhale_runtime::config::Config::default(),
+        );
+        show_compaction_progress(&mut app, "queued".into(), QUEUED_NOTICE_MS);
+        app.prune_expired_status_toasts(Instant::now() + Duration::from_secs(600));
+        assert!(app.status_toasts.iter().any(|toast| toast.text == "queued"));
+        app.manual_compaction_queued = true;
+        app.manual_compaction_id = Some("pass".into());
+        apply_compaction_started(&mut app, "pass".into(), false);
+        assert!(app.status_toasts.iter().all(|toast| toast.text != "queued"));
+        assert!(app.history.is_empty());
+    }
 
     #[test]
     fn failed_and_cancelled_compactions_stay_after_the_active_answer_through_flush() {

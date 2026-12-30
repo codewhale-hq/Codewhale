@@ -50,7 +50,8 @@ pub(super) fn start_fleet_review(
                             app.fleet_coordination_mode,
                             Some(id),
                         )
-                        .with_profile(profile),
+                        .with_profile(profile)
+                        .with_saved_board(app.current_session_id.clone()),
                     );
                 }
                 Ok(Ok(Response::Text(text))) => open_text_pager(app, "Fleet".to_owned(), text),

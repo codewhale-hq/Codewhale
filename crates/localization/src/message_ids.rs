@@ -3584,6 +3584,9 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::FleetMailDelivered,
     MessageId::FleetMailRead,
     MessageId::FleetMailCanceled,
+    MessageId::FleetBoardEmpty,
+    MessageId::FleetBoardNoMatch,
+    MessageId::FleetBoardEarlier,
     MessageId::ApprovalGoalStartUnknownBudget,
     MessageId::ApprovalGoalUnreadable,
 ];

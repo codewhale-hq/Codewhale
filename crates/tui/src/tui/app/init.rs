@@ -1285,6 +1285,7 @@ impl App {
             is_compacting: false,
             active_compaction: None,
             manual_compaction_queued: false,
+            settled_compaction: None,
             manual_compaction_id: None,
             deferred_manual_compaction: None,
             is_purging: false,

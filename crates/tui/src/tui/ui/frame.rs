@@ -93,7 +93,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                 StatusItem::Model | StatusItem::ContextPercent | StatusItem::Cost
             ))
             && app.status_items.contains(&item)
-            && app.cloud_thread.is_none()
+            && (app.cloud_thread.is_none() || item == StatusItem::Model)
             && (!quiet
                 || match item {
                     StatusItem::Model | StatusItem::ContextPercent => true,
@@ -161,7 +161,16 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // configured the segment says so and waits.
     // Off the row when the user says so: `/model`, the picker and the launch
     // header all still name the route.
-    if shows(StatusItem::Model) {
+    if let Some(thread) = app.cloud_thread.as_deref() {
+        if let Some(model) = thread.model().filter(|_| shows(StatusItem::Model)) {
+            segments.push(InfoSegment::new(
+                InfoSegmentId::Model,
+                "",
+                codewhale_runtime::safe_label::sanitize_persisted_route_label(model),
+                ChromeInk::MetadataValue,
+            ));
+        }
+    } else if shows(StatusItem::Model) {
         let (_, model) = app.effective_route_identity_display();
         // A keyless first run carries a default model id but nothing can
         // answer it: the chip says "not connected", matching the launch
@@ -1453,6 +1462,7 @@ pub(crate) fn build_session_snapshot(
         .filter(|((owner, _), _)| owner == &session.metadata.id)
         .map(|((_, seq), paths)| (*seq, paths.iter().cloned().collect()))
         .collect();
+    session.context_depths = crate::tui::shore::depths::saved(app, &session.metadata.id);
     session.work_state = work_state;
     session.last_auto_route = app.auto_route_for_persistence();
     session.window_title.clone_from(&app.window_title);
@@ -3716,6 +3726,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod depth_tests;
 #[cfg(test)]
 mod one_owner_tests;
 

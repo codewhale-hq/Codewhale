@@ -189,7 +189,7 @@ impl SessionPickerView {
     }
 
     pub(crate) fn has_pending_load(&self) -> bool {
-        self.pending_list.is_some() || self.pending_preview.is_some()
+        self.pending_list.is_some() || self.pending_hydration.is_some()
     }
 
     /// Apply the store listing once it lands. Returns whether the view changed.
@@ -998,6 +998,7 @@ fn metadata_preview_lines(
     ];
     if hydrated {
         lines.push(format_message_count(session.message_count, locale));
+        lines.push(session_mode(session, locale));
         lines.push(format_relative_time(&session.updated_at, locale));
         if !session.model.is_empty() && session.model != "unknown" {
             lines.push(session.model.clone());
@@ -1567,16 +1568,20 @@ fn build_list_lines(
         let is_current = current_session_id == Some(session.id.as_str());
         let is_interrupted = recovery_sessions.contains(&session.id);
         if idx == selected {
-            let mut text = format!(
-                "{prefix}{}",
-                format_session_line(session, is_current, locale)
-            );
-            if is_interrupted {
-                text = format!(
-                    "{prefix}{} · {}",
-                    recovery_badge(),
-                    format_session_line(session, is_current, locale)
-                );
+            let lead = if is_interrupted {
+                format!("{prefix}{} · ", recovery_badge())
+            } else {
+                prefix.clone()
+            };
+            let row = |title| {
+                let line = format_session_line(session, is_current, locale, title);
+                format!("{lead}{line}")
+            };
+            let mut text = row(ROW_TITLE_WIDTH);
+            let over = text.width().saturating_sub(usize::from(width));
+            if over > 0 {
+                let over = u16::try_from(over).unwrap_or(u16::MAX);
+                text = row(ROW_TITLE_WIDTH.saturating_sub(over).max(MIN_ROW_TITLE_WIDTH));
             }
             let clipped = truncate(&text, width);
             let used = clipped.width();
@@ -1766,7 +1771,23 @@ pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
     }
 }
 
-fn format_session_line(session: &SessionMetadata, is_current: bool, locale: Locale) -> String {
+const ROW_TITLE_WIDTH: u16 = 32;
+const MIN_ROW_TITLE_WIDTH: u16 = 12;
+
+fn session_mode(session: &SessionMetadata, locale: Locale) -> String {
+    session
+        .mode
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned())
+}
+
+fn format_session_line(
+    session: &SessionMetadata,
+    is_current: bool,
+    locale: Locale,
+    title_width: u16,
+) -> String {
     let sep = if crate::tui::color_compat::ascii_safe_enabled() {
         " | "
     } else {
@@ -1779,16 +1800,12 @@ fn format_session_line(session: &SessionMetadata, is_current: bool, locale: Loca
     let title = if raw_title == "Session" {
         truncate(
             codewhale_engine::session_manager::truncate_id(&session.id),
-            32,
+            title_width,
         )
     } else {
-        truncate(raw_title, 32)
+        truncate(raw_title, title_width)
     };
-    let mode = session
-        .mode
-        .as_deref()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned());
+    let mode = session_mode(session, locale);
     let message_count = format_message_count(session.message_count, locale);
     let mut badges = String::new();
     if is_current {
@@ -2966,6 +2983,27 @@ mod tests {
                 "line width {rendered_width} exceeded pane width {width}"
             );
         }
+    }
+
+    #[test]
+    fn the_highlighted_row_keeps_its_facts_in_a_narrow_pane_and_the_summary_repeats_them() {
+        let mut session = test_session(3, "a long title that would push every fact off the row");
+        session.message_count = 41;
+        session.mode = Some("Plan".into());
+        session.model = "deepseek-v4-pro".into();
+        let summary = metadata_preview_lines(&session, true, Locale::En).join("\n");
+        for fact in ["41 msgs", "plan", "deepseek-v4-pro"] {
+            assert!(summary.contains(fact), "{fact}: {summary}");
+        }
+        let pending = metadata_preview_lines(&session, false, Locale::En).join("\n");
+        assert!(!pending.contains("41 msgs"), "{pending}");
+        let view = picker_with(vec![session], None);
+        let area = Rect::new(0, 0, 60, 14);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let screen = buffer_text(&buf, area);
+        assert!(screen.contains("41 msgs"), "{screen}");
+        assert!(screen.contains("plan"), "{screen}");
     }
 
     #[test]

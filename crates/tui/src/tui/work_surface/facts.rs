@@ -217,7 +217,16 @@ pub(super) fn facts(app: &mut App) -> Vec<BarFact<'static>> {
     let files = file_counts(app);
     let mut facts = Vec::with_capacity(RailPanel::ORDER.len() + 1);
     facts.extend(RailPanel::ORDER.map(|panel| panel_fact(app, panel, files)));
-    if app.cloud_thread.is_some() {
+    if let Some(thread) = &app.cloud_thread {
+        if let Some(model) = thread.model() {
+            let name = app.tr(MessageId::ModelPickerColumnModel);
+            facts.push(
+                BarFact::new("model", name, model.to_owned())
+                    .strong()
+                    .keep(9)
+                    .summary(thread.header(app).1),
+            );
+        }
         return facts;
     }
     let (provider, model) = app.effective_route_identity_display();

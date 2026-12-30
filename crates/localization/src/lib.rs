@@ -3720,6 +3720,9 @@ pub enum MessageId {
     FleetMailDelivered,
     FleetMailRead,
     FleetMailCanceled,
+    FleetBoardEmpty,
+    FleetBoardNoMatch,
+    FleetBoardEarlier,
     ApprovalGoalStartUnknownBudget,
     ApprovalGoalUnreadable,
 }

@@ -59,10 +59,12 @@ use codewhale_tui_kit::scrolling::{MouseScrollState, TranscriptLineMeta, Transcr
 use codewhale_tui_kit::streaming::StreamingState;
 
 mod composer;
-mod fleet_board;
+pub(crate) mod fleet_board;
+pub(crate) mod fleet_journal;
 mod init;
 mod launch_recent;
 mod native_transcript;
+mod output_retention;
 #[cfg(test)]
 mod recent_load_tests;
 mod route_label;
@@ -2807,6 +2809,7 @@ pub struct App {
     /// A manual compaction op accepted by the UI but waiting for the engine to
     /// finish the active turn and emit CompactionStarted.
     pub(crate) manual_compaction_queued: bool,
+    pub(crate) settled_compaction: Option<String>,
     /// Stable identity allocated before the manual request enters the engine
     /// mailbox, retained so Ctrl+C/Esc can cancel that exact queued pass.
     pub(crate) manual_compaction_id: Option<String>,
@@ -5534,51 +5537,6 @@ impl App {
         } else {
             currency
         }
-    }
-
-    fn release_old_command_outputs(&mut self, previous_len: usize) {
-        let first = previous_len.saturating_sub(Self::COMMAND_OUTPUT_WINDOW);
-        let end = self
-            .history
-            .len()
-            .saturating_sub(Self::COMMAND_OUTPUT_WINDOW);
-        for index in first..end {
-            self.release_command_output(index);
-        }
-    }
-
-    pub(super) fn release_command_output(&mut self, index: usize) {
-        use crate::tui::widgets::tool_card::{ToolFamily, tool_family_for_name};
-
-        let Some(HistoryCell::Tool(tool)) = self.history.get_mut(index) else {
-            return;
-        };
-        if !tool.is_success() {
-            return;
-        }
-        match tool {
-            ToolCell::Exec(exec) if exec.waiting.is_none() => {
-                if let Some(output) = exec.output.take().or(exec.live_output.take()) {
-                    exec.output_summary.get_or_insert_with(|| {
-                        codewhale_app_server::exec_agent::summarize_tool_output(&output)
-                    });
-                }
-            }
-            ToolCell::Generic(cell)
-                if matches!(
-                    tool_family_for_name(&cell.name),
-                    ToolFamily::Run | ToolFamily::Verify
-                ) || cell.name.eq_ignore_ascii_case("bash") =>
-            {
-                cell.output = None;
-                cell.output_summary = None;
-            }
-            _ => return,
-        }
-        if let Some(detail) = self.tool_details_by_cell.get_mut(&index) {
-            detail.output = None;
-        }
-        self.bump_history_cell(index);
     }
 
     /// The name a sub-agent was dispatched under, when it has one (#5287).

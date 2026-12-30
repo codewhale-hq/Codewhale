@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use codewhale_engine::tools::subagent::board::{MAX_BOARD_POSTS, normalize_member_key};
 use codewhale_engine::tools::subagent::{
@@ -7,10 +9,23 @@ use codewhale_engine::tools::subagent::{
 
 impl super::App {
     pub(crate) fn receive_fleet_post(&mut self, post: &FleetBoardPost) {
+        if let Some(session) = self.current_session_id.as_deref() {
+            super::fleet_journal::save(session, post);
+        }
         if let Some(notice) = self.fleet_board.apply_live_post(post) {
             self.push_status_toast(notice, super::StatusToastLevel::Info, Some(6_000));
         }
     }
+}
+
+fn is_shared(mention: &str) -> bool {
+    matches!(mention, "coordinator" | "all")
+}
+
+pub(crate) fn calls_the_person(post: &FleetBoardPost) -> bool {
+    post.kind != FleetBoardPostKind::System
+        && normalize_member_key(&post.author) != "coordinator"
+        && post.mentions.iter().any(|mention| is_shared(mention))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -24,6 +39,7 @@ pub struct LiveFleetBoardState {
     pending_starts_fleet: bool,
     cleared_through: u64,
     hidden: Option<Box<LiveFleetBoardState>>,
+    read_through: Arc<AtomicU64>,
     pub plan: Option<FleetPlan>,
     pub posts: VecDeque<FleetBoardPost>,
     pub members: BTreeMap<String, FleetBoardMemberCursor>,
@@ -33,6 +49,22 @@ impl LiveFleetBoardState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.plan.is_none() && self.posts.is_empty() && self.members.is_empty()
+    }
+
+    pub(crate) fn mark_read(&self) {
+        if let Some(post) = self.posts.back() {
+            self.read_through.fetch_max(post.seq, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn unread_mentions(&self) -> usize {
+        let read = self.read_through.load(Ordering::Relaxed);
+        self.posts
+            .iter()
+            .rev()
+            .take_while(|post| post.seq > read)
+            .filter(|post| calls_the_person(post))
+            .count()
     }
 
     pub fn clear(&mut self) {
@@ -147,16 +179,10 @@ impl LiveFleetBoardState {
     }
 
     fn apply_live_post(&mut self, post: &FleetBoardPost) -> Option<String> {
-        if !self.insert_post(post.clone())
-            || post.kind == FleetBoardPostKind::System
-            || normalize_member_key(&post.author) == "coordinator"
-        {
+        if !self.insert_post(post.clone()) || !calls_the_person(post) {
             return None;
         }
-        let target = post
-            .mentions
-            .iter()
-            .find(|mention| matches!(mention.as_str(), "coordinator" | "all"))?;
+        let target = post.mentions.iter().find(|mention| is_shared(mention))?;
         Some(format!("/fleet board · #{} · @{target}", post.seq))
     }
 

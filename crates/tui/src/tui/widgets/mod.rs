@@ -5250,8 +5250,7 @@ mod tests {
         ChatWidget::new(&mut app, area).render(area, &mut buf);
         let rendered = buffer_text(&buf, area);
         assert_eq!(app.collapsed_cell_map, vec![0, 1, 2]);
-        assert!(rendered.contains("Worked for 9s \u{203A}"), "{rendered}");
-        assert!(rendered.contains("./build.sh"), "{rendered}");
+        assert!(rendered.contains("Worked for 9s \u{00B7} 1 failed \u{203A}"));
         let mut words = rendered.split_whitespace();
         for word in reason.split_whitespace() {
             assert!(words.any(|w| w == word), "missing {word}: {rendered}");
@@ -5262,7 +5261,7 @@ mod tests {
     fn a_failure_put_right_later_folds_away() {
         let (app, rendered) = finished_turn(vec![
             command_cell("./build.sh", ToolStatus::Failed, "error: no such crate"),
-            success_tool_cell("read_file"),
+            command_cell("./build.sh", ToolStatus::Success, "ok"),
         ]);
         assert_eq!(app.collapsed_cell_map, vec![0, 1]);
         assert!(!rendered.contains("no such crate"), "{rendered}");
@@ -5287,7 +5286,8 @@ mod tests {
             ("cargo test", false),
         ] {
             let (app, rendered) = finished_turn(vec![failed(), ran(after)]);
-            assert_eq!(app.collapsed_cell_map, vec![0, 1], "{after}");
+            let rows = if counted { vec![0, 1, 2] } else { vec![0, 1] };
+            assert_eq!(app.collapsed_cell_map, rows, "{after}");
             assert_eq!(
                 rendered.contains("Worked for 9s \u{00B7} 1 failed \u{203A}"),
                 counted,
