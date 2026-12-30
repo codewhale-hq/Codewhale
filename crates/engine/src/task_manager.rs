@@ -16,23 +16,36 @@ use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::runtime_threads::RUNTIME_STORE_FAILURE_EVENT;
 use crate::runtime_threads::{
-    RUNTIME_STORE_FAILURE_EVENT, RuntimeEventRecord, RuntimeProcessOwnerLock, RuntimeTurnStatus,
-    ThreadOrigin, manager::CreateThreadRequest, manager::RuntimeThreadManager,
+    RuntimeEventRecord, RuntimeProcessOwnerLock, RuntimeTurnStatus, ThreadOrigin,
+    manager::CreateThreadRequest, manager::RuntimeThreadManager,
     manager::RuntimeThreadManagerConfig, manager::SharedRuntimeThreadManager,
     manager::StartTurnRequest, manager::summarize_text,
 };
 use codewhale_runtime::config::Config;
 use codewhale_util::utils::spawn_supervised;
 
+mod engine_driver;
 mod queue_persist;
 mod runtime_authority;
+
+pub use engine_driver::EngineTaskExecutor;
+#[cfg(test)]
+use engine_driver::{RuntimeTaskOutput, drive_engine_turn, ingest_runtime_event};
+use engine_driver::{
+    append_message_delta, journal_instant, optional_nonzero_text, reconcile_terminal_turn,
+    task_result_from_turn_outcome,
+};
 
 const DEFAULT_WORKERS: usize = 2;
 const MAX_WORKERS: usize = 8;
@@ -704,6 +717,13 @@ impl ExecutionGuard {
             .and_then(|deadline| deadline.checked_add(self.human_wait_total))
     }
 
+    fn active_wall_deadline(&self) -> Option<Instant> {
+        self.human_wait_since
+            .is_none()
+            .then(|| self.wall_deadline())
+            .flatten()
+    }
+
     /// Attribute the timeout to the limit that was crossed first, not to the
     /// one this tick happens to check first. When the watchdog is starved
     /// past both deadlines (a >=250 ms scheduler stall on a loaded CI runner
@@ -1048,716 +1068,6 @@ pub trait TaskExecutor: Send + Sync {
     #[cfg(any(test, feature = "test-support"))]
     fn as_engine_executor(&self) -> Option<&EngineTaskExecutor> {
         None
-    }
-}
-
-/// Executor backed by the shared runtime and its canonical provider resolver.
-pub struct EngineTaskExecutor {
-    runtime_threads: SharedRuntimeThreadManager,
-    limits: TaskExecutionLimits,
-    /// Whether a host exists that can actually deliver an approval or
-    /// user-input decision to this runtime surface. Only the runtime API
-    /// server's HTTP decision endpoints reach a task thread's engine turn;
-    /// a host without such a channel — the TUI's private task runtime —
-    /// cannot answer a prompt, so arming the human-wait window for it
-    /// would park the worker on the fail-safe cap instead of the wall.
-    answerable_waits: bool,
-}
-
-impl EngineTaskExecutor {
-    #[must_use]
-    pub fn new(
-        runtime_threads: SharedRuntimeThreadManager,
-        limits: TaskExecutionLimits,
-        answerable_waits: bool,
-    ) -> Self {
-        Self {
-            runtime_threads,
-            limits,
-            answerable_waits,
-        }
-    }
-
-    /// Whether this executor arms human-wait windows. Test seam for the
-    /// server wiring pin, which reads the flag where it lands.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn answerable_waits(&self) -> bool {
-        self.answerable_waits
-    }
-}
-
-#[async_trait]
-impl TaskExecutor for EngineTaskExecutor {
-    async fn execute(
-        &self,
-        task: ExecutionTask,
-        events: mpsc::Sender<TaskExecutionEvent>,
-        cancel: CancellationToken,
-    ) -> TaskExecutionResult {
-        if cancel.is_cancelled() {
-            return TaskExecutionResult::from_reason(TaskTerminalReason::Canceled, None);
-        }
-        let (thread_id, turn) = if let Some(destination) = task.destination_thread_id.clone() {
-            if !task.disallowed_tools.is_empty() {
-                match self.runtime_threads.get_thread(&destination).await {
-                    Ok(thread)
-                        if deny_rules_cover(&thread.disallowed_tools, &task.disallowed_tools) => {}
-                    Ok(_) => {
-                        return TaskExecutionResult::failed(format!(
-                            "Destination thread {destination} does not run under the deny rules this task was created with"
-                        ));
-                    }
-                    Err(err) => {
-                        return TaskExecutionResult::failed(format!(
-                            "Destination thread {destination} cannot take this turn: {err}"
-                        ));
-                    }
-                }
-            }
-            let deadline = Instant::now() + self.limits.wall_time;
-            let turn = loop {
-                match self
-                    .runtime_threads
-                    .start_scheduled_turn(&destination, &task.prompt, &task.id, &task.workspace)
-                    .await
-                {
-                    Ok(Some(turn)) => break turn,
-                    Ok(None) if Instant::now() < deadline => {
-                        tokio::select! {
-                            () = cancel.cancelled() => {
-                                return TaskExecutionResult::from_reason(
-                                    TaskTerminalReason::Canceled,
-                                    None,
-                                );
-                            }
-                            () = tokio::time::sleep(DESTINATION_BUSY_RETRY) => {}
-                        }
-                    }
-                    Ok(None) => {
-                        return TaskExecutionResult::failed(format!(
-                            "Destination thread {destination} stayed busy past the task wall-time budget"
-                        ));
-                    }
-                    Err(err) => {
-                        return TaskExecutionResult::failed(format!(
-                            "Destination thread {destination} cannot take this turn: {err}"
-                        ));
-                    }
-                }
-            };
-            (destination, turn)
-        } else {
-            let thread = match self
-                .runtime_threads
-                .create_thread_with_origin(task.thread_request(), task.thread_origin)
-                .await
-            {
-                Ok(thread) => thread,
-                Err(err) => {
-                    return TaskExecutionResult::failed(format!(
-                        "Failed to create runtime thread: {err}"
-                    ));
-                }
-            };
-
-            if cancel.is_cancelled() {
-                return TaskExecutionResult::from_reason(TaskTerminalReason::Canceled, None);
-            }
-            match self
-                .runtime_threads
-                .start_task_turn(&thread.id, task.turn_request(), &task.id)
-                .await
-            {
-                Ok(turn) => (thread.id, turn),
-                Err(err) => {
-                    return TaskExecutionResult::failed(format!("Failed to start task: {err}"));
-                }
-            }
-        };
-
-        emit_task_event(
-            &events,
-            TaskExecutionEvent::ThreadLinked {
-                thread_id: thread_id.clone(),
-                turn_id: turn.id.clone(),
-            },
-        )
-        .await;
-        emit_task_event(
-            &events,
-            TaskExecutionEvent::Status {
-                message: format!("Task {} started", task.id),
-            },
-        )
-        .await;
-
-        drive_engine_turn(
-            self.runtime_threads.as_ref(),
-            &thread_id,
-            &turn.id,
-            events,
-            cancel,
-            self.limits,
-            self.answerable_waits,
-        )
-        .await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn as_engine_executor(&self) -> Option<&EngineTaskExecutor> {
-        Some(self)
-    }
-}
-
-/// Drive one engine turn to its terminal state under the supervisor guard.
-///
-/// `answerable_waits` carries [`EngineTaskExecutor`]'s answerability
-/// decision: with no host able to deliver a decision, a pending prompt is
-/// not a human-paced wait but a prompt nobody will answer, so the wall
-/// clock keeps running and releases the worker at its own deadline.
-async fn drive_engine_turn(
-    runtime_threads: &RuntimeThreadManager,
-    thread_id: &str,
-    turn_id: &str,
-    events: mpsc::Sender<TaskExecutionEvent>,
-    cancel: CancellationToken,
-    limits: TaskExecutionLimits,
-    answerable_waits: bool,
-) -> TaskExecutionResult {
-    let mut subscription = runtime_threads.subscribe_events();
-    let guard_started_at = Instant::now();
-    let guard_started_wall = Utc::now();
-    let mut guard = ExecutionGuard::new(limits, guard_started_at);
-    let mut final_text = RuntimeTaskOutput::default();
-    let mut cursor = 0u64;
-    let mut terminal_status: Option<RuntimeTurnStatus> = None;
-    let mut terminal_error: Option<String> = None;
-    // Approval requests this turn is waiting on, each with the deadline the
-    // runtime bridge will resolve it by (#6118).
-    let mut pending_approvals: HashMap<String, Instant> = HashMap::new();
-    // Journal ids of tool items currently in flight. The journal records a
-    // tool call only at start/completion — nothing in between — so the
-    // idle-progress deadline would run unopposed during any silent build,
-    // test suite, or MCP call and kill healthy work at the idle limit. A
-    // tool that is still running IS progress; the wall-time budget remains
-    // the backstop for a hung one (a genuinely stuck tool also hits its own
-    // execution timeout long before a 30-minute wall budget in the common
-    // case). Both lifecycle edges are keyed by the journal item id:
-    // item.started also carries the engine tool-use id under "tool", but
-    // the terminal events only carry "item", so keying the insert by
-    // tool-use id would never drain the set.
-    let mut running_tools: HashSet<String> = HashSet::new();
-
-    loop {
-        let batch = match runtime_threads
-            .events_from_offset_async(thread_id, cursor, Some(EVENT_CURSOR_BATCH))
-            .await
-        {
-            Ok((batch, next_cursor)) => {
-                cursor = next_cursor;
-                batch
-            }
-            Err(err) => {
-                return TaskExecutionResult {
-                    status: TaskStatus::Failed,
-                    result_text: final_text.into_result(true),
-                    error: Some(format!("Failed to read runtime events: {err}")),
-                    terminal_reason: TaskTerminalReason::Failed,
-                };
-            }
-        };
-
-        let more_pending = batch.len() >= EVENT_CURSOR_BATCH;
-        for event in batch {
-            if event.thread_id != thread_id {
-                continue;
-            }
-            if event
-                .turn_id
-                .as_deref()
-                .is_some_and(|event_turn| event_turn != turn_id)
-            {
-                continue;
-            }
-            match event.event.as_str() {
-                "item.started" => {
-                    // Journal tool items carry a `tool` payload key;
-                    // non-tool items do not. A silent context compaction is
-                    // therefore invisible to this set (disclosed gap: a
-                    // background task mid-compaction can still hit the idle
-                    // deadline — compaction has no heartbeat of its own).
-                    if event.payload.get("tool").is_some()
-                        && let Some(item_id) = journal_item_id(&event)
-                    {
-                        running_tools.insert(item_id);
-                    }
-                }
-                "item.completed" | "item.failed" => {
-                    if let Some(item_id) = journal_item_id(&event) {
-                        running_tools.remove(&item_id);
-                    }
-                }
-                _ => {}
-            }
-            match event.event.as_str() {
-                // An approval parks the turn on an external decision until
-                // the runtime bridge answers or its own window closes; note
-                // that deadline so the idle watchdog stays off it (#6118).
-                "approval.required" => {
-                    let approval_id = event
-                        .payload
-                        .get("approval_id")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("approval-{}", event.seq));
-                    let until = match runtime_threads.approval_decision_timeout() {
-                        Some(wait) => Instant::now() + wait,
-                        // `0` waits indefinitely by configuration. On an
-                        // unanswerable manager the wall deadline still
-                        // bounds the run; on an answerable one
-                        // (`human_waits_answerable`) the wall pauses while
-                        // the prompt is pending and `human_wait_cap` bounds
-                        // it instead.
-                        None => Instant::now() + limits.wall_time,
-                    };
-                    pending_approvals.insert(approval_id, until);
-                }
-                "approval.decided" => {
-                    if let Some(approval_id) =
-                        event.payload.get("approval_id").and_then(Value::as_str)
-                    {
-                        pending_approvals.remove(approval_id);
-                    }
-                }
-                _ => {}
-            }
-            match event.event.as_str() {
-                // A pending approval or user-input prompt is a human-paced
-                // wait: exclude it from the wall clock exactly like the
-                // turn layer's budget does (`TurnWallClock::begin_human_wait`
-                // in `codewhale-runtime`), and publish the window so the
-                // worker supervisor's guard follows in lockstep. Both arms
-                // are gated on `answerable_waits`, so the window pair only
-                // flows where a decision can actually be delivered. Every
-                // wait exit emits one of the paired closing events (the
-                // decision, the interrupt deny, the bridge's timeout
-                // denial, or the cancellation), so the window cannot stick
-                // open; the guard's fail-safe cap bounds the pathological
-                // case regardless.
-                "approval.required" | "user_input.required" if answerable_waits => {
-                    guard.begin_human_wait(journal_instant(
-                        guard_started_at,
-                        guard_started_wall,
-                        event.timestamp,
-                        Instant::now(),
-                    ));
-                    emit_task_event(
-                        &events,
-                        TaskExecutionEvent::HumanWaitStarted {
-                            at: event.timestamp,
-                        },
-                    )
-                    .await;
-                }
-                "approval.decided"
-                | "approval.timeout"
-                | "user_input.answered"
-                | "user_input.canceled"
-                    if answerable_waits =>
-                {
-                    guard.end_human_wait(journal_instant(
-                        guard_started_at,
-                        guard_started_wall,
-                        event.timestamp,
-                        Instant::now(),
-                    ));
-                    emit_task_event(
-                        &events,
-                        TaskExecutionEvent::HumanWaitEnded {
-                            at: event.timestamp,
-                        },
-                    )
-                    .await;
-                }
-                _ => {}
-            }
-            if runtime_event_is_progress(&event) {
-                guard.note_progress(Instant::now());
-            }
-            if let Some((status, error)) =
-                ingest_runtime_event(&event, &mut final_text, &events).await
-            {
-                // The decision window closed on a pending approval: the
-                // runtime already denied the tool, and an unattended run has
-                // no operator to answer, so stop the turn instead of letting
-                // it keep burning under a failure nobody sees (#6118).
-                if event.event.as_str() == "approval.timeout" {
-                    let _ = runtime_threads.interrupt_turn(thread_id, turn_id).await;
-                }
-                terminal_status = Some(status);
-                terminal_error = error;
-            }
-        }
-
-        if terminal_status.is_some() {
-            break;
-        }
-
-        // While an approval is pending the turn is deliberately waiting on an
-        // external decision, not drifting: keep the idle deadline from firing
-        // so the bridge's own window can resolve and record it. Entries expire
-        // with their window, so a decision that never arrives cannot suspend
-        // the watchdog forever (#6118).
-        let now = Instant::now();
-        pending_approvals.retain(|_, until| now < *until);
-        if !pending_approvals.is_empty() {
-            guard.note_progress(now);
-        }
-
-        // Steady-state progress refresh: the journal is silent for the whole
-        // execution window of an in-flight tool, so the idle check must be
-        // suppressed for as long as any tool is running — not only on event
-        // arrival. The loop below wakes at least every EVENT_CATCHUP_POLL,
-        // so this runs throughout silent builds, test suites, and MCP calls.
-        if !running_tools.is_empty() {
-            guard.note_progress(now);
-            // The worker supervisor (run_task) feeds its own guard from the
-            // task-event channel and cannot see this journal-derived set, so
-            // without a heartbeat its idle deadline would still fire on the
-            // only production path that runs this loop. Publish the in-flight
-            // window on that channel; the heartbeat refreshes the supervisor's
-            // idle clock and is deliberately not persisted or surfaced.
-            emit_task_event(&events, TaskExecutionEvent::ToolHeartbeat).await;
-        }
-
-        match guard.evaluate(now, cancel.is_cancelled(), false) {
-            GuardAction::Interrupt { reason } => {
-                let _ = runtime_threads.interrupt_turn(thread_id, turn_id).await;
-                emit_task_event(
-                    &events,
-                    TaskExecutionEvent::Status {
-                        message: reason.receipt_message(),
-                    },
-                )
-                .await;
-                guard.note_interrupt(Instant::now(), reason);
-            }
-            GuardAction::Terminalize { reason } => {
-                return TaskExecutionResult::from_reason(reason, final_text.into_result(true));
-            }
-            GuardAction::Run { wait } => {
-                if more_pending {
-                    continue;
-                }
-                tokio::select! {
-                    _ = cancel.cancelled(), if !cancel.is_cancelled() => {}
-                    _ = subscription.recv() => {}
-                    _ = sleep(wait) => {}
-                }
-            }
-        }
-    }
-
-    let result = match terminal_status.unwrap_or(RuntimeTurnStatus::Failed) {
-        RuntimeTurnStatus::Completed => TaskExecutionResult {
-            status: TaskStatus::Completed,
-            result_text: final_text.into_result(false),
-            error: None,
-            terminal_reason: TaskTerminalReason::Completed,
-        },
-        RuntimeTurnStatus::Interrupted | RuntimeTurnStatus::Canceled => TaskExecutionResult {
-            status: TaskStatus::Canceled,
-            result_text: final_text.into_result(true),
-            error: None,
-            terminal_reason: TaskTerminalReason::Canceled,
-        },
-        RuntimeTurnStatus::Queued | RuntimeTurnStatus::InProgress | RuntimeTurnStatus::Failed => {
-            TaskExecutionResult {
-                status: TaskStatus::Failed,
-                result_text: final_text.into_result(true),
-                error: terminal_error
-                    .or_else(|| Some(TaskTerminalReason::Failed.receipt_message())),
-                terminal_reason: TaskTerminalReason::Failed,
-            }
-        }
-    };
-    guard.preserve_timeout_reason(result)
-}
-
-fn journal_instant(
-    anchor: Instant,
-    anchor_wall: DateTime<Utc>,
-    timestamp: DateTime<Utc>,
-    now: Instant,
-) -> Instant {
-    let mapped = match timestamp.signed_duration_since(anchor_wall).to_std() {
-        Ok(offset) => anchor.checked_add(offset).unwrap_or(now),
-        Err(_) => anchor,
-    };
-    mapped.min(now)
-}
-
-async fn emit_task_event(events: &mpsc::Sender<TaskExecutionEvent>, event: TaskExecutionEvent) {
-    let _ = events.send(event).await;
-}
-
-fn optional_nonzero_text(text: String) -> Option<String> {
-    if text.trim().is_empty() {
-        None
-    } else {
-        Some(text)
-    }
-}
-
-/// A task result is the last message, not concatenated progress commentary.
-/// Only interrupted/failed execution may return a still-streaming message.
-#[derive(Default)]
-struct RuntimeTaskOutput {
-    text: String,
-    completed: bool,
-}
-
-impl RuntimeTaskOutput {
-    fn into_result(self, allow_partial: bool) -> Option<String> {
-        (self.completed || allow_partial)
-            .then(|| optional_nonzero_text(self.text))
-            .flatten()
-    }
-}
-
-fn append_message_delta(result_text: &mut String, event: &TaskExecutionEvent) {
-    if let TaskExecutionEvent::MessageDelta { content } = event {
-        result_text.push_str(content);
-    }
-}
-
-fn runtime_event_is_progress(event: &RuntimeEventRecord) -> bool {
-    matches!(
-        event.event.as_str(),
-        "item.delta" | "item.started" | "item.completed" | "item.failed" | "turn.completed"
-    )
-}
-
-/// The journal receipt id of the item a lifecycle event carries. Every
-/// lifecycle edge (`item.started` / `item.completed` / `item.failed`) repeats
-/// it under `payload.item.id`, which is what makes it a stable tracking key
-/// across both edges of one tool call.
-fn journal_item_id(event: &RuntimeEventRecord) -> Option<String> {
-    event
-        .payload
-        .get("item")
-        .and_then(|item| item.get("id"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
-async fn ingest_runtime_event(
-    event: &RuntimeEventRecord,
-    final_text: &mut RuntimeTaskOutput,
-    events: &mpsc::Sender<TaskExecutionEvent>,
-) -> Option<(RuntimeTurnStatus, Option<String>)> {
-    emit_task_event(
-        events,
-        TaskExecutionEvent::RuntimeEvent {
-            seq: event.seq,
-            event: event.event.clone(),
-            summary: summarize_text(&event.payload.to_string(), TIMELINE_SUMMARY_LIMIT),
-        },
-    )
-    .await;
-
-    match event.event.as_str() {
-        "item.delta" => {
-            let kind = event
-                .payload
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if kind == "agent_message" {
-                if let Some(content) = event.payload.get("delta").and_then(Value::as_str) {
-                    final_text.text.push_str(content);
-                    final_text.completed = false;
-                    emit_task_event(
-                        events,
-                        TaskExecutionEvent::MessageDelta {
-                            content: content.to_string(),
-                        },
-                    )
-                    .await;
-                }
-            } else if kind == "tool_call" {
-                let output = event
-                    .payload
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                emit_task_event(
-                    events,
-                    TaskExecutionEvent::ToolProgress {
-                        id: event.item_id.clone().unwrap_or_default(),
-                        output,
-                    },
-                )
-                .await;
-            }
-            None
-        }
-        "item.started" => {
-            if event.payload.pointer("/item/kind").and_then(Value::as_str) == Some("agent_message")
-            {
-                *final_text = RuntimeTaskOutput::default();
-            }
-            if let Some(tool) = event.payload.get("tool") {
-                let id = tool
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let name = tool
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let input = tool.get("input").cloned().unwrap_or_else(|| json!({}));
-                emit_task_event(events, TaskExecutionEvent::ToolStarted { id, name, input }).await;
-            }
-            None
-        }
-        "item.completed" | "item.failed" => {
-            if let Some(item) = event.payload.get("item") {
-                let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
-                if kind == "tool_call" || kind == "file_change" || kind == "command_execution" {
-                    let metadata = item.get("metadata");
-                    // Starts carry the call execution ID; item.id is Runtime's
-                    // separate receipt ID. Runtime preserves the call identity
-                    // in terminal metadata, including errors and redacted input.
-                    let id = metadata
-                        .and_then(|meta| {
-                            meta.get("tool_result_for")
-                                .or_else(|| meta.get("tool_use_id"))
-                                .or_else(|| meta.get("tool_call_id"))
-                        })
-                        .and_then(Value::as_str)
-                        .filter(|id| !id.is_empty())
-                        .or_else(|| item.get("id").and_then(Value::as_str))
-                        .unwrap_or_default()
-                        .to_string();
-                    let name = metadata
-                        .and_then(|meta| meta.get("tool_name"))
-                        .and_then(Value::as_str)
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| {
-                            item.get("summary")
-                                .and_then(Value::as_str)
-                                .unwrap_or("tool")
-                                .split(':')
-                                .next()
-                                .unwrap_or("tool")
-                                .trim()
-                        })
-                        .to_string();
-                    let output = item
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    emit_task_event(
-                        events,
-                        TaskExecutionEvent::ToolCompleted {
-                            id,
-                            name,
-                            success: event.event == "item.completed",
-                            output,
-                            metadata: metadata.cloned(),
-                        },
-                    )
-                    .await;
-                } else if kind == "agent_message" {
-                    // The completed item is authoritative even when catch-up
-                    // did not receive its deltas. Replacing avoids duplication.
-                    final_text.text = item
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.get("summary").and_then(Value::as_str))
-                        .unwrap_or_default()
-                        .to_string();
-                    final_text.completed = event.event == "item.completed";
-                } else if kind == "status" {
-                    let message = item
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.get("summary").and_then(Value::as_str))
-                        .unwrap_or_default()
-                        .to_string();
-                    emit_task_event(events, TaskExecutionEvent::Status { message }).await;
-                } else if kind == "error" {
-                    let message = item
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.get("summary").and_then(Value::as_str))
-                        .unwrap_or_default()
-                        .to_string();
-                    emit_task_event(events, TaskExecutionEvent::Error { message }).await;
-                }
-            }
-            None
-        }
-        "turn.completed" => {
-            if let Some(turn_payload) = event.payload.get("turn") {
-                let status = turn_payload
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("failed");
-                let terminal_status = match status {
-                    "completed" => RuntimeTurnStatus::Completed,
-                    "interrupted" => RuntimeTurnStatus::Interrupted,
-                    "canceled" => RuntimeTurnStatus::Canceled,
-                    _ => RuntimeTurnStatus::Failed,
-                };
-                let terminal_error = turn_payload
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                Some((terminal_status, terminal_error))
-            } else {
-                Some((RuntimeTurnStatus::Completed, None))
-            }
-        }
-        RUNTIME_STORE_FAILURE_EVENT => {
-            // The runtime's own store failed. The notice names the file and
-            // the next action; `terminal` means no `turn.completed` can
-            // follow, so the driver stops waiting instead of idling out (#5931).
-            let message = event
-                .payload
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Session runtime store failure")
-                .to_string();
-            emit_task_event(
-                events,
-                TaskExecutionEvent::Error {
-                    message: message.clone(),
-                },
-            )
-            .await;
-            event
-                .payload
-                .get("terminal")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                .then_some((RuntimeTurnStatus::Failed, Some(message)))
-        }
-
-        "approval.timeout" => Some((
-            RuntimeTurnStatus::Failed,
-            Some(
-                "Tool approval was not answered within the decision window; the runtime denied the tool and the run stopped."
-                    .to_string(),
-            ),
-        )),
-        _ => None,
     }
 }
 
@@ -3120,9 +2430,10 @@ impl TaskManager {
 
     async fn run_task(&self, task_id: String, request: ExecutionTask, cancel: CancellationToken) {
         let (event_tx, mut event_rx) = mpsc::channel(TASK_EVENT_CHANNEL_CAPACITY);
+        let exec_cancel = cancel.child_token();
         let exec_fut = self
             .executor
-            .execute(request.clone(), event_tx, cancel.clone());
+            .execute(request.clone(), event_tx, exec_cancel.clone());
         tokio::pin!(exec_fut);
 
         let guard_started_at = Instant::now();
@@ -3130,12 +2441,13 @@ impl TaskManager {
         let mut guard = ExecutionGuard::new(self.cfg.execution_limits, guard_started_at);
         let mut dirty = false;
         let mut accumulated_result_text = String::new();
+        let mut linked_turn: Option<(String, String)> = None;
         let persist_debounce = self.cfg.execution_limits.persist_debounce;
         let mut persist_deadline = None;
 
         let mut next_store_poll = Instant::now();
         let mut execution_started = false;
-        let mut blocked_event: Option<TaskExecutionEvent> = None;
+        let mut blocked_events: VecDeque<TaskExecutionEvent> = VecDeque::new();
         let mut next_event_retry = Instant::now();
         let (mut result, manager_terminalized) = loop {
             if Instant::now() >= next_store_poll {
@@ -3154,22 +2466,24 @@ impl TaskManager {
                 break (TaskExecutionResult::from_reason(reason, None), true);
             }
             if Instant::now() >= next_event_retry {
-                if let Some(event) = blocked_event.take()
-                    && self
-                        .process_execution_event(
+                if !blocked_events.is_empty() {
+                    let retry_batch = blocked_events.drain(..).collect::<Vec<_>>();
+                    let rejected = self
+                        .process_execution_events(
                             &task_id,
-                            event.clone(),
+                            retry_batch,
                             &mut guard,
                             guard_started_at,
                             guard_started_wall,
                             &mut accumulated_result_text,
+                            &mut linked_turn,
                             &mut dirty,
                         )
-                        .await
-                        .is_err()
-                {
-                    blocked_event = Some(event);
-                    cancel.cancel();
+                        .await;
+                    if !rejected.is_empty() {
+                        blocked_events.extend(rejected);
+                        cancel.cancel();
+                    }
                 }
                 next_event_retry = Instant::now() + STORE_REFRESH_INTERVAL;
             }
@@ -3184,10 +2498,6 @@ impl TaskManager {
                     reason: TaskTerminalReason::IdleTimeout
                 }
             ) {
-                // Progress already accepted by the executor must win an idle
-                // deadline race. Drain only the events queued at this instant
-                // so a producer cannot keep the watchdog from re-evaluating
-                // wall time, shutdown, or explicit cancellation indefinitely.
                 execution_started = true;
                 let polled_result = tokio::select! {
                     biased;
@@ -3197,29 +2507,32 @@ impl TaskManager {
                 if let Some(result) = polled_result {
                     break (guard.preserve_timeout_reason(result), false);
                 }
-                let queued = event_rx.len();
-                for _ in 0..queued {
-                    if blocked_event.is_some() {
-                        break;
+                if blocked_events.is_empty() {
+                    let queued = event_rx.len();
+                    let mut batch = Vec::with_capacity(queued);
+                    for _ in 0..queued {
+                        let Ok(event) = event_rx.try_recv() else {
+                            break;
+                        };
+                        batch.push(event);
                     }
-                    let Ok(event) = event_rx.try_recv() else {
-                        break;
-                    };
-                    if self
-                        .process_execution_event(
-                            &task_id,
-                            event.clone(),
-                            &mut guard,
-                            guard_started_at,
-                            guard_started_wall,
-                            &mut accumulated_result_text,
-                            &mut dirty,
-                        )
-                        .await
-                        .is_err()
-                    {
-                        blocked_event = Some(event);
-                        cancel.cancel();
+                    if !batch.is_empty() {
+                        let rejected = self
+                            .process_execution_events(
+                                &task_id,
+                                batch,
+                                &mut guard,
+                                guard_started_at,
+                                guard_started_wall,
+                                &mut accumulated_result_text,
+                                &mut linked_turn,
+                                &mut dirty,
+                            )
+                            .await;
+                        if !rejected.is_empty() {
+                            blocked_events.extend(rejected);
+                            cancel.cancel();
+                        }
                     }
                 }
                 action = guard.evaluate(
@@ -3230,18 +2543,57 @@ impl TaskManager {
             }
             match action {
                 GuardAction::Interrupt { reason } => {
-                    cancel.cancel();
+                    if matches!(
+                        reason,
+                        TaskTerminalReason::WallTimeout
+                            | TaskTerminalReason::IdleTimeout
+                            | TaskTerminalReason::HumanWaitTimeout
+                    ) {
+                        if !cancel.is_cancelled()
+                            && !self.cancel_token.is_cancelled()
+                            && let Some(reconciled) = self
+                                .reconcile_linked_turn(&task_id, linked_turn.as_ref())
+                                .await
+                        {
+                            break (reconciled, false);
+                        }
+                        exec_cancel.cancel();
+                    } else {
+                        cancel.cancel();
+                    }
                     guard.note_interrupt(Instant::now(), reason);
                     continue;
                 }
                 GuardAction::Terminalize { reason } => {
+                    if matches!(
+                        reason,
+                        TaskTerminalReason::WallTimeout
+                            | TaskTerminalReason::IdleTimeout
+                            | TaskTerminalReason::HumanWaitTimeout
+                    ) && !cancel.is_cancelled()
+                        && !self.cancel_token.is_cancelled()
+                    {
+                        if linked_turn.is_none() {
+                            for event in &blocked_events {
+                                if let TaskExecutionEvent::ThreadLinked { thread_id, turn_id } =
+                                    event
+                                {
+                                    linked_turn = Some((thread_id.clone(), turn_id.clone()));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(reconciled) = self
+                            .reconcile_linked_turn(&task_id, linked_turn.as_ref())
+                            .await
+                        {
+                            break (reconciled, false);
+                        }
+                    }
                     break (TaskExecutionResult::from_reason(reason, None), true);
                 }
                 GuardAction::Run { wait } => {
                     execution_started = true;
-                    // Keep the first dirty event's deadline across heartbeat
-                    // and ownership-poll wakes. An urgent persisted event
-                    // clears dirty and starts a fresh window for later deltas.
                     let persist_at = if dirty {
                         *persist_deadline.get_or_insert_with(|| Instant::now() + persist_debounce)
                     } else {
@@ -3253,7 +2605,6 @@ impl TaskManager {
                         exec_result = &mut exec_fut => {
                             break (guard.preserve_timeout_reason(exec_result), false);
                         }
-                        // A ready event channel must not starve a due write.
                         _ = tokio::time::sleep_until(persist_at), if dirty => {
                             match self.flush_task(&task_id).await {
                                 Ok(()) => {
@@ -3267,14 +2618,34 @@ impl TaskManager {
                                 }
                             }
                         }
-                        maybe_event = event_rx.recv(), if blocked_event.is_none() => {
-                            if let Some(event) = maybe_event
-                                && self.process_execution_event(
-                                    &task_id, event.clone(), &mut guard, guard_started_at,
-                                    guard_started_wall, &mut accumulated_result_text, &mut dirty,
-                                ).await.is_err() {
-                                blocked_event = Some(event);
-                                cancel.cancel();
+                        maybe_event = event_rx.recv(), if blocked_events.is_empty() => {
+                            if let Some(first_event) = maybe_event {
+                                let mut batch = Vec::with_capacity(
+                                    (event_rx.len() + 1).min(TASK_EVENT_CHANNEL_CAPACITY),
+                                );
+                                batch.push(first_event);
+                                while batch.len() < TASK_EVENT_CHANNEL_CAPACITY {
+                                    match event_rx.try_recv() {
+                                        Ok(event) => batch.push(event),
+                                        Err(_) => break,
+                                    }
+                                }
+                                let rejected = self
+                                    .process_execution_events(
+                                        &task_id,
+                                        batch,
+                                        &mut guard,
+                                        guard_started_at,
+                                        guard_started_wall,
+                                        &mut accumulated_result_text,
+                                        &mut linked_turn,
+                                        &mut dirty,
+                                    )
+                                    .await;
+                                if !rejected.is_empty() {
+                                    blocked_events.extend(rejected);
+                                    cancel.cancel();
+                                }
                             }
                         }
                         _ = self.cancel_token.cancelled(), if !self.cancel_token.is_cancelled() => {
@@ -3286,29 +2657,37 @@ impl TaskManager {
             }
         };
 
-        // Stop accepting producer events while one event cannot be retained.
-        // The pending delta set and channel remain bounded during disk failure;
-        // keep the execution lease until accepted events and the terminal receipt
-        // have actually been persisted. A storage failure is not completion.
         event_rx.close();
         loop {
-            let event = blocked_event.take().or_else(|| event_rx.try_recv().ok());
-            let Some(event) = event else {
+            let mut batch = Vec::with_capacity(TASK_EVENT_CHANNEL_CAPACITY);
+            while batch.len() < TASK_EVENT_CHANNEL_CAPACITY {
+                let next = blocked_events
+                    .pop_front()
+                    .or_else(|| event_rx.try_recv().ok());
+                let Some(event) = next else {
+                    break;
+                };
+                batch.push(event);
+            }
+            if batch.is_empty() {
                 break;
-            };
-            while self
-                .process_execution_event(
+            }
+            let rejected = self
+                .process_execution_events(
                     &task_id,
-                    event.clone(),
+                    batch,
                     &mut guard,
                     guard_started_at,
                     guard_started_wall,
                     &mut accumulated_result_text,
+                    &mut linked_turn,
                     &mut dirty,
                 )
-                .await
-                .is_err()
-            {
+                .await;
+            if !rejected.is_empty() {
+                for event in rejected.into_iter().rev() {
+                    blocked_events.push_front(event);
+                }
                 sleep(STORE_REFRESH_INTERVAL).await;
             }
         }
@@ -3336,105 +2715,208 @@ impl TaskManager {
         }
     }
 
-    async fn process_execution_event(
+    async fn reconcile_linked_turn(
         &self,
         task_id: &str,
-        event: TaskExecutionEvent,
+        linked_turn: Option<&(String, String)>,
+    ) -> Option<TaskExecutionResult> {
+        let runtime = self.runtime_threads.as_ref()?;
+        let (thread_id, turn_id) = match linked_turn {
+            Some((thread_id, turn_id)) => (thread_id.clone(), turn_id.clone()),
+            None => {
+                let task = self.read_bound_task(task_id).ok()??;
+                (task.thread_id?, task.turn_id?)
+            }
+        };
+        let (status, error, result_text) =
+            reconcile_terminal_turn(runtime.as_ref(), &thread_id, &turn_id, 0, None).await?;
+        match status {
+            RuntimeTurnStatus::Completed | RuntimeTurnStatus::Failed => {
+                Some(task_result_from_turn_outcome(status, error, result_text))
+            }
+            RuntimeTurnStatus::Queued
+            | RuntimeTurnStatus::InProgress
+            | RuntimeTurnStatus::Interrupted
+            | RuntimeTurnStatus::Canceled => None,
+        }
+    }
+
+    async fn process_execution_events(
+        &self,
+        task_id: &str,
+        events: Vec<TaskExecutionEvent>,
         guard: &mut ExecutionGuard,
         guard_started_at: Instant,
         guard_started_wall: DateTime<Utc>,
         accumulated_result_text: &mut String,
+        linked_turn: &mut Option<(String, String)>,
         dirty: &mut bool,
-    ) -> Result<()> {
-        if matches!(event, TaskExecutionEvent::ToolHeartbeat) {
-            // Liveness is in-memory only. In particular, leave any real event's
-            // pending persistence intact; the supervisor still checks execution
-            // ownership and cancellation on its regular store-poll deadline.
-            guard.note_progress(Instant::now());
-            return Ok(());
-        }
-        // The human-wait pair moves the supervisor's wall clock in lockstep
-        // with the turn loop's own guard. In-memory only, like the
-        // heartbeat: it never touches the record or its persistence.
-        match event {
-            TaskExecutionEvent::HumanWaitStarted { at } => {
-                guard.begin_human_wait(journal_instant(
-                    guard_started_at,
-                    guard_started_wall,
-                    at,
-                    Instant::now(),
-                ));
-                return Ok(());
-            }
-            TaskExecutionEvent::HumanWaitEnded { at } => {
-                guard.end_human_wait(journal_instant(
-                    guard_started_at,
-                    guard_started_wall,
-                    at,
-                    Instant::now(),
-                ));
-                return Ok(());
-            }
-            _ => {}
-        }
-        match self.apply_execution_event(task_id, event.clone()).await {
-            Ok(outcome) => {
-                if execution_event_is_progress(&event) {
+    ) -> Vec<TaskExecutionEvent> {
+        let mut record_events = Vec::with_capacity(events.len());
+        for event in events {
+            match event {
+                TaskExecutionEvent::ToolHeartbeat => {
                     guard.note_progress(Instant::now());
                 }
-                append_message_delta(accumulated_result_text, &event);
-                *dirty = !outcome.persisted;
-                Ok(())
+                TaskExecutionEvent::HumanWaitStarted { at } => {
+                    guard.begin_human_wait(journal_instant(
+                        guard_started_at,
+                        guard_started_wall,
+                        at,
+                        Instant::now(),
+                    ));
+                }
+                TaskExecutionEvent::HumanWaitEnded { at } => {
+                    guard.end_human_wait(journal_instant(
+                        guard_started_at,
+                        guard_started_wall,
+                        at,
+                        Instant::now(),
+                    ));
+                }
+                other => {
+                    if let TaskExecutionEvent::ThreadLinked {
+                        ref thread_id,
+                        ref turn_id,
+                    } = other
+                    {
+                        *linked_turn = Some((thread_id.clone(), turn_id.clone()));
+                    }
+                    record_events.push(other);
+                }
             }
+        }
+        if record_events.is_empty() {
+            return Vec::new();
+        }
+        let batch_outcome = self.apply_execution_events(task_id, record_events).await;
+        for event in &batch_outcome.accepted {
+            if execution_event_is_progress(event) {
+                guard.note_progress(Instant::now());
+            }
+            append_message_delta(accumulated_result_text, event);
+        }
+        if !batch_outcome.accepted.is_empty() {
+            *dirty = !batch_outcome.persisted;
+        }
+        if let Some(err) = batch_outcome.error {
+            tracing::error!("Task {task_id} event is waiting for storage recovery: {err}");
+        }
+        batch_outcome.rejected
+    }
+
+    async fn apply_execution_events(
+        &self,
+        task_id: &str,
+        events: Vec<TaskExecutionEvent>,
+    ) -> BatchEventApplyOutcome {
+        let mut state = self.state.lock().await;
+        let _transaction = match self.lock_store().await {
+            Ok(tx) => tx,
             Err(err) => {
-                tracing::error!("Task {task_id} event is waiting for storage recovery: {err}");
-                Err(err)
+                return BatchEventApplyOutcome {
+                    accepted: Vec::new(),
+                    rejected: events,
+                    persisted: false,
+                    error: Some(err),
+                };
             }
+        };
+        if let Err(err) = self.refresh_locked_offloaded(&mut state).await {
+            return BatchEventApplyOutcome {
+                accepted: Vec::new(),
+                rejected: events,
+                persisted: false,
+                error: Some(err),
+            };
+        }
+
+        let mut accepted = Vec::with_capacity(events.len());
+        let mut iter = events.into_iter();
+        let mut persisted = false;
+        while let Some(event) = iter.next() {
+            if state
+                .pending_events
+                .get(task_id)
+                .is_some_and(|pending| pending.len() >= TASK_EVENT_CHANNEL_CAPACITY)
+                && let Err(err) = self.persist_changed_task_locked(&mut state, task_id)
+            {
+                let mut rejected = Vec::with_capacity(iter.len() + 1);
+                rejected.push(event);
+                rejected.extend(iter);
+                return BatchEventApplyOutcome {
+                    accepted,
+                    rejected,
+                    persisted: false,
+                    error: Some(err),
+                };
+            }
+            let urgent = execution_event_persist_urgent(&event);
+            let apply_res = {
+                match state
+                    .tasks
+                    .get_mut(task_id)
+                    .context("Event task is missing")
+                {
+                    Ok(task) => match self.require_execution_owner(task) {
+                        Ok(()) => self.apply_event_to_task(task, event.clone()),
+                        Err(err) => Err(err),
+                    },
+                    Err(err) => Err(err),
+                }
+            };
+            if let Err(err) = apply_res {
+                let mut rejected = Vec::with_capacity(iter.len() + 1);
+                rejected.push(event);
+                rejected.extend(iter);
+                return BatchEventApplyOutcome {
+                    accepted,
+                    rejected,
+                    persisted,
+                    error: Some(err),
+                };
+            }
+            let pending = state.pending_events.entry(task_id.to_string()).or_default();
+            pending.push(event.clone());
+            accepted.push(event);
+            let persist_now = urgent || pending.len() >= TASK_EVENT_CHANNEL_CAPACITY;
+            persisted = if persist_now {
+                match self.persist_changed_task_locked(&mut state, task_id) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        if let Some(cancel) = state.running_cancel.get(task_id) {
+                            cancel.cancel();
+                        }
+                        tracing::error!(%error, "Task event retained pending storage recovery; cancellation requested");
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+        }
+
+        BatchEventApplyOutcome {
+            accepted,
+            rejected: Vec::new(),
+            persisted,
+            error: None,
         }
     }
 
+    #[cfg(test)]
     async fn apply_execution_event(
         &self,
         task_id: &str,
         event: TaskExecutionEvent,
     ) -> Result<EventApplyOutcome> {
-        let urgent = execution_event_persist_urgent(&event);
-        let mut state = self.state.lock().await;
-        let _transaction = self.lock_store().await?;
-        self.refresh_locked_offloaded(&mut state).await?;
-        if state
-            .pending_events
-            .get(task_id)
-            .is_some_and(|events| events.len() >= TASK_EVENT_CHANNEL_CAPACITY)
-        {
-            self.persist_changed_task_locked(&mut state, task_id)?;
+        let outcome = self.apply_execution_events(task_id, vec![event]).await;
+        if let Some(err) = outcome.error {
+            return Err(err);
         }
-        let task = state
-            .tasks
-            .get_mut(task_id)
-            .context("Event task is missing")?;
-        self.require_execution_owner(task)?;
-        self.apply_event_to_task(task, event.clone())?;
-        let pending = state.pending_events.entry(task_id.to_string()).or_default();
-        pending.push(event);
-        let persist_now = urgent || pending.len() >= TASK_EVENT_CHANNEL_CAPACITY;
-        let persisted = if persist_now {
-            match self.persist_changed_task_locked(&mut state, task_id) {
-                Ok(()) => true,
-                Err(error) => {
-                    // This event is already retained in the bounded delta set.
-                    // Return acceptance so the caller must not append it again.
-                    if let Some(cancel) = state.running_cancel.get(task_id) {
-                        cancel.cancel();
-                    }
-                    tracing::error!(%error, "Task event retained pending storage recovery; cancellation requested");
-                    false
-                }
-            }
-        } else {
-            false
-        };
-        Ok(EventApplyOutcome { persisted })
+        Ok(EventApplyOutcome {
+            persisted: outcome.persisted,
+        })
     }
 
     fn apply_event_to_task(&self, task: &mut TaskRecord, event: TaskExecutionEvent) -> Result<()> {
@@ -4198,8 +3680,16 @@ fn load_state(tasks_dir: &Path, queue_path: &Path) -> Result<LoadedTaskState> {
     Ok(LoadedTaskState { tasks, queue })
 }
 
+#[cfg(test)]
 struct EventApplyOutcome {
     persisted: bool,
+}
+
+struct BatchEventApplyOutcome {
+    accepted: Vec<TaskExecutionEvent>,
+    rejected: Vec<TaskExecutionEvent>,
+    persisted: bool,
+    error: Option<anyhow::Error>,
 }
 
 fn execution_event_is_progress(event: &TaskExecutionEvent) -> bool {
@@ -8905,3 +8395,6 @@ mod tests {
 
 #[cfg(test)]
 mod ownership_tests;
+
+#[cfg(test)]
+mod reconciliation_tests;
