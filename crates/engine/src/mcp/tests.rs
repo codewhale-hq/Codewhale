@@ -3059,6 +3059,30 @@ fn test_mcp_config_manager_actions_round_trip() {
 }
 
 #[test]
+fn test_mcp_config_add_refuses_an_existing_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mcp.json");
+    let original = r#"{"servers":{"local":{"command":"old","env":{"TOKEN":"t"},"headers":{"X-A":"b"},"enabled_tools":["one"],"connect_timeout":42,"enabled":false}}}"#;
+    std::fs::write(&path, original).unwrap();
+
+    let err = add_server_config(
+        &path,
+        "local".to_string(),
+        Some("new".to_string()),
+        None,
+        Vec::new(),
+        None,
+    )
+    .expect_err("existing name should be refused");
+
+    assert!(
+        format!("{err:#}").contains("already exists"),
+        "got: {err:#}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
 fn test_mcp_config_adds_explicit_sse_transport() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.json");
