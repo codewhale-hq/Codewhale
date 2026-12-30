@@ -351,11 +351,7 @@ pub fn list(workspace: &Path) -> SessionRoleListing {
     let home = codewhale_config::codewhale_home().ok();
     let mut candidates: Vec<String> = Vec::new();
     let push = |dir: &Path, extension: &str, candidates: &mut Vec<String>| {
-        for id in candidate_ids(dir, extension) {
-            if !candidates.contains(&id) {
-                candidates.push(id);
-            }
-        }
+        candidates.extend(candidate_ids(dir, extension));
     };
     if workspace_dir_is_confined(workspace, WORKSPACE_ROLE_DIR) {
         push(&workspace.join(WORKSPACE_ROLE_DIR), ".md", &mut candidates);
@@ -372,8 +368,12 @@ pub fn list(workspace: &Path) -> SessionRoleListing {
         push(&home.join(PERSONAL_AGENT_DIR), ".toml", &mut candidates);
     }
     let mut listing = SessionRoleListing::default();
-    for id in candidates {
-        match resolve_entry(&id, workspace) {
+    let mut seen = std::collections::HashSet::with_capacity(candidates.len());
+    for id in &candidates {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        match resolve_entry(id, workspace) {
             Ok(entry) => listing.roles.push(entry),
             Err(refusal) => listing
                 .warnings
