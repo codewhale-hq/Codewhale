@@ -39,6 +39,35 @@ visible credit in commits, the changelog or release notes, and this contributor 
 ## Contributors by time
 
 <details open>
+<summary><strong>v0.10.7 — Unreleased</strong></summary>
+
+**Contributions**
+
+- **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — added session headers to Command Code requests ([#8023](https://github.com/codewhale-hq/Codewhale/pull/8023)).
+- **[aakashpadhiyar](https://github.com/aakashpadhiyar)** — prevented adding an MCP server under a name already in use ([#8027](https://github.com/codewhale-hq/Codewhale/pull/8027)).
+- **[ahad-hossin](https://github.com/ahad-hossin)** — recognised iTerm2 over SSH for desktop notifications ([#8028](https://github.com/codewhale-hq/Codewhale/pull/8028)).
+- **[Bleach4Ever](https://github.com/Bleach4Ever)** — skipped a keyboard probe after Sixel timeouts and fixed YAML quoting in the feedback skill ([#8004](https://github.com/codewhale-hq/Codewhale/pull/8004), [#8006](https://github.com/codewhale-hq/Codewhale/pull/8006)).
+- **[chronostrophe](https://github.com/chronostrophe)** — reduced repeated schema processing and plugin state reads for MCP ([#8013](https://github.com/codewhale-hq/Codewhale/pull/8013)).
+- **[Cowboy9110](https://github.com/Cowboy9110)** — made long Fleet Board lines readable in full ([#8040](https://github.com/codewhale-hq/Codewhale/pull/8040)).
+- **[fireheartjerry](https://github.com/fireheartjerry)** — fixed quoted keys in named Fleet files ([#8036](https://github.com/codewhale-hq/Codewhale/pull/8036)).
+- **[gaord](https://github.com/gaord)** — added session role discovery and management to the Runtime API ([#8017](https://github.com/codewhale-hq/Codewhale/pull/8017)).
+- **[ilyazub](https://github.com/ilyazub)** — added SerpApi as an optional Google search backend ([#8025](https://github.com/codewhale-hq/Codewhale/pull/8025)).
+- **[Jairam479](https://github.com/Jairam479)** — fixed rounding when displayed token counts cross into the next unit ([#8029](https://github.com/codewhale-hq/Codewhale/pull/8029)).
+- **[maralski](https://github.com/maralski)** — reduced event log reads during reconnects and at the end of a turn ([#8026](https://github.com/codewhale-hq/Codewhale/pull/8026)).
+- **[MASHHOOD2019](https://github.com/MASHHOOD2019)** — added conversation identifiers to Command Code inference requests ([#8022](https://github.com/codewhale-hq/Codewhale/pull/8022)).
+- **[NieZhuZhu](https://github.com/NieZhuZhu)** — kept recovery operations within the restore and prune directories, preserved diagnostic versions and verified polls, kept Feishu recovery running after failed notices, improved multiline notification redaction and rolled back bridge changes when saves fail ([#7998](https://github.com/codewhale-hq/Codewhale/pull/7998), [#7999](https://github.com/codewhale-hq/Codewhale/pull/7999), [#8000](https://github.com/codewhale-hq/Codewhale/pull/8000), [#8001](https://github.com/codewhale-hq/Codewhale/pull/8001), [#8002](https://github.com/codewhale-hq/Codewhale/pull/8002)).
+- **[SparkofSpike](https://github.com/SparkofSpike)** — added continuation for responses cut short by dropped streams ([#7988](https://github.com/codewhale-hq/Codewhale/pull/7988)).
+- **[tony-aikit](https://github.com/tony-aikit)** — fixed rounding at the one-minute boundary ([#8012](https://github.com/codewhale-hq/Codewhale/pull/8012)).
+- **[tumbledseea](https://github.com/tumbledseea)** — fixed case-insensitive Unicode matches in session and thread searches ([#8014](https://github.com/codewhale-hq/Codewhale/pull/8014)).
+- **[twohappy](https://github.com/twohappy)** — reported unfinished runs in other scopes that block adopted automations ([#8043](https://github.com/codewhale-hq/Codewhale/pull/8043)).
+- **[Walternater](https://github.com/Walternater)** — avoided rewriting an unchanged task queue ([#8005](https://github.com/codewhale-hq/Codewhale/pull/8005)).
+- **[wufei-png](https://github.com/wufei-png)** — kept interrupted sessions in title searches, reduced transcript copying during roster refreshes and enabled one attributed Fleet review reply ([#8030](https://github.com/codewhale-hq/Codewhale/pull/8030), [#8045](https://github.com/codewhale-hq/Codewhale/pull/8045), [#8046](https://github.com/codewhale-hq/Codewhale/pull/8046)).
+- **[yhdhaidong](https://github.com/yhdhaidong)** — bound hooks to their thread, updated Fleet documentation, removed unused dependencies, reconciled completed turns after event delays and corrected MCP registry pagination ([#8018](https://github.com/codewhale-hq/Codewhale/pull/8018), [#8021](https://github.com/codewhale-hq/Codewhale/pull/8021), [#8024](https://github.com/codewhale-hq/Codewhale/pull/8024), [#8038](https://github.com/codewhale-hq/Codewhale/pull/8038), [#8039](https://github.com/codewhale-hq/Codewhale/pull/8039)).
+- **[yunshu0909](https://github.com/yunshu0909)** — reduced disk syncs while streaming responses ([#8033](https://github.com/codewhale-hq/Codewhale/pull/8033)).
+
+</details>
+
+<details>
 <summary><strong>v0.10.6 — Session recovery, Fleet and provider fixes</strong></summary>
 
 **Contributions**
