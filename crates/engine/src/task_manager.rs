@@ -31,6 +31,7 @@ use crate::runtime_threads::{
 use codewhale_runtime::config::Config;
 use codewhale_util::utils::spawn_supervised;
 
+mod queue_persist;
 mod runtime_authority;
 
 const DEFAULT_WORKERS: usize = 2;
@@ -4019,12 +4020,7 @@ impl TaskManager {
     }
 
     fn persist_queue_locked(&self, queue: &VecDeque<String>) -> Result<()> {
-        write_json_atomic(
-            &self.queue_path,
-            &QueueFile {
-                queue: queue.iter().cloned().collect(),
-            },
-        )
+        queue_persist::write_queue(&self.queue_path, queue)
     }
 
     fn persist_task_locked(&self, task: &TaskRecord) -> Result<()> {
