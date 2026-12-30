@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-27T18:45:41.567Z",
+  "generatedAt": "2026-12-30T02:08:50.774Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.6",
@@ -1225,196 +1225,196 @@ export const FACTS: RepoFacts = {
   "contributorCount": 501,
   "license": "MIT",
   "latestPublishedRelease": {
-    "tag": "v0.10.5",
-    "version": "0.10.5",
-    "publishedAt": "2026-12-09T22:49:03Z",
-    "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.5",
-    "readAt": "2026-12-09T22:49:52.042Z",
+    "tag": "v0.10.6",
+    "version": "0.10.6",
+    "publishedAt": "2026-12-30T02:08:00Z",
+    "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.6",
+    "readAt": "2026-12-30T02:08:50.718Z",
     "assets": [
       {
         "name": "codew-android-arm64",
-        "size": 142893000,
-        "sha256": "c27c6022ef636a4b3d22da868ff1d6b306368125cb47faec16e0959174a5ca58"
+        "size": 154856904,
+        "sha256": "a7b513bf5b8cf0b08e3c5b1a604d828b492ae4025d08e44d11e72b2f823e1b57"
       },
       {
         "name": "codew-linux-arm64",
-        "size": 137484384,
-        "sha256": "3b65f6dd57e415ce2b5afffde5e9deecbe5954f81fc99465d4b4992241717844"
+        "size": 149219424,
+        "sha256": "ad7e19e1668f8953dea1b8ea4aeec811b823a1d3d2136aa1cab9e30919b10ff1"
       },
       {
         "name": "codew-linux-x64",
-        "size": 168466688,
-        "sha256": "a9ae6909ae9535b9b90352375f63967db8e82d135fc1f45b94d8d93d7425af5d"
+        "size": 182614272,
+        "sha256": "f36d4e2d3812c89e74634754a62f173df7cbbfda19a88aea21d6d58ce006d3fd"
       },
       {
         "name": "codew-macos-arm64",
-        "size": 138273072,
-        "sha256": "1cc7c95ba05125a487394830fcfa1d201da273142446a49b8c87be1ce6be0da3"
+        "size": 150707040,
+        "sha256": "b685da59cb9c5619e5f2c339e3c76ea2500f42db1943b1329d8892c71fc12795"
       },
       {
         "name": "codew-macos-x64",
-        "size": 155793272,
-        "sha256": "9156a82aa0077d9a898f403daa8fef62afe731c6eea4f7370a1129ead88a6e7d"
+        "size": 169314456,
+        "sha256": "3d6fc863553bc08e2ee498187be651c0b44a897458bedb7f39d8bfcdc57da720"
       },
       {
         "name": "codew-ohos-arm64",
-        "size": 142010112,
-        "sha256": "c76f3179a446f68126f5eec1c00deb300e18c4dcac6d9e127531afc9431da683"
+        "size": 154011392,
+        "sha256": "0be03f883160f18637c4fd871b9536b73ad3218b60de878d1b3121d7b189e3cf"
       },
       {
         "name": "codew-windows-arm64.exe",
-        "size": 169799680,
-        "sha256": "dbae33ea7e2fc2573979cf2bfccf8f450b08cf6fd6703b8992e165e6a1cd7521"
+        "size": 184723456,
+        "sha256": "14cc278e9e4583c6ad040cf979ef27e566f21a0d39cae5199ac5451068bb3cdc"
       },
       {
         "name": "codew-windows-x64.exe",
-        "size": 213057536,
-        "sha256": "61045c29b3d73ae6be5d847c37bdfef1ab995eb96544016cbb312892563440bc"
+        "size": 231480320,
+        "sha256": "4ac36d357a3d1eea2f6aff76c82ebcc131f41332b8775e82dec4ea3f9d5efa1e"
       },
       {
         "name": "codewhale-android-arm64",
-        "size": 142893000,
-        "sha256": "c27c6022ef636a4b3d22da868ff1d6b306368125cb47faec16e0959174a5ca58"
+        "size": 154856904,
+        "sha256": "a7b513bf5b8cf0b08e3c5b1a604d828b492ae4025d08e44d11e72b2f823e1b57"
       },
       {
         "name": "codewhale-android-arm64.tar.gz",
-        "size": 133557378,
-        "sha256": "a95f6da8babadf840178f9676e0bd7f1d669a2de9c56c26c6035815f7ea2057d"
+        "size": 145330856,
+        "sha256": "6b516aca6c3c943218c45f5b8ec0394597e9e9fa93db839a53506f494bce69da"
       },
       {
         "name": "codewhale-artifacts-sha256.txt",
         "size": 3350,
-        "sha256": "d446e53cc076e80d11aaeccaa351895b69687b11f077101bc322f043a293aa1c"
+        "sha256": "4627339f647508ffde22ff3cde974a00a8d58a500b2a3cc5e665f5bf8eacd9d9"
       },
       {
         "name": "codewhale-artifacts-sha256.txt.sig",
         "size": 89,
-        "sha256": "bccd0c4ded50ebda754fb2fdc5fb6e83cf993ab60d416c933fc4857dacea6305"
+        "sha256": "51219bf89453aae9520f5cf8791e3a480bb5a56b726f91b24b02cca7832a6463"
       },
       {
         "name": "codewhale-bundles-sha256.txt",
         "size": 957,
-        "sha256": "c8b310479cd507667db2b86e282e25df7e489b09f3c7e98b9f2abe8f0aaf6899"
+        "sha256": "6734e75c20bfd8e97fd707161105ee5831365116988a9c27f70fea38dd2b5e14"
       },
       {
         "name": "codewhale-linux-arm64",
-        "size": 137484384,
-        "sha256": "3b65f6dd57e415ce2b5afffde5e9deecbe5954f81fc99465d4b4992241717844"
+        "size": 149219424,
+        "sha256": "ad7e19e1668f8953dea1b8ea4aeec811b823a1d3d2136aa1cab9e30919b10ff1"
       },
       {
         "name": "codewhale-linux-arm64.tar.gz",
-        "size": 132937348,
-        "sha256": "67443e3f8cde4346dcf8ba02ff2704a050e2c597c4d27ce422d35a035488f0c3"
+        "size": 145001190,
+        "sha256": "b2a908b35d696a0757f0a2c0f479d8cbf7e1b35aef11091b38916cbaeef42ebd"
       },
       {
         "name": "codewhale-linux-x64",
-        "size": 168466688,
-        "sha256": "a9ae6909ae9535b9b90352375f63967db8e82d135fc1f45b94d8d93d7425af5d"
+        "size": 182614272,
+        "sha256": "f36d4e2d3812c89e74634754a62f173df7cbbfda19a88aea21d6d58ce006d3fd"
       },
       {
         "name": "codewhale-linux-x64.tar.gz",
-        "size": 144490738,
-        "sha256": "b45097fc9cd9dbf1f75974ed77993af65d64b3581205cfd3de8997ce66a21696"
+        "size": 157448455,
+        "sha256": "b3a7779b33ecdec99fc1ed89d3d6e4be4f14cf5096570c6aeb98a1f7a573c8f6"
       },
       {
         "name": "codewhale-macos-arm64",
-        "size": 138273072,
-        "sha256": "1cc7c95ba05125a487394830fcfa1d201da273142446a49b8c87be1ce6be0da3"
+        "size": 150707040,
+        "sha256": "b685da59cb9c5619e5f2c339e3c76ea2500f42db1943b1329d8892c71fc12795"
       },
       {
         "name": "codewhale-macos-arm64.tar.gz",
-        "size": 130238579,
-        "sha256": "42b8706ba38bc173779a61ac7a84dcd0c134f7c7c6c4263d0208eb52c60ca5a8"
+        "size": 142660128,
+        "sha256": "6a197f2d811a183c03a25e5b3a1bedf8c85c68cb9b52094f93a4e38eef318d11"
       },
       {
         "name": "codewhale-macos-x64",
-        "size": 155793272,
-        "sha256": "9156a82aa0077d9a898f403daa8fef62afe731c6eea4f7370a1129ead88a6e7d"
+        "size": 169314456,
+        "sha256": "3d6fc863553bc08e2ee498187be651c0b44a897458bedb7f39d8bfcdc57da720"
       },
       {
         "name": "codewhale-macos-x64.tar.gz",
-        "size": 139584049,
-        "sha256": "b5a68539572833dd2c8cf6e2503c4569fe107ecebed5c1f43e9e028afcac8c24"
+        "size": 152587958,
+        "sha256": "3239031841759cf7b142b687ac3655eeabcffbcd1cee0de32e541d015d571613"
       },
       {
         "name": "codewhale-ohos-arm64",
-        "size": 142010112,
-        "sha256": "c76f3179a446f68126f5eec1c00deb300e18c4dcac6d9e127531afc9431da683"
+        "size": 154011392,
+        "sha256": "0be03f883160f18637c4fd871b9536b73ad3218b60de878d1b3121d7b189e3cf"
       },
       {
         "name": "codewhale-ohos-arm64.tar.gz",
-        "size": 132503065,
-        "sha256": "2d7054113530cf60667f20aa8b56415b10cb590406902267149139f0cfa9604c"
+        "size": 144294003,
+        "sha256": "c0b40cd349a46b36f4744dc732b49957ac120d674d710439177e27ad56f0d6ad"
       },
       {
         "name": "codewhale-tui-android-arm64",
-        "size": 142893000,
-        "sha256": "c27c6022ef636a4b3d22da868ff1d6b306368125cb47faec16e0959174a5ca58"
+        "size": 154856904,
+        "sha256": "a7b513bf5b8cf0b08e3c5b1a604d828b492ae4025d08e44d11e72b2f823e1b57"
       },
       {
         "name": "codewhale-tui-linux-arm64",
-        "size": 137484384,
-        "sha256": "3b65f6dd57e415ce2b5afffde5e9deecbe5954f81fc99465d4b4992241717844"
+        "size": 149219424,
+        "sha256": "ad7e19e1668f8953dea1b8ea4aeec811b823a1d3d2136aa1cab9e30919b10ff1"
       },
       {
         "name": "codewhale-tui-linux-x64",
-        "size": 168466688,
-        "sha256": "a9ae6909ae9535b9b90352375f63967db8e82d135fc1f45b94d8d93d7425af5d"
+        "size": 182614272,
+        "sha256": "f36d4e2d3812c89e74634754a62f173df7cbbfda19a88aea21d6d58ce006d3fd"
       },
       {
         "name": "codewhale-tui-macos-arm64",
-        "size": 138273072,
-        "sha256": "1cc7c95ba05125a487394830fcfa1d201da273142446a49b8c87be1ce6be0da3"
+        "size": 150707040,
+        "sha256": "b685da59cb9c5619e5f2c339e3c76ea2500f42db1943b1329d8892c71fc12795"
       },
       {
         "name": "codewhale-tui-macos-x64",
-        "size": 155793272,
-        "sha256": "9156a82aa0077d9a898f403daa8fef62afe731c6eea4f7370a1129ead88a6e7d"
+        "size": 169314456,
+        "sha256": "3d6fc863553bc08e2ee498187be651c0b44a897458bedb7f39d8bfcdc57da720"
       },
       {
         "name": "codewhale-tui-ohos-arm64",
-        "size": 142010112,
-        "sha256": "c76f3179a446f68126f5eec1c00deb300e18c4dcac6d9e127531afc9431da683"
+        "size": 154011392,
+        "sha256": "0be03f883160f18637c4fd871b9536b73ad3218b60de878d1b3121d7b189e3cf"
       },
       {
         "name": "codewhale-tui-windows-arm64.exe",
-        "size": 169799680,
-        "sha256": "dbae33ea7e2fc2573979cf2bfccf8f450b08cf6fd6703b8992e165e6a1cd7521"
+        "size": 184723456,
+        "sha256": "14cc278e9e4583c6ad040cf979ef27e566f21a0d39cae5199ac5451068bb3cdc"
       },
       {
         "name": "codewhale-tui-windows-x64.exe",
-        "size": 213057536,
-        "sha256": "61045c29b3d73ae6be5d847c37bdfef1ab995eb96544016cbb312892563440bc"
+        "size": 231480320,
+        "sha256": "4ac36d357a3d1eea2f6aff76c82ebcc131f41332b8775e82dec4ea3f9d5efa1e"
       },
       {
         "name": "codewhale-windows-arm64-portable.zip",
-        "size": 142079923,
-        "sha256": "54c78b0c8f613bcff69295d41ac4253ecd83fff33ad927dfead5b4425c509942"
+        "size": 155170777,
+        "sha256": "1c7430fb2d04e163cf538ca537623776d0f10ddfcba46535ffc145ee1dc1e49b"
       },
       {
         "name": "codewhale-windows-arm64.exe",
-        "size": 169799680,
-        "sha256": "dbae33ea7e2fc2573979cf2bfccf8f450b08cf6fd6703b8992e165e6a1cd7521"
+        "size": 184723456,
+        "sha256": "14cc278e9e4583c6ad040cf979ef27e566f21a0d39cae5199ac5451068bb3cdc"
       },
       {
         "name": "codewhale-windows-arm64.zip",
-        "size": 142084419,
-        "sha256": "67dd640a98ed0a02f59c465cf1da9cfad77badfe781314519affb8d8fc47f1be"
+        "size": 155175273,
+        "sha256": "b663cc5aeea0dcb379a7b29ed32c0f2d8c3a934abf5d2186ac03e0434a6e22fa"
       },
       {
         "name": "codewhale-windows-x64-portable.zip",
-        "size": 152465911,
-        "sha256": "f54a5d88ec3cedbe91131aaf1106db2b0f1e3b547859349cd0dcb87a7449b2ec"
+        "size": 166221053,
+        "sha256": "e96ab37ca1005f505f127a2fa1cc1457402377197277d6ddc8df26aa89302429"
       },
       {
         "name": "codewhale-windows-x64.exe",
-        "size": 213057536,
-        "sha256": "61045c29b3d73ae6be5d847c37bdfef1ab995eb96544016cbb312892563440bc"
+        "size": 231480320,
+        "sha256": "4ac36d357a3d1eea2f6aff76c82ebcc131f41332b8775e82dec4ea3f9d5efa1e"
       },
       {
         "name": "codewhale-windows-x64.zip",
-        "size": 152470399,
-        "sha256": "7ace885e0a0ec8471bd905ee72df54435f17fd0c87136adddcc8b3720384e11c"
+        "size": 166225541,
+        "sha256": "cfced412f94a71767941b94ef7484f22f1f6629777b299e94df07f6ff07ac29a"
       },
       {
         "name": "codewhale.bat",
@@ -1423,8 +1423,8 @@ export const FACTS: RepoFacts = {
       },
       {
         "name": "CodeWhaleSetup.exe",
-        "size": 75722716,
-        "sha256": "c81834bfa4b3cda4ef6e6646dbfd069cd438e20b1c13751c49d71594a6dfb089"
+        "size": 82557820,
+        "sha256": "cf4a19df4e82a15fb79748f3ee78d343a5a1ffd6171e0cd56bc2fe98967b9710"
       }
     ]
   }
