@@ -367,6 +367,8 @@ impl Coordinator {
                                 evidence: vec![],
                                 delivery_mode: AgentMailDeliveryMode::QueueOnly,
                                 trigger_turn: false,
+                                reply_expires_at: None,
+                                in_reply_to: None,
                                 hop_count: 1,
                             },
                         )

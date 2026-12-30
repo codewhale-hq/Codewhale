@@ -92,23 +92,33 @@ fn board(workspace: &Path, run_id: &str) -> anyhow::Result<String> {
     }
     Ok(rows
         .into_iter()
-        .map(|row| {
-            let mail = row.envelope;
-            let summary: String = mail
-                .summary
-                .chars()
-                .filter(|ch| *ch == '\n' || !ch.is_control())
-                .collect();
-            format!(
-                "{} · {} · {:?}\n{}",
-                row.sequence,
-                label(&mail.sender.display_label),
-                mail.status,
-                summary
-            )
-        })
+        .map(format_mission_mail_row)
         .collect::<Vec<_>>()
         .join("\n\n"))
+}
+
+fn format_mission_mail_row(row: codewhale_protocol::agent_mail::MissionMailEvent) -> String {
+    let mail = row.envelope;
+    let summary: String = mail
+        .summary
+        .chars()
+        .filter(|ch| *ch == '\n' || !ch.is_control())
+        .collect();
+    let relationship = if let Some(request) = &mail.in_reply_to {
+        format!("\n{} ↳ {}", mail.sender.identity, request)
+    } else if mail.reply_expires_at.is_some() {
+        format!("\n{}", mail.message_id)
+    } else {
+        String::new()
+    };
+    format!(
+        "{} · {} · {:?}{}\n{}",
+        row.sequence,
+        label(&mail.sender.display_label),
+        mail.status,
+        relationship,
+        summary
+    )
 }
 
 fn label(text: &str) -> String {
@@ -1346,6 +1356,48 @@ mod tests {
     use super::*;
     use codewhale_engine::tools::subagent::{FleetPlan, FleetPlanGoal, FleetPlanThread};
     use crossterm::event::KeyModifiers;
+
+    #[test]
+    fn mission_mail_review_links_request_and_attributed_reply() {
+        use codewhale_protocol::agent_mail::{AgentMailMessageId, MissionMailEvent};
+        let address = |thread: &str| {
+            serde_json::json!({
+                "owner_id": "owner", "workspace_id": "workspace", "thread_id": thread,
+                "thread_only": true,
+            })
+        };
+        let mut row: MissionMailEvent = serde_json::from_value(serde_json::json!({
+            "sequence": 1,
+            "envelope": {
+                "message_id": "mail_request", "source": address("coordinator"),
+                "destination": address("reviewer"),
+                "sender": {"identity": "coordinator", "display_label": "Coordinator"},
+                "summary": "Review the patch", "delivery_mode": "queue_only",
+                "trigger_turn": false, "hop_count": 0, "status": "queued",
+                "created_at": "2026-12-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            format_mission_mail_row(row.clone()),
+            "1 · Coordinator · Queued\nReview the patch"
+        );
+        row.envelope.reply_expires_at = Some(chrono::Utc::now());
+        assert!(format_mission_mail_row(row.clone()).contains("\nmail_request\n"));
+        row.sequence = 2;
+        let request_id = row.envelope.message_id.clone();
+        row.envelope.message_id = AgentMailMessageId::new();
+        row.envelope.reply_expires_at = None;
+        row.envelope.in_reply_to = Some(request_id);
+        std::mem::swap(&mut row.envelope.source, &mut row.envelope.destination);
+        row.envelope.sender.identity = "reviewer".into();
+        row.envelope.sender.display_label = "Reviewer".into();
+        row.envelope.summary = "The failing case is covered".into();
+        assert_eq!(
+            format_mission_mail_row(row),
+            "2 · Reviewer · Queued\nreviewer ↳ mail_request\nThe failing case is covered"
+        );
+    }
 
     #[tokio::test]
     async fn mission_outputs_follow_the_current_lease_and_keep_the_retry_session() {
