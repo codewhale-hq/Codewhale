@@ -1,0 +1,100 @@
+name: Verify signed Windows upgrade from 0.10.5
+on:
+  push:
+    branches: ['ci/win-upgrade-6b528cec9b3e-*']
+permissions: {}
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      CODEWHALE_NO_UPDATE_CHECK: '1'
+      CODEWHALE_TELEMETRY: '0'
+      CODEWHALE_DISABLE_MODELS_DEV_FETCH: '1'
+      CODEWHALE_DISABLE_CLOUD_FACTS: '1'
+      CODEWHALE_SECRET_BACKEND: file
+      DO_NOT_TRACK: '1'
+    steps:
+      - name: Install 0.10.5, run its stable updater, check both commands and uninstall
+        shell: python -I -B -u {0}
+        run: |
+          import hashlib, json, os, re, shutil, subprocess, time, urllib.request, winreg
+          from pathlib import Path
+
+          def require(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+
+          require(os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.environ["RUNNER_ARCH"] == "X64", "Hosted x64 runner required")
+          require(os.environ["GITHUB_REPOSITORY"].lower() == "codewhale-hq/codewhale", "Unexpected repository")
+          old = "61045c29b3d73ae6be5d847c37bdfef1ab995eb96544016cbb312892563440bc"
+          new = "4ac36d357a3d1eea2f6aff76c82ebcc131f41332b8775e82dec4ea3f9d5efa1e"
+          require(re.fullmatch("[a-f0-9]{64}", new) and new != old, "Missing approved update digest")
+          base = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "CodeWhale"
+          link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/CodeWhale/CodeWhale.lnk"
+          reg = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CodeWhale"
+          owner = r"Software\CodeWhale"
+          binary = base / "bin" / "codewhale.exe"
+          remove = base / "Uninstall.exe"
+          work = Path(os.environ["RUNNER_TEMP"]) / "cw-upgrade"
+          work.mkdir()
+          os.environ["CODEWHALE_HOME"] = str(work / "state")
+          setup = work / "CodeWhaleSetup.exe"
+
+          def read(key, name):
+              try:
+                  with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                      return winreg.QueryValueEx(k, name)
+              except FileNotFoundError:
+                  return None, None
+
+          def digest(path):
+              with path.open("rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+
+          def cli(exe, arg):
+              p = subprocess.run([exe, arg], cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, timeout=300, encoding="utf8", errors="replace")
+              print(exe.name, arg, p.stdout.strip())
+              require(p.returncode == 0, f"{exe.name} {arg} failed with {p.returncode}")
+              return p.stdout.strip()
+
+          def inspect(version, sha):
+              require(read(owner, "InstallDir")[0] == str(base) and link.is_file() and remove.is_file(), "Default installation missing")
+              entries = read("Environment", "Path")[0].lower().split(";")
+              require(entries.count(str(base / "bin").lower()) == 1, "Expected one user PATH entry")
+              for file in (binary, binary.with_name("codew.exe")):
+                  require(digest(file) == sha, f"Wrong signed digest for {file}")
+                  require(cli(file, "--version") in ("codewhale " + version, "codew " + version), "Unexpected version")
+              print("Verified both binaries", version, sha)
+
+          original = read("Environment", "Path")
+          require(not base.exists() and not link.exists() and read(reg, "DisplayName")[0] is None and read(owner, "InstallDir")[0] is None, "Runner already configured")
+          url = "https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.5/CodeWhaleSetup.exe"
+          with urllib.request.urlopen(url, timeout=90) as src, setup.open("xb") as dst:
+              shutil.copyfileobj(src, dst)
+          require(digest(setup) == "c81834bfa4b3cda4ef6e6646dbfd069cd438e20b1c13751c49d71594a6dfb089", "Wrong signed setup digest")
+          subprocess.run([setup, "/S"], cwd=work, timeout=120, check=True)
+          inspect("0.10.5 (fbfb04730783)", old)
+          require(read(reg, "DisplayVersion")[0] == "0.10.5", "Incorrect setup registration")
+          uninstaller = digest(remove)
+          result = cli(binary, "update")
+          for marker in ["Latest stable release: v0.10.6", "release signature verified", "Successfully updated to v0.10.6!"]:
+              require(marker in result, "Missing proof of " + marker)
+          inspect("0.10.6 (6b528cec9b3e)", new)
+          registered = read(reg, "DisplayVersion")[0]
+          require(registered in ("0.10.5", "0.10.6") and digest(remove) == uninstaller, "Unexpected change to setup ownership")
+          print("Apps & Features package version after CLI update", registered)
+          subprocess.run([remove, "/S"], cwd=work, timeout=120, check=True)
+          for _ in range(60):
+              if not base.exists() and not link.exists() and read(reg, "DisplayName")[0] is None and read(owner, "InstallDir")[0] is None and read("Environment", "Path") == original:
+                  break
+              time.sleep(0.5)
+          else:
+              raise RuntimeError("Uninstall left files, registration, shortcut or changed PATH")
+          receipt = dict(result="PASS", commit="6b528cec9b3e09e2affaa518f76b2e61c981faa0", old=old, new=new, registration=registered,
+                         setup=digest(setup), uninstaller=uninstaller, run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"])
+          print("WINDOWS_UPGRADE", json.dumps(receipt, sort_keys=True))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as summary:
+              print("## Signed upgrade from the 0.10.5 default installation\n\nBoth commands reached 0.10.6. Uninstallation restored PATH.\n", file=summary)
+              print("    " + json.dumps(receipt, sort_keys=True), file=summary)
