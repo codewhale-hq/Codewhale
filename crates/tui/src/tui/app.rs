@@ -66,7 +66,6 @@ mod native_transcript;
 mod route_label;
 mod status;
 mod types;
-
 pub(crate) use crate::tui::ui::mcp_account::PendingMcpLogin;
 pub use composer::ComposerHistorySearch;
 pub(crate) use composer::{InputHistoryDraft, char_count};
@@ -86,9 +85,10 @@ pub(crate) enum RedactionGateNotice {
 }
 pub use types::{
     AppAction, AppModeUi, AutomationAction, ComposerDensity, ComposerSubmitAction,
-    ComposerSubmitChord, DialStep, InflightSteer, InitialInput, McpUiAction, QueuedMessage,
-    SettingSelection, ShellJobAction, SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind,
-    ToolCollapseMode, ToolDetailRecord, TranscriptSpacing, TuiOptions, VimMode,
+    ComposerSubmitChord, ComputerUseAction, ComputerUseRequest, DialStep, InflightSteer,
+    InitialInput, McpUiAction, QueuedMessage, SettingSelection, ShellJobAction, SubmitDisposition,
+    TaskPanelEntry, TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord, TranscriptSpacing,
+    TuiOptions, VimMode,
 };
 pub(crate) use types::{
     CacheReplayTarget, GoalControlIntent, PendingGoalControl, UnansweredSubmission,
@@ -1948,6 +1948,8 @@ pub struct App {
     /// `[compaction] retained_user_message_tokens` resolved and clamped at
     /// startup (#5956).
     pub compaction_retained_user_message_tokens: usize,
+    pub compaction_strategy: codewhale_engine::compaction::fold::CompactionStrategy,
+    pub compaction_fold: codewhale_engine::compaction::fold::FoldConfig,
     pub stopped_turn: bool,
     pub calm_mode: bool,
     pub low_motion: bool,
@@ -2020,6 +2022,7 @@ pub struct App {
     /// Inline presentation mode for successful structured File mutations.
     /// Exact evidence remains attached to each mutation receipt in all modes.
     pub inline_diff_mode: InlineDiffMode,
+    pub inline_diff_external_paths: bool,
     pub ui_locale: Locale,
     pub constitution_reviewed_digest: Option<String>,
     pub cost_currency: CostCurrency,
@@ -7325,6 +7328,7 @@ impl App {
             verbose: self.verbose_transcript,
             show_tool_details: self.show_tool_details,
             inline_diff_mode: self.inline_diff_mode,
+            inline_diff_external_paths: self.inline_diff_external_paths,
             calm_mode: self.calm_mode,
             low_motion: self.effective_low_motion_for_status(),
             motion_mode: self.motion_policy().mode(),
@@ -7470,6 +7474,10 @@ impl App {
         if self.held_restored_queue > 0 {
             return None;
         }
+        if self.remote_control.runtime_chat_blocks_local_dispatch() {
+            self.queued_messages.front_mut()?.waiting_for_relay = true;
+            return None;
+        }
         self.remove_queued_message(0)
     }
 
@@ -7507,7 +7515,8 @@ impl App {
         &mut self,
         index: usize,
     ) -> Option<QueuedMessage> {
-        let message = self.queued_messages.remove(index)?;
+        let mut message = self.queued_messages.remove(index)?;
+        message.waiting_for_relay = false;
         if index < self.held_restored_queue {
             self.held_restored_queue -= 1;
         }
@@ -8559,6 +8568,8 @@ impl App {
             )),
             summary_instructions: self.compaction_summary_instructions.clone(),
             retained_user_message_tokens: self.compaction_retained_user_message_tokens,
+            strategy: self.compaction_strategy,
+            fold: self.compaction_fold.clone(),
             ..Default::default()
         }
     }

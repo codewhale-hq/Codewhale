@@ -9,6 +9,8 @@ use super::observer_hooks::{
 };
 use super::task_projection::refresh_active_task_panel;
 use super::*;
+mod plugin_runtime;
+pub(super) use plugin_runtime::refresh_plugin_runtime;
 
 pub(super) fn apply_approve_auto_review_retry(
     app: &mut App,
@@ -2067,38 +2069,16 @@ async fn apply_command_result_inner(
                 apply_approve_auto_review_retry(app, engine_handle, &target);
             }
             AppAction::PluginRegistryChanged => {
-                // Revoke a disabled or untrusted plugin's host code now, not at
-                // the next turn's rebuild.
-                codewhale_engine::extension_host::plugins_changed(std::sync::Arc::clone(
-                    &app.plugin_registry,
-                ));
-                let command_errors = crate::commands::user_registry::install_plugin_registry(
-                    &app.workspace,
-                    app.plugin_registry.as_ref(),
-                );
-                app.hooks = app.hooks.rebind(
-                    codewhale_engine::hooks::config::load_with_project_and_plugins(
-                        config.hooks_config(),
-                        &app.workspace,
-                        Some(app.plugin_registry.as_ref()),
-                    ),
-                    app.workspace.clone(),
-                );
-                app.runtime_services.hook_executor = Some(std::sync::Arc::new(app.hooks.clone()));
-                if !command_errors.is_empty() {
-                    app.set_sticky_status(
-                        format!(
-                            "Plugin runtime activation failed: {}",
-                            command_errors.join("; ")
-                        ),
-                        StatusToastLevel::Error,
-                        None,
-                    );
-                }
-                replace_tui_engine(app, config, engine_handle).await;
-                if !app.api_messages.is_empty() {
-                    let _ = engine_handle.send(app.session_sync_op()).await;
-                }
+                refresh_plugin_runtime(app, config, engine_handle).await;
+            }
+            AppAction::ComputerUse(request) => {
+                Box::pin(super::computer_use::request(
+                    app,
+                    config,
+                    engine_handle,
+                    request,
+                ))
+                .await;
             }
             AppAction::ConversationUndo {
                 sync,
@@ -3104,36 +3084,13 @@ async fn apply_command_result_inner(
                 model,
                 roles,
             } => {
-                use crate::commands::{fleet_catalog_rejection, fleet_provider_rejection};
-                let locale = app.ui_locale;
-                // The live `config` is the provider truth: the startup
-                // snapshot went stale after any in-session provider change.
-                let rejection = fleet_provider_rejection(app, config, &provider)
-                    .or_else(|| fleet_catalog_rejection(locale, &provider, &model));
-                let content = match rejection {
-                    Some(rejection) => rejection,
-                    None => match codewhale_engine::fleet::members::add_fleet_model(
-                        &app.workspace,
-                        &provider,
-                        &model,
-                        &roles,
-                    ) {
-                        Ok(change) => {
-                            if !matches!(
-                                change,
-                                codewhale_engine::fleet::members::FleetModelChange::Unchanged { .. }
-                            ) {
-                                app.fleet_roster_stale = true;
-                            }
-                            codewhale_engine::fleet::members::change_receipt(
-                                locale, &provider, &model, &change,
-                            )
-                        }
-                        Err(error) => tr(locale, MessageId::FleetAddFailed)
-                            .replace("{error}", &error.message(locale)),
-                    },
-                };
-                app.add_message(HistoryCell::System { content });
+                let outcome = super::fleet_save_in_role::apply_fleet_add_model(
+                    app, config, &provider, &model, &roles, None,
+                )
+                .await;
+                app.add_message(HistoryCell::System {
+                    content: outcome.receipt().to_string(),
+                });
             }
             AppAction::FleetRemoveModel { provider, model } => {
                 let locale = app.ui_locale;
@@ -4571,39 +4528,32 @@ pub(crate) async fn apply_codewhale_owned_chatgpt_login(
 /// `/auth chatgpt-revoke`. The remote revoke is one blocking HTTP round trip
 /// per stored token under the OAuth lifecycle lock, so it runs on the blocking
 /// pool instead of the event loop. It targets the session's own config file
-/// and clears the live route afterwards so the header stops claiming OAuth.
+/// and checks the live sign-in before removing the saved credentials.
 pub(crate) async fn run_chatgpt_revoke_from_tui(app: &mut App, config: &mut Config) {
     let config_path = app.config_path.clone();
+    let mut live = config.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        codewhale_runtime::oauth::revoke_owned_login(
+        let result = codewhale_runtime::oauth::revoke_owned_login(
             codewhale_runtime::oauth::OAuthProvider::Chatgpt,
             config_path.as_deref(),
-            None,
-        )
+            Some(&mut live),
+        );
+        (result, live)
     })
     .await
     .map_err(|err| anyhow::anyhow!("ChatGPT revoke task was lost: {err}"))
-    .and_then(|result| result);
-    // Clear the live route even when remote revocation could not be confirmed;
-    // local credential removal may already have succeeded in that outcome.
-    let live_clear = config.clear_codewhale_owned_chatgpt_oauth();
-    let level = if outcome.is_err() {
-        StatusToastLevel::Error
-    } else if live_clear.is_err() {
-        StatusToastLevel::Warning
-    } else {
-        StatusToastLevel::Success
-    };
-    let message = match (outcome, live_clear) {
-        (Ok(()), Ok(())) => {
-            "Revoked Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.".to_string()
-        }
-        (Ok(()), Err(err)) => format!(
-            "ChatGPT tokens were revoked, but the live route could not be refreshed: {err:#}"
+    .and_then(|(result, live)| {
+        *config = live;
+        result
+    });
+    let (level, message) = match outcome {
+        Ok(()) => (
+            StatusToastLevel::Success,
+            "Revoked Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.".to_string(),
         ),
-        (Err(err), Ok(())) => format!("ChatGPT revoke failed: {err:#}"),
-        (Err(err), Err(live_err)) => format!(
-            "ChatGPT revoke failed: {err:#}. The live route could not be refreshed: {live_err:#}"
+        Err(err) => (
+            StatusToastLevel::Error,
+            format!("ChatGPT revoke failed: {err:#}"),
         ),
     };
     app.add_message(HistoryCell::System {

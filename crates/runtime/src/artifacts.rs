@@ -110,7 +110,7 @@ pub fn artifact_sessions_root() -> Option<PathBuf> {
     }
 
     // Use the same state-root authority as saved sessions, including an explicit
-    // CODEWHALE_HOME and legacy read fallback.
+    // CODEWHALE_HOME boundary.
     codewhale_config::resolve_state_dir("sessions").ok()
 }
 

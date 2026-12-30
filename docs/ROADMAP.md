@@ -127,7 +127,7 @@ holds the next one while it is being built.
 
 | Milestone | What it is for |
 | --- | --- |
-| [0.11](https://github.com/codewhale-hq/Codewhale/milestone/72) | This release is in progress. It reworks the architecture with smaller crates, provider profiles, one command contract and cache-stable context folding. Released versions, 0.10.5 and 0.10.4 among them, are in the [changelog](../CHANGELOG.md); [DSH compatibility](DSH_COMPATIBILITY.md) lists which DeepSeek Harness plugins activate. |
+| [0.11](https://github.com/codewhale-hq/Codewhale/milestone/72) | This release is in progress. It reworks the architecture with smaller crates, provider profiles and one command contract. The terminal app offers incremental context folding as an experiment in 0.10.6. See the [changelog](../CHANGELOG.md). [DSH compatibility](DSH_COMPATIBILITY.md) lists which DeepSeek Harness plugins activate. |
 | [1.0](https://github.com/codewhale-hq/Codewhale/milestone/66) | This longer-term release brings the desktop app to every platform and adds pluggable memory and approved skill learning. |
 | [Backlog](https://github.com/codewhale-hq/Codewhale/milestone/69) | These are ideas we kept without a release, and nothing here blocks one. |
 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:32048d6057da -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale to otwartoźródłowy agent programistyczny napisany w języku Rust, z którego możesz korzystać w aplikacji desktopowej lub w terminalu. Działa z dowolnym modelem, potrafi podzielić jedno zadanie między kilku agentów, a każdą linijkę agenta możesz przeczytać.**
+**Codewhale to otwartoźródłowy agent programistyczny napisany w języku Rust, z którego możesz korzystać w aplikacji desktopowej lub w terminalu. Wybierz model zdalny lub lokalny, rozdziel pracę między agentów i sprawdź wyniki.**
 
-Pobierz [aplikację desktopową](https://codewhale.net/install#desktop) dla macOS (Apple silicon lub Intel) albo Linuxa x64 lub zainstaluj aplikację terminalową na macOS albo Linuxie tym poleceniem (w Windows użyj winget; zobacz [Instalacja](#instalacja)):
+Pobierz [aplikację desktopową](https://codewhale.net/install#desktop) dla macOS (Apple silicon lub Intel) albo Linuxa x64 lub zainstaluj aplikację terminalową na macOS albo Linuxie tym poleceniem (w Windows x64 użyj winget; zobacz [Instalacja](#instalacja)):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -32,6 +32,17 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## Nowości w terminalu w wersji 0.10.6
+
+- **Wyszukiwanie modeli offline** — `codewhale models --search "hy4.1 flash"`
+- **Przeglądanie rozmów i agentów** — `F6` · `/view`
+- **Zapisywanie modelu agenta w jego roli** — `/fleet workers` → `S`
+- **Koszty kompresji kontekstu i błędy narzędzi** — `codewhale stats`
+- **Włącz lub wyłącz Computer Use** — `/plugin` → **Computer Use**
+- **Zmień konto ChatGPT** — `/connect openai-codex`
+
+[Aktualizacja i znane problemy](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## Instalacja
 
 ### Aplikacja desktopowa
@@ -40,7 +51,7 @@ Codewhale Desktop jest dostępny jako podpisany i notaryzowany obraz dysku dla m
 
 ### Aplikacja terminalowa
 
-Powyższy skrypt instaluje zweryfikowane sumą kontrolną `codewhale` oraz krótki alias `codew` w `~/.local/bin` na macOS i Linuxie. Jeśli powłoka zgłasza `command not found`, dodaj `~/.local/bin` do `PATH` ([szczegóły](../INSTALL.md#put-it-on-your-path)). Aktualizacja w miejscu: `codewhale update`.
+Powyższy skrypt instaluje zweryfikowane sumą kontrolną `codewhale` oraz krótki alias `codew` w `~/.local/bin` na macOS i Linuxie. Jeśli powłoka zgłasza `command not found`, dodaj `~/.local/bin` do `PATH` ([szczegóły](../INSTALL.md#put-it-on-your-path)). Po instalacji bezpośredniej sprawdź dostępne aktualizacje przez `codewhale update --check` i zainstaluj je przez `codewhale update`. Jeśli instalację przeprowadzono za pomocą menedżera pakietów, użyj go też do aktualizacji.
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -48,7 +59,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-Gotowe binaria są dostępne dla Linuxa, macOS i Windows (x64 oraz arm64). Scoop, Nix, Homebrew na Linuxie, Android/Termux (wersja poglądowa) oraz ręczne pobieranie opisano w [docs/INSTALL.md](../INSTALL.md); obrazy kontenerów w [docs/DOCKER.md](../DOCKER.md). Korzystaj z jednej metody instalacji na komputer, aby dwie binaria nie przesłaniały się w `PATH`.
+Gotowe binaria są dostępne dla Linuxa, macOS i Windows (x64 oraz arm64).
+**Wersji 0.10.6 nie testowano na fizycznych urządzeniach z Windows na ARM ani z wczesnymi wersjami Windows 10 (1607).** W Windows ARM64 użyj npm z natywną wersją Node.js dla ARM64.
+Scoop, Nix, Homebrew na Linuxie, Android/Termux (wersja poglądowa) oraz ręczne pobieranie opisano w [docs/INSTALL.md](../INSTALL.md); obrazy kontenerów w [docs/DOCKER.md](../DOCKER.md). Korzystaj z jednej metody instalacji na komputer, aby dwie binaria nie przesłaniały się w `PATH`.
 
 ## Szybki start
 
@@ -57,21 +70,21 @@ W aplikacji desktopowej wybierz folder, w którym chcesz pracować, wybierz Trus
 W terminalu:
 
 1. Zrób commit lub stash bieżącej pracy, a następnie uruchom `codewhale` w katalogu głównym repozytorium git.
-2. Uruchom `/connect`, aby zalogować się do Codewhale, użyć konta lub klucza API, które już masz, albo użyć modelu na tym komputerze. Później zmienisz to przez `/provider` lub `F3`.
+2. W terminalu 0.10.6 samodzielnie wybierz pierwszego dostawcę lub model lokalny przez `/connect`. Dostawcę zmienisz przez `/provider` lub `F3`, a model przez `/model`. Aby zalogować się na istniejące konto Codewhale, użyj `codewhale login` lub `/login`.
 3. Podaj zadanie:
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-Polecenia tylko do odczytu uruchamiają się od razu, z wyjątkiem trybu Ask, który pyta przed każdym poleceniem. Polecenia powłoki wprowadzające zmiany pytają o zgodę: `y` uruchamia raz, `a` zezwala na pasujące polecenia do końca sesji, a `n` odmawia. Użyj `/undo`, aby cofnąć ostatnią turę i jej zmiany w plikach, lub `/help`, aby wyświetlić polecenia i skróty klawiszowe.
+Przed zatwierdzeniem przeczytaj opis działania. Naciśnij `d`, aby wyświetlić szczegóły, `y`, aby zezwolić raz, lub `n`, aby odmówić. W 0.10.6 klawisz `a` podświetla zgodę na czas tej rozmowy. Naciśnij `Enter`, aby potwierdzić, lub `Esc`, aby wrócić. Otwórz widok agentów przez `F6` lub `/view`, aby znaleźć rozmowy i agentów czekających na odpowiedź. Pozostałe polecenia i skróty znajdziesz w `/help`.
 
 ## Możliwości
 
-- **Ponad 50 wbudowanych dostawców i modele lokalne:** Anthropic, OpenAI, DeepSeek (domyślnie `deepseek-flash` / V4.1 Flash; [szczegóły](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, dowolny punkt końcowy zgodny z OpenAI oraz lokalne środowiska przez Ollama, vLLM lub SGLang. Przełączaj modele w trakcie sesji poleceniem `/model`, kieruj tury automatycznie przez `/model auto` (`/router`) i sprawdzaj opóźnienia oraz koszty przez `/turn inspect`. Zobacz [Dostawcy](../PROVIDERS.md).
-- **Pokwitowania i cofanie:** `/receipts` (lub `codewhale receipts --last` po wyjściu) zapisuje zmienione pliki, polecenia, wywołania sieciowe/MCP, podagentów, zgody i błędy. `/undo` cofa ostatnią turę w jednym kroku; `/restore` przywraca obszar roboczy do wcześniejszej migawki (wymaga `/trust on` lub Full Access). Zobacz [Pokwitowania](../RECEIPTS.md).
-- **Podagenci, floty i przepływy pracy:** realizuj wieloturowe cele przez `/goal`, deleguj zadania [podagentom](../SUBAGENTS.md), koordynuj [floty (Fleets)](../FLEET.md) o określonych rolach i modelach lub uruchamiaj [przepływy pracy](../WORKFLOW_AUTHORING.md) zapisane w repozytorium.
-- **MCP, umiejętności, haki i wtyczki:** podłączaj [serwery MCP](../MCP.md), [umiejętności](../SKILLS.md), [wtyczki](../PLUGINS.md) i [haki](../HOOKS.md) cyklu życia. Eksperymentalny tryb kodu (`execute_tools`) grupuje wiele wywołań MCP/wtyczek z zachowaniem zwykłych zasad zatwierdzania. Opcjonalny [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) dla macOS pozostaje wyłączony, dopóki jawnie go nie przejrzysz i nie włączysz.
+- **Dostawcy i modele lokalne.** Anthropic, OpenAI, DeepSeek (domyślnie `deepseek-flash` / V4.1 Flash; [szczegóły](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, punkty końcowe zgodne z OpenAI oraz lokalne środowiska przez Ollama, vLLM lub SGLang. Skonfiguruj routing dla `/model auto` przez `/router`. Sprawdź opóźnienia i koszty przez `/turn inspect`. Zobacz [Dostawcy](../PROVIDERS.md).
+- **Pokwitowania i cofanie:** `/receipts` (lub `codewhale receipts --last` po wyjściu) zapisuje zmienione pliki, polecenia, wywołania sieciowe/MCP, podagentów, zgody i błędy. `/undo` sprawdza punkty przywracania i odmawia nadpisania późniejszych zmian. Wybierz punkt przez `/undo select`. `/restore` może nadpisać późniejsze zmiany i wymaga `/trust on` lub Full Access. Zobacz [Pokwitowania](../RECEIPTS.md).
+- **Podagenci, floty i przepływy pracy:** realizuj wieloturowe cele przez `/goal`, deleguj zadania [podagentom](../SUBAGENTS.md), koordynuj [floty (Fleets)](../FLEET.md) o określonych rolach i modelach lub uruchamiaj [przepływy pracy](../WORKFLOW_AUTHORING.md) zapisane w repozytorium. Każdy trwały cel zaproponowany przez agenta wymaga potwierdzenia, nawet w Full Access.
+- **MCP, umiejętności, haki i wtyczki:** podłączaj [serwery MCP](../MCP.md), [umiejętności](../SKILLS.md), [wtyczki](../PLUGINS.md) i [haki](../HOOKS.md) cyklu życia. Domyślnie `tool_search` wczytuje na żądanie schematy narzędzi MCP, aby można je było wywoływać bezpośrednio. Możesz grupować wywołania za pomocą `execute_tools` przy zachowaniu tych samych zasad zatwierdzania. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS i wersja próbna dla Windows x64) pozostaje wyłączony do czasu sprawdzenia i włączenia przez użytkownika. Otwórz `/plugin`, aby zainstalować najnowszą stabilną wersję, sprawdzić uprawnienia i włączyć lub wyłączyć wtyczkę. [Konfiguracja i aktualizacje](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **Bezpośrednia zgodność:** automatycznie czyta `AGENTS.md`. Włącz `CLAUDE.md`, `.cursorrules` lub `.github/copilot-instructions.md` przez `project_instruction_imports` w [config.example.toml](../../config.example.toml). Zaimportuj ustawienia Claude Code i serwery MCP poleceniem `/import-claude` albo instaluj wtyczki Claude Code (umiejętności, polecenia, profile agentów, MCP) oraz wtyczki DeepSeek Harness (DSH) przez `/plugin install` ([szczegóły](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## Punkty wejścia
@@ -89,13 +102,13 @@ Wszystkie punkty wejścia dzielą jeden silnik w języku Rust ([architektura](..
 
 ## Uprawnienia, piaskownica i prywatność
 
-`Shift+Tab` przełącza tryby uprawnień: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` służy wyłącznie do autouzupełniania). **Accept Edits** (domyślny) stosuje edycje w repozytorium git i pyta przed poleceniami. **Ask** pyta przed każdą edycją i poleceniem. **Plan** działa tylko do odczytu. **Auto-Review** używa reguł i modelu recenzującego, aby zatwierdzać rutynowe wywołania i blokować ryzykowne. **Full Access** pomija pytania i wyłącza piaskownicę OS (reguły repozytorium i zasady zarządzane nadal obowiązują). Zobacz [Tryby](../MODES.md).
+`Shift+Tab` przełącza tryby uprawnień: **Ask → Accept Edits → Plan → Auto-Review → Full Access** (`Tab` służy wyłącznie do autouzupełniania). **Accept Edits** (domyślny) stosuje edycje w repozytorium git i pyta przed poleceniami. **Ask** pyta przed edycją i wykonaniem poleceń powłoki. **Plan** działa tylko do odczytu. **Auto-Review** używa reguł i modelu recenzującego, aby zatwierdzać rutynowe wywołania i blokować ryzykowne. **Full Access** pomija zwykłe prośby o zatwierdzenie narzędzi i wyłącza piaskownicę systemową. Reguły repozytorium i zasady zarządzane nadal obowiązują. Zobacz [Tryby](../MODES.md).
 
 W trybach Ask, Accept Edits i Auto-Review polecenia działają w piaskownicy systemu operacyjnego tam, gdzie jest dostępna: Seatbelt na macOS i bubblewrap na Linuxie (Windows nie ma jeszcze piaskownicy OS). Polecenia w piaskownicy i sesje terminala nie mogą odczytywać ścieżek z poświadczeniami, takich jak `~/.ssh`, `~/.aws` czy pliki `.env`. Uruchom `/preview-request`, aby obejrzeć zanonimizowane żądanie wychodzące przed wysłaniem.
 
-Klucze API dodane przez `/provider` zostają na twoim komputerze, a modele lokalne nie wymagają klucza. `/cost` i stopka śledzą koszt sesji, gdy cennik jest znany (nieznana cena jest pokazywana jako nieznana, nigdy jako darmowa).
+Klucze dostawców są przechowywane lokalnie. Możesz wybrać, które udostępnić sesjom w chmurze. Samo logowanie ich nie udostępnia. Modele lokalne nie wymagają klucza. Gdy ceny są znane, `/cost` i stopka pokazują koszt sesji.
 
-Zbiorcza telemetria jest domyślnie włączona (wersja, system operacyjny, czas trwania i wynik sesji, identyfikatory wbudowanych dostawców, identyfikatory modeli z wbudowanego katalogu publicznego (modele własne, prywatne i lokalne zapisywane są jako `other`), łączne tokeny, liczniki wywołań i błędów wbudowanych narzędzi oraz liczniki funkcji i błędów; losowy identyfikator instalacji zmieniany co 90 dni; nigdy kod, prompty, rozmowy, nazwy własnych/prywatnych modeli, nazwy plików/repozytoriów/gałęzi, poświadczenia ani adresy IP). Wyłącz ją poleceniem:
+Zbiorcza telemetria jest domyślnie włączona (wersja, system operacyjny, czas trwania i wynik sesji, identyfikatory wbudowanych dostawców, identyfikatory modeli z wbudowanego katalogu publicznego (modele własne, prywatne i lokalne zapisywane są jako `other`), łączne tokeny, liczniki wywołań i błędów wbudowanych narzędzi oraz liczniki funkcji i błędów; losowy identyfikator instalacji zmieniany co 90 dni; nigdy kod, prompty, rozmowy, nazwy własnych/prywatnych modeli, nazwy plików/repozytoriów/gałęzi, poświadczenia ani adresy IP). Sprawdź kolejkę raportów przez `codewhale config telemetry --show-pending`. Aby wyłączyć wysyłanie, wykonaj poniższe polecenie.
 
 ```bash
 codewhale config set telemetry false
@@ -105,7 +118,7 @@ Przy uruchomieniu Codewhale sprawdza też nowe wydania na GitHubie (`CODEWHALE_N
 
 ## Dokumentacja
 
-Przewodniki podążają za gałęzią `main` i mogą opisywać zmiany nieobecne jeszcze w najnowszym wydaniu.
+Przewodniki opisują kod źródłowy wersji 0.10.6. Porównaj wynik `codewhale --version` z [najnowszą opublikowaną wersją](https://github.com/codewhale-hq/Codewhale/releases/latest).
 
 | Zacznij tutaj | Dokumentacja referencyjna |
 | --- | --- |

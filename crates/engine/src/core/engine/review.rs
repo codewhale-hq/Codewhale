@@ -279,7 +279,10 @@ impl Engine {
             .max_output_tokens
             .ok_or_else(|| anyhow::anyhow!("review requires a turn output limit"))?
             .get()
-            .min(client.effective_max_output_tokens(&self.session.model));
+            .min(client.effective_max_output_tokens_for_effort(
+                &self.session.model,
+                self.session.reasoning_effort.as_deref(),
+            ));
         let messages = vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {

@@ -22,17 +22,9 @@ fn applicable_path(user: &ConfigToml) -> Option<Option<PathBuf>> {
     if let Some(path) = explicit {
         return managed_path(path.to_str()?).map(Some);
     }
-    #[cfg(unix)]
-    let default = PathBuf::from("/etc/deepseek/managed_config.toml");
-    #[cfg(not(unix))]
-    let default = {
-        let home = codewhale_paths::user_home()?;
-        let primary = home.join(".codewhale/managed_config.toml");
-        if primary.try_exists().ok()? {
-            primary
-        } else {
-            home.join(".deepseek/managed_config.toml")
-        }
+    let default = match codewhale_paths::system_config_dir() {
+        Some(dir) => dir.join("managed_config.toml"),
+        None => codewhale_paths::user_home()?.join(".codewhale/managed_config.toml"),
     };
     let configured = match user.extras.get("managed_config_path") {
         Some(value) => value.as_str()?,

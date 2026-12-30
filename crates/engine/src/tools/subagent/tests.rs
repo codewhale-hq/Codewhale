@@ -8013,11 +8013,22 @@ fn agent_tool_schema_rejects_empty_input_across_provider_forms() {
                 "{provider} must retain followup: {input}"
             );
         }
-        assert!(
-            !validator
-                .is_valid(&json!({"action": "followup", "message": "continue", "agent_ids": []})),
-            "{provider} must preserve the lower bound on batch targets"
-        );
+        if provider == "kimi" {
+            let agent_ids_description = schema["properties"]["agent_ids"]["description"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                agent_ids_description.contains("between 1 and 32"),
+                "kimi must report the projected array lower bound: {agent_ids_description}"
+            );
+        } else {
+            assert!(
+                !validator.is_valid(
+                    &json!({"action": "followup", "message": "continue", "agent_ids": []})
+                ),
+                "{provider} must preserve the lower bound on batch targets"
+            );
+        }
     }
     assert!(
         permissive.is_empty(),
@@ -9362,6 +9373,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "bash",
+        "codewhale_info",
         "context_archive_search",
         "file_search",
         "get_goal",
@@ -9387,6 +9399,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Git",
         "Web",
         "agent",
+        "codewhale_info",
         "context_archive_search",
         "file_search",
         "get_goal",
@@ -9415,6 +9428,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "automation",
+        "codewhale_info",
         "context_archive_search",
         "file_search",
         "get_goal",
@@ -9448,6 +9462,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "apply_patch",
         "automation",
         "bash",
+        "codewhale_info",
         "context_archive_search",
         "edit",
         "file_search",
@@ -9480,7 +9495,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "terminal_send",
         "terminal_wait",
         "todo_write",
-        // `tts` is a hidden compat alias for `speech` since #5941.
         "tui_help",
         "validate_data",
         "web.run",
@@ -9930,6 +9944,8 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "load_skill",
             "present",
             "read",
+            "retrieve_tool_result",
+            "task_shell_wait",
             "todo_write",
             "write",
         ]
@@ -10317,6 +10333,8 @@ fn small_surface_depth_cap_removes_only_agent() {
             "load_skill",
             "present",
             "read",
+            "retrieve_tool_result",
+            "task_shell_wait",
             "todo_write",
             "write"
         ]
@@ -10900,6 +10918,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             "Web",
             "agent",
             "bash",
+            "codewhale_info",
             "context_archive_search",
             "file_search",
             "get_goal",
@@ -10924,9 +10943,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         .into_iter()
         .map(str::to_string)
         .collect::<std::collections::HashSet<_>>();
-        if crate::tools::image_ocr::ocr_available() {
-            expected.insert("image_ocr".to_string());
-        }
+        expected.extend(crate::tools::image_ocr::ocr_available().then(|| "image_ocr".to_string()));
         assert_eq!(names, expected, "{role:?} complete visible surface drifted");
 
         let bash = tools.iter().find(|tool| tool.name == "bash").unwrap();
@@ -32429,7 +32446,6 @@ async fn delegated_subagent_refuses_saved_acp_profile_in_start_and_roster() {
         "{entry}"
     );
 }
-
 #[test]
 fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last_good_on_overflow()
 {
@@ -32485,7 +32501,6 @@ fn compact_durable_store_serialization_shrinks_pretty_payload_and_preserves_last
         "failed oversized write must leave last committed file byte-for-byte intact"
     );
 }
-
 #[tokio::test]
 async fn durable_admission_under_write_lock_preserves_ordering_and_measures_contention() {
     let tmp = tempdir().expect("tempdir");
@@ -32524,7 +32539,6 @@ async fn durable_admission_under_write_lock_preserves_ordering_and_measures_cont
         "durable admission ({persist_elapsed:?}) and subsequent read ({read_wait:?}) stayed bounded"
     );
 }
-
 #[tokio::test]
 async fn fleet_board_post_read_plan_and_wait_wake_roundtrip() {
     let tmp = tempdir().expect("tempdir");
@@ -32649,7 +32663,6 @@ async fn fleet_board_post_read_plan_and_wait_wake_roundtrip() {
     }
     assert!(saw_plan && saw_post && saw_member);
 }
-
 #[tokio::test]
 async fn fleet_board_authority_gates_non_spawning_fleet_workers_and_blocks_non_fleet_workers() {
     let tmp = tempdir().expect("tempdir");
@@ -32734,7 +32747,6 @@ async fn fleet_board_authority_gates_non_spawning_fleet_workers_and_blocks_non_f
     assert!(!plain_auth.agent_action_permitted("read_board"));
     assert!(!plain_auth.agent_action_permitted("post_board"));
 }
-
 #[tokio::test]
 async fn fleet_board_live_flag_reaches_workers_spawned_after_mid_turn_toggle() {
     let tmp = tempdir().expect("tempdir");
@@ -32772,7 +32784,6 @@ async fn fleet_board_live_flag_reaches_workers_spawned_after_mid_turn_toggle() {
     live.store(false, Ordering::Relaxed);
     assert!(auth.agent_action_permitted("read_board"));
 }
-
 #[tokio::test]
 async fn fleet_board_route_mentions_delivers_to_mentioned_running_peers_only() {
     let tmp = tempdir().expect("tempdir");
@@ -32872,7 +32883,6 @@ async fn fleet_board_route_mentions_delivers_to_mentioned_running_peers_only() {
             .is_err()
     );
 }
-
 #[tokio::test]
 async fn fleet_board_switch_model_refuses_unknown_provider_route() {
     let tmp = tempdir().expect("tempdir");
@@ -32904,7 +32914,6 @@ async fn fleet_board_switch_model_refuses_unknown_provider_route() {
         .expect_err("switch_model on missing worker must fail closed");
     assert!(!err.to_string().is_empty());
 }
-
 #[test]
 fn fleet_board_fork_alias_and_sharded_fanout_parsers_validate_inputs() {
     let mut coord = json!({"action": "start", "prompt": "audit", "fork": "coordinator"});
@@ -32952,7 +32961,6 @@ fn fleet_board_fork_alias_and_sharded_fanout_parsers_validate_inputs() {
     assert!(parse_start_fanout(&json!({"count": 17})).is_err());
     assert!(parse_start_fanout(&json!({"shards": []})).is_err());
 }
-
 #[test]
 fn fleet_board_mailbox_messages_roundtrip_serde() {
     let post = FleetBoardPost {
@@ -32973,7 +32981,6 @@ fn fleet_board_mailbox_messages_roundtrip_serde() {
     assert_eq!(decoded, msg);
     assert_eq!(decoded.agent_id(), "scout-1");
 }
-
 #[test]
 fn parent_outcome_obligation_survives_history_retention_until_posted() {
     let tmp = tempdir().expect("tempdir");
@@ -33016,7 +33023,6 @@ fn parent_outcome_obligation_survives_history_retention_until_posted() {
     }
     assert!(manager.get_worker_record("owed-child").is_none());
 }
-
 #[test]
 fn parent_outcome_marker_is_optional_on_the_ledger_record() {
     let tmp = tempdir().expect("tempdir");
@@ -33036,7 +33042,6 @@ fn parent_outcome_marker_is_optional_on_the_ledger_record() {
     assert_eq!(restored.parent_outcome, None);
     assert!(!restored.parent_outcome_due());
 }
-
 #[test]
 fn resumed_worker_owes_a_second_parent_outcome() {
     let tmp = tempdir().expect("tempdir");
@@ -33091,7 +33096,6 @@ fn resumed_worker_owes_a_second_parent_outcome() {
     assert!(record.parent_outcome_due());
     assert!(record.terminal_seq().expect("second terminal") > first);
 }
-
 #[test]
 fn parent_outcome_identity_survives_compacted_terminal_and_resume_events() {
     let tmp = tempdir().expect("tempdir");
@@ -33129,7 +33133,6 @@ fn parent_outcome_identity_survives_compacted_terminal_and_resume_events() {
     assert!(resumed.terminal_seq().unwrap() > first);
     assert!(resumed.parent_outcome_due());
 }
-
 #[tokio::test]
 async fn parent_outcome_is_registered_durably_before_a_child_starts() -> Result<()> {
     struct Home;

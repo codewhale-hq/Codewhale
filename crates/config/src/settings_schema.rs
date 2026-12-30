@@ -721,6 +721,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             "ConfigHintInlineDiffs",
         ),
     ),
+    def(
+        "inline_diff_external_paths",
+        SettingKind::Bool(ON_OFF),
+        "false",
+        ui(
+            TAB_APPEARANCE,
+            "display",
+            "ConfigLabelInlineDiffExternalPaths",
+            "ConfigHintInlineDiffExternalPaths",
+        ),
+    ),
     // No sentence: the glyph set is discoverable from the row's own values.
     def(
         "status_indicator",

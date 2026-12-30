@@ -44,6 +44,21 @@ pub trait ModelClient: Send + Sync {
             None,
         )
     }
+    fn effective_max_output_tokens_for_effort(
+        &self,
+        requested_model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> u32 {
+        let route = self.effective_route_envelope(requested_model, chrono::Utc::now());
+        crate::route_budget::effective_max_output_tokens_for_turn_with_window(
+            route.provider,
+            &route.model,
+            self.route_limits(),
+            self.effective_context_window(requested_model),
+            None,
+            reasoning_effort,
+        )
+    }
     fn effective_route_envelope(
         &self,
         requested_model: &str,

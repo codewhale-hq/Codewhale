@@ -1006,8 +1006,7 @@ pub fn try_dispatch(app: &mut App, input: &str) -> Option<CommandResult> {
     if let Some(extension) = metadata.extension.clone() {
         // Runs in the extension host, asynchronously: the UI event loop
         // handles the action. Its liveness, receipt and host checks happen
-        // there, immediately before the call. Unlike a template command, it
-        // leaves the goal, todos and plan alone.
+        // there, immediately before the call.
         return Some(CommandResult::action(AppAction::RunExtensionCommand {
             command: extension,
             name: metadata.name,
@@ -1018,6 +1017,12 @@ pub fn try_dispatch(app: &mut App, input: &str) -> Option<CommandResult> {
         Ok(message) => message,
         Err(error) => return Some(CommandResult::error(error)),
     };
+
+    if metadata.plugin_authority.is_some() {
+        app.active_allowed_tools = metadata.allowed_tools;
+        app.pausable = metadata.pausable;
+        return Some(CommandResult::action(AppAction::SendMessage(message)));
+    }
 
     app.goal.objective = None;
     app.goal.started_at = None;
@@ -1285,6 +1290,46 @@ mod tests {
             Some(AppAction::SendMessage(message)) => message,
             other => panic!("expected SendMessage action, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn plugin_command_description_never_creates_or_replaces_a_goal() {
+        let _lock = crate::test_support::lock_test_env();
+        let fixture = codewhale_plugins::test_fixture::DeclarativePluginFixture::new();
+        let mut app = test_app(fixture.workspace.clone());
+        install_plugin_registry(&fixture.workspace, &fixture.registry);
+        let result = try_dispatch(&mut app, "/plugin-hello status").unwrap();
+        assert_eq!(sent_message(result), "hello from plugin status");
+        assert!(app.goal.objective.is_none());
+        assert!(app.goal.started_at.is_none());
+
+        app.goal.objective = Some("Finish the user's work".into());
+        app.goal.status = GoalStatus::Paused;
+        app.goal.token_budget = Some(1700);
+        app.goal.continuation_count = 3;
+        app.todos.try_lock().unwrap().add(
+            "Check the release".to_string(),
+            codewhale_engine::tools::todo::TodoStatus::Pending,
+        );
+        app.plan_state
+            .try_lock()
+            .unwrap()
+            .update(codewhale_engine::tools::plan::UpdatePlanArgs {
+                title: Some("Release".into()),
+                objective: Some("Check the release".into()),
+                ..Default::default()
+            });
+        let result = try_dispatch(&mut app, "/plugin-hello again").unwrap();
+        assert_eq!(sent_message(result), "hello from plugin again");
+        assert_eq!(
+            app.goal.objective.as_deref(),
+            Some("Finish the user's work")
+        );
+        assert_eq!(app.goal.status, GoalStatus::Paused);
+        assert_eq!(app.goal.token_budget, Some(1700));
+        assert_eq!(app.goal.continuation_count, 3);
+        assert_eq!(app.todos.try_lock().unwrap().snapshot().items.len(), 1);
+        assert!(!app.plan_state.try_lock().unwrap().snapshot().is_empty());
     }
 
     #[test]

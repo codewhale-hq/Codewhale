@@ -268,6 +268,60 @@ pub fn resolved_capability_profile_with_overrides(
     }
 }
 
+fn reviewed_transport_limits(
+    provider: ProviderKind,
+    wire_model_id: &str,
+    route_limits: RouteLimits,
+) -> RouteLimits {
+    let Some(transport) =
+        codewhale_config::catalog::reviewed::reviewed_transport(provider.as_str(), wire_model_id)
+    else {
+        return route_limits;
+    };
+    let reviewed = transport.limits;
+    let catalog = crate::provider_lake::bundled_catalog_offering_for_model(provider, wire_model_id)
+        .and_then(|offering| offering.limit)
+        .map(|limit| RouteLimits {
+            context_tokens: limit.context.or(limit.input),
+            input_tokens: limit.input,
+            output_tokens: limit.output,
+            ..RouteLimits::default()
+        });
+    let mut corrected = route_limits;
+    let provider_catalog = codewhale_config::catalog::bundled_models_dev_catalog()
+        .providers
+        .get(provider.as_str())
+        .and_then(|provider| provider.models.get(wire_model_id))
+        .and_then(|model| model.limit.as_ref())
+        .map(|limit| RouteLimits {
+            context_tokens: limit.context.or(limit.input),
+            input_tokens: limit.input,
+            output_tokens: limit.output,
+            ..RouteLimits::default()
+        });
+    let matches_catalog = |value: Option<u64>, pick: fn(&RouteLimits) -> Option<u64>| {
+        value.is_some()
+            && (value == catalog.as_ref().and_then(pick)
+                || value == provider_catalog.as_ref().and_then(pick))
+    };
+    if reviewed.context_tokens.is_some()
+        && matches_catalog(corrected.context_tokens, |limits| limits.context_tokens)
+    {
+        corrected.context_tokens = reviewed.context_tokens;
+    }
+    if reviewed.input_tokens.is_some()
+        && matches_catalog(corrected.input_tokens, |limits| limits.input_tokens)
+    {
+        corrected.input_tokens = reviewed.input_tokens;
+    }
+    if reviewed.output_tokens.is_some()
+        && matches_catalog(corrected.output_tokens, |limits| limits.output_tokens)
+    {
+        corrected.output_tokens = reviewed.output_tokens;
+    }
+    corrected
+}
+
 /// Resolve capabilities for an exact route candidate.
 ///
 /// Sourced route facts and limits win. Legacy provider/model behavior is used
@@ -281,6 +335,7 @@ pub fn resolved_capability_profile_for_route(
     route_limits: RouteLimits,
 ) -> CapabilityProfile {
     let mut profile = resolved_capability_profile(provider, wire_model_id);
+    let route_limits = reviewed_transport_limits(provider, wire_model_id, route_limits);
     profile.context_window = route_limits
         .context_tokens
         .and_then(|tokens| u32::try_from(tokens).ok())
@@ -577,5 +632,44 @@ mod tests {
             },
         );
         assert!(overridden.supports_image_input());
+    }
+
+    #[test]
+    fn route_profile_aligns_models_dev_window_with_reviewed_transport_and_keeps_overrides() {
+        let catalog_limits = RouteLimits {
+            context_tokens: Some(1_048_576),
+            output_tokens: Some(393_216),
+            ..RouteLimits::default()
+        };
+        let profile = resolved_capability_profile_for_route(
+            ProviderKind::Deepseek,
+            "deepseek-v4-pro",
+            RouteCapabilities::default(),
+            catalog_limits,
+        );
+        assert_eq!(profile.context_window, Some(1_000_000));
+        assert_eq!(profile.max_output, Some(384_000));
+        assert_eq!(profile.tool_surface_budget, ToolSurfaceBudget::Full);
+
+        let explicit = resolved_capability_profile_for_route(
+            ProviderKind::Deepseek,
+            "deepseek-v4-pro",
+            RouteCapabilities::default(),
+            RouteLimits {
+                context_tokens: Some(500_000),
+                output_tokens: Some(393_216),
+                ..RouteLimits::default()
+            },
+        );
+        assert_eq!(explicit.context_window, Some(500_000));
+
+        let small = resolved_capability_profile_for_route(
+            ProviderKind::Ollama,
+            "qwen3:8b",
+            RouteCapabilities::default(),
+            RouteLimits::default(),
+        );
+        assert_eq!(small.context_window, Some(8_192));
+        assert_eq!(small.tool_surface_budget, ToolSurfaceBudget::Compact);
     }
 }

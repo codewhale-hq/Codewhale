@@ -4,7 +4,7 @@
 // inside this module tree leaks into ratatui's diff-renderer buffer and
 // produces the "scroll demon" regression (#1085 / v0.8.27 follow-up).
 // Route status/error reporting through `tracing::*` instead — the
-// `runtime_log` subscriber captures it to `~/.deepseek/logs/`.
+// `runtime_log` subscriber captures it to `~/.codewhale/logs/`.
 #![deny(clippy::print_stdout)]
 #![deny(clippy::print_stderr)]
 
@@ -20,6 +20,7 @@ pub mod canonical_action_test_support;
 mod canonical_action_tests;
 pub mod cargo_failure_summary;
 pub mod codemode;
+pub mod codewhale_info;
 pub mod context_archive;
 mod credential_paths;
 pub mod dev_server_readiness;
@@ -38,6 +39,7 @@ pub mod git_tool;
 mod git_writer;
 pub mod github;
 pub mod goal;
+pub mod goal_gates;
 pub mod handle;
 pub mod image_ocr;
 pub mod large_output_router;

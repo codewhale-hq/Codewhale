@@ -1417,8 +1417,17 @@ async fn configured_mcp_servers_are_named_to_the_model_once_without_loading_them
     assert!(!notes[1].contains("SECRET_AUTH_TOKEN"));
 
     pool.lock().await.insert_test_connection("shoreline", &["search"], Some("Use search."));
-    let mut ready_catalog = vec![api_tool("mcp_shoreline_search"), api_tool(TOOL_SEARCH_NAME)];
-    engine.record_mcp_runtime_context(&policy, &mut ready_catalog).await;
+    let mut ready_catalog = catalog.clone();
+    let mut active = policy.active_names.clone();
+    let snapshot = engine
+        .refresh_boot_mcp_catalog(&policy, &mut ready_catalog, &mut active)
+        .await;
+    assert!(ready_catalog.iter().any(|tool| tool.name == "mcp_shoreline_search"));
+    assert!(pool.try_lock().is_err(), "status capture owns the same pool as the catalog");
+    engine
+        .record_mcp_runtime_context_with_pool(&policy, &mut ready_catalog, snapshot)
+        .await;
+    assert!(pool.try_lock().is_ok(), "release the pool before the next request");
     assert!(engine.session.messages.iter().rev().find_map(
         crate::runtime_handoff::mcp_configured_servers_display
     ).unwrap().contains("\n- shoreline: connected"));

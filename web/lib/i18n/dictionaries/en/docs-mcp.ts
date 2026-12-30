@@ -5,7 +5,7 @@ import type { DocsMcpDict } from "../types";
  * ("Connect tools with MCP"). Commands and flags are checked against
  * `McpCommand` in crates/tui/src/lib.rs and docs/MCP.md; the code-mode
  * section against crates/engine/src/tools/codemode.rs and
- * crates/runtime/src/features.rs (`code_mode`: Experimental stage, on by default).
+ * crates/runtime/src/features.rs (`code_mode`: Experimental stage, off by default).
  */
 export const docsMcp: DocsMcpDict = {
   metaTitle: "Connect tools with MCP · Codewhale Docs",
@@ -87,7 +87,7 @@ codewhale mcp logout <server>`,
       title: "Edit the config file",
       blocks: [
         {
-          p: "Global servers live in `~/.codewhale/mcp.json`; the legacy `~/.deepseek/mcp.json` is read when the Codewhale file is absent. `codewhale mcp init` writes a starter file. Use an absolute `mcp_config_path` or `CODEWHALE_MCP_CONFIG` to override it. The environment also accepts `DEEPSEEK_MCP_CONFIG`; the Codewhale name wins when both are set.",
+          p: "Global servers live in `~/.codewhale/mcp.json`. On startup, 0.10.6 migrates a legacy `~/.deepseek/mcp.json` without overwriting your current file. `codewhale mcp init` writes a starter file. Use an absolute `mcp_config_path` or `CODEWHALE_MCP_CONFIG` to override it. The environment also accepts `DEEPSEEK_MCP_CONFIG`; the Codewhale name wins when both are set.",
         },
         {
           code: `{
@@ -143,7 +143,7 @@ codewhale mcp logout <server>`,
       title: "Run Codewhale as an MCP server",
       blocks: [
         {
-          p: "A client supporting Codewhale's advertised MCP protocol revisions can launch it as a stdio tool server. By default, it exposes only read-only `file_read` and `search` tools.",
+          p: "A client supporting Codewhale's advertised MCP protocol revisions can launch it as a stdio tool server. By default, it exposes only read-only `file_read`, `search` and `codewhale_info` tools.",
         },
         {
           code: `codewhale mcp add-self
@@ -151,7 +151,10 @@ codewhale mcp tools codewhale`,
           lang: "Terminal",
         },
         {
-          p: "`add-self` registers `codewhale serve --mcp`; `codewhale mcp-server` is the equivalent entry point. This server reads its separate `[server]` settings from the legacy `~/.deepseek/mcp_server.toml`, not the client `mcp.json`. Write or shell tools require explicit exposure and `require_approval = false`; there is no interactive approval channel. [Runtime API](/docs/runtime-api) HTTP is separate from MCP.",
+          p: "`add-self` registers `codewhale serve --mcp`; `codewhale mcp-server` is the equivalent entry point. This server reads its separate `[server]` settings from `~/.codewhale/mcp_server.toml`, not the client `mcp.json`; a legacy `~/.deepseek/mcp_server.toml` is moved there by startup migration. Write or shell tools require explicit exposure and `require_approval = false`; there is no interactive approval channel. [Runtime API](/docs/runtime-api) HTTP is separate from MCP.",
+        },
+        {
+          p: "In 0.10.6, `codewhale_info` reports configured providers, model limits and available routes without revealing keys. If Codewhale cannot move a legacy server configuration to its new location, startup stops so your tool list stays in effect.",
         },
       ],
     },
@@ -163,22 +166,22 @@ codewhale mcp tools codewhale`,
           note: "This section follows the main candidate's source and can include behavior newer than the latest published release.",
         },
         {
-          p: "Code mode lets the model write one short JavaScript program that calls several tools, loops, and filters results, instead of making each call as a separate step. Only the program's final value goes back to the model, which keeps long lookups compact. It is on by default — `execute_tools` is advertised from the first request — and MCP and plugin tools compose inside a program the same way built-in ones do. Turning it off does not remove code mode: `execute_tools` goes back to being deferred, and the model can still find it through `tool_search`. To turn it off for one session, or in config:",
+          p: "By default, `tool_search` loads deferred MCP tool schemas so the model can call those tools directly. For batching or filtering, it can also find `execute_tools` and run a short Python program. Code mode is off by default. To offer `execute_tools` from the first request, enable it for one session or in your configuration.",
         },
         {
-          code: `codewhale --disable code_mode
+          code: `codewhale --enable code_mode
 
 # ~/.codewhale/config.toml
 [features]
-code_mode = false`,
+code_mode = true`,
           lang: "Terminal / config.toml",
         },
         {
           list: [
-            "Nested native, MCP and plugin calls pass the same gate as a direct call: allow/deny lists, ask-rules, and review still apply. A call that needs approval raises the normal approval card and pauses the program; allow resumes it, deny fails only that call. Approving the program itself grants nothing.",
-            "MCP calls run through the session's MCP pool, and plugin tools are callable inside a program just like built-in ones.",
-            "Limits per program: 4 nested calls at a time and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
-            "Code mode works in Plan mode too: every nested call still passes Plan's read-only gates.",
+            "Each nested call follows the same approval rules as a direct call. If a call needs approval, the program pauses. Denying it stops only that call.",
+            "Prefer direct calls for images and interactive prompts. Tools marked `direct_only` must be called directly.",
+            "A program can run up to four calls at once. Its return value is limited to 16 KiB, and the model also receives a receipt for the calls.",
+            "In Plan mode, every nested call must pass the same read-only checks.",
           ],
         },
       ],

@@ -1,13 +1,13 @@
 # 提供商注册表
 
 > 英文原文：[PROVIDERS.md](../PROVIDERS.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
-> ChatGPT 登录相关内容于 2026-10-02 按当前实现更新。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
+> ChatGPT 账号菜单和登录命令已按 0.10.6 更新。
 > 2026-10-06 补齐已捕获身份、账号切换/限额及 OrcaRouter PKCE；媒体能力见 [MEDIA_MODELS.md](MEDIA_MODELS.md)。
 
 要使用 Mistral Vibe 套餐，请先安装 Vibe，然后运行 `codewhale --agent mistral-vibe`。也可以在 `/connect mistral` 中选择 Mistral Vibe，新会话由 Vibe 管理登录。若已配置密钥，请在提供商列表中选中 Mistral，按 `R` 重新打开设置。选择 Mistral API 密钥则使用 Codewhale 自带的智能体。详见 [Mistral Vibe 登录与用量说明](../MISTRAL_VIBE.md)。
 
-本注册表描述已接入当前 Codewhale 代码库的提供商行为：提供商 ID、配置键、认证路径、base URL、线协议方言与推理控制。关于 Codewhale 如何存储提供商与模型数据、解析模型 ID（`ids` 策略、前缀剥离、别名、`wire_slugs` 与自定义 base URL）、从解析后的路由推导上下文窗口、输出上限、能力与价格，以及验证签名 `registry.json` 更新，统一以唯一 owner 文档为准：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
+本注册表描述已接入当前 Codewhale 代码库的提供商行为：提供商 ID、配置键、认证路径、base URL、线协议方言与推理控制。关于 Codewhale 如何存储提供商与模型数据、解析模型 ID（`ids` 策略、前缀剥离、别名、`wire_slugs` 与自定义 base URL）、从解析后的路由推导上下文窗口、输出上限、能力与价格，统一以唯一 owner 文档为准：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
 
 DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都是一等公民、可选的提供商路由。`ALL` 是目录/选择器所用的清单——每个厂商一个身份。双线协议方言种类（`*Anthropic`，例如 `deepseek-anthropic`）和 Model Studio 套餐变体保留在枚举中用于 serde 和 `provider_for_kind`，但刻意**不**作为目录行：套餐是主提供商配置（`crates/config/src/provider_kind.rs:221-226`）上的 `mode`/`base_url`，方言则是 `wire = openai|anthropic`。托管路由、通用 OpenAI 兼容端点、OpenAI Codex/ChatGPT 路由、原生 Anthropic 以及本地运行时，都在所选提供商/模型/base URL 上运行同一个终端 harness。
 
@@ -166,9 +166,9 @@ codewhale models --update --provider openai-codex
 codewhale --provider openai-codex
 ```
 
-登录通过系统浏览器、回环回调和 PKCE 完成。Codewhale 验证返回的身份与套餐使用权限，把注册信息和可续期令牌保存在自己的受保护凭据存储中。身份登录不等于套餐授权；未授予 `chatgpt.tokens.use.direct` 权限时，推理会停止。使用 `codewhale auth chatgpt-revoke` 退出 Codewhale 的登录会话。当前实验版只保留一个活动账号注册，尚未提供已保存账号的切换界面。
+登录通过系统浏览器、回环回调和 PKCE 完成。Codewhale 验证返回的身份与套餐使用权限，把注册信息和可续期令牌保存在自己的受保护凭据存储中。登录后还需授予 `chatgpt.tokens.use.direct` 权限才能使用套餐额度。
 
-在 Codewhale 内运行 `/auth chatgpt` 会重新授权当前账号和工作区，并更新正在运行的会话；普通重新登录会沿用已签发的客户端 ID，验证返回的仍是同一账号。要更换账号或工作区，请在终端运行 `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt`，刷新新账号的模型目录，再重启已打开的 Codewhale 会话。只有通过完整验证的新授权才会替换现有登录。浏览器若登录了错误的账号，可先退出该账号，或用隐私窗口打开打印出的登录链接。
+Codewhale 只保留一个 ChatGPT 登录。运行 `/connect openai-codex` 可[管理当前登录](#订阅账号与使用上限)，也可以在终端运行 `codewhale auth chatgpt-revoke` 退出登录。
 
 `codewhale auth status --provider openai-codex` 和 `codewhale auth list` 会在 ID 令牌含有邮箱时显示账号标签；套餐和工作区信息只在相应字段存在时显示。标签用于识别账号，不能证明套餐权限；没有邮箱标签也不代表已经退出登录。状态检查只读取本地凭据，不向签发方发起请求：访问令牌已过期但仍存有刷新令牌时，会被视为结构上可用，这不保证续期一定成功。登录成功后，会显示已知的账号标签，并说明是否替换了先前的登录。
 
@@ -209,7 +209,7 @@ ChatGPT 预览版一次只请求一个函数调用。
 
 `telecomjs`、`telecom-js`、`telecom_js`、`telecomjs-cn` 和 `tokenhub` 都选择 TelecomJS TokenHub 路由。其经过认证的 `/models` 目录按密钥隔离，并与所有其他提供商的实时快照保持隔离。
 
-新的共享配置写入 `~/.codewhale/config.toml`。出于兼容性，仍然会读取现有的 `~/.deepseek/config.toml` 文件。
+新的共享配置写入 `~/.codewhale/config.toml`。启动迁移会把旧的 `~/.deepseek/config.toml` 一次性移动到那里。
 
 ### 旧版 Antigravity 墓碑记录
 
@@ -551,20 +551,28 @@ model = "qwen3:8b"        # 默认：本地守护进程列出的标签
 ### 订阅账号与使用上限
 
 Codewhale 为每个订阅提供商保存一个自有登录，与浏览器、ChatGPT/Grok 应用及
-Codex/Grok CLI 分开。成功的新登录替换旧自有授权；不提供多个已保存 ChatGPT
-账号的选择器。
+Codex/Grok CLI 分开。切换账号时，只有通过验证的新授权才会替换原来的登录。
 
 - `codewhale auth status --provider openai-codex`（或 `xai`）及 `auth list`
   只读取本地状态。有 ID token 邮箱声明时显示账号标签，有套餐/工作区声明时才显示
   相应资料；标签不证明权益。有效授权也可能没有标签。访问令牌过期但有刷新令牌
   仍可结构性使用；存储无效、缺失或过期且无刷新令牌则不可用。
-- `/auth chatgpt` 更新当前会话；从 shell 执行 `codewhale auth chatgpt` 后需重启
-  已打开会话。普通登录复用所选账号/工作区已签发的 client ID，并验证账号一致。
-  `CODEWHALE_CHATGPT_OAUTH_NO_PROMPT=1` 可在发行者拒绝 `prompt=login` 时省略它。
-- 从 shell 执行 `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt` 更换
-  账号/工作区，随后刷新模型目录并重启会话；只有完整验证的新授权替换活动授权。
-  xAI 使用 `/auth xai-device` 或 shell `codewhale auth xai-device`；设备页批准
-  浏览器当前账号，必要时先退出浏览器账号或使用隐私窗口。
+- **打开 ChatGPT 账号菜单。** 运行 `/connect openai-codex`，或在提供商列表中选中 ChatGPT 后按 `R`。
+  尚未登录时按 Enter 开始登录。已登录时用方向键或数字键 `1` 到 `4` 选择，再按 Enter 确认。
+  选项 `1` 打开当前账号的模型列表。
+- **切换账号或工作区。** 选择 `2` 或在 Codewhale 内运行 `/auth chatgpt`，在浏览器中选择新账号。
+  浏览器若显示其他账号，请先退出，或用隐私窗口打开打印出的登录链接。取消或验证失败会保留原来的登录。
+  也可以在终端运行 `codewhale auth chatgpt`，然后重启已打开的 Codewhale 会话。
+  可选参数 `--new-account` 和 `--switch` 与默认行为相同。
+- **重新授权当前账号。** 选择 `3` 或运行 `codewhale auth chatgpt --reauth`。
+  Codewhale 要求已有登录，复用已签发的客户端 ID，在邮箱可用时发送 `login_hint`，并验证返回的是同一账号。
+  旧环境变量 `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` 无法覆盖此选择。
+  若签发方拒绝 `prompt=login`，可设置 `CODEWHALE_CHATGPT_OAUTH_NO_PROMPT=1` 省略该参数。
+- **退出登录。** 选择 `4`，再选「退出登录」并按 Enter。确认页默认「保留登录」，按 Esc 返回。
+  若其他会话已更换登录，Codewhale 会取消此次退出。重启后可查看新账号。
+  退出登录不会更改 Codex CLI 的访问权限或单独计费的 `openai` API 密钥。
+- **切换 xAI 账号。** 在 Codewhale 内运行 `/auth xai-device`，或在终端运行 `codewhale auth xai-device`。
+  设备页面会授权浏览器中的当前账号，必要时请先退出该账号或使用隐私窗口。
 - `subscription_sharing_usage_limit_exceeded` / `subscription_sharing_usage_unavailable`
   以及其他订阅配额错误给出当前请求账号（已知时）与恢复指引；不会自动重试终态
   错误或悄悄换计费路由。xAI OAuth 配置若实际使用 API key，则不显示登录恢复指引。
@@ -576,7 +584,7 @@ Codex/Grok CLI 分开。成功的新登录替换旧自有授权；不提供多�
 
 归另一 CLI 所有的凭据文件默认禁用。没有显式授权，提供商发现、设置、路由、`auth status` 和 doctor 不会 stat、读取、刷新、联系身份提供商或重写 Codex、Grok、Kimi 或未来的外部凭据文件。
 
-Codewhale 目前为 Codex CLI 和 Grok CLI 保留按精确路径、提供商隔离的**只读**授权。Codex 授权仅用于检查旧版凭据，不能授权官方 ChatGPT 套餐路由；该路由必须通过 `codewhale auth chatgpt` 登录。
+Codewhale 目前为 Codex CLI 和 Grok CLI 保留按精确路径、提供商隔离的**只读**授权。Codex 授权仅用于检查旧版凭据，无法授权官方 ChatGPT 套餐路由。请运行 `/connect openai-codex` 或 `codewhale auth chatgpt` 登录。
 
 ```bash
 # 仅检查旧版 Codex 凭据，不授权 ChatGPT 套餐请求。

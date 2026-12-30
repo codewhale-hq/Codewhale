@@ -2289,20 +2289,10 @@ fn config_store_path_for_dispatch(
     cwd: &Path,
 ) -> Option<PathBuf> {
     if explicit_path.is_none() && project_bundle_scope {
-        // Mirror the project-config loader: the current app dir wins, but a
-        // workspace that still keeps its document under the legacy app dir
-        // must be read and updated in place rather than shadowed by a new
-        // empty document.
-        let current = cwd
-            .join(codewhale_config::CODEWHALE_APP_DIR)
-            .join(codewhale_config::CONFIG_FILE_NAME);
-        let legacy = cwd
-            .join(codewhale_config::LEGACY_APP_DIR)
-            .join(codewhale_config::CONFIG_FILE_NAME);
-        if !current.is_file() && legacy.is_file() {
-            return Some(legacy);
-        }
-        return Some(current);
+        return Some(codewhale_config::migrate_project_legacy_entry(
+            cwd,
+            codewhale_config::CONFIG_FILE_NAME,
+        ));
     }
     explicit_path
 }
@@ -2584,6 +2574,9 @@ fn run() -> Result<()> {
     );
     if pipe_api_key_handoff {
         credential_handoff::prepare_stdout(io::stdout().is_terminal())?;
+    }
+    if command_runs_startup_migration(command.as_ref()) {
+        let _ = codewhale_config::migrate_legacy_home_and_report();
     }
 
     let explicit_config = match &command {
@@ -3251,6 +3244,21 @@ fn tui_args(command: &str, args: TuiPassthroughArgs) -> Vec<String> {
 
 fn setup_is_status_report(args: &TuiPassthroughArgs) -> bool {
     args.args.iter().any(|arg| arg == "--status")
+}
+
+fn command_runs_startup_migration(command: Option<&Commands>) -> bool {
+    match command {
+        Some(Commands::Doctor(_)) => false,
+        Some(Commands::Setup(args)) => !setup_is_status_report(args),
+        Some(Commands::Auth(args)) => !matches!(
+            &args.command,
+            AuthCommand::Status {
+                diagnostic: true,
+                ..
+            }
+        ),
+        _ => true,
+    }
 }
 
 /// Clap consumes the escape immediately after the subcommand. Restore it
@@ -4766,6 +4774,11 @@ fn auth_list_lines_with_runtime(
     runtime_overrides: &CliRuntimeOverrides,
 ) -> Vec<String> {
     let mut lines = Vec::new();
+    let saved_config = codewhale_runtime::config::Config::from_saved_document(
+        store.original_body().unwrap_or_default(),
+        None,
+    )
+    .ok();
     lines.push("provider     config store env  route".to_string());
     for provider in ProviderKind::ALL {
         // Label the row by the provider, not by its credential slot. This
@@ -4824,6 +4837,13 @@ fn auth_list_lines_with_runtime(
         let env = bound_env || provider_env_set(provider);
         let external_selected = external_oauth_selected(store, provider);
         let runtime = runtime_api_key_for(store, secrets, provider, runtime_overrides);
+        let shared_route = || {
+            let config = saved_config.as_ref()?;
+            let identity = config.builtin_provider_identity(provider).ok()?;
+            let status =
+                codewhale_engine::provider_readiness::provider_credential_status(config, &identity);
+            status.present.then_some(status.route_label())
+        };
         let active = if external_selected {
             "external-consent".to_string()
         } else if let Some(runtime) = runtime {
@@ -4833,7 +4853,7 @@ fn auth_list_lines_with_runtime(
                 Some(RuntimeApiKeySource::Keyring) => "store".to_string(),
                 Some(RuntimeApiKeySource::Env) => "env".to_string(),
                 None if file || keyring == Some(true) || env => "not-sent".to_string(),
-                None => "missing".to_string(),
+                None => shared_route().unwrap_or("missing").to_string(),
             }
         } else if file {
             "config".to_string()
@@ -4844,7 +4864,7 @@ fn auth_list_lines_with_runtime(
         } else if env {
             "env".to_string()
         } else {
-            "missing".to_string()
+            shared_route().unwrap_or("missing").to_string()
         };
         lines.push(format!(
             "{label:<12}  {}     {}      {}   {active}",
@@ -7717,7 +7737,6 @@ fn run_providers_command(args: ProvidersArgs) -> Result<()> {
         }
     }
 }
-
 fn run_metrics_command(args: MetricsArgs) -> Result<()> {
     let since = match args.since.as_deref() {
         Some(s) => {
@@ -7748,7 +7767,6 @@ fn run_metrics_command(args: MetricsArgs) -> Result<()> {
 /// Maximum bytes read for an API key on stdin. Keys are short; anything
 /// larger is a piped file, not a key.
 const MAX_STDIN_API_KEY_BYTES: u64 = 8 * 1024;
-
 fn read_api_key_from_stdin() -> Result<String> {
     let mut input = String::new();
     io::stdin()
@@ -7818,7 +7836,6 @@ struct ReviewInitArgs {
     #[arg(long, default_value_t = 16384)]
     max_output_tokens: u32,
 }
-
 fn review_init_provider_secret(provider: &str) -> Option<(&'static str, Option<&'static str>)> {
     match provider {
         "deepseek" => Some(("DEEPSEEK_API_KEY", Some("deepseek-chat"))),
@@ -7831,7 +7848,6 @@ fn review_init_provider_secret(provider: &str) -> Option<(&'static str, Option<&
         _ => None,
     }
 }
-
 fn validate_review_model_id(provider: &str, model: &str) -> Result<()> {
     let valid_chars = !model.is_empty()
         && model.len() <= 200
@@ -7852,14 +7868,12 @@ fn validate_review_model_id(provider: &str, model: &str) -> Result<()> {
     }
     Ok(())
 }
-
 fn validate_review_version(version: &str) -> Result<()> {
     match version.strip_prefix('v').map(semver::Version::parse) {
         Some(Ok(tag)) if tag.build.is_empty() => Ok(()),
         _ => bail!("--version must be an exact vX.Y.Z or vX.Y.Z-prerelease release tag."),
     }
 }
-
 fn validate_review_trigger_phrase(phrase: &str) -> Result<()> {
     let Some(rest) = phrase.strip_prefix('@') else {
         bail!("--trigger-phrase must start with `@`.");
@@ -7873,7 +7887,6 @@ fn validate_review_trigger_phrase(phrase: &str) -> Result<()> {
     }
     Ok(())
 }
-
 fn render_review_workflow_yaml(args: &ReviewInitArgs) -> Result<(String, &'static str, String)> {
     let Some((secret, default_model)) = review_init_provider_secret(&args.provider) else {
         bail!(
@@ -8008,7 +8021,6 @@ jobs:
     );
     Ok((yaml, secret, model))
 }
-
 fn ensure_real_dir(path: &Path) -> Result<()> {
     use std::fs;
     match fs::create_dir(path) {
@@ -8025,7 +8037,6 @@ fn ensure_real_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-
 fn write_new_file(path: &Path, contents: &str) -> Result<()> {
     use std::fs::OpenOptions;
     use std::io::Write as _;
@@ -8038,7 +8049,6 @@ fn write_new_file(path: &Path, contents: &str) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
 }
-
 fn execute_review_init(args: &ReviewInitArgs, out: &mut dyn std::io::Write) -> Result<()> {
     let (yaml, secret, model) = render_review_workflow_yaml(args)?;
     if args.print {
@@ -8076,7 +8086,6 @@ fn execute_review_init(args: &ReviewInitArgs, out: &mut dyn std::io::Write) -> R
     )?;
     Ok(())
 }
-
 fn run_review_init_command(raw_args: &[String]) -> Result<()> {
     let mut argv = Vec::with_capacity(raw_args.len() + 1);
     argv.push("codewhale review init".to_string());
@@ -9235,7 +9244,7 @@ action = "deny"
     }
 
     #[test]
-    fn project_config_dispatch_prefers_current_app_dir_and_falls_back_to_legacy() {
+    fn project_config_dispatch_migrates_legacy_document_to_codewhale() {
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let current = workspace.join(".codewhale/config.toml");
@@ -9248,18 +9257,27 @@ action = "deny"
             Some(current.clone())
         );
 
-        // Legacy-only workspace: operate on the legacy document in place.
+        // Legacy-only workspace: migrate the legacy document to the canonical path.
         write_config_fixture(&legacy, "verbosity = \"legacy\"\n");
         assert_eq!(
             config_store_path_for_dispatch(None, true, &workspace),
-            Some(legacy.clone())
+            Some(current.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&current).expect("migrated project config"),
+            "verbosity = \"legacy\"\n"
         );
 
         // Both present: the current app dir wins, matching the loader.
+        write_config_fixture(&legacy, "verbosity = \"stale legacy\"\n");
         write_config_fixture(&current, "verbosity = \"current\"\n");
         assert_eq!(
             config_store_path_for_dispatch(None, true, &workspace),
             Some(current.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&current).expect("current project config"),
+            "verbosity = \"current\"\n"
         );
 
         // An explicit --config path always wins; without --project nothing is selected.
@@ -15993,7 +16011,6 @@ verbosity = "concise"
             "CLI startup must not obtain permission from an unreadable privacy record"
         );
     }
-
     #[test]
     fn review_init_preserves_two_job_split_and_writes_optional_guidelines() {
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -16038,7 +16055,6 @@ verbosity = "concise"
             "must refuse to overwrite existing workflow"
         );
     }
-
     #[test]
     fn review_init_print_mode_writes_no_files() {
         let dir = tempfile::TempDir::new().expect("tempdir");

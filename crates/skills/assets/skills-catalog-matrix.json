@@ -15,7 +15,7 @@
     "in_model_catalogue": "true when the skill renders as an ambient catalogue line",
     "shadowed_aliases": "aliases that collide with another canonical bundled name; the canonical skill wins resolution"
   },
-  "generation": "27",
+  "generation": "28",
   "skills": [
     {
       "name": "skill-creator",
@@ -46,9 +46,9 @@
     {
       "name": "help",
       "tier": "tools",
-      "invocation": "explicit-only",
+      "invocation": "model+user",
       "aliases": [],
-      "in_model_catalogue": false,
+      "in_model_catalogue": true,
       "shadowed_aliases": []
     },
     {

@@ -21,7 +21,7 @@ export const changelog: ChangelogDict = {
   releasesLink: "GitHub Releases ↗",
   unreleasedHeading: "Unreleased",
   unreleasedNote:
-    "Changes merged to the main branch since the last tag. They are part of the source candidate, not of any published package.",
+    "These changes are in the source candidate. Check GitHub Releases for available downloads.",
   compareLink: "Compare on GitHub ↗",
   releasePageLink: "Release page ↗",
   moreEntries: "{shown} of {total} entries shown",

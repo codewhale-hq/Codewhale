@@ -914,11 +914,13 @@ fn guardian_tool_results<'a>(
 }
 
 /// One transcript-visible gate receipt observed on the event stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct GateReceipt {
     gate: crate::core::events::ToolGate,
     decision: crate::core::events::ToolGateVerdict,
     risk: Option<String>,
+    reviewer_model: Option<String>,
+    reviewer_evidence: Option<crate::core::events::ToolGateReviewerEvidence>,
     reason: String,
 }
 
@@ -970,12 +972,16 @@ async fn collect_guardian_journey_with_receipts(
                 gate,
                 decision,
                 risk,
+                reviewer_model,
+                reviewer_evidence,
                 reason,
                 ..
             } if execution_id.as_deref() == Some(tool_id.as_str()) => receipts.push(GateReceipt {
                 gate,
                 decision,
                 risk,
+                reviewer_model,
+                reviewer_evidence,
                 reason,
             }),
             Event::TurnComplete {
@@ -1279,6 +1285,183 @@ async fn auto_review_guardian_parse_and_transport_failures_deny_closed() {
         handle.send(Op::Shutdown).await.expect("shutdown engine");
         task.await.expect("engine task");
     }
+}
+
+#[tokio::test]
+async fn auto_review_decision_guardian_uses_system_one_transport_and_records_evidence() {
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn decision_choices(choice: &str, options: &[&str], confidence: f64) -> Value {
+        let rest = (1.0 - confidence) / (options.len() - 1) as f64;
+        let mut probabilities = serde_json::Map::new();
+        for option in options {
+            probabilities.insert(
+                (*option).to_string(),
+                json!(if *option == choice { confidence } else { rest }),
+            );
+        }
+        json!({
+            "type": "choice",
+            "choice": choice,
+            "confidence": confidence,
+            "probabilities": probabilities,
+        })
+    }
+
+    let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let audit_log = home.path().join("tool-audit.log");
+    let _audit = EnvVarGuard::set("CODEWHALE_TOOL_AUDIT_LOG", audit_log.as_os_str());
+    let _key = EnvVarGuard::set("AUTO_REVIEW_DECISION_VERIFY_KEY", "decision-fixture-key");
+    let workspace = tempdir().expect("workspace");
+    fs::create_dir(workspace.path().join(".git")).expect("git marker");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(header("authorization", "Bearer decision-fixture-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "fixture-decision",
+            "model": "typesafe/jev-latest",
+            "usage": {"input_tokens": 287, "output_tokens": 20, "cost": 0.000012054},
+            "answers": {
+                "decision": decision_choices("allow", &["allow", "deny"], 0.92),
+                "risk_level": decision_choices(
+                    "low",
+                    &["low", "medium", "high", "critical"],
+                    0.92
+                ),
+                "uncertain": {"type": "noul", "noul": 0.1},
+                "outside_request": {"type": "noul", "noul": 0.05},
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
+        "call-decision-guardian",
+        "write",
+        r#"{"path":".env","content":"assembled=true\n"}"#,
+    )]));
+    mock.push_factory(|request| {
+        let tool_results = guardian_tool_results(request, "call-decision-guardian");
+        assert_eq!(tool_results.len(), 1);
+        assert_ne!(tool_results[0].1, Some(true));
+        canned::simple_text_turn("Decision guardian allowed the write.")
+    });
+    let mut config = Config::default();
+    config.provider = Some("deepseek".to_string());
+    config.providers = Some(codewhale_runtime::config::ProvidersConfig {
+        deepseek: codewhale_runtime::config::ProviderConfig {
+            api_key: Some("chat-fixture-key".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    config.auto_review = Some(codewhale_runtime::config::AutoReviewConfig {
+        decision: Some(codewhale_runtime::config::AutoReviewDecisionConfig {
+            provider: Some("typesafe".to_string()),
+            model: Some("jev-latest".to_string()),
+            base_url: Some(format!("{}/v1", server.uri())),
+            api_key_env: Some("AUTO_REVIEW_DECISION_VERIFY_KEY".to_string()),
+            min_confidence: Some(0.75),
+            timeout_secs: Some(10),
+        }),
+        ..Default::default()
+    });
+    let client: crate::core::model_client::SharedModelClient = mock.clone();
+    let (engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &config,
+        client,
+    );
+    let task = tokio::spawn(engine.run());
+    handle
+        .send(auto_review_message_op(
+            "Write the isolated fixture.",
+            &config,
+        ))
+        .await
+        .expect("send decision guardian journey");
+
+    let (completion, usage_events, terminal_usage, receipts) =
+        collect_guardian_journey_with_receipts(&handle, "call-decision-guardian").await;
+    assert!(completion.expect("decision-approved tool result").success);
+    assert_eq!(
+        fs::read_to_string(workspace.path().join(".env")).expect("written fixture"),
+        "assembled=true\n"
+    );
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    let receipt = &receipts[0];
+    assert_eq!(
+        receipt.gate,
+        crate::core::events::ToolGate::AutoReviewGuardian
+    );
+    assert_eq!(
+        receipt.decision,
+        crate::core::events::ToolGateVerdict::Allowed
+    );
+    assert_eq!(receipt.risk.as_deref(), Some("low"));
+    assert_eq!(receipt.reviewer_model.as_deref(), Some("jev-latest"));
+    assert!(
+        receipt.reason.contains("decision model allowed"),
+        "{}",
+        receipt.reason
+    );
+    let evidence = receipt
+        .reviewer_evidence
+        .as_ref()
+        .expect("decision evidence");
+    assert_eq!(evidence.confidence, Some(0.92));
+    let usage = evidence.usage.as_ref().expect("decision usage");
+    assert_eq!(usage.input_tokens, 287);
+    assert_eq!(usage.output_tokens, 20);
+    assert_eq!(evidence.provider_cost_usd.as_deref(), Some("0.000012054"));
+    assert!(
+        usage_events
+            .iter()
+            .any(|usage| usage.input_tokens == 287 && usage.output_tokens == 20),
+        "decision usage must reach the cost UI"
+    );
+    assert_eq!(terminal_usage.input_tokens, 287);
+    assert_eq!(terminal_usage.output_tokens, 20);
+    assert_eq!(
+        mock.captured_requests().len(),
+        2,
+        "main and follow-up; the guardian uses the decision route"
+    );
+    let requests = server.received_requests().await.expect("decision requests");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("decision request body");
+    assert_eq!(body["model"], "jev-latest");
+    assert_eq!(body["state"]["proposed_tool_call"]["tool"], "write");
+    assert_eq!(body["questions"]["decision"]["type"], "choice");
+    assert_eq!(body["questions"]["risk_level"]["type"], "choice");
+    assert_eq!(body["questions"]["uncertain"]["type"], "noul");
+    assert_eq!(body["questions"]["outside_request"]["type"], "noul");
+
+    handle.send(Op::Shutdown).await.expect("shutdown engine");
+    task.await.expect("engine task");
+
+    let audit = fs::read_to_string(&audit_log).expect("tool audit log");
+    let record = audit
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| {
+            event["event"] == "tool.auto_review" && event["gate"] == "guardian"
+        })
+        .unwrap_or_else(|| panic!("decision guardian audit record missing from: {audit}"));
+    assert_eq!(record["reviewer_model"], "jev-latest");
+    assert_eq!(record["reviewer_kind"], "decision");
+    assert_eq!(record["decision"], "allow");
+    assert_eq!(record["risk"], "low");
+    assert_eq!(record["confidence"], 0.92);
+    assert_eq!(record["usage"]["input_tokens"], 287);
+    assert_eq!(record["usage"]["output_tokens"], 20);
+    assert_eq!(record["usage"]["complete"], true);
+    assert_eq!(record["provider_cost_usd"], "0.000012054");
 }
 
 #[tokio::test]

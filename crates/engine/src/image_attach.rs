@@ -925,9 +925,14 @@ pub fn is_attachment_tag_block(block: &ContentBlock) -> bool {
 
 const SCREEN_SCOPE: &str = "_codewhale_screen_route";
 
-fn screen_scope(provider: &str, url: &str, model: &str) -> String {
+pub(crate) fn requires_tool_image_scope(name: &str) -> bool {
+    crate::mcp::McpPool::is_mcp_tool(name)
+        || name == crate::tools::codemode::EXECUTE_TOOLS_TOOL_NAME
+}
+
+fn screen_scope(provider: &str, url: &str, model: &str, account: &str) -> String {
     use sha2::{Digest, Sha256};
-    let route = [provider, url.trim_end_matches('/'), model].join("\0");
+    let route = [provider, url.trim_end_matches('/'), model, account].join("\0");
     codewhale_runtime::hashing::hex_bytes(Sha256::digest(route.as_bytes()))
 }
 
@@ -936,11 +941,12 @@ pub(crate) fn bind_screen_images(
     provider: &str,
     url: &str,
     model: &str,
+    account: Option<&str>,
 ) {
-    let scope = screen_scope(provider, url, model);
+    let scope = account.map(|account| screen_scope(provider, url, model, account));
     for block in blocks {
         if block["type"] == "image" {
-            block[SCREEN_SCOPE] = serde_json::Value::String(scope.clone());
+            block[SCREEN_SCOPE] = serde_json::Value::from(scope.clone());
         }
     }
 }
@@ -950,10 +956,22 @@ pub(crate) fn project_screen_images(
     provider: &str,
     url: &str,
     model: &str,
+    account: Option<&str>,
 ) {
     let mut scope = None;
+    let legacy = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, name, .. } if requires_tool_image_scope(name) => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
     for block in messages.iter_mut().flat_map(|message| &mut message.content) {
         let ContentBlock::ToolResult {
+            tool_use_id,
             content,
             content_blocks: Some(images),
             ..
@@ -967,14 +985,17 @@ pub(crate) fn project_screen_images(
                 .as_object_mut()
                 .and_then(|obj| obj.remove(SCREEN_SCOPE))
             else {
-                return true;
+                return image["type"] != "image" || !legacy.contains(tool_use_id);
             };
-            let expected = scope.get_or_insert_with(|| screen_scope(provider, url, model));
+            let Some(account) = account else {
+                return false;
+            };
+            let expected = scope.get_or_insert_with(|| screen_scope(provider, url, model, account));
             tag.as_str() == Some(expected.as_str())
         });
         if images.len() != before {
             content.push_str(
-                "\n[Screen image withheld after a route change. Ask for a new capture if needed.]",
+                "\n[Tool image withheld because its original route or account could not be verified. Ask for a fresh capture if needed.]",
             );
         }
     }
@@ -1030,7 +1051,7 @@ pub fn strip_images_when_unsupported(
                     if count > 0 {
                         *content_blocks = None;
                         *content = format!(
-                            "{content}\n[{count} image block(s) omitted: the active model ({model}) does not accept image input. Use the image_ocr tool to read text from it, or switch to a vision-capable model with /model.]"
+                            "{content}\n[{count} image block(s) omitted: the active model ({model}) does not accept image input. Use a text or accessibility result, or switch to a vision-capable model with /model. Do not guess screen coordinates.]"
                         );
                         stripped += count;
                     }

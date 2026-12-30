@@ -22,7 +22,7 @@ static SESSION_INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(())
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use codewhale_paths::{CODEWHALE_APP_DIR, LEGACY_APP_DIR, codewhale_home_override};
+use codewhale_paths::{CODEWHALE_APP_DIR, codewhale_home_override};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -260,8 +260,8 @@ pub struct StateStore {
 impl StateStore {
     /// Open (or create) a state store at the given database path.
     ///
-    /// If `path` is `None`, the default location (`~/.codewhale/state.db`, with
-    /// `~/.deepseek/state.db` as a legacy fallback) is used.
+    /// If `path` is `None`, the default location (`~/.codewhale/state.db`;
+    /// startup migration moves a legacy `~/.deepseek/state.db` here) is used.
     /// The database schema is created automatically if it does not exist.
     pub fn open(path: Option<PathBuf>) -> Result<Self> {
         let db_path = match path {
@@ -1713,8 +1713,8 @@ impl StateStore {
 /// Resolve the default SQLite state path without opening or creating it.
 ///
 /// An explicit `CODEWHALE_HOME` always yields `<override>/state.db` and blocks
-/// ambient legacy fallback. Without an override, an existing legacy database
-/// remains readable until it is migrated.
+/// ambient legacy fallback. Without an override, startup migration moves an
+/// existing legacy database into the canonical CodeWhale home.
 #[must_use]
 pub fn default_state_db_path() -> PathBuf {
     // $CODEWHALE_HOME is a hard override of the base data directory
@@ -1727,14 +1727,9 @@ pub fn default_state_db_path() -> PathBuf {
         return overridden.join("state.db");
     }
     let home = codewhale_paths::user_home().unwrap_or_else(|| PathBuf::from("."));
-    // Prefer the CodeWhale directory, falling back to legacy DeepSeek path
-    // so existing installs don't lose their session history.
-    let primary = home.join(CODEWHALE_APP_DIR).join("state.db");
-    if primary.exists() || !home.join(LEGACY_APP_DIR).join("state.db").exists() {
-        primary
-    } else {
-        home.join(LEGACY_APP_DIR).join("state.db")
-    }
+    // Prefer the CodeWhale directory; startup migration moves the legacy
+    // DeepSeek database here so existing installs keep their session history.
+    home.join(CODEWHALE_APP_DIR).join("state.db")
 }
 
 fn write_thread_metadata_on(conn: &Connection, thread: &ThreadMetadata) -> Result<()> {

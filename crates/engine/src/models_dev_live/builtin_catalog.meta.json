@@ -1,0 +1,15 @@
+{
+  "compressed_bytes": 327936,
+  "compression": "xz",
+  "etag": "\"16bc5471ac22e831d21f8d0c796ed910059c5eb6923cdab748bc959182bc8456-plain\"",
+  "fetched_at": "2026-12-27T20:58:49Z",
+  "fetched_at_unix": 1798405129,
+  "models": 737,
+  "offerings": 10648,
+  "providers": 330,
+  "sha256": "ee801db6be3e973f181aec221521978660728ff64bcc58fe6ece76274360bd42",
+  "source_url": "https://codewhale.net/api/models/catalog.json",
+  "uncompressed_bytes": 8227614,
+  "updated_at": "2026-12-27T17:45:40Z",
+  "updated_at_unix": 1798393540
+}

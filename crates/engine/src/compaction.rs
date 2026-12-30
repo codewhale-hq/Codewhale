@@ -20,6 +20,7 @@ use codewhale_models::{
 use codewhale_runtime::logging;
 
 mod checkpoint;
+pub mod fold;
 #[path = "compaction/last_round.rs"]
 mod last_round;
 #[path = "compaction/subagent_handles.rs"]
@@ -37,13 +38,6 @@ pub use last_round::{
 };
 
 /// Configuration for conversation compaction behavior.
-///
-/// v0.8.11 simplified this from the prior token-OR-message-count trigger
-/// to a token-only trigger. The
-/// `message_threshold` field was removed: its only purpose was to fire
-/// compaction on long sessions of small messages, which is exactly the
-/// case where rewriting the prefix cache is least valuable. Token
-/// budget is the right signal; message count was a 128K-era heuristic.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompactionConfig {
     pub enabled: bool,
@@ -75,6 +69,8 @@ pub struct CompactionConfig {
     /// replacement history (`[compaction] retained_user_message_tokens`,
     /// #5956). Defaults to [`COMPACT_RETAINED_USER_MESSAGE_MAX_TOKENS`].
     pub retained_user_message_tokens: usize,
+    pub strategy: codewhale_runtime::config::compaction_options::CompactionStrategy,
+    pub fold: fold::FoldConfig,
 }
 
 /// Host callback for user-visible progress during a compaction pass.
@@ -121,6 +117,7 @@ pub struct PreparedCompactionEnvelope {
     /// summarizes and re-bills the whole history uncached.
     pub reasoning_effort: Option<String>,
     pub image_cap: Option<usize>,
+    pub summarize_full_history: bool,
     /// User-visible progress sink supplied by the host that owns the run
     /// (the interactive engine, typically). `None` keeps every notice in the
     /// log only — the pass itself never depends on it.
@@ -136,6 +133,7 @@ impl std::fmt::Debug for PreparedCompactionEnvelope {
             .field("tools", &self.tools)
             .field("reasoning_effort", &self.reasoning_effort)
             .field("image_cap", &self.image_cap)
+            .field("summarize_full_history", &self.summarize_full_history)
             .field("notice_sink", &self.notice_sink.as_ref().map(|_| "<sink>"))
             .finish()
     }
@@ -151,6 +149,7 @@ impl PartialEq for PreparedCompactionEnvelope {
             && self.tools == other.tools
             && self.reasoning_effort == other.reasoning_effort
             && self.image_cap == other.image_cap
+            && self.summarize_full_history == other.summarize_full_history
     }
 }
 
@@ -164,6 +163,7 @@ impl PreparedCompactionEnvelope {
             tools: None,
             reasoning_effort: None,
             image_cap: None,
+            summarize_full_history: false,
             notice_sink: None,
         }
     }
@@ -172,20 +172,7 @@ impl PreparedCompactionEnvelope {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
-            // ON BY DEFAULT since v0.8.6 (#402 P0 survivability). v0.8.64
-            // resolves the user-facing default through the active model's
-            // known context window, while explicit `auto_compact = false`
-            // remains the opt-out. This fallback covers code paths that build
-            // a `CompactionConfig` directly; real per-model values are still
-            // derived through the threshold helpers.
             enabled: true,
-            // v0.8.11: 50K was a 128K-era leftover that biased every
-            // unconfigured caller toward "compact almost immediately on large-context routes."
-            // Bumped to 800K (80% of a 1M window) so the fallback
-            // default matches the hard automatic compaction guardrail. This
-            // keeps replacement compaction a late continuity guardrail.
-            // Real call sites override this via
-            // `compaction_threshold_for_model_and_effort`.
             token_threshold: 800_000,
             model: DEFAULT_TEXT_MODEL.to_string(),
             image_input: crate::model_profile::SupportState::Unknown,
@@ -196,6 +183,8 @@ impl Default for CompactionConfig {
             workspace: None,
             summary_instructions: None,
             retained_user_message_tokens: COMPACT_RETAINED_USER_MESSAGE_MAX_TOKENS,
+            strategy: codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy,
+            fold: fold::FoldConfig::default(),
         }
     }
 }
@@ -545,6 +534,9 @@ pub fn restore_compaction_checkpoint(
     let Some(checkpoint) = checkpoint else {
         return messages;
     };
+    if fold::restore_fold_blocks(&mut messages, checkpoint) {
+        return messages;
+    }
     let typed_position = messages.iter().position(is_checkpoint_for_compaction);
     let checkpoint_index = if let Some(index) = typed_position {
         messages.retain(|message| !is_checkpoint_for_compaction(message));
@@ -1350,6 +1342,7 @@ pub struct CompactionResult {
     pub retries_used: u32,
     /// Last-round coverage for inspector receipts.
     pub coverage: CompactionCoverage,
+    pub fold_audit: Option<fold::FoldAudit>,
 }
 
 #[cfg(test)]
@@ -1550,6 +1543,7 @@ pub(crate) async fn compact_messages_with_todos(
                 summary_prompt: None,
                 retries_used: 0,
                 coverage,
+                fold_audit: None,
             });
         }
     }
@@ -1587,6 +1581,7 @@ pub(crate) async fn compact_messages_with_todos(
         summary_prompt: prompt,
         retries_used: quality_retries,
         coverage,
+        fold_audit: None,
     })
 }
 
@@ -1750,7 +1745,7 @@ async fn compact_messages_with_metadata(
 
     let config = &prepared.config;
     let recent_tokens = prepared.retained_recent_tokens(system_prompt);
-    let summary_end = last_round::recent_tail_start(messages, recent_tokens);
+    let summary_end = prepared.summary_end(messages, recent_tokens);
     let mut selected_indices = (0..messages.len())
         .filter(|&idx| idx < summary_end || is_checkpoint_for_compaction(&messages[idx]))
         .collect::<Vec<_>>();
@@ -1932,7 +1927,7 @@ fn with_instructions_and_focus(
         prompt.push_str(&section);
     }
     if let Some(focus) = focus.map(str::trim).filter(|focus| !focus.is_empty()) {
-        let _ = write!(prompt, "\n\n{HANDOFF_FOCUS_LINE} {focus}");
+        prompt.push_str(&fold::handoff_focus_section(focus));
     }
     prompt
 }
@@ -2059,24 +2054,21 @@ async fn create_summary(
         // much output the model may need instead of imposing a smaller,
         // compaction-only ceiling that can be consumed by hidden reasoning.
         let cost_route = client.effective_route_envelope(&config.model, chrono::Utc::now());
-        let ceiling = client.effective_max_output_tokens(&cost_route.model);
-        let summary_floor = crate::route_budget::route_output_reservation_with_window(
+        let window = client
+            .effective_context_window(&cost_route.model)
+            .or(config.effective_context_window);
+        let (ceiling, summary_floor) = crate::route_budget::summary_output_bounds_with_window(
             cost_route.provider,
             &cost_route.model,
             client.route_limits(),
-            client
-                .effective_context_window(&cost_route.model)
-                .or(config.effective_context_window),
-        )
-        .min(ceiling)
-            / 2;
+            window,
+            reasoning_effort,
+        );
         let max_tokens = match crate::route_budget::request_output_cap_for_input_with_window(
             cost_route.provider,
             &cost_route.model,
             client.route_limits(),
-            client
-                .effective_context_window(&cost_route.model)
-                .or(config.effective_context_window),
+            window,
             ceiling,
             u64::try_from(calibrate_token_estimate(
                 estimate_request_input_tokens(&request_messages, system_prompt, tools),
@@ -5698,6 +5690,7 @@ mod tests {
             summary_prompt: None,
             retries_used: 2,
             coverage: CompactionCoverage::default(),
+            fold_audit: None,
         };
 
         assert_eq!(result.retries_used, 2);

@@ -475,7 +475,7 @@ fn render_conversation(view: &AgentView, area: Rect, buf: &mut Buffer, theme: &T
             return;
         }
         let summary = if decision.summary.is_empty() {
-            decision.tool_name.clone()
+            crate::tui::widgets::tool_card::tool_display_label(&decision.tool_name).into_owned()
         } else {
             decision.summary.clone()
         };

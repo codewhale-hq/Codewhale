@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:32048d6057da -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale は Rust で書かれたオープンソースのコーディングエージェントで、デスクトップアプリでもターミナルでも使えます。あらゆるモデルで動作し、1 つのタスクを複数のエージェントに分担でき、エージェントのコードはすべて自分で読めます。**
+**Codewhale は Rust で書かれたオープンソースのコーディングエージェントで、デスクトップアプリでもターミナルでも使えます。ホスト型またはローカルのモデルを選び、複数のエージェントに作業を分担させて結果を確認できます。**
 
-[デスクトップアプリ](https://codewhale.net/install#desktop) を macOS（Apple silicon または Intel）または Linux x64 向けにダウンロードするか、次のコマンドで macOS または Linux にターミナルアプリをインストールしてください（Windows では winget を使います。[インストール](#インストール)を参照）：
+[デスクトップアプリ](https://codewhale.net/install#desktop) を macOS（Apple silicon または Intel）または Linux x64 向けにダウンロードするか、次のコマンドで macOS または Linux にターミナルアプリをインストールしてください（Windows x64 では winget を使います。[インストール](#インストール)を参照）：
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -34,6 +34,17 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## ターミナル版 0.10.6 の新機能
+
+- **オフラインでモデルを検索** — `codewhale models --search "hy4.1 flash"`
+- **会話とワーカーを表示** — `F6` · `/view`
+- **ワーカーのモデルをロールに保存** — `/fleet workers` → `S`
+- **圧縮コストとツールの失敗を確認** — `codewhale stats`
+- **Computer Use をオン・オフにする** — `/plugin` → **Computer Use**
+- **ChatGPT アカウントを切り替える** — `/connect openai-codex`
+
+[更新手順と既知の問題](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## インストール
 
 ### デスクトップアプリ
@@ -42,7 +53,7 @@ Codewhale Desktop は、macOS（Apple silicon または Intel）向けには署�
 
 ### ターミナルアプリ
 
-上のインストールスクリプトは、macOS と Linux でチェックサム検証済みの `codewhale` と短縮エイリアス `codew` を `~/.local/bin` に配置します。シェルで `command not found` と表示される場合は、`~/.local/bin` を `PATH` に追加してください（[詳細](../INSTALL.md#put-it-on-your-path)）。`codewhale update` でそのままアップグレードできます。
+上のインストールスクリプトは、macOS と Linux でチェックサム検証済みの `codewhale` と短縮エイリアス `codew` を `~/.local/bin` に配置します。シェルで `command not found` と表示される場合は、`~/.local/bin` を `PATH` に追加してください（[詳細](../INSTALL.md#put-it-on-your-path)）。直接インストールした場合は `codewhale update --check` で更新を確認し、`codewhale update` で適用します。パッケージマネージャーを使った場合は同じツールで更新してください。
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -50,7 +61,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-ビルド済みバイナリは Linux、macOS、Windows（x64・arm64）向けに提供されます。Scoop、Nix、Linux 版 Homebrew、Android/Termux（プレビュー）、手動ダウンロードは [docs/INSTALL.md](../INSTALL.md)、コンテナイメージは [docs/DOCKER.md](../DOCKER.md) を参照してください。`PATH` 上で別バージョンのバイナリが競合しないよう、1 台につき 1 つのインストール方法のみを使用してください。
+ビルド済みバイナリは Linux、macOS、Windows（x64・arm64）向けに提供されます。
+**0.10.6 は Windows on ARM と初期の Windows 10（バージョン 1607）での実機テストを行っていません。** Windows ARM64 では ARM64 ネイティブ版 Node.js と npm を使ってください。
+Scoop、Nix、Linux 版 Homebrew、Android/Termux（プレビュー）、手動ダウンロードは [docs/INSTALL.md](../INSTALL.md)、コンテナイメージは [docs/DOCKER.md](../DOCKER.md) を参照してください。`PATH` 上で別バージョンのバイナリが競合しないよう、1 台につき 1 つのインストール方法のみを使用してください。
 
 ## クイックスタート
 
@@ -59,21 +72,21 @@ cargo install codewhale-cli --locked                              # builds from 
 ターミナルでは：
 
 1. 作業内容をコミットまたはスタッシュし、git リポジトリのルートで `codewhale` を起動します。
-2. `/connect` を実行し、Codewhale にサインインするか、お持ちのアカウントまたは API キーを使うか、このコンピューター上のモデルを使います。後から `/provider` または `F3` で変更できます。
+2. 0.10.6 のターミナルでは `/connect` で最初のプロバイダーまたはローカルモデルを選びます。プロバイダーの変更は `/provider` または `F3`、モデルの変更は `/model` です。既存の Codewhale アカウントには `codewhale login` または `/login` でログインできます。
 3. タスクを入力します：
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-読み取り専用コマンドはそのまま実行されます（Ask ではすべてのコマンドの前に確認します）。変更を伴うシェルコマンドは実行前に承認を求めます（`y` で 1 回許可、`a` で同種のコマンドをセッション中許可、`n` で拒否）。`/undo` で直前のターンとファイル変更を取り消し、`/help` でコマンドとキーバインドを確認できます。
+承認を求められたら操作内容を確認してください。`d` で詳細を表示し、`y` で今回のみ許可、`n` で拒否します。0.10.6 では `a` でこの会話中の許可を選び、`Enter` で確定するか `Esc` で戻ります。`F6` または `/view` で Agent View を開くと、応答を待っている会話やワーカーを確認できます。他のコマンドとキー操作は `/help` を参照してください。
 
 ## 主な機能
 
-- **50 以上の内蔵プロバイダーとローカルモデル：** Anthropic、OpenAI、DeepSeek（デフォルトは `deepseek-flash` / V4.1 Flash、[詳細](../PROVIDERS.md#deepseek-v41-flash)）、Google、Mistral、Moonshot、OpenRouter、xAI、任意の OpenAI 互換エンドポイント、Ollama・vLLM・SGLang などのローカルランタイムに対応。`/model` でセッション中にモデルを切り替え、`/model auto`（`/router`）でターンごとのルーティングを設定し、`/turn inspect` でレイテンシとコストを確認できます。詳しくは [プロバイダー](../PROVIDERS.md) を参照してください。
-- **レシートとロールバック：** `/receipts`（終了後は `codewhale receipts --last`）で、変更ファイル、実行コマンド、Web/MCP 呼び出し、サブエージェント、承認履歴、失敗を記録します。`/undo` は直前のターンを 1 ステップで取り消し、`/restore` はワークスペースを以前のスナップショットへ戻します（`/trust on` または Full Access が必要）。詳しくは [レシート](../RECEIPTS.md) を参照してください。
-- **サブエージェント、Fleet、ワークフロー：** `/goal` で複数ターンにわたる目標を保持し、[サブエージェント](../SUBAGENTS.md) への委任、役割とモデルを分けた [Fleet](../FLEET.md) の協調実行、リポジトリ管理の [ワークフロー](../WORKFLOW_AUTHORING.md) 実行が行えます。
-- **MCP、スキル、フック、プラグイン：** [MCP サーバー](../MCP.md)、[スキル](../SKILLS.md)、[プラグイン](../PLUGINS.md)、ライフサイクル [フック](../HOOKS.md) を接続できます。実験的なコードモード（`execute_tools`）は、通常の承認ルールの下で複数の MCP/プラグイン呼び出しをまとめて実行します。オプションの macOS 向け [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) は、アクセス権限を確認して有効化するまでオフのままです。
+- **プロバイダーとローカルモデル。** Anthropic、OpenAI、DeepSeek（デフォルトは `deepseek-flash` / V4.1 Flash、[詳細](../PROVIDERS.md#deepseek-v41-flash)）、Google、Mistral、Moonshot、OpenRouter、xAI、OpenAI 互換エンドポイント、Ollama・vLLM・SGLang などのローカルランタイムに対応。`/router` で `/model auto` のルーティングを設定し、`/turn inspect` で遅延とコストを確認できます。詳しくは[プロバイダー](../PROVIDERS.md) を参照してください。
+- **レシートとロールバック：** `/receipts`（終了後は `codewhale receipts --last`）で、変更ファイル、実行コマンド、Web/MCP 呼び出し、サブエージェント、承認履歴、失敗を記録します。`/undo` は復元ポイントを確認し、その後の編集が上書きされる場合は中止します。`/undo select` で戻る位置を選べます。`/restore` はその後の編集を上書きすることがあり、`/trust on` または Full Access が必要です。詳しくは[レシート](../RECEIPTS.md) を参照してください。
+- **サブエージェント、Fleet、ワークフロー：** `/goal` で複数ターンにわたる目標を保持し、[サブエージェント](../SUBAGENTS.md) への委任、役割とモデルを分けた [Fleet](../FLEET.md) の協調実行、リポジトリ管理の [ワークフロー](../WORKFLOW_AUTHORING.md) 実行が行えます。Full Access でも、エージェントが提案する継続的な目標は一つずつ確認が必要です。
+- **MCP、スキル、フック、プラグイン：** [MCP サーバー](../MCP.md)、[スキル](../SKILLS.md)、[プラグイン](../PLUGINS.md)、ライフサイクル [フック](../HOOKS.md) を接続できます。既定では、`tool_search` が必要に応じて MCP ツールのスキーマを読み込み、ツールを直接呼び出せるようにします。`execute_tools` を使うと、同じ承認ルールで複数の呼び出しをまとめて実行できます。[Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)（macOS と Windows x64 向けプレビュー）は、内容を確認して有効にするまでオフです。 `/plugin` を開くと、最新安定版のインストール、アクセス権の確認、オンとオフの切り替えができます。 [設定とアップデート](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **既存ツールとの互換性：** `AGENTS.md` を自動で読み込みます。`CLAUDE.md`、`.cursorrules`、`.github/copilot-instructions.md` は [config.example.toml](../../config.example.toml) の `project_instruction_imports` で明示的に有効化できます。`/import-claude` で Claude Code の設定と MCP サーバーを取り込み、`/plugin install` で Claude Code プラグイン（スキル、コマンド、エージェントプロファイル、MCP）および DeepSeek Harness (DSH) プラグインを導入できます（[詳細](../CLAUDE_PLUGIN_COMPAT.md)）。
 
 ## 起動方法
@@ -91,13 +104,13 @@ Fix the failing tests and explain what changed.
 
 ## 権限、サンドボックス、プライバシー
 
-`Shift+Tab` で権限モードを切り替えます：**Ask → Accept Edits → Plan → Auto-Review → Full Access**（`Tab` は補完のみ）。**Accept Edits**（デフォルト）は git リポジトリ内のファイル編集を自動適用し、コマンド実行前に確認します。**Ask** はすべての編集とコマンドで確認します。**Plan** は読み取り専用です。**Auto-Review** はルールとレビューモデルで通常の呼び出しを許可し、高リスクな操作を拒否します。**Full Access** は確認を省略し OS サンドボックスを無効化します（リポジトリルールと管理ポリシーは引き続き適用されます）。詳細は [モード](../MODES.md) を参照してください。
+`Shift+Tab` で権限モードを切り替えます：**Ask → Accept Edits → Plan → Auto-Review → Full Access**（`Tab` は補完のみ）。**Accept Edits**（デフォルト）は git リポジトリ内のファイル編集を自動適用し、コマンド実行前に確認します。**Ask** はファイル編集やシェルコマンドの実行前に確認します。**Plan** は読み取り専用です。**Auto-Review** はルールとレビューモデルで通常の呼び出しを許可し、高リスクな操作を拒否します。**Full Access** は通常のツール承認を省略し、OS のサンドボックスを無効にします。リポジトリの規則と管理ポリシーは引き続き適用されます。詳しくは[モード](../MODES.md) を参照してください。
 
 Ask、Accept Edits、Auto-Review では、対応 OS のサンドボックス内でコマンドを実行します（macOS は Seatbelt、Linux は bubblewrap、Windows は OS サンドボックス未対応）。サンドボックス内のコマンドとターミナルセッションは、`~/.ssh`、`~/.aws`、`.env` などの認証情報パスを読み取れません。`/preview-request` を使うと、送信前にマスク済みのリクエスト内容を確認できます。
 
-`/provider` で追加した API キーはローカルマシンにのみ保存され、ローカルモデルにはキー不要です。`/cost` とフッターは価格が判明しているセッション費用を表示します（価格不明の場合は無料とせず不明と表示します）。
+プロバイダーのキーはローカルに保存されます。クラウドセッションと共有するキーは自分で選べます。ログインだけでは共有されません。ローカルモデルにキーは不要です。料金が分かる場合は `/cost` とフッターにセッションの費用が表示されます。
 
-集計テレメトリはデフォルトで有効です（バージョン、OS、セッション長と結果、内蔵プロバイダー ID、内蔵公開カタログのモデル ID（カスタム・プライベート・ローカルモデルは `other` に分類）、トークン合計、内蔵ツールの呼び出し・エラー回数、機能・エラー回数；90 日ごとにローテーションするランダムなインストール ID；コード・プロンプト・会話・カスタム／プライベートモデル名・ファイル／リポジトリ／ブランチ名・認証情報・IP アドレスは一切送信しません）。無効化するには次を実行します：
+集計テレメトリはデフォルトで有効です（バージョン、OS、セッション長と結果、内蔵プロバイダー ID、内蔵公開カタログのモデル ID（カスタム・プライベート・ローカルモデルは `other` に分類）、トークン合計、内蔵ツールの呼び出し・エラー回数、機能・エラー回数；90 日ごとにローテーションするランダムなインストール ID；コード・プロンプト・会話・カスタム／プライベートモデル名・ファイル／リポジトリ／ブランチ名・認証情報・IP アドレスは一切送信しません）。送信待ちのレポートは `codewhale config telemetry --show-pending` で確認できます。無効にするには次のコマンドを実行してください。
 
 ```bash
 codewhale config set telemetry false
@@ -107,7 +120,7 @@ codewhale config set telemetry false
 
 ## ドキュメント
 
-ガイドは `main` ブランチに追従しているため、最新リリース未収録の変更を含む場合があります。
+このガイドは 0.10.6 のソースに基づいています。`codewhale --version` の結果を[最新の公開版](https://github.com/codewhale-hq/Codewhale/releases/latest)と照らし合わせてください。
 
 | はじめに | リファレンス |
 | --- | --- |

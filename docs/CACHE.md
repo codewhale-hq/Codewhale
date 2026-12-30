@@ -31,6 +31,16 @@ Concretely:
   still extends. The pinned system prompt tells the model once that updates
   arrive this way. Each delta is delivered exactly once (`/cache stats` shows
   `Context updates: N`).
+- **Runtime tool guidance is history, not prefix.** The pinned base prompt stays
+  model- and tool-neutral. Guidance naming the offered direct tools, deferred
+  tools and their discovery path, and the available skill, scratch, goal,
+  delegation and Fleet actions is derived from the effective role, mode,
+  permissions and provider-visible tools. The engine appends one bounded
+  `<codewhale:runtime_event kind="tool_guidance">` user-role snapshot when that
+  computation changes (a tool-surface, mode, role or permission change) and
+  sends nothing when it is unchanged. This is an ordinary append, so the prefix
+  still extends; after compaction or resume drops the snapshot, the next model
+  step records it again.
 - **Tool steps end on the tool result.** The Engine adds no status text between a
   tool result and the next model step. Each new user turn carries an estimate
   of context use and remaining input space in `<turn_meta>`, alongside reported
@@ -80,6 +90,36 @@ Anything else that changes the header bytes with **no** declared reason is
 becoming the new baseline), and `/cache stats` shows a `WARNING`. After the
 mid-loop-refresh removal, drift should stay at zero in normal operation; a
 non-zero drift count is a real bug to investigate.
+
+## Cache markers
+
+Every route that emits `cache_control` markers shares one limit of four per
+request, counting prompt-prefix markers and deferred tool entries once they are
+admitted:
+
+- Native Anthropic routes (`*.anthropic.com`) mark the last system block, the
+  last tool (including any deferred tool appended to the active catalog), and
+  the last two user-turn boundaries. Caller-provided markers are preserved, and
+  markers beyond four are dropped from the earliest in render order.
+- On OpenRouter's exact `openrouter.ai` host, `anthropic/` models mark the
+  system message and the last two user or tool boundaries. The markers are
+  applied last, after every other body transform.
+- Other providers, custom OpenRouter hosts and custom Messages servers receive
+  no added markers, so their payload bytes stay unchanged.
+
+`prompt_cache_key` is not sent: no authorized live measurement shows more
+cached tokens, so its benefit is unknown. Live cache-read measurement for the
+marker routes is likewise unverified here.
+
+Forked sub-agents do not share the parent's provider cache: the child's system
+prompt and tool catalog differ, so its request starts a new prefix. Only the
+copied history after that header is the same.
+
+`task_shell_wait` and `retrieve_tool_result` are eager from the first request on
+Standard and Full surfaces, so a first command passing the foreground timeout
+or a first shortened result does not add a tool and move the tool prefix.
+Compact surfaces defer both, and an explicit tool allowlist keeps
+`retrieve_tool_result` deferred unless it is named or in `[tools].always_load`.
 
 ## Attribution vs. the old behavior
 
@@ -136,6 +176,22 @@ moves the cached prefix (#7564); a reply that calls a tool is rejected as an
 unusable summary and retried once with `tool_choice: "none"`. Image capping
 runs over the full conversation before slicing off the retained tail so the
 prefix stays byte-identical to the turn before it.
+
+## Opt-in fold and self-compact
+
+`[compaction] strategy = "fold"` keeps earlier summary blocks byte-identical in
+front of history and appends one new block plus a recent verbatim workspace.
+Those blocks are ordinary append-only history: a fold extends the previous
+prefix rather than rewriting it, so a provider prefix cache can still cover
+the blocks the previous request already sent. Every compaction replacement,
+fold included, is recorded as a `reset:compaction` history change. The
+default `"legacy"` path is unchanged.
+
+`[compaction] self_compact = true` adds a session-pinned `self_compact` tool
+with no volatile thresholds in its description, so enabling it changes the
+pinned tool catalog once at session start (`initial`) and leaves it stable
+thereafter. When the option is off (default), the catalog is byte-identical to
+today.
 
 ## Per-request receipts
 

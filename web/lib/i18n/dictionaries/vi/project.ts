@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "Hướng dẫn sandbox",
   manyAgentsWorkInOnePlace: "Nhiều tác nhân làm việc cùng một nơi",
   splitAJobAcrossSubAgentsA: "Chia công việc cho các tác nhân phụ, Fleet hoặc Workflow và theo dõi tiến độ cùng nhau.",
-  otherCodingAgentsCannotRunInsideCodewhale: "Chưa thể chạy các tác nhân lập trình khác trong Codewhale. Công việc dài không phải lúc nào cũng tiếp tục sau khi khởi động lại, và ngữ cảnh trong phiên dài cần được giữ tốt hơn.",
+  otherCodingAgentsCannotRunInsideCodewhale: "Công việc dài không phải lúc nào cũng tiếp tục sau khi khởi động lại, và ngữ cảnh trong phiên dài cần được giữ tốt hơn.",
   bringWhatYouAlreadyHave: "Mang theo những gì bạn đã có",
   codewhaleReadsAGENTSMdImportsClaudeCode: "Codewhale đọc AGENTS.md, nhập cài đặt và plugin của Claude Code, đồng thời kết nối các máy chủ MCP.",
   deepseekHarnessPluginsAreNotYetFully: "Plugin DeepSeek Harness chưa hoàn toàn tương thích trên macOS, Linux và Windows.",

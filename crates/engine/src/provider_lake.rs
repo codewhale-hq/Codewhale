@@ -562,6 +562,18 @@ fn merged_snapshot() -> Arc<SharedSnapshot> {
     merged
 }
 
+pub(crate) fn merged_offerings() -> Vec<Arc<CatalogOffering>> {
+    merged_snapshot().offerings.clone()
+}
+
+pub(crate) fn catalog_id_for_identity(identity: &ProviderIdentity) -> String {
+    catalog_provider_id_for_identity(identity.provider, Some(identity.key.as_str())).into_owned()
+}
+
+pub(crate) fn catalog_id_for_kind(provider: ProviderKind) -> &'static str {
+    catalog_provider_id(provider)
+}
+
 /// Uncached merge (see [`merged_snapshot`] for the caching seam).
 fn compute_merged_snapshot() -> SharedSnapshot {
     let cloud = codewhale_config::cloud_facts::overlay::snapshot();
@@ -1774,9 +1786,10 @@ fn roster_receipt(
             CatalogStatus::Fresh,
             snapshot.fetched_at.or(bundled_fetched_at),
         ),
-        crate::models_dev_live::ModelsDevFreshness::Bundled => {
-            (CatalogStatus::Fresh, bundled_fetched_at)
-        }
+        crate::models_dev_live::ModelsDevFreshness::Bundled => (
+            CatalogStatus::Fresh,
+            snapshot.fetched_at.or(bundled_fetched_at),
+        ),
         crate::models_dev_live::ModelsDevFreshness::Stale
         | crate::models_dev_live::ModelsDevFreshness::Failed => {
             let fetched_at = snapshot.fetched_at.or(bundled_fetched_at);
@@ -1942,6 +1955,8 @@ pub async fn refresh_account_catalog_before_first_request(config: &Config) -> bo
 mod list_models;
 pub(crate) mod refresh;
 pub use list_models::run_models;
+#[cfg(test)]
+pub(crate) use list_models::searched_model_rows;
 pub(crate) use refresh::catalog_failure_is_temporary;
 pub use refresh::{
     catalog_retry_due, update_provider_catalog, update_provider_catalog_in_background,
@@ -2755,7 +2770,7 @@ mod tests {
         );
         let server = wiremock::MockServer::start().await;
         let config = catalog_test_config(&server.uri(), &server.uri());
-        run_models(&config, false, Some("catalog-first"), true)
+        run_models(&config, false, Some("catalog-first"), None, true)
             .await
             .unwrap();
         let other = config.resolve_provider_identity("catalog-second").unwrap();

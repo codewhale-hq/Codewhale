@@ -990,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn config_toml_path_preserves_legacy_config_when_it_exists() {
+    fn config_toml_path_ignores_legacy_home_config_when_it_exists() {
         let temp_root = temp_root("codewhale-config-path-legacy");
         let legacy_config = temp_root.join(".deepseek").join("config.toml");
         fs::create_dir_all(legacy_config.parent().unwrap()).unwrap();
@@ -1001,7 +1001,14 @@ mod tests {
             env::remove_var("DEEPSEEK_CONFIG_PATH");
         }
 
-        assert_eq!(config_toml_path(None).unwrap(), legacy_config);
+        assert_eq!(
+            config_toml_path(None).unwrap(),
+            temp_root.join(".codewhale").join("config.toml")
+        );
+        assert!(
+            legacy_config.is_file(),
+            "legacy config stays for startup migration"
+        );
     }
 
     #[test]
@@ -1471,16 +1478,16 @@ action = "mode.plan"
         let temp_root = temp_root("codewhale-golden-root-value");
         fs::create_dir_all(&temp_root).unwrap();
         let _guard = EnvGuard::new(&temp_root);
-        let path = temp_root.join(".deepseek").join("config.toml");
+        let path = temp_root.join(".codewhale").join("config.toml");
         write_golden_config(&path);
 
         persist_root_string_key(Some(&path), "model", "deepseek-v4-flash")
             .expect("persist should succeed");
 
         let body = fs::read_to_string(&path).unwrap();
-        // The fixture is a pre-migration home config, so this first write also
-        // commits the one-way route-preference migration receipt in the same
-        // atomic replacement. That stamp and the model value are the only two
+        // The fixture is a home config, so this first write also commits the
+        // one-way route-preference migration receipt in the same atomic
+        // replacement. That stamp and the model value are the only two
         // permitted edits: comments, ordering and quoted tables stay byte-exact.
         let expected = GOLDEN_CONFIG.replace(
             "model = \"deepseek-v4-pro\" # pinned for release QA",

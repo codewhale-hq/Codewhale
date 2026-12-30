@@ -103,14 +103,14 @@ export const docsFirstTime: DocsFirstTimeDict = {
       title: "Choose the folder to work in",
       blocks: [
         {
-          p: "Codewhale works in the folder your terminal is in when you start it. That folder is its workspace: Codewhale reads and changes files there, and its file tools cannot reach other folders unless you allow it.",
+          p: "Start Codewhale in the folder you want it to work in. Its file tools use that folder as the workspace. Check permissions before you give it access to other folders.",
         },
         {
-          p: "On a Mac, an operating-system sandbox also stops its commands from writing outside the workspace, apart from temporary files. Linux gets the same sandbox when bubblewrap is installed. Windows has no such sandbox yet, so Codewhale relies on asking you first.",
+          p: "On macOS, Seatbelt can restrict command writes. On Linux this requires bubblewrap. Windows has no Codewhale OS sandbox. Review commands carefully on every platform.",
         },
         {
           rows: [
-            ["A folder for one project", "The best choice for most work. Codewhale sees only that project, and `/undo` can take back what it changed."],
+            ["A folder for one project", "Start here. A small folder makes it easier to review changes and use `/undo`."],
             ["A new, empty folder", "A good start for something new, such as a website or a script. The next section shows how to make one."],
             ["A folder that holds several projects", "Lets one task read and change files across all of them. Pick the smallest folder that holds everything the task needs; in a very large folder Codewhale turns snapshots off and tells you."],
             ["Your home folder, Desktop, Documents or Downloads", "Codewhale runs there, but `/undo` and snapshots are off in these folders themselves because they are too broad to snapshot safely. A folder inside one of them works normally."],
@@ -120,10 +120,10 @@ export const docsFirstTime: DocsFirstTimeDict = {
           note: "Snapshots are Codewhale's own copies of the files it changes. It keeps them in its settings folder, not in your project, and they work without git.",
         },
         {
-          p: "To let Codewhale reach one more folder, type `/trust add` and that folder's path in Codewhale. Full Access mode reaches every folder and runs commands without the sandbox, so use it only when you want Codewhale to work across your whole computer.",
+          p: "Use `/trust` to check the current folder. To add one more folder, type `/trust add` followed by its path. Full Access can give commands access to the whole computer.",
         },
         {
-          p: "By default, Codewhale makes file edits in a git repository without asking and shows you what changed. In a folder without git, it asks before each edit.",
+          p: "In the 0.10.6 terminal, new profiles normally allow ordinary edits inside the workspace’s Git repository. Sensitive files and folders without Git still require approval.",
         },
       ],
     },
@@ -161,10 +161,10 @@ export const docsFirstTime: DocsFirstTimeDict = {
       blocks: [
         { code: "codewhale", lang: "Terminal" },
         {
-          p: "Codewhale opens a message box right away. When you send your first message, it asks where your model runs: pick a hosted provider and paste its API key, or pick Ollama when it is running on your computer.",
+          p: "Type `/connect` and choose where to run your model. Sign in or enter a key when prompted. If you run Ollama locally, pick Ollama and choose a model you installed.",
         },
         {
-          p: "Keys you enter stay on your computer, in Codewhale's settings folder `~/.codewhale`. Change the provider later with `/provider`.",
+          p: "Saved provider keys stay on this computer unless you choose to share them with cloud computers. Use `/model` to switch models.",
         },
         {
           p: "If Codewhale asks whether to work with the instructions and files in this folder, answer yes for a folder you made yourself.",
@@ -182,7 +182,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
           p: "Then try one that makes a file, for example: `Make a file called packing-list.md with a packing list for a weekend trip.`",
         },
         {
-          p: "By default, Codewhale asks before it runs a command that is not read-only. Read what the approval says will run before you allow it.",
+          p: "Check [modes and approvals](/docs/modes) before you start. Some settings allow file edits without asking. Read each proposed command before you allow it.",
         },
       ],
     },
@@ -194,8 +194,9 @@ export const docsFirstTime: DocsFirstTimeDict = {
           codeTerms: true,
           rows: [
             ["Esc", "Stops the task that is running. Ctrl+C does the same."],
-            ["/undo", "Takes back your last request and the file changes it made."],
+            ["/undo", "Restore a snapshot when available. In 0.10.6, undo stops if it would overwrite a later edit."],
             ["/diff", "Shows what changed in this folder."],
+            ["/compact", "In 0.10.6, Make room keeps the original chat if a summary saves no space. The request still counts toward usage. Add a focus, as in `/compact keep test results`, to request a specific summary even if it takes more space."],
             ["/receipts", "Lists what Codewhale did: files, commands and approvals."],
             ["/exit", "Quits Codewhale. Ctrl+D also quits when the message box is empty."],
             ["codewhale --continue", "Run it in the same folder to pick up your last conversation there."],
@@ -208,7 +209,7 @@ export const docsFirstTime: DocsFirstTimeDict = {
       title: "Get help",
       blocks: [
         {
-          p: "Type `/help` in the terminal app to list its commands. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting).",
+          p: "Type `/help` in the terminal app to list its commands. In 0.10.6, choosing `/provider`, `/view`, `/role` or `/rc` in Help fills the input box. You can edit the command before sending it. [Ask in the Codewhale Discord](https://discord.gg/37gfS3ksug), or read [what to do when something goes wrong](/docs/troubleshooting).",
         },
       ],
     },

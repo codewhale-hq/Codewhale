@@ -72,7 +72,7 @@ class RuntimeContractMeasurementTests(unittest.TestCase):
             "web/data/tool-schemas.generated.json",
         ]
         surface = json.loads((ROOT / paths[0]).read_text())["toolSurface"]
-        active = [*surface["defaultActive"], "execute_tools"]
+        active = [*surface["defaultActive"], "tool_search"]
         metrics = {
             "modes": {"act": {"active": {"tool_names": active}}},
             "public_inputs": {
@@ -88,7 +88,7 @@ class RuntimeContractMeasurementTests(unittest.TestCase):
             mod.write_tool_facts(metrics, root)
             for path in paths:
                 self.assertEqual((root / path).read_text(), (ROOT / path).read_text(), path)
-            del surface["schemas"]["bash"]
+            del surface["schemas"]["execute_tools"]
             with self.assertRaisesRegex(ValueError, "incomplete runtime schema"):
                 mod.write_tool_facts(metrics, root)
 

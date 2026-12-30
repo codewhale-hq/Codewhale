@@ -845,6 +845,11 @@ fn add_app_runtime_entries(builder: &mut ReportBuilder, app: &App) {
 }
 
 fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
+    let relay_path = |relative: &str| {
+        let mut path = workspace.to_owned();
+        path.extend(Path::new(relative));
+        path.display().to_string()
+    };
     let relay = codewhale_engine::prompts::open_handoff_file(workspace)
         .and_then(|(file, shown)| Some((std::io::read_to_string(file).ok()?, shown)))
         .filter(|(raw, _)| !raw.trim().is_empty());
@@ -852,12 +857,7 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
         builder.push(SourceEntry::omitted(
             SourceKind::HandoffRelay,
             "Previous session relay",
-            Some(
-                workspace
-                    .join(codewhale_engine::prompts::HANDOFF_RELATIVE_PATH)
-                    .display()
-                    .to_string(),
-            ),
+            Some(relay_path(codewhale_engine::prompts::HANDOFF_RELATIVE_PATH)),
             Some(6),
             "no relay artifact found; linked files are not read",
         ));
@@ -867,7 +867,7 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
     builder.push(SourceEntry::text(
         SourceKind::HandoffRelay,
         "Previous session relay",
-        Some(workspace.join(shown).display().to_string()),
+        Some(relay_path(shown)),
         ActivationReason::FilePresent,
         &raw,
         CountingConfidence::High,
@@ -1715,10 +1715,11 @@ mod tests {
                 .iter()
                 .find(|entry| entry.source_kind == SourceKind::HandoffRelay)
                 .expect("relay entry");
+            let canonical = workspace.path().join(".codewhale").join("handoff.md");
             assert_eq!(relay.activation_reason, ActivationReason::FilePresent);
             assert_eq!(
                 relay.source_path.as_deref(),
-                Some(path.display().to_string().as_str())
+                Some(canonical.display().to_string().as_str())
             );
         }
     }

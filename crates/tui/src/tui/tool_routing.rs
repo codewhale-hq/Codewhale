@@ -80,23 +80,26 @@ pub(super) fn handle_tool_call_started(
         return;
     }
 
+    let mut poll_target = None;
     if semantic_name == "task_shell_wait" {
         let origin =
             plain_shell_poll_task_id(input).and_then(|task| shell_origin_command(app, task));
         let folded = origin.is_some();
-        let target = origin
+        poll_target = origin
             .or_else(|| {
                 let task = input.get("task_id")?.as_str()?;
                 let summary = &app
                     .task_panel
                     .iter()
-                    .find(|entry| entry.id == task)?
+                    .find(|entry| {
+                        entry.id == task && entry.kind == crate::tui::app::TaskPanelEntryKind::Shell
+                    })?
                     .prompt_summary;
                 Some(summary.strip_prefix("shell: ").unwrap_or(summary))
             })
             .and_then(super::model_wait::shell_target);
         app.model_wait
-            .queue_shell_poll(&id, app.turn_started_at, input, target);
+            .queue_shell_poll(&id, app.turn_started_at, input, poll_target);
         if folded {
             app.ignored_tool_calls.insert(id, input.clone());
             return;
@@ -109,8 +112,12 @@ pub(super) fn handle_tool_call_started(
         let interaction = exec_interaction_summary(semantic_name, input);
         let mut is_wait = false;
 
-        if let Some((summary, wait)) = interaction.as_ref() {
-            is_wait = *wait;
+        if let Some((mut summary, wait)) = interaction {
+            is_wait = wait;
+            if wait && let Some(target) = poll_target {
+                summary.push_str(" · ");
+                summary.push_str(target);
+            }
             if is_wait
                 && app
                     .last_exec_wait_command
@@ -143,7 +150,7 @@ pub(super) fn handle_tool_call_started(
                     waiting: None,
                     source,
                     description: None,
-                    interaction: Some(summary.clone()),
+                    interaction: Some(summary),
                     output_summary: None,
                 })),
             );
@@ -388,13 +395,14 @@ pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, act
     if action_id.is_empty() || action_id == "execute_tools" {
         return;
     }
-    let Some((parent_id, seq)) = call_id.rsplit_once('.') else {
-        return;
-    };
-    if seq.is_empty() || !seq.chars().all(|c| c.is_ascii_digit()) {
-        return;
-    }
-    let Some(&index) = app.tool_cells.get(parent_id) else {
+    let index = app.tool_cells.get(call_id).or_else(|| {
+        let (parent_id, seq) = call_id.rsplit_once('.')?;
+        if seq.is_empty() || !seq.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        app.tool_cells.get(parent_id)
+    });
+    let Some(&index) = index else {
         return;
     };
     let updated = if let Some(HistoryCell::Tool(ToolCell::Generic(generic))) =
@@ -414,7 +422,8 @@ pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, act
                 .unwrap_or(0);
             let next_count = prev_count.saturating_add(1);
             let call_word = if next_count == 1 { "call" } else { "calls" };
-            generic.input_summary = Some(format!("{next_count} {call_word} · {action_id}"));
+            let label = crate::tui::widgets::tool_card::tool_display_label(action_id);
+            generic.input_summary = Some(format!("{next_count} {call_word} · {label}"));
             true
         } else {
             false
@@ -3355,6 +3364,43 @@ mod tests {
     }
 
     #[test]
+    fn shell_wait_card_identifies_the_task_without_its_arguments() {
+        use crate::tui::app::{TaskPanelEntry, TaskPanelEntryKind};
+        use crate::tui::test_support::{test_app_with_options, test_tui_options};
+        let mut app = test_app_with_options(test_tui_options("."));
+        app.task_panel.push(TaskPanelEntry {
+            id: "shell_foo".into(),
+            status: "running".into(),
+            prompt_summary: "shell: cargo nextest run -p private".into(),
+            duration_ms: None,
+            kind: TaskPanelEntryKind::Shell,
+            stale: false,
+            elapsed_since_output_ms: None,
+            owner_agent_id: None,
+            owner_agent_name: None,
+            current_tool: None,
+            role: None,
+            files_touched: 0,
+            exit_code: None,
+        });
+        super::handle_tool_call_started(
+            &mut app,
+            "poll",
+            "task_shell_wait",
+            &serde_json::json!({"task_id":"shell_foo","wait":true}),
+        );
+        let Some(HistoryCell::Tool(ToolCell::Exec(cell))) =
+            app.cell_at_virtual_index(app.tool_cells["poll"])
+        else {
+            panic!("expected shell wait card");
+        };
+        assert_eq!(
+            cell.interaction.as_deref(),
+            Some("Waiting for command shell_foo · cargo nextest")
+        );
+    }
+
+    #[test]
     fn execute_tools_nested_span_updates_running_card_and_bumps_revision() {
         let mut app = crate::tui::app::App::new(
             crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
@@ -3392,6 +3438,34 @@ mod tests {
             Some("2 calls · linear.list_issues")
         );
 
+        super::record_execute_tools_nested_call(&mut app, "cm-1.3", "computer_use.list_apps");
+        let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
+        else {
+            panic!("expected GenericToolCell for execute_tools");
+        };
+        assert_eq!(
+            cell.input_summary.as_deref(),
+            Some("3 calls · Computer Use · list apps")
+        );
+
+        let before = app.active_cell_revision;
+        super::record_execute_tools_nested_call(&mut app, "cm-1.extra", "unrelated");
+        super::record_execute_tools_nested_call(&mut app, "other", "unrelated");
+        assert_eq!(app.active_cell_revision, before);
+        super::record_execute_tools_nested_call(
+            &mut app,
+            "cm-1",
+            "mcp_plugin-12-computer-use-computer_browser",
+        );
+        assert_ne!(app.active_cell_revision, before);
+        let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
+        else {
+            panic!("expected GenericToolCell for execute_tools");
+        };
+        assert_eq!(
+            cell.input_summary.as_deref(),
+            Some("4 calls · Computer Use · browser")
+        );
         super::handle_tool_call_complete(
             &mut app,
             "cm-1",
@@ -3399,7 +3473,8 @@ mod tests {
             &Ok(ToolResult::success("{}")),
         );
         let rev2 = app.active_cell_revision;
-        super::record_execute_tools_nested_call(&mut app, "cm-1.3", "late_call");
+        super::record_execute_tools_nested_call(&mut app, "cm-1.4", "late_call");
+        super::record_execute_tools_nested_call(&mut app, "cm-1", "late_call");
         assert_eq!(app.active_cell_revision, rev2);
     }
 

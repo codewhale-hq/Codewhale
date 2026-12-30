@@ -11,7 +11,7 @@ Codewhale codebase: provider IDs, config keys, auth paths, base URLs, wire
 dialects, and reasoning controls. How Codewhale stores provider and model data,
 resolves model IDs (policies, stripped prefixes, aliases, wire slugs, and custom
 base URLs), derives context windows, output limits, capabilities, and prices
-from the resolved route, and verifies signed `registry.json` updates is owned in
+from the resolved route is owned in
 one place: [Models and providers](MODELS_AND_PROVIDERS.md).
 
 DeepSeek remains the default provider, but every entry in `ProviderKind::ALL`
@@ -388,10 +388,10 @@ Sign-in opens your system browser, uses a loopback callback and PKCE, validates
 the returned identity, and stores the issued registration and renewable tokens
 in Codewhale's protected credential storage. Permission to use your ChatGPT
 plan is separate from identity sign-in. A declined or missing plan grant stops
-inference; choose another provider explicitly if you want another billing path.
-`codewhale auth chatgpt-revoke` signs out of the Codewhale-owned session.
-This experimental implementation retains one active registration. A picker
-for multiple saved ChatGPT accounts is not implemented yet.
+inference. Choose another provider explicitly to change how you pay.
+Codewhale keeps one active ChatGPT sign-in. Run `/connect openai-codex` to
+[manage that sign-in](#subscription-sign-in-accounts-chatgpt-xai) or
+`codewhale auth chatgpt-revoke` in a shell to sign out.
 
 If the browser succeeds but token verification fails, the error identifies the
 failed check: signature, issuer, audience, expiry, not-before time, or the
@@ -483,8 +483,8 @@ artifact export.
 select the TelecomJS TokenHub route. Its authenticated `/models` catalog is
 key-scoped and remains isolated from every other provider's live snapshot.
 
-Fresh shared config writes to `~/.codewhale/config.toml`. Existing
-`~/.deepseek/config.toml` files are still read for compatibility.
+Fresh shared config writes to `~/.codewhale/config.toml`. The startup migration
+moves a legacy `~/.deepseek/config.toml` there once.
 
 ### Legacy Antigravity tombstone
 
@@ -987,9 +987,8 @@ OAuth remains blocked on a vendor-registered Codewhale identity.
 
 Codewhale keeps one sign-in of its own per subscription provider. It is
 separate from the browser, the ChatGPT or Grok apps, and the Codex or Grok
-CLIs, so those can be signed in to a different account. A successful login
-replaces the previous owned grant; there is no picker for multiple saved
-ChatGPT accounts.
+CLIs, so those can be signed in to a different account. Switching accounts
+replaces the previous Codewhale sign-in after the new grant passes validation.
 
 - **See which account is signed in.** `codewhale auth status --provider
   openai-codex` (or `--provider xai`) and `codewhale auth list` show an account
@@ -1004,22 +1003,28 @@ ChatGPT accounts.
   the route would use (for xAI this includes a consented Grok CLI import).
   Successful login reports the account when known and whether it replaced
   an earlier sign-in, in the TUI's selected language. No token is printed.
-- **Replace or switch ChatGPT accounts or workspaces.** Run `/auth chatgpt`
-  inside Codewhale (or select ChatGPT in the provider picker) to switch
-  accounts live in the running session, or run `codewhale auth chatgpt` from a
-  shell (with optional `--new-account` / `--switch` aliases, or
-  `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` for compatibility), then restart open
-  Codewhale sessions. Ordinary sign-in starts a fresh `dynamic_agent_client`
-  flow without pinning the previous account. If the browser holds the wrong
-  account, sign out there or open the printed URL in a private window. Only a
-  fully validated new grant replaces the active owned sign-in.
-- **Reauthorize the current ChatGPT account.** Run
-  `codewhale auth chatgpt --reauth` from a shell to reuse the currently
-  selected account/workspace's issued client ID (`oaiapp_*`), send its
-  `login_hint`, and check that the returned account is the same. The browser
-  opens with `prompt=login`; `CODEWHALE_CHATGPT_OAUTH_NO_PROMPT=1` omits that
-  parameter if the issuer refuses it. `CODEWHALE_CHATGPT_NEW_ACCOUNT=1`
-  overrides `--reauth` to start a fresh account login.
+- **Open the ChatGPT account menu.** Run `/connect openai-codex` or highlight
+  ChatGPT in the provider list and press `R`. If you are signed out, press
+  Enter to sign in. Otherwise, use the arrow keys or `1`–`4` and press Enter.
+  The first option opens the model picker for the current account.
+- **Switch accounts or workspaces.** Select option `2` or run `/auth chatgpt`
+  in Codewhale to start a fresh browser sign-in. If the browser shows the
+  wrong account, sign out there or open the printed URL in a private window.
+  Canceling or failing verification leaves the previous sign-in intact.
+  From a shell, run `codewhale auth chatgpt` and restart open Codewhale
+  sessions. The optional `--new-account` and `--switch` flags do the same thing.
+- **Reauthorize the current account.** Select option `3` or run
+  `codewhale auth chatgpt --reauth`. Codewhale requires the saved registration,
+  reuses its issued client ID, sends a `login_hint` when an email is available,
+  and checks that the same account returns. The legacy
+  `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` setting cannot override this choice.
+  If the issuer rejects `prompt=login`, set `CODEWHALE_CHATGPT_OAUTH_NO_PROMPT=1`
+  to omit that parameter.
+- **Sign out.** Select option `4`, choose **Sign out**, and press Enter.
+  The confirmation defaults to **Keep sign-in**. Esc goes back. If another
+  session changed the saved sign-in, Codewhale cancels the request. Restart
+  Codewhale to review the new account. Signing out leaves Codex CLI access
+  and the separately billed `openai` API key unchanged.
 - **Switch xAI accounts.** Run `/auth xai-device` inside Codewhale, or
   `codewhale auth xai-device` from a shell and restart open sessions. The
   device page approves with whichever account the browser holds; sign out
@@ -1048,7 +1053,7 @@ Grok, Kimi, or future external credential files.
 Codewhale currently supports exact-path, provider-scoped **read-only** grants
 for the Codex CLI and Grok CLI. Codex grants remain available for legacy
 credential inspection only; they cannot authorize the official ChatGPT plan
-route. Use `codewhale auth chatgpt` for that route.
+route. Use `/connect openai-codex` or `codewhale auth chatgpt` to sign in.
 
 ```bash
 # Legacy Codex credential inspection; does not authorize ChatGPT plan requests.

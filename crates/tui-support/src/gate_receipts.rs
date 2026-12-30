@@ -13,7 +13,9 @@
 
 use std::borrow::Cow;
 
-use codewhale_engine::core::events::{ToolGate, ToolGateVerdict, bounded_gate_reason};
+use codewhale_engine::core::events::{
+    ToolGate, ToolGateReviewerEvidence, ToolGateVerdict, bounded_gate_reason,
+};
 use codewhale_localization::{Locale, MessageId, tr};
 
 /// Longest tool name echoed into a receipt. Tool names are model-authored
@@ -74,6 +76,7 @@ pub fn tool_gate_receipt_with_retry_info(
     decision: ToolGateVerdict,
     risk: Option<&str>,
     reviewer_model: Option<&str>,
+    reviewer_evidence: Option<&ToolGateReviewerEvidence>,
     reason: &str,
     receipt_id: Option<&str>,
 ) -> String {
@@ -86,6 +89,7 @@ pub fn tool_gate_receipt_with_retry_info(
         reviewer_model,
         reason,
     );
+    receipt.push_str(&reviewer_evidence_suffix(reviewer_evidence));
     if let Some(id) = receipt_id {
         let hint = tr(locale, MessageId::AutoReviewReceiptRetryHint)
             .replace("{id}", &bounded_gate_reason(id));
@@ -93,6 +97,33 @@ pub fn tool_gate_receipt_with_retry_info(
         receipt.push_str(&hint);
     }
     receipt
+}
+
+fn reviewer_evidence_suffix(evidence: Option<&ToolGateReviewerEvidence>) -> String {
+    let Some(evidence) = evidence else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if let Some(confidence) = evidence
+        .confidence
+        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+    {
+        parts.push(format!("confidence {confidence:.2}"));
+    }
+    if let Some(usage) = &evidence.usage {
+        parts.push(format!(
+            "usage {} in + {} out",
+            usage.input_tokens, usage.output_tokens
+        ));
+    }
+    if let Some(cost) = evidence.provider_cost_usd.as_deref() {
+        parts.push(format!("cost {} USD", bounded_gate_reason(cost)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", parts.join("; "))
+    }
 }
 
 #[must_use]
@@ -142,6 +173,7 @@ pub fn tool_gate_audit_record_with_metadata(
     receipt_id: Option<&str>,
     call_digest: Option<&str>,
     action_summary: Option<&str>,
+    reviewer_evidence: Option<&ToolGateReviewerEvidence>,
 ) -> serde_json::Value {
     let mut record = tool_gate_audit_record(
         agent_id,
@@ -165,6 +197,21 @@ pub fn tool_gate_audit_record_with_metadata(
     if let Some(action_summary) = action_summary {
         record["action_summary"] =
             serde_json::json!(codewhale_sanitize::redact::redact_secrets(action_summary));
+    }
+    if let Some(evidence) = reviewer_evidence {
+        record["reviewer_kind"] = serde_json::json!("decision");
+        if let Some(confidence) = evidence.confidence {
+            record["confidence"] = serde_json::json!(confidence);
+        }
+        if let Some(usage) = &evidence.usage {
+            record["usage"] = serde_json::json!({
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+            });
+        }
+        if let Some(cost) = &evidence.provider_cost_usd {
+            record["provider_cost_usd"] = serde_json::json!(cost);
+        }
     }
     record
 }
@@ -403,6 +450,7 @@ mod tests {
             ToolGateVerdict::Denied,
             Some("high"),
             Some("claude-sonnet-5-5"),
+            None,
             "dangerous delete",
             Some("ar-7\x1b[2J"),
         );
@@ -419,6 +467,7 @@ mod tests {
             ToolGate::AutoReviewGuardian,
             ToolGateVerdict::Denied,
             Some("high"),
+            None,
             None,
             "dangerous delete",
             None,
@@ -459,6 +508,7 @@ mod tests {
             Some("ar-3"),
             Some("digest-abc"),
             Some("curl -H 'Authorization: Bearer sk-secret1234567890abcdef'"),
+            None,
         );
         assert_eq!(full["rule"], "guardian");
         assert_eq!(full["receipt_id"], "ar-3");
@@ -480,10 +530,61 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert!(minimal.get("rule").is_none());
         assert!(minimal.get("receipt_id").is_none());
         assert!(minimal.get("call_digest").is_none());
         assert!(minimal.get("action_summary").is_none());
+    }
+
+    #[test]
+    fn decision_reviewer_evidence_is_rendered_in_receipt_and_audit() {
+        let evidence = ToolGateReviewerEvidence {
+            confidence: Some(0.92),
+            usage: Some(codewhale_models::Usage {
+                input_tokens: 287,
+                output_tokens: 20,
+                ..codewhale_models::Usage::default()
+            }),
+            provider_cost_usd: Some("0.000012054".to_string()),
+        };
+        let receipt = tool_gate_receipt_with_retry_info(
+            Locale::En,
+            "bash",
+            ToolGate::AutoReviewGuardian,
+            ToolGateVerdict::Allowed,
+            Some("low"),
+            Some("jev-latest"),
+            Some(&evidence),
+            "decision model allowed the call (low risk, confidence 0.92)",
+            None,
+        );
+        assert!(receipt.contains("[reviewer: jev-latest]"), "{receipt}");
+        assert!(receipt.contains("[confidence 0.92;"), "{receipt}");
+        assert!(receipt.contains("usage 287 in + 20 out"), "{receipt}");
+        assert!(receipt.contains("cost 0.000012054 USD"), "{receipt}");
+
+        let audit = tool_gate_audit_record_with_metadata(
+            None,
+            "call-11",
+            "bash",
+            ToolGate::AutoReviewGuardian,
+            ToolGateVerdict::Allowed,
+            Some("low"),
+            Some("jev-latest"),
+            "allowed",
+            Some("guardian"),
+            None,
+            Some("digest"),
+            Some("bash: ls"),
+            Some(&evidence),
+        );
+        assert_eq!(audit["reviewer_model"], "jev-latest");
+        assert_eq!(audit["reviewer_kind"], "decision");
+        assert_eq!(audit["confidence"], 0.92);
+        assert_eq!(audit["usage"]["input_tokens"], 287);
+        assert_eq!(audit["usage"]["output_tokens"], 20);
+        assert_eq!(audit["provider_cost_usd"], "0.000012054");
     }
 }
