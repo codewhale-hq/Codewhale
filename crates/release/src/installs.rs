@@ -882,6 +882,12 @@ pub struct RecoveryBatch {
 impl RecoveryBatch {
     pub fn open(home: &Path) -> Result<Self> {
         let root = home.join(RECOVERY_DIR);
+        if !is_non_symlink_or_missing_dir(&root) {
+            bail!(
+                "refusing to use non-directory recovery root {}",
+                root.display()
+            );
+        }
         create_private_dir(&root)?;
         let base = utc_stamp(now_unix());
         for attempt in 0..100 {
@@ -954,11 +960,19 @@ impl RecoveryBatch {
                     format!("failed to move {} to {}", path.display(), to.display())
                 });
             }
-            let volume = path
+            let volume_root = path
                 .parent()
                 .context("path has no parent")?
-                .join(VOLUME_RECOVERY_DIR)
-                .join(&self.stamp);
+                .join(VOLUME_RECOVERY_DIR);
+            let volume = volume_root.join(&self.stamp);
+            if !is_non_symlink_or_missing_dir(&volume_root)
+                || !is_non_symlink_or_missing_dir(&volume)
+            {
+                bail!(
+                    "refusing to use non-directory volume recovery path {}",
+                    volume.display()
+                );
+            }
             fs::create_dir_all(&volume)
                 .with_context(|| format!("failed to create {}", volume.display()))?;
             to = volume.join(&stored_name);
@@ -1091,15 +1105,52 @@ fn read_manifest(dir: &Path) -> Vec<RecoveryRecord> {
         .collect()
 }
 
-fn stored_inside_recovery(folder: &RecoveryFolder, stored: &Path) -> bool {
-    stored.starts_with(&folder.dir)
-        || stored.parent().is_some_and(|parent| {
-            parent.file_name().and_then(|n| n.to_str()) == Some(folder.stamp.as_str())
-                && parent
-                    .parent()
-                    .and_then(Path::file_name)
-                    .is_some_and(|n| n == VOLUME_RECOVERY_DIR)
-        })
+fn is_non_symlink_or_missing_dir(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+fn is_existing_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn direct_recovery_child(dir: &Path, stored: &Path) -> Option<PathBuf> {
+    let raw = stored.as_os_str().as_encoded_bytes();
+    if raw.ends_with(b"/") || raw.ends_with(b"\\") || raw.ends_with(b"/.") || raw.ends_with(b"\\.")
+    {
+        return None;
+    }
+    let rel = stored.strip_prefix(dir).ok()?;
+    let mut components = rel.components();
+    let std::path::Component::Normal(name) = components.next()? else {
+        return None;
+    };
+    if components.next().is_some() || rel.as_os_str() != name {
+        return None;
+    }
+    if name
+        .to_str()
+        .is_some_and(|n| n.eq_ignore_ascii_case(RECOVERY_MANIFEST))
+    {
+        return None;
+    }
+    Some(dir.join(name))
+}
+
+fn validated_recovery_path(folder: &RecoveryFolder, record: &RecoveryRecord) -> Option<PathBuf> {
+    if let Some(exact) = direct_recovery_child(&folder.dir, &record.stored) {
+        let root_ok = folder.dir.parent().is_none_or(is_existing_real_dir);
+        return (root_ok && is_existing_real_dir(&folder.dir)).then_some(exact);
+    }
+    let original_parent = record.original.parent()?;
+    let volume_root = original_parent.join(VOLUME_RECOVERY_DIR);
+    let volume_stamp = volume_root.join(&folder.stamp);
+    let exact = direct_recovery_child(&volume_stamp, &record.stored)?;
+    (is_non_symlink_or_missing_dir(&volume_root) && is_non_symlink_or_missing_dir(&volume_stamp))
+        .then_some(exact)
 }
 
 #[derive(Debug, Default)]
@@ -1125,11 +1176,11 @@ pub fn parse_command_receipt(text: &str) -> Result<HashMap<String, String>> {
 fn verified_recovery_file(
     folder: &RecoveryFolder,
     record: &RecoveryRecord,
-) -> Result<fs::Metadata> {
-    if !stored_inside_recovery(folder, &record.stored) {
+) -> Result<(PathBuf, fs::Metadata)> {
+    let Some(stored) = validated_recovery_path(folder, record) else {
         bail!("manifest entry points outside the recovery folder");
-    }
-    let meta = fs::symlink_metadata(&record.stored).context("no longer in the recovery folder")?;
+    };
+    let meta = fs::symlink_metadata(&stored).context("no longer in the recovery folder")?;
     if meta.is_symlink() {
         bail!("stored entry is a symlink");
     }
@@ -1139,7 +1190,7 @@ fn verified_recovery_file(
     if meta.is_file() {
         match &record.sha256 {
             Some(expected) => {
-                if &file_sha256(&record.stored)? != expected {
+                if &file_sha256(&stored)? != expected {
                     bail!("its bytes changed in the recovery folder");
                 }
             }
@@ -1149,7 +1200,7 @@ fn verified_recovery_file(
             None => {}
         }
     }
-    Ok(meta)
+    Ok((stored, meta))
 }
 
 struct DisplacedReceipt {
@@ -1158,6 +1209,7 @@ struct DisplacedReceipt {
 }
 
 fn command_receipt_to_displace(
+    folder: &RecoveryFolder,
     directory: &Path,
     records: &BTreeMap<&Path, &RecoveryRecord>,
     owner: Option<u64>,
@@ -1205,7 +1257,13 @@ fn command_receipt_to_displace(
         if let Some(record) = records.get(path.as_path()) {
             let changes = match &record.sha256 {
                 Some(digest) => digest != &expected,
-                None => file_sha256(&record.stored)? != expected,
+                None => {
+                    let (stored, meta) = verified_recovery_file(folder, record)?;
+                    if !meta.is_file() {
+                        bail!("saved command {} is not a regular file", stored.display());
+                    }
+                    file_sha256(&stored)? != expected
+                }
             };
             if changes {
                 changes_owned_bytes = true;
@@ -1300,12 +1358,12 @@ pub fn restore(home: &Path, stamp: Option<&str>) -> Result<(String, RestoreRepor
     let mut receipts = Vec::new();
     for dir in directories {
         let receipt = dir.join(RECEIPT_FILE);
-        let displace = command_receipt_to_displace(dir, &records, owner_id(home))?;
+        let displace = command_receipt_to_displace(&folder, dir, &records, owner_id(home))?;
         let saved = records.get(receipt.as_path());
         if saved.is_some() || displace.is_some() {
             for name in RECEIPT_COMMANDS {
                 if let Some(command) = records.get(dir.join(name).as_path())
-                    && !verified_recovery_file(&folder, command)?.is_file()
+                    && !verified_recovery_file(&folder, command)?.1.is_file()
                 {
                     bail!(
                         "saved command {} is not a regular file",
@@ -1339,7 +1397,7 @@ pub fn restore(home: &Path, stamp: Option<&str>) -> Result<(String, RestoreRepor
     });
     for record in ordered {
         let outcome = (|| -> Result<()> {
-            let meta = verified_recovery_file(&folder, record)?;
+            let (stored, meta) = verified_recovery_file(&folder, record)?;
             if record
                 .original
                 .file_name()
@@ -1360,11 +1418,11 @@ pub fn restore(home: &Path, stamp: Option<&str>) -> Result<(String, RestoreRepor
                     .file_name()
                     .and_then(|name| name.to_str())
                     .filter(|name| RECEIPT_COMMANDS.contains(name))
-                    .map(|_| file_sha256(&record.stored))
+                    .map(|_| file_sha256(&stored))
                     .transpose()?;
                 batch.move_in_replaced(&record.original, replacement.as_deref())?;
             }
-            fs::rename(&record.stored, &record.original).context("move back failed")?;
+            fs::rename(&stored, &record.original).context("move back failed")?;
             Ok(())
         })();
         match outcome {
@@ -1444,11 +1502,11 @@ pub fn prune_expired(home: &Path) -> Vec<(String, u64)> {
         }
         let mut complete = true;
         for record in &folder.records {
-            if !stored_inside_recovery(&folder, &record.stored) {
+            let Some(stored) = validated_recovery_path(&folder, record) else {
                 complete = false;
                 continue;
-            }
-            let meta = match fs::symlink_metadata(&record.stored) {
+            };
+            let meta = match fs::symlink_metadata(&stored) {
                 Ok(meta) => meta,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
@@ -1457,12 +1515,12 @@ pub fn prune_expired(home: &Path) -> Vec<(String, u64)> {
                 }
             };
             let removed = if meta.is_dir() {
-                fs::remove_dir_all(&record.stored)
+                fs::remove_dir_all(&stored)
             } else {
-                fs::remove_file(&record.stored)
+                fs::remove_file(&stored)
             };
             complete &= removed.is_ok();
-            if let Some(parent) = record.stored.parent()
+            if let Some(parent) = stored.parent()
                 && !parent.starts_with(&folder.dir)
             {
                 let _ = fs::remove_dir(parent);
