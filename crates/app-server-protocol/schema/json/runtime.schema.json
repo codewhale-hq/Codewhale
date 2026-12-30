@@ -482,6 +482,11 @@
           "description": "`GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`\nlifecycle actions are available.",
           "default": false
         },
+        "session_roles": {
+          "type": "boolean",
+          "description": "`GET /v1/roles` lists the session roles a workspace and the personal\nfolders resolve, `GET /v1/roles/{id}` resolves one, and `PUT` /\n`DELETE /v1/roles/{id}` create, replace or remove a Markdown role file.\nThread records accept `role` / `role_text` at creation and before the\nfirst turn.",
+          "default": false
+        },
         "memory": {
           "type": "boolean",
           "description": "`GET /v1/memory` and `GET /v1/memory/{id}` are available for\nbounded inspection of the native memory store.  `POST /v1/memory`\nand `DELETE /v1/memory` are also available (auth-gated via the\nstandard route layer) for lifecycle controls.",
@@ -613,6 +618,7 @@
         "fleet_local_target",
         "fleet_worker_thread_executor",
         "thread_goals",
+        "session_roles",
         "memory",
         "mcp_server_management",
         "skill_lifecycle",

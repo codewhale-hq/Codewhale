@@ -79,6 +79,8 @@ Content-Type: application/json
 
 `GET /v1/threads/{id}` 返回已保存的 `session_role`，包括 id、显示名称、文本、来源路径和 SHA-256。客户端可以用哈希与文件比对，判断文件之后是否改动过。
 
+`GET /v1/roles` 列出工作区与 `$CODEWHALE_HOME` 能解析的全部角色，带有 `scope`（`workspace` 或 `personal`）与 `kind`（`role` 或 `agent_profile`）；`GET /v1/roles/{id}` 按 id 解析单个角色。无法使用的文件会记入列表的 `warnings`，不会让整个列表失败。`PUT /v1/roles/{id}`（`{ "text": "...", "scope": "workspace" | "personal" }`）创建或替换该 Markdown 角色文件，`DELETE /v1/roles/{id}?scope=…` 删除它；两者都沿用读取时的 id、大小与链接规则。
+
 以下情况会拒绝请求，且不做任何更改：角色 id 未知、文本为空或过大、线程已有回合，或线程运行的是[其他智能体](./OTHER_AGENTS.md)（它使用自己的指令）。
 
 ## 角色是指引，不是权限
