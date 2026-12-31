@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use codewhale_config::{ConfigToml, is_sensitive_config_key};
 
 mod authority_keys;
+mod model_edits;
 use authority_keys::{child_path, is_machine_bound_top_level_key, path_below};
 
 /// Maximum accepted bundle size, both for reads and remote fetches.
@@ -1237,7 +1238,7 @@ fn prepare_import(
     let mut document =
         codewhale_engine::route_preferences::prepare_document(store.path(), original)?;
     let mut candidate = config_from_document(&document.to_string())?;
-    let mut model_edits = Vec::<(String, String, String)>::new();
+    let mut model_edits = model_edits::ModelEdits::default();
     let mut selected_provider = None;
     for (section, table) in [
         ("preferences", &bundle.preferences),
@@ -1264,7 +1265,7 @@ fn prepare_import(
                 );
                 continue;
             }
-            collect_model_edits(&dotted, key, value, &mut model_edits)?;
+            model_edits.collect(&dotted, key, value)?;
             if codewhale_engine::route_preferences::is_route_key(key) {
                 continue;
             }
@@ -1284,17 +1285,29 @@ fn prepare_import(
             provider,
         )?;
     }
-    model_edits.sort_by_key(|(_, key, _)| !key.starts_with("providers."));
-    for (_, key, value) in &model_edits {
+    model_edits
+        .values
+        .sort_by_key(|(_, key, _)| !key.starts_with("providers."));
+    for (_, key, value) in &model_edits.values {
         codewhale_engine::route_preferences::set_document(store.path(), &mut document, key, value)?;
     }
     let final_value: toml::Value = toml::from_str(&document.to_string())?;
-    for (dotted, key, value) in &model_edits {
+    for (dotted, key, value) in &model_edits.values {
         let mut replay = document.clone();
         codewhale_engine::route_preferences::set_document(store.path(), &mut replay, key, value)?;
         if toml::from_str::<toml::Value>(&replay.to_string())? != final_value {
             plan.conflicting.push(dotted.clone());
         }
+    }
+    for key in &model_edits.legacy {
+        let slot = codewhale_engine::route_preferences::model_slot_for_document(
+            &document.to_string(),
+            key,
+        )?;
+        codewhale_runtime::config_persistence::unset_document_value(
+            &mut document,
+            &["providers", &slot[1], "model_policy"],
+        )?;
     }
     candidate = config_from_document(&document.to_string())?;
     // Run the same validation/serialization as the final save before consent
@@ -1309,7 +1322,7 @@ fn prepare_import(
         // A raw root alias may already match while its canonical provider
         // slot differs. Such an import is a real change, not a skipped write.
         if plan.is_no_op() {
-            for (dotted, _, _) in &model_edits {
+            for (dotted, _, _) in &model_edits.values {
                 plan.skipped.retain(|key| key != dotted);
                 plan.changed.push(dotted.clone());
             }
@@ -1332,32 +1345,6 @@ fn prepare_import(
         keys.dedup();
     }
     Ok(PreparedImport { plan, candidate })
-}
-
-fn collect_model_edits(
-    dotted: &str,
-    key: &str,
-    value: &toml::Value,
-    edits: &mut Vec<(String, String, String)>,
-) -> Result<()> {
-    if key != "provider" && codewhale_engine::route_preferences::is_route_key(key) {
-        let value = value
-            .as_str()
-            .ok_or_else(|| anyhow!("config entry {dotted:?} must be a string"))?;
-        edits.push((dotted.to_string(), key.to_string(), value.to_string()));
-    } else if (key == "providers" || key.starts_with("providers."))
-        && let Some(table) = value.as_table()
-    {
-        for (child, value) in table {
-            collect_model_edits(
-                &format!("{dotted}.{child}"),
-                &format!("{key}.{child}"),
-                value,
-                edits,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 fn config_from_document(body: &str) -> Result<ConfigToml> {
