@@ -16,6 +16,90 @@ pub(super) fn openrouter_anthropic_cache_route(base_url: &str, model: &str) -> b
         && model.trim().to_ascii_lowercase().starts_with("anthropic/")
 }
 
+pub(super) fn with_lifetime(
+    mut value: Value,
+    cache: Option<&codewhale_models::CacheControl>,
+    enabled: bool,
+) -> Value {
+    if enabled && let Some(control) = cache.filter(|control| control.ttl.is_some()) {
+        value["cache_control"] = json!(control);
+    }
+    value
+}
+
+pub(super) fn system_message(
+    system: Option<&codewhale_models::SystemPrompt>,
+    enabled: bool,
+) -> Option<Value> {
+    let instructions = super::system_to_instructions(system.cloned())?;
+    if instructions.trim().is_empty() {
+        return None;
+    }
+    let content = if enabled
+        && let Some(codewhale_models::SystemPrompt::Blocks(blocks)) = system
+        && blocks
+            .iter()
+            .any(|b| b.cache_control.as_ref().is_some_and(|c| c.ttl.is_some()))
+    {
+        Value::Array(
+            blocks
+                .iter()
+                .enumerate()
+                .map(|(index, block)| {
+                    let separator = if index == 0 { "" } else { "\n\n---\n\n" };
+                    with_lifetime(
+                        json!({"type":"text","text":format!("{separator}{}",block.text)}),
+                        block.cache_control.as_ref(),
+                        true,
+                    )
+                })
+                .collect(),
+        )
+    } else {
+        Value::String(instructions)
+    };
+    Some(json!({"role":"system", "content":content}))
+}
+
+pub(super) fn user_content(
+    message: &codewhale_models::Message,
+    text_parts: &[String],
+    images: Vec<Value>,
+    files: Vec<Value>,
+    enabled: bool,
+) -> Option<Value> {
+    let content = text_parts.join("\n");
+    let has_text = !content.trim().is_empty();
+    let lifetimes = enabled && message.content.iter().any(|block| {
+        matches!(block, codewhale_models::ContentBlock::Text{cache_control:Some(control), ..} if control.ttl.is_some())
+    });
+    if images.is_empty() && files.is_empty() && !lifetimes {
+        return has_text.then_some(Value::String(content));
+    }
+    let mut parts = Vec::new();
+    if has_text && lifetimes {
+        let markers = message.content.iter().filter_map(|block| match block {
+            codewhale_models::ContentBlock::Text { cache_control, .. } => {
+                Some(cache_control.as_ref())
+            }
+            _ => None,
+        });
+        for (index, (text, marker)) in text_parts.iter().zip(markers).enumerate() {
+            let separator = if index == 0 { "" } else { "\n" };
+            parts.push(with_lifetime(
+                json!({"type":"text","text":format!("{separator}{text}")}),
+                marker,
+                true,
+            ));
+        }
+    } else if has_text {
+        parts.push(json!({"type":"text","text":content}));
+    }
+    parts.extend(images);
+    parts.extend(files);
+    (!parts.is_empty()).then_some(Value::Array(parts))
+}
+
 fn mark_message_last_block(message: &mut Value) -> bool {
     let Some(object) = message.as_object_mut() else {
         return false;
@@ -64,7 +148,7 @@ pub(super) fn apply_openrouter_cache_markers(body: &mut Value, base_url: &str, m
             boundaries += 1;
         }
     }
-    cap_cache_breakpoints(body);
+    cap_cache_breakpoints(body, true);
 }
 
 #[cfg(test)]

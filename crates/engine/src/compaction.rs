@@ -1651,9 +1651,7 @@ async fn compact_messages_with_metadata(
     let summary_block = SystemBlock {
         block_type: "text".to_string(),
         text: checkpoint_text.clone(),
-        cache_control: config.cache_summary.then(|| CacheControl {
-            cache_type: "ephemeral".to_string(),
-        }),
+        cache_control: config.cache_summary.then(CacheControl::ephemeral),
     };
 
     let retained = last_round::build_replacement_history(
@@ -4360,9 +4358,7 @@ mod tests {
         mixed.content.extend(image.content.clone());
         mixed.content.push(ContentBlock::Text {
             text: "Keep the original colors".to_string(),
-            cache_control: Some(CacheControl {
-                cache_type: "ephemeral".to_string(),
-            }),
+            cache_control: Some(CacheControl::ephemeral()),
         });
         let messages = vec![image, mixed];
         let retained = retained_user_messages(&messages, 3_000);

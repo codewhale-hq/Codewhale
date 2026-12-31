@@ -94,7 +94,7 @@ pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value, base_url: &str
         }
     }
 
-    cap_cache_breakpoints(body);
+    cap_cache_breakpoints(body, mark_system);
 }
 
 #[cfg(test)]
@@ -166,7 +166,10 @@ mod tests {
         apply_anthropic_cache_breakpoints(&mut body, "https://api.anthropic.com/v1");
         assert_eq!(body, original);
         apply_anthropic_cache_breakpoints(&mut body, "https://proxy.example/v1");
-        assert_eq!(body["system"][0]["cache_control"], marker);
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
         assert_eq!(
             body["tools"][0]["cache_control"],
             json!({"type":"ephemeral"})

@@ -33,17 +33,23 @@ pub(super) fn mark_cache_boundary(block: &mut Value) -> bool {
     true
 }
 
-pub(super) fn cap_cache_breakpoints(body: &mut Value) {
+pub(super) fn cap_cache_breakpoints(body: &mut Value, allow_ttl: bool) {
+    let mut longer_follows = false;
     let mut remaining = MAX_CACHE_BREAKPOINTS;
     let mut keep_latest = |blocks: &mut Value| {
         if let Some(blocks) = blocks.as_array_mut() {
             for block in blocks.iter_mut().rev().filter_map(Value::as_object_mut) {
-                if !block.contains_key("cache_control") {
+                let Some(marker) = block.get_mut("cache_control") else {
                     continue;
+                };
+                if !allow_ttl && let Some(fields) = marker.as_object_mut() {
+                    fields.remove("ttl");
                 }
-                if remaining == 0 {
+                let long = marker.get("ttl").and_then(Value::as_str) == Some("1h");
+                if remaining == 0 || (longer_follows && !long) {
                     block.remove("cache_control");
                 } else {
+                    longer_follows |= long;
                     remaining -= 1;
                 }
             }

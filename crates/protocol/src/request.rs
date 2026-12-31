@@ -370,6 +370,26 @@ impl ContentBlock {
 pub struct CacheControl {
     #[serde(rename = "type")]
     pub cache_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<CacheTtl>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum CacheTtl {
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl CacheControl {
+    #[must_use]
+    pub fn ephemeral() -> Self {
+        Self {
+            cache_type: "ephemeral".into(),
+            ttl: None,
+        }
+    }
 }
 
 /// Metadata describing who invoked a tool call.

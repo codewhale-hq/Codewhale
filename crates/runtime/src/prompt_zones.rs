@@ -836,9 +836,7 @@ mod tests {
     #[test]
     fn blocks_system_prompt_preserves_cache_control() {
         use codewhale_models::{CacheControl, SystemBlock};
-        let cc = Some(CacheControl {
-            cache_type: "ephemeral".to_string(),
-        });
+        let cc = Some(CacheControl::ephemeral());
         let blocks = SystemPrompt::Blocks(vec![SystemBlock {
             block_type: "text".to_string(),
             text: "hello".to_string(),
