@@ -1,6 +1,9 @@
 use super::*;
+#[cfg(unix)]
 use crate::llm_client::mock::{MockLlmClient, canned};
-use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+use codewhale_config::hooks::HooksConfig;
+#[cfg(unix)]
+use codewhale_config::hooks::{Hook, HookEvent};
 
 #[cfg(unix)]
 #[tokio::test]

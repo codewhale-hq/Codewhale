@@ -8003,6 +8003,14 @@ struct AutomationPreconditionQuery {
     expected_revision: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+struct AutomationSettleQuery {
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    owner_confirmed_gone: bool,
+}
+
 static AUTOMATION_IDEMPOTENCY_GATES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 > = std::sync::LazyLock::new(Default::default);

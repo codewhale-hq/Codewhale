@@ -31,9 +31,38 @@ pub fn model_maker(family: Option<&str>) -> Option<ModelMaker> {
     Some(ModelMaker { id, name })
 }
 
+const OWNERS: &[(&str, &str)] = &[
+    ("moonshotai", "moonshot"),
+    ("x-ai", "xai"),
+    ("z-ai", "zai"),
+    ("zai-org", "zai"),
+    ("zhipuai", "zai"),
+    ("meta-llama", "meta"),
+    ("arcee-ai", "arcee"),
+    ("xiaomimimo", "xiaomi"),
+    ("deepseek-ai", "deepseek"),
+    ("minimaxai", "minimax"),
+];
+
+#[must_use]
+pub fn offering_maker(offering: &super::CatalogOffering) -> Option<ModelMaker> {
+    model_maker(offering.family.as_deref()).or_else(|| {
+        let (owner, _) = offering.canonical_model.as_deref()?.split_once('/')?;
+        let owner = OWNERS
+            .iter()
+            .find(|(alias, _)| alias.eq_ignore_ascii_case(owner))
+            .map_or(owner, |&(_, id)| id);
+        let &(_, id, name) = MAKERS
+            .iter()
+            .find(|(_, id, _)| id.eq_ignore_ascii_case(owner))?;
+        Some(ModelMaker { id, name })
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ModelMaker, model_maker};
+    use super::{ModelMaker, model_maker, offering_maker};
+    use crate::catalog::CatalogOffering;
     use crate::catalog::{bundled_models_dev_catalog, seed_catalog_offerings};
 
     #[test]
@@ -98,5 +127,31 @@ mod tests {
         ] {
             assert_eq!(model_maker(family), None, "{family:?}");
         }
+    }
+
+    #[test]
+    fn a_missing_family_uses_the_canonical_owner_and_never_the_provider() {
+        let maker = |provider: &str, family: Option<&str>, canonical: Option<&str>| {
+            offering_maker(&CatalogOffering {
+                provider: provider.to_owned(),
+                wire_model_id: "gpt-lookalike".to_owned(),
+                family: family.map(str::to_owned),
+                canonical_model: canonical.map(str::to_owned),
+                ..CatalogOffering::default()
+            })
+            .map(|maker| maker.id)
+        };
+        assert_eq!(
+            maker("fireworks", None, Some("moonshotai/kimi-k3")),
+            Some("moonshot")
+        );
+        assert_eq!(maker("fireworks", None, Some("OpenAI/new")), Some("openai"));
+        assert_eq!(
+            maker("fireworks", Some("glm"), Some("openai/new")),
+            Some("zai")
+        );
+        assert_eq!(maker("openai", None, None), None);
+        assert_eq!(maker("openai", None, Some("gpt-lookalike")), None);
+        assert_eq!(maker("openai", None, Some("someone/gpt-5")), None);
     }
 }

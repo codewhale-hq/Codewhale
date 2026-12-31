@@ -1,4 +1,5 @@
 use super::*;
+use codewhale_config::catalog::maker::model_maker;
 
 fn model_with_doors() -> ModelPickerView {
     let mut picker = test_picker();

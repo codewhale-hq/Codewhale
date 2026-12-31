@@ -1,4 +1,5 @@
 use super::*;
+use codewhale_config::catalog::maker::model_maker;
 
 fn offering(provider: ProviderKind, id: &str, family: &str, released: &str) -> ModelPickerRow {
     let mut row = model_row(provider, true);

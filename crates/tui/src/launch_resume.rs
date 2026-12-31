@@ -147,6 +147,22 @@ pub(crate) async fn cloud_session(cli: &Cli, selector: Option<&str>) -> Option<C
     }
 }
 
+pub(crate) fn interactive_launch_model(config: &Config) -> Result<String, String> {
+    use codewhale_engine::local_ollama::{NO_CHAT_MODEL, NOT_ANSWERING};
+
+    match codewhale_engine::model_preference::try_launch_model(config) {
+        Err(reason)
+            if matches!(reason.as_str(), NOT_ANSWERING | NO_CHAT_MODEL)
+                && config.active_provider_identity().is_ok_and(|identity| {
+                    identity.provider == ProviderKind::Ollama && identity.key.as_str() == "ollama"
+                }) =>
+        {
+            Ok(codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL.to_owned())
+        }
+        result => result,
+    }
+}
+
 pub(crate) async fn refresh_model_catalogs(cli: &Cli, config: &Config) {
     // Seed ProviderLake from the secret-free Models.dev disk cache before any
     // picker/inventory read, then kick a best-effort background refresh (#4187).

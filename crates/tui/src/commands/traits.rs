@@ -540,7 +540,7 @@ mod usage_subcommand_tests {
             (
                 "automation",
                 vec![
-                    "list", "show", "print", "pause", "resume", "adopt", "delete", "run",
+                    "list", "show", "print", "pause", "resume", "adopt", "settle", "delete", "run",
                 ],
             ),
         ] {

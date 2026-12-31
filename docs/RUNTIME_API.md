@@ -2656,7 +2656,14 @@ degrade with an explanation otherwise.
 - `POST /v1/automations/{id}/pause`
 - `POST /v1/automations/{id}/resume`
 - `POST /v1/automations/{id}/adopt`
+- `POST /v1/automations/{id}/runs/{run_id}/settle?owner_confirmed_gone=false`
 - `GET /v1/automations/{id}/runs?limit=20`
+
+`settle` marks an unfinished run from another runtime store as failed with the
+reason `owner lost`, so the schedule and deletion work again. It refuses while
+the old runtime is still running. If the old store is missing, ownership cannot
+be checked; send `owner_confirmed_gone=true` only after a person confirms that
+the runtime is gone. In the terminal, use `/automation settle <id> <run-id>`.
 
 Create and update requests accept an optional `model`. When present, each
 scheduled or manually triggered run uses that model; omitting it keeps the

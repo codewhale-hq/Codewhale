@@ -1137,6 +1137,10 @@ fn execution_lease_path(root: &Path, scope: &str, generation: &str) -> Result<Pa
         .join(format!("{scope}.{generation}.lock")))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("its owner cannot be determined because the task store at {0} is missing")]
+pub(crate) struct MissingExecutionStore(String);
+
 /// Confirm that no process still owns `scope` in the task store at `root`, or
 /// the bound task it was admitted for. Missing evidence is an error, never
 /// proof that the owner died.
@@ -1145,6 +1149,13 @@ pub(crate) fn ensure_execution_owner_dead(root: &Path, scope: &str, task_id: &st
     validate_preallocated_task_id(task_id)?;
     let owners = root.join("execution-owners");
     let entries = match fs::read_dir(&owners) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(root)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Err(MissingExecutionStore(root.display().to_string()).into());
+        }
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
             "its owner cannot be determined because the task store at {} has no ownership records",

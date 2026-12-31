@@ -2389,6 +2389,7 @@ pub(crate) async fn run_event_loop(
             && telemetry_notice_may_enter_transcript(app)
             && let Some(notice) = app.launch.whats_new.take()
         {
+            let notice = notice.localized(app.ui_locale);
             let content = format!("{}\n{}", notice.headline(), notice.notes_with_command());
             app.add_message(HistoryCell::System { content });
             app.needs_redraw = true;

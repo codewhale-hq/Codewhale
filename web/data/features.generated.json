@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "e4fca6cf8c3a799f23929c4d9e10e9cf1592526241136306b0085114ecf56e51"
+    "sha256": "fd6c7791906c6ee053b8d0880b678f364b7364b97380fb02c6b8f87d590d88ae"
   },
   "features": [
     {
@@ -689,7 +689,7 @@
     {
       "id": "thread-scheduled-turns",
       "name": "Reminders into the same thread",
-      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations report runs blocking them.",
+      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations report runs blocking them, and /automation settle releases one whose runtime is gone.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1790,7 +1790,7 @@
     {
       "id": "session-roles",
       "name": "Session roles",
-      "summary": "Choose a role to guide a chat without changing permissions. Runtime clients can list roles and manage workspace and personal role files.",
+      "summary": "Roles guide chats without changing permissions. Clients can list roles and manage workspace and personal role files.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

@@ -749,10 +749,8 @@ fn wait_for_composer_ready(tui: &mut Harness) {
     if tui
         .wait_for(
             |frame| {
-                let (row, _) = frame.cursor();
-                // Density and user drafts change the composer's height. Its
-                // prompt owns the focused row, not a fixed bottom offset.
-                frame.any_visible_text() && frame.row(row).contains('❯')
+                let (row, col) = frame.cursor();
+                frame.find_text_in_row(row, "Reply") == Some(col)
             },
             BINARY_ACCEPTANCE_TIMEOUT,
         )
@@ -888,7 +886,6 @@ async fn plugin_toml_binary_lifecycle_skill_and_stdio_mcp_acceptance() {
         .spawn()
         .expect("start distributed TUI binary");
 
-    // Readiness is a painted, focused composer—not localized placeholder copy.
     // The binary begins at Tideline Startup, so choose its real New Session
     // action before exercising the existing-session plugin contract.
     begin_new_session_from_startup(&mut tui);

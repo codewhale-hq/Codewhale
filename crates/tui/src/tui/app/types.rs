@@ -913,6 +913,11 @@ pub enum AutomationAction {
     Pause(String),
     Resume(String),
     Adopt(String),
+    Settle {
+        id: String,
+        run_id: String,
+        confirmed: bool,
+    },
     Delete {
         id: String,
         confirmation: Option<String>,

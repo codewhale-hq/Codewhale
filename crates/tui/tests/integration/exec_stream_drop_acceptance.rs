@@ -166,7 +166,11 @@ path = {outbox}
     // intentionally omits the old transient "turn completed" chrome; prove
     // that the actual UI is ready and still accepts an unsent edit instead.
     tui.wait_for(
-        |frame| frame.contains("recovered after retry") && frame.contains("Describe a task"),
+        |frame| {
+            let (row, col) = frame.cursor();
+            frame.contains("recovered after retry")
+                && frame.find_text_in_row(row, "Reply") == Some(col)
+        },
         WAIT,
     )
     .expect("completed answer and ready composer reach the actual UI");

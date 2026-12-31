@@ -114,7 +114,7 @@ impl ProbeSlot {
 /// different interval than the same test on CI, with no way to pin the input
 /// the way `low_motion` and `fancy_animations` are already pinned (#5359).
 /// Tests get the unmeasured result and any test that wants a specific panel
-/// says so with [`DisplayRefreshPin`].
+/// says so with `DisplayRefreshPin`.
 pub fn probe_display_refresh() -> DisplayRefreshProbeResult {
     #[cfg(any(test, feature = "test-support"))]
     {

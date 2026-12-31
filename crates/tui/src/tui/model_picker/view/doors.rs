@@ -291,7 +291,7 @@ impl ModelPickerView {
                 Rect::new(
                     start,
                     area.y,
-                    (area.right() - start).min(sheet.name.chars().count() as u16),
+                    (area.right() - start).min(sheet.name.width() as u16),
                     1,
                 ),
                 0,

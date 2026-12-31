@@ -2381,9 +2381,17 @@ locked
             Some("main | 1 modified, 1 untracked")
         );
     }
+    fn git_fixture_root(dir: &tempfile::TempDir) -> PathBuf {
+        if cfg!(windows) {
+            std::path::absolute(dir.path()).expect("absolute tempdir")
+        } else {
+            dir.path().canonicalize().expect("canonical tempdir")
+        }
+    }
+
     fn worktree_fixture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let base = git_fixture_root(&dir);
         let main = base.join("main");
         std::fs::create_dir(&main).expect("main dir");
         git(&main, &["init", "-q", "-b", "main"]);
@@ -2414,14 +2422,14 @@ locked
         assert!(expected.iter().any(|entry| entry.locked));
         assert!(expected.iter().any(|entry| entry.branch.is_none()));
         assert_eq!(read_worktrees(&main), Ok(expected));
-        let linked = dir.path().canonicalize().expect("canonical").join("linked");
+        let linked = git_fixture_root(&dir).join("linked");
         assert_eq!(read_worktrees(&linked), Ok(git_worktree_list(&linked)));
     }
 
     #[test]
     fn gix_worktree_list_follows_git_path_order() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let base = git_fixture_root(&dir);
         let main = base.join("main");
         std::fs::create_dir(&main).expect("main dir");
         git(&main, &["init", "-q", "-b", "main"]);
@@ -2450,7 +2458,7 @@ locked
     #[test]
     fn gix_worktree_list_matches_git_for_a_bare_repository() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let base = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let base = git_fixture_root(&dir);
         let seed = base.join("seed");
         std::fs::create_dir(&seed).expect("seed dir");
         git(&seed, &["init", "-q", "-b", "main"]);
@@ -2609,7 +2617,7 @@ locked
     #[test]
     fn a_top_level_worktree_read_failure_falls_back_to_git() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let main = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let main = git_fixture_root(&dir);
         git(&main, &["init", "-q", "-b", "main"]);
         std::fs::write(main.join("a.txt"), "a\n").expect("write");
         git(&main, &["add", "-A"]);

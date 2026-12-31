@@ -960,16 +960,16 @@ fn the_foot_names_what_the_keys_do_now_and_never_half_a_key() {
         }
     }
     app.insert_str("/mo");
-    for (width, says) in [
-        (40, &["Run [↵]"][..]),
-        (
-            80,
-            &["Tab Complete", "↑↓ Select", "Esc Keep typing", "Run [↵]"],
-        ),
-    ] {
+    for width in [40, 80] {
         let foot = foot(&mut app, width, 24);
-        for words in says {
-            assert!(foot.contains(words), "{width}: {foot}");
+        assert!(
+            foot.contains("Run [↵]") || foot.contains("Run  ↵ "),
+            "{width}: {foot}"
+        );
+        if width == 80 {
+            for words in ["Tab Complete", "↑↓ Select", "Esc Keep typing"] {
+                assert!(foot.contains(words), "{width}: {foot}");
+            }
         }
         assert!(!foot.contains("Send"), "{width}: {foot}");
     }

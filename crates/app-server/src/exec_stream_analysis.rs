@@ -139,7 +139,8 @@ fn exec_stream_estimate_system_tokens(system: Option<&SystemPrompt>) -> usize {
 }
 
 /// The final visible assistant reply for the terminal receipt: the text
-/// blocks of the last assistant-like message after the current user prompt.
+/// blocks of the last assistant-like message after the current user prompt,
+/// preceded by any interrupted fragments it continued.
 /// Tool results also use the user role, so they must not start a new turn.
 /// A resumed session can be synchronized before its new prompt is accepted;
 /// without current output its old answer must never become a new deliverable.
@@ -158,12 +159,25 @@ pub(crate) fn exec_stream_final_answer_text(
                 .iter()
                 .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
     })?;
-    let text = messages
+    let reply = &messages[turn_start + 1..];
+    let last = reply
         .iter()
-        .map(AsRef::as_ref)
-        .skip(turn_start + 1)
-        .rev()
-        .find(|message| message.role.is_assistant_like())?
+        .rposition(|message| message.as_ref().role.is_assistant_like())?;
+    let mut parts = vec![message_text(reply[last].as_ref())];
+    for message in reply[..last].iter().rev().map(AsRef::as_ref) {
+        if message.role == Role::InterruptedAssistant {
+            parts.push(message_text(message));
+        } else if !codewhale_models::turn_classify::is_runtime_owned_user_message(message) {
+            break;
+        }
+    }
+    parts.reverse();
+    let text = parts.concat().trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn message_text(message: &Message) -> String {
+    message
         .content
         .iter()
         .filter_map(|block| match block {
@@ -172,7 +186,4 @@ pub(crate) fn exec_stream_final_answer_text(
         })
         .collect::<Vec<_>>()
         .join("\n")
-        .trim()
-        .to_string();
-    (!text.is_empty()).then_some(text)
 }

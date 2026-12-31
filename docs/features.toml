@@ -545,7 +545,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "Schedule a one-time message with send_later or /v1/triggers. Recurring automations report runs blocking them."
+summary = "Schedule a one-time message with send_later or /v1/triggers. Recurring automations report runs blocking them, and /automation settle releases one whose runtime is gone."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -1317,7 +1317,7 @@ owner = "crates/app-server/src/runtime_api/customizations.rs"
 [[feature]]
 id = "session-roles"
 name = "Session roles"
-summary = "Choose a role to guide a chat without changing permissions. Runtime clients can list roles and manage workspace and personal role files."
+summary = "Roles guide chats without changing permissions. Clients can list roles and manage workspace and personal role files."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.6"

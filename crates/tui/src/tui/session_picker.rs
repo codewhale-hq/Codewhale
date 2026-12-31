@@ -1297,34 +1297,51 @@ impl ModalView for SessionPickerView {
             Some(count_meta),
             active,
         );
-        let mut full_hints = vec![
-            ActionHint::new("Enter", tr(self.locale, MessageId::SessionsActionResume)),
-            ActionHint::new("/", tr(self.locale, MessageId::SessionsActionSearch)),
-            ActionHint::new("s", tr(self.locale, MessageId::SessionsActionSort)),
-            ActionHint::new("r", tr(self.locale, MessageId::SessionsActionRename)),
-            ActionHint::new("a", tr(self.locale, MessageId::SessionsActionAllWorkspaces)),
-            ActionHint::new("e", tr(self.locale, MessageId::SessionsActionArchive)),
-            ActionHint::new("x", tr(self.locale, MessageId::SessionsActionShowArchived)),
-            ActionHint::new("d", tr(self.locale, MessageId::SessionsActionDelete)),
+        let hint = |key: &'static str, id| ActionHint::new(key, tr(self.locale, id));
+        let full_hints = if self.confirm_delete {
+            vec![
+                hint("y", MessageId::SessionsActionDelete),
+                hint("n/Esc", MessageId::PickerActionCancel),
+            ]
+        } else if self.rename_mode {
+            vec![
+                hint("Enter", MessageId::SessionsActionRename),
+                hint("Esc", MessageId::PickerActionCancel),
+            ]
+        } else if self.search_mode {
+            vec![
+                hint("Enter", MessageId::SessionsActionResume),
+                hint("Esc", MessageId::PickerActionCancel),
+            ]
+        } else {
+            let mut hints = vec![
+                hint("Enter", MessageId::SessionsActionResume),
+                hint("/", MessageId::SessionsActionSearch),
+                hint("s", MessageId::SessionsActionSort),
+                hint("r", MessageId::SessionsActionRename),
+                hint("a", MessageId::SessionsActionAllWorkspaces),
+                hint("e", MessageId::SessionsActionArchive),
+                hint("x", MessageId::SessionsActionShowArchived),
+                hint("d", MessageId::SessionsActionDelete),
+            ];
+            if !self.recovery_sessions.is_empty() {
+                hints.push(ActionHint::new("Ctrl+R", "recovery"));
+            }
+            hints.push(hint("Esc", MessageId::SessionsActionClose));
+            hints
+        };
+        let compact_hints = [
+            hint("Enter", MessageId::SessionsActionResume),
+            hint("/", MessageId::SessionsActionSearch),
+            hint("Esc", MessageId::SessionsActionClose),
         ];
-        if !self.recovery_sessions.is_empty() {
-            full_hints.push(ActionHint::new("Ctrl+R", "recovery"));
-        }
-        full_hints.push(ActionHint::new(
-            "Esc",
-            tr(self.locale, MessageId::SessionsActionClose),
-        ));
         let full_footer_rows = action_footer_lines(&full_hints, surface.width).len();
         let compact = usize::from(surface.height).saturating_sub(full_footer_rows + 1) < 12;
         if compact {
             let content = render_rounded_footer(
                 surface,
                 buf,
-                &[
-                    ActionHint::new("Enter", tr(self.locale, MessageId::SessionsActionResume)),
-                    ActionHint::new("/", tr(self.locale, MessageId::SessionsActionSearch)),
-                    ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
-                ],
+                if active { &full_hints } else { &compact_hints },
             );
             let header_rows = 1 + usize::from(self.confirm_delete || self.status.is_some());
             let footer_rows = usize::from(!self.filtered.is_empty());
@@ -3796,6 +3813,33 @@ mod tests {
             "a hydrated row needs no second metadata read"
         );
         assert!(view.current_preview.join("\n").contains("model-beta"));
+    }
+
+    #[test]
+    fn text_entry_never_lists_letters_that_would_be_typed() {
+        let mut saved = saved_session_with_messages(vec![text_message("user", "body")]);
+        saved.metadata.id = "session-hints".to_string();
+        for area in [Rect::new(0, 0, 120, 40), Rect::new(0, 0, 80, 12)] {
+            for (open, typed) in [('/', "d"), ('r', "d")] {
+                let mut view = picker_with(vec![saved.metadata.clone()], None);
+                view.handle_key(KeyEvent::new(KeyCode::Char(open), KeyModifiers::NONE));
+                let mut buf = Buffer::empty(area);
+                ModalView::render(&view, area, &mut buf);
+                let screen = buffer_text(&buf, area);
+                assert!(screen.contains("cancel"), "{screen}");
+                for hidden in ["d delete", "s sort", "e archive"] {
+                    assert!(!screen.contains(hidden), "{open}: {screen}");
+                }
+                view.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+                assert!(!view.confirm_delete);
+                let entered = if open == '/' {
+                    &view.search_input
+                } else {
+                    &view.rename_input
+                };
+                assert_eq!(entered, typed);
+            }
+        }
     }
 
     /// A metadata hydration that lands in the background must repaint the
