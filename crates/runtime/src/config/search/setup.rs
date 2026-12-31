@@ -216,7 +216,10 @@ fn options(resolved: SearchProvider, rows: Vec<SearchSetupEntry>) -> Vec<SearchP
     let mut options = vec![SearchProviderOption {
         id: SEARCH_PROVIDER_ANY.into(),
         label: "Any".into(),
-        keyless: resolved.is_keyless(),
+        keyless: rows
+            .iter()
+            .find(|row| row.id == resolved.as_str())
+            .is_some_and(|row| row.access != "keyed"),
     }];
     options.extend(
         rows.into_iter()
@@ -245,6 +248,56 @@ impl Config {
             self.search.as_ref().and_then(|s| s.base_url.as_deref()),
             !self.saved_search_provider_is_outranked(),
         )
+    }
+
+    pub fn image_search_setup_catalog(&self) -> [SearchSetupEntry; 2] {
+        let editable = !self.search_layer_outranks_document;
+        let owned = self.active_search_key().filter(|key| {
+            self.search_provider() == SearchProvider::DeepSeek && !key.trim().is_empty()
+        });
+        let source = if let Some(key) = owned {
+            if super::search_env_key().as_deref() == Some(key) {
+                "environment"
+            } else {
+                "config"
+            }
+        } else if has_env("DEEPSEEK_API_KEY") {
+            "environment"
+        } else {
+            "missing"
+        };
+        let ready = source != "missing";
+        [
+            SearchSetupEntry {
+                id: "duckduckgo_images".into(),
+                label: "DuckDuckGo Images".into(),
+                aliases: vec!["ddg".into()],
+                capabilities: vec!["image".into()],
+                access: "keyless".into(),
+                ready: true,
+                reason: "duckduckgo.com".into(),
+                setup_url: None,
+                source: "default".into(),
+                editable,
+            },
+            SearchSetupEntry {
+                id: "deepseek_search".into(),
+                label: "DeepSeek Search (images)".into(),
+                aliases: vec!["deep-seek".into(), "deepseek-search".into()],
+                capabilities: vec!["image".into()],
+                access: "keyed".into(),
+                ready,
+                reason: if ready {
+                    "Credential configured. Provider charges apply."
+                } else {
+                    "Set DEEPSEEK_API_KEY."
+                }
+                .into(),
+                setup_url: SearchProvider::DeepSeek.setup().1.map(str::to_owned),
+                source: source.into(),
+                editable,
+            },
+        ]
     }
 
     pub(in crate::config) fn ready_search_providers(&self) -> Vec<SearchProviderOption> {
@@ -297,6 +350,50 @@ impl Config {
 mod tests {
     use super::*;
     use crate::config::tests::with_search_consent_env;
+
+    #[test]
+    fn automatic_firecrawl_access_matches_the_resolved_row() {
+        with_search_consent_env(&[("FIRECRAWL_API_KEY", "configured")], || {
+            let options = Config::default().search_provider_options();
+            assert!(!options[0].keyless);
+            assert!(
+                !options
+                    .iter()
+                    .find(|option| option.id == "firecrawl")
+                    .unwrap()
+                    .keyless
+            );
+        });
+        with_search_consent_env(&[], || {
+            assert!(
+                !search_provider_options(SearchProvider::Firecrawl, Some("configured"))[0].keyless
+            );
+        });
+    }
+
+    #[test]
+    fn image_setup_tracks_only_image_credentials_and_document_precedence() {
+        with_search_consent_env(&[], || {
+            let mut config = Config::default();
+            let search = config.search.get_or_insert_with(Default::default);
+            search.provider = Some(SearchProvider::Tavily);
+            search.api_key = Some("other-key".into());
+            let [public, paid] = config.image_search_setup_catalog();
+            assert_eq!(public.access, "keyless");
+            assert!(!paid.ready);
+            config.search.as_mut().unwrap().provider = Some(SearchProvider::DeepSeek);
+            let [_, paid] = config.image_search_setup_catalog();
+            assert!(paid.ready);
+            assert_eq!(paid.source, "config");
+            config.search_layer_outranks_document = true;
+            assert!(
+                config
+                    .image_search_setup_catalog()
+                    .iter()
+                    .all(|entry| !entry.editable)
+            );
+        });
+    }
 
     #[test]
     fn setup_separates_a_missing_key_from_a_trusted_endpoint() {
