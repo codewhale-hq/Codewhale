@@ -143,9 +143,18 @@ pub fn read_worktrees(
 }
 
 fn discover(workspace: &Path, cancel: &AtomicBool) -> Result<gix::Repository, GitReadError> {
+    discover_with_permissions(workspace, cancel, gix::open::Permissions::isolated())
+}
+
+fn discover_with_permissions(
+    workspace: &Path,
+    cancel: &AtomicBool,
+    permissions: gix::open::Permissions,
+) -> Result<gix::Repository, GitReadError> {
     check_cancelled(cancel)?;
     precheck_metadata_sizes(workspace)?;
     let options = gix::open::Options::isolated()
+        .permissions(permissions)
         .bail_if_untrusted(true)
         .strict_config(true)
         .config_overrides(["core.useReplaceRefs=false", "core.fsmonitor=false"]);

@@ -1,4 +1,6 @@
-use super::{GitHead, GitReadError, check_cancelled, discover, layout, repository_head};
+use super::{
+    GitHead, GitReadError, check_cancelled, discover_with_permissions, layout, repository_head,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -85,7 +87,26 @@ fn checked<T: Send + 'static>(
                     .find(|p| p.join(".git").try_exists().unwrap_or(true))
                     .ok_or(GitReadError::NotRepository)?;
                 let (git, common) = validate_layout(root)?;
-                let repo = discover(&workspace, &cancel)?;
+                let mut permissions = gix::open::Permissions::isolated();
+                let env = gix::open::permissions::Environment::all();
+                permissions.env.home = env.home;
+                permissions.env.xdg_config_home = env.xdg_config_home;
+                if [
+                    "GIT_INDEX_FILE",
+                    "GIT_SHALLOW_FILE",
+                    "GIT_NAMESPACE",
+                    "GIT_WORK_TREE",
+                ]
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+                {
+                    return Err(unsupported());
+                }
+                permissions.env.git_prefix = env.git_prefix;
+                permissions.config.git = true;
+                permissions.config.user = true;
+                permissions.config.system = true;
+                let repo = discover_with_permissions(&workspace, &cancel, permissions)?;
                 if repo
                     .workdir()
                     .and_then(|p| p.canonicalize().ok())
@@ -274,7 +295,7 @@ pub fn read_diff(workspace: &Path, scope: DiffScope, timeout: Duration) -> Read<
                 }
             }
         }
-        super::diff::patch(repo, &records, cancel)
+        super::diff::patch(repo, &records, cancel, scope)
     })
 }
 
@@ -371,8 +392,33 @@ mod tests {
         String::from_utf8(out.stdout).unwrap()
     }
 
+    fn in_clean_git_environment(test: &str) -> bool {
+        if std::env::var_os("CW_GIX_UNIT_TEST").is_some() {
+            return true;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env("CW_GIX_UNIT_TEST", "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", tmp.path().join("unused"))
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
+        false
+    }
+
     #[test]
     fn timeout_signals_worker_and_drops_late_result() {
+        if !in_clean_git_environment(
+            "git_metadata::reads::tests::timeout_signals_worker_and_drops_late_result",
+        ) {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let tmp = tempfile::tempdir().unwrap();
         git(tmp.path(), &["init", "-b", "main"]);
@@ -393,6 +439,11 @@ mod tests {
 
     #[test]
     fn identity_and_status_match_from_nested_and_linked_directories() {
+        if !in_clean_git_environment(
+            "git_metadata::reads::tests::identity_and_status_match_from_nested_and_linked_directories",
+        ) {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("main");
         fs::create_dir(&root).unwrap();
@@ -481,6 +532,9 @@ mod tests {
                 "--nocapture",
             ])
             .env("CW_GIX_FIXTURE", &root)
+            .env("GIT_CONFIG_GLOBAL", tmp.path().join("unused"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("XDG_CONFIG_HOME", tmp.path())
             .env("PATH", tmp.path())
             .output()
             .unwrap();

@@ -1,4 +1,4 @@
-use super::{GitReadError, check_cancelled, is_git_metadata_name};
+use super::{DiffScope, GitReadError, check_cancelled, is_git_metadata_name};
 use gix::diff::blob::{
     Algorithm, Diff, InternedInput, UnifiedDiff,
     unified_diff::{ConsumeHunk, DiffLineKind, HunkHeader},
@@ -24,6 +24,7 @@ pub(super) fn patch(
     repo: &gix::Repository,
     records: &[u8],
     cancel: &AtomicBool,
+    scope: DiffScope,
 ) -> Result<String, GitReadError> {
     check_cancelled(cancel)?;
     let root = repo.workdir().ok_or(GitReadError::NotRepository)?;
@@ -120,7 +121,6 @@ pub(super) fn patch(
         let mut new = Vec::new();
         let mut new_mode = None;
         if x != b'D' && y != b'D' {
-            let file = compatible(crate::fs_confined::open_read(root, &root.join(path)))?;
             let entry = index
                 .entry_by_path(path.as_bytes().into())
                 .ok_or_else(unsupported)?;
@@ -128,16 +128,31 @@ pub(super) fn patch(
             if !matches!(mode, 0o100644 | 0o100755) {
                 return Err(unsupported());
             }
-            #[cfg(unix)]
-            if config.boolean("core.filemode").unwrap_or(true) {
-                use std::os::unix::fs::PermissionsExt;
-                let executable = compatible(file.metadata())?.permissions().mode() & 0o100 != 0;
-                if executable != (mode == 0o100755) {
+            new_mode = Some(mode);
+            if matches!(scope, DiffScope::Staged) {
+                if compatible(repo.find_header(entry.id))?.size() > MAX_FILE as u64 {
                     return Err(unsupported());
                 }
+                new = compatible(repo.find_blob(entry.id))?.data.clone();
+            } else {
+                use gix::index::entry::Flags;
+                if entry
+                    .flags
+                    .intersects(Flags::ASSUME_VALID | Flags::SKIP_WORKTREE)
+                {
+                    return Err(unsupported());
+                }
+                let file = compatible(crate::fs_confined::open_read(root, &root.join(path)))?;
+                #[cfg(unix)]
+                if config.boolean("core.filemode").unwrap_or(true) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let executable = compatible(file.metadata())?.permissions().mode() & 0o100 != 0;
+                    if executable != (mode == 0o100755) {
+                        return Err(unsupported());
+                    }
+                }
+                compatible(file.take(MAX_FILE as u64 + 1).read_to_end(&mut new))?;
             }
-            new_mode = Some(mode);
-            compatible(file.take(MAX_FILE as u64 + 1).read_to_end(&mut new))?;
         }
         if old.len() > MAX_FILE || new.len() > MAX_FILE || old.contains(&0) || new.contains(&0) {
             return Err(unsupported());
@@ -270,7 +285,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let repo = super::super::discover(root, &cancel).expect("repo");
         let records = super::super::status::porcelain(&repo, &cancel).expect("status");
-        let actual = patch(&repo, &records, &cancel).expect("patch");
+        let actual = patch(&repo, &records, &cancel, DiffScope::Head).expect("patch");
         assert_eq!(actual, String::from_utf8(expected).expect("text"));
     }
 
@@ -313,16 +328,16 @@ mod tests {
         for bytes in [vec![0], vec![b'x'; MAX_FILE + 1]] {
             fs::write(root.join("sub/file"), bytes).expect("file");
             assert!(matches!(
-                patch(&repo, record, &cancel),
+                patch(&repo, record, &cancel, DiffScope::Head),
                 Err(GitReadError::Unsupported(_))
             ));
         }
         assert!(matches!(
-            patch(&repo, record, &AtomicBool::new(true)),
+            patch(&repo, record, &AtomicBool::new(true), DiffScope::Head),
             Err(GitReadError::Cancelled)
         ));
         assert!(matches!(
-            patch(&repo, b"R  new\0old\0", &cancel),
+            patch(&repo, b"R  new\0old\0", &cancel, DiffScope::Head),
             Err(GitReadError::Unsupported(_))
         ));
     }
@@ -340,7 +355,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), root.join("sub")).expect("symlink");
         for record in [&b" M sub/file\0"[..], b" M ../file\0", b" M .git/config\0"] {
             assert!(matches!(
-                patch(&repo, record, &cancel),
+                patch(&repo, record, &cancel, DiffScope::Head),
                 Err(GitReadError::Unsupported(_))
             ));
         }
