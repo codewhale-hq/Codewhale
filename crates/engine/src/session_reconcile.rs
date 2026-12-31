@@ -334,7 +334,7 @@ pub fn retire_unbound_store(
     if !store.is_dir() {
         return None;
     }
-    let references = collect_document_references(sessions.sessions_dir(), false);
+    let references = collect_document_references(sessions.sessions_dir(), None);
     if !references.incomplete.is_empty() {
         tracing::warn!(store = %store.display(), error = %references.incomplete[0], "released store kept because reference inspection is incomplete");
         return None;
@@ -488,10 +488,8 @@ struct References {
     bound_stores: HashSet<PathBuf>,
     /// Ids named by a Runtime thread, or derived from one.
     thread_named: HashSet<String>,
-    /// Every uuid-shaped token found in any document's text.
-    document_tokens: HashSet<String>,
-    /// Document texts, kept only to answer non-uuid ids (rare).
-    document_texts: Vec<String>,
+    /// Candidate artifact directories mentioned by a document or checkpoint.
+    mentioned: HashSet<String>,
     incomplete: Vec<String>,
 }
 
@@ -505,30 +503,12 @@ impl References {
     }
 
     fn names(&self, id: &str) -> bool {
-        self.documents.contains(id)
-            || self.thread_named.contains(id)
-            || self.document_tokens.contains(id)
-            || (!looks_like_uuid(id) && self.document_texts.iter().any(|text| text.contains(id)))
+        self.documents.contains(id) || self.thread_named.contains(id) || self.mentioned.contains(id)
     }
 }
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn looks_like_uuid(id: &str) -> bool {
-    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
-}
-
-fn uuid_tokens(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
-    static UUID: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
-        regex::bytes::Regex::new(
-            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-        )
-        .expect("uuid pattern")
-    });
-    UUID.find_iter(bytes)
-        .map(|found| String::from_utf8_lossy(found.as_bytes()).to_ascii_lowercase())
 }
 
 fn document_id(path: &Path) -> Option<String> {
@@ -543,12 +523,42 @@ fn document_id(path: &Path) -> Option<String> {
     codewhale_runtime::artifacts::is_valid_session_id(id).then(|| id.to_string())
 }
 
-/// Store bindings and ids of every readable document and checkpoint. With
-/// `keep_text`, also collect what R6 needs to know which ids documents mention.
-fn collect_document_references(sessions_dir: &Path, keep_text: bool) -> References {
+/// Keep only the names that could matter to this pass. Each bounded document
+/// is dropped before the next one is read, even for legacy non-UUID names.
+/// A store-only lookup (None) needs just metadata. A full repair still checks
+/// every file for read and size errors even if there are no artifact candidates.
+fn collect_document_references(
+    sessions_dir: &Path,
+    artifacts: Option<&[(String, PathBuf)]>,
+) -> References {
     let mut references = References::default();
+    let candidates = artifacts.unwrap_or_default();
+    let mentions = if candidates.is_empty() {
+        None
+    } else {
+        // Match overlapping names, including the original and lowercase
+        // spellings of legacy ids. UUID references accept mixed case.
+        let patterns = candidates.iter().map(|(id, _)| {
+            let literal = regex::escape(id);
+            if id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() {
+                format!("(?i:{literal})")
+            } else {
+                format!("{literal}|{}", literal.to_ascii_lowercase())
+            }
+        });
+        match regex::bytes::RegexSetBuilder::new(patterns)
+            .unicode(false)
+            .build()
+        {
+            Ok(set) => Some(set),
+            Err(error) => {
+                references.failed(sessions_dir, error);
+                return references;
+            }
+        }
+    };
     let checkpoints_dir = sessions_dir.join(CHECKPOINTS_DIR);
-    let scan = |dir: &Path, references: &mut References, keep_text: bool| {
+    let scan = |dir: &Path, references: &mut References| {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return,
@@ -590,25 +600,22 @@ fn collect_document_references(sessions_dir: &Path, keep_text: bool) -> Referenc
                 references.bound_stores.insert(canonical(&binding.data_dir));
                 references.bound_stores.insert(binding.data_dir);
             }
-            if keep_text {
+            if artifacts.is_some() {
                 match read_session_reference_bytes(&path) {
                     Ok(bytes) => {
-                        references.document_tokens.extend(uuid_tokens(&bytes));
-                        references
-                            .document_texts
-                            .push(String::from_utf8_lossy(&bytes).into_owned());
+                        if let Some(set) = &mentions {
+                            for index in set.matches(&bytes).iter() {
+                                references.mentioned.insert(candidates[index].0.clone());
+                            }
+                        }
                     }
                     Err(error) => references.failed(&path, error),
                 }
             }
         }
     };
-    scan(sessions_dir, &mut references, keep_text);
-    scan(
-        &sessions_dir.join(CHECKPOINTS_DIR),
-        &mut references,
-        keep_text,
-    );
+    scan(sessions_dir, &mut references);
+    scan(&checkpoints_dir, &mut references);
     references
 }
 
@@ -648,7 +655,8 @@ impl Run<'_> {
 
     fn execute(&mut self) {
         self.repair_documents();
-        let mut references = collect_document_references(&self.sessions_dir, true);
+        let artifacts = self.artifact_candidates();
+        let mut references = collect_document_references(&self.sessions_dir, Some(&artifacts));
         let stores = self.store_dirs(&mut references);
         self.collect_thread_references(&stores, &mut references);
         self.summary
@@ -660,7 +668,7 @@ impl Run<'_> {
             }
             self.repair_store(store, &references);
         }
-        self.repair_artifact_dirs(&references);
+        self.repair_artifact_dirs(&references, artifacts);
         if let Some(dir) = &self.set_aside.run_dir {
             self.summary.set_aside_path = Some(dir.clone());
         }
@@ -1040,29 +1048,46 @@ impl Run<'_> {
         Ok(session)
     }
 
-    /// R6: directories with no document and no store that hold only
-    /// artifacts or approval receipts nothing names.
-    fn repair_artifact_dirs(&mut self, references: &References) {
-        if !references.incomplete.is_empty() {
-            return;
-        }
+    /// Snapshot possible R6 targets before reading references. A directory
+    /// that first becomes eligible during repair waits for the next pass.
+    fn artifact_candidates(&self) -> Vec<(String, PathBuf)> {
         let Ok(entries) = fs::read_dir(&self.sessions_dir) else {
-            return;
+            return Vec::new();
         };
-        let mut dirs: Vec<(String, PathBuf)> = entries
+        let mut dirs: Vec<_> = entries
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().to_str()?.to_string();
-                (codewhale_runtime::artifacts::is_valid_session_id(&name) && entry.path().is_dir())
-                    .then(|| (name, entry.path()))
+                let path = entry.path();
+                (codewhale_runtime::artifacts::is_valid_session_id(&name)
+                    && path.is_dir()
+                    && matches!(
+                        self.sessions_dir.join(format!("{name}.json")).try_exists(),
+                        Ok(false)
+                    )
+                    && holds_only_artifacts(&path))
+                .then_some((name, path))
             })
             .collect();
         dirs.sort();
+        dirs
+    }
+
+    /// R6: only consider the directories we actually checked. Recheck
+    /// eligibility after repairing stores and before moving any artifacts.
+    fn repair_artifact_dirs(&mut self, references: &References, dirs: Vec<(String, PathBuf)>) {
+        if !references.incomplete.is_empty() {
+            return;
+        }
         let idle_before = SystemTime::now()
             .checked_sub(self.options.artifact_idle)
             .unwrap_or(SystemTime::UNIX_EPOCH);
         for (id, path) in dirs {
             if references.documents.contains(&id)
+                || !matches!(
+                    self.sessions_dir.join(format!("{id}.json")).try_exists(),
+                    Ok(false)
+                )
                 || self.options.skip_session.as_deref() == Some(id.as_str())
                 || !holds_only_artifacts(&path)
             {
