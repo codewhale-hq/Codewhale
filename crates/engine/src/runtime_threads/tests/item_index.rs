@@ -452,3 +452,93 @@ fn turn_owner_changes_survive_a_writer_that_never_opens_the_index() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn failed_turn_removal_keeps_the_live_index_entry() -> Result<()> {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone())?;
+    let turn = sample_turn("thr_keep", "trn_keep", RuntimeTurnStatus::Completed);
+    store.save_turn(&turn)?;
+    store.cache_turn_index()?;
+    let path = store.turn_path(&turn.id)?;
+    let backup = path.with_extension("backup");
+    std::fs::rename(&path, &backup)?;
+    std::fs::create_dir(&path)?;
+    assert!(store.remove_turn(&turn.id).is_err());
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(&backup, &path)?;
+    assert_eq!(store.turn_ids_for_thread(&turn.thread_id)?, [turn.id]);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn cache_snapshot_cannot_restore_a_previous_turn_owner() -> Result<()> {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone())?;
+    let mut turn = sample_turn("thr_old", "trn_changed", RuntimeTurnStatus::Completed);
+    store.save_turn(&turn)?;
+    store.cache_turn_index()?;
+    let path = store.turn_index_path().expect("cache");
+    let snapshot: PersistedTurnIndex = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let revision = store.turn_index.read().revision;
+    turn.thread_id = "thr_new".into();
+    let writer = store.clone();
+    std::thread::spawn(move || writer.save_turn(&turn))
+        .join()
+        .unwrap()?;
+    store.write_persisted_turn_index(revision, snapshot.by_turn)?;
+    assert!(!path.exists());
+    let reopened = RuntimeThreadStore::open(dir.clone())?;
+    assert_eq!(reopened.turn_ids_for_thread("thr_new")?, ["trn_changed"]);
+    assert!(reopened.turn_ids_for_thread("thr_old")?.is_empty());
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn first_turn_scan_reconciles_deletion_and_reuse_before_publication() -> Result<()> {
+    let dir = test_runtime_dir();
+    let store = RuntimeThreadStore::open(dir.clone())?;
+    let mut removed = sample_turn("thr_old", "trn_deleted", RuntimeTurnStatus::Completed);
+    let mut moved = sample_turn("thr_old", "trn_moved", RuntimeTurnStatus::Completed);
+    store.save_turn(&removed)?;
+    store.save_turn(&moved)?;
+    let seed = store.turn_index_seed.lock();
+    let mut by_turn = HashMap::new();
+    let mut entries = Vec::new();
+    for turn in [&removed, &moved] {
+        entries.push(TurnIndexEntry {
+            turn_id: turn.id.clone(),
+            created_at: turn.created_at,
+        });
+        by_turn.insert(
+            turn.id.clone(),
+            PersistedTurnIndexEntry {
+                thread_id: turn.thread_id.clone(),
+                created_at: turn.created_at,
+            },
+        );
+    }
+    let writer = store.clone();
+    std::thread::spawn(move || -> Result<()> {
+        removed.thread_id = "thr_transient".into();
+        writer.save_turn(&removed)?;
+        writer.remove_turn(&removed.id)?;
+        writer.remove_turn(&moved.id)?;
+        moved.thread_id = "thr_new".into();
+        writer.save_turn(&moved)
+    })
+    .join()
+    .unwrap()?;
+    store.publish_turn_scan(HashMap::from([("thr_old".into(), entries)]), by_turn, true);
+    drop(seed);
+    assert!(store.turn_ids_for_thread("thr_old")?.is_empty());
+    assert!(store.turn_ids_for_thread("thr_transient")?.is_empty());
+    assert_eq!(store.turn_ids_for_thread("thr_new")?, ["trn_moved"]);
+    store.cache_turn_index()?;
+    let reopened = RuntimeThreadStore::open(dir.clone())?;
+    assert_eq!(reopened.turn_ids_for_thread("thr_new")?, ["trn_moved"]);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
