@@ -361,6 +361,13 @@ pub fn read_confined_dir(
 }
 
 #[cfg(unix)]
+enum WriteSync {
+    FileAndParent,
+    File,
+    None,
+}
+
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct WorkspaceFile {
     directory: File,
@@ -541,12 +548,17 @@ impl WorkspaceFile {
     }
 
     pub fn publish_from_reader(&self, reader: &mut impl io::Read) -> io::Result<()> {
-        self.atomic_write_retained(reader, false, None, true)
+        self.atomic_write_retained(reader, false, None, WriteSync::FileAndParent)
             .map(drop)
     }
 
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
         self.atomic_write(bytes, true)
+    }
+
+    pub fn replace_without_sync(&self, bytes: &[u8]) -> io::Result<()> {
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), true, None, WriteSync::None)
+            .map(drop)
     }
 
     pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
@@ -555,15 +567,20 @@ impl WorkspaceFile {
                 &mut io::Cursor::new(bytes),
                 true,
                 None,
-                false,
+                WriteSync::File,
             )?;
         }
         self.sync_parent()
     }
 
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None, true)
-            .map(drop)
+        self.atomic_write_retained(
+            &mut io::Cursor::new(bytes),
+            replace,
+            None,
+            WriteSync::FileAndParent,
+        )
+        .map(drop)
     }
 
     pub fn publish_retained(&self, bytes: &[u8], executable: bool) -> io::Result<File> {
@@ -571,12 +588,17 @@ impl WorkspaceFile {
             &mut io::Cursor::new(bytes),
             false,
             Some(if executable { 0o755 } else { 0o644 }),
-            true,
+            WriteSync::FileAndParent,
         )
     }
 
     pub fn publish_private_retained(&self, bytes: &[u8]) -> io::Result<File> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), false, Some(0o600), true)
+        self.atomic_write_retained(
+            &mut io::Cursor::new(bytes),
+            false,
+            Some(0o600),
+            WriteSync::FileAndParent,
+        )
     }
 
     fn atomic_write_retained(
@@ -584,7 +606,7 @@ impl WorkspaceFile {
         reader: &mut impl io::Read,
         replace: bool,
         mode: Option<u32>,
-        sync_parent: bool,
+        sync: WriteSync,
     ) -> io::Result<File> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let temporary =
@@ -628,9 +650,11 @@ impl WorkspaceFile {
                 }
             }
             io::copy(reader, &mut file)?;
-            #[cfg(feature = "test-support")]
-            TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
-            file.sync_all()?;
+            if !matches!(sync, WriteSync::None) {
+                #[cfg(feature = "test-support")]
+                TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
+                file.sync_all()?;
+            }
             if !replace
                 && rename_exclusive(
                     self.directory.as_raw_fd(),
@@ -675,7 +699,7 @@ impl WorkspaceFile {
             }
         }
         result?;
-        if sync_parent {
+        if matches!(sync, WriteSync::FileAndParent) {
             self.sync_parent()?;
         }
         Ok(file)

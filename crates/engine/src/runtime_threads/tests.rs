@@ -2705,21 +2705,13 @@ fn runtime_event_process_child_helper() {
     let Ok(role) = std::env::var(EVENT_PROCESS_ROLE_ENV) else {
         return;
     };
-    let root = PathBuf::from(
-        std::env::var_os(EVENT_PROCESS_ROOT_ENV).expect("event child needs a store root"),
-    );
+    let path = |key: &str| PathBuf::from(std::env::var_os(key).expect("event child path"));
+    let root = path(EVENT_PROCESS_ROOT_ENV);
     let thread_id = std::env::var(EVENT_PROCESS_THREAD_ENV).expect("event child needs a thread id");
-    let signal = PathBuf::from(
-        std::env::var_os(EVENT_PROCESS_SIGNAL_ENV).expect("event child needs a signal path"),
-    );
+    let signal = path(EVENT_PROCESS_SIGNAL_ENV);
     if role == "manager-racer" {
-        let start = PathBuf::from(
-            std::env::var_os(EVENT_PROCESS_START_ENV).expect("manager racer needs a start barrier"),
-        );
-        let release = PathBuf::from(
-            std::env::var_os(EVENT_PROCESS_RELEASE_ENV)
-                .expect("manager racer needs a release barrier"),
-        );
+        let start = path(EVENT_PROCESS_START_ENV);
+        let release = path(EVENT_PROCESS_RELEASE_ENV);
         std::fs::write(&signal, b"ready").expect("announce manager racer readiness");
         wait_for_runtime_event_test_file(&start, "manager racer start barrier");
         match test_manager(root) {
@@ -2779,6 +2771,10 @@ fn runtime_event_process_child_helper() {
                     )
                     .expect("append cross-process Runtime event");
             }
+        }
+        #[cfg(unix)]
+        "reserved" | "flushed" | "delete-race" => {
+            streaming::child(&store, &thread_id, &signal, &role).unwrap()
         }
         "holder" => {
             store
@@ -23023,7 +23019,7 @@ mod session_role;
 mod setup_offers;
 mod steer_images;
 mod stream_ownership;
-mod streaming;
+pub(super) mod streaming;
 mod task_ownership;
 mod thread_list;
 mod workspace_mcp;

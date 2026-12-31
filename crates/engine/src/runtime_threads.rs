@@ -120,6 +120,8 @@ fn runtime_usage_partition_id(parent: &str, source_id: &str) -> Result<String> {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EventAppendTestFault {
+    #[cfg(test)]
+    DirectorySync,
     AfterFlush,
     AfterSync,
 }
@@ -1787,6 +1789,7 @@ pub struct RuntimeThreadStore {
     job_operations_dir: PathBuf,
     owner_id: String,
     state_path: PathBuf,
+    sequence: Arc<event_sequence::EventSequence>,
     event_lock_path: PathBuf,
     /// Serializes load-modify-save operations on thread records. The guard is
     /// synchronous and must never cross an `.await`; JSON records are small,
@@ -2014,6 +2017,7 @@ impl RuntimeThreadStore {
             job_operations_dir,
             owner_id,
             state_path,
+            sequence: Arc::default(),
             event_lock_path,
             thread_mutation: Arc::new(parking_lot::Mutex::new(())),
             turn_mutation: Arc::new(parking_lot::ReentrantMutex::new(())),
@@ -2034,15 +2038,8 @@ impl RuntimeThreadStore {
             #[cfg(any(test, feature = "test-support"))]
             turn_record_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
-        store.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
-            repair_torn_event_log_tails(&store.events_dir)?;
-            if store.state_path.exists() {
-                load_runtime_store_state(&store.state_path)?;
-            } else {
-                write_json_atomic(&store.state_path, &RuntimeStoreState::default())?;
-            }
-            Ok(())
-        })?;
+        store
+            .with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || store.recover_sequence())?;
         store.recover_incomplete_turn_operations()?;
         store.recover_claimed_agent_mail()?;
         Ok(store)
@@ -2079,6 +2076,7 @@ impl RuntimeThreadStore {
             job_operations_dir: root.join("job-operations"),
             owner_id: String::new(),
             state_path: root.join("state.json"),
+            sequence: Arc::default(),
             event_lock_path: root.join(EVENT_TRANSACTION_LOCK_FILE),
             thread_mutation: Arc::new(parking_lot::Mutex::new(())),
             turn_mutation: Arc::new(parking_lot::ReentrantMutex::new(())),
@@ -4821,6 +4819,7 @@ impl RuntimeThreadStore {
         #[cfg(any(test, feature = "test-support"))]
         let thread_id = records[0].thread_id.clone();
         let mut state = load_runtime_store_state(&self.state_path)?;
+        let first = state.next_seq;
         let mut lines = Vec::new();
         for record in records {
             record.seq = state.next_seq;
@@ -4831,7 +4830,9 @@ impl RuntimeThreadStore {
             serde_json::to_writer(&mut lines, record)?;
             lines.push(b'\n');
         }
-        write_in_synced_dir(&self.state_path, &state)?;
+        self.persist_reservation(&state, first)?;
+        #[cfg(all(test, unix))]
+        tests::streaming::pause_writer("reserved");
         let mut file = open_runtime_store_file(path, "event append", |options| {
             options.create(true).append(true);
         })?;
@@ -4844,8 +4845,18 @@ impl RuntimeThreadStore {
             .with_context(|| format!("Failed to inspect {}", path.display()))?
             .len();
         let append_result = (|| -> std::io::Result<()> {
+            #[cfg(unix)]
+            if original_len == 0 {
+                #[cfg(test)]
+                if take_test_event_append_fault(&thread_id, EventAppendTestFault::DirectorySync) {
+                    return Err(io::Error::other("injected events directory sync failure"));
+                }
+                record_io::sync_parent(path).map_err(io::Error::other)?;
+            }
             file.write_all(&lines)?;
             file.flush()?;
+            #[cfg(all(test, unix))]
+            tests::streaming::pause_writer("flushed");
             #[cfg(any(test, feature = "test-support"))]
             if take_test_event_append_fault(&thread_id, EventAppendTestFault::AfterFlush) {
                 return Err(std::io::Error::other(
@@ -4866,6 +4877,11 @@ impl RuntimeThreadStore {
         if let Err(append_error) = append_result {
             drop(file);
             let rollback_result = rollback_failed_event_append_handle(&rollback_file, original_len);
+            if rollback_result.is_err()
+                && let Err(error) = self.confirm_state(&state)
+            {
+                tracing::warn!(%error, "Failed to confirm sequence after uncertain event rollback");
+            }
             let error = match rollback_result {
                 Ok(()) => RuntimeEventAppendError {
                     disposition: EventAppendFailureDisposition::RolledBack,
@@ -4880,6 +4896,7 @@ impl RuntimeThreadStore {
             };
             return Err(anyhow!(error));
         }
+        self.mark_logged(state.next_seq - 1);
         Ok(())
     }
 
@@ -5266,11 +5283,7 @@ impl RuntimeThreadStore {
     pub async fn current_seq(&self) -> Result<u64> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
-            store.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
-                Ok(load_runtime_store_state(&store.state_path)?
-                    .next_seq
-                    .saturating_sub(1))
-            })
+            store.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || store.event_cursor())
         })
         .await
         .context("Runtime event cursor worker failed")?
@@ -6974,31 +6987,6 @@ fn read_complete_event_bytes(
 /// the newline, the append did not commit. A newline-terminated bad record is
 /// not crash debris we can identify safely, so normal replay keeps rejecting
 /// it instead of silently discarding durable data.
-fn repair_torn_event_log_tails(events_dir: &Path) -> Result<()> {
-    let events_dir = checked_existing_runtime_store_dir(events_dir)?;
-    for entry in fs::read_dir(&events_dir)
-        .with_context(|| format!("Failed to read {}", events_dir.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if path
-            .extension()
-            .is_none_or(|extension| extension != "jsonl")
-        {
-            continue;
-        }
-        if !entry
-            .file_type()
-            .with_context(|| format!("Failed to inspect {}", path.display()))?
-            .is_file()
-        {
-            continue;
-        }
-        repair_torn_event_log_tail(&path)?;
-    }
-    Ok(())
-}
-
 fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
     if !path.exists() {
         return Ok(());
@@ -7021,6 +7009,10 @@ fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
         return Ok(());
     }
 
+    truncate_torn_tail(&mut file, path, len).map(drop)
+}
+
+fn truncate_torn_tail(file: &mut File, path: &Path, len: u64) -> Result<u64> {
     let mut search_end = len;
     let mut truncate_at = 0_u64;
     let mut buffer = [0_u8; 8 * 1024];
@@ -7050,19 +7042,12 @@ fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
         removed_bytes = len.saturating_sub(truncate_at),
         "Recovered an unterminated Runtime event-log tail"
     );
-    Ok(())
+    Ok(truncate_at)
 }
 
 fn read_store_file(path: &Path) -> Result<String> {
     reject_symlinked_store_file(path)?;
     fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))
-}
-
-fn load_runtime_store_state(path: &Path) -> Result<RuntimeStoreState> {
-    let file = open_runtime_store_file(path, "Runtime store state", |options| {
-        options.read(true);
-    })?;
-    serde_json::from_reader(file).with_context(|| format!("Failed to parse {}", path.display()))
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<()> {
@@ -7075,6 +7060,8 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
 }
 
 mod agent_mail_store;
+mod event_sequence;
+use event_sequence::load_runtime_store_state;
 pub mod job_operations;
 pub mod manager;
 mod pull_request;
