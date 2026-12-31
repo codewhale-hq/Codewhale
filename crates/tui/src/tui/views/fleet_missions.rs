@@ -940,13 +940,15 @@ impl ModalView for FleetMissionsView {
             return history.handle_mouse(mouse);
         }
         let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && let Some(tab) = self
-                .tab_hitboxes
-                .borrow()
-                .iter()
-                .find_map(|(rect, tab)| rect.contains(position).then_some(*tab))
-        {
+        let clicked_tab = (mouse.kind == MouseEventKind::Down(MouseButton::Left))
+            .then(|| {
+                self.tab_hitboxes
+                    .borrow()
+                    .iter()
+                    .find_map(|(rect, tab)| rect.contains(position).then_some(*tab))
+            })
+            .flatten();
+        if let Some(tab) = clicked_tab {
             if tab != self.tab {
                 self.change_tab(tab);
                 return ViewAction::Redraw;

@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Local};
+use chrono::DateTime;
+#[cfg(test)]
+use chrono::Local;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
@@ -28,6 +30,7 @@ use codewhale_engine::session_manager::{
 use codewhale_engine::session_manager::{SavedSession, extract_user_prompt, strip_thinking_tags};
 use codewhale_engine::session_projection::{MAX_PROJECTED_SESSIONS, SessionQuery, SessionSortMode};
 use codewhale_localization::{Locale, MessageId, tr};
+#[cfg(test)]
 use codewhale_models::Role;
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
@@ -1916,6 +1919,7 @@ fn build_preview_lines(session: &SavedSession, locale: Locale) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
 fn message_text_for_history(message: &codewhale_models::Message, locale: Locale) -> String {
     let mut text = String::new();
     for block in &message.content {

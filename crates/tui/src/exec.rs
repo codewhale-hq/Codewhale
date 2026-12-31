@@ -19,8 +19,8 @@ use crate::{
     install_configured_system_skills, load_config_from_cli, load_exec_resume_session,
     merge_user_workspace_config, normalize_cli_reasoning_effort, normalize_exec_tool_names,
     parse_sandbox_policy, policy_current_registry, resolve_exec_allowed_tools, resolve_exec_model,
-    resolve_exec_prompt, resolve_exec_resume_route, resolve_exec_resume_session_id,
-    should_force_configured_exec_route, spawn_parent_death_watch, tui,
+    resolve_exec_resume_route, resolve_exec_resume_session_id, should_force_configured_exec_route,
+    spawn_parent_death_watch, tui,
 };
 
 pub(crate) fn exec_receipt_mode(args: &ExecArgs) -> &'static str {
