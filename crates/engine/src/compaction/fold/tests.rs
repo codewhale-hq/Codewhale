@@ -368,9 +368,11 @@ fn long_open_turn_has_no_gap_between_the_increment_and_verbatim_workspace() {
     assert!(plan.increment.len() > 1);
     assert_eq!(plan.workspace.first(), history.first());
     assert_eq!(plan.workspace.last(), history.last());
-    for pair in history[1..].chunks_exact(2) {
-        let consumed = plan.increment.windows(2).any(|w| w == pair);
-        let retained = plan.workspace.windows(2).any(|w| w == pair);
+    let (pairs, remainder) = history[1..].as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for pair in pairs {
+        let consumed = plan.increment.array_windows::<2>().any(|w| w == pair);
+        let retained = plan.workspace.array_windows::<2>().any(|w| w == pair);
         assert_ne!(consumed, retained);
     }
 }
