@@ -828,19 +828,18 @@ pub fn evaluate_fleet_stall(
             continue;
         }
         let agent_key = member.agent_id.as_deref().map(normalize_member_key);
-        let has_unread_mention = board.posts.iter().any(|p| {
+        if let Some(post) = board.posts.iter().find(|p| {
             board.is_unread(key, p.seq)
                 && p.kind != FleetBoardPostKind::Stall
                 && p.mentions_member(key, agent_key.as_deref())
-        });
-        if has_unread_mention {
+        }) {
             if cooldown_active(&member.name) {
                 return None;
             }
             return Some(FleetStallNudge {
                 target: member.name.clone(),
                 head_seq,
-                reason: "unread @mention while waiting".to_string(),
+                reason: format!("unread #{} — mention while waiting", post.seq),
             });
         }
     }
@@ -849,8 +848,8 @@ pub fn evaluate_fleet_stall(
         .members
         .get("coordinator")
         .map_or(0, |m| m.last_post_seq);
-    if worker_updates()
-        .any(|post| post.seq > coord_post_seq && board.is_unread("coordinator", post.seq))
+    if let Some(post) = worker_updates()
+        .find(|post| post.seq > coord_post_seq && board.is_unread("coordinator", post.seq))
     {
         if cooldown_active("coordinator") {
             return None;
@@ -858,7 +857,7 @@ pub fn evaluate_fleet_stall(
         return Some(FleetStallNudge {
             target: "coordinator".to_string(),
             head_seq,
-            reason: "unread worker updates while idle".to_string(),
+            reason: format!("unread #{} — worker update while idle", post.seq),
         });
     }
     None
@@ -949,10 +948,10 @@ mod tests {
         );
         assert_eq!(board.members["scout"].last_read_seq, 2);
         let later = own.created_at_ms + STALL_GRACE_MS + 1;
-        assert_eq!(
-            evaluate_fleet_stall(&board, false, later).unwrap().target,
-            "Scout"
-        );
+        let nudge = evaluate_fleet_stall(&board, false, later).unwrap();
+        assert_eq!(nudge.target, "Scout");
+        assert_eq!(nudge.head_seq, own.seq);
+        assert_eq!(nudge.reason, "unread #1 — mention while waiting");
         assert_eq!(board.read_matching("Scout", 0, None, true, 1), [first]);
         assert_eq!(board.members["scout"].last_read_seq, 2);
         assert!(board.unread_before_cursor.is_empty());
@@ -996,12 +995,10 @@ mod tests {
         let posts = board.read_matching("coordinator", 0, None, true, 10);
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].seq, 2);
-        assert_eq!(
-            evaluate_fleet_stall(&board, false, u64::MAX)
-                .unwrap()
-                .target,
-            "coordinator"
-        );
+        let nudge = evaluate_fleet_stall(&board, false, u64::MAX).unwrap();
+        assert_eq!(nudge.target, "coordinator");
+        assert_eq!(nudge.head_seq, 2);
+        assert_eq!(nudge.reason, "unread #1 — worker update while idle");
         for _ in 0..MAX_BOARD_POSTS {
             board.append_post(
                 "user".into(),

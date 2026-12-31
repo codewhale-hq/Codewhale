@@ -831,10 +831,7 @@ impl SubAgentManager {
         if let Some(board) = self.fleet_boards.get_mut(session) {
             board.last_stall_nudge = Some((nudge.head_seq, nudge.target.clone(), now_ms));
         }
-        let body = format!(
-            "@{} [stall] unread #{} — {}",
-            nudge.target, nudge.head_seq, nudge.reason
-        );
+        let body = format!("@{} [stall] {}", nudge.target, nudge.reason);
         let post = self.fleet_board_post(
             session,
             "monitor".to_string(),
