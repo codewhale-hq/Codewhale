@@ -651,12 +651,12 @@ impl TranscriptViewCache {
         }
         debug_assert_eq!(self.per_cell.len(), total_cells);
         debug_assert_eq!(self.seen_revisions.len(), total_cells);
-        for idx in 0..total_cells {
+        for (idx, cell) in self.per_cell.iter_mut().enumerate() {
             let after_hidden = original_index_map
                 .and_then(|map| map.get(idx.checked_sub(1)?).zip(map.get(idx)))
                 .is_some_and(|(before, here)| before + 1 < *here);
-            if self.per_cell[idx].after_hidden != after_hidden {
-                self.per_cell[idx].after_hidden = after_hidden;
+            if cell.after_hidden != after_hidden {
+                cell.after_hidden = after_hidden;
                 any_dirty = true;
                 first_dirty = Some(first_dirty.map_or(idx, |current| current.min(idx)));
                 streaming_tail_update = None;

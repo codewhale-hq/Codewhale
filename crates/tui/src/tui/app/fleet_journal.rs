@@ -65,13 +65,13 @@ fn append(session: &str, post: &FleetBoardPost, limit: u64) -> io::Result<()> {
     }
     let mut writer = file.open_update(true, true)?;
     let size = writer.metadata()?.len();
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if size > 0 && size <= limit - length {
         writer.seek(SeekFrom::End(-1))?;
         writer.read_exact(&mut last)?;
     }
-    if size <= limit - length && (last == [b'\n'] || size < limit - length) {
-        if last != [b'\n'] {
+    if size <= limit - length && (last == *b"\n" || size < limit - length) {
+        if last != *b"\n" {
             line.insert(0, b'\n');
         }
         return writer.write_all(&line);

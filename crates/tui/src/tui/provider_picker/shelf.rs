@@ -153,7 +153,7 @@ impl ProviderPickerView {
             None => return,
         };
         window.choices(SetupChoices {
-            label: label.into(),
+            label,
             options: vec![SetupOption {
                 id: 0,
                 name,
