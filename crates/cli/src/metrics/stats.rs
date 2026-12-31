@@ -196,6 +196,7 @@ struct TurnScope {
 
 #[derive(Default, Serialize)]
 struct ToolObservation {
+    call_signature: Option<String>,
     name: String,
     outcome: Option<bool>,
     history_estimate: Option<u64>,
@@ -727,7 +728,28 @@ impl<'a> Collector<'a> {
             return Ok(());
         };
         let key = usage_source_fingerprint(execution);
+        if let Some(signature) = &row.call_signature
+            && self
+                .tools
+                .get(&key)
+                .is_some_and(|old| old.call_signature.is_none())
+            && !self.retain(signature)?
+        {
+            return Ok(());
+        }
         if let Some(old) = self.tools.get_mut(&key) {
+            if let Some(signature) = row.call_signature {
+                if old
+                    .call_signature
+                    .as_ref()
+                    .is_some_and(|previous| previous != &signature)
+                {
+                    old.identity_conflicted = true;
+                    self.report.coverage.gap("tool_execution_identity_conflict");
+                } else {
+                    old.call_signature = Some(signature);
+                }
+            }
             if old.name == "unknown" && row.name != "unknown" {
                 old.name = row.name.clone();
             } else if row.name != "unknown" && old.name != row.name {
@@ -1160,6 +1182,7 @@ impl<'a> Collector<'a> {
                                 Some(execution),
                                 ToolObservation {
                                     name: name.clone(),
+                                    call_signature: transcript.call(execution, block)?,
                                     ..Default::default()
                                 },
                             )?;
@@ -1167,11 +1190,9 @@ impl<'a> Collector<'a> {
                                 break;
                             }
                         }
-                        if include {
-                            transcript.call(execution, block)?;
-                        }
                         transcript.names.insert(execution.to_string(), name);
                     } else if include {
+                        transcript.call("", block)?;
                         checked_sum(&mut self.report.unattributed_tool_receipts, 1)?;
                     }
                 }

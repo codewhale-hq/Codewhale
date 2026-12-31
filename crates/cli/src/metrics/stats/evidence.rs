@@ -197,21 +197,25 @@ impl Transcript {
         }
     }
 
-    pub(super) fn call(&mut self, execution: &str, block: &Value) -> Result<()> {
+    pub(super) fn call(&mut self, execution: &str, block: &Value) -> Result<Option<String>> {
         let Some((name, input)) = block
             .get("name")
             .and_then(Value::as_str)
             .zip(block.get("input"))
         else {
-            return Ok(());
+            return Ok(None);
         };
-        if execution.trim().is_empty() || name.trim().is_empty() || input.is_null() {
-            return Ok(());
+        if name.trim().is_empty() || input.is_null() {
+            return Ok(None);
         }
         let signature = sha256_hex(serde_json::to_vec(&(name, input))?);
         let prior = self.failures.remove(&signature);
-        self.calls.insert(execution.to_string(), (signature, prior));
-        Ok(())
+        if execution.trim().is_empty() {
+            return Ok(None);
+        }
+        self.calls
+            .insert(execution.to_string(), (signature.clone(), prior));
+        Ok(Some(signature))
     }
 
     pub(super) fn result(

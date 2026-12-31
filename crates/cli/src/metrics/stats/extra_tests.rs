@@ -755,3 +755,34 @@ fn exact_retries_require_same_turn_arguments_and_judged_outcomes() {
         None
     );
 }
+
+#[test]
+fn exact_recovery_skips_unlinked_attempts_and_conflicting_copies() {
+    let args = MetricsArgs::default();
+    let root = Path::new("workspace");
+    let call = |id: Option<&str>, path| json!({"role":"assistant","content":[{"type":"tool_use","name":"read","execution_id":id,"input":{"path":path}}]});
+    let result = |id, error| json!({"role":"user","content":[{"type":"tool_result","execution_id":id,"is_error":error,"content":"result"}]});
+    for unlinked in [true, false] {
+        let mut collector = Collector::new(&args);
+        let mut messages = vec![call(Some("a"), "x"), result("a", true)];
+        if unlinked {
+            messages.push(call(None, "x"));
+        }
+        messages.extend([call(Some("c"), "x"), result("c", false)]);
+        collector
+            .session_tools(&json!({"messages": messages}), root)
+            .unwrap();
+        if !unlinked {
+            collector
+                .session_tools(
+                    &json!({"messages":[call(Some("c"),"y"),result("c",false)]}),
+                    root,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            collector.finish().unwrap().tools["read"].exact_error_signature_retry_samples,
+            0
+        );
+    }
+}
