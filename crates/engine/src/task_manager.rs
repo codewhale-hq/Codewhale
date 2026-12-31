@@ -1186,11 +1186,8 @@ pub(crate) fn ensure_execution_owner_dead(root: &Path, scope: &str, task_id: &st
             root.display()
         );
     }
-    let task = read_bound_task_file(
-        &root.join("tasks").join(format!("{task_id}.json")),
-        task_id,
-    )
-    .context("its owner cannot be determined")?;
+    let task = read_bound_task_file(&root.join("tasks").join(format!("{task_id}.json")), task_id)
+        .context("its owner cannot be determined")?;
     if let Some(task) = task.filter(|task| task.status == TaskStatus::Running) {
         let bound = task.execution_scope.as_deref() == Some(scope)
             && task
@@ -1209,9 +1206,7 @@ pub(crate) fn ensure_execution_owner_dead(root: &Path, scope: &str, task_id: &st
 pub(crate) fn record_dead_test_owner(root: &Path, scope: &str) -> Result<String> {
     let generation = Uuid::new_v4().simple().to_string();
     let path = execution_lease_path(root, scope, &generation)?;
-    drop(
-        RuntimeProcessOwnerLock::try_acquire_file(&path, true)?.context("dead owner fixture")?,
-    );
+    drop(RuntimeProcessOwnerLock::try_acquire_file(&path, true)?.context("dead owner fixture")?);
     Ok(generation)
 }
 

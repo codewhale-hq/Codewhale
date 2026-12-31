@@ -863,7 +863,7 @@ impl App {
             history_revisions: Vec::new(),
             tool_run_cache: ToolRunCache::default(),
             next_history_revision: 1,
-            api_messages: Arc::new(Vec::new()),
+            api_messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(Vec::new()),
             api_message_stamps: Vec::new(),
             window_reroot_cause: None,
             session_journal: codewhale_runtime::session_tree::SessionJournal::new(),

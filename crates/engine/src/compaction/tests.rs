@@ -698,7 +698,14 @@ async fn decoded_summary_usage_survives_a_stalled_settlement() {
     let mut usage = Usage::default();
     let mut retries = 0;
     {
-        let pass = create_summary(&client, &[], None, &prepared, &mut retries, &mut usage);
+        let pass = create_summary(
+            &client,
+            &[] as &[codewhale_models::Message],
+            None,
+            &prepared,
+            &mut retries,
+            &mut usage,
+        );
         tokio::pin!(pass);
         tokio::select! {
             biased;

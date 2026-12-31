@@ -7751,7 +7751,11 @@ impl RuntimeThreadManager {
         let turn_id = turn.id.clone();
         let turn_created_at = turn.created_at;
         let already_emitted = tokio::task::spawn_blocking(move || {
-            store.contains_turn_completed(&thread_id, &turn_id, turn_created_at)
+            store.contains_turn_completed(
+                &thread_id,
+                &turn_id,
+                (!recovered).then_some(turn_created_at),
+            )
         })
         .await
         .context("Runtime turn-completion dedupe scan failed")??;
@@ -8960,7 +8964,9 @@ impl RuntimeThreadManager {
                     last_progress_at,
                 });
             }
-            store.forget_thread_progress(&out.iter().map(|thread| thread.thread_id.clone()).collect());
+            store.forget_thread_progress(
+                &out.iter().map(|thread| thread.thread_id.clone()).collect(),
+            );
             Ok(out)
         })
         .await

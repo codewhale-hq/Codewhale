@@ -107,7 +107,7 @@ impl Seam {
                 "fixture-model".into(),
                 std::env::temp_dir(),
                 None,
-                Arc::new(messages),
+                messages,
             ))
             .with_origin_turn_id("attach-turn")
     }
@@ -989,7 +989,7 @@ async fn a_real_node_host_enforces_attachments_registration_and_projects_image_r
             "fixture-model".into(),
             fixture.workspace().to_path_buf(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ))
         .with_origin_turn_id("real-host-turn");
     context.execution.nested_call_gate = Some(gate.for_extension(

@@ -1041,10 +1041,8 @@ pub use codewhale_protocol::display::display_path_with_home;
 /// Estimate the total character count across message content blocks.
 #[must_use]
 pub fn estimate_message_chars(messages: &[impl AsRef<Message>]) -> usize {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let mut total = 0;
-    for msg in messages {
+    for msg in messages.iter().map(AsRef::as_ref) {
         for block in &msg.content {
             match block {
                 ContentBlock::Text { text, .. } => total += text.len(),

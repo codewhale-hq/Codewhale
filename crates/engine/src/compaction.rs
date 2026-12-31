@@ -566,7 +566,11 @@ pub use codewhale_core::token_estimate::{
 impl PreparedCompactionEnvelope {
     fn retained_recent_tokens(&self, system: Option<&SystemPrompt>) -> usize {
         let fixed = calibrate_token_estimate(
-            estimate_request_input_tokens(&[], system, self.tools.as_deref()),
+            estimate_request_input_tokens(
+                &[] as &[codewhale_models::Message],
+                system,
+                self.tools.as_deref(),
+            ),
             self.input_token_ratio,
         );
         let budget = self
@@ -590,8 +594,6 @@ fn estimate_retained_floor_conservative(
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
 ) -> usize {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let config = &prepared.config;
     let retained = last_round::replacement_messages(
         messages,
@@ -616,7 +618,7 @@ fn estimate_retained_floor_conservative(
         .saturating_add(framing)
         .saturating_add(summary_scaffolding_tokens)
         .saturating_add(estimate_request_input_tokens(
-            &[],
+            &[] as &[codewhale_models::Message],
             None,
             prepared.tools.as_deref(),
         ));
@@ -633,8 +635,6 @@ pub fn compaction_pressure_reached(
     system_prompt: Option<&SystemPrompt>,
     config: &CompactionConfig,
 ) -> bool {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     compaction_pressure_reached_with_billed(messages, system_prompt, config, None)
 }
 
@@ -653,8 +653,6 @@ pub fn compaction_pressure_reached_with_billed(
     config: &CompactionConfig,
     billed_input_tokens: Option<u64>,
 ) -> bool {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     if !config.enabled {
         return false;
     }
@@ -741,8 +739,6 @@ pub(crate) fn compaction_decision_with_todos(
     billed_input_tokens: Option<u64>,
     todos: &str,
 ) -> CompactionDecision {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let config = &prepared.config;
     if !config.enabled {
         return CompactionDecision::NotNeeded;
@@ -831,8 +827,6 @@ pub(crate) fn compaction_decision_with_todos(
 /// before the same failure (experience mark 2).
 #[must_use]
 pub fn has_compactable_history(messages: &[impl AsRef<Message>]) -> bool {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     messages.len() >= MIN_SUMMARIZE_MESSAGES
         || !plan_tool_result_prunes(messages, KEEP_RECENT_MESSAGES).is_empty()
 }
@@ -1009,7 +1003,10 @@ impl PlannedPrune {
 /// replace. The most recent `protected_window` messages stay untouched; older
 /// duplicate results keep the freshest full body; non-duplicates are replaced
 /// only when they exceed the summary snippet size.
-fn plan_tool_result_prunes(messages: &[impl AsRef<Message>], protected_window: usize) -> Vec<PlannedPrune> {
+fn plan_tool_result_prunes(
+    messages: &[impl AsRef<Message>],
+    protected_window: usize,
+) -> Vec<PlannedPrune> {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let cutoff = messages.len().saturating_sub(protected_window);
@@ -1254,8 +1251,6 @@ pub async fn compact_messages_safe(
     prepared: &PreparedCompactionEnvelope,
     invocation_usage: &mut Usage,
 ) -> Result<CompactionResult> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     compact_messages_with_todos(
         client,
         messages,
@@ -1282,7 +1277,12 @@ pub(crate) async fn compact_messages_with_todos(
     // handoff is saved separately before replacement is returned to the engine.
     let checkpoint_id = uuid::Uuid::new_v4().to_string();
     if let Some(session_id) = prepared.session_id.clone() {
-        checkpoint::write_history(session_id, checkpoint_id.clone(), messages.to_vec()).await?;
+        checkpoint::write_history(
+            session_id,
+            checkpoint_id.clone(),
+            messages.iter().copied().cloned().collect::<Vec<_>>(),
+        )
+        .await?;
         progress::mark();
     }
 
@@ -1297,11 +1297,15 @@ pub(crate) async fn compact_messages_with_todos(
             prepared.input_token_ratio,
         )
     };
-    let was_over_threshold = estimate(messages) >= config.token_threshold;
+    let original_tokens = calibrate_token_estimate(
+        estimate_request_input_tokens(messages, system_prompt, prepared.tools.as_deref()),
+        prepared.input_token_ratio,
+    );
+    let was_over_threshold = original_tokens >= config.token_threshold;
     // Leave room for useful work after a local prune. Clearing the trigger
     // by a few tokens caused another prefix rewrite on the next tool result.
     let prune_target = config.token_threshold.saturating_mul(4) / 5;
-    let mut pruned_messages = messages.to_vec();
+    let mut pruned_messages = messages.iter().copied().cloned().collect::<Vec<_>>();
     let mut now_under_threshold = false;
     let mut next_stop_check_bytes = 0usize;
     let pruned_bytes = prune_tool_results_until(
@@ -1375,7 +1379,7 @@ pub(crate) async fn compact_messages_with_todos(
     .await?;
     let kept = sanitize_retained_messages(msgs);
     last_round::validate_retained_coverage(messages, &kept, recent_tokens)?;
-    if config.enabled && was_over_threshold && estimate(&kept) >= estimate(messages) {
+    if config.enabled && was_over_threshold && estimate(&kept) >= original_tokens {
         anyhow::bail!(
             "Making room did not shrink the context; the original conversation was preserved."
         );
@@ -1479,7 +1483,7 @@ fn retain_user_messages(
                 _ => 0,
             })
             .sum();
-        let mut retained = msg.clone();
+        let mut retained = (*msg).clone();
         if tokens <= remaining {
             // Keep the text and images; never a result block whose call was
             // summarized away with the region around it (#6119).
@@ -1596,7 +1600,7 @@ async fn compact_messages_with_metadata(
                 ))
             })
             .sum();
-        let mut capped_messages = messages.to_vec();
+        let mut capped_messages = messages.iter().copied().cloned().collect::<Vec<_>>();
         let window = codewhale_models::image_window::cap_request_images(&mut capped_messages, cap);
         let summary_messages = selected_indices
             .into_iter()
@@ -1845,7 +1849,7 @@ async fn create_summary(
     let tools = prepared.tools.as_deref();
     let reasoning_effort = prepared.reasoning_effort.as_deref();
     let notice_sink = prepared.notice_sink.as_deref();
-    let mut request_messages = messages.to_vec();
+    let mut request_messages = messages.iter().copied().cloned().collect::<Vec<_>>();
     request_messages.push(Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -5079,7 +5083,11 @@ mod tests {
         };
         assert!(compaction_pressure_reached(&messages, None, &config));
         let system = SystemPrompt::Text(text.clone());
-        assert!(compaction_pressure_reached(&[], Some(&system), &config));
+        assert!(compaction_pressure_reached(
+            &[] as &[codewhale_models::Message],
+            Some(&system),
+            &config
+        ));
 
         let json = json!({"input": text});
         let call = tool_use("read", "File", json.clone());

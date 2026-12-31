@@ -19,7 +19,7 @@ impl App {
             expected: None,
             control: self.session_sync_control(),
             session_id: self.current_session_id.clone(),
-            messages: self.api_messages.as_ref().clone(),
+            messages: self.api_messages.to_messages(),
             system_prompt: self.system_prompt.clone(),
             system_prompt_override: false,
             model: self.model.clone(),
@@ -35,7 +35,7 @@ impl App {
     ) -> codewhale_command_contract::facets::SessionSyncPayload {
         codewhale_command_contract::facets::SessionSyncPayload {
             session_id: self.current_session_id.clone(),
-            messages: self.api_messages.as_ref().clone(),
+            messages: self.api_messages.to_messages(),
             system_prompt: self.system_prompt.clone(),
             model: self.model.clone(),
             workspace: self.workspace.clone(),

@@ -321,7 +321,9 @@ impl SessionCheckpointRequest {
         })
     }
 
-    pub fn prefix_hash(messages: &[Message]) -> Result<String, String> {
+    pub fn prefix_hash(
+        messages: &[impl AsRef<Message> + serde::Serialize],
+    ) -> Result<String, String> {
         serde_json::to_vec(messages)
             .map(|bytes| {
                 Sha256::digest(bytes)
@@ -336,7 +338,7 @@ impl SessionCheckpointRequest {
         &self,
         session_id: &str,
         workspace: &Path,
-        messages: &[Message],
+        messages: &[impl AsRef<Message> + serde::Serialize],
     ) -> Result<(), String> {
         if self.is_stale() {
             return Err("session checkpoint was withdrawn".into());

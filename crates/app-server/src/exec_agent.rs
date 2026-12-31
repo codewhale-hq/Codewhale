@@ -19,8 +19,10 @@ use codewhale_engine::session_manager;
 use codewhale_engine::session_manager::SessionManager;
 use codewhale_engine::session_manager::truncate_id;
 use codewhale_engine::session_roles::SessionRole;
+#[cfg(test)]
 use codewhale_models::ContentBlock;
 use codewhale_models::Message;
+#[cfg(test)]
 use codewhale_models::Role;
 use codewhale_models::SystemPrompt;
 use codewhale_runtime::config::Config;
@@ -1116,7 +1118,7 @@ pub async fn run_exec_agent(
     let mut active_turn_id = None;
     let mut provider_request_receipts = Vec::new();
     let mut latest_session_id = loaded_session_id;
-    let mut latest_messages: Arc<Vec<Message>> = Arc::new(Vec::new());
+    let mut latest_messages = codewhale_runtime::prompt_zones::AppendLog::new();
     let mut latest_source: Option<codewhale_engine::core::ops::SessionSnapshotSource> = None;
     let mut latest_system_prompt: Option<SystemPrompt> = None;
     let mut latest_model = effective_model.clone();
@@ -1580,7 +1582,7 @@ pub async fn run_exec_agent(
                                 && snapshot.session_id == exec_session_id
                                 && snapshot.workspace == exec_session_workspace
                                 && latest_source.as_ref() == terminal_source.as_ref()
-                                && snapshot.messages.as_slice() == latest_messages.as_slice()
+                                && latest_messages == snapshot.messages
                         });
                 let mut terminal_status = status;
                 let terminal_error = error;
@@ -3321,7 +3323,7 @@ pub struct ExecStreamMeta {
 }
 
 pub use crate::exec_stream_analysis::ExecStreamInputAnalysis;
-use crate::exec_stream_analysis::exec_stream_input_analysis;
+use crate::exec_stream_analysis::{exec_stream_final_answer_text, exec_stream_input_analysis};
 
 #[derive(serde::Serialize)]
 #[serde(tag = "type")]
@@ -3627,44 +3629,6 @@ fn exec_stream_resume_hint(session_id: &str) -> String {
     }
 }
 
-/// The final visible assistant reply for the terminal receipt: the text
-/// blocks of the last assistant-like message after the current user prompt.
-/// Tool results also use the user role, so they must not start a new turn.
-/// A resumed session can be synchronized before its new prompt is accepted;
-/// without current output its old answer must never become a new deliverable.
-fn exec_stream_final_answer_text(
-    messages: &[Message],
-    current_turn_has_output: bool,
-) -> Option<String> {
-    if !current_turn_has_output {
-        return None;
-    }
-    let turn_start = messages.iter().rposition(|message| {
-        message.role == Role::User
-            && !codewhale_models::turn_classify::is_runtime_owned_user_message(message)
-            && !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    })?;
-    let text = messages
-        .iter()
-        .skip(turn_start + 1)
-        .rev()
-        .find(|message| message.role.is_assistant_like())?
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string();
-    (!text.is_empty()).then_some(text)
-}
-
 #[derive(Clone, Copy)]
 struct PersistedProviderRoute<'a> {
     kind: &'a str,
@@ -3673,7 +3637,7 @@ struct PersistedProviderRoute<'a> {
 }
 
 fn persist_exec_session(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     model: &str,
     provider_route: PersistedProviderRoute<'_>,
     workspace: &Path,
@@ -3711,9 +3675,10 @@ fn persist_exec_session(
                 session_manager::update_session(existing, messages, tokens, system_prompt.as_ref())
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                session_manager::create_saved_session_with_id_and_mode(
+                session_manager::create_saved_session_with_id_mode_and_stamps(
                     id.to_string(),
                     messages,
+                    &[],
                     model,
                     workspace,
                     if native_accounting { 0 } else { total_tokens },
@@ -3724,8 +3689,10 @@ fn persist_exec_session(
             Err(err) => return Err(err).context("could not load existing exec session"),
         }
     } else {
-        session_manager::create_saved_session_with_mode(
+        session_manager::create_saved_session_with_id_mode_and_stamps(
+            uuid::Uuid::new_v4().to_string(),
             messages,
+            &[],
             model,
             workspace,
             total_tokens,
@@ -5507,7 +5474,7 @@ wire = "{wire}"
 
     #[test]
     fn exec_stream_final_answer_text_requires_assistant_text() {
-        assert_eq!(exec_stream_final_answer_text(&[], true), None);
+        assert_eq!(exec_stream_final_answer_text(&[] as &[Message], true), None);
         let user_only = vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {

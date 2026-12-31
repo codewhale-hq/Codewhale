@@ -219,7 +219,9 @@ fn rename_recovers_first_snapshot_from_checkpoint() {
     harness.app.current_session_id = Some(session_id.clone());
     harness.app.capture_session_fixture_source();
     harness.app.api_messages =
-        std::sync::Arc::new(vec![user_message("first turn still streaming")]);
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+            "first turn still streaming",
+        )]);
 
     let result = dispatch(&mut harness.app, "rename", Some("Midturn Rename"));
 
@@ -240,7 +242,9 @@ fn rename_builds_from_app_state_before_any_checkpoint_exists() {
     harness.app.current_session_id = Some(session_id.to_string());
     harness.app.capture_session_fixture_source();
     harness.app.api_messages =
-        std::sync::Arc::new(vec![user_message("turn one, nothing persisted yet")]);
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+            "turn one, nothing persisted yet",
+        )]);
 
     let result = dispatch(&mut harness.app, "rename", Some("Earliest Rename"));
 
@@ -355,7 +359,9 @@ fn title_recovers_first_snapshot_from_checkpoint() {
     harness.app.current_session_id = Some(session_id.clone());
     harness.app.capture_session_fixture_source();
     harness.app.api_messages =
-        std::sync::Arc::new(vec![user_message("first turn still streaming")]);
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+            "first turn still streaming",
+        )]);
 
     let result = dispatch(&mut harness.app, "title", Some("Midturn Title"));
 
@@ -377,7 +383,9 @@ fn title_builds_from_app_state_before_any_checkpoint_exists() {
     harness.app.current_session_id = Some(session_id.to_string());
     harness.app.capture_session_fixture_source();
     harness.app.api_messages =
-        std::sync::Arc::new(vec![user_message("turn one, nothing persisted yet")]);
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+            "turn one, nothing persisted yet",
+        )]);
 
     let result = dispatch(&mut harness.app, "title", Some("Earliest Title"));
 

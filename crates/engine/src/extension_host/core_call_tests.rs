@@ -945,7 +945,7 @@ async fn a_ticket_for_a_revoked_owner_is_refused_even_if_it_was_never_revoked() 
             "fixture-model".into(),
             f.context.workspace.clone(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ))
         .with_origin_turn_id("checkpoint-turn");
     let guard = f.begin(7, &f.owner);
@@ -1938,7 +1938,7 @@ impl Fixture {
                 "fixture-model".into(),
                 self.context.workspace.clone(),
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("broker-turn");
     }
@@ -5218,7 +5218,7 @@ async fn every_way_a_plugin_can_end_its_call_after_an_act_returns_the_record_thr
                 "fixture-model".into(),
                 fixture.workspace().to_path_buf(),
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("act-then-fail-turn");
         let result = rig

@@ -414,8 +414,6 @@ impl Engine {
         messages: &[impl AsRef<Message>],
         planned_compaction: Option<&CompactionConfig>,
     ) -> Option<String> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let input_tokens = crate::compaction::estimate_request_input_tokens(
             messages,
             system_prompt,
@@ -2118,7 +2116,7 @@ mod tests {
             child: None,
             origin: None,
         }));
-        let history = [serde_json::from_value(serde_json::json!({
+        let history = [serde_json::from_value::<Message>(serde_json::json!({
             "role": "user", "content": [{"type": "text", "text": "Repair the parser."}]
         }))
         .unwrap()];

@@ -1116,11 +1116,10 @@ async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> 
     fs::remove_dir(&owners)?;
     fs::rename(&parked, &owners)?;
 
-    let settled = fixture.adopter.settle_owner_lost_run(
-        &fixture.automation.id,
-        &fixture.run.id,
-        None,
-    )?;
+    let settled =
+        fixture
+            .adopter
+            .settle_owner_lost_run(&fixture.automation.id, &fixture.run.id, None)?;
     assert_eq!(settled.status, AutomationRunStatus::Failed);
     Ok(())
 }

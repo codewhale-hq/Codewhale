@@ -3752,6 +3752,7 @@ impl Engine {
                 let (purged, resent) = tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
+                    let messages = messages.into_inner();
                     crate::purge::execute_purge_operations(&messages, &ops, &session_id).map(
                         |purged| {
                             let resent = crate::purge::tokens_after_first_change(
@@ -8933,14 +8934,15 @@ fn active_turn_protected_start(
     messages: &[impl AsRef<Message>],
     anchor: Option<&UnansweredUserMessage>,
 ) -> usize {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     anchor
         .filter(|mark| {
-            messages.get(mark.index).is_some_and(|message| {
-                message.role == Role::User
-                    && Engine::message_content_sha256(message) == mark.content_sha256
-            })
+            messages
+                .get(mark.index)
+                .map(AsRef::as_ref)
+                .is_some_and(|message| {
+                    message.role == Role::User
+                        && Engine::message_content_sha256(message) == mark.content_sha256
+                })
         })
         .map_or(0, |mark| mark.index)
 }

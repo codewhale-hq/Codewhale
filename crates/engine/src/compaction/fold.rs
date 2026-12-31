@@ -107,9 +107,9 @@ pub fn fold_plan(messages: &[impl AsRef<Message>], config: &CompactionConfig) ->
     let mut increment = Vec::new();
     for (idx, message) in messages.iter().enumerate() {
         if is_checkpoint_for_compaction(message) {
-            blocks.push(message.clone());
+            blocks.push((*message).clone());
         } else if idx < cut {
-            increment.push(message.clone());
+            increment.push((*message).clone());
         }
     }
     if blocks.len() + 1 > config.fold.summary_block_budget {
@@ -220,7 +220,11 @@ pub(super) fn handoff_focus_section(focus: &str) -> String {
 }
 
 impl PreparedCompactionEnvelope {
-    pub(super) fn summary_end(&self, messages: &[impl AsRef<Message>], recent_tokens: usize) -> usize {
+    pub(super) fn summary_end(
+        &self,
+        messages: &[impl AsRef<Message>],
+        recent_tokens: usize,
+    ) -> usize {
         let messages = codewhale_models::message_refs(messages);
         let messages = messages.as_slice();
         if self.summarize_full_history {
@@ -253,7 +257,7 @@ fn block_provenance(increment: &[impl AsRef<Message>], span_tokens: usize, id: &
 pub fn validate_fold_history(
     original: &[impl AsRef<Message>],
     replacement: &[impl AsRef<Message>],
-    stable_prefix: &[impl AsRef<Message>],
+    stable_prefix: &[Message],
     anchors: Option<&str>,
     recent_tokens: usize,
 ) -> Result<()> {
@@ -331,7 +335,7 @@ pub async fn compact_fold(
         super::checkpoint::write_history(
             session_id.clone(),
             checkpoint_id.clone(),
-            messages.to_vec(),
+            messages.iter().copied().cloned().collect(),
         )
         .await?;
         progress::mark();
@@ -383,13 +387,13 @@ pub async fn compact_fold(
         }
         None => None,
     };
-    let estimate = |slice: &[Message]| {
+    let estimate = |slice: &[&Message]| {
         calibrate_token_estimate(
             estimate_request_input_tokens(slice, system_prompt, prepared.tools.as_deref()),
             prepared.input_token_ratio,
         )
     };
-    if estimate(&replacement) >= estimate(messages) {
+    if estimate(&codewhale_models::message_refs(&replacement)) >= estimate(messages) {
         anyhow::bail!(
             "Making room did not shrink the context; the original conversation was preserved."
         );

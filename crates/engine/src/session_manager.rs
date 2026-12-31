@@ -9338,15 +9338,13 @@ pub fn create_saved_session_with_mode(
 /// Create a new `SavedSession` using a caller-owned session id.
 pub fn create_saved_session_with_id_and_mode(
     id: String,
-    messages: &[impl AsRef<Message>],
+    messages: &[Message],
     model: &str,
     workspace: &Path,
     total_tokens: u64,
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     create_saved_session_with_id_mode_and_stamps(
         id,
         messages,
@@ -9378,7 +9376,11 @@ pub fn create_saved_session_with_id_mode_and_stamps(
     create_saved_session_inner(
         id,
         messages,
-        SessionJournal::from_messages_stamped(messages.to_vec(), message_stamps, 0),
+        SessionJournal::from_messages_stamped(
+            messages.iter().copied().cloned().collect(),
+            message_stamps,
+            0,
+        ),
         model,
         workspace,
         total_tokens,
@@ -9407,8 +9409,6 @@ pub fn create_saved_session_journal_only(
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     create_saved_session_inner(
         id,
         messages,
@@ -9470,7 +9470,7 @@ fn create_saved_session_inner(
     let (leaf_id, spawn_depth) = (journal.leaf_id.clone(), journal.spawn_depth);
     SavedSession {
         messages: if fill_messages {
-            messages.to_vec()
+            messages.iter().copied().cloned().collect()
         } else {
             Vec::new()
         },
@@ -9523,14 +9523,14 @@ pub fn update_session(
         .take_while(|(a, b)| same_recorded_turn(a, b))
         .count();
     let mut kept_recorded_metadata = false;
-    if new_len >= old_len && messages[..old_len] == session.messages[..] {
+    if new_len >= old_len && messages[..old_len].iter().copied().eq(&session.messages) {
         if let Some(journal) = session.journal.as_mut() {
             for msg in &messages[old_len..] {
-                journal.append_message(msg.clone());
+                journal.append_message((*msg).clone());
             }
             session.leaf_id = journal.leaf_id.clone();
         }
-    } else if (new_len != old_len || messages != session.messages.as_slice())
+    } else if (new_len != old_len || !messages.iter().copied().eq(&session.messages))
         && let Some(journal) = session.journal.as_mut()
     {
         kept_recorded_metadata = journal
@@ -9542,7 +9542,7 @@ pub fn update_session(
         session.messages = journal.to_messages();
     } else {
         session.messages.clear();
-        session.messages.extend_from_slice(messages);
+        session.messages.extend(messages.iter().copied().cloned());
     }
     session
         .turn_outcomes
@@ -9906,8 +9906,6 @@ pub(crate) fn truncate_title(s: &str, max_len: usize) -> String {
 /// Prompt eligibility comes from the existing user-turn classifier; the live
 /// title fallback shares the same selection through `conversation_title_prompt`.
 fn conversation_derived_title(messages: &[impl AsRef<Message>]) -> Option<String> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     conversation_title_prompt(messages).map(|prompt| truncate_title(prompt, 50))
 }
 
@@ -9915,10 +9913,9 @@ fn conversation_derived_title(messages: &[impl AsRef<Message>]) -> Option<String
 /// Keep an image-only turn as the first user boundary, and strip historical
 /// leading turn metadata without introducing another provenance classifier.
 pub fn conversation_title_prompt(messages: &[impl AsRef<Message>]) -> Option<&str> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     messages
         .iter()
+        .map(AsRef::as_ref)
         .find(|message| {
             codewhale_models::turn_classify::classify_user_turn_prompt(message)
                 != codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
@@ -10150,7 +10147,7 @@ mod canonical_journal_admission_tests {
         graph.rebranch_active_messages(&alternative);
         let retained_entries = graph.entries.clone();
         assert_eq!(retained_entries.len(), 2);
-        graph.rebranch_active_messages(&[]);
+        graph.rebranch_active_messages(&[] as &[codewhale_models::Message]);
         empty_root.leaf_id = None;
         empty_root.messages.clear();
         empty_root.metadata.message_count = 0;

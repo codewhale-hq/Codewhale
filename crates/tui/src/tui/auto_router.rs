@@ -34,10 +34,8 @@ pub(super) fn effective_auto_model_selection(
 /// appended to `api_messages`, so every message here is prior context; the
 /// old `.skip(1)` dropped the newest of them, not the draft (U08-m3).
 pub(super) fn recent_auto_router_context(messages: &[impl AsRef<Message>]) -> String {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let mut rows = Vec::new();
-    for message in messages.iter().rev() {
+    for message in messages.iter().rev().map(AsRef::as_ref) {
         if rows.len() >= 6 {
             break;
         }
@@ -147,7 +145,10 @@ mod tests {
 
     #[test]
     fn recent_auto_router_context_handles_empty_history() {
-        assert_eq!(recent_auto_router_context(&[]), "No prior context.");
+        assert_eq!(
+            recent_auto_router_context(&[] as &[Message]),
+            "No prior context."
+        );
     }
 
     #[test]

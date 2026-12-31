@@ -5849,7 +5849,7 @@ impl Engine {
         _reasoning_effort_auto: bool,
         provenance: UserInputProvenance,
         current_text: &str,
-        snapshot: TurnMetadataSnapshot<'_>,
+        snapshot: TurnMetadataSnapshot<'_, impl AsRef<Message>>,
     ) -> ContentBlock {
         let TurnMetadataSnapshot {
             planned_compaction,
@@ -6122,7 +6122,7 @@ impl Engine {
         reasoning_effort: Option<&str>,
         reasoning_effort_auto: bool,
         provenance: UserInputProvenance,
-        snapshot: TurnMetadataSnapshot<'_>,
+        snapshot: TurnMetadataSnapshot<'_, impl AsRef<Message>>,
     ) -> Message {
         if provenance == UserInputProvenance::GoalContinuation
             && !self.api_config.runtime_chat_isolated
@@ -8822,13 +8822,13 @@ impl Engine {
             // Keep the turn state machine out of the enclosing event-loop
             // futures. Their nested poll frames must fit ordinary thread
             // stacks while cloning route config or executing tools.
-            Box::pin(self.run_turn(
+            let running: futures_util::future::BoxFuture<'_, _> = Box::pin(self.run_turn(
                 &mut turn,
                 surface,
                 foreground_children_for_turn,
                 tool_surface,
-            ))
-            .await
+            ));
+            running.await
         })
         .catch_unwind()
         .await;
@@ -11096,10 +11096,9 @@ impl Engine {
         block: Option<&str>,
         messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let previous = messages
             .iter()
+            .map(AsRef::as_ref)
             .rev()
             .find(|message| crate::runtime_handoff::skills_context_display(message).is_some());
         let block = block.filter(|text| !text.trim().is_empty());
@@ -11541,14 +11540,13 @@ impl Engine {
     }
 
     fn instruction_notice_in_history(&self, body: &str, messages: &[impl AsRef<Message>]) -> bool {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let header = codewhale_localization::tr(
             codewhale_localization::resolve_locale(&self.config.locale_tag),
             codewhale_localization::MessageId::InstructionNoticeHeader,
         );
         messages
             .iter()
+            .map(AsRef::as_ref)
             .filter_map(|message| match message.content.first() {
                 Some(ContentBlock::Text { text, .. })
                     if matches!(&message.role, Role::User) && text.starts_with(header.as_ref()) =>
@@ -12686,14 +12684,14 @@ pub fn mock_engine_handle() -> MockEngineHandle {
 /// Production reads it back off `self` after installing it; `/preview-request`
 /// supplies the values it *would* install, so an inspection can reproduce the
 /// block exactly without writing any of them.
-pub struct TurnMetadataSnapshot<'a> {
+pub struct TurnMetadataSnapshot<'a, M = Message> {
     pub planned_compaction: Option<&'a CompactionConfig>,
     pub prompt_context: &'a NextTurnPromptContext,
     pub system_prompt: Option<&'a SystemPrompt>,
     pub approval_mode: ApprovalMode,
     pub working_set: &'a codewhale_runtime::working_set::WorkingSet,
     pub policy_narrowing: Option<&'a PolicyNarrowingEvent>,
-    pub messages: &'a [Message],
+    pub messages: &'a [M],
 }
 
 /// Immutable prompt facts for the next accepted turn.

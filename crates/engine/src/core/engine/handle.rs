@@ -202,7 +202,7 @@ impl From<crate::core::ops::SessionSnapshot> for TerminalTranscript {
             source: snapshot.source,
             session_id: snapshot.session_id,
             workspace: snapshot.workspace,
-            messages: Arc::new(snapshot.messages),
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(snapshot.messages),
         }
     }
 }

@@ -19,11 +19,10 @@ impl Engine {
         role: Option<&SessionRole>,
         messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let message = session_role_runtime_message(role?);
         let previous = messages
             .iter()
+            .map(AsRef::as_ref)
             .rev()
             .find(|message| session_role_display(message).is_some());
         (previous != Some(&message)).then_some(message)
@@ -59,9 +58,7 @@ impl Engine {
         assembly: Option<&crate::project_context::InstructionAssembly>,
         messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
-        let previous = messages.iter().rev().find(|message| {
+        let previous = messages.iter().map(AsRef::as_ref).rev().find(|message| {
             crate::runtime_handoff::project_instructions_display(message).is_some()
         });
         let block = assembly
@@ -231,8 +228,6 @@ pub(super) fn tool_guidance_message_for_surface(
     messages: &[impl AsRef<Message>],
     goal_active_override: Option<bool>,
 ) -> Option<Message> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     if engine.rlm_host.is_some() || engine.api_config.runtime_chat_isolated {
         return None;
     }
@@ -556,9 +551,11 @@ fn tool_guidance_body(message: &Message) -> Option<&str> {
 }
 
 fn planned_tool_guidance_message(body: &str, messages: &[impl AsRef<Message>]) -> Option<Message> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
-    let previous = messages.iter().rev().find_map(tool_guidance_body);
+    let previous = messages
+        .iter()
+        .map(AsRef::as_ref)
+        .rev()
+        .find_map(tool_guidance_body);
     (previous != Some(body)).then(|| tool_guidance_message(body))
 }
 

@@ -11,8 +11,8 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use codewhale_models::{ContentBlock, Message, SystemPrompt};
-use codewhale_runtime::prompt_zones::AppendLog;
 use codewhale_repl::PythonRuntime;
+use codewhale_runtime::prompt_zones::AppendLog;
 
 pub type SharedRlmSessionStore = Arc<Mutex<HashMap<String, Arc<Mutex<RlmSession>>>>>;
 

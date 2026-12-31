@@ -400,7 +400,7 @@ fn scrolling_back_shows_how_full_the_water_was_there() {
     };
 
     let mut app = app();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "context ".repeat(400),

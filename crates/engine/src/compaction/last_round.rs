@@ -97,9 +97,9 @@ pub fn inspect_compaction_keep(messages: &[impl AsRef<Message>]) -> CompactionKe
     let messages = messages.as_slice();
     let last_round = last_round_slice(messages);
     CompactionKeep {
-        has_checkpoint: messages.iter().any(is_checkpoint_for_compaction),
+        has_checkpoint: messages.iter().any(|m| is_checkpoint_for_compaction(m)),
         last_round_messages: last_round.len(),
-        last_round_tool_results: last_round.iter().flat_map(tool_result_ids).count(),
+        last_round_tool_results: last_round.iter().flat_map(|m| tool_result_ids(m)).count(),
         last_round_assistant: last_round
             .iter()
             .any(|message| message.role.is_assistant_like()),
@@ -134,19 +134,15 @@ fn user_prompt_text_of(message: &Message) -> Option<String> {
 }
 
 fn last_plain_user_index(messages: &[impl AsRef<Message>], end: usize) -> Option<usize> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     messages[..end]
         .iter()
         .enumerate()
         .rev()
-        .find_map(|(idx, message)| is_plain_user_text(message).then_some(idx))
+        .find_map(|(idx, message)| is_plain_user_text(message.as_ref()).then_some(idx))
 }
 
 fn slice_has_tool_result(messages: &[impl AsRef<Message>], start: usize) -> bool {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
-    messages[start..].iter().any(|message| {
+    messages[start..].iter().map(AsRef::as_ref).any(|message| {
         message
             .content
             .iter()
@@ -156,8 +152,6 @@ fn slice_has_tool_result(messages: &[impl AsRef<Message>], start: usize) -> bool
 
 #[must_use]
 pub fn last_round_start(messages: &[impl AsRef<Message>]) -> usize {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let Some(last_user) = last_plain_user_index(messages, messages.len()) else {
         return 0;
     };
@@ -182,14 +176,14 @@ pub fn last_round_start(messages: &[impl AsRef<Message>]) -> usize {
 
 #[must_use]
 pub fn last_round_range(messages: &[impl AsRef<Message>]) -> (usize, usize) {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let start = last_round_start(messages).min(messages.len());
     // A previous checkpoint can sit in the middle of an uninterrupted task.
     // Stopping at that marker hid every tool step after the first compact
     // from the next pass's survival checks.
     let end = messages.len().saturating_sub(usize::from(
-        messages.last().is_some_and(is_checkpoint_for_compaction),
+        messages
+            .last()
+            .is_some_and(|m| is_checkpoint_for_compaction(m.as_ref())),
     ));
     (start, end)
 }
@@ -197,9 +191,9 @@ pub fn last_round_range(messages: &[impl AsRef<Message>]) -> (usize, usize) {
 /// How many messages of the open round sit in `messages` before a checkpoint.
 #[must_use]
 pub fn last_round_kept_count(messages: &[impl AsRef<Message>]) -> Option<usize> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
-    let checkpoint = messages.iter().rposition(is_checkpoint_for_compaction)?;
+    let checkpoint = messages
+        .iter()
+        .rposition(|m| is_checkpoint_for_compaction(m.as_ref()))?;
     if checkpoint == 0 {
         return None;
     }
@@ -246,7 +240,10 @@ pub(super) fn recent_tail_start(messages: &[impl AsRef<Message>], recent_tokens:
         .unwrap_or(0)
 }
 
-fn protected_messages(messages: &[impl AsRef<Message>], recent_tokens: usize) -> Vec<Cow<'_, Message>> {
+fn protected_messages(
+    messages: &[impl AsRef<Message>],
+    recent_tokens: usize,
+) -> Vec<Cow<'_, Message>> {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let start = recent_tail_start(messages, recent_tokens);
@@ -309,7 +306,7 @@ pub(super) fn replacement_messages(
     });
     if let Some(contract) = contract {
         retained.retain(|message| !crate::runtime_handoff::is_operate_contract_message(message));
-        retained.insert(0, contract.clone());
+        retained.insert(0, (*contract).clone());
     }
     // Contributions are captured once per turn. Preserve the complete latest
     // snapshot, including a withdrawal, rather than summarizing or truncating
@@ -320,7 +317,7 @@ pub(super) fn replacement_messages(
         retained.retain(|message| {
             crate::runtime_handoff::extension_prompt_contributions_display(message).is_none()
         });
-        retained.insert(0, snapshot.clone());
+        retained.insert(0, (*snapshot).clone());
     }
     if let Some(snapshot) = messages
         .iter()
@@ -328,7 +325,7 @@ pub(super) fn replacement_messages(
         .find(|message| crate::runtime_handoff::constitution_display(message).is_some())
     {
         retained.retain(|message| crate::runtime_handoff::constitution_display(message).is_none());
-        retained.insert(0, snapshot.clone());
+        retained.insert(0, (*snapshot).clone());
     }
     if let Some(snapshot) = messages
         .iter()
@@ -337,7 +334,7 @@ pub(super) fn replacement_messages(
     {
         retained
             .retain(|message| crate::runtime_handoff::skills_context_display(message).is_none());
-        retained.insert(0, snapshot.clone());
+        retained.insert(0, (*snapshot).clone());
     }
     retained
 }
@@ -435,7 +432,11 @@ fn assistant_text_of(message: &Message) -> Option<String> {
 
 /// A retained copy may be truncated (`bound_last_round` caps oversized blocks),
 /// so a prefix either way counts as survival -- but nothing weaker does.
-fn survives(text: &str, replacement: &[impl AsRef<Message>], of: impl Fn(&Message) -> Option<String>) -> bool {
+fn survives(
+    text: &str,
+    replacement: &[impl AsRef<Message>],
+    of: impl Fn(&Message) -> Option<String>,
+) -> bool {
     let replacement = codewhale_models::message_refs(replacement);
     let replacement = replacement.as_slice();
     replacement.iter().any(|message| {
@@ -470,7 +471,7 @@ pub fn validate_retained_coverage(
             );
         }
     }
-    for id in last_round().flat_map(tool_result_ids) {
+    for id in last_round().flat_map(|m| tool_result_ids(m)) {
         if !replacement
             .iter()
             .any(|message| has_tool_result_id(message, &id))
@@ -516,7 +517,11 @@ pub fn validate_retained_coverage(
     Ok(())
 }
 
-pub fn require_text_survives(replacement: &[impl AsRef<Message>], needle: &str, label: &str) -> Result<()> {
+pub fn require_text_survives(
+    replacement: &[impl AsRef<Message>],
+    needle: &str,
+    label: &str,
+) -> Result<()> {
     let replacement = codewhale_models::message_refs(replacement);
     let replacement = replacement.as_slice();
     let needle = needle.trim();
@@ -581,7 +586,7 @@ pub(super) fn measure_coverage(
     CompactionCoverage {
         path,
         last_round_messages: last_round.len(),
-        last_round_tool_results: last_round.iter().flat_map(tool_result_ids).count(),
+        last_round_tool_results: last_round.iter().flat_map(|m| tool_result_ids(m)).count(),
         last_round_assistant: last_round
             .iter()
             .any(|message| message.role.is_assistant_like()),
@@ -934,7 +939,7 @@ mod tests {
         let kept = replacement_messages(&original, 20_000, recent_tokens);
         let kept_ids: Vec<&str> = kept
             .iter()
-            .flat_map(tool_result_ids)
+            .flat_map(|m| tool_result_ids(m))
             .map(|(_, wire)| wire)
             .collect();
         assert_eq!(kept_ids, ["second", "third"], "earlier steps are dropped");

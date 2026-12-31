@@ -204,6 +204,18 @@ impl AppendLog {
         Self::default()
     }
 
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Message> + ExactSizeIterator {
+        self.messages.iter().map(AsRef::as_ref)
+    }
+
+    pub fn last(&self) -> Option<&Message> {
+        self.messages.last().map(AsRef::as_ref)
+    }
+
+    pub fn first(&self) -> Option<&Message> {
+        self.messages.first().map(AsRef::as_ref)
+    }
+
     pub fn from_messages(messages: Vec<Message>) -> Self {
         messages.into()
     }
@@ -235,8 +247,9 @@ impl AppendLog {
         if self.ptr_eq(other) {
             return self.len();
         }
-        self.iter()
-            .zip(other.iter())
+        self.messages
+            .iter()
+            .zip(other.messages.iter())
             .take_while(|(left, right)| Arc::ptr_eq(left, right) || left == right)
             .count()
     }
@@ -327,7 +340,7 @@ impl AppendLog {
     /// Copy the messages out, for owners that need the bodies.
     #[must_use]
     pub fn to_messages(&self) -> Vec<Message> {
-        self.iter().map(|message| (**message).clone()).collect()
+        self.iter().cloned().collect()
     }
 
     /// Consume and return the messages, copying only bodies a snapshot still
@@ -371,11 +384,7 @@ impl PartialEq for AppendLog {
 
 impl PartialEq<[Message]> for AppendLog {
     fn eq(&self, other: &[Message]) -> bool {
-        self.len() == other.len()
-            && self
-                .iter()
-                .zip(other)
-                .all(|(left, right)| **left == *right)
+        self.len() == other.len() && self.iter().zip(other).all(|(left, right)| left == right)
     }
 }
 
@@ -481,7 +490,7 @@ impl<'a> ThreeZoneRequest<'a> {
         }
 
         for msg in self.log.iter() {
-            messages.push(msg.as_ref().clone());
+            messages.push(msg.clone());
         }
 
         if let Some(ref user_msg) = self.scratch.user_message {

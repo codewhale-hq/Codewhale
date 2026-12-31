@@ -891,10 +891,9 @@ pub(crate) fn completion_status(
 /// tool calls, and tool results are skipped — only the user-visible
 /// reply contributes to the body.
 pub fn latest_assistant_text(messages: &[impl AsRef<Message>]) -> Option<String> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     messages
         .iter()
+        .map(AsRef::as_ref)
         .rev()
         .find(|message| {
             message.role == "assistant"

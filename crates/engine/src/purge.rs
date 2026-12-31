@@ -216,7 +216,10 @@ pub fn tokens_after_first_change(before: &[Message], after: &[Message]) -> usize
         .sum()
 }
 
-pub fn format_prune_context_index(messages: &[impl AsRef<Message>], protected_from: usize) -> String {
+pub fn format_prune_context_index(
+    messages: &[impl AsRef<Message>],
+    protected_from: usize,
+) -> String {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let mut buf = String::with_capacity(messages.len().saturating_mul(160));
@@ -756,7 +759,10 @@ fn offloaded_context_pointer(count: usize, handle: &str) -> String {
 }
 
 /// Close removal under unambiguous call/result pairing.
-fn cascade_tool_pair_removals(messages: &[impl AsRef<Message>], remove_set: &mut FastHashSet<usize>) {
+fn cascade_tool_pair_removals(
+    messages: &[impl AsRef<Message>],
+    remove_set: &mut FastHashSet<usize>,
+) {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     if !remove_set.is_empty() {

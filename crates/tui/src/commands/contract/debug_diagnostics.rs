@@ -364,7 +364,7 @@ pub(crate) fn observe_cache_for_app(
         .ok_or(DebugCacheInspectionUnavailable::MissingCapturedEndpoint)?;
     let request = MessageRequest {
         model: target.model.clone(),
-        messages: app.api_messages.as_ref().clone(),
+        messages: app.api_messages.to_messages(),
         max_tokens: 0,
         system: app.system_prompt.clone(),
         tools: app.session.last_tool_catalog.clone(),

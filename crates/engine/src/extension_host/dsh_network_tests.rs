@@ -165,7 +165,7 @@ impl Rig {
                 "fixture-model".to_string(),
                 workspace.clone(),
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("turn");
         let (tx_event, mut rx_event) = mpsc::channel(8);

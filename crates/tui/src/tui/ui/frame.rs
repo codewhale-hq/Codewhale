@@ -2610,8 +2610,11 @@ pub(crate) fn estimated_context_tokens(app: &App) -> Option<i64> {
         cache.message_tokens[last] = estimate_tokens(&app.api_messages[last..=last]);
     }
     let message_tokens = cache.message_tokens.iter().copied().sum::<usize>();
-    let system_tokens =
-        estimate_input_tokens_conservative(&[], app.system_prompt.as_ref()).saturating_sub(48);
+    let system_tokens = estimate_input_tokens_conservative(
+        &[] as &[codewhale_models::Message],
+        app.system_prompt.as_ref(),
+    )
+    .saturating_sub(48);
     let estimated = message_tokens
         .saturating_add(system_tokens)
         .saturating_add(message_count.saturating_mul(12))
@@ -2753,7 +2756,9 @@ mod tests {
         );
         assert_eq!(app.window_reroot_cause, None);
 
-        app.set_api_messages(Arc::new(Vec::new()));
+        app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+            Vec::new(),
+        ));
         assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
         let before = app.session_journal.entries.len();
         let rebranch = app
@@ -2795,7 +2800,9 @@ mod tests {
         app.api_messages_mut().clear();
         app.session_journal.leaf_id = None;
         app.window_reroot_cause = None;
-        app.set_api_messages(Arc::new(vec![msg("fourth")]));
+        app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+            vec![msg("fourth")],
+        ));
         assert_eq!(
             app.window_reroot_cause,
             Some("engine_projection_no_active_path")
@@ -3068,13 +3075,14 @@ mod tests {
         // A keyless test config would paint "not connected" (U3); these
         // readings are about a connected route.
         app.onboarding_needs_api_key = false;
-        app.api_messages = std::sync::Arc::new(vec![Message {
-            role: codewhale_models::Role::User,
-            content: vec![ContentBlock::Text {
-                text: "context ".repeat(400),
-                cache_control: None,
-            }],
-        }]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "context ".repeat(400),
+                    cache_control: None,
+                }],
+            }]);
         let (used, _, _) =
             super::context_usage_snapshot(&app).expect("a conversation has a context reading");
         let window = (used as f64 * 100.0 / f64::from(pct)).round().max(1.0);

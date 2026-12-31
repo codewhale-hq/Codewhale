@@ -902,7 +902,7 @@ model = "theirs"
                     "fixture-model".into(),
                     self.context.workspace.clone(),
                     None,
-                    Arc::new(Vec::new()),
+                    Vec::new(),
                 ))
                 .with_origin_turn_id("settings-turn");
         }

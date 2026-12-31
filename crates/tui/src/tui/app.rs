@@ -1772,7 +1772,7 @@ pub struct App {
     /// (#6214 T2). Reads dereference to the `Vec`; mutations go through
     /// [`App::api_messages_mut`] and copy-on-write only while an engine
     /// snapshot is outstanding.
-    pub api_messages: Arc<Vec<Message>>,
+    pub api_messages: codewhale_runtime::prompt_zones::AppendLog,
     /// When each `api_messages` entry landed, index-aligned. The persisted
     /// journal's `created_at` reads from these stamps, so a save rewrites
     /// neither an entry's content nor its time — appends during a turn stay
@@ -6163,9 +6163,9 @@ impl App {
     /// Mutable access to the shared transcript mirror. Copy-on-write: an
     /// exclusive `Arc` mutates in place, a shared one detaches first, so an
     /// outstanding engine snapshot can never observe the mutation.
-    pub fn api_messages_mut(&mut self) -> &mut Vec<Message> {
+    pub fn api_messages_mut(&mut self) -> &mut codewhale_runtime::prompt_zones::AppendLog {
         self.context_token_cache.get_mut().clear();
-        Arc::make_mut(&mut self.api_messages)
+        &mut self.api_messages
     }
 
     /// Append a message and stamp when it landed — the persisted journal's
@@ -6178,7 +6178,7 @@ impl App {
         }
         self.api_message_stamps
             .resize_with(self.api_messages.len(), Utc::now);
-        Arc::make_mut(&mut self.api_messages).push(message);
+        self.api_messages.push(message);
         self.api_message_stamps.push(Utc::now());
     }
 
@@ -6188,16 +6188,11 @@ impl App {
     /// that are new or were rewritten (compaction) are stamped now, which
     /// lands within a turn-event of the real append. The shared snapshot is
     /// installed without copying.
-    pub fn set_api_messages(&mut self, messages: Arc<Vec<Message>>) -> usize {
-        let exact = if Arc::ptr_eq(&self.api_messages, &messages) {
-            messages.len()
-        } else {
-            self.api_messages
-                .iter()
-                .zip(messages.iter())
-                .take_while(|(old, new)| old == new)
-                .count()
-        };
+    pub fn set_api_messages(
+        &mut self,
+        messages: codewhale_runtime::prompt_zones::AppendLog,
+    ) -> usize {
+        let exact = self.api_messages.shared_prefix_len(&messages);
         let unchanged = exact
             + self.api_messages[exact..]
                 .iter()
@@ -6305,7 +6300,7 @@ impl App {
         self.window_reroot_cause = Some("session_restore");
         self.last_billed_input_tokens = None;
         self.context_token_cache.get_mut().clear();
-        self.api_messages = Arc::new(messages);
+        self.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(messages);
     }
 
     pub fn clear_api_messages(&mut self) {

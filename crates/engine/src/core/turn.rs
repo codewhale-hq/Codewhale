@@ -409,8 +409,6 @@ impl TurnContext {
         system_prompt: Option<&codewhale_models::SystemPrompt>,
         session_billed: Option<u32>,
     ) -> Option<u64> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         self.input_pressure(messages, system_prompt, session_billed)
             .live
     }
@@ -421,8 +419,6 @@ impl TurnContext {
         system_prompt: Option<&codewhale_models::SystemPrompt>,
         session_billed: Option<u32>,
     ) -> InputPressure {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let billed = self.billed_input_tokens_for_compaction(session_billed);
         let suffix_start = self
             .messages_len_at_last_parent_prompt

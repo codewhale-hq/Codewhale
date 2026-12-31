@@ -86,17 +86,26 @@ impl RuntimeThreadStore {
         &self,
         thread_id: &str,
         turn_id: &str,
-        turn_created_at: DateTime<Utc>,
+        turn_created_at: Option<DateTime<Utc>>,
     ) -> Result<bool> {
         let Some((mut file, committed_len)) = self.open_event_log(thread_id)? else {
             return Ok(false);
         };
         let path = self.events_path(thread_id)?;
+        let Some(created_at) = turn_created_at else {
+            let mut reader = BufReader::new(file.take(committed_len));
+            while let Some(event) = read_complete_event(&mut reader, &path)? {
+                if event.turn_id.as_deref() == Some(turn_id) && event.event == "turn.completed" {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        };
         Self::find_from_log_end(&mut file, committed_len, |reader, offset| {
             let mut reaches_past_creation = None;
             let mut started = false;
             while let Some(event) = read_complete_event(reader, &path)? {
-                reaches_past_creation.get_or_insert(event.timestamp < turn_created_at);
+                reaches_past_creation.get_or_insert(event.timestamp < created_at);
                 if event.turn_id.as_deref() != Some(turn_id) {
                     continue;
                 }

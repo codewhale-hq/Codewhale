@@ -178,7 +178,8 @@ impl ToolSpec for RevertTurnTool {
             number,
             tree,
             earlier,
-        } = context.current_pre_turn.clone() else {
+        } = context.current_pre_turn.clone()
+        else {
             return Ok(ToolResult::error(
                 "NoSnapshotForTurn: the running turn's snapshot could not be confirmed. Use /restore to choose a snapshot.".to_owned(),
             ));
@@ -303,12 +304,12 @@ mod tests {
         ctx.current_pre_turn = captured(3, snapshot("pre-turn:3"), &[2, 1]);
         let tool = RevertTurnTool;
         assert_eq!(tool.approval_requirement(), ApprovalRequirement::Required);
-        let captured = ctx.current_pre_turn.clone();
+        let saved = ctx.current_pre_turn.clone();
         ctx.current_pre_turn = TurnBoundary::Unavailable;
         let unavailable = tool.execute(json!({}), &ctx).await.unwrap();
         assert!(!unavailable.success);
         assert!(unavailable.content.contains("could not be confirmed"));
-        ctx.current_pre_turn = captured;
+        ctx.current_pre_turn = saved;
         let matching = tool.execute(json!({}), &ctx).await.unwrap();
         assert!(matching.content.contains("NoSnapshotForTurn"));
         std::fs::write(&path, "edits during turn").unwrap();
@@ -354,7 +355,8 @@ mod tests {
             let snap = repo
                 .take_snapshot(&format!("pre-turn:{current}"), Some("workspace"))
                 .unwrap();
-            ctx.current_pre_turn = captured(current, snap.tree, &(1..current).rev().collect::<Vec<_>>());
+            ctx.current_pre_turn =
+                captured(current, snap.tree, &(1..current).rev().collect::<Vec<_>>());
             let result = RevertTurnTool
                 .execute(json!({"turn_offset":offset}), &ctx)
                 .await

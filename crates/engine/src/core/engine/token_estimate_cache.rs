@@ -73,8 +73,6 @@ impl TokenEstimateCache {
         system_prompt: Option<&SystemPrompt>,
         messages: &[impl AsRef<Message>],
     ) -> usize {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let system_fingerprint = fingerprint_system_prompt(system_prompt);
 
         if self.messages_revision == messages_revision

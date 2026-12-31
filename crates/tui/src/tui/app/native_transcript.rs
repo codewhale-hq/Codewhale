@@ -12,7 +12,7 @@ use std::time::Duration;
 pub(crate) struct NativeTranscript {
     history: Vec<HistoryCell>,
     session_id: Option<String>,
-    messages: Weak<Vec<Message>>,
+    messages: Weak<Vec<Arc<Message>>>,
     completed: Vec<CompletedAssistantOutputReceipt>,
     tools: HashMap<String, usize>,
     details: HashMap<usize, ToolDetailRecord>,
@@ -30,7 +30,7 @@ impl NativeTranscript {
     pub(crate) fn park(app: &mut App) -> Box<Self> {
         let mut transcript = Box::new(Self {
             session_id: app.current_session_id.clone(),
-            messages: Arc::downgrade(&app.api_messages),
+            messages: app.api_messages.downgrade(),
             ..Self::default()
         });
         transcript.exchange(app);
@@ -40,15 +40,13 @@ impl NativeTranscript {
     pub(crate) fn restore(app: &mut App, saved: Option<Box<Self>>) {
         if let Some(mut transcript) = saved
             && transcript.session_id == app.current_session_id
-            && transcript
-                .messages
-                .ptr_eq(&Arc::downgrade(&app.api_messages))
+            && transcript.messages.ptr_eq(&app.api_messages.downgrade())
         {
             transcript.exchange(app);
             return;
         }
         Self::default().exchange(app);
-        let messages = Arc::clone(&app.api_messages);
+        let messages = app.api_messages.clone();
         let mut by_message = HashMap::new();
         for (index, message) in messages.iter().enumerate() {
             let mut cells = crate::tui::history::history_cells_from_message_in_workspace(

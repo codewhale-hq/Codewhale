@@ -1712,7 +1712,7 @@ impl ChildJob {
         codewhale_runtime::runtime_control::owner_work(move || {
             if let Some(writer) = artifact.as_mut() {
                 persist(writer)?;
-                writer.append_messages(&[], true)?;
+                writer.append_messages(&[] as &[codewhale_models::Message], true)?;
             }
             Ok(())
         })
@@ -1834,7 +1834,7 @@ impl ChildJob {
             let writer = artifact
                 .as_mut()
                 .ok_or_else(|| anyhow!("child transcript writer is unavailable"))?;
-            writer.append_messages(&[], true)?;
+            writer.append_messages(&[] as &[codewhale_models::Message], true)?;
             let messages =
                 super::load_subagent_transcript_artifact(&writer.state_root, &owner_agent_id)?;
             let selected =
@@ -3710,7 +3710,7 @@ mod owner_origin_tests {
         )
         .await
         .unwrap();
-        let old = Arc::new(vec![Message {
+        let old = AppendLog::from_messages(vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
                 text: "original request".into(),
@@ -3730,17 +3730,21 @@ mod owner_origin_tests {
             .await
             .unwrap();
         drop(abandoned);
-        assert_eq!(load(), old.as_slice());
+        assert_eq!(load(), old.to_messages().as_slice());
         job.project(&old, 1).await.unwrap();
-        assert_eq!(load(), old.as_slice());
+        assert_eq!(load(), old.to_messages().as_slice());
 
         job.prepare_history_replacement(old.clone(), &replacement)
             .await
             .unwrap()
             .commit();
-        job.project(&replacement, 1).await.unwrap();
-        job.project(&replacement, 1).await.unwrap();
-        assert_eq!(load(), [old.as_slice(), replacement.as_slice()].concat());
+        let next = AppendLog::from_messages(replacement.clone());
+        job.project(&next, 1).await.unwrap();
+        job.project(&next, 1).await.unwrap();
+        assert_eq!(
+            load(),
+            [old.to_messages().as_slice(), replacement.as_slice()].concat()
+        );
     }
 
     #[tokio::test]
@@ -3781,6 +3785,7 @@ mod owner_origin_tests {
                 cache_control: None,
             }],
         }];
+        let messages = AppendLog::from_messages(messages);
         job.project(&messages, 1).await.unwrap();
 
         let manager_hold = manager.write().await;

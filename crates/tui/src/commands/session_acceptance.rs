@@ -12,7 +12,7 @@ use crate::tui::app::{App, AppAction, TuiOptions};
 use crate::tui::history::HistoryCell;
 use crate::tui::views::ModalKind;
 use codewhale_engine::session_manager::{
-    SavedSession, SessionManager, create_saved_session_with_id_and_mode,
+    SavedSession, SessionManager, create_saved_session_with_id_mode_and_stamps,
 };
 use codewhale_models::{ContentBlock, Message, Role};
 use codewhale_runtime::config::Config;
@@ -791,9 +791,10 @@ fn persist_active_session(world: &mut SessionCommandWorld) {
         .as_ref()
         .expect("active session id should exist")
         .clone();
-    let session = create_saved_session_with_id_and_mode(
+    let session = create_saved_session_with_id_mode_and_stamps(
         session_id,
         &app.api_messages,
+        &[],
         &app.model,
         &app.workspace,
         u64::from(app.session.total_tokens),
@@ -820,9 +821,10 @@ fn persist_active_session(world: &mut SessionCommandWorld) {
 
 fn persist_session_with_age(world: &SessionCommandWorld, session_id: &str, title: &str, days: i64) {
     let app = world.app.as_deref().expect("app should exist");
-    let mut session = create_saved_session_with_id_and_mode(
+    let mut session = create_saved_session_with_id_mode_and_stamps(
         session_id.to_string(),
         &app.api_messages,
+        &[],
         &app.model,
         &app.workspace,
         u64::from(app.session.total_tokens),

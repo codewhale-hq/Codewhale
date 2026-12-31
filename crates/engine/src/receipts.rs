@@ -499,7 +499,9 @@ pub fn run_receipts_command(
 /// messages and tool results do not start one.
 /// Each turn's prompt text (the user's words, without the `<turn_meta>`
 /// block) comes back too: it labels the turn's workspace snapshots.
-fn steps_from_messages(messages: &[impl AsRef<Message>]) -> (Vec<ToolStep>, Vec<TurnPosture>, Vec<TurnPrompt>) {
+fn steps_from_messages(
+    messages: &[impl AsRef<Message>],
+) -> (Vec<ToolStep>, Vec<TurnPosture>, Vec<TurnPrompt>) {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let mut steps: Vec<ToolStep> = Vec::new();

@@ -10204,7 +10204,13 @@ impl SubAgentManager {
                 .get(&agent_id)
                 .ok_or_else(|| anyhow!("Agent {agent_id} not found"))?;
             agent.checkpoint.clone().unwrap_or_else(|| {
-                build_subagent_checkpoint(&agent_id, &reason, &[], agent.steps_taken, true)
+                build_subagent_checkpoint(
+                    &agent_id,
+                    &reason,
+                    &[] as &[codewhale_models::Message],
+                    agent.steps_taken,
+                    true,
+                )
             })
         };
 
@@ -13846,17 +13852,17 @@ impl SubAgentTranscriptArtifactWriter {
     }
 
     fn sync_messages(&mut self, messages: &[impl AsRef<Message>], durable: bool) -> Result<()> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let unsynced = self.unsynced_messages(messages)?;
         self.append_messages(unsynced, durable)?;
         self.synced_live_messages = messages.len();
         Ok(())
     }
 
-    fn sync_projected_messages(&mut self, messages: &[impl AsRef<Message>], durable: bool) -> Result<()> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
+    fn sync_projected_messages(
+        &mut self,
+        messages: &[impl AsRef<Message>],
+        durable: bool,
+    ) -> Result<()> {
         let unsynced = crate::image_attach::safe_tool_result_message_projection(
             self.unsynced_messages(messages)?,
         );
@@ -13888,8 +13894,6 @@ impl SubAgentTranscriptArtifactWriter {
     }
 
     fn append_messages(&mut self, messages: &[impl AsRef<Message>], durable: bool) -> Result<()> {
-        let messages = codewhale_models::message_refs(messages);
-        let messages = messages.as_slice();
         let mut encoded = Vec::new();
         let checkpoints = self
             .pending_compaction
@@ -13897,8 +13901,9 @@ impl SubAgentTranscriptArtifactWriter {
             .map_or(&[][..], |(_, checkpoints)| checkpoints.as_slice());
         for (offset, message) in checkpoints
             .iter()
-            .chain(messages.iter().copied())
-            .enumerate() {
+            .chain(messages.iter().map(AsRef::as_ref))
+            .enumerate()
+        {
             encoded.extend(json_line(&json!({
                 "kind": "message",
                 "index": self.persisted_messages + offset,
@@ -18384,7 +18389,13 @@ fn budget_partial_result_with_note(
         "{cause}. {measured} {handback_note}\nPartial output:\n{partial}"
     ));
     let checkpoint = result.checkpoint.get_or_insert_with(|| {
-        build_subagent_checkpoint(&result.agent_id, cause, &[], result.steps_taken, false)
+        build_subagent_checkpoint(
+            &result.agent_id,
+            cause,
+            &[] as &[codewhale_models::Message],
+            result.steps_taken,
+            false,
+        )
     });
     checkpoint.limit_kind = limit_kind;
     checkpoint.reason = cause.to_string();
@@ -19559,8 +19570,6 @@ fn sync_transcript_artifact_metadata(
     messages: &[impl AsRef<Message>],
     durable: bool,
 ) -> Option<Value> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     transcript_artifact.map(|writer| {
         let synced = match writer.sync_projected_messages(messages, durable) {
             Ok(()) => true,
@@ -19632,8 +19641,6 @@ async fn insert_subagent_full_transcript_handle_with_metadata(
     duration_ms: u64,
     fork_context: bool,
 ) -> VarHandle {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     // Byte-bound the retained transcript (#3882): the handle store keeps this
     // payload resident per agent, and the checkpoint already carries its own
     // bounded message tail — embedding it verbatim would duplicate that tail
@@ -19716,9 +19723,10 @@ fn approximate_message_bytes(message: &Message) -> usize {
 /// the final message (even if it alone exceeds the budget) so a non-empty
 /// history stays continuable. Returns the retained tail and how many older
 /// messages were omitted.
-fn bounded_tail_messages(messages: &[impl AsRef<Message>], budget_bytes: usize) -> (Vec<Message>, usize) {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
+fn bounded_tail_messages(
+    messages: &[impl AsRef<Message>],
+    budget_bytes: usize,
+) -> (Vec<Message>, usize) {
     let mut kept_rev: Vec<Message> = Vec::new();
     let mut used = 0usize;
     for message in messages.iter().rev() {
@@ -19743,8 +19751,6 @@ fn build_subagent_checkpoint(
     steps_taken: u32,
     continuable: bool,
 ) -> SubAgentCheckpoint {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let created_at_ms = epoch_millis_now();
     let checkpoint_id = format!("{agent_id}:step:{steps_taken}:ts:{created_at_ms}");
     let (bounded_messages, omitted_messages) =
@@ -20054,8 +20060,6 @@ fn subagent_cancellation_projection(
     AgentWorkerStatus,
     &'static str,
 ) {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let parking_requested =
         turn_end_parking.is_some_and(|signal| signal.load(std::sync::atomic::Ordering::Acquire));
     if parking_requested {
@@ -20125,8 +20129,6 @@ async fn cancelled_subagent_result(
     fork_context_enabled: bool,
     progress_suffix: &str,
 ) -> SubAgentResult {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     let (status, result, checkpoint, needs_input, worker_status, progress) =
         subagent_cancellation_projection(
             agent_id,

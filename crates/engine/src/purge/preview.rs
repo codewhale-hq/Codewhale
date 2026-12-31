@@ -72,7 +72,7 @@ pub(super) fn resolve_purge(messages: &[impl AsRef<Message>], ops: &[PurgeOp]) -
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let expansion = expand_purge_targets(messages, ops);
-    let mut edited = messages.to_vec();
+    let mut edited = messages.iter().copied().cloned().collect::<Vec<_>>();
     let mut listed = FastHashSet::default();
     let mut changes = Vec::with_capacity(ops.len());
     for op in ops {

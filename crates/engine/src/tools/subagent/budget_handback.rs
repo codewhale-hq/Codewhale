@@ -129,7 +129,10 @@ fn own_history_start(messages: &[impl AsRef<Message>], fork_context: bool) -> Op
         .map(|index| index + 1)
 }
 
-pub(crate) fn latest_worker_text(messages: &[impl AsRef<Message>], fork_context: bool) -> Option<String> {
+pub(crate) fn latest_worker_text(
+    messages: &[impl AsRef<Message>],
+    fork_context: bool,
+) -> Option<String> {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let own_start = own_history_start(messages, fork_context)?;
