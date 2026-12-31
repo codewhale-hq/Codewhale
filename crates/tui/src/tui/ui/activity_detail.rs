@@ -508,6 +508,19 @@ fn step_text(app: &App, cell_index: usize, tool: &ToolCell) -> Option<String> {
                 output.trim_end()
             ))
         }
+        ToolCell::WebSearch(search) if search.images => {
+            let heading = search.image_activity();
+            let advice = search
+                .summary
+                .as_deref()
+                .filter(|_| search.status == crate::tui::history::ToolStatus::Failed)
+                .unwrap_or_default();
+            Some(
+                format!("{heading}\n{advice}\n\n{}", recorded.unwrap_or_default())
+                    .trim_end()
+                    .to_owned(),
+            )
+        }
         ToolCell::Exploring(cell) if cell.entries.len() > 1 => None,
         ToolCell::Review(_) | ToolCell::DataDisplay(_) => None,
         _ if tool.is_durable_work_receipt() => None,
@@ -1464,6 +1477,10 @@ fn timeline_tool_summary(app: &App, idx: usize, tool: &ToolCell) -> (&'static st
         ToolCell::ViewImage(image) => (
             "image",
             truncate_line_to_width(&image.path.display().to_string(), 88),
+        ),
+        ToolCell::WebSearch(search) if search.images => (
+            "image search",
+            truncate_line_to_width(&search.image_activity(), 88),
         ),
         ToolCell::WebSearch(search) => ("web search", truncate_line_to_width(&search.query, 88)),
         ToolCell::DataDisplay(data) => (

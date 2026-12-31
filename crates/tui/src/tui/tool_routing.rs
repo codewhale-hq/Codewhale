@@ -1,5 +1,7 @@
 //! Active tool-card routing helpers for the TUI loop.
 
+mod image_activity;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -305,6 +307,7 @@ pub(super) fn handle_tool_call_started(
             name,
             input,
             HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
+                images: codewhale_engine::tools::web::consent::has_image_query(input),
                 query,
                 status: ToolStatus::Queued,
                 summary: None,
@@ -1199,8 +1202,26 @@ pub(super) fn handle_tool_call_complete(
                 search.status = status;
                 match result.as_ref() {
                     Ok(tool_result) => {
-                        search.summary = Some(summarize_tool_output(&tool_result.content));
-                        let presentation = web_search_presentation(&tool_result.content);
+                        let mut presentation = web_search_presentation(&tool_result.content);
+                        if !presentation.images
+                            && let Some(recovery) = tool_result
+                                .metadata
+                                .as_ref()
+                                .and_then(|m| m.get("image_search_failure"))
+                        {
+                            image_activity::project(
+                                &serde_json::Value::Null,
+                                Some(recovery),
+                                &mut presentation,
+                            );
+                        }
+                        search.images |= presentation.images;
+                        if presentation.image_failed {
+                            search.status = ToolStatus::Failed;
+                        }
+                        search.summary = presentation
+                            .image_summary
+                            .or_else(|| Some(summarize_tool_output(&tool_result.content)));
                         search.source = presentation.source;
                         search.degraded = presentation.degraded;
                         search.ref_count = presentation.ref_count;
@@ -1288,13 +1309,17 @@ pub(super) fn handle_tool_call_complete(
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct WebSearchPresentation {
+    images: bool,
+    image_failed: bool,
+    image_summary: Option<String>,
     source: Option<String>,
     degraded: Option<String>,
     ref_count: usize,
 }
 
 fn web_search_presentation(content: &str) -> WebSearchPresentation {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(without_terminal_feedback(content))
+    else {
         return WebSearchPresentation::default();
     };
     let surfaces = if value.get("receipt").is_some() {
@@ -1340,11 +1365,14 @@ fn web_search_presentation(content: &str) -> WebSearchPresentation {
             }
         }
     }
-    WebSearchPresentation {
+    let mut presentation = WebSearchPresentation {
         source,
         degraded: (!degraded.is_empty()).then(|| degraded.join("; ")),
         ref_count,
-    }
+        ..Default::default()
+    };
+    image_activity::project(&value, None, &mut presentation);
+    presentation
 }
 
 fn degraded_reason_label(reason: &serde_json::Value) -> Option<String> {
@@ -1958,6 +1986,12 @@ fn is_web_search_tool(name: &str) -> bool {
 }
 
 fn web_search_query(input: &serde_json::Value) -> String {
+    if let Some(images) = input.get("image_query").and_then(|v| v.as_array())
+        && let Some(first) = images.first()
+        && let Some(query) = first["q"].as_str().or_else(|| first["query"].as_str())
+    {
+        return query.to_owned();
+    }
     if let Some(searches) = input.get("search_query").and_then(|v| v.as_array())
         && let Some(first) = searches.first()
         && let Some(q) = first.get("q").and_then(|v| v.as_str())
@@ -2381,8 +2415,16 @@ pub(super) fn restored_tool_cell(
         let presentation = content.map(web_search_presentation).unwrap_or_default();
         return HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
             query: web_search_query(input),
-            status,
-            summary: content.map(summarize_tool_output),
+            images: presentation.images
+                || codewhale_engine::tools::web::consent::has_image_query(input),
+            status: if presentation.image_failed {
+                ToolStatus::Failed
+            } else {
+                status
+            },
+            summary: presentation
+                .image_summary
+                .or_else(|| content.map(summarize_tool_output)),
             source: presentation.source,
             degraded: presentation.degraded,
             ref_count: presentation.ref_count,

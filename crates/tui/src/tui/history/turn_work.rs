@@ -231,6 +231,20 @@ fn step(cell: &HistoryCell, alone: bool, options: TranscriptRenderOptions) -> Ve
             Span::styled(rest, muted()),
         ];
     }
+    if let HistoryCell::Tool(ToolCell::WebSearch(search)) = cell
+        && search.images
+        && !search.status.is_active()
+    {
+        let mark = if search.status == ToolStatus::Failed {
+            Span::styled(
+                format!("{TOOL_FAILED_SYMBOL} "),
+                Style::default().fg(palette::STATUS_ERROR),
+            )
+        } else {
+            Span::raw("  ")
+        };
+        return vec![mark, Span::styled(search.image_activity(), muted())];
+    }
     if let HistoryCell::Tool(ToolCell::PatchSummary(patch)) = cell
         && patch.status == ToolStatus::Success
         && let Some(receipt) = patch.receipt.as_ref()
