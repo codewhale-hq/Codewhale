@@ -141,8 +141,21 @@ impl SearchConsentView {
     #[must_use]
     pub fn with_search_config(mut self, config: &codewhale_runtime::config::Config) -> Self {
         if !self.image_only() {
-            self.automatic = Some(config.search_provider().display_name().to_owned());
-            if !config.saved_search_provider_is_outranked() {
+            self.automatic = Some(
+                self.request
+                    .providers
+                    .iter()
+                    .find(|row| row.id == SEARCH_PROVIDER_ANY && row.label != "Any")
+                    .map(|row| row.label.clone())
+                    .unwrap_or_else(|| {
+                        config
+                            .clone()
+                            .select_search_provider(None)
+                            .display_name()
+                            .to_owned()
+                    }),
+            );
+            if self.request.providers.len() > 1 && !config.saved_search_provider_is_outranked() {
                 self.picker = Some(picker::SearchPicker::new(
                     config,
                     self.locale,

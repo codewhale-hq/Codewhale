@@ -61,6 +61,7 @@ pub struct SessionSearch {
     pub implied: bool,
     pub can_ask: bool,
     pub held: bool,
+    pub approved_images: Option<SearchProvider>,
     pub pinned: Option<PinnedSearch>,
 }
 

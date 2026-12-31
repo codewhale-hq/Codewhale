@@ -340,8 +340,20 @@ impl Engine {
         &mut self,
         tool_id: &str,
         tool_name: &str,
+        event: Event,
+        withdraw: Option<&CancellationToken>,
+    ) -> Result<ApprovalResult, ToolError> {
+        self.request_bound_approval(tool_id, tool_name, event, withdraw, None)
+            .await
+    }
+
+    pub(super) async fn request_bound_approval(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
         mut event: Event,
         withdraw: Option<&CancellationToken>,
+        binding: Option<&mut Option<super::NativeApprovalPublication>>,
     ) -> Result<ApprovalResult, ToolError> {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("approval_wait");
         let ask = match &event {
@@ -358,6 +370,9 @@ impl Engine {
         };
         self.commit_approval_receipt(ask).await?;
         let (publication, mut _producer) = super::NativeApprovalPublication::new(tool_id);
+        if let Some(binding) = binding {
+            *binding = Some(publication.clone());
+        }
         publication.set_timeout(self.effective_approval_timeout());
         _producer
             .install(self.current_approval.clone())

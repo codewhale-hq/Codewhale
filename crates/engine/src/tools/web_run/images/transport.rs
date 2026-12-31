@@ -103,32 +103,37 @@ impl Transport<'_> {
         attempts: &mut u8,
     ) -> Result<Vec<ImageResultEntry>, Failure> {
         let endpoint = self.endpoint("https://duckduckgo.com");
-        let seed = self
-            .client
-            .get(format!("{endpoint}/"))
-            .query(&[("q", query.q.as_str()), ("iax", "images"), ("ia", "images")])
-            .header(
-                "Accept",
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            );
+        let seed_url = reqwest::Url::parse_with_params(
+            &format!("{endpoint}/"),
+            [("q", query.q.as_str()), ("iax", "images"), ("ia", "images")],
+        )
+        .map_err(|_| Failure::terminal("Invalid image search endpoint."))?;
+        let seed = self.client.get(seed_url).header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        );
         *attempts += 1;
         let seed = self.response(seed, web::fetch::HARD_MAX_BYTES).await?;
         let token = super::super::extract_duckduckgo_vqd(&seed)
             .ok_or_else(|| Failure::terminal("DuckDuckGo did not supply an image search token."))?;
-        let mut api = self
-            .client
-            .get(format!("{endpoint}/i.js"))
-            .query(&[
+        let mut url = reqwest::Url::parse_with_params(
+            &format!("{endpoint}/i.js"),
+            [
                 ("o", "json"),
                 ("q", query.q.as_str()),
                 ("vqd", token.as_str()),
                 ("p", "1"),
-            ])
+            ],
+        )
+        .map_err(|_| Failure::terminal("Invalid image search endpoint."))?;
+        if let Some(market) = query.market.as_deref() {
+            url.query_pairs_mut().append_pair("l", market);
+        }
+        let api = self
+            .client
+            .get(url)
             .header("Accept", "application/json")
             .header("Referer", "https://duckduckgo.com/");
-        if let Some(market) = query.market.as_deref() {
-            api = api.query(&[("l", market)]);
-        }
         let text = self.response(api, 1024 * 1024).await?;
         let parsed: DuckDuckGoImageResponse = serde_json::from_str(&text)
             .map_err(|_| Failure::terminal("DuckDuckGo returned invalid image search data."))?;

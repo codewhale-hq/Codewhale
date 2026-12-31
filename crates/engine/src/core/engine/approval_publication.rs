@@ -14,6 +14,7 @@ struct PublicationState {
 #[derive(Default)]
 struct PublicationValue {
     bound: bool,
+    search_choice: Option<Option<codewhale_runtime::config::SearchProvider>>,
     timeout: Option<std::time::Duration>,
     receipt: Option<Result<ApprovalReceipt, String>>,
     publication: Option<Result<(), String>>,
@@ -56,6 +57,28 @@ impl NativeApprovalPublication {
 
     pub(crate) fn same_request(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn bind_search_choice(
+        &self,
+        choice: Option<codewhale_runtime::config::SearchProvider>,
+    ) -> bool {
+        let mut state = self.0.state.lock();
+        if state.receipt.is_some()
+            || state
+                .search_choice
+                .is_some_and(|previous| previous != choice)
+        {
+            return false;
+        }
+        state.search_choice = Some(choice);
+        true
+    }
+
+    pub(super) fn search_choice(
+        &self,
+    ) -> Option<Option<codewhale_runtime::config::SearchProvider>> {
+        self.0.state.lock().search_choice
     }
 
     pub(crate) fn is_for(&self, tool_id: &str) -> bool {

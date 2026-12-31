@@ -46,6 +46,18 @@ impl Provider {
                 "Image search requires network access and third-party search permission.",
             ));
         }
+        let session = context.third_party_search.session();
+        let recipient = match self {
+            Self::DeepSeek => SearchProvider::DeepSeek,
+            Self::DuckDuckGo => SearchProvider::DuckDuckGo,
+        };
+        if (session.can_ask || session.held || session.approved_images.is_some())
+            && session.approved_images != Some(recipient)
+        {
+            return Err(ToolError::permission_denied(
+                "Approve the current image provider before sending image queries.",
+            ));
+        }
         let host = match self {
             Self::DuckDuckGo => "duckduckgo.com",
             Self::DeepSeek => "api.deepseek.com",

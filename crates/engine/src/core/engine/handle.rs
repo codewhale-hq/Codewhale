@@ -1315,6 +1315,21 @@ impl EngineHandle {
         }
     }
 
+    pub fn bind_search_choice(
+        &self,
+        id: &str,
+        choice: Option<codewhale_runtime::config::SearchProvider>,
+    ) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.mock_approval_publications.is_some() {
+            return true;
+        }
+        self.current_approval
+            .lock()
+            .as_ref()
+            .is_some_and(|source| source.is_for(id) && source.bind_search_choice(choice))
+    }
+
     #[must_use]
     pub fn approval_is_pending(&self, id: &str) -> bool {
         #[cfg(any(test, feature = "test-support"))]

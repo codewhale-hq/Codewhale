@@ -19,6 +19,8 @@ pub(super) const CONSENT_NEEDS_PERSON: &str = "Third-party web search needs the 
 pub(super) struct SearchConsentCard {
     pub(super) id: String,
     pub(super) input: Value,
+    active: SearchProvider,
+    automatic: SearchProvider,
     pub(super) description: String,
     pub(super) approval_key: String,
 }
@@ -206,6 +208,23 @@ impl Engine {
                 == SearchThirdParty::Ask
     }
 
+    pub(super) fn consent_due_for(&self, input: &Value) -> bool {
+        if self.search_consent_pending() {
+            return true;
+        }
+        if !consent::has_image_query(input) || !self.search_consent_can_prompt() {
+            return false;
+        }
+        let session = self.session_search();
+        let recipient = match self.api_config.live_image_search_provider().as_deref() {
+            Some("deepseek_search") => SearchProvider::DeepSeek,
+            _ => SearchProvider::DuckDuckGo,
+        };
+        self.search_third_party_choice(&session, self.applicable_search_choice())
+            == SearchThirdParty::On
+            && session.approved_images != Some(recipient)
+    }
+
     pub(super) fn search_consent_card_needed(
         &self,
         tool_name: &str,
@@ -215,7 +234,7 @@ impl Engine {
     ) -> bool {
         if detached_start
             || !consent::is_web_search_call(tool_name, input)
-            || !self.search_consent_pending()
+            || !self.consent_due_for(input)
         {
             return false;
         }
@@ -252,8 +271,19 @@ impl Engine {
         if self.config.search_base_url.is_some() {
             options = self.api_config.search_provider_options();
         }
-        if self.search_provider_is_fixed() {
+        let automatic = if self.search_provider_is_fixed() {
             options.retain(|option| option.id == SEARCH_PROVIDER_ANY);
+            active
+        } else {
+            self.api_config.clone().select_search_provider(None)
+        };
+        let keyless = options
+            .iter()
+            .find(|row| row.id == automatic.as_str())
+            .map_or_else(|| automatic.is_keyless(), |row| row.keyless);
+        if let Some(any) = options.iter_mut().find(|row| row.id == SEARCH_PROVIDER_ANY) {
+            any.label = automatic.display_name().to_owned();
+            any.keyless = keyless;
         }
         let selected = self
             .applicable_search_choice()
@@ -294,6 +324,8 @@ impl Engine {
         }
         let id = consent::consent_approval_id(tool_id);
         SearchConsentCard {
+            active,
+            automatic,
             input: consent::input_with_consent_marker(input, marker),
             description,
             approval_key: id.clone(),
@@ -333,12 +365,16 @@ impl Engine {
             intent_summary: None,
             approval_force_prompt: true,
         };
+        let mut binding = None;
         let answer = self
-            .request_tool_approval_until(&card.id, tool_name, event, withdraw)
+            .request_bound_approval(&card.id, tool_name, event, withdraw, Some(&mut binding))
             .await;
+        let expected = binding
+            .and_then(|source| source.search_choice())
+            .map_or(card.active, |choice| choice.unwrap_or(card.automatic));
         let (decision, step) = match answer {
             Ok(ApprovalResult::Approved(ApprovalDecider::User))
-                if image_route.is_some_and(|route| {
+                if image_route.as_deref().is_some_and(|route| {
                     route
                         != self
                             .api_config
@@ -355,11 +391,50 @@ impl Engine {
                 )
             }
             Ok(ApprovalResult::Approved(ApprovalDecider::User)) => {
-                self.record_search_consent(SearchThirdParty::On).await;
-                ("approved", SearchConsentStep::Enabled)
+                let current = self
+                    .refreshed_third_party_search()
+                    .chosen()
+                    .map_or(self.config.search_provider, |route| route.provider);
+                if !consent::searches_only_images(input) && current != expected {
+                    (
+                        "route_changed",
+                        SearchConsentStep::Answered(Err(ToolError::permission_denied(
+                            "The search provider changed while awaiting permission. Request approval again.",
+                        ))),
+                    )
+                } else {
+                    self.record_search_consent(SearchThirdParty::On).await;
+                    if !consent::searches_only_images(input)
+                        && self
+                            .third_party_search
+                            .chosen()
+                            .map_or(self.config.search_provider, |route| route.provider)
+                            != expected
+                    {
+                        (
+                            "route_changed",
+                            SearchConsentStep::Answered(Err(ToolError::permission_denied(
+                                "Search provider changed during approval. Request approval again.",
+                            ))),
+                        )
+                    } else {
+                        if let Some(route) = image_route {
+                            self.third_party_search.update_session(|session| {
+                                session.approved_images = Some(if route == "deepseek_search" {
+                                    SearchProvider::DeepSeek
+                                } else {
+                                    SearchProvider::DuckDuckGo
+                                });
+                            });
+                        }
+                        ("approved", SearchConsentStep::Enabled)
+                    }
+                }
             }
             Ok(ApprovalResult::Denied(ApprovalDecider::User)) => {
-                self.record_search_consent(SearchThirdParty::Off).await;
+                if !consent::searches_only_images(input) || self.search_consent_pending() {
+                    self.record_search_consent(SearchThirdParty::Off).await;
+                }
                 (
                     "denied",
                     SearchConsentStep::Answered(Ok(ToolResult::success(consent::DECLINED_MESSAGE))),

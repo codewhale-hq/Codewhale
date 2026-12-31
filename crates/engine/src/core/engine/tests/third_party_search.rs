@@ -35,6 +35,7 @@ struct Scenario<'a> {
     interactive: bool,
     approval_mode: ApprovalMode,
     pin_before_answer: Option<SearchProvider>,
+    unrelated_edit: bool,
     config_command: Option<ConfigCommand>,
     answer: Answer,
     ordinary: Answer,
@@ -53,6 +54,7 @@ impl Default for Scenario<'_> {
             interactive: true,
             approval_mode: ApprovalMode::Suggest,
             pin_before_answer: None,
+            unrelated_edit: false,
             config_command: None,
             answer: Answer::Allow,
             ordinary: Answer::Allow,
@@ -254,6 +256,9 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
                 };
                 cards.push(card);
                 if let Some(provider) = scenario.pin_before_answer {
+                    if !scenario.unrelated_edit && consent::is_consent_approval_key(&id) {
+                        assert!(handle.bind_search_choice(&id, Some(provider)));
+                    }
                     codewhale_runtime::config_persistence::persist_table_string_key(
                         Some(&config_path),
                         "search",
@@ -1270,4 +1275,37 @@ async fn serpapi_requires_consent_before_sending_the_query() {
     let content = allowed.result.unwrap().content;
     assert!(content.contains("https://example.com/let"));
     assert!(!content.contains("synthetic-serpapi-key"));
+}
+
+#[tokio::test]
+async fn unrelated_config_edits_do_not_redirect_an_approved_query() {
+    let run = run_search(Scenario {
+        pin_before_answer: Some(SearchProvider::Bing),
+        unrelated_edit: true,
+        ..Scenario::default()
+    })
+    .await;
+    let error = run.result.expect_err("must re-ask for the new destination");
+    assert!(error.to_string().contains("provider changed"), "{error}");
+    assert_ne!(run.persisted.third_party, Some(SearchThirdParty::On));
+}
+
+#[tokio::test]
+async fn existing_text_consent_does_not_approve_paid_image_queries() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let session = SearchSession::with_config(
+        dir.path(),
+        "[search]\nthird_party = 'on'\nimage_provider = 'deepseek_search'\n",
+    );
+    let input = json!({"image_query":[{"q":"blue"}]});
+    assert!(session.engine.consent_due_for(&input));
+    session
+        .engine
+        .third_party_search
+        .update_session(|s| s.approved_images = Some(SearchProvider::DeepSeek));
+    assert!(!session.engine.consent_due_for(&input));
+    session.save("image_provider", "duckduckgo_images");
+    assert!(session.engine.consent_due_for(&input));
 }

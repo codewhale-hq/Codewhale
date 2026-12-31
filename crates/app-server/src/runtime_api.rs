@@ -6542,7 +6542,11 @@ async fn pin_consent_search_provider(
         }
     }
     let normalized = provider.trim().to_ascii_lowercase();
-    if normalized == SEARCH_PROVIDER_ANY {
+    if normalized == SEARCH_PROVIDER_ANY
+        && !state
+            .runtime_threads
+            .search_consent_allows_selection(approval_id)
+    {
         return Ok(None);
     }
     if state.config.read().saved_search_provider_is_outranked() {
@@ -6551,9 +6555,9 @@ async fn pin_consent_search_provider(
         ));
     }
     let offered = state.config.read().search_provider_options();
-    let Some(provider) = SearchProvider::parse(&normalized)
-        .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()))
-    else {
+    let provider = SearchProvider::parse(&normalized)
+        .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()));
+    if normalized != SEARCH_PROVIDER_ANY && provider.is_none() {
         return Err(invalid(format!(
             "unknown search_provider '{provider}'; expected one of {}",
             offered
@@ -6571,7 +6575,7 @@ async fn pin_consent_search_provider(
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
         codewhale_runtime::config_persistence::persist_search_selection_undoable(
             config_path.as_deref(),
-            Some(provider),
+            provider,
         )
     })
     .await
@@ -6583,6 +6587,15 @@ async fn pin_consent_search_provider(
         ApiError::internal(format!("Failed to persist [search] provider: {error}"))
             .with_code("search_provider_persist_failed")
     })?;
+    if !state
+        .runtime_threads
+        .bind_search_choice(approval_id, provider)
+    {
+        let _ = tokio::task::spawn_blocking(move || undo.undo()).await;
+        return Err(invalid(
+            "The pending search choice changed. Request approval again.".into(),
+        ));
+    }
     Ok(Some(undo))
 }
 

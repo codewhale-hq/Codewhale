@@ -5363,6 +5363,36 @@ impl RuntimeThreadManager {
         self.pending_approvals.lock().remove(approval_id);
     }
 
+    pub fn search_consent_allows_selection(&self, id: &str) -> bool {
+        self.pending_approvals.lock().get(id).is_some_and(|entry| {
+            entry
+                .request
+                .input
+                .as_ref()
+                .and_then(|value| value.pointer("/third_party_search/providers"))
+                .and_then(Value::as_array)
+                .is_some_and(|rows| rows.len() > 1)
+        })
+    }
+
+    pub fn bind_search_choice(
+        &self,
+        id: &str,
+        choice: Option<codewhale_runtime::config::SearchProvider>,
+    ) -> bool {
+        let pending = self.pending_approvals.lock();
+        pending.get(id).is_some_and(|entry| {
+            entry.proposed.is_none()
+                && entry.sender.is_some()
+                && entry.request.approval_kind
+                    == Some(codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch)
+                && entry
+                    .publication
+                    .as_ref()
+                    .is_none_or(|source| source.bind_search_choice(choice))
+        })
+    }
+
     pub fn check_approval_answer(
         &self,
         approval_id: &str,

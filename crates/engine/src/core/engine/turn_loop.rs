@@ -4449,7 +4449,7 @@ impl Engine {
                         requested_sandbox_escalation(&tool_name, &tool_input, batch_sandbox_policy)
                             .expect("sandbox escalation was validated while planning")
                             .map(|(policy, _)| policy);
-                    let consent_due = plan.search_consent && self.search_consent_pending();
+                    let consent_due = plan.search_consent && self.consent_due_for(&tool_input);
                     let refusal_before_approval = if plan.approval_required && !consent_due {
                         tool_registry
                             .and_then(|registry| registry.get(&tool_name))
@@ -5587,7 +5587,7 @@ impl Engine {
             };
         }
 
-        let consent_due = plan.search_consent && self.search_consent_pending();
+        let consent_due = plan.search_consent && self.consent_due_for(&plan.input);
         if plan.approval_required
             && !consent_due
             && let Some(result) = tool_registry
