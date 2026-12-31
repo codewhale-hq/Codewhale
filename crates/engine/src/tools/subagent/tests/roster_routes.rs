@@ -1782,7 +1782,7 @@ model = "shared"
     assert_eq!(models[1]["route"]["native_tool_calls"], "supported");
     assert!(roster["next_offset"].is_null());
     assert_eq!(roster["truncated"], false);
-    for offset in 0..2 {
+    for (offset, model) in models.iter().enumerate() {
         let page = tool
             .execute(
                 json!({"action":"roster","offset":offset,"limit":1}),
@@ -1791,7 +1791,7 @@ model = "shared"
             .await
             .unwrap();
         let row: Value = serde_json::from_str(&page.content).unwrap();
-        assert_eq!(row["models"][0]["selector"], models[offset]["selector"]);
+        assert_eq!(row["models"][0]["selector"], model["selector"]);
         assert_eq!(row["model_count"], 1);
         assert_eq!(row["model_total_count"], 2);
         assert_eq!(row["model_has_more"], offset == 0);
