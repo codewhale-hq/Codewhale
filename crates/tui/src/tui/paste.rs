@@ -61,7 +61,7 @@ fn terminal_identity_allows_paste_bypass(
         && program.is_some_and(|program| {
             matches!(
                 program.trim(),
-                "ghostty" | "Ghostty" | "iTerm.app" | "WezTerm" | "Apple_Terminal"
+                "ghostty" | "Ghostty" | "witty" | "iTerm.app" | "WezTerm" | "Apple_Terminal"
             )
         })
 }
@@ -411,7 +411,13 @@ mod bracketed_paste_trust_tests {
     #[test]
     fn a_captured_stdout_is_never_trusted() {
         let _env = lock_test_env();
-        for program in ["ghostty", "iTerm.app", "WezTerm", "some-new-terminal"] {
+        for program in [
+            "ghostty",
+            "witty",
+            "iTerm.app",
+            "WezTerm",
+            "some-new-terminal",
+        ] {
             let _guard = EnvVarGuard::set("TERM_PROGRAM", program);
             assert!(
                 !terminal_delivers_bracketed_paste(),
@@ -427,6 +433,7 @@ mod bracketed_paste_trust_tests {
             Some("Windows Terminal"),
             Some("iTerm.app"),
             Some("ghostty"),
+            Some("witty"),
         ] {
             assert!(
                 !terminal_identity_allows_paste_bypass(true, true, program),
@@ -437,6 +444,11 @@ mod bracketed_paste_trust_tests {
             true,
             false,
             Some("iTerm.app")
+        ));
+        assert!(terminal_identity_allows_paste_bypass(
+            true,
+            false,
+            Some("witty")
         ));
         assert!(!terminal_identity_allows_paste_bypass(
             false,
