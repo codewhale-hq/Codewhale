@@ -1640,10 +1640,10 @@ pub struct TerminalRunTool;
 impl ToolSpec for TerminalRunTool {
     terminal_tool_common!(
         TERMINAL_RUN_NAME,
-        "Run a command in a persistent PTY shell session. cd, exports, shell functions, and activated environments persist across calls in this process. Identity and a non-secret last-known summary persist across restarts; prior shells are surfaced as stale/lost and are never reattached. On timeout the wait is abandoned but the command keeps running in the session (use terminal_wait or terminal_cancel). (Unix only)"
+        "Run in a persistent PTY. The directory, exports, functions and environment persist until restart. Old shells report stale/lost with ID and summary only. On timeout the command keeps running in the session. Use terminal_wait or terminal_cancel. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
-        json!({"type":"object","properties":{"command":{"type":"string"},"session":{"type":"string","default":"term-1"},"timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_TIMEOUT_SECS,"default":DEFAULT_TIMEOUT_SECS,"description":"Seconds to wait (1–600). A timeout leaves the command running. Call terminal_wait again or terminal_cancel."}},"required":["command"]})
+        json!({"type":"object","properties":{"command":{"type":"string"},"session":{"type":"string","default":"term-1"},"timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_TIMEOUT_SECS,"default":DEFAULT_TIMEOUT_SECS,"description":"Wait 1–600 seconds. Timeout leaves the command running."}},"required":["command"]})
     }
     async fn execute(
         &self,
@@ -1758,7 +1758,7 @@ impl ToolSpec for TerminalWaitTool {
         "Wait for the foreground command. New output since last call is about 12KiB plus a truncation marker. Omitted text is lost to later terminal_wait calls. Only the latest 512KiB are retained. Prior shells report stale/lost. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
-        json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_TIMEOUT_SECS,"default":DEFAULT_TIMEOUT_SECS,"description":"Seconds to wait (1–600). A timeout leaves the command running. Call terminal_wait again or terminal_cancel."}},"required":["session"]})
+        json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_TIMEOUT_SECS,"default":DEFAULT_TIMEOUT_SECS,"description":"Wait 1–600 seconds. Timeout leaves the command running."}},"required":["session"]})
     }
     async fn execute(
         &self,

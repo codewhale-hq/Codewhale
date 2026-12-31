@@ -5401,17 +5401,17 @@ impl ToolSpec for ListDirTool {
     }
 
     fn description(&self) -> &'static str {
-        "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`. Pass next_cursor as cursor with the same path for another page."
+        "List a directory. Over 500 entries, returns `entries`, `listed_entries`, `total_entries` and `truncated`."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "cursor":{"type":"string","description":"Copy next_cursor from the preceding page."},
+                "cursor":{"type":"string","description":"Use next_cursor with the same path."},
                 "path": {
                     "type": "string",
-                    "description": "Path to inspect (relative to workspace, absolute, or ~/ home-relative; default: .)"
+                    "description": "Workspace path (default .), absolute path or ~/."
                 }
             },
             "required": []

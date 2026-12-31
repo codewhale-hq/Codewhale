@@ -14795,7 +14795,7 @@ impl ToolSpec for AgentTool {
                 "deliverables": {
                     "type": "array", "maxItems": delivery::MAX_DELIVERABLE_ENTRIES,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "Up to 32 distinct repo-relative files expected at completion, checked for scope, regular-file existence and nonempty contents."
+                    "description": "Up to 32 distinct repo-relative paths. Each must be an in-scope, nonempty regular file at completion."
                 },
                 "expected_artifact": {
                     "type": "string",

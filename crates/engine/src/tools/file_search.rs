@@ -52,7 +52,7 @@ impl ToolSpec for FileSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Find workspace files by name, path, or glob (e.g. src/**/*.rs). Space-separated terms must all match. Literal matches rank above fuzzy matches; results return {files, total_matches, truncated}. Respects ignore files and skips build/dependency directories and hidden dot-directories by default (search inside one by setting path to it or naming it in the query). Use extensions to filter suffixes."
+        "Find files. All terms must match. Literal ranks above fuzzy. Returns files, total_matches and truncated. Honors ignore files. Skips build and dependency folders by default. Name hidden directories in path or query to include them."
     }
 
     fn input_schema(&self) -> Value {
@@ -61,30 +61,30 @@ impl ToolSpec for FileSearchTool {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "File name, path fragment, space-separated terms, or glob (e.g. **/engine*.rs)."
+                    "description": "Name, path, space-separated terms or glob like **/*.rs."
                 },
                 "path": {
                     "type": "string",
-                    "description": "Optional base path to search (relative to workspace)."
+                    "description": "Workspace-relative base."
                 },
-                "cursor":{"type":"string","description":"Copy next_cursor with the same query, path and options for the next page."},
+                "cursor":{"type":"string","description":"Use next_cursor with unchanged inputs."},
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of ranked results to return (default: 20, maximum: 200)."
+                    "description": "Results per page (default 20, max 200)."
                 },
                 "extensions": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Optional list of file extensions to include (e.g. [\"rs\", \"md\"])."
+                    "description": "Include these suffixes, e.g. rs or md."
                 },
                 "exclude": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Extra exclusion globs appended to the defaults (e.g. [\"fixtures/**\"]) unless replace_default_excludes=true."
+                    "description": "Extra globs to skip, e.g. fixtures/**."
                 },
                 "replace_default_excludes": {
                     "type": "boolean",
-                    "description": "If true, exclude replaces the default build/dependency exclusions instead of appending (default: false)."
+                    "description": "Replace default exclusions with exclude (default false)."
                 }
             },
             "required": ["query"]
