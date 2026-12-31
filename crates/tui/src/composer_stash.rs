@@ -30,6 +30,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::tui::app::{App, StatusToastLevel};
+use crate::tui::paste;
 use codewhale_localization::{MessageId, tr};
 use serde::{Deserialize, Serialize};
 
@@ -170,7 +171,7 @@ fn read_valid_drafts(path: &Path) -> Result<Vec<StashedDraft>, String> {
             continue;
         }
         if let Ok(draft) = serde_json::from_str::<StashedDraft>(&line)
-            && !draft.text.is_empty()
+            && !draft.text.trim().is_empty()
         {
             entries.push(draft);
         }
@@ -231,8 +232,12 @@ fn read_for_update(path: &Path) -> io::Result<Vec<StashedDraft>> {
     let mut entries = Vec::new();
     for line in BufReader::new(fs::File::open(path)?).lines() {
         let line = line?;
-        if !line.trim().is_empty() {
-            entries.push(serde_json::from_str(&line)?);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let draft: StashedDraft = serde_json::from_str(&line)?;
+        if !draft.text.trim().is_empty() {
+            entries.push(draft);
         }
     }
     Ok(entries)
@@ -245,18 +250,32 @@ enum PushOutcome {
     Saved,
 }
 
-fn stash_text(app: &App) -> &str {
-    app.oversized_paste_full_text
+fn prepare_stash(app: &mut App) -> Option<String> {
+    paste::poll_pending_paste(app);
+    let text = app
+        .oversized_paste_full_text
         .as_deref()
-        .unwrap_or(&app.input)
+        .unwrap_or(&app.input);
+    if text.trim().is_empty() {
+        return None;
+    }
+    if paste::composer_paste_pending(app) {
+        let warning = format!(
+            "{} · {} · {}",
+            app.tr(MessageId::CtxMenuPaste),
+            app.tr(MessageId::SetupStatusInProgress),
+            app.tr(MessageId::ComposerStashFailed),
+        );
+        app.push_status_toast(warning, StatusToastLevel::Warning, Some(8_000));
+        return None;
+    }
+    Some(text.to_owned())
 }
 
 pub(crate) async fn stash_input(app: &mut App) {
-    let text = stash_text(app);
-    if text.trim().is_empty() {
+    let Some(text) = prepare_stash(app) else {
         return;
-    }
-    let text = text.to_owned();
+    };
     let result = tokio::task::spawn_blocking(move || {
         let path = default_stash_path()?;
         push_stash_to(&path, &text)
@@ -429,6 +448,27 @@ mod tests {
     }
 
     #[test]
+    fn empty_legacy_records_take_no_slots_and_are_never_restored() {
+        let (_tmp, path) = temp_stash_path();
+        let old = "{\"text\":\"\"}\n".repeat(MAX_STASH_ENTRIES);
+        fs::write(&path, &old).unwrap();
+        assert!(load_stash_from(&path).unwrap().is_empty());
+        assert!(pop_stash_from(&path).unwrap().is_none());
+        assert_eq!(
+            push_stash_to(&path, "  first\n ").unwrap(),
+            PushOutcome::Saved
+        );
+
+        let saved = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{saved}{old}{{\"text\":\"   \"}}\n")).unwrap();
+        assert_eq!(load_stash_from(&path).unwrap().len(), 1);
+        let (entry, remaining) = pop_stash_from(&path).unwrap().unwrap();
+        assert_eq!(entry.text, "  first\n ");
+        assert_eq!(remaining, 0);
+        assert!(pop_stash_from(&path).unwrap().is_none());
+    }
+
+    #[test]
     fn multiline_drafts_are_preserved_intact() {
         let (_tmp, path) = temp_stash_path();
         let multiline = "first line\nsecond line\n  third line";
@@ -555,6 +595,36 @@ this is not json
     }
 
     #[test]
+    fn stash_waits_for_a_pending_clipboard_read_before_parking_the_whole_draft() {
+        use crate::tui::clipboard::{ClipboardContent, ClipboardHandler};
+        use crate::tui::paste::{PasteSource, handle_paste};
+
+        let (tmp, path) = temp_stash_path();
+        let mut app = test_app(tmp.path());
+        app.insert_str("prefix ");
+        let (clipboard, reply) = ClipboardHandler::with_pending_read_for_test();
+        app.clipboard = clipboard;
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert!(prepare_stash(&mut app).is_none());
+        assert_eq!(app.input, "prefix ");
+        assert!(paste::composer_paste_pending(&app));
+        assert_eq!(
+            app.status_toasts.back().unwrap().level,
+            StatusToastLevel::Warning
+        );
+
+        reply
+            .send(Some(ClipboardContent::Text("鲸\r\n  tail".into())))
+            .unwrap();
+        let text = prepare_stash(&mut app).unwrap();
+        assert_eq!(text, "prefix 鲸\n  tail");
+        finish_stash(&mut app, push_stash_to(&path, &text));
+        assert_eq!(pop_stash_from(&path).unwrap().unwrap().0.text, text);
+        assert!(!paste::composer_paste_pending(&app));
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
     fn stash_preserves_full_paste_through_a_failed_save_and_retry() {
         let (tmp, path) = temp_stash_path();
         let mut app = test_app(tmp.path());
@@ -563,7 +633,7 @@ this is not json
         app.oversized_paste_full_text = Some(full.clone());
         finish_stash(&mut app, Err(io::Error::other("write refused")));
         assert_eq!(app.input, "truncated preview");
-        let result = push_stash_to(&path, stash_text(&app));
+        let result = push_stash_to(&path, &prepare_stash(&mut app).unwrap());
         finish_stash(&mut app, result);
         assert!(app.input.is_empty());
         assert_eq!(pop_stash_from(&path).unwrap().unwrap().0.text, full);
