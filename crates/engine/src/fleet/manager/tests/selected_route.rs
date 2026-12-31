@@ -5,8 +5,12 @@ use codewhale_config::catalog::{
 };
 
 fn config_with_inventory() -> Config {
+    config_with_inventory_at("http://127.0.0.1:18091/v1")
+}
+
+fn config_with_inventory_at(endpoint: &str) -> Config {
     crate::provider_catalog_live::reset_cache_for_test();
-    let config: Config = toml::from_str(
+    let mut config: Config = toml::from_str(
         r#"
         provider = "primary"
         [providers.primary]
@@ -20,6 +24,8 @@ fn config_with_inventory() -> Config {
     "#,
     )
     .unwrap();
+    let secondary = config.resolve_provider_pin_identity("secondary").unwrap();
+    config.provider_config_for_mut(&secondary).unwrap().base_url = Some(endpoint.into());
     for id in ["primary", "secondary"] {
         let identity = config.resolve_provider_pin_identity(id).unwrap();
         crate::provider_catalog_live::inventory_scope(&config, &identity).unwrap();
@@ -201,5 +207,48 @@ printf '%s\n' '{{"type":"done"}}'
         assert_eq!(evidence["resolved_route"]["provider_exact_id"], reported);
         assert_eq!(evidence["resolved_route"]["wire_model_id"], "same-model");
     }
+    Ok(())
+}
+
+#[test]
+fn selected_route_rejects_rebound_provider_after_restart_without_changing_queue() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let _catalog = crate::provider_lake::lock_live_snapshot();
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    let manager = test_manager(root)?.with_route_config(config_with_inventory());
+    add_fleet_model(root, "secondary", "same-model", &[])?;
+    let key = worker_runtime::selected_route::BINDING_KEY;
+    let mut forged = document("secondary", "same-model");
+    forged.tasks[0]
+        .metadata
+        .insert(key.into(), "provided".into());
+    let failure = manager.create_queued_run(forged, 1).unwrap_err();
+    assert!(failure.to_string().contains("reserved"), "{failure:#}");
+    let queued = manager.create_queued_run(document("secondary", "same-model"), 1)?;
+    let original =
+        manager.rebuild_state()?.runs[&queued.run_id.0].task_specs[0].metadata[key].clone();
+    assert_eq!(original.as_str().unwrap().len(), 64);
+    drop(manager);
+
+    let changed = config_with_inventory_at("http://127.0.0.1:18092/v1");
+    let restarted = test_manager(root)?.with_route_config(changed);
+    let before = std::fs::read(restarted.ledger_path())?;
+    let failure = restarted.activate_run(&queued.run_id).unwrap_err();
+    assert!(
+        failure.to_string().contains("provider binding"),
+        "{failure:#}"
+    );
+    assert_eq!(std::fs::read(restarted.ledger_path())?, before);
+    let replacement = restarted.create_queued_run(document("secondary", "same-model"), 1)?;
+    let state = restarted.rebuild_state()?;
+    assert_eq!(
+        state.runs[&queued.run_id.0].task_specs[0].metadata[key],
+        original
+    );
+    assert_ne!(
+        state.runs[&replacement.run_id.0].task_specs[0].metadata[key],
+        original
+    );
     Ok(())
 }

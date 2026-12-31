@@ -9,6 +9,31 @@ use super::{
 use crate::fleet::{members::fleet_models, store::provider_ids_match};
 use crate::provider_readiness::ProviderReadinessSnapshot;
 
+pub(crate) const BINDING_KEY: &str = "_codewhale.frozen_fleet_binding.v1";
+
+pub(super) fn freeze(task: &mut FleetTaskSpec, config: Option<&Config>) -> Result<()> {
+    let Some(worker) = task
+        .worker
+        .as_ref()
+        .filter(|worker| worker.route_version == Some(1))
+    else {
+        return Ok(());
+    };
+    let config = config
+        .context("Attach the current provider configuration to bind the selected Fleet route")?;
+    let provider = worker
+        .provider
+        .as_deref()
+        .context("Missing selected Fleet provider")?;
+    let identity = config
+        .resolve_provider_pin_identity(provider)
+        .map_err(anyhow::Error::msg)?;
+    let (binding, _) = crate::provider_catalog_live::inventory_scope(config, &identity)
+        .map_err(anyhow::Error::msg)?;
+    task.metadata.insert(BINDING_KEY.into(), binding.into());
+    Ok(())
+}
+
 pub(crate) fn matches(worker: &FleetTaskWorkerProfile, route: &FleetResolvedRoute) -> bool {
     worker.route_version == Some(1)
         && route.external_agent.is_none()
@@ -69,6 +94,14 @@ pub(crate) fn check(
     );
     let inventory = crate::model_inventory::exact_route_inventory(config, &identity, health, &[])
         .map_err(anyhow::Error::msg)?;
+    ensure!(
+        task.metadata
+            .get(BINDING_KEY)
+            .and_then(serde_json::Value::as_str)
+            == Some(inventory.binding_id.as_str()),
+        "Fleet task {}: the provider binding for {provider}/{model} changed or was not recorded. Refresh the inventory and queue a new task for the current connection.",
+        task.id
+    );
     let row = inventory.models.iter().find(|row| row.model == model)
         .with_context(|| format!("Fleet task {}: {provider}/{model} is missing from the current inventory. Refresh the provider or choose another model.", task.id))?;
     match row.tools_supported {

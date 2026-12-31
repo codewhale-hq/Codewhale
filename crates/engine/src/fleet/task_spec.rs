@@ -337,15 +337,16 @@ pub fn validate_task_spec_document(doc: &FleetTaskSpecDocument) -> Result<()> {
             bail!("fleet task {} objective cannot be empty", task.id);
         }
         validate_worker_profile(&task.id, task.worker.as_ref())?;
-        if task
-            .metadata
-            .contains_key(super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY)
-        {
-            bail!(
-                "fleet task {} metadata key {} is reserved for the durable Runtime selection receipt",
-                task.id,
-                super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY
-            );
+        for key in [
+            super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY,
+            super::worker_runtime::selected_route::BINDING_KEY,
+        ] {
+            if task.metadata.contains_key(key) {
+                bail!(
+                    "fleet task {} metadata key {key} is reserved for the durable Runtime selection receipt",
+                    task.id
+                );
+            }
         }
         validate_tags(&task.id, &task.tags)?;
         validate_workspace_requirements(task)?;

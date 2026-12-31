@@ -325,6 +325,7 @@ pub(super) fn freeze_fleet_task_members_for_config(
                 serde_json::Value::Null,
             );
         }
+        selected_route::freeze(task, config)?;
     }
     Ok(())
 }

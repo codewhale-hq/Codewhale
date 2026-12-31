@@ -755,7 +755,9 @@ pins and any provider worker pool still apply.
 
 Codewhale checks membership, current chat and tool support, and connection
 readiness before queueing and launching the worker. This check does not
-send a test prompt. If the model has been removed, refresh the provider
+send a test prompt. Queued work keeps the original provider binding across
+restarts. If you change the connection behind a provider name, refresh its
+inventory and queue a new task. If the model has been removed, refresh the provider
 inventory and select a current Fleet route. A worker must report the
 requested provider and model to pass verification. The receipt records the
 route the worker reported, even on a mismatch.
