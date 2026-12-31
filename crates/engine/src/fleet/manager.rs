@@ -846,6 +846,7 @@ impl FleetManager {
         warnings: Vec<String>,
     ) -> Result<FleetRunReport> {
         Self::require_workspace_trust(&self.workspace)?;
+        worker_runtime::selected_route::bind_queue(&mut doc.tasks, self.route_config.as_ref())?;
         // The single funnel: `create_run` and `create_queued_run` both land
         // here, so counting at either of those would double-count a plain
         // `fleet run`. Count only after author input, member selection, and

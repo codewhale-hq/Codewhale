@@ -149,6 +149,18 @@ impl PoolFiles {
     }
 }
 
+pub(crate) fn queued_connection(
+    config: &Config,
+    identity: &ProviderIdentity,
+    create: bool,
+) -> Result<String> {
+    let files = PoolFiles::for_connection(config, identity)?;
+    if create {
+        WorkspaceFile::open_resolved_root(&files.home, &files.slot, true)?;
+    }
+    files.credential(config, identity, create)
+}
+
 pub fn read(config: &Config, identity: &ProviderIdentity) -> Result<Option<WorkerPoolView>> {
     let files = PoolFiles::for_connection(config, identity)?;
     Ok(files

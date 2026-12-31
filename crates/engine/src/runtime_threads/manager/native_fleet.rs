@@ -24,8 +24,7 @@ impl NativeRoutePin {
         identity: &ProviderIdentity,
         model: &str,
     ) -> Result<()> {
-        let (current, _) = crate::provider_catalog_live::inventory_scope(config, identity)
-            .map_err(anyhow::Error::msg)?;
+        let current = crate::worker_model_pool::queued_connection(config, identity, false)?;
         anyhow::ensure!(
             self.model == model && self.binding == current,
             "Fleet worker provider binding or model changed. Refresh the inventory and queue a new task"
@@ -475,16 +474,18 @@ mod tests {
             [providers.primary]
             kind = "openai-compatible"
             base_url = "http://127.0.0.1:18111/v1"
+            api_key = "fixture-key"
             [providers.secondary]
             kind = "openai-compatible"
             base_url = "http://127.0.0.1:18111/v1"
+            api_key = "fixture-key"
         "#,
         )
         .unwrap();
         let primary = config.resolve_provider_pin_identity("primary").unwrap();
         let secondary = config.resolve_provider_pin_identity("secondary").unwrap();
-        let (binding, _) =
-            crate::provider_catalog_live::inventory_scope(&config, &secondary).unwrap();
+        let binding =
+            crate::worker_model_pool::queued_connection(&config, &secondary, true).unwrap();
         let pin = NativeRoutePin {
             model: "same-model".into(),
             binding,

@@ -30,7 +30,34 @@ pub(super) fn freeze(task: &mut FleetTaskSpec, config: Option<&Config>) -> Resul
         .map_err(anyhow::Error::msg)?;
     let (binding, _) = crate::provider_catalog_live::inventory_scope(config, &identity)
         .map_err(anyhow::Error::msg)?;
-    task.metadata.insert(BINDING_KEY.into(), binding.into());
+    task.metadata
+        .insert(BINDING_KEY.into(), serde_json::json!({"preview":binding}));
+    Ok(())
+}
+
+pub(crate) fn bind_queue(tasks: &mut [FleetTaskSpec], config: Option<&Config>) -> Result<()> {
+    for task in tasks {
+        let Some(binding) = task.metadata.get_mut(BINDING_KEY) else {
+            continue;
+        };
+        let provider = task
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.provider.as_deref())
+            .context("Missing selected Fleet provider")?;
+        let config = config.context("Missing provider configuration for the Fleet queue")?;
+        let identity = config
+            .resolve_provider_pin_identity(provider)
+            .map_err(anyhow::Error::msg)?;
+        let durable = crate::worker_model_pool::queued_connection(config, &identity, true)?;
+        let (current, _) = crate::provider_catalog_live::inventory_scope(config, &identity)
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            binding["preview"].as_str() == Some(&current),
+            "Fleet provider binding changed before queueing"
+        );
+        *binding = durable.into();
+    }
     Ok(())
 }
 
@@ -94,11 +121,16 @@ pub(crate) fn check(
     );
     let inventory = crate::model_inventory::exact_route_inventory(config, &identity, health, &[])
         .map_err(anyhow::Error::msg)?;
+    let valid = match task.metadata.get(BINDING_KEY) {
+        Some(serde_json::Value::String(saved)) => {
+            crate::worker_model_pool::queued_connection(config, &identity, false)
+                .is_ok_and(|current| &current == saved)
+        }
+        Some(preview) => preview["preview"].as_str() == Some(inventory.binding_id.as_str()),
+        None => false,
+    };
     ensure!(
-        task.metadata
-            .get(BINDING_KEY)
-            .and_then(serde_json::Value::as_str)
-            == Some(inventory.binding_id.as_str()),
+        valid,
         "Fleet task {}: the provider binding for {provider}/{model} changed or was not recorded. Refresh the inventory and queue a new task for the current connection.",
         task.id
     );

@@ -226,8 +226,7 @@ fn selected_route_rejects_rebound_provider_after_restart_without_changing_queue(
     let identity = config
         .resolve_provider_pin_identity("secondary")
         .map_err(anyhow::Error::msg)?;
-    let (expected, _) = crate::provider_catalog_live::inventory_scope(&config, &identity)
-        .map_err(anyhow::Error::msg)?;
+    let connection = config.clone();
     let manager = test_manager(root)?.with_route_config(config);
     add_fleet_model(root, "secondary", "same-model", &[])?;
     let key = worker_runtime::selected_route::BINDING_KEY;
@@ -240,6 +239,7 @@ fn selected_route_rejects_rebound_provider_after_restart_without_changing_queue(
     let queued = manager.create_queued_run(document("secondary", "same-model"), 1)?;
     let original =
         manager.rebuild_state()?.runs[&queued.run_id.0].task_specs[0].metadata[key].clone();
+    let expected = crate::worker_model_pool::queued_connection(&connection, &identity, false)?;
     assert_eq!(original.as_str(), Some(expected.as_str()));
     drop(manager);
 
@@ -262,5 +262,31 @@ fn selected_route_rejects_rebound_provider_after_restart_without_changing_queue(
         state.runs[&replacement.run_id.0].task_specs[0].metadata[key],
         original
     );
+    Ok(())
+}
+
+#[test]
+fn unchanged_provider_survives_fresh_inventory_after_queueing() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let _catalog = crate::provider_lake::lock_live_snapshot();
+    let tmp = TempDir::new()?;
+    let root = tmp.path();
+    let config = config_with_inventory();
+    let identity = config.resolve_provider_pin_identity("secondary").unwrap();
+    let first = crate::provider_catalog_live::inventory_scope(&config, &identity)
+        .unwrap()
+        .0;
+    let manager = test_manager(root)?.with_route_config(config);
+    add_fleet_model(root, "secondary", "same-model", &[])?;
+    let queued = manager.create_queued_run(document("secondary", "same-model"), 1)?;
+    drop(manager);
+    let _ = config_with_inventory_at("http://127.0.0.1:18092/v1");
+    let restored = config_with_inventory();
+    let current = crate::provider_catalog_live::inventory_scope(&restored, &identity)
+        .unwrap()
+        .0;
+    assert_ne!(first, current);
+    let restarted = test_manager(root)?.with_route_config(restored);
+    restarted.activate_run(&queued.run_id)?;
     Ok(())
 }
