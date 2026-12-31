@@ -345,7 +345,13 @@ pub(crate) async fn run_exec_command(
             resume_explicit_model.as_deref(),
         )?
     } else {
-        resolve_exec_model(&config, explicit_model)
+        let selected = resolve_exec_model(&config, explicit_model);
+        if selected.is_empty() {
+            codewhale_engine::model_preference::try_launch_model(&config)
+                .map_err(anyhow::Error::msg)?
+        } else {
+            selected
+        }
     };
     let force_configured_route = should_force_configured_exec_route(
         resume_session.is_some(),

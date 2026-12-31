@@ -1532,7 +1532,10 @@ impl CodewhaleClient {
         let default_model = config.default_model();
         let unresolved_local_model = api_provider == ProviderKind::Ollama
             && matches!(default_model.trim(), "" | "auto" | "unknown");
-        if model_aware || unresolved_local_model {
+        if model_aware
+            || unresolved_local_model
+            || crate::model_preference::uses_policy(config, &identity)
+        {
             let route =
                 crate::route_runtime::resolve_runtime_route_for_identity(config, &identity, None)
                     .map_err(anyhow::Error::msg)?;

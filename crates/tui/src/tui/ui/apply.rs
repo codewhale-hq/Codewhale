@@ -1885,8 +1885,25 @@ async fn apply_command_result_inner(
                     &app.workspace,
                 )
                 .await;
+                let runtime = config.clone();
+                let identity = app.admitted_provider_identity().cloned();
+                #[cfg(test)]
+                let ticket = crate::test_support::env_scope_ticket();
+                let target = tokio::task::spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _membership = crate::test_support::join_env_scope(ticket);
+                    codewhale_engine::model_preference::new_session_model(&runtime, &identity?)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|result| result);
                 let started = role.and_then(|role| {
-                    begin_fresh_session(app, engine_handle, sync, force, draft, role)
+                    let target = target?;
+                    begin_fresh_session(app, engine_handle, sync, force, draft, role)?;
+                    if let (Some(pending), Some(model)) = (&mut app.pending_fresh_session, target) {
+                        pending.target_model = model;
+                    }
+                    Ok(())
                 });
                 if let Err(error) = started {
                     surface_session_load_failure(app, error);

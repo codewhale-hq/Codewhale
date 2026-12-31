@@ -4269,6 +4269,10 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
     if let Some(error) = config.configured_model_error() {
         return Err(ApiError::bad_request(error));
     }
+    if codewhale_engine::model_preference::uses_policy(config, &identity) {
+        return codewhale_engine::model_preference::try_launch_model(config)
+            .map_err(ApiError::bad_request);
+    }
     let model = provider_default_model_for_api(config, &identity);
     if model.is_empty() {
         let reason = codewhale_engine::local_ollama::missing_default_reason(config, &identity);
@@ -13494,7 +13498,7 @@ async fn switch_provider(
     // active route — except here we validate against the target provider,
     // because the active route is about to change.
     // Read normalization and persistence identity from the same route snapshot.
-    let (model_override, provider_identity) = {
+    let (model_override, provider_identity, choice) = {
         let config = state.config.read();
         // An additive exact id is the stronger selector: it names one
         // configured route, so it resolves through the same pinned-identity
@@ -13515,7 +13519,13 @@ async fn switch_provider(
             None | Some("") => None,
             Some(raw) => Some(normalize_runtime_config_model(&scoped, &identity, raw)?),
         };
-        (model, identity)
+        let mut choice = req
+            .model_preference
+            .map(codewhale_engine::model_preference::ModelPreference::from);
+        if let Some(codewhale_engine::model_preference::ModelPreference::Pinned(id)) = &mut choice {
+            *id = normalize_runtime_config_model(&scoped, &identity, id.trim())?;
+        }
+        (model, identity, choice)
     };
 
     // Persist `provider` (always) + `model` (only when explicitly given).
@@ -13530,9 +13540,7 @@ async fn switch_provider(
     let task_state = state.clone();
     let task_identity = provider_identity.clone();
     let task_model = model_override.clone();
-    let choice = req
-        .model_preference
-        .map(codewhale_engine::model_preference::ModelPreference::from);
+
     if let (Some(choice), Some(model)) = (&choice, &task_model)
         && !matches!(choice,codewhale_engine::model_preference::ModelPreference::Pinned(id) if id==model)
     {

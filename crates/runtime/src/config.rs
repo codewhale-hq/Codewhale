@@ -4105,6 +4105,12 @@ impl Config {
             let Ok(identity) = self.legacy_selection_identity(&key) else {
                 continue;
             };
+            if self
+                .provider_config_for(&identity)
+                .is_some_and(|e| e.model_policy.is_some())
+            {
+                continue;
+            }
             let provider = identity.provider;
             let mut scoped = self.clone();
             if scoped.scope_to_provider_identity(&identity).is_err() {

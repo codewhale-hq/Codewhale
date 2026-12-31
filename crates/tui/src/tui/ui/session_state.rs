@@ -1768,12 +1768,15 @@ pub(crate) fn mirror_saved_model_in_config(
 ) -> Result<(), String> {
     config.verify_provider_identity(identity)?;
     if identity.provider == ProviderKind::Deepseek {
-        config.default_text_model = Some(model);
-        return Ok(());
+        config.default_text_model = Some(model.clone());
     }
-    config
-        .set_provider_model_override(identity, Some(model))
-        .map_err(|error| error.to_string())
+    let entry = config
+        .provider_config_for_mut(identity)
+        .map_err(|error| error.to_string())?;
+    entry.model_policy = Some(codewhale_config::ModelPolicy::Pinned);
+    entry.model_family = None;
+    entry.model = Some(model);
+    Ok(())
 }
 
 pub(crate) fn mirror_saved_context_window_in_config(
@@ -2711,6 +2714,7 @@ pub(crate) struct PendingFreshSession {
     previous_source: Option<codewhale_engine::core::ops::SessionSnapshotSource>,
     provider_identity: codewhale_runtime::config::ProviderIdentity,
     model: String,
+    pub(super) target_model: String,
     workspace: PathBuf,
     mode: AppMode,
     agent_preset: Option<String>,
@@ -2785,6 +2789,7 @@ pub(crate) fn begin_fresh_session(
         previous_source: None,
         provider_identity,
         model: app.model.clone(),
+        target_model: app.model.clone(),
         workspace: app.workspace.clone(),
         mode: app.mode,
         agent_preset,
@@ -2874,7 +2879,7 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
                     messages: Vec::new(),
                     system_prompt: None,
                     system_prompt_override: false,
-                    model: pending.model.clone(),
+                    model: pending.target_model.clone(),
                     workspace: pending.workspace.clone(),
                     mode: pending.mode,
                     agent_preset: pending.agent_preset.clone(),
@@ -2957,7 +2962,7 @@ fn fresh_session_ack_matches(
                 ),
             )
         && workspace == pending.workspace.as_path()
-        && model == pending.model.as_str()
+        && model == pending.target_model.as_str()
 }
 
 pub(crate) fn acknowledge_fresh_session(
@@ -3045,6 +3050,9 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.session_context_references.clear();
     app.tool_evidence.clear();
     app.set_current_session_id(Some(pending.id.clone()));
+    if app.model != pending.target_model {
+        app.set_model_selection(pending.target_model);
+    }
     app.install_conversation_mode(pending.agent_preset.clone(), None);
     app.install_session_role(pending.session_role.clone());
     if let Some(draft) = pending.draft.take().filter(|_| !preserve_input) {

@@ -233,7 +233,7 @@ impl App {
         // Provider and model come from the same resolved config, even on the
         // first run. An options default must not replace a configured model.
         let model = if selected || startup_route_configured {
-            config.default_model()
+            codewhale_engine::model_preference::launch_model(config)
         } else {
             model
         };

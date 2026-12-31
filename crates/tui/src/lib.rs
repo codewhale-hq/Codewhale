@@ -1421,7 +1421,7 @@ fn resolve_exec_model(config: &Config, explicit_model: Option<&str>) -> String {
         .filter(|model| !model.is_empty())
         .map(ToOwned::to_owned)
         .or_else(exec_model_env_override)
-        .unwrap_or_else(|| config.default_model())
+        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
 }
 
 fn apply_exec_provider_override(config: &mut Config, provider_arg: &str) -> Result<()> {
@@ -1754,8 +1754,21 @@ struct EvalArgs {
     record: Option<PathBuf>,
 }
 
+mod model_preferences_cli;
+
 #[derive(Args, Debug, Clone, Default)]
 struct ModelsArgs {
+    #[arg(long, help="Show or save the startup preference for this provider", value_name="show|recommended|latest_family|pinned", conflicts_with_all=["search","update"])]
+    preference: Option<String>,
+    #[arg(
+        long,
+        requires = "preference",
+        value_name = "FAMILY",
+        conflicts_with = "pin"
+    )]
+    family: Option<String>,
+    #[arg(long, requires = "preference", value_name = "MODEL")]
+    pin: Option<String>,
     /// Print models as pretty JSON
     #[arg(long, default_value_t = false)]
     json: bool,
@@ -5525,6 +5538,11 @@ fn run_features_command(config: &Config, command: FeaturesCli) -> Result<()> {
 }
 
 async fn run_models(config: &Config, args: ModelsArgs) -> Result<()> {
+    if args.preference.is_some() {
+        let config = config.clone();
+        return tokio::task::spawn_blocking(move || model_preferences_cli::run(&config, args))
+            .await?;
+    }
     codewhale_engine::provider_lake::run_models(
         config,
         args.update,
@@ -5548,7 +5566,10 @@ pub(crate) async fn active_route_client(
     let model_aware = identity.provider.provider().wire_policy() == WirePolicy::ModelAware;
     let unresolved_local_model = identity.provider == ProviderKind::Ollama
         && matches!(default_model.trim(), "" | "auto" | "unknown");
-    let selector = if model_aware || unresolved_local_model {
+    let selector = if model_aware
+        || unresolved_local_model
+        || codewhale_engine::model_preference::uses_policy(config, &identity)
+    {
         None
     } else {
         Some(default_model.as_str())
@@ -8301,7 +8322,7 @@ fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> String
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| config.default_model())
+        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
 }
 
 fn validate_review_receipt_args(args: &ReviewArgs) -> Result<()> {
@@ -10800,7 +10821,6 @@ async fn run_interactive_prepared(
         }
     }
 
-    let model = config.default_model();
     let identity = config.active_provider_identity().ok();
     let max_subagents = cli.max_subagents.map_or_else(
         || {
@@ -10823,6 +10843,11 @@ async fn run_interactive_prepared(
     startup_trace::mark("interactive_config");
 
     launch_resume::refresh_model_catalogs(cli, config).await;
+    let model = if resume_session_id.is_some() || cli.continue_session {
+        codewhale_engine::model_preference::launch_model(config)
+    } else {
+        codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)?
+    };
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk

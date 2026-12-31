@@ -14,6 +14,15 @@ pub enum ModelPreference {
 pub fn preference(config: &Config, identity: &ProviderIdentity) -> ModelPreference {
     let entry = config.provider_config_for(identity);
     let saved = entry.and_then(|e| e.model.clone());
+    if saved.is_none()
+        && config.provider.is_none()
+        && config.legacy_model.is_none()
+        && config.default_text_model.as_deref()
+            == Some(codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL)
+        && entry.is_none_or(|e| e.model_policy.is_none())
+    {
+        return ModelPreference::Recommended;
+    }
     match entry.and_then(|e| e.model_policy) {
         Some(ModelPolicy::Recommended) => ModelPreference::Recommended,
         Some(ModelPolicy::LatestFamily) => ModelPreference::LatestFamily(
@@ -41,6 +50,53 @@ pub fn preference(config: &Config, identity: &ProviderIdentity) -> ModelPreferen
             })
             .map_or(ModelPreference::Recommended, ModelPreference::Legacy),
     }
+}
+
+pub fn try_launch_model(config: &Config) -> Result<String, String> {
+    if let Ok(identity) = config.active_provider_identity()
+        && uses_policy(config, &identity)
+    {
+        return resolve_preference(config, &identity, &preference(config, &identity));
+    }
+    Ok(config.default_model())
+}
+
+pub fn new_session_model(
+    config: &Config,
+    identity: &ProviderIdentity,
+) -> Result<Option<String>, String> {
+    if config.environment_model_applied || config.project_model.is_some() {
+        return Ok(None);
+    }
+    let Some(path) = codewhale_runtime::config::home_config_path() else {
+        return Ok(None);
+    };
+    let saved = codewhale_config::ConfigStore::load(Some(path))
+        .and_then(|store| crate::route_preferences::saved_config(&store))
+        .map_err(|e| e.to_string())?;
+    if !uses_policy(&saved, identity) {
+        return Ok(None);
+    }
+    resolve_preference(config, identity, &preference(&saved, identity)).map(Some)
+}
+
+pub fn launch_model(config: &Config) -> String {
+    if let Ok(identity) = config.active_provider_identity()
+        && uses_policy(config, &identity)
+    {
+        return crate::model_inventory::provider_default_model(config, &identity);
+    }
+    config.default_model()
+}
+
+pub fn uses_policy(config: &Config, identity: &ProviderIdentity) -> bool {
+    config
+        .provider_config_for(identity)
+        .is_some_and(|entry| entry.model_policy.is_some())
+        && !((config.environment_model_applied || config.project_model.is_some())
+            && config
+                .active_provider_identity()
+                .is_ok_and(|active| active == *identity))
 }
 
 pub fn family_for(model: &str) -> String {
@@ -178,6 +234,7 @@ pub(crate) fn with_preference(
     entry.model_policy = Some(policy);
     entry.model_family = family.map(str::to_owned);
     entry.model = model.map(str::to_owned);
+    next.scope_to_provider_identity(identity)?;
     Ok(next)
 }
 
@@ -268,5 +325,99 @@ impl ModelPreference {
             },
             Self::Pinned(id) => PortablePreference::Pinned { model: id.clone() },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::SealedHome;
+
+    #[test]
+    fn recommended_tracks_the_account_and_only_new_sessions_follow_it() {
+        let _home = SealedHome::new();
+        let mut config = Config::default();
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        let identity = config
+            .builtin_provider_identity(ProviderKind::OpenaiCodex)
+            .unwrap();
+        let install = |ids: &[&str]| {
+            codewhale_runtime::codex_model_roster::install_test_chatgpt_roster(&config, ids)
+                .unwrap();
+        };
+        install(&["gpt-6.2-astra", "gpt-5.6-terra"]);
+        let mut active = config.clone();
+        save_preference(&mut active, &identity, ModelPreference::Recommended).unwrap();
+        assert_eq!(try_launch_model(&active).unwrap(), "gpt-6.2-astra");
+        install(&["gpt-6.3-astra", "gpt-6.2-astra", "gpt-5.6-terra"]);
+        assert_eq!(
+            new_session_model(&active, &identity).unwrap().as_deref(),
+            Some("gpt-6.3-astra")
+        );
+        let resumed = crate::route_runtime::resolve_runtime_route_for_identity(
+            &active,
+            &identity,
+            Some("gpt-6.2-astra"),
+        )
+        .unwrap();
+        assert_eq!(resumed.model, "gpt-6.2-astra");
+        assert_eq!(
+            resolve_preference(
+                &active,
+                &identity,
+                &ModelPreference::LatestFamily("terra".into())
+            )
+            .unwrap(),
+            "gpt-5.6-terra"
+        );
+        assert!(
+            resolve_preference(
+                &active,
+                &identity,
+                &ModelPreference::LatestFamily("missing".into())
+            )
+            .is_err()
+        );
+        assert!(
+            active
+                .provider_config_for(&identity)
+                .unwrap()
+                .model
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ambiguous_models_stay_local_until_the_user_chooses() {
+        let home = SealedHome::new();
+        let path = home.codewhale_home().join("config.toml");
+        let body =
+            "# preserve\nprovider = 'deepseek'\n[providers.deepseek]\nmodel = 'deepseek-v4-pro'\n";
+        std::fs::write(&path, body).unwrap();
+        let mut config = codewhale_runtime::config::parse_config_base(body).unwrap();
+        let identity = config.active_provider_identity().unwrap();
+        let original = preference(&config, &identity);
+        assert_eq!(original, ModelPreference::Legacy("deepseek-v4-pro".into()));
+        assert_eq!(original.portable(), None);
+        assert_eq!(new_session_model(&config, &identity).unwrap(), None);
+        for choice in [
+            ModelPreference::LatestFamily("deepseek-pro".into()),
+            ModelPreference::Pinned("deepseek-v4-pro".into()),
+            ModelPreference::Recommended,
+        ] {
+            save_preference(&mut config, &identity, choice.clone()).unwrap();
+            let doc = std::fs::read_to_string(&path).unwrap();
+            assert!(doc.contains("# preserve"));
+            let saved = codewhale_runtime::config::parse_config_base(&doc).unwrap();
+            assert_eq!(preference(&saved, &identity), choice);
+            assert_eq!(
+                doc.contains("model_family"),
+                matches!(choice, ModelPreference::LatestFamily(_))
+            );
+            assert_eq!(
+                doc.contains("deepseek-v4-pro"),
+                matches!(choice, ModelPreference::Pinned(_))
+            );
+        }
     }
 }

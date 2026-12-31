@@ -1123,3 +1123,45 @@ fn the_real_transport_sends_the_two_conditions() {
         ["if-match: \"7\"", "if-none-match: *"]
     );
 }
+
+#[test]
+fn portable_choices_never_require_a_resolved_model() {
+    let settings = SyncedSettings {
+        model_preferences: Some(
+            [
+                ("openai-codex".into(), PortablePreference::Recommended),
+                (
+                    "anthropic".into(),
+                    PortablePreference::LatestFamily {
+                        model_family: "sonnet".into(),
+                    },
+                ),
+                (
+                    "deepseek".into(),
+                    PortablePreference::Pinned {
+                        model: "deepseek-v4-pro".into(),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        ..Default::default()
+    };
+    let body: serde_json::Value =
+        serde_json::from_slice(&wire::document_body(&settings).unwrap()).unwrap();
+    assert_eq!(
+        body["settings"]["modelPreferences"],
+        json!({
+            "openai-codex":{"mode":"recommended"},
+            "anthropic":{"mode":"latest_family","model_family":"sonnet"},
+            "deepseek":{"mode":"pinned","model":"deepseek-v4-pro"}
+        })
+    );
+    assert!(
+        serde_json::from_value::<PortablePreference>(
+            json!({"mode":"recommended","model":"gpt-stale"})
+        )
+        .is_err()
+    );
+}

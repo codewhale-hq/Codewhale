@@ -1056,10 +1056,7 @@ fn configured_model_for_provider(config: &Config, identity: &ProviderIdentity) -
 }
 
 pub fn provider_default_model(config: &Config, identity: &ProviderIdentity) -> String {
-    if config
-        .provider_config_for(identity)
-        .is_some_and(|entry| entry.model_policy.is_some())
-    {
+    if crate::model_preference::uses_policy(config, identity) {
         return crate::route_runtime::resolve_runtime_route_for_identity(config, identity, None)
             .map(|route| route.model)
             .unwrap_or_default();
