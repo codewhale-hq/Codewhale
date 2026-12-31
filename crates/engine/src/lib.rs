@@ -37,6 +37,7 @@ pub mod llm_error_envelope;
 pub mod local_ollama;
 pub mod mcp;
 pub mod model_inventory;
+pub mod model_preference;
 pub mod model_profile;
 pub mod model_relevance;
 pub mod model_routing;
