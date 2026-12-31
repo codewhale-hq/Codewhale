@@ -10211,8 +10211,6 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(
     tracing::info!(
         target: "sessions",
         sessions_dir = %manager.sessions_dir().display(),
-        saved_sessions = ?manager.saved_session_count().map_err(|error| error.to_string()),
-        checkpoint_files = ?manager.list_checkpoints().map(|refs| refs.len()).map_err(|error| error.to_string()),
         interrupted = recent.len(),
         newest_interrupted_in_this_workspace = ?recent.first().map(|checkpoint| {
             session_manager::workspace_scope_matches(&checkpoint.metadata.workspace, launch_workspace)

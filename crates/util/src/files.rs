@@ -559,7 +559,7 @@ impl WorkspaceFile {
     fn replace_sibling_group(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
         let mut staged = Vec::with_capacity(files.len());
         let mut published = 0;
-        let result = (|| {
+        let mut result = (|| {
             for (name, bytes) in files {
                 let target = self.sibling(name)?;
                 let (temporary, file) = target.create_temporary()?;
@@ -582,7 +582,7 @@ impl WorkspaceFile {
             Ok(())
         })();
         for (target, temporary, _) in &staged[published..] {
-            target.remove_temporary(temporary)?;
+            result = result.and(target.remove_temporary(temporary));
         }
         result
     }
