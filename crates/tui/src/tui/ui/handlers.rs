@@ -3887,7 +3887,7 @@ pub(super) fn apply_status_toast_event(app: &mut App, message: String, level: St
 }
 
 /// Keep the very large modal-event dispatcher out of the already-large TUI
-/// loop future. Config previews and launch resume take a dedicated small path:
+/// loop future. Config previews, selected commands and launch resume take a small path:
 /// nesting the full dispatcher and command handler on the event loop can
 /// overflow the main-thread stack in debug builds.
 #[allow(clippy::too_many_arguments)]
@@ -3901,6 +3901,13 @@ pub(crate) fn handle_view_events_boxed<'a>(
     Box::pin(async move {
         for event in events {
             match event {
+                ViewEvent::CommandPaletteSelected {
+                    action: crate::tui::views::CommandPaletteAction::ExecuteCommand { command },
+                } => {
+                    if run_selected_command(terminal, app, engine_handle, config, &command).await? {
+                        return Ok(true);
+                    }
+                }
                 ViewEvent::LaunchResumeConfirmed { session_id } => {
                     if handle_launch_resume_confirmed(
                         terminal,
