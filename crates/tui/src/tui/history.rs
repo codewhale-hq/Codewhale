@@ -2407,6 +2407,7 @@ impl ViewImageCell {
 /// Cell for web search tool output.
 #[derive(Debug, Clone)]
 pub struct WebSearchCell {
+    pub images: bool,
     pub query: String,
     pub status: ToolStatus,
     pub summary: Option<String>,
@@ -2416,6 +2417,26 @@ pub struct WebSearchCell {
 }
 
 impl WebSearchCell {
+    pub(crate) fn image_activity(&self) -> String {
+        let provider = self.source.as_deref().unwrap_or("Image search");
+        let label = if self.status == ToolStatus::Failed {
+            let issue = self
+                .degraded
+                .as_deref()
+                .or(self.summary.as_deref())
+                .unwrap_or("Failed");
+            let (status, counts) = issue.split_once(" · ").unwrap_or((issue, ""));
+            format!(
+                "{status} · {provider} · /search-provider · {counts} · {}",
+                self.query
+            )
+        } else {
+            let count = self.summary.as_deref().unwrap_or("");
+            format!("{provider} · {count} · {}", self.query)
+        };
+        codewhale_ratatui::text::display_safe(&label).into_owned()
+    }
+
     /// Render the web search cell into lines.
     #[cfg(test)]
     pub fn lines_with_motion(&self, width: u16, low_motion: bool) -> Vec<Line<'static>> {
@@ -2430,7 +2451,11 @@ impl WebSearchCell {
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let header = render_tool_header_with_summary(
-            "Search",
+            if self.images {
+                "Image search"
+            } else {
+                "Search"
+            },
             Some(&self.query),
             None,
             self.status,

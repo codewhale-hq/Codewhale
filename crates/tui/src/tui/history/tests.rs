@@ -1930,6 +1930,7 @@ fn error_envelope_code_renders_muted_badge_without_duplication() {
 #[test]
 fn a_web_search_receipt_names_its_source_and_any_degradation() {
     let cell = WebSearchCell {
+        images: false,
         query: "current release".to_string(),
         status: ToolStatus::Success,
         summary: Some("Found 2 results".to_string()),

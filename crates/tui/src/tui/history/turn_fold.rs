@@ -340,6 +340,13 @@ fn close_turn(turn: OpenTurn, input: TurnFoldInput<'_>, projection: &mut TurnFol
             }
             Part::Agent { count, .. } => fold.agents += count,
             Part::Step { count, outcome } => {
+                if *outcome == Outcome::Failed
+                    && matches!(input.subject_at(*index), Some(Subject::ImageSearch))
+                {
+                    fold.failed += 1;
+                    projection.steps.push(*index);
+                    continue;
+                }
                 if !turn.running {
                     let failed = *outcome == Outcome::Failed && !put_right(at, *index);
                     if failed {
@@ -461,6 +468,7 @@ fn sends(command: &str) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Subject {
+    ImageSearch,
     File(String),
     Command(String, Option<String>),
     Call(String),
@@ -481,6 +489,7 @@ fn subject(tool: &ToolCell) -> Option<Subject> {
             let input = words(cell.input_summary.as_deref()?);
             (!input.is_empty()).then(|| Subject::Call(format!("{}\0{input}", cell.name)))
         }
+        ToolCell::WebSearch(cell) if cell.images => Some(Subject::ImageSearch),
         ToolCell::WebSearch(cell) => {
             let query = words(&cell.query);
             (!query.is_empty()).then(|| Subject::Call(format!("web_search\0{query}")))
@@ -699,6 +708,31 @@ mod tests {
         let other = turn_of(vec![broken, patch_cell("src/b.rs", 1, 1)]);
         assert_eq!(other.steps, [1]);
         assert_eq!(other.turns[0].failed, 1);
+    }
+
+    #[test]
+    fn later_web_successes_do_not_settle_image_failures() {
+        let search = |images, status| {
+            HistoryCell::Tool(ToolCell::WebSearch(crate::tui::history::WebSearchCell {
+                images,
+                query: "blue shirt".into(),
+                status,
+                summary: None,
+                source: None,
+                degraded: None,
+                ref_count: 0,
+            }))
+        };
+        let mut cells = vec![
+            search(true, ToolStatus::Success),
+            search(true, ToolStatus::Failed),
+            search(true, ToolStatus::Failed),
+        ];
+        cells.extend((0..4).map(|_| search(false, ToolStatus::Success)));
+        let projection = turn_of(cells);
+        assert_eq!(projection.steps, [2, 3]);
+        assert_eq!(projection.turns[0].failed, 2);
+        assert_eq!(projection.turns[0].steps, 5);
     }
 
     #[test]

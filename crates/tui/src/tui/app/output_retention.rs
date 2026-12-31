@@ -127,6 +127,7 @@ mod tests {
                 is_image: false,
             })),
             HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
+                images: false,
                 query: "tides".into(),
                 status: ToolStatus::Success,
                 summary: Some(long.clone()),
