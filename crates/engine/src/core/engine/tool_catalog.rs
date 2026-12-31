@@ -1024,20 +1024,27 @@ impl ToolSurfacePolicy {
                 }
             }
         }
-        if allowed_tools
-            .as_deref()
-            .is_some_and(|rules| !tool_matches_any_rule(rules, TOOL_RESULT_RETRIEVAL_NAME))
-            && !always_load_matches(always_load, TOOL_RESULT_RETRIEVAL_NAME)
+        let implicit_retrieval =
+            !tool_allowed(allowed_tools.as_deref(), TOOL_RESULT_RETRIEVAL_NAME);
+        if implicit_retrieval
+            && let Some(tool) = catalog
+                .iter_mut()
+                .find(|tool| tool.name == TOOL_RESULT_RETRIEVAL_NAME)
         {
-            for tool in &mut catalog {
-                if tool.name == TOOL_RESULT_RETRIEVAL_NAME {
-                    tool.defer_loading = Some(true);
-                }
-            }
+            tool.defer_loading = Some(true);
         }
         settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
-        active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
+        if implicit_retrieval && active_names.remove(TOOL_RESULT_RETRIEVAL_NAME) {
+            if let Some(first) = catalog
+                .iter()
+                .find(|tool| tool.name != TOOL_RESULT_RETRIEVAL_NAME)
+            {
+                active_names.insert(first.name.clone());
+            } else {
+                catalog.clear();
+            }
+        }
         let active = active_tools_for_request(
             &mode_visible_catalog(&catalog, mode),
             &active_names,
@@ -1057,6 +1064,19 @@ impl ToolSurfacePolicy {
             extension_tool_names: HashSet::new(),
             max_tool_calls,
         }
+    }
+
+    pub(super) fn restore_cached_names(
+        &self,
+        active: &mut HashSet<String>,
+        cache: &ToolActivationCache,
+    ) {
+        active.extend(
+            cache
+                .names()
+                .filter(|name| tool_allowed(self.allowed_tools.as_deref(), name))
+                .map(str::to_owned),
+        );
     }
 
     pub(super) fn with_extension_tool_names(mut self, names: HashSet<String>) -> Self {

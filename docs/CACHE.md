@@ -118,8 +118,11 @@ copied history after that header is the same.
 `task_shell_wait` and `retrieve_tool_result` are eager from the first request on
 Standard and Full surfaces, so a first command passing the foreground timeout
 or a first shortened result does not add a tool and move the tool prefix.
-Compact surfaces defer both, and an explicit tool allowlist keeps
-`retrieve_tool_result` deferred unless it is named or in `[tools].always_load`.
+Compact surfaces defer both by default. When a turn lists permitted tools,
+its first request includes `retrieve_tool_result` only if that list allows
+it. Neither `[tools].always_load` nor a previous turn's activation overrides
+the list. A result that offers saved evidence can still activate retrieval
+unless the turn explicitly denies it.
 
 ## Attribution vs. the old behavior
 

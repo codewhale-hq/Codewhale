@@ -77,7 +77,7 @@
 
 分叉（fork）出来的子智能体不共享父智能体的提供商缓存：子智能体自己的系统提示和工具目录与父智能体不同，因此它的请求会开启新的前缀。只有该头部之后的复制历史是相同的。
 
-在 Standard 和 Full 表面上，`task_shell_wait` 和 `retrieve_tool_result` 从首次请求起即预加载，因此首次命令超过前台超时或首次结果被截短时不会新增工具、挪动工具前缀。Compact 表面会延迟加载这两者；显式的工具名单会让 `retrieve_tool_result` 保持延迟，除非它被列出或位于 `[tools].always_load`。
+在 Standard 和 Full 表面上，`task_shell_wait` 和 `retrieve_tool_result` 从首次请求起即预加载，因此首次命令超过前台超时或首次结果被截短时不会新增工具、挪动工具前缀。Compact 表面默认延迟加载这两者。若本回合指定了允许使用的工具，只有名单允许时，首次请求才会包含 `retrieve_tool_result`。`[tools].always_load` 和先前回合激活的工具都不能覆盖这份名单。若工具结果提供了已保存的证据，仍可按需激活检索工具，除非本回合明确禁止使用它。
 
 ## 归因与旧做法对比
 

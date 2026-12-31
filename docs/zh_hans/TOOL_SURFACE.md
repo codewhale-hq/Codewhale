@@ -64,9 +64,10 @@ Plan 模式下的每次嵌套调用仍须通过只读检查。只读取证子智
 Plan 不向模型提供 shell 工具。`get_goal` 和 `update_goal`
 在已有目标时按需激活。`task_shell_wait` 与 `retrieve_tool_result`
 在 Standard 和 Full 表面上（该模式注册它们时）从一开始就预加载，因此首次命令转入后台或结果首次被截短时，
-都不会在会话中途新增工具、挪动已缓存的工具前缀；Compact 表面会延迟这两者，
-显式的工具名单只在其列出时（或列在 `[tools].always_load` 时）才会公开
-`retrieve_tool_result`。仅凭路由大小不得改变这套核心词汇。
+都不会在会话中途新增工具、挪动已缓存的工具前缀。Compact 表面默认延迟加载这两者。
+首次请求以本回合指定的工具名单为准，`[tools].always_load` 和先前回合激活的工具都不能覆盖它。
+若工具结果提供了已保存的证据，仍可按需激活 `retrieve_tool_result`，除非本回合明确禁止使用它。
+仅凭路由大小不得改变这套核心词汇。
 `workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
 表面上搜索）；它们不再是预加载名称。
