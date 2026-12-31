@@ -326,6 +326,12 @@ const dispatchCheck = namedStep(ci, "Check the dispatched commit");
 assert.match(dispatchCheck, /#EXPECTED_SHA.*-ne 40/s);
 assert.match(dispatchCheck, /actual.*EXPECTED_SHA/s);
 assert.doesNotMatch(ci, /github\.event_name ==|outputs\.heavy|outputs\.trusted/, "ci.yml runs only on dispatch and keeps no event or change-classification branches");
+assert.match(nightly, /^  schedule:\n    - cron: '0 6 \* \* \*'\n  workflow_dispatch:/m);
+assert.match(nightly, /github.event_name == 'workflow_dispatch' \|\| github.repository == 'codewhale-hq\/Codewhale'/);
+assert.match(nightly, /group: nightly-\$\{\{ github.event_name \}\}-\$\{\{ github.ref \}\}/);
+assert.match(nightly, /^permissions:\n  contents: read\n\n/m);
+assert.doesNotMatch(nightly, /:\s*write\b|secrets\.|gh release|git push|npm publish|docker push/);
+assert.match(nightly, /persist-credentials: false/);
 const expectedNightlyTargets = [
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-musl",

@@ -343,6 +343,14 @@ signs. Its artifacts expire after 7 days. Run it by hand with
 Retain required asset/evidence copies before artifact expiry; record cross-build,
 install and real-device/provider results separately in the existing packet.
 
+The separate `nightly.yml` workflow builds unsigned CLI binaries daily at
+06:00 UTC on the upstream default branch. Open **Actions → Nightly** and
+choose a successful run to download the x64 or ARM64 artifact for Linux,
+macOS or Windows. Match the commit in `nightly-build-info.txt` to the run.
+These no-LTO builds expire after 14 days and do not qualify a release.
+Manual builds remain available and run independently of scheduled builds.
+The workflow has read-only repository access and publishes no tags or packages.
+
 Windows import evidence uses independent profiles for the native x64
 compatibility target, observed ARM64 environment and x86 NSIS/WOW64 contracts;
 see [ENVIRONMENTS.md](ENVIRONMENTS.md#windows-support-and-release-qualification).
