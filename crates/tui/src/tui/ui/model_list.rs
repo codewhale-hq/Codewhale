@@ -8,7 +8,8 @@ pub(crate) struct ModelListWatch {
     picker_revision: Option<(u64, u64)>,
     refresh: Option<oneshot::Receiver<ModelListRefresh>>,
     report_in_transcript: bool,
-    migration_offered: std::collections::HashSet<String>,
+    migration_offered: std::collections::HashSet<std::path::PathBuf>,
+    migration_check: Option<oneshot::Receiver<(std::path::PathBuf, bool)>>,
 }
 
 impl ModelListWatch {
@@ -139,6 +140,7 @@ pub(super) fn model_list_refresh_message(
 pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
     if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
         app.model_list.picker_revision = None;
+        app.model_list.migration_check = None;
         return false;
     }
     let checking = app.model_list.is_checking();
@@ -153,23 +155,62 @@ pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
             codewhale_engine::client::CodewhaleClient::spawn_local_provider_catalog_refresh(config);
             check_changed
         }
-        Some(previous) if previous == revision => return check_changed,
+        Some(previous) if previous == revision => return poll_migration(app) || check_changed,
         Some(_) => refresh_open_model_picker(app, config, None),
     };
-    if !app
-        .model_list
-        .migration_offered
-        .contains(app.provider_identity_for_persistence())
-        && app
-            .view_stack
-            .top_model_picker()
-            .is_some_and(|picker| picker.offer_migration())
+    app.model_list.migration_check = None;
+    if let Some(path) = app
+        .view_stack
+        .top_model_picker()
+        .and_then(|picker| picker.migration_marker())
+        && !app.model_list.migration_offered.contains(&path)
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
     {
-        let provider = app.provider_identity_for_persistence().to_owned();
-        app.model_list.migration_offered.insert(provider);
-        return true;
+        let (tx, rx) = oneshot::channel();
+        app.model_list.migration_check = Some(rx);
+        runtime.spawn(async move {
+            let offered = tokio::fs::try_exists(&path).await.unwrap_or(false);
+            let _ = tx.send((path, offered));
+        });
     }
     changed
+}
+
+fn poll_migration(app: &mut App) -> bool {
+    let Some(check) = &mut app.model_list.migration_check else {
+        return false;
+    };
+    let result = match check.try_recv() {
+        Err(oneshot::error::TryRecvError::Empty) => return false,
+        result => result,
+    };
+    app.model_list.migration_check = None;
+    let Ok((path, false)) = result else {
+        return false;
+    };
+    if !app.view_stack.top_model_picker().is_some_and(|picker| {
+        picker.migration_marker().as_ref() == Some(&path) && picker.offer_migration()
+    }) {
+        return false;
+    }
+    app.model_list.migration_offered.insert(path.clone());
+    tokio::spawn(async move {
+        if let Err(error) = remember_offer(&path).await {
+            tracing::debug!(%error, "could not remember the model preference offer");
+        }
+    });
+    true
+}
+
+async fn remember_offer(path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    match tokio::fs::File::create_new(path).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) async fn save_default(
@@ -263,6 +304,47 @@ mod tests {
                 &app, &config,
             ));
         (app, config)
+    }
+
+    #[tokio::test]
+    async fn migration_receipt_survives_reopening_and_keeps_legacy_choices_intact() {
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let path = codewhale_runtime::config::home_config_path().unwrap();
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel = 'deepseek-v4-pro'\n";
+        tokio::fs::write(&path, body).await.unwrap();
+        let (mut first, _) = open_picker(root.path());
+        let marker = first
+            .view_stack
+            .top_model_picker()
+            .unwrap()
+            .migration_marker()
+            .unwrap();
+        assert!(marker.starts_with(root.path()));
+        assert!(!marker.to_string_lossy().contains("deepseek"));
+        remember_offer(&marker).await.unwrap();
+        let (mut second, _) = open_picker(root.path());
+        let reopened = second
+            .view_stack
+            .top_model_picker()
+            .unwrap()
+            .migration_marker()
+            .unwrap();
+        assert!(tokio::fs::try_exists(reopened).await.unwrap());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), body);
+        tokio::fs::write(&path, body.replace("v4-pro", "v4-flash"))
+            .await
+            .unwrap();
+        let (mut third, _) = open_picker(root.path());
+        let another = third
+            .view_stack
+            .top_model_picker()
+            .unwrap()
+            .migration_marker()
+            .unwrap();
+        assert_ne!(marker, another);
+        assert!(!tokio::fs::try_exists(another).await.unwrap());
     }
 
     #[tokio::test]

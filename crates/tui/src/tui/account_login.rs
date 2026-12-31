@@ -393,6 +393,12 @@ impl AccountLoginView {
                     return self.finish(AccountOperationOutcome::Failed);
                 };
                 return ViewAction::EmitAndClose(ViewEvent::AccountModelSelected {
+                    pin_model: selected
+                        != preferred_account_model_index(
+                            &models.models,
+                            self.preferred_model.as_deref(),
+                            models.default_model.as_deref(),
+                        ),
                     access: codewhale_runtime::config::AccountModelAccess {
                         session_id: models.session_id.clone(),
                         credential: codewhale_runtime::credentials::Credential::ApiKey { key },

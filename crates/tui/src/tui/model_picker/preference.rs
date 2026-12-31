@@ -2,7 +2,7 @@ use super::*;
 use crate::tui::views::ActionHint;
 use crate::tui::views::setup_window::{SetupRow, SetupText, SetupWindow, Tone};
 use codewhale_engine::model_preference::{
-    ModelPreference, family_for, preference, resolve_preference,
+    ModelPreference, preference, resolve_preference, selection_family,
 };
 use codewhale_runtime::config::ProviderIdentity;
 use codewhale_runtime::safe_label::sanitize_persisted_route_label as safe;
@@ -137,16 +137,15 @@ impl ModelPickerView {
         } else {
             highlighted
         };
-        let family = codewhale_engine::provider_lake::configured_catalog_offering_for_route(
+        let declared = codewhale_engine::provider_lake::configured_catalog_offering_for_route(
             &self.route_config,
             identity.provider,
             identity.key.as_str(),
             &self.route_config.base_url_for_route(&identity),
             &model,
         )
-        .and_then(|offering| offering.family)
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| family_for(&model));
+        .and_then(|offering| offering.family);
+        let family = selection_family(&model, declared.as_deref());
         let options = vec![
             recommended,
             self.preview(&identity, ModelPreference::LatestFamily(family)),
@@ -170,6 +169,43 @@ impl ModelPickerView {
             selected,
         });
         self.hits.get_mut().forget_actions();
+    }
+
+    pub(crate) fn migration_marker(&self) -> Option<std::path::PathBuf> {
+        let identity = self.initial_identity.as_ref()?;
+        let ModelPreference::Legacy(old) = self.saved_preferences.get(identity) else {
+            return None;
+        };
+        let config = &self.route_config;
+        let account = if identity.provider == ProviderKind::Codewhale {
+            config
+                .account_model_access
+                .read()
+                .as_ref()
+                .filter(|access| access.profile == config.account_profile)
+                .map(|access| access.session_id.clone())
+                .or_else(|| config.account_profile.clone())
+        } else {
+            config
+                .provider_config_for(identity)
+                .and_then(|entry| entry.oauth_credential_generation.clone())
+        };
+        let key = codewhale_runtime::hashing::sha256_hex(
+            serde_json::to_vec(&(
+                identity.key.as_str(),
+                identity.persisted_id(),
+                config.base_url_for_route(identity),
+                account,
+                old,
+            ))
+            .ok()?,
+        );
+        Some(
+            codewhale_runtime::config::home_config_path()?
+                .parent()?
+                .join("model-migrations")
+                .join(key),
+        )
     }
 
     pub(crate) fn offer_migration(&mut self) -> bool {

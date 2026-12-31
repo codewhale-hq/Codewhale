@@ -1079,6 +1079,7 @@ pub enum PreferenceOverride {
 pub enum ViewEvent {
     ComputerUseConfirmed(crate::tui::app::ComputerUseAction),
     AccountModelSelected {
+        pin_model: bool,
         access: codewhale_runtime::config::AccountModelAccess,
         api_base: String,
         account_id: String,

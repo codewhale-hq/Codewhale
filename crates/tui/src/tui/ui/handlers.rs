@@ -2049,6 +2049,7 @@ pub(crate) async fn handle_view_events(
                 open_text_pager(app, title, content);
             }
             ViewEvent::AccountModelSelected {
+                pin_model,
                 access,
                 api_base,
                 account_id,
@@ -2121,7 +2122,8 @@ pub(crate) async fn handle_view_events(
                         .await;
                         if switched {
                             if app.onboarding == OnboardingState::Provider {
-                                complete_provider_picker_onboarding(app, ProviderKind::Codewhale);
+                                complete_provider_choice(app, ProviderKind::Codewhale, pin_model)
+                                    .await;
                                 if app.onboarding_needs_api_key {
                                     continue;
                                 }
@@ -3390,6 +3392,7 @@ pub(crate) async fn handle_view_events(
                 let onboarding_choice = app.onboarding == OnboardingState::Provider
                     && identity.is_some()
                     && app.onboarding_model_choice.take().is_some();
+                let pin_model = save_as_startup_default || previous_model != model;
                 let applied = Box::pin(apply_model_picker_choice(
                     app,
                     engine_handle,
@@ -3408,7 +3411,7 @@ pub(crate) async fn handle_view_events(
                 }
                 if applied && onboarding_choice {
                     let provider = app.api_provider;
-                    complete_provider_picker_onboarding(app, provider);
+                    complete_provider_choice(app, provider, pin_model).await;
                 }
                 refresh_parked_fleet_roster(app, config);
             }
@@ -3616,7 +3619,7 @@ pub(crate) async fn handle_view_events(
                 )
                 .await;
                 if completed && app.onboarding == OnboardingState::Provider {
-                    complete_provider_picker_onboarding(app, provider);
+                    complete_provider_choice(app, provider, pin_model).await;
                 }
                 if completed && app.view_stack.top_model_picker().is_some() {
                     app.view_stack.pop();
@@ -3629,6 +3632,7 @@ pub(crate) async fn handle_view_events(
                 model,
                 api_key_env,
             } => {
+                let pin_model = model.as_deref().is_some_and(|id| !id.trim().is_empty());
                 let switched = apply_provider_picker_custom_provider(
                     app,
                     engine_handle,
@@ -3639,11 +3643,15 @@ pub(crate) async fn handle_view_events(
                     api_key_env,
                 )
                 .await;
-                complete_provider_picker_onboarding_if_switched(
-                    app,
-                    ProviderKind::Custom,
-                    switched,
-                );
+                if pin_model {
+                    complete_provider_picker_onboarding_if_switched(
+                        app,
+                        ProviderKind::Custom,
+                        switched,
+                    );
+                } else if switched && app.onboarding == OnboardingState::Provider {
+                    complete_provider_choice(app, ProviderKind::Custom, false).await;
+                }
                 refresh_config_view_if_open(app, "provider");
             }
             ViewEvent::ProviderPickerXaiOAuthRequested => {

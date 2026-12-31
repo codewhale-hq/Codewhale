@@ -181,15 +181,42 @@ pub(crate) fn begin_first_connection_setup(app: &mut App) {
 }
 
 pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: ProviderKind) {
-    // Ordinary `/provider` changes stay session-local until the operator
-    // answers the route-save prompt. Onboarding is different: choosing a
-    // provider is the explicit decision that establishes the startup route.
-    // Persist the exact live identity/model before advancing, otherwise a
-    // clean first run can finish on Ollama (or another non-DeepSeek route)
-    // while the next launch silently reconstructs the old DeepSeek default.
-    // The user-global `config.toml` owns this startup choice.
+    let saved = app.try_save_live_route_as_startup_default().map(|_| ());
+    finish_provider_setup(app, provider, saved);
+}
+
+pub(crate) async fn complete_provider_choice(
+    app: &mut App,
+    provider: ProviderKind,
+    pin_model: bool,
+) {
+    if pin_model {
+        complete_provider_picker_onboarding(app, provider);
+        return;
+    }
+    let identity = app.admitted_provider_identity().cloned();
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    let saved = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        let path = codewhale_runtime::config::home_config_path().ok_or_else(|| {
+            anyhow::anyhow!("Cannot resolve the user-global model configuration.")
+        })?;
+        codewhale_engine::model_preference::persist_recommended_if_unset(
+            &path,
+            &identity.map_err(anyhow::Error::msg)?,
+        )
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|result| result);
+    finish_provider_setup(app, provider, saved);
+}
+
+fn finish_provider_setup(app: &mut App, provider: ProviderKind, saved: anyhow::Result<()>) {
     let earlier = app.route_receipt().cloned();
-    if let Err(err) = app.try_save_live_route_as_startup_default() {
+    if let Err(err) = saved {
         // Persistence is part of completing first-run provider setup. Keep
         // the provider step active on failure so the current session may
         // use the selected route, but onboarding cannot claim that the
@@ -212,6 +239,7 @@ pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: Provi
         app.needs_redraw = true;
         return;
     }
+    app.pending_route_save = None;
     app.onboarding_provider = provider;
     app.onboarding_needs_api_key = false;
     app.onboarding_key_rejected = None;
@@ -684,7 +712,8 @@ pub(crate) fn validated_profile_default_route(
     let identity = config
         .active_provider_identity()
         .map_err(anyhow::Error::msg)?;
-    let model = config.default_model();
+    let model =
+        codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)?;
     resolve_runtime_route_for_identity(config, &identity, Some(&model))
         .and_then(codewhale_engine::route_runtime::ResolvedRuntimeRoute::validate)
         .map_err(anyhow::Error::msg)
