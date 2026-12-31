@@ -798,6 +798,21 @@ mod tests {
 
     #[test]
     fn every_panel_opens_from_the_bar_by_mouse_and_keyboard_on_every_edge() {
+        fn close_panel(app: &mut App) {
+            use crate::tui::shell_key_routing::Focus;
+
+            let panel = app.work_surface.panel;
+            let escape = KeyEvent::from(KeyCode::Esc);
+            if panel == RailPanel::Terminal {
+                assert_eq!(app.focus(), Focus::TerminalPanel);
+                assert!(super::super::handle_key(app, escape).is_some());
+                assert_eq!(app.focus(), Focus::Composer);
+                assert!(app.work_surface.explicit_view);
+            }
+            assert!(super::super::handle_key(app, escape).is_some(), "{panel:?}");
+            assert!(!app.work_surface.explicit_view, "{panel:?}");
+        }
+
         for (width, height) in [(80, 24), (120, 36), (160, 44)] {
             for placement in [
                 WorkSurfacePlacement::Top,
@@ -849,8 +864,7 @@ mod tests {
                         !open.body.is_empty(),
                         "{panel:?} did not open at {width}x{height} {placement:?}\n{screen}"
                     );
-                    super::super::handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
-                    assert!(!app.work_surface.explicit_view, "{panel:?}");
+                    close_panel(&mut app);
                 }
 
                 let mut reached = Vec::new();
@@ -863,7 +877,7 @@ mod tests {
                         app.work_surface.panel
                     );
                     reached.push(app.work_surface.panel);
-                    super::super::handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
+                    close_panel(&mut app);
                 }
                 for panel in RailPanel::ORDER {
                     assert!(reached.contains(&panel), "{panel:?} unreachable");
