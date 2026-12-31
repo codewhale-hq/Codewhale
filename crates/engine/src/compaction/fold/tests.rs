@@ -320,3 +320,116 @@ fn fold_blocks_survive_session_restore_and_keep_order() {
     let deduped = crate::core::engine::project_history_for_restore(duplicated, Some(&checkpoint));
     assert_eq!(deduped, vec![history[0].clone(), second, tail]);
 }
+
+#[test]
+fn first_fold_after_legacy_compaction_preserves_both_checkpoints_on_restore() {
+    let prior = compaction_checkpoint_message(&SystemPrompt::Text(
+        build_compaction_summary_block_text("earlier progress", ""),
+    ));
+    let first = block("new", "quoted <!-- codewhale.fold-block: id=old -->");
+    let tail = text_msg(Role::User, "keep going");
+    let history = vec![prior.clone(), first.clone(), tail.clone()];
+    let checkpoint =
+        crate::core::engine::compaction_checkpoint_for_restore(&history, None).unwrap();
+    assert_eq!(
+        fold_block_id(&summary_prompt_text(&checkpoint)),
+        Some("new")
+    );
+    for saved in [
+        history.clone(),
+        vec![prior.clone(), first.clone(), first, tail.clone()],
+        vec![prior.clone(), tail.clone()],
+        vec![prior, block("new", "stale copy"), tail],
+    ] {
+        assert_eq!(
+            crate::core::engine::project_history_for_restore(saved, Some(&checkpoint)),
+            history
+        );
+    }
+}
+
+#[test]
+fn long_open_turn_has_no_gap_between_the_increment_and_verbatim_workspace() {
+    let mut config = fold_config();
+    config.fold.recent_workspace_tokens = 10_000;
+    let mut history = vec![text_msg(Role::User, "inspect the workspace")];
+    for i in 0..10 {
+        let id = format!("read-{i}");
+        history.push(tool_use(
+            &id,
+            "read_file",
+            json!({"path": format!("{i}.rs")}),
+        ));
+        history.push(tool_result(&id, &"z".repeat(12_000)));
+    }
+    let FoldPlanResult::Plan(plan) = fold_plan(&history, &config) else {
+        panic!("first pass fits the block budget");
+    };
+    assert!(plan.increment.len() > 1);
+    assert_eq!(plan.workspace.first(), history.first());
+    assert_eq!(plan.workspace.last(), history.last());
+    for pair in history[1..].chunks_exact(2) {
+        let consumed = plan.increment.windows(2).any(|w| w == pair);
+        let retained = plan.workspace.windows(2).any(|w| w == pair);
+        assert_ne!(consumed, retained);
+    }
+}
+
+#[tokio::test]
+async fn fold_validates_the_configured_recent_workspace() {
+    let mut config = fold_config();
+    config.fold.recent_workspace_tokens = 10_000;
+    let history = long_session(120);
+    let client = MockLlmClient::new(vec![]);
+    client.push_message_response(summary_reply(
+        "## Goal and constraints\nFinish the migration.\n## Progress and evidence\nInspected sources.",
+    ));
+    let prepared = PreparedCompactionEnvelope::new(config);
+    let result = compact_fold(
+        &client,
+        &history,
+        None,
+        &prepared,
+        &mut Usage::default(),
+        "",
+    )
+    .await
+    .unwrap();
+    last_round::validate_retained_coverage(&history, &result.messages, 10_000).unwrap();
+    last_round::validate_retained_coverage(&history, &result.messages, 20_000).unwrap();
+}
+
+#[test]
+fn a_retained_instruction_cannot_trigger_another_fold_by_itself() {
+    let config = fold_config();
+    let history = vec![
+        block("last", "older work"),
+        text_msg(Role::User, &"keep going ".repeat(50_000)),
+        tool_use("current", "read_file", json!({"path":"big.txt"})),
+        tool_result("current", &"x".repeat(300_000)),
+    ];
+    let FoldPlanResult::Plan(plan) = fold_plan(&history, &config) else {
+        panic!("one earlier summary fits");
+    };
+    assert_eq!(plan.workspace, history[1..]);
+    assert!(plan.increment.is_empty());
+    assert_eq!(plan.growth_tokens, 0);
+    assert!(fold_due(&history, &config, 500_000, Some(1_000_000)).is_none());
+}
+
+#[test]
+fn a_quoted_fold_receipt_does_not_turn_a_consolidated_summary_into_a_fold() {
+    let quoted = checkpoint_text(&block("older", "older work"))
+        .unwrap()
+        .to_owned();
+    let saved = SystemPrompt::Text(build_compaction_summary_block_text(
+        &format!("From the archive: {quoted}\nThe task is complete."),
+        "",
+    ));
+    assert!(fold_block_id(&summary_prompt_text(&saved)).is_none());
+    let old = block("different", "prior work");
+    assert_eq!(
+        restore_compaction_checkpoint(vec![old], Some(&saved)),
+        vec![compaction_checkpoint_message(&saved)]
+    );
+}

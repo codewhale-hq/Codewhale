@@ -279,6 +279,20 @@ pub(super) fn replacement_messages(
     retained_user_message_tokens: usize,
     recent_tokens: usize,
 ) -> Vec<Message> {
+    replacement_with_tail(
+        messages,
+        retained_user_message_tokens,
+        recent_tokens,
+        bound_last_round,
+    )
+}
+
+pub(super) fn replacement_with_tail(
+    messages: &[impl AsRef<Message>],
+    retained_user_message_tokens: usize,
+    recent_tokens: usize,
+    prepare_tail: impl FnOnce(Vec<Message>) -> Vec<Message>,
+) -> Vec<Message> {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
     let start = last_round_start(messages).min(recent_tail_start(messages, recent_tokens));
@@ -291,7 +305,7 @@ pub(super) fn replacement_messages(
         .into_iter()
         .map(Cow::into_owned)
         .collect();
-    retained.extend(bound_last_round(round));
+    retained.extend(prepare_tail(round));
     // The Operate contract applies to the current tool loop as well as later
     // turns. It must survive compaction even when old-user retention is full.
     let current_contract = messages

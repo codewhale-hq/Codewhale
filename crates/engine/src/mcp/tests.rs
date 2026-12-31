@@ -5431,39 +5431,37 @@ async fn required_server_snapshot_keeps_the_real_spawn_error() {
 async fn connect_all_reports_one_error_per_failed_required_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.json");
-    fs::write(
-        &path,
-        r#"{
-            "mcpServers": {
-                "broken": {
-                    "command": "codewhale-tui-test-this-binary-does-not-exist-9f8e7d6c5b4a",
-                    "args": [],
-                    "required": true
-                }
-            }
-        }"#,
-    )
-    .unwrap();
+    let missing = json!({
+        "command": "codewhale-tui-test-this-binary-does-not-exist-9f8e7d6c5b4a",
+        "args": [],
+        "required": true
+    });
+    let servers = json!({"broken": missing, "other": missing});
+    fs::write(&path, json!({"mcpServers": servers}).to_string()).unwrap();
 
-    let mut pool = McpPool::from_config_path(&path)
-        .unwrap()
-        .with_backend(McpBackend::Rust);
-    let errors = pool.connect_all().await;
-    let for_broken: Vec<_> = errors.iter().filter(|(name, _)| name == "broken").collect();
-    assert_eq!(
-        for_broken.len(),
-        1,
-        "expected exactly one error for 'broken', got: {:?}",
-        errors
-            .iter()
-            .map(|(name, err)| format!("{name}: {err:#}"))
-            .collect::<Vec<_>>()
-    );
-    let rendered = format!("{:#}", for_broken[0].1).to_lowercase();
-    assert!(
-        rendered.contains("spawn failed"),
-        "the single error must be the real cause, got: {rendered}"
-    );
+    let allowed = HashSet::from(["broken".to_string()]);
+    for only in [None, Some(&allowed)] {
+        let mut pool = McpPool::from_config_path(&path)
+            .unwrap()
+            .with_backend(McpBackend::Rust);
+        let errors = match only {
+            None => pool.connect_all().await,
+            Some(scope) => pool.connect_only(Some(scope)).await,
+        };
+        assert_eq!(
+            errors.len(),
+            if only.is_some() { 1 } else { 2 },
+            "{errors:?}"
+        );
+        let mut seen = HashSet::new();
+        for (name, error) in errors {
+            assert!(seen.insert(name.clone()), "{name} reported twice");
+            let rendered = format!("{error:#}").to_lowercase();
+            assert!(rendered.contains("spawn failed"), "{name}: {rendered}");
+        }
+        assert!(seen.contains("broken"));
+        assert_eq!(seen.contains("other"), only.is_none());
+    }
 }
 
 /// A dead server must not be re-dialed on every turn.

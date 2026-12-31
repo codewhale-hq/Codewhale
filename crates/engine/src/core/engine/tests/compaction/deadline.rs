@@ -761,3 +761,33 @@ async fn automatic_compaction_settles_while_the_todo_list_is_locked() {
         drop(todo_guard);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn automatic_threshold_keeps_the_one_shot_path_even_when_folding_is_enabled() {
+    let _env = lock_test_env();
+    let workspace = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let (mut engine, _handle) = Engine::new(
+        deterministic_engine_config(workspace.path()),
+        &offline_route("http://127.0.0.1:1/v1"),
+    );
+    seed_compactable_history(&mut engine);
+    engine.config.compaction.strategy = crate::compaction::fold::CompactionStrategy::Fold;
+    engine.config.compaction.effective_context_window = Some(50_000);
+    engine.config.compaction.fold.recent_workspace_tokens = 10_000;
+    engine.config.compaction.fold.growth_tokens = 10_000;
+    let client = MockLlmClient::new(vec![]);
+    push_usable_summary(&client);
+    let mut turn = TurnContext::new(1);
+    let mut suppressed = false;
+    let step = engine
+        .run_auto_compaction(&client, None, &mut turn, &mut suppressed)
+        .await;
+    assert!(matches!(step, AutoCompactionStep::Proceed(_)));
+    let summary = engine.session.compaction_summary_prompt.as_ref().unwrap();
+    assert!(
+        !crate::compaction::summary_prompt_text(summary)
+            .contains(crate::compaction::fold::FOLD_BLOCK_PROVENANCE_PREFIX)
+    );
+    assert_eq!(client.call_count(), 1);
+}

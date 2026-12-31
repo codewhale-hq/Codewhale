@@ -328,6 +328,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn consecutive_default_reverts_target_the_previous_start_even_after_current_edits() {
+        let tmp = tempdir().unwrap();
+        let workspace = tmp.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let _guard = scoped_home(tmp.path());
+        let repo = SnapshotRepo::open_or_init(&workspace).unwrap();
+        let path = workspace.join("a.txt");
+        let mut ctx = ToolContext::new(workspace);
+        let mut starts = SessionTurnStarts::default();
+        let snapshot = |kind, number, prompt| {
+            let label = crate::core::turn::format_snapshot_label(kind, number, Some(prompt));
+            repo.take_snapshot(&label, Some("workspace")).unwrap().tree
+        };
+
+        std::fs::write(&path, "original").unwrap();
+        starts.begin("workspace", 1);
+        snapshot("pre-turn", 1, "modify");
+        std::fs::write(&path, "modified").unwrap();
+        snapshot("post-turn", 1, "modify");
+
+        for (number, expected) in [(2, "original"), (3, "modified")] {
+            let earlier = starts.begin("workspace", number);
+            ctx.current_pre_turn = captured(number, snapshot("pre-turn", number, "undo"), &earlier);
+            if number == 2 {
+                std::fs::write(&path, "edits in the running turn").unwrap();
+            }
+            let result = RevertTurnTool.execute(json!({}), &ctx).await.unwrap();
+            assert!(result.success, "turn {number}: {}", result.content);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            snapshot("post-turn", number, "undo");
+        }
+    }
+
+    #[tokio::test]
     async fn revert_turn_refuses_to_cross_a_missing_start() {
         let tmp = tempdir().unwrap();
         let _guard = scoped_home(tmp.path());
