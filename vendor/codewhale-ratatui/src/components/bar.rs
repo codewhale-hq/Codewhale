@@ -949,12 +949,17 @@ impl<'a> Bar<'a> {
             ..line
         };
         let mut plan = Plan::default();
+        let compact_strip = line.width < 80 && self.open_fact.is_none() && self.keys.is_none();
+        let overflow = if compact_strip {
+            self.overflow_width()
+        } else {
+            0
+        };
         let start = if layout.place == WorkbarPlacement::Top && layout.brand.width > 0 {
             layout.brand.right() + 2
         } else {
-            line.x + 3
+            line.x + 3u16.saturating_sub(overflow)
         };
-        let compact_strip = line.width < 80 && self.open_fact.is_none() && self.keys.is_none();
         let tab_gap = if compact_strip { 1 } else { 2 };
         let mut end = line.right().saturating_sub(1);
         if self.keys.is_some() {
@@ -976,7 +981,7 @@ impl<'a> Bar<'a> {
             // space back to the tab labels once the facts have been fitted.
             let mut room = end.saturating_sub(start);
             if !self.tabs.is_empty() {
-                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + tab_gap);
+                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + tab_gap + overflow);
             }
             let facts = self.fitted(usize::from(room), compact_strip);
             let wide = facts.last().map_or(0, |f| f.start + f.width);
@@ -994,6 +999,14 @@ impl<'a> Bar<'a> {
         plan
     }
 
+    fn overflow_width(&self) -> u16 {
+        if self.selected.is_some_and(|i| i < self.tabs.len()) && self.tabs.len() > 1 {
+            (self.tabs.len() - 1).ilog10() as u16 + 2
+        } else {
+            0
+        }
+    }
+
     /// The open tab keeps its name longest; the others share what is left.
     fn plan_tabs(&self, plan: &mut Plan, start: u16, end: u16, at: impl Fn(u16, u16) -> Rect) {
         let room = end.saturating_sub(start);
@@ -1007,9 +1020,10 @@ impl<'a> Bar<'a> {
         };
         let mut left = room - Self::TAB_CONTROLS;
         let current = self.selected.filter(|i| *i < self.tabs.len());
-        if current.is_some() && self.tabs.len() > 1 && left < Self::TAB_MIN + 17 {
-            let overflow_width = (self.tabs.len() - 1).ilog10() as u16 + 2;
-            left = left.saturating_sub(overflow_width).max(Self::TAB_MIN);
+        if left < Self::TAB_MIN + 17 {
+            left = left
+                .saturating_sub(self.overflow_width())
+                .max(Self::TAB_MIN);
         }
         let mine = current.map_or(0, |i| {
             full(&self.tabs[i]).min(left.saturating_sub(4).clamp(18.min(left), 40))
