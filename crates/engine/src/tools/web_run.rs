@@ -868,6 +868,17 @@ impl WebRunOutput {
     fn into_result(mut self, context: &ToolContext) -> Result<ToolResult, ToolError> {
         self.image_recovery = self.image_query.as_deref().and_then(images::recovery);
         let mut result = bounded_web_run_result(&self, context)?;
+        if let Some(batch) = self.image_query.as_deref()
+            && let Some(path) = result
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta["artifact_relative_path"].as_str())
+        {
+            let compact=json!({"image_query":images::compact(batch),"image_recovery":self.image_recovery,"full_result_artifact":path,"action":"Use retrieve_tool_result for complete results and source references."}).to_string();
+            if compact.chars().count() <= super::web::overflow::inline_char_budget(context) {
+                result.content = compact;
+            }
+        }
         if let Some(recovery) = self.image_recovery {
             result.success = false;
             result.metadata.get_or_insert_with(|| json!({}))["image_search_failure"] = recovery;
@@ -1271,8 +1282,8 @@ fn page_from_document(
     }
 }
 
-fn bounded_web_run_result(
-    output: &WebRunOutput,
+pub(crate) fn bounded_web_run_result(
+    output: &impl Serialize,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
     let full = serde_json::to_string_pretty(output)

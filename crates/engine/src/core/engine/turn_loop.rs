@@ -122,6 +122,7 @@ struct AcceptedModelStep {
 }
 
 mod continuation;
+mod image_recovery;
 mod inline_repl;
 mod mcp_catalog;
 mod model_step;
@@ -4980,6 +4981,29 @@ impl Engine {
                             }
                         }
                     };
+                    if tool_name == "web.run"
+                        && !cancelled_before_completion
+                        && !steer_stopped
+                        && let Ok(rich) = &mut result
+                        && rich
+                            .result
+                            .metadata
+                            .as_ref()
+                            .is_some_and(|m| m.get("image_search_failure").is_some())
+                    {
+                        Box::pin(self.offer_image_recovery(
+                            &tool_id,
+                            &tool_input,
+                            &mut rich.result,
+                            nested_gate_env,
+                            tool_catalog,
+                            active_tool_names,
+                            tool_registry,
+                            *mode,
+                            tool_exec_lock.clone(),
+                        ))
+                        .await;
+                    }
                     // A posture change a program's nested gate applied is
                     // reported exactly like one applied between calls.
                     if std::mem::take(&mut nested_gate_env.authority_changed) {
@@ -5310,6 +5334,7 @@ impl Engine {
                             request.withdraw.as_ref(),
                             request.child_activation,
                             named_batch,
+                            None,
                         )
                         .await
                     };
@@ -5433,6 +5458,7 @@ impl Engine {
         withdraw: Option<&tokio_util::sync::CancellationToken>,
         child_activation: bool,
         named_batch: bool,
+        recovery: Option<(&serde_json::Value, &str)>,
     ) -> crate::tools::codemode::NestedCallVerdict {
         use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
         let typed_child = |name: &str, input: &serde_json::Value| {
@@ -5462,7 +5488,11 @@ impl Engine {
         };
         // Who the card and the audit record name. Composed here from the
         // extension tool's registration; nothing the host sent is in it.
-        let caller_label = extension.map_or("code_mode", |_| "extension");
+        let caller_label = if recovery.is_some() {
+            "image_recovery"
+        } else {
+            extension.map_or("code_mode", |_| "extension")
+        };
         // The refusals that need no planning, on the name the caller sent.
         // (An extension's own list also ran in its invoker; this is the turn
         // loop's own check, and is run again below on what planning resolved.)
@@ -5548,6 +5578,15 @@ impl Engine {
                 decision: NestedDecision::Refused,
             };
         }
+        if let Some((expected, _)) = recovery
+            && (plan.name != "web.run" || &plan.input != expected)
+        {
+            nested_gate_env.tool_call_budget.refund();
+            return NestedCallVerdict::Refused {
+                error: ToolError::permission_denied("Recovery input changed. Start a new search."),
+                decision: NestedDecision::Refused,
+            };
+        }
         if plan.creator_gate.is_some() {
             nested_gate_env.tool_call_budget.refund();
             return NestedCallVerdict::Refused {
@@ -5616,7 +5655,11 @@ impl Engine {
                     &nested_id,
                     &plan.name,
                     &plan.input,
-                    "execute_tools program call: ",
+                    if recovery.is_some() {
+                        "Image recovery. "
+                    } else {
+                        "execute_tools program call: "
+                    },
                     withdraw,
                 )
                 .await
@@ -5650,7 +5693,7 @@ impl Engine {
             false
         };
 
-        let decision = if plan.approval_required {
+        let decision = if plan.approval_required || recovery.is_some() {
             emit_tool_audit(json!({
                 "event": "tool.approval_required",
                 "tool_id": nested_id.clone(),
@@ -5681,6 +5724,11 @@ impl Engine {
                     "Requested by {} from inside its tool `{}` (core/call): {}",
                     caller.origin, caller.tool, plan.approval_description
                 ),
+                None if recovery.is_some() => format!(
+                    "Image recovery. {}. {}",
+                    recovery.map_or("", |(_, label)| label),
+                    plan.approval_description
+                ),
                 None => format!("execute_tools program call: {}", plan.approval_description),
             };
             let approval_event = Event::ApprovalRequired {
@@ -5689,15 +5737,33 @@ impl Engine {
                 tool_name: plan.name.clone(),
                 input: plan.input.clone(),
                 description,
-                approval_key: approval_key.0,
-                approval_grouping_key: approval_grouping_key.0,
+                approval_key: if recovery.is_some() {
+                    format!("image-once:{nested_id}")
+                } else {
+                    approval_key.0
+                },
+                approval_grouping_key: if recovery.is_some() {
+                    format!("image-once:{nested_id}")
+                } else {
+                    approval_grouping_key.0
+                },
                 intent_summary: None,
-                approval_force_prompt: plan.approval_force_prompt,
+                approval_force_prompt: recovery.is_some() || plan.approval_force_prompt,
             };
             let answer = self
                 .request_tool_approval_until(&nested_id, &plan.name, approval_event, withdraw)
                 .await;
             let (decision, refusal) = match answer {
+                Ok(ApprovalResult::Approved(by))
+                    if recovery.is_some() && by != crate::approval_log::ApprovalDecider::User =>
+                {
+                    (
+                        NestedDecision::Refused,
+                        Some(ToolError::permission_denied(
+                            "A one-time recovery requires the person’s approval.",
+                        )),
+                    )
+                }
                 Ok(ApprovalResult::Approved(_)) => (NestedDecision::Approved, None),
                 Ok(ApprovalResult::Denied(_)) => (
                     NestedDecision::Denied,
