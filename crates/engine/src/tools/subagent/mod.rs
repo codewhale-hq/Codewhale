@@ -14793,9 +14793,9 @@ impl ToolSpec for AgentTool {
                     "description": "Repo-relative directory trees a write-capable agent may mutate. On action=start: the scope this child claims, defaulting to the parent workspace ('.') when omitted. On action=claim: the trees to add to your own enforced scope, which you must do before mutating anything outside it. Paths outside the parent workspace are refused."
                 },
                 "deliverables": {
-                    "type": "array", "maxItems": 16,
+                    "type": "array", "maxItems": delivery::MAX_DELIVERABLE_ENTRIES,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "Repo-relative files expected at completion, checked for scope, regular-file existence and nonempty contents."
+                    "description": "Up to 32 distinct repo-relative files expected at completion, checked for scope, regular-file existence and nonempty contents."
                 },
                 "expected_artifact": {
                     "type": "string",
@@ -20550,7 +20550,7 @@ fn parse_spawn_request(input: &Value) -> Result<SpawnRequest, ToolError> {
         ));
     }
     let deliverables = delivery::declared_paths(
-        &parse_bounded_strings(input, "deliverables", delivery::MAX_DELIVERABLES)?,
+        &parse_bounded_strings(input, "deliverables", delivery::MAX_DELIVERABLE_ENTRIES)?,
         expected_artifact.as_deref(),
     )
     .map_err(ToolError::invalid_input)?;
