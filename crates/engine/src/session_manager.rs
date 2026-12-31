@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 mod list_headers;
 mod offline_queue;
+mod snapshot;
 pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
 
 /// Maximum active transcripts to retain separately for exec and interactive modes.
@@ -6941,39 +6942,7 @@ impl SessionManager {
                 "Saved session exceeds the inspection limit",
             ));
         }
-        let mut session = Self::decode_inspected_session(id, &path, &content)?;
-        session.ensure_journal();
-        Ok(session)
-    }
-
-    fn decode_inspected_session(id: &str, path: &Path, content: &[u8]) -> io::Result<SavedSession> {
-        let mut session: SavedSession = serde_json::from_slice(content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if session.schema_version > CURRENT_SESSION_SCHEMA_VERSION {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Session schema v{} is newer than supported v{}",
-                    session.schema_version, CURRENT_SESSION_SCHEMA_VERSION
-                ),
-            ));
-        }
-
-        if session.metadata.id != id.trim() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Session file {} records a different session id",
-                    path.display()
-                ),
-            ));
-        }
-
-        session.system_prompt = strip_legacy_truncation_note(session.system_prompt);
-        if let Some(journal) = session.journal.as_ref() {
-            validate_saved_journal(journal)?;
-        }
-        Ok(session)
+        Self::decode_inspected_session(id, &path, &content)
     }
 
     fn load_session_snapshot_with_limit(
@@ -7049,7 +7018,6 @@ impl SessionManager {
             }
         };
         let mut session = Self::decode_inspected_session(id, &path, content.as_bytes())?;
-        session.ensure_journal();
         self.hydrate_approval_receipts(&mut session)?;
         if admission_held {
             let (late_path, _) = self.late_usage_paths(id)?;
