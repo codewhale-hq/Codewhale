@@ -1237,19 +1237,27 @@ instead of failing startup.
 
 #### What's new after an update
 
-The first time Codewhale starts after its version goes up, it says so once and
-links that version's release notes on codewhale.net:
+On the first start after an upgrade, Codewhale shows a short summary in
+your interface language. With automatic language selection, Codewhale uses
+your system locale when supported. If you change languages during setup,
+the pending notice follows your choice.
+
+For example, an English interface shows this summary for 0.10.6.
 
 ```text
-Updated to 0.10.2. Got 12 features, 31 fixes and 8 other changes.
-Release notes: https://codewhale.net/en/changelog/0.10.2
+Updated to 0.10.6. Search models offline and follow Fleet workers with F6. Use /connect to choose a provider or a local model.
+Release notes: https://codewhale.net/en/changelog/0.10.6
 ```
 
-The counts come from the changelog compiled into the binary. Entries under
-Added or New count as features; Fixed, Security and Latest fixes count as
-fixes; Contributors, Thanks, Community and Known limits or issues are not
-counted; every other section counts as other changes. The link uses your UI
-language where the site has it (`zh` for Chinese) and English otherwise.
+If you skipped releases, the newest summary appears first. For a release
+without a translated summary, a non-English interface shows localized
+change counts when available. The counts come from the bundled changelog.
+Added and New entries count as features. Fixed, Security and Latest fixes
+count as fixes. Credits and known issues are excluded. Other sections
+count as other changes.
+
+The full changelog in `/change` is in English. The website link uses your
+interface language where available (`zh` for Chinese) and English otherwise.
 
 The TUI shows the notice on the startup card and moves it into the transcript
 when the card leaves (at once when the session opens from `--resume`,
