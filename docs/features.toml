@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Check each worker’s provider, model and limits in the roster. Verify up to 32 distinct deliverables per worker."
+summary = "Page through Fleet routes, check model capabilities and verify up to 32 distinct deliverables per worker."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow mentions, page through mail and task evidence, match review replies to requests and save model routes."
+summary = "Follow mentions, page through mail and task evidence, match review replies and edit Fleet routes across paired clients."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -667,7 +667,7 @@ owner = "crates/engine/src/session_image_prune.rs"
 [[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
-summary = "After renaming a workspace, codewhale sessions migrate moves session, checkpoint and thread refs; search ignores case."
+summary = "Move sessions, checkpoints and thread references after a workspace rename. Session search ignores case."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -759,7 +759,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Browse sessions and delayed triggers with continuation headers. Existing clients keep the same response shapes."
+summary = "Use continuation headers for sessions and triggers. Edit selected Fleet routes with revision checks."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -768,7 +768,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Inspect the origin of replayed watch events. Use the dedicated endpoint and master token to start a watch turn."
+summary = "Check the origin of replayed watch events. A new watch turn requires the dedicated endpoint and master token."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -1248,7 +1248,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Read-only usage subtotals, per-model cache, Fleet role usage, compaction cost and tool diagnostics; gaps stay explicit."
+summary = "Inspect request token estimates, tool retry recovery, model cache, Fleet role usage and compaction costs offline."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"

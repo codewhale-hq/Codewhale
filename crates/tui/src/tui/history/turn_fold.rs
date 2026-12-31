@@ -62,17 +62,18 @@ pub struct TurnFoldInput<'a> {
     pub superseded_todos: &'a HashSet<usize>,
     pub durations: &'a HashMap<usize, Duration>,
     pub thinking_folds: bool,
+    pub details: &'a HashMap<usize, crate::tui::app::ToolDetailRecord>,
     pub cell_folds: &'a HashMap<usize, TranscriptFold>,
 }
 
 impl TurnFoldInput<'_> {
-    fn subject_at(&self, index: usize) -> Option<Subject> {
+    fn subject_at(&self, index: usize) -> Option<Subject<'_>> {
         let cell = self
             .history
             .get(index)
             .or_else(|| self.active_entries.get(index - self.history.len()));
         match cell? {
-            HistoryCell::Tool(tool) => subject(tool),
+            HistoryCell::Tool(tool) => subject(tool, self.details.get(&index)),
             _ => None,
         }
     }
@@ -99,13 +100,20 @@ enum Outcome {
     Running,
     Done,
     Failed,
-    Stopped,
+    Inactive,
 }
 
 enum Part {
     Aside,
-    Agent { count: usize, stays: bool },
-    Step { count: usize, outcome: Outcome },
+    Agent {
+        count: usize,
+        stays: bool,
+    },
+    Step {
+        count: usize,
+        outcome: Outcome,
+        separate: bool,
+    },
 }
 
 #[derive(Default)]
@@ -264,7 +272,6 @@ pub fn detect_turn_folds(input: TurnFoldInput<'_>) -> TurnFoldProjection {
                 turn.parts.push((index, Part::Agent { count, stays }));
             }
             HistoryCell::Tool(tool) if stays_whole(tool) || draws_nothing(tool) => {}
-            HistoryCell::Tool(tool) if leaves_the_computer(tool) => projection.steps.push(index),
             HistoryCell::Tool(tool) => {
                 if let ToolCell::PatchSummary(patch) = tool
                     && patch.status == ToolStatus::Success
@@ -281,15 +288,16 @@ pub fn detect_turn_folds(input: TurnFoldInput<'_>) -> TurnFoldProjection {
                 turn.parts.push((
                     index,
                     Part::Step {
+                        separate: leaves_the_computer(tool),
                         count: match tool {
                             ToolCell::Exploring(cell) => cell.entries.len().max(1),
                             _ => 1,
                         },
                         outcome: match tool.status() {
                             Some(ToolStatus::Failed | ToolStatus::Warning) => Outcome::Failed,
-                            Some(ToolStatus::Stopped) => Outcome::Stopped,
+                            Some(ToolStatus::Success) => Outcome::Done,
                             Some(status) if status.is_active() => Outcome::Running,
-                            _ => Outcome::Done,
+                            _ => Outcome::Inactive,
                         },
                     },
                 ));
@@ -339,23 +347,20 @@ fn close_turn(turn: OpenTurn, input: TurnFoldInput<'_>, projection: &mut TurnFol
                 continue;
             }
             Part::Agent { count, .. } => fold.agents += count,
-            Part::Step { count, outcome } => {
-                if *outcome == Outcome::Failed
-                    && matches!(input.subject_at(*index), Some(Subject::ImageSearch))
-                {
-                    fold.failed += 1;
+            Part::Step {
+                count,
+                outcome,
+                separate,
+            } => {
+                let failed = *outcome == Outcome::Failed
+                    && (matches!(input.subject_at(*index), Some(Subject::ImageSearch))
+                        || ((!turn.running || *separate) && !put_right(at, *index)));
+                if failed {
+                    fold.failed += input.failures_at(*index);
+                }
+                if *separate || failed || (!turn.running && *outcome == Outcome::Running) {
                     projection.steps.push(*index);
                     continue;
-                }
-                if !turn.running {
-                    let failed = *outcome == Outcome::Failed && !put_right(at, *index);
-                    if failed {
-                        fold.failed += input.failures_at(*index);
-                    }
-                    if failed || *outcome == Outcome::Running {
-                        projection.steps.push(*index);
-                        continue;
-                    }
                 }
                 fold.steps += count;
             }
@@ -467,10 +472,15 @@ fn sends(command: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Subject {
+enum Subject<'a> {
+    Recorded(&'a str, &'a serde_json::Value),
     ImageSearch,
-    File(String),
-    Command(String, Option<String>),
+    File(&'a str, Option<(&'a str, &'a serde_json::Value)>),
+    Command(
+        &'a str,
+        Option<&'a str>,
+        Option<(&'a str, &'a serde_json::Value)>,
+    ),
     Call(String),
 }
 
@@ -478,15 +488,34 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn subject(tool: &ToolCell) -> Option<Subject> {
+fn subject<'a>(
+    tool: &'a ToolCell,
+    detail: Option<&'a crate::tui::app::ToolDetailRecord>,
+) -> Option<Subject<'a>> {
+    let recorded = detail
+        .filter(|detail| !detail.input.is_null())
+        .map(|detail| (detail.tool_name.as_str(), &detail.input));
     match tool {
         ToolCell::PatchSummary(patch) => {
-            (!patch.path.is_empty()).then(|| Subject::File(patch.path.clone()))
+            (!patch.path.is_empty()).then_some(Subject::File(&patch.path, recorded))
         }
-        ToolCell::Exec(cell) => (!cell.command.trim().is_empty())
-            .then(|| Subject::Command(cell.command.clone(), cell.owner_agent_id.clone())),
+        ToolCell::Exec(cell) => (!cell.command.trim().is_empty()).then_some(Subject::Command(
+            &cell.command,
+            cell.owner_agent_id.as_deref(),
+            recorded,
+        )),
         ToolCell::Generic(cell) => {
+            if let Some((name, input)) = recorded {
+                return Some(Subject::Recorded(name, input));
+            }
             let input = words(cell.input_summary.as_deref()?);
+            if input.contains('…')
+                || [" chars>", " items>", " keys>"]
+                    .iter()
+                    .any(|part| input.contains(part))
+            {
+                return None;
+            }
             (!input.is_empty()).then(|| Subject::Call(format!("{}\0{input}", cell.name)))
         }
         ToolCell::WebSearch(cell) if cell.images => Some(Subject::ImageSearch),
@@ -629,6 +658,7 @@ mod tests {
             superseded_todos: &HashSet::new(),
             durations: &HashMap::new(),
             thinking_folds: true,
+            details: &HashMap::new(),
             cell_folds: &HashMap::new(),
         })
     }
@@ -683,6 +713,7 @@ mod tests {
         let failed = || step("read_file", "path: a.rs", ToolStatus::Failed);
         for (later, settled) in [
             (step("read_file", "path:  a.rs", ToolStatus::Success), true),
+            (step("read_file", "path: a.rs", ToolStatus::Hydrated), false),
             (step("read_file", "path: b.rs", ToolStatus::Success), false),
             (step("grep_files", "path: a.rs", ToolStatus::Success), false),
             (step("read_file", "path: a.rs", ToolStatus::Failed), false),
@@ -708,6 +739,23 @@ mod tests {
         let other = turn_of(vec![broken, patch_cell("src/b.rs", 1, 1)]);
         assert_eq!(other.steps, [1]);
         assert_eq!(other.turns[0].failed, 1);
+    }
+
+    #[test]
+    fn abbreviated_inputs_cannot_prove_a_retry_succeeded() {
+        for label in [
+            "path: <121 chars>",
+            "commands: <2 items>",
+            "rule: <4 keys>",
+            "path: src/…",
+        ] {
+            let projection = turn_of(vec![
+                step("read_file", label, ToolStatus::Failed),
+                step("read_file", label, ToolStatus::Success),
+            ]);
+            assert_eq!(projection.steps, [1], "{label}");
+            assert_eq!(projection.turns[0].failed, 1, "{label}");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "7d3b4de6cdf8c081fb36a7765121d97ff646744644a36191bbcea5081d9b9724"
+    "sha256": "635003a5de03a282c615967158c3ba27c699f5776ca72bdc6618774e95a24d93"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Check each worker’s provider, model and limits in the roster. Verify up to 32 distinct deliverables per worker.",
+      "summary": "Page through Fleet routes, check model capabilities and verify up to 32 distinct deliverables per worker.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -608,7 +608,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow mentions, page through mail and task evidence, match review replies to requests and save model routes.",
+      "summary": "Follow mentions, page through mail and task evidence, match review replies and edit Fleet routes across paired clients.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -865,7 +865,7 @@
     {
       "id": "sessions-migrate",
       "name": "Workspace session migration",
-      "summary": "After renaming a workspace, codewhale sessions migrate moves session, checkpoint and thread refs; search ignores case.",
+      "summary": "Move sessions, checkpoints and thread references after a workspace rename. Session search ignores case.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1003,7 +1003,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Browse sessions and delayed triggers with continuation headers. Existing clients keep the same response shapes.",
+      "summary": "Use continuation headers for sessions and triggers. Edit selected Fleet routes with revision checks.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -1016,7 +1016,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Inspect the origin of replayed watch events. Use the dedicated endpoint and master token to start a watch turn.",
+      "summary": "Check the origin of replayed watch events. A new watch turn requires the dedicated endpoint and master token.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1696,7 +1696,7 @@
     {
       "id": "usage-statistics",
       "name": "Usage statistics",
-      "summary": "Read-only usage subtotals, per-model cache, Fleet role usage, compaction cost and tool diagnostics; gaps stay explicit.",
+      "summary": "Inspect request token estimates, tool retry recovery, model cache, Fleet role usage and compaction costs offline.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"

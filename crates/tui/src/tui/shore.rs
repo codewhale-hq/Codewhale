@@ -54,6 +54,7 @@ pub(crate) struct ShoreView {
     clock: Duration,
     motion: MotionMode,
     reading_session: Option<String>,
+    restored_tail: Option<(usize, chrono::DateTime<chrono::Utc>)>,
     readings: Vec<Reading>,
 }
 
@@ -213,10 +214,16 @@ impl ShoreView {
             self.reading_session.is_some() && self.reading_session != app.current_session_id;
         if another || app.virtual_cell_count() == 0 {
             self.readings.clear();
+            self.restored_tail = None;
+        }
+        if self.restored_tail.is_some() && self.restored_tail != depths::tail(app) {
+            self.restored_tail = None;
         }
         self.reading_session.clone_from(&app.current_session_id);
         // The transcript maps rendered rows to zero-based virtual cells.
-        if let (Some(cell), Some(context)) = (app.virtual_cell_count().checked_sub(1), context) {
+        if self.restored_tail.is_none()
+            && let (Some(cell), Some(context)) = (app.virtual_cell_count().checked_sub(1), context)
+        {
             self.remember_context(
                 cell,
                 context,
@@ -674,3 +681,11 @@ fn buf_ground(buf: &Buffer, at: (u16, u16)) -> Option<Color> {
 pub(crate) mod depths;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl ShoreView {
+    pub(crate) fn set_animation_elapsed(&mut self, elapsed: Duration) {
+        self.born = Some(Instant::now() - elapsed);
+        self.skipped = Duration::ZERO;
+    }
+}

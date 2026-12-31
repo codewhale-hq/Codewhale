@@ -370,7 +370,7 @@ pub(super) fn reasoning_override_note(route: &ChildRouteReceipt) -> Option<Strin
 pub(super) fn page(input: &Value) -> Result<(usize, usize), ToolError> {
     let number = |key: &str, default| -> Result<usize, ToolError> {
         match input.get(key) {
-            None => Ok(default),
+            None | Some(Value::Null) => Ok(default),
             Some(value) => value
                 .as_u64()
                 .and_then(|value| usize::try_from(value).ok())

@@ -5,8 +5,7 @@ use codewhale_engine::core::ops::{Op, TurnSpec};
 use codewhale_engine::runtime_threads::RuntimeEventRecord;
 use codewhale_engine::runtime_threads::manager::install_mock_engine;
 use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
-use codewhale_models::Role;
-use codewhale_models::Usage;
+use codewhale_models::{Role, Usage};
 use futures_util::StreamExt;
 use std::fs;
 use std::path::Path;
@@ -28,6 +27,7 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_mail;
+mod fleet_selected_models;
 mod fleet_stream;
 mod fleet_worker_expectation;
 mod goal_token_budget;
@@ -3414,18 +3414,15 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         objective: Some("Inspect fleet status through Runtime API".to_string()),
         instructions: "Stay running for inspection.".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
-            provider: None,
             agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
             model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: vec!["rg".to_string()],
             capabilities: vec!["fleet".to_string()],
+            ..Default::default()
         }),
         workspace: None,
         input_files: Vec::new(),

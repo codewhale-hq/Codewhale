@@ -4795,6 +4795,20 @@ allowed (#561, #4454).
 
 ## Managed Fleet Runtime and SDK helpers
 
+When `fleet_selected_models` is available, `GET /v1/fleet/selected/models`
+returns `null` for no selection or the selected Fleet's `name`, `scope`,
+opaque `revision` and ordered `models`. Each row includes the exact
+`provider` and `model`, `operator`, `roles`, `shortlist` and `removable`.
+Reading does not refresh credentials or create a Fleet.
+
+Drivers can `PUT` to the same path with `expected_revision`, `provider`,
+`model` and `action`. For `add`, also pass the exact `selection` from
+the provider models inventory. For `remove`, only a removable shortlist
+entry can be deleted, even if the provider has since gone offline.
+Both return the updated view. On HTTP 409, reload the selected Fleet and
+provider inventory before asking the user to retry. Operator routes, member
+pins and per-provider worker approvals remain separate.
+
 `GET /v1/fleet/profiles` reads the captured workspace's effective roster,
 including its selected Fleet and admitted plugins, without opening a run ledger.
 `GET /v1/fleet/profiles/{id}/document` addresses an exact effective member ID.

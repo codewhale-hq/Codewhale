@@ -14833,15 +14833,16 @@ impl RuntimeThreadManager {
         }
         let held_to_ask = self.hold_to_ask(&thread, &input_source, &mut req).await?;
         let assignment = self.native_assignment(&thread).await?;
-        if let Some(binding) = assignment.clone() {
+        let native_pin = if let Some(binding) = assignment.clone() {
             let workspace = self.workspace.clone();
             let worker = thread.clone();
-            codewhale_runtime::runtime_control::owner_work(move || {
+            let (_, pin) = codewhale_runtime::runtime_control::owner_work(move || {
                 binding.validate_with_mode(&workspace, &worker, allow_completed_lease)
             })
             .await?;
             anyhow::ensure!(req.dynamic_tools.is_empty(), "Fleet workers use the assigned tools only");
-        }
+            pin
+        } else { None };
         if let Some(environment) = thread.environment.as_ref() {
             return Err(environment.refusal().into());
         }
@@ -14910,6 +14911,9 @@ impl RuntimeThreadManager {
                 && requested_model.split_once('/').is_some_and(|(provider, model)| !provider.is_empty() && !provider.eq_ignore_ascii_case("codewhale") && !model.is_empty())
                 && !requested_model.chars().any(|c| c.is_whitespace() || c.is_control()),
                 "The agent model requires an exact account provider and model");
+        }
+        if let Some(pin) = &native_pin {
+            pin.check(&cfg_snapshot, &self.provider_identity_for_thread(&cfg_snapshot, &route_thread)?, &requested_model)?;
         }
         let literal_auto = self
             .provider_identity_for_thread(&cfg_snapshot, &route_thread)
@@ -15234,6 +15238,9 @@ impl RuntimeThreadManager {
                 None,
             )
         };
+        if let Some(pin) = &native_pin {
+            pin.check(&cfg_snapshot, &route.identity, &route.model)?;
+        }
         let mut route = if client_preflight_required || turn_provider.is_some() || req.account_model_owner.is_some() {
             route
                 .preflight_async()
@@ -19852,6 +19859,7 @@ source_usage_records: Default::default(),
                         // originating task's durable event stream. It describes
                         // prepared tools, never proves provider delivery, and
                         // does not add conversation input or transcript noise.
+                        let prepared_input = snapshot.prepared_input;
                         let snapshot = codewhale_config::persistence::redact_json_secrets(
                             &serde_json::to_value(snapshot)?,
                         );
@@ -19860,7 +19868,7 @@ source_usage_records: Default::default(),
                             Some(&turn_id),
                             None,
                             "model.tools.snapshot",
-                            json!({ "snapshot": snapshot, "projection_redacted": true }),
+                            json!({ "snapshot": snapshot, "projection_redacted": true, "prepared_input": prepared_input }),
                         )
                         .await?;
                     }

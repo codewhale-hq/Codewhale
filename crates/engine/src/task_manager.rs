@@ -1199,6 +1199,14 @@ pub(crate) fn ensure_execution_owner_dead(root: &Path, scope: &str, task_id: &st
     }
     let task = read_bound_task_file(&root.join("tasks").join(format!("{task_id}.json")), task_id)
         .context("its owner cannot be determined")?;
+    if task
+        .as_ref()
+        .is_some_and(|task| task.status == TaskStatus::Queued)
+    {
+        bail!(
+            "task {task_id} is still queued and can run when its runtime restarts. Finish or cancel it in the original runtime first"
+        );
+    }
     if let Some(task) = task.filter(|task| task.status == TaskStatus::Running) {
         let bound = task.execution_scope.as_deref() == Some(scope)
             && task

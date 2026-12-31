@@ -267,9 +267,7 @@ mod tests {
         let policy = SystemPrompt::Blocks(vec![codewhale_models::SystemBlock {
             block_type: "text".into(),
             text: "operator policy".into(),
-            cache_control: Some(codewhale_models::CacheControl {
-                cache_type: "ephemeral".into(),
-            }),
+            cache_control: Some(codewhale_models::CacheControl::ephemeral()),
         }]);
         for mode in [
             crate::core::engine::rlm_host::RlmMode::Completion,

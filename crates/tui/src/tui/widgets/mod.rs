@@ -402,7 +402,9 @@ impl ChatWidget {
                 let open = app.expanded_tool_runs.contains(&turn.key);
                 let seconds = turn.duration.map_or(0, |duration| duration.as_secs());
                 let revision = summary_revision(
-                    0x7E12_F01D_0000_2231 ^ ((turn.key as u64) << 24),
+                    0x7E12_F01D_0000_2231
+                        ^ ((turn.key as u64) << 24)
+                        ^ (turn.failed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                     &turn.members,
                     (seconds << 2) | (u64::from(turn.running) << 1) | u64::from(open),
                 );

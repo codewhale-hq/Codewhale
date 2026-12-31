@@ -214,7 +214,7 @@ impl ModelPickerView {
             MessageId::RouteActionSearchAnyModel
         } else if self.searching() {
             MessageId::PickerActionClearSearch
-        } else if self.in_page() && self.history.len() <= 1 {
+        } else if self.in_page() && self.history.is_empty() {
             MessageId::PickerActionBrowseAll
         } else {
             MessageId::SetupActionBack

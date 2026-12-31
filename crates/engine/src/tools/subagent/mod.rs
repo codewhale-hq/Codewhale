@@ -112,6 +112,7 @@ pub mod mailbox;
 mod naming;
 mod profile_limits;
 mod roster_access;
+mod roster_page;
 mod store;
 mod task_provider;
 #[cfg(test)]
@@ -14733,8 +14734,8 @@ impl ToolSpec for AgentTool {
                     "type": "boolean",
                     "description": "For addressed status/peek with agent_id, include a bounded page of detailed messages/events. Unscoped status always stays compact."
                 },
-                "offset": {"type": "integer", "minimum": 0, "description": "Status/detail page offset; use the returned next_offset."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum rows per status/detail page, default 20."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Roster/status/detail offset from next_offset."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Rows per roster/status/detail page, default 20."},
                 "message": {
                     "type": "string", "minLength": 1,
                     "description": "Parent note for action=message or action=followup. message queues only; followup wakes a running child or continues a parked child from its checkpoint."
@@ -15082,68 +15083,7 @@ impl ToolSpec for AgentTool {
                 }
             }
             AgentToolAction::Roster => {
-                let mut runtime = self.runtime.clone();
-                refresh_spawn_route_sources(&mut runtime);
-                let roster = spawn_roster(&runtime);
-                let mut members = Vec::new();
-                for role in FleetRole::all() {
-                    members.push(resolved_role_roster_entry(&runtime, &roster, &role).await);
-                }
-                let mut profiles = Vec::new();
-                for member in roster
-                    .members()
-                    .iter()
-                    .filter(|member| member.origin != crate::fleet::roster::ProfileOrigin::BuiltIn)
-                    .take(64)
-                {
-                    profiles.push(resolved_profile_roster_entry(&runtime, &roster, member).await);
-                }
-                let mut model_rows = Vec::new();
-                let selected_models =
-                    crate::fleet::members::fleet_models(&runtime.context.workspace);
-                if let Ok(models) = &selected_models {
-                    for model in models.iter().take(64) {
-                        let selector = format!("{}/{}", model.provider, model.model);
-                        model_rows.push(resolved_spawn_roster_entry(
-                            &runtime, &roster,
-                            json!({"provider": model.provider, "model": model.model, "roles": model.roles,
-                                "selector": {"model": selector}}),
-                            json!({"prompt": "Preview selected model.", "type": "general", "model": selector}),
-                            false,
-                        ).await);
-                    }
-                }
-                let no_fleet_models = matches!(&selected_models, Ok(models) if models.is_empty());
-                let payload = json!({
-                    "action": "roster",
-                    "count": members.len(),
-                    "total_count": members.len(),
-                    "truncated": false,
-                    "members": members,
-                    "models": model_rows,
-                    "model_total_count": selected_models.as_ref().map_or(0, Vec::len),
-                    "model_load_error": selected_models.err().map(|error| error.to_string()),
-                    "model_help": if no_fleet_models {
-                        "No Fleet is selected, so there are no model rows: an unpinned role accepts the session model or an exact provider/model this install can route with a credential present. A bare model uses the session provider. Selecting another credentialed provider can start paid work on that provider. Manual role and saved profile pins remain exact. Model ids in the session provider's own namespace, such as OpenRouter's deepseek/... ids, or any id on a custom endpoint, stay on the session provider."
-                    } else {
-                        "Choose an exact model selector with an unpinned type. The session model is allowed for unpinned roles. Model rows describe the selected route independently of role pins. Manual role and saved profile pins remain exact."
-                    },
-                    "cost_basis": "route cost_class uses current uncached text input/output rates; other token classes, tools and future usage may differ",
-                    "profiles": profiles,
-                    "profile_count": profiles.len(),
-                    "profile_total_count": roster.members().iter().filter(|member| member.origin != crate::fleet::roster::ProfileOrigin::BuiltIn).count(),
-                    "profile_load_error": roster.load_error(),
-                    "profile_load_issues": roster.profile_load_issues().iter().take(64).collect::<Vec<_>>(),
-                    "profile_load_issue_count": roster.profile_load_issues().len(),
-                    "selector_help": "Use type:<role> for its posture and configured role pin, or profile:<member_id> for a saved member with its instructions and exact route. Explicit profiles precede manual role pins, then unique saved role pins. model/model_strength choose only unpinned routes; thinking may override the saved tier.",
-                });
-                let mut result = ToolResult::json(&payload)
-                    .map_err(|error| ToolError::execution_failed(error.to_string()))?;
-                result.metadata = Some(json!({
-                    "action": "roster",
-                    "count": payload["count"],
-                }));
-                return Ok(result);
+                return roster_page::resolve(&self.runtime, &input).await;
             }
             AgentToolAction::Status | AgentToolAction::Peek => {
                 return inspect_agent_from_input(
@@ -22237,6 +22177,8 @@ async fn resolved_spawn_roster_entry(
                 "reasoning_effort": child.reasoning_effort,
                 "context_window": limits.and_then(|limits| limits.context_tokens),
                 "max_output": limits.and_then(|limits| limits.output_tokens),
+                "native_tool_calls": capabilities.as_ref().map(|f| f.native_tool_calls).unwrap_or_default(),
+                "image_input": capabilities.as_ref().map(|f| f.image_input).unwrap_or_default(),
                 "capability_badges": capabilities.as_ref().map(|facts| &facts.badges),
                 "capability_source": capabilities.as_ref().map(|facts| facts.provenance),
                 "cost_class": cost_class,

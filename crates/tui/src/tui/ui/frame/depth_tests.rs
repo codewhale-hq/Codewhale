@@ -16,7 +16,7 @@ use crate::tui::history::HistoryCell;
 use crate::tui::work_surface::{RailPanel, WorkSurfacePlacement, select_dock_panel};
 use codewhale_runtime::config::Config;
 
-const DEPTHS: [u32; 6] = [2, 20, 40, 60, 80, 98];
+const DEPTHS: std::ops::RangeInclusive<u32> = 0..=100;
 
 fn app(theme: ThemeId) -> App {
     let mut app = crate::tui::test_support::test_app_with_options(crate::tui::app::TuiOptions {
@@ -28,6 +28,7 @@ fn app(theme: ThemeId) -> App {
     app.onboarding_needs_api_key = false;
     app.launch.visible = false;
     app.low_motion = true;
+    app.system_prompt = None;
     app.ui_locale = codewhale_localization::Locale::En;
     app.theme_id = theme;
     app.ui_theme = theme.ui_theme();
@@ -61,7 +62,12 @@ fn app(theme: ThemeId) -> App {
 }
 
 fn fill(app: &mut App, percent: u32) {
-    app.last_billed_input_tokens = Some(app.effective_context_window() / 100 * percent);
+    let window = u64::from(app.effective_context_window());
+    app.last_billed_input_tokens = Some((window * u64::from(percent) / 100) as u32);
+    assert_eq!(
+        u32::from(crate::tui::phase_strip::context_percent_from_app(app)),
+        percent
+    );
 }
 
 fn draw(app: &mut App, width: u16, height: u16) -> Buffer {
@@ -91,7 +97,11 @@ fn word<'a>(buf: &'a Buffer, word: &str) -> &'a [ratatui::buffer::Cell] {
     buf.content
         .chunks_exact(usize::from(buf.area.width))
         .flat_map(|row| row.windows(word.len()))
-        .find(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>() == word)
+        .find(|cells| {
+            word.bytes()
+                .zip(cells.iter())
+                .all(|(byte, cell)| cell.symbol().as_bytes() == [byte])
+        })
         .unwrap_or_else(|| panic!("missing {word}\n{}", text(buf)))
 }
 
@@ -104,7 +114,13 @@ fn words_keep_full_contrast_at_every_depth_in_every_theme() {
         for depth in DEPTHS {
             fill(&mut app, depth);
             let buf = draw(&mut app, 100, 40);
-            for said in ["askedfirst", "answeredfirst", "answeredlast", "typedwords"] {
+            for said in [
+                "askedfirst",
+                "answeredfirst",
+                "askedlast",
+                "answeredlast",
+                "typedwords",
+            ] {
                 for cell in word(&buf, said) {
                     let mut cell = cell.clone();
                     crate::tui::color_compat::adapt_cell_colors(
@@ -143,9 +159,9 @@ fn words_keep_full_contrast_at_every_depth_in_every_theme() {
 
 #[test]
 fn a_terminal_that_owns_its_ground_is_left_alone_at_every_depth() {
+    let mut app = app(ThemeId::Terminal);
+    app.work_surface.placement = WorkSurfacePlacement::Off;
     for depth in DEPTHS {
-        let mut app = app(ThemeId::Terminal);
-        app.work_surface.placement = WorkSurfacePlacement::Off;
         fill(&mut app, depth);
         let buf = draw(&mut app, 100, 40);
         for said in ["askedfirst", "answeredlast"] {
@@ -162,15 +178,21 @@ fn a_terminal_that_owns_its_ground_is_left_alone_at_every_depth() {
 #[test]
 fn deeper_water_never_takes_a_row_or_a_word_from_a_small_window() {
     for (width, height) in [(80, 24), (60, 16), (40, 12)] {
-        let mut app = app(ThemeId::Deep);
-        let mut shallow = None;
-        for depth in [2, 40, 70] {
-            fill(&mut app, depth);
-            draw(&mut app, width, height);
-            let buf = draw(&mut app, width, height);
-            let area = app.viewport.last_transcript_area.expect("a conversation");
-            assert_eq!(*shallow.get_or_insert(area), area, "{width}x{height}");
-            word(&buf, "answeredlast");
+        for theme in [ThemeId::Deep, ThemeId::Shallows, ThemeId::Terminal] {
+            let mut app = app(theme);
+            let mut shallow = None;
+            for depth in [0, 1, 40, 79, 80, 81, 99, 100, 10] {
+                fill(&mut app, depth);
+                draw(&mut app, width, height);
+                let buf = draw(&mut app, width, height);
+                let area = app.viewport.last_transcript_area.expect("a conversation");
+                assert_eq!(
+                    *shallow.get_or_insert(area),
+                    area,
+                    "{theme:?} {width}x{height} {depth}%"
+                );
+                word(&buf, "answeredlast");
+            }
         }
     }
 }

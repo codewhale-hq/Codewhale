@@ -277,8 +277,19 @@ requirements belong on executable role members and are refused on shortlist rows
 The operator model reads this list when it assigns sub-agents (design
 `MODEL-ROUTING-CATALOG-20260901.md` §10, slice F2).
 The `agent` tool description points to `action=roster`, which returns the
-selected Fleet's exact model routes in file order (bounded at 64 rows with
-`model_total_count`), using the same spawn resolver so the disclosed route
+selected Fleet's exact model routes in file order. Use `offset` and `limit`
+(1–20, default 20) and follow `next_offset` until it is null. Models,
+profiles and load issues share a cursor. Built-in roles repeat on each page.
+`model_total_count` counts all selected routes. `inventory_eligible` describes
+the current inventory check for a managed worker. Member pins and provider
+worker approvals still apply. Tool and image support can be unknown.
+
+Paired clients with `fleet_selected_models` can read the shortlist at
+`GET /v1/fleet/selected/models`. A driver can add or remove a route using
+the returned revision. Reload after a conflict. Operator and member pins
+are protected. See the [Runtime API](RUNTIME_API.md).
+
+The roster uses the same spawn resolver so the disclosed route
 cannot drift from dispatch. Each row names its provenance (`source`),
 capability badges and catalog provenance, cost class, cached `readiness`,
 `verified_access`, and a `reachability_note`. A configured route is not proof
@@ -740,6 +751,21 @@ model routes. This prints warnings without creating a ledger or launching
 workers. At launch, the runtime also checks workspace access and tool
 permissions. A task that needs to write files must declare its writable paths
 or coordination contracts.
+
+To choose an exact model from the selected Fleet, set all three fields on
+the task's `worker` object. Use the configured provider ID and its wire model
+ID, for example `{"route_version": 1, "provider": "lab", "model": "team-chat"}`.
+A task without a member or role uses a read-only posture. A saved member's
+pins and any provider worker pool still apply.
+
+Codewhale checks membership, current chat and tool support, and connection
+readiness before queueing and launching the worker. This check does not
+send a test prompt. Queued work keeps the original provider binding across
+restarts. If you change the connection behind a provider name, refresh its
+inventory and queue a new task. If the model has been removed, refresh the provider
+inventory and select a current Fleet route. A worker must report the
+requested provider and model to pass verification. The receipt records the
+route the worker reported, even on a mismatch.
 
 Try this read-only example at the root of a Rust workspace.
 

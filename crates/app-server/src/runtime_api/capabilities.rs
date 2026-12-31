@@ -53,6 +53,7 @@ pub(super) fn default_runtime_capabilities() -> RuntimeCapabilities {
         fleet_worker_provider_pins: true,
         fleet_mission_board: true,
         fleet_worker_model_pool: true,
+        fleet_selected_models: true,
         thread_fleet_members: true,
         thread_fleet_member_durable_operations_v1: true,
         fleet_run_start: true,

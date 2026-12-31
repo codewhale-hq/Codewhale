@@ -131,7 +131,11 @@ Fleet 在持久化的 `.codewhale/fleet.jsonl` 账本之外，还支持本地优
 - 在 `/model` 中，`Shift+F` 为该确切 route 添加或移除一个显式候选行。它会保留已保存的角色固定项和 operator route；fleet 模型排在最前，空间足够时在行上标注为 `Fleet · <roles>`，选中时会在列表下方说明，位于你自己的 `Shift+P` 固定项和各 provider 列表之前。`/models` 会在 provider 列表之前先打印 fleet。
 
 operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-ROUTING-CATALOG-20260901.md` §10，切片 F2）。
-`agent` 工具说明指向 `action=roster`：它按文件顺序返回所选 Fleet 的确切模型路由（上限 64 行，并给出 `model_total_count`），使用与启动相同的 route 解析器，确保披露的路由与实际派发一致。每行给出来源（`source`）、能力标签与目录来源、成本类别、缓存的 `readiness`、`verified_access` 以及 `reachability_note`。已配置的路由不等于已验证的可用访问：`configured` 表示当前会话路由，`verified_previously` 表示该确切路由曾通过检查，`configured_unprobed` 表示未进行实时探测，`unavailable` 表示缓存的就绪状态当前无法尝试。离线回退使用缓存的就绪快照，发现阶段不会探测提供商。显式配置与手动的角色固定项仍然具有权威性；一个唯一的已保存角色固定项也适用于只指名该角色的启动。对于未固定的角色，可以选择任务级 model，但限于选中的模型加上会话 route。候选模型行各自独立地披露其确切 route，与任何角色固定项无关。
+配对客户端支持 `fleet_selected_models` 时，可通过 `GET /v1/fleet/selected/models` 读取当前 Fleet 的候选模型列表。有操作权限的客户端可用返回的版本号添加或移除候选模型。若发生冲突，请重新加载。此操作不会更改操作员或成员固定的模型。
+
+使用 `offset` 和 `limit`（1 至 20，默认 20）分页，按 `next_offset` 继续读取，直到其值为 `null`。模型、配置和加载问题共用一个游标，每页都会列出内置角色。`inventory_eligible` 表示当前模型清单是否满足托管任务的要求。工具调用和图片输入能力可能未知。
+
+`agent` 工具说明指向 `action=roster`：它按文件顺序返回所选 Fleet 的确切模型路由（`model_total_count` 表示路由总数），使用与启动相同的 route 解析器，确保披露的路由与实际派发一致。每行给出来源（`source`）、能力标签与目录来源、成本类别、缓存的 `readiness`、`verified_access` 以及 `reachability_note`。已配置的路由不等于已验证的可用访问：`configured` 表示当前会话路由，`verified_previously` 表示该确切路由曾通过检查，`configured_unprobed` 表示未进行实时探测，`unavailable` 表示缓存的就绪状态当前无法尝试。离线回退使用缓存的就绪快照，发现阶段不会探测提供商。显式配置与手动的角色固定项仍然具有权威性；一个唯一的已保存角色固定项也适用于只指名该角色的启动。对于未固定的角色，可以选择任务级 model，但限于选中的模型加上会话 route。候选模型行各自独立地披露其确切 route，与任何角色固定项无关。
 
 在 `/fleet workers`（`/subagents`）中，对某个已观察到确切路由（非回退、operator 替换或已保存 profile 的固定项）的 worker 按 `S`，即可把该 provider 与 model 保存到所选 Fleet 文件中对应的角色。保存复用 `/fleet add` 的同一 Fleet 写入器：检查已配置的提供商与目录，比对读取时的 Fleet 文件内容以防止覆盖并发编辑，并拒绝已经固定不同路由的角色。回退、operator 替换以及已保存 profile 的路由会被拒绝，不会写成过时的专家身份。现有 `/fleet setup` 角色分配和已保存 profile 文档保持不变。
 
@@ -305,6 +309,10 @@ fleet 仍然是子智能体名册与成员选择表面。它拥有成员身份�
 设置 UI 应把它渲染为一个可展开的网格：一个编排器加上少量可见的子智能体槽位，Right/Enter 下钻到某个槽位的下一层递归 ring，而不是试图一次显示整棵树。
 
 ## Task Spec
+
+若要使用当前 Fleet 中的确切模型，请在任务的 `worker` 中同时指定路由版本、服务商配置名和模型 ID，例如 `{"route_version": 1, "provider": "lab", "model": "team-chat"}`。未指定成员或角色时，默认使用只读权限。成员固定的路由和服务商工作池的限制仍然有效。
+
+排队和启动前，Codewhale 会检查该路由是否仍在 Fleet 中、模型是否支持聊天和工具调用，以及连接是否可用。检查不会发送测试提示。若模型已移除，请刷新服务商的模型清单并重新选择。工作进程报告的服务商和模型必须与请求一致，回执会保留实际报告的路由。
 
 `codewhale fleet run` 接受 JSON 或 TOML。运行前可以用 `codewhale fleet run <spec> --check` 检查规范结构、名册成员、智能体配置和模型路由。这个命令会显示警告，不会创建账本或启动 worker。启动时，运行时还会检查工作区访问权限和工具权限。需要写入文件的任务必须声明可写路径或协调契约。
 

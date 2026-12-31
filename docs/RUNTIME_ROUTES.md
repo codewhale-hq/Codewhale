@@ -133,6 +133,7 @@ registration index.
 | POST | `/v1/fleet/runs/{run_id}/start` |
 | POST | `/v1/fleet/runs/{run_id}/stop` |
 | GET | `/v1/fleet/runs/{run_id}/workers` |
+| GET / PUT | `/v1/fleet/selected/models` |
 | GET / PATCH | `/v1/fleet/workers/{worker_id}` |
 | POST | `/v1/fleet/workers/{worker_id}/interrupt` |
 | POST | `/v1/fleet/workers/{worker_id}/restart` |
@@ -312,4 +313,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 292 distinct literal paths in this table.
+The source contains 293 distinct literal paths in this table.

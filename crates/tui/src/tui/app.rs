@@ -1314,6 +1314,7 @@ pub struct SessionState {
     /// Membership never adds a child amount; parent usage keeps its own pricing.
     pub subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet,
     pub pinned_late_usage_sources: HashSet<String>,
+    pub latest_prepared_request: Option<codewhale_engine::tool_inspection::PreparedInputEstimate>,
     pub accounted_usage_sources:
         std::collections::BTreeMap<String, codewhale_engine::cost_status::UsageSourceContribution>,
     pub displayed_cost_high_water: f64,
@@ -1496,6 +1497,7 @@ impl Default for SessionState {
             subagent_cost_cny: 0.0,
             subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet::new(),
             pinned_late_usage_sources: HashSet::new(),
+            latest_prepared_request: None,
             accounted_usage_sources: Default::default(),
             displayed_cost_high_water: 0.0,
             displayed_cost_high_water_cny: 0.0,
@@ -5132,6 +5134,7 @@ impl App {
     /// leave the previous session's priced/unpriced turns attached to a total
     /// that no longer contains them (#4318).
     pub fn reset_cost_coverage(&mut self) {
+        self.session.latest_prepared_request = None;
         self.session.accounted_usage_sources.clear();
         self.session.pinned_late_usage_sources.clear();
         self.session.cost_priced_turns = 0;
@@ -5238,6 +5241,7 @@ impl App {
         // re-writing it as "recorded" would launder the missing evidence into an
         // apparently complete zero.
         cost.coverage_recorded = !self.session.cost_coverage_unknown_legacy;
+        cost.latest_prepared_request = self.session.latest_prepared_request;
         cost.accounted_usage_sources = self.session.accounted_usage_sources.clone();
     }
 
@@ -5261,6 +5265,7 @@ impl App {
         self.session.subagent_cost_cny = auxiliary.cny;
         self.session.subagent_usage_sources = cost.usage_source_fingerprints.clone();
         self.session.pinned_late_usage_sources = cost.pinned_late_usage_fingerprints.clone();
+        self.session.latest_prepared_request = cost.latest_prepared_request;
         self.session.accounted_usage_sources = cost.accounted_usage_sources.clone();
         self.session.cost_priced_turns = cost.priced_turns;
         self.session.cost_unpriced_turns = cost.unpriced_turns;
@@ -6357,6 +6362,7 @@ impl App {
             superseded_todos,
             durations: &self.turn_work_durations,
             thinking_folds: self.thinking_folds(),
+            details: &self.tool_details_by_cell,
             cell_folds: &self.cell_folds,
         })
     }

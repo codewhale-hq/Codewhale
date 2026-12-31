@@ -1163,3 +1163,74 @@ fn panel_and_checkpoint_text_is_readable_on_the_first_animated_frame() {
         assert_readable(&mut app, "Northwash");
     }
 }
+
+#[test]
+fn send_and_compaction_keep_each_message_visible_through_the_transition() {
+    use crate::tui::ui::{apply_compaction_completed, apply_compaction_started};
+    let record = std::env::var_os("CODEWHALE_TEST_RECORD_TRANSITION").is_some();
+    for reduced in [false, true] {
+        let mut app = frame_app();
+        app.low_motion = reduced;
+        app.fancy_animations = true;
+        app.launch.visible = true;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        draw_into(&mut app, &mut terminal);
+        app.add_message(HistoryCell::User {
+            content: "Review the manifest".into(),
+        });
+        app.launch.visible = false;
+        app.is_loading = true;
+        app.turn_started_at = Some(Instant::now());
+        let mut surfaced = false;
+        let mut dived = false;
+        let step = if record { 16 } else { 250 };
+        for millis in (0..=14000).step_by(step) {
+            if millis == 2000 {
+                app.add_message(HistoryCell::Assistant {
+                    content: "All entries accounted for".into(),
+                    streaming: false,
+                });
+            }
+            if millis == 4000 {
+                apply_compaction_started(&mut app, "sample".into(), true);
+            }
+            if millis == 8000 {
+                apply_compaction_completed(
+                    &mut app,
+                    "sample",
+                    true,
+                    "Saved the manifest".into(),
+                    Some(9),
+                    Some(3),
+                    Some("All entries verified".into()),
+                );
+            }
+            app.shore
+                .set_animation_elapsed(Duration::from_millis(millis));
+            let (rows, _) = draw_into(&mut app, &mut terminal);
+            if record {
+                eprintln!(
+                    "frame {reduced} {millis} {}",
+                    serde_json::to_string(&rows).unwrap()
+                );
+            }
+            let count = |text| count_rows_containing(&rows, text);
+            assert_eq!(count("Review the manifest"), 1, "{millis} ms: {rows:?}");
+            assert_eq!(
+                count("All entries accounted for"),
+                usize::from(millis >= 2000),
+                "{millis} ms: {rows:?}"
+            );
+            assert_eq!(
+                count("Made room"),
+                usize::from(millis >= 8000),
+                "{millis} ms: {rows:?}"
+            );
+            dived |= app.shore.water.diving();
+            surfaced |= (4000..8000).contains(&millis) && app.is_compacting;
+        }
+        assert_eq!(dived, !reduced);
+        assert!(surfaced);
+        assert!(!app.is_compacting);
+    }
+}
