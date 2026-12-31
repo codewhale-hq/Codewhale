@@ -310,7 +310,13 @@ Put required files in `deliverables`; keep the human outcome in
 }
 ```
 
-At most 16 repo-relative file paths are accepted. Absolute paths, traversal,
+You can send up to 128 entries naming up to 32 distinct repo-relative files.
+Equivalent paths count once. Split larger sets into separate assignments.
+For a worker's `status` with `detail: true`, pass
+`verification.deliverables_next_offset` as the next `offset` until it is null.
+A long path can reduce the number of files returned per page.
+
+Absolute paths, traversal,
 repository metadata paths, and symlink traversal are refused. Completion checks
 each file against the admitted scope and reports its path, status, and byte
 count where available. The terminal statuses are `present`, `missing`, `empty`,

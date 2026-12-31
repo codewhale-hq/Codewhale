@@ -1026,6 +1026,11 @@ enum FleetCommand {
 
 #[derive(Args, Debug, Clone)]
 struct FleetReportArgs {
+    #[arg(
+        long,
+        help = "Show a page of files, writable paths and tools (starts at 1)"
+    )]
+    page: Option<std::num::NonZeroUsize>,
     #[arg(long, help = "Print a JSON report for one mission")]
     json: bool,
     #[arg(value_name = "RUN_ID")]
@@ -3786,6 +3791,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         return fleet_results::print_history(workspace.to_path_buf(), request).await;
     }
     let report = |kind, args: &FleetReportArgs| FleetReview {
+        page: args.page,
         kind,
         run_id: args.run_id.clone(),
         task: args.task.clone(),
@@ -3795,6 +3801,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         FleetCommand::Status(params)
             if params.run_id.is_some()
                 || params.task.is_some()
+                || params.page.is_some()
                 || params.details
                 || params.json =>
         {
@@ -3803,6 +3810,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         FleetCommand::Changes(params) => Some(report(FleetReviewKind::Changes, params)),
         FleetCommand::Watch { run_id, .. } | FleetCommand::Resources { run_id, .. } => {
             Some(FleetReview {
+                page: None,
                 run_id: run_id.clone(),
                 kind: if matches!(args.command, FleetCommand::Watch { .. }) {
                     FleetReviewKind::Watch
@@ -3815,6 +3823,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
         FleetCommand::Checks(params) => Some(report(FleetReviewKind::Checks, params)),
         FleetCommand::Select { run_id } => Some(FleetReview {
+            page: None,
             run_id: Some(run_id.clone()),
             kind: FleetReviewKind::Select,
             task: None,
@@ -15086,6 +15095,7 @@ fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
     assert!(matches!(
         parse(&["status"]),
         FleetCommand::Status(FleetReportArgs {
+            page: None,
             run_id: None,
             task: None,
             json: false,
@@ -15099,6 +15109,8 @@ fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
             "--task",
             "layout",
             "--details",
+            "--page",
+            "2",
             "--json",
         ]);
         let (FleetCommand::Status(p) | FleetCommand::Changes(p) | FleetCommand::Checks(p)) = args
@@ -15108,6 +15120,7 @@ fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
         assert_eq!(p.run_id.as_deref(), Some("fleet-0123"));
         assert_eq!(p.task.as_deref(), Some("layout"));
         assert!(p.details && p.json);
+        assert_eq!(p.page, std::num::NonZeroUsize::new(2));
     }
     let id = "a".repeat(64);
     assert!(matches!(parse(&["restore",&id]),FleetCommand::Restore{id:actual} if actual==id));

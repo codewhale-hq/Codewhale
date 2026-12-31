@@ -80,6 +80,7 @@ pub enum FleetReviewKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FleetReview {
+    pub page: Option<std::num::NonZeroUsize>,
     pub kind: FleetReviewKind,
     pub run_id: Option<String>,
     pub task: Option<String>,

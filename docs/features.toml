@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Use the agent roster to check each role’s provider, model and limits. Workers keep their own context budgets."
+summary = "Use the agent roster to check each role’s provider, model and limits. Workers keep their own context budgets and verify up to 32 distinct deliverables."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow live mentions, page through saved mail, match review replies to their requests and save model routes."
+summary = "Follow live mentions, page through saved mail and task review lists, match review replies to their requests and save model routes."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
