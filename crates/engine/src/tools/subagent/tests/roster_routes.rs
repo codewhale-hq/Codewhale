@@ -1749,6 +1749,33 @@ async fn roster_selected_models_report_capability_and_configured_access_without_
         "LocalRoute/unlisted-fixture-model"
     );
     assert!(models[0]["route"]["capability_badges"].is_null());
+    assert_eq!(models[0]["route"]["native_tool_calls"], "unknown");
+    assert_eq!(models[0]["route"]["image_input"], "unknown");
+    assert_eq!(models[1]["route"]["native_tool_calls"], "supported");
+    assert!(roster["next_offset"].is_null());
+    assert_eq!(roster["truncated"], false);
+    for offset in 0..2 {
+        let page = tool
+            .execute(
+                json!({"action":"roster","offset":offset,"limit":1}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let row: Value = serde_json::from_str(&page.content).unwrap();
+        assert_eq!(row["models"][0]["selector"], models[offset]["selector"]);
+        assert_eq!(row["model_count"], 1);
+        assert_eq!(row["model_total_count"], 2);
+        assert_eq!(row["model_has_more"], offset == 0);
+        assert_eq!(row["next_offset"], json!((offset == 0).then_some(1)));
+    }
+    for input in [
+        json!({"action":"roster","limit":0}),
+        json!({"action":"roster","limit":21}),
+        json!({"action":"roster","offset":-1}),
+    ] {
+        assert!(tool.execute(input, &context).await.is_err());
+    }
     assert_eq!(models[0]["route"]["verified_access"], false);
     assert!(
         models[0]["route"]["reachability_note"]
@@ -1767,6 +1794,32 @@ async fn roster_selected_models_report_capability_and_configured_access_without_
     assert!(error.to_string().contains("requires vision"), "{error}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
+    for index in 2..65 {
+        fleet.members.push(
+            serde_json::from_value(json!({
+                "id":format!("member-{index}"), "role":"", "shortlist":true,
+                "provider":"LocalRoute", "model":format!("local-{index}")
+            }))
+            .unwrap(),
+        );
+    }
+    save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    let last = tool
+        .execute(
+            json!({"action":"roster","offset":64,"limit":null}),
+            &context,
+        )
+        .await
+        .unwrap();
+    let last: Value = serde_json::from_str(&last.content).unwrap();
+    assert_eq!(last["model_total_count"], 65);
+    assert_eq!(
+        last["models"][0]["selector"]["model"],
+        "LocalRoute/local-64"
+    );
+    assert_eq!(last["truncated"], false);
+    assert!(last["next_offset"].is_null());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     fleet.members.clear();
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
     let empty = tool
