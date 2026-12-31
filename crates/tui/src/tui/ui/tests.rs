@@ -12383,16 +12383,16 @@ fn first_run_ollama_choice_survives_restart_from_canonical_config() {
     drop(app);
     let restart_config = codewhale_plugins::providers::load_config(Some(config_path), None)
         .expect("reload restart config");
-    // A launch derives its startup model from the config it just read
-    // (`run_interactive`: `TuiOptions.model = config.default_model()`). The
-    // shared fixture options hard-code a DeepSeek id no launch would supply
-    // here, and `App::new` only re-derives the model when the legacy Settings
-    // archive still owns the selection — which, since Config became the saved
-    // route authority, it no longer does. Pin the resolved id before `App`
-    // sees it, so a regression in `default_model` cannot hide behind the
-    // app-level assertions below.
+    let _live = codewhale_engine::provider_lake::lock_live_snapshot();
+    codewhale_engine::provider_catalog_live::reset_cache_for_test();
+    codewhale_engine::provider_lake::clear_live_snapshot();
+    assert_eq!(
+        restart_config.default_model(),
+        codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL
+    );
     let options = TuiOptions {
-        model: restart_config.default_model(),
+        model: crate::launch_resume::interactive_launch_model(&restart_config)
+            .expect("a saved Ollama route can launch before the local catalog refresh"),
         ..create_test_options()
     };
     assert_eq!(

@@ -1317,7 +1317,7 @@ owner = "crates/app-server/src/runtime_api/customizations.rs"
 [[feature]]
 id = "session-roles"
 name = "Session roles"
-summary = "Choose a role to guide a chat without changing permissions. Runtime clients can list roles and manage workspace and personal role files."
+summary = "Roles guide chats without changing permissions. Clients can list roles and manage workspace and personal role files."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.6"

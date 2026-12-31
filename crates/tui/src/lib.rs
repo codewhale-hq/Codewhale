@@ -10855,7 +10855,7 @@ async fn run_interactive_prepared(
     let model = if resume_session_id.is_some() || cli.continue_session {
         codewhale_engine::model_preference::launch_model(config)
     } else {
-        codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)?
+        launch_resume::interactive_launch_model(config).map_err(anyhow::Error::msg)?
     };
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
