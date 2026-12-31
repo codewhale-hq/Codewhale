@@ -674,3 +674,11 @@ fn buf_ground(buf: &Buffer, at: (u16, u16)) -> Option<Color> {
 pub(crate) mod depths;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl ShoreView {
+    pub(crate) fn set_animation_elapsed(&mut self, elapsed: Duration) {
+        self.born = Some(Instant::now() - elapsed);
+        self.skipped = Duration::ZERO;
+    }
+}
