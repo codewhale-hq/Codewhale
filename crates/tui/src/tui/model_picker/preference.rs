@@ -2,7 +2,7 @@ use super::*;
 use crate::tui::views::ActionHint;
 use crate::tui::views::setup_window::{SetupRow, SetupText, SetupWindow, Tone};
 use codewhale_engine::model_preference::{
-    ModelPreference, family_for, preference, resolve_preference,
+    ModelPreference, preference, resolve_preference, selection_family,
 };
 use codewhale_runtime::config::ProviderIdentity;
 use codewhale_runtime::safe_label::sanitize_persisted_route_label as safe;
@@ -137,16 +137,15 @@ impl ModelPickerView {
         } else {
             highlighted
         };
-        let family = codewhale_engine::provider_lake::configured_catalog_offering_for_route(
+        let declared = codewhale_engine::provider_lake::configured_catalog_offering_for_route(
             &self.route_config,
             identity.provider,
             identity.key.as_str(),
             &self.route_config.base_url_for_route(&identity),
             &model,
         )
-        .and_then(|offering| offering.family)
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| family_for(&model));
+        .and_then(|offering| offering.family);
+        let family = selection_family(&model, declared.as_deref());
         let options = vec![
             recommended,
             self.preview(&identity, ModelPreference::LatestFamily(family)),

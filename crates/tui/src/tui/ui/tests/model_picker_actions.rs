@@ -650,3 +650,36 @@ fn returning_to_connected_models_keeps_the_parked_selection_and_one_picker() {
     app.view_stack.pop().unwrap();
     assert!(app.view_stack.is_empty());
 }
+
+#[tokio::test]
+async fn first_connection_follows_recommendations_and_reconnecting_preserves_the_pin() {
+    let _home = SettingsHomeGuard::new();
+    let path = codewhale_runtime::config::home_config_path().unwrap();
+    for (model, pin_model, policy, expected) in [
+        ("deepseek-v4-flash", false, "recommended", None),
+        ("deepseek-v4-pro", true, "pinned", Some("deepseek-v4-pro")),
+        (
+            "deepseek-v4-flash",
+            false,
+            "pinned",
+            Some("deepseek-v4-pro"),
+        ),
+    ] {
+        let mut app = create_test_app();
+        app.onboarding = OnboardingState::Provider;
+        app.onboarding_needs_api_key = true;
+        app.trust_mode = true;
+        app.set_provider_identity(ProviderKind::Deepseek, "deepseek");
+        app.set_model_selection(model.to_string());
+        app.note_session_route_change("deepseek", model);
+        complete_provider_choice(&mut app, ProviderKind::Deepseek, pin_model).await;
+        assert_ne!(app.onboarding, OnboardingState::Provider);
+        assert!(app.pending_route_save.is_none());
+        assert_eq!(app.model, model);
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["provider"].as_str(), Some("deepseek"));
+        let entry = &saved["providers"]["deepseek"];
+        assert_eq!(entry["model_policy"].as_str(), Some(policy));
+        assert_eq!(entry.get("model").and_then(toml::Value::as_str), expected);
+    }
+}
