@@ -113,7 +113,12 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
         let mut list = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
         move_to_provider(&mut list, ProviderKind::OpenaiCodex);
         let screen = render_text(&list, 80, 24);
-        assert!(screen.contains("R switch account"), "{screen}");
+        assert!(
+            screen.contains(
+                crate::tui::shell_key_routing::display_chord("Alt+R switch account").as_ref()
+            ),
+            "{screen}"
+        );
         assert!(screen.contains("signed in"), "{screen}");
         assert_eq!(
             list.list_key_rows()
@@ -228,4 +233,148 @@ async fn chatgpt_canceled_revoke_leaves_the_live_sign_in_intact() {
 
     assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
     assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+}
+
+#[test]
+fn account_actions_from_provider_rows_work_with_and_without_search() {
+    signed_in(|_, config, _| {
+        for query in ["", "chatgpt"] {
+            for mouse in [false, true] {
+                for choice in ['2', '3', '4'] {
+                    let mut picker = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
+                    for ch in query.chars() {
+                        select(&mut picker, KeyCode::Char(ch));
+                    }
+                    move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
+                    render_text(&picker, 80, 24);
+                    let action = if mouse {
+                        let hit = picker
+                            .list_row_hitboxes
+                            .borrow()
+                            .iter()
+                            .find(|(_, idx)| *idx == picker.selected_idx)
+                            .unwrap()
+                            .0;
+                        let row = MouseEvent {
+                            kind: MouseEventKind::Down(MouseButton::Left),
+                            column: hit.x,
+                            row: hit.y,
+                            modifiers: KeyModifiers::NONE,
+                        };
+                        for _ in 0..2 {
+                            assert!(matches!(picker.handle_mouse(row), ViewAction::None));
+                        }
+                        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+                        render_text(&picker, 80, 24);
+                        let target = click(&picker, choice);
+                        assert!(matches!(picker.handle_mouse(target), ViewAction::None));
+                        picker.handle_mouse(target)
+                    } else {
+                        select(&mut picker, KeyCode::Enter);
+                        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+                        for _ in '1'..choice {
+                            select(&mut picker, KeyCode::Down);
+                        }
+                        picker.handle_key(key(KeyCode::Enter))
+                    };
+                    assert_eq!(picker.query, query);
+                    match choice {
+                        '2' => assert!(matches!(
+                            action,
+                            ViewAction::EmitAndClose(
+                                ViewEvent::ProviderPickerChatgptOAuthRequested
+                            )
+                        )),
+                        '3' => assert!(matches!(
+                            action,
+                            ViewAction::EmitAndClose(
+                                ViewEvent::ProviderPickerChatgptReauthRequested
+                            )
+                        )),
+                        _ => {
+                            assert!(matches!(action, ViewAction::None));
+                            assert_eq!(picker.stage, Stage::ChatgptSignOutConfirm);
+                            assert!(!picker.chatgpt_sign_out_selected);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn advertised_provider_letters_dispatch_in_filtered_and_unfiltered_lists() {
+    signed_in(|_, config, _| {
+        for (provider, filter) in [
+            (ProviderKind::OpenaiCodex, "chatgpt"),
+            (ProviderKind::Xai, "xai"),
+            (ProviderKind::Deepseek, "deep"),
+        ] {
+            for query in ["", filter] {
+                let fresh = || {
+                    let mut picker = ProviderPickerView::new(provider, config);
+                    move_to_provider(&mut picker, provider);
+                    if !query.is_empty() {
+                        select(&mut picker, KeyCode::Char('/'));
+                        for ch in query.chars() {
+                            select(&mut picker, KeyCode::Char(ch));
+                        }
+                        move_to_provider(&mut picker, provider);
+                    }
+                    if provider == ProviderKind::Xai {
+                        picker.rows[picker.selected_idx].credential_state =
+                            CredentialState::ExternalConsent;
+                    }
+                    picker
+                };
+                let mut seen = String::new();
+                for row in fresh().list_key_rows() {
+                    let KeyCode::Char(ch) = row.key.code else {
+                        continue;
+                    };
+                    if row.key.modifiers != KeyModifiers::ALT || ch == 'v' {
+                        continue;
+                    }
+                    let ch = ch.to_ascii_uppercase();
+                    seen.push(ch);
+                    let mut picker = fresh();
+                    let old = picker.view;
+                    let action = picker.handle_key(row.key);
+                    assert!(picker.query == query || ch == 'L');
+                    match ch {
+                        'M' => assert!(
+                            matches!(action, ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels {identity}) if identity.provider == provider)
+                        ),
+                        'R' if provider == ProviderKind::OpenaiCodex => {
+                            assert_eq!(picker.stage, Stage::ChatgptAuthChoice)
+                        }
+                        'R' => assert_ne!(picker.stage, Stage::List),
+                        'E' => assert_eq!(picker.stage, Stage::ExternalConsentChoice),
+                        'X' => assert_eq!(picker.stage, Stage::ExternalConsentRevokeConfirm),
+                        'A' => assert_ne!(picker.view, old),
+                        'L' => assert_eq!(picker.view, ProviderListView::Local),
+                        'C' | 'I' | 'D' => {
+                            assert_eq!(picker.stage, Stage::CustomForm);
+                            assert_eq!(
+                                picker.custom_provider_id,
+                                match ch {
+                                    'D' => DS4_PROVIDER_ID,
+                                    'I' => LM_STUDIO_PROVIDER_ID,
+                                    _ => "",
+                                }
+                            );
+                        }
+                        _ => panic!("unverified shortcut {ch}"),
+                    }
+                }
+                for ch in "MRALCID"
+                    .chars()
+                    .chain("EX".chars().filter(|_| provider == ProviderKind::Xai))
+                {
+                    assert!(seen.contains(ch), "{provider:?} {query} {seen}");
+                }
+            }
+        }
+    });
 }

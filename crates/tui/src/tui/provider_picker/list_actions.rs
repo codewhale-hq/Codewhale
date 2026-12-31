@@ -98,7 +98,9 @@ impl ProviderPickerView {
             ViewAction::None
         } else if self.selected_identity().is_none() {
             ViewAction::None
-        } else if provider == ProviderKind::OpenaiCodex && !self.selected_has_key() {
+        } else if provider == ProviderKind::OpenaiCodex
+            && (self.everyday_list() || !self.selected_has_key())
+        {
             self.enter_chatgpt_auth_choice();
             ViewAction::None
         } else if !self.selected_route_allows_setup() {

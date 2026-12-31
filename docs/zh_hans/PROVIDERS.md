@@ -5,7 +5,7 @@
 > ChatGPT 账号菜单和登录命令已按 0.10.6 更新。
 > 2026-10-06 补齐已捕获身份、账号切换/限额及 OrcaRouter PKCE；媒体能力见 [MEDIA_MODELS.md](MEDIA_MODELS.md)。
 
-要使用 Mistral Vibe 套餐，请先安装 Vibe，然后运行 `codewhale --agent mistral-vibe`。也可以在 `/connect mistral` 中选择 Mistral Vibe，新会话由 Vibe 管理登录。若已配置密钥，请在提供商列表中选中 Mistral，按 `R` 重新打开设置。选择 Mistral API 密钥则使用 Codewhale 自带的智能体。详见 [Mistral Vibe 登录与用量说明](../MISTRAL_VIBE.md)。
+要使用 Mistral Vibe 套餐，请先安装 Vibe，然后运行 `codewhale --agent mistral-vibe`。也可以在 `/connect mistral` 中选择 Mistral Vibe，新会话由 Vibe 管理登录。若已配置密钥，请在提供商列表中选中 Mistral，按 `Alt+R` 重新打开设置。选择 Mistral API 密钥则使用 Codewhale 自带的智能体。详见 [Mistral Vibe 登录与用量说明](../MISTRAL_VIBE.md)。
 
 本注册表描述已接入当前 Codewhale 代码库的提供商行为：提供商 ID、配置键、认证路径、base URL、线协议方言与推理控制。关于 Codewhale 如何存储提供商与模型数据、解析模型 ID（`ids` 策略、前缀剥离、别名、`wire_slugs` 与自定义 base URL）、从解析后的路由推导上下文窗口、输出上限、能力与价格，统一以唯一 owner 文档为准：[MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)。
 
@@ -557,7 +557,7 @@ Codex/Grok CLI 分开。切换账号时，只有通过验证的新授权才会�
   只读取本地状态。有 ID token 邮箱声明时显示账号标签，有套餐/工作区声明时才显示
   相应资料；标签不证明权益。有效授权也可能没有标签。访问令牌过期但有刷新令牌
   仍可结构性使用；存储无效、缺失或过期且无刷新令牌则不可用。
-- **打开 ChatGPT 账号菜单。** 运行 `/connect openai-codex`，或在提供商列表中选中 ChatGPT 后按 `R`。
+- **打开 ChatGPT 账号菜单。** 运行 `/connect openai-codex`，或在 `/provider` 中选中 ChatGPT 后按 Enter，也可以双击该行。输入小写字母可筛选列表，筛选时也可按 `Alt+R` 打开账号菜单。按 `?` 查看其他快捷键。
   尚未登录时按 Enter 开始登录。已登录时用方向键或数字键 `1` 到 `4` 选择，再按 Enter 确认。
   选项 `1` 打开当前账号的模型列表。
 - **切换账号或工作区。** 选择 `2` 或在 Codewhale 内运行 `/auth chatgpt`，在浏览器中选择新账号。

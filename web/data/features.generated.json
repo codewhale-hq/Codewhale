@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "5a60b65f93c1fd5b3c1e6c1070ccdaefaaba07c1e7e42600e1646c7ec45ce442"
+    "sha256": "c53e6e25f4a5676453e4cd7ce31201149e9cd10692e999b79184574ced702934"
   },
   "features": [
     {
@@ -1503,7 +1503,7 @@
     {
       "id": "chatgpt-plan-sign-in",
       "name": "Sign in with ChatGPT",
-      "summary": "Use /connect openai-codex to sign in, use your current ChatGPT account, switch accounts, reauthorize or sign out.",
+      "summary": "Choose ChatGPT in /provider or run /connect openai-codex to sign in, switch accounts, reauthorize or sign out.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

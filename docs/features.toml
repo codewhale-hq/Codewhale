@@ -1109,7 +1109,7 @@ owner = "crates/tui/src/tui/provider_picker.rs"
 [[feature]]
 id = "chatgpt-plan-sign-in"
 name = "Sign in with ChatGPT"
-summary = "Use /connect openai-codex to sign in, use your current ChatGPT account, switch accounts, reauthorize or sign out."
+summary = "Choose ChatGPT in /provider or run /connect openai-codex to sign in, switch accounts, reauthorize or sign out."
 status = "experimental"
 surfaces = { tui = "preview", api = "partial", web = "none" }
 since = "0.10.1"
