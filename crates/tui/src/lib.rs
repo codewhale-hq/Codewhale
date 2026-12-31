@@ -7109,6 +7109,7 @@ async fn prepare_mounted_session(
     let sessions_dir = codewhale_engine::session_manager::default_sessions_dir()?;
     let read_dir = sessions_dir.clone();
     let selection_workspace = prepared.workspace.clone();
+    startup_trace::mark("resume_lookup_start");
     let (saved, source_digest, source_goal_digest) = history_owner_work(move || {
         let manager = SessionManager::new(read_dir)?;
         let id = if selector == "latest" {
@@ -7123,6 +7124,7 @@ async fn prepare_mounted_session(
         // checkpoint first: the mount below stamps a newer document, and the
         // later attach would then discard the checkpoint as stale. Then
         // capture the complete document and separate local goal.
+    startup_trace::mark("resume_resolved");
         let _source_lease = manager.reserve_session_for_external_write(&id)?;
         if let Err(err) = manager.promote_interrupted_checkpoint(&id, Some(&selection_workspace)) {
             if err.kind() == std::io::ErrorKind::PermissionDenied
@@ -7155,6 +7157,7 @@ async fn prepare_mounted_session(
             }
             return Err(err.into());
         }
+    startup_trace::mark("resume_checkpoint");
         let saved = manager.load_session_snapshot_bounded(&id, MAX_CANONICAL_HISTORY_BYTES)?;
         // Project grants were captured for this launch before awaiting. The
         // existing restore changes App workspace, so it cannot silently apply
@@ -7168,7 +7171,9 @@ async fn prepare_mounted_session(
             id,
             session_manager::shell_quote_path(&saved.metadata.workspace),
         );
+    startup_trace::mark("resume_snapshot");
         let digest = saved_document_digest(&saved)?;
+    startup_trace::mark("resume_digest");
         if let Some(binding) = saved.metadata.runtime_store.as_ref() {
             // Never let open_for_session recover a missing saved store here:
             // an empty replacement cannot prove the original durable history.
@@ -7296,10 +7301,12 @@ async fn prepare_mounted_session(
             || "inactive canonical owner could not admit its worker authority; no history mutation attempted".to_string(),
             |key| format!("retained operation {key}; worker authority could not be admitted; no mutation attempted"),
         ))?;
+    startup_trace::mark("resume_admitted");
     index_saved_history(&runtime).await;
     if !recovery && matches!(intent, MountedHistoryIntent::Resume) {
         carry_saved_mode(&runtime, &saved, &mut route_overrides).await?;
     }
+    startup_trace::mark("resume_indexed");
     let binding = runtime.session_store_binding();
     let operation_key = cli
         .operation_key
@@ -7389,6 +7396,7 @@ async fn prepare_mounted_session(
             ).await
         }
     }).await;
+    startup_trace::mark("resume_mutated");
     let expired = outcome.is_err();
     let outcome = outcome
         .context("canonical history deadline expired; outcome uncertain")
@@ -7425,6 +7433,7 @@ async fn prepare_mounted_session(
             && receipt.execution_scope == binding.execution_scope,
         "canonical history operation {operation_key}: receipt does not match the acquired owner; mounted handoff refused"
     );
+    startup_trace::mark("resume_owner_closed");
     let result_id = receipt.session_id.clone();
     let verify_id = result_id.clone();
     let committed = history_owner_work(move || {
@@ -7444,6 +7453,7 @@ async fn prepare_mounted_session(
     })
     .await
     .with_context(|| format!("canonical history operation {operation_key}; committed target handoff failed; retain this exact key"))?;
+    startup_trace::mark("resume_verified");
     let identity = prepared
         .config
         .resolve_persisted_provider_identity(
@@ -10963,7 +10973,7 @@ async fn run_interactive_prepared(
         None
     };
 
-    Box::pin(tui::run_tui(
+    Box::pin(tui::ui::run_prepared_tui(
         config,
         tui::TuiOptions {
             model,
@@ -10992,6 +11002,7 @@ async fn run_interactive_prepared(
         cli.permission_mode,
         launch_external_agent,
         cloud,
+        true,
     ))
     .await
 }

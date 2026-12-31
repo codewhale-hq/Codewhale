@@ -252,9 +252,48 @@ pub(crate) fn resolve_session_id(
     pick_session_id()
 }
 
+pub(crate) fn attach_launch_session(
+    manager: &SessionManager,
+    selector: &str,
+    workspace: &Path,
+    mounted: bool,
+) -> std::io::Result<Option<(session_manager::SavedSession, session_manager::SessionLease)>> {
+    let (recovery, lease) = if mounted {
+        manager.attach_session(selector)?
+    } else if selector == "latest" {
+        let Some(latest) = manager.get_latest_session_for_workspace(workspace)? else {
+            return Ok(None);
+        };
+        manager.attach_session(&latest.id)?
+    } else {
+        manager.attach_session_by_prefix(selector)?
+    };
+    Ok(Some((recovery.session, lease)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounted_session_id_cannot_retarget_a_new_prefix_match() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = SessionManager::new(dir.path().join("sessions"))?;
+        let mut saved = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        saved.metadata.id = "mounted-123".to_string();
+        manager.save_session(&saved)?;
+        let mut second = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        second.metadata.id = "mounted-1234".to_string();
+        manager.save_session(&second)?;
+        assert!(attach_launch_session(&manager, "mounted-", dir.path(), false).is_err());
+        let (attached, lease) =
+            attach_launch_session(&manager, &saved.metadata.id, dir.path(), true)?
+                .expect("mounted");
+        assert_eq!(attached.metadata.id, saved.metadata.id);
+        drop(lease);
+        assert!(attach_launch_session(&manager, "mounted-12", dir.path(), true).is_err());
+        Ok(())
+    }
 
     #[test]
     fn local_launch_recognizes_documents_checkpoints_and_prefixes() -> Result<()> {

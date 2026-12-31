@@ -1100,6 +1100,33 @@ pub async fn run_tui(
     launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
     launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
 ) -> Result<()> {
+    run_prepared_tui(
+        config,
+        options,
+        plugin_registry,
+        pending_telemetry_notice,
+        launch_conversation_mode,
+        launch_session_role,
+        permission_mode,
+        launch_external_agent,
+        launch_cloud_session,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn run_prepared_tui(
+    config: &Config,
+    options: TuiOptions,
+    plugin_registry: std::sync::Arc<codewhale_plugins::PluginRegistry>,
+    pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
+    launch_conversation_mode: Option<String>,
+    launch_session_role: Option<codewhale_engine::session_roles::SessionRole>,
+    permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
+    launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
+    launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
+    mounted: bool,
+) -> Result<()> {
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
     let _ = crate::tui::notifications::settings(config);
@@ -1328,32 +1355,13 @@ pub async fn run_tui(
     if let Some(ref session_id) = options.resume_session_id
         && let Ok(manager) = SessionManager::default_location()
     {
-        // Try to load by prefix or full ID
-        let load_result: std::io::Result<
-            Option<(
-                codewhale_engine::session_manager::SavedSession,
-                codewhale_engine::session_manager::SessionLease,
-            )>,
-        > =
-            // `attach_*` reserves the session's live lease first, and refuses
-            // a session another window has open instead of becoming its second
-            // autosaving writer. The lease is committed once the session is
-            // applied.
-            if session_id == "latest" {
-                // Special case: resume the most recent session in this workspace.
-                match manager.get_latest_session_for_workspace(&options.workspace) {
-                    Ok(Some(meta)) => manager
-                        .attach_session(&meta.id)
-                        .map(|(recovery, lease)| Some((recovery.session, lease))),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(e),
-                }
-            } else {
-                manager
-                    .attach_session_by_prefix(session_id)
-                    .map(|(recovery, lease)| Some((recovery.session, lease)))
-            };
-
+        let load_result = crate::launch_resume::attach_launch_session(
+            &manager,
+            session_id,
+            &options.workspace,
+            mounted,
+        );
+        codewhale_runtime::startup_trace::mark("resume_attached");
         match load_result {
             Ok(Some((saved, lease))) => match manager.load_session_goal(&saved.metadata.id) {
                 Ok(goal) => {
