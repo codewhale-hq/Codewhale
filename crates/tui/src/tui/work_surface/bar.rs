@@ -715,7 +715,7 @@ mod tests {
     fn a_keyless_session_keeps_the_disconnected_route_visible_when_space_is_tight() {
         let mut app = app();
         app.onboarding_needs_api_key = true;
-        for (width, height) in [(40, 12), (80, 24), (120, 36)] {
+        for (width, height) in [(40, 12), (60, 16), (80, 24), (120, 36)] {
             let (_, screen) = draw(&mut app, width, height);
             let label = app.tr(MessageId::InfoLineNotConnected);
             assert!(
