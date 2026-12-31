@@ -276,8 +276,13 @@ impl FleetMissionsView {
         &mut self,
         live_board: LiveFleetBoardState,
         fleet_mode_active: bool,
+        session: Option<&str>,
     ) {
+        self.preserve_displaced(&live_board, session);
         self.live_board = live_board;
+        if self.tab == FleetBoardTab::Board {
+            self.load_latest();
+        }
         self.fleet_mode_active = fleet_mode_active;
         let max_idx = self.overview_members().len().saturating_sub(1);
         if self.overview_selected > max_idx {
@@ -1760,7 +1765,7 @@ mod tests {
         let first = board.members.get_mut("a").unwrap();
         first.model = "long ".repeat(32);
         first.workspace = "work ".repeat(32);
-        view.sync_live_board(board.clone(), true);
+        view.sync_live_board(board.clone(), true, None);
         let small = Rect::new(0, 0, 48, 13);
         let mut buf = Buffer::empty(small);
         view.render(small, &mut buf);
@@ -1773,7 +1778,7 @@ mod tests {
 
         view.handle_key(stop);
         board.members.get_mut("b").unwrap().agent_id = Some("new".to_string());
-        view.sync_live_board(board.clone(), true);
+        view.sync_live_board(board.clone(), true, None);
         assert!(matches!(view.handle_key(stop), ViewAction::Redraw));
         assert!(matches!(
             view.handle_key(key(KeyCode::Enter)),
@@ -1782,7 +1787,7 @@ mod tests {
 
         view.handle_key(stop);
         board.members.get_mut("b").unwrap().state = FleetBoardMemberState::Done;
-        view.sync_live_board(board, true);
+        view.sync_live_board(board, true, None);
         view.handle_key(stop);
         assert!(view.armed_stop.is_none());
     }

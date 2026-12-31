@@ -412,7 +412,11 @@ pub(crate) fn release_dropped_mission(app: &mut App, dropped: Option<u64>) {
 
 pub(crate) fn refresh_fleet_board_view(app: &mut App) {
     if let Some(view) = app.view_stack.top_fleet_missions_mut() {
-        view.sync_live_board(app.fleet_board.clone(), app.fleet_coordination_mode);
+        view.sync_live_board(
+            app.fleet_board.clone(),
+            app.fleet_coordination_mode,
+            app.current_session_id.as_deref(),
+        );
     }
 }
 

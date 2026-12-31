@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
@@ -39,6 +39,7 @@ impl std::fmt::Display for PostId {
 }
 
 enum Job {
+    Flush(oneshot::Sender<()>),
     Append(String, FleetBoardPost),
     Read(
         String,
@@ -64,11 +65,24 @@ fn append(session: &str, post: &FleetBoardPost, limit: u64) -> io::Result<()> {
     }
     let mut writer = file.open_update(true, true)?;
     let size = writer.metadata()?.len();
-    if size <= limit - length {
+    let mut last = [b'\n'];
+    if size > 0 && size <= limit - length {
+        writer.seek(SeekFrom::End(-1))?;
+        writer.read_exact(&mut last)?;
+    }
+    if size <= limit - length && (last == [b'\n'] || size < limit - length) {
+        if last != [b'\n'] {
+            line.insert(0, b'\n');
+        }
         return writer.write_all(&line);
     }
     drop(writer);
     let text = read_all(&file.open_file()?)?;
+    let end = text
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let text = &text[..end];
     let start = (text.len() / 2).max(text.len().saturating_sub((limit - length) as usize));
     let start = text[start..]
         .iter()
@@ -83,7 +97,6 @@ fn read_all(mut file: &std::fs::File) -> io::Result<Vec<u8>> {
     let mut text = Vec::new();
     let size = file.metadata()?.len();
     if size > MAX_BYTES {
-        use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(size - MAX_BYTES))?;
     }
     file.take(MAX_BYTES).read_to_end(&mut text)?;
@@ -120,8 +133,18 @@ fn read(session: &str, before: Option<PostId>) -> io::Result<SavedPage> {
     })
 }
 
+static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
+
+pub(crate) async fn flush() {
+    if let Some(worker) = WORKER.get() {
+        let (tx, rx) = oneshot::channel();
+        if worker.send(Job::Flush(tx)).is_err() || rx.await.is_err() {
+            tracing::warn!("Fleet journal stopped before shutdown");
+        }
+    }
+}
+
 fn worker() -> &'static Sender<Job> {
-    static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
     WORKER.get_or_init(|| {
         let (send, jobs) = channel();
         let spawned = std::thread::Builder::new()
@@ -129,6 +152,9 @@ fn worker() -> &'static Sender<Job> {
             .spawn(move || {
                 for job in jobs {
                     match job {
+                        Job::Flush(done) => {
+                            let _ = done.send(());
+                        }
                         Job::Append(session, post) => {
                             if let Err(error) = append(&session, &post, MAX_BYTES) {
                                 tracing::warn!(%error, "could not save a Fleet board post");
@@ -201,6 +227,22 @@ mod tests {
         }
         let expected = (1..=70).chain((1..=40).map(|seq| 1_000 + seq));
         assert!(all.iter().map(|post| post.created_at_ms).eq(expected));
+    }
+
+    #[tokio::test]
+    async fn a_torn_tail_cannot_swallow_the_next_post_and_flush_drains_the_queue() {
+        let session = format!("board-torn-{}", uuid::Uuid::new_v4());
+        append(&session, &post(1, 1, "saved"), MAX_BYTES).unwrap();
+        journal(&session, false)
+            .unwrap()
+            .open_update(false, true)
+            .unwrap()
+            .write_all(br#"{"seq":2,"body":"interrupted"#)
+            .unwrap();
+        save(&session, &post(3, 3, "recovered"));
+        flush().await;
+        let page = read(&session, None).unwrap();
+        assert!(page.posts.iter().map(|post| post.seq).eq([1, 3]));
     }
 
     #[test]
