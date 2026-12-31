@@ -92,12 +92,18 @@ pub enum SearchProvider {
     TinyFish,
     #[serde(rename = "serpapi", alias = "serp-api", alias = "serp_api")]
     SerpApi,
+    #[serde(alias = "exa-mcp", alias = "exa_mcp")]
+    Exa,
+    #[serde(rename = "exa-api", alias = "exa_api")]
+    ExaApi,
 }
 
 impl SearchProvider {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "exa" | "exa-mcp" | "exa_mcp" => Some(Self::Exa),
+            "exa-api" | "exa_api" => Some(Self::ExaApi),
             "bing" => Some(Self::Bing),
             "duckduckgo" | "duck-duck-go" | "duck_duck_go" | "ddg" => Some(Self::DuckDuckGo),
             "firecrawl" | "fire-crawl" | "fire_crawl" => Some(Self::Firecrawl),
@@ -124,6 +130,8 @@ impl SearchProvider {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Exa => "exa",
+            Self::ExaApi => "exa-api",
             Self::Bing => "bing",
             Self::DuckDuckGo => "duckduckgo",
             Self::Firecrawl => "firecrawl",
@@ -146,7 +154,7 @@ impl SearchProvider {
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish, serpapi"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish, serpapi, exa, exa-api"
     }
 }
 
@@ -197,14 +205,14 @@ pub fn tavily_env_key() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub(super) fn search_env_provider() -> Option<SearchProvider> {
+pub(crate) fn search_env_provider() -> Option<SearchProvider> {
     std::env::var("CODEWHALE_SEARCH_PROVIDER")
         .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
         .ok()
         .and_then(|raw| SearchProvider::parse(&raw))
 }
 
-pub(super) fn search_env_key() -> Option<String> {
+pub(crate) fn search_env_key() -> Option<String> {
     std::env::var("CODEWHALE_SEARCH_API_KEY")
         .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
         .ok()
@@ -242,6 +250,8 @@ pub struct SearchConfig {
     /// Search provider. Default: keyless `firecrawl`.
     #[serde(default)]
     pub provider: Option<SearchProvider>,
+    #[serde(default)]
+    pub image_provider: Option<String>,
     /// Optional search endpoint. With `duckduckgo`, this is a
     /// DuckDuckGo-compatible HTML endpoint. With `searxng`, this is the trusted
     /// SearXNG instance root or `/search` endpoint.
@@ -367,6 +377,8 @@ impl SearchProvider {
     #[must_use]
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::Exa => "Exa MCP",
+            Self::ExaApi => "Exa API",
             Self::Bing => "Bing",
             Self::DuckDuckGo => "DuckDuckGo",
             Self::Firecrawl => "Firecrawl",
@@ -391,12 +403,13 @@ impl SearchProvider {
     pub fn is_keyless(self) -> bool {
         matches!(
             self,
-            Self::Bing | Self::DuckDuckGo | Self::BaiduHtml | Self::Firecrawl
+            Self::Bing | Self::DuckDuckGo | Self::BaiduHtml | Self::Firecrawl | Self::Exa
         )
     }
 
     fn dedicated_key_envs(self) -> &'static [&'static str] {
         match self {
+            Self::ExaApi => &["EXA_API_KEY"],
             Self::Tavily => &["TAVILY_API_KEY"],
             Self::Metaso => &["METASO_API_KEY"],
             Self::Baidu => &["BAIDU_SEARCH_API_KEY"],
@@ -426,73 +439,11 @@ pub struct SearchProviderOption {
     pub keyless: bool,
 }
 
-const KEYED_PROVIDER_ORDER: [SearchProvider; 12] = [
-    SearchProvider::Tavily,
-    SearchProvider::Bocha,
-    SearchProvider::Metaso,
-    SearchProvider::Baidu,
-    SearchProvider::Volcengine,
-    SearchProvider::Sofya,
-    SearchProvider::Serply,
-    SearchProvider::DeepSeek,
-    SearchProvider::SearchApi,
-    SearchProvider::SpecStream,
-    SearchProvider::TinyFish,
-    SearchProvider::SerpApi,
-];
-
-#[must_use]
-pub fn is_dedicated_search_key_env(name: &str) -> bool {
-    KEYED_PROVIDER_ORDER
-        .iter()
-        .any(|provider| provider.dedicated_key_envs().contains(&name))
-}
-
-#[must_use]
-pub fn search_provider_options(
-    resolved: SearchProvider,
-    generic_key: Option<&str>,
-) -> Vec<SearchProviderOption> {
-    let has_env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .is_some_and(|value| !value.trim().is_empty())
-    };
-    let generic_key = generic_key.map(str::trim).filter(|key| !key.is_empty());
-    let mut options = vec![SearchProviderOption {
-        id: SEARCH_PROVIDER_ANY.to_string(),
-        label: "Any".to_string(),
-        keyless: resolved.is_keyless(),
-    }];
-    for provider in [
-        SearchProvider::Firecrawl,
-        SearchProvider::DuckDuckGo,
-        SearchProvider::Bing,
-    ] {
-        options.push(SearchProviderOption {
-            id: provider.as_str().to_string(),
-            label: provider.display_name().to_string(),
-            keyless: true,
-        });
-    }
-    for provider in KEYED_PROVIDER_ORDER {
-        let keyed = provider
-            .dedicated_key_envs()
-            .iter()
-            .any(|name| has_env(name))
-            || (generic_key.is_some() && provider == resolved)
-            || (provider == SearchProvider::Tavily
-                && generic_key.is_some_and(looks_like_tavily_key));
-        if keyed {
-            options.push(SearchProviderOption {
-                id: provider.as_str().to_string(),
-                label: provider.display_name().to_string(),
-                keyless: false,
-            });
-        }
-    }
-    options
-}
+mod setup;
+#[cfg(test)]
+use setup::KEYED_PROVIDER_ORDER;
+pub(crate) use setup::trusted_endpoint;
+pub use setup::{SearchSetupEntry, is_dedicated_search_key_env, search_provider_options};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PersistedSearchChoice {
@@ -552,15 +503,14 @@ impl super::Config {
         &self,
         config_path: Option<&std::path::Path>,
     ) -> SearchProviderResolution {
-        self.saved_search_choice(config_path)
-            .and_then(|saved| saved.provider)
-            .map_or_else(
-                || self.search_provider_resolution(),
-                |provider| SearchProviderResolution {
-                    provider,
-                    source: SearchProviderSource::Config,
-                },
-            )
+        if !self.saved_search_provider_is_outranked()
+            && let Some(saved) = self.saved_search_choice(config_path)
+        {
+            let mut current = self.clone();
+            current.select_search_provider(saved.provider);
+            return current.search_provider_resolution();
+        }
+        self.search_provider_resolution()
     }
 
     #[must_use]

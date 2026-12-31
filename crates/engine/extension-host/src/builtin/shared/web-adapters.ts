@@ -7,7 +7,7 @@ function row(value: unknown): Row { if (!value || typeof value !== 'object' || A
 function text(value: unknown): string { if (typeof value !== 'string') throw new Error('invalid captured web text'); return value }
 function string(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined }
 function array(value: unknown): unknown[] { return Array.isArray(value) ? value : [] }
-function count(value: unknown, max = 10): number { if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > max) throw new Error('invalid captured web count'); return value as number }
+function count(value: unknown, max = 50): number { if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > max) throw new Error('invalid captured web count'); return value as number }
 function rustTrim(value: string): string { return value.replace(/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, '') }
 function firstPresent(value: Row, keys: string[]): unknown { for (const key of keys) if (own(value,key)) return value[key]; return undefined }
 function firstText(value: Row, keys: string[]): string | undefined { for (const key of keys) { const found = string(value[key]); if (found !== undefined) { const trimmed = rustTrim(found); if (trimmed) return trimmed } } return undefined }
@@ -219,7 +219,7 @@ function finalization(input: Row): Json {
   const requested=row(input.requested),capabilities=row(input.capabilities),counted=count(input.count)
   if(!Array.isArray(input.degraded))throw new Error('invalid captured web receipt')
   const degraded:Json[]=input.degraded.map(value=>row(value) as Json)
-  const ignored=(knob:string)=>degraded.some(value=>row(value).kind==='knob_ignored'&&row(value).knob===knob)
+  const ignored=(knob:string)=>degraded.some(value=>(row(value).kind==='knob_ignored'&&row(value).knob===knob)||(knob==='recency'&&row(value).kind==='approximate_recency'))
   const honored={max_results:capabilities.max_results==='supported',recency:false,domains:requested.domains===true,locale:false}
   for(const knob of ['recency','locale'] as const) {
     if(knob==='locale') {

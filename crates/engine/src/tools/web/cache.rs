@@ -225,6 +225,8 @@ mod tests {
             receipt: SearchReceipt {
                 backend: BackendId::DuckDuckGo,
                 backend_detail: None,
+                retrieved: 0,
+                shown: 0,
                 requested: query,
                 capabilities: QueryCapabilities::count_only(),
                 honored: HonoredQueryCapabilities {

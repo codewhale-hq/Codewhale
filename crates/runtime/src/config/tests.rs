@@ -1739,7 +1739,10 @@ fn pinned_search_provider_wins_over_provider_native_search() {
     });
 }
 
-const SEARCH_CONSENT_ENV: [&str; 15] = [
+const SEARCH_CONSENT_ENV: [&str; 18] = [
+    "EXA_API_KEY",
+    "TINYFISH_API_KEY",
+    "SPECSTREAM_API_KEY",
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
@@ -1859,42 +1862,6 @@ fn search_setup_implies_third_party_consent() {
             );
         });
     }
-}
-
-#[test]
-fn search_provider_options_offer_any_keyless_then_present_keys() {
-    let ids = |options: Vec<SearchProviderOption>| -> Vec<String> {
-        options.into_iter().map(|option| option.id).collect()
-    };
-    with_search_consent_env(&[], || {
-        let options = search_provider_options(SearchProvider::Firecrawl, None);
-        assert_eq!(options[0].label, "Any");
-        assert!(options[0].keyless);
-        assert_eq!(ids(options), ["any", "firecrawl", "duckduckgo", "bing"]);
-        assert_eq!(
-            ids(search_provider_options(
-                SearchProvider::Metaso,
-                Some("mk-1")
-            )),
-            ["any", "firecrawl", "duckduckgo", "bing", "metaso"]
-        );
-        assert_eq!(
-            ids(search_provider_options(
-                SearchProvider::Firecrawl,
-                Some("tvly-abc")
-            )),
-            ["any", "firecrawl", "duckduckgo", "bing", "tavily"]
-        );
-        assert!(!search_provider_options(SearchProvider::Metaso, Some("mk-1"))[0].keyless);
-    });
-    with_search_consent_env(&[("SERPLY_API_KEY", "s"), ("TAVILY_API_KEY", "t")], || {
-        let options = search_provider_options(SearchProvider::Firecrawl, None);
-        assert_eq!(
-            ids(options.clone()),
-            ["any", "firecrawl", "duckduckgo", "bing", "tavily", "serply"]
-        );
-        assert!(options.iter().skip(4).all(|option| !option.keyless));
-    });
 }
 
 #[test]

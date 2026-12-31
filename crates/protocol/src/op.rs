@@ -421,6 +421,10 @@ pub enum Op {
     SetSearchProvider {
         provider: String,
     },
+    SelectSearchProvider {
+        provider: Option<String>,
+        session_only: bool,
+    },
 
     /// Replace the engine's merged Fleet roster. Only the roster's identity
     /// crosses: member ids in precedence order plus the load state.
@@ -551,6 +555,7 @@ pub const OP_KINDS: &[&str] = &[
     "set_auto_review_reviewer_model",
     "set_subagent_runtime_config",
     "set_search_provider",
+    "select_search_provider",
     "set_fleet_roster",
     "sync_session",
     "rewind_conversation",
@@ -598,6 +603,7 @@ impl Op {
             Self::SetStreamChunkTimeout { .. } => "set_stream_chunk_timeout",
             Self::SetAutoReviewReviewerModel { .. } => "set_auto_review_reviewer_model",
             Self::SetSubagentRuntimeConfig { .. } => "set_subagent_runtime_config",
+            Self::SelectSearchProvider { .. } => "select_search_provider",
             Self::SetSearchProvider { .. } => "set_search_provider",
             Self::SetFleetRoster { .. } => "set_fleet_roster",
             Self::SetSessionRole { .. } => "set_session_role",
@@ -797,6 +803,10 @@ mod tests {
             },
             Op::SetSearchProvider {
                 provider: "brave".into(),
+            },
+            Op::SelectSearchProvider {
+                provider: None,
+                session_only: true,
             },
             Op::SetFleetRoster {
                 member_ids: vec!["scout".into()],

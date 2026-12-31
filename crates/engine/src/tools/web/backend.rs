@@ -14,7 +14,7 @@ use codewhale_net::network_policy::Decision;
 use codewhale_runtime::config::SearchProvider;
 
 const SEARCH_BACKEND_CONFIGURATION_HINT: &str = concat!(
-    "Check network access, or configure `[search] provider` and `[search] api_key` in ",
+    "Check /search-provider and network access, or configure `[search] provider` and `[search] api_key` in ",
     "config.toml. Keyed providers include tavily, bocha, metaso, baidu, volcengine, serply, deepseek, ",
     "searchapi, specstream, tinyfish, serpapi, and sofya; metaso also accepts METASO_API_KEY, tavily accepts TAVILY_API_KEY, baidu ",
     "accepts BAIDU_SEARCH_API_KEY, volcengine accepts VOLCENGINE_API_KEY / ",
@@ -59,6 +59,8 @@ pub enum ConfiguredSearchBackend<'a> {
     SearchApi(BackendContext<'a>),
     SpecStream(BackendContext<'a>),
     TinyFish(BackendContext<'a>),
+    Exa(BackendContext<'a>),
+    ExaApi(BackendContext<'a>),
     SerpApi(BackendContext<'a>),
 }
 
@@ -90,6 +92,8 @@ impl<'a> ConfiguredSearchBackend<'a> {
             SearchProvider::SearchApi => Self::SearchApi(backend),
             SearchProvider::SpecStream => Self::SpecStream(backend),
             SearchProvider::TinyFish => Self::TinyFish(backend),
+            SearchProvider::Exa => Self::Exa(backend),
+            SearchProvider::ExaApi => Self::ExaApi(backend),
             SearchProvider::SerpApi => Self::SerpApi(backend),
         }
     }
@@ -112,6 +116,8 @@ impl<'a> ConfiguredSearchBackend<'a> {
             Self::SearchApi(_) => SearchProvider::SearchApi,
             Self::SpecStream(_) => SearchProvider::SpecStream,
             Self::TinyFish(_) => SearchProvider::TinyFish,
+            Self::Exa(_) => SearchProvider::Exa,
+            Self::ExaApi(_) => SearchProvider::ExaApi,
             Self::SerpApi(_) => SearchProvider::SerpApi,
         }
     }
@@ -134,6 +140,8 @@ impl<'a> ConfiguredSearchBackend<'a> {
             | Self::SearchApi(context)
             | Self::SpecStream(context)
             | Self::TinyFish(context)
+            | Self::Exa(context)
+            | Self::ExaApi(context)
             | Self::SerpApi(context) => context,
         }
     }
@@ -168,7 +176,11 @@ impl<'a> SearchBackendChain<'a> {
         }
         if !matches!(
             selected,
-            SearchProvider::Bing | SearchProvider::DuckDuckGo | SearchProvider::BaiduHtml
+            SearchProvider::Bing
+                | SearchProvider::DuckDuckGo
+                | SearchProvider::BaiduHtml
+                | SearchProvider::Exa
+                | SearchProvider::ExaApi
         ) && admitted(SearchProvider::DuckDuckGo)
         {
             backends.push(Box::new(ConfiguredSearchBackend::from_provider(
@@ -231,6 +243,7 @@ async fn run_backend_chain(
     let mut degraded = Vec::new();
     let mut last_empty = None;
     let mut attempted = Vec::new();
+    let mut failures = Vec::new();
 
     for (index, backend) in backends.iter().enumerate() {
         if index == 1
@@ -263,12 +276,16 @@ async fn run_backend_chain(
         .max(Duration::from_millis(1));
         let attempt_deadline = Instant::now() + attempt_budget;
 
+        let mut limited = query.clone();
+        if !matches!(backend_id, BackendId::DeepSeek | BackendId::ExaApi) {
+            limited.max_results = limited.max_results.min(10);
+        }
         let pending_host = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let result = tokio::time::timeout(
             attempt_budget,
             adapter::HOST_PENDING.scope(
                 std::sync::Arc::clone(&pending_host),
-                backend.search(query, attempt_deadline),
+                backend.search(&limited, attempt_deadline),
             ),
         )
         .await
@@ -293,6 +310,13 @@ async fn run_backend_chain(
                 if !raw.results.is_empty() {
                     degraded.append(&mut raw.degraded);
                     raw.degraded = degraded;
+                    if !failures.is_empty() {
+                        raw.note = Some(format!(
+                            "{} {}",
+                            failures.join(" "),
+                            raw.note.unwrap_or_default()
+                        ));
+                    }
                     return Ok(ChainedSearch { raw, capabilities });
                 }
                 degraded.push(DegradedReason::NoUsableResults {
@@ -303,13 +327,30 @@ async fn run_backend_chain(
             }
             Err(error) if !error.content() || is_fail_closed(&error.error) => return Err(error),
             Err(error) if backends.len() == 1 => return Err(error),
-            Err(_) => degraded.push(DegradedReason::BackendUnavailable {
-                backend: backend_id,
-            }),
+            Err(error) => {
+                failures.push(format!(
+                    "{} {}",
+                    backend_id.as_str(),
+                    super::super::web_search::safe_failure(&error.error)
+                ));
+                degraded.push(DegradedReason::BackendUnavailable {
+                    backend: backend_id,
+                });
+            }
         }
     }
 
     if let Some((mut raw, capabilities)) = last_empty {
+        if attempted.len() < backends.len() {
+            failures.push("Search deadline elapsed. Retry later.".to_owned());
+        }
+        if !failures.is_empty() {
+            raw.note = Some(format!(
+                "Incomplete search. {} {}",
+                failures.join(" "),
+                raw.note.unwrap_or_default()
+            ));
+        }
         raw.degraded = degraded;
         return Ok(ChainedSearch { raw, capabilities });
     }
@@ -324,7 +365,8 @@ async fn run_backend_chain(
         .collect::<Vec<_>>()
         .join(", ");
     Err((ToolError::not_available(format!(
-        "web search backends unavailable: {backend_ids}. {SEARCH_BACKEND_CONFIGURATION_HINT}"
+        "web search backends unavailable: {backend_ids}. {} {SEARCH_BACKEND_CONFIGURATION_HINT}",
+        failures.join(" ")
     )))
     .into())
 }
@@ -361,6 +403,8 @@ impl SearchBackend for ConfiguredSearchBackend<'_> {
             SearchProvider::SearchApi => BackendId::SearchApi,
             SearchProvider::SpecStream => BackendId::SpecStream,
             SearchProvider::TinyFish => BackendId::TinyFish,
+            SearchProvider::Exa => BackendId::Exa,
+            SearchProvider::ExaApi => BackendId::ExaApi,
             SearchProvider::SerpApi => BackendId::SerpApi,
         }
     }
@@ -1218,6 +1262,30 @@ mod tests {
 
         assert!(matches!(error.error, ToolError::PermissionDenied { .. }));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn empty_then_failed_is_incomplete_and_does_not_echo_upstream_text() {
+        let empty = FakeBackend {
+            id: BackendId::Metaso,
+            result: Ok(vec![]),
+        };
+        let failed = FakeBackend {
+            id: BackendId::DuckDuckGo,
+            result: Err(ToolError::execution_failed("HTTP 429 private prompt")),
+        };
+        let result = run_backend_chain(
+            &[&empty, &failed],
+            &query(),
+            Instant::now() + Duration::from_secs(1),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let note = result.raw.note.unwrap();
+        assert!(note.contains("Incomplete") && note.contains("duckduckgo") && note.contains("429"));
+        assert!(!note.contains("private prompt"));
     }
 
     #[tokio::test]

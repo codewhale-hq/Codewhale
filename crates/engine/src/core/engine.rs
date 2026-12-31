@@ -5623,6 +5623,12 @@ impl Engine {
                             .await;
                             tracing::info!(target: "advisor", "advisor watcher {state}");
                         }
+                        Op::SelectSearchProvider {
+                            provider,
+                            session_only,
+                        } => {
+                            self.select_search_provider(provider, session_only);
+                        }
                         Op::SetSearchProvider { provider } => {
                             self.set_search_provider(provider);
                         }

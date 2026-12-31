@@ -14434,6 +14434,18 @@ async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip()
         "round-tripping the resolved default must not pin it: {contents}"
     );
 
+    let explicit: Value = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key":"search_provider","value":"firecrawl","pin":true,"persist":true}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(explicit["persisted"], true);
+    let saved = get_config_json(&client, &addr).await;
+    assert_eq!(saved["saved_search_provider"], "firecrawl");
+    assert_eq!(saved["search_third_party"], "ask");
+
     // An explicit *change* still persists.
     let (status, body) = post_set_config(&client, &addr, "search_provider", "bocha", true).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
@@ -14448,7 +14460,18 @@ async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip()
     Ok(())
 }
 
-const SEARCH_CONSENT_ENV: [&str; 7] = [
+const SEARCH_CONSENT_ENV: [&str; 18] = [
+    "EXA_API_KEY",
+    "TINYFISH_API_KEY",
+    "SPECSTREAM_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "METASO_API_KEY",
+    "BAIDU_SEARCH_API_KEY",
+    "VOLCENGINE_API_KEY",
+    "VOLCENGINE_ARK_API_KEY",
+    "ARK_API_KEY",
+    "SOFYA_API_KEY",
+    "SEARCHAPI_API_KEY",
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
@@ -14494,7 +14517,18 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
         .iter()
         .filter_map(|option| option["id"].as_str())
         .collect();
-    assert_eq!(ids, ["any", "firecrawl", "duckduckgo", "bing"], "{body}");
+    assert_eq!(
+        ids,
+        [
+            "any",
+            "firecrawl",
+            "duckduckgo",
+            "bing",
+            "exa",
+            "baidu_html"
+        ],
+        "{body}"
+    );
     assert_eq!(body["search_providers"][0]["keyless"], true, "{body}");
 
     let (status, body) = post_set_config(&client, &addr, "search_third_party", "off", true).await;
@@ -14518,17 +14552,17 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
 
     let (status, body) = post_set_config(&client, &addr, "search_third_party", "ask", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!fs::read_to_string(&config_file)?.contains("third_party"));
+    assert!(fs::read_to_string(&config_file)?.contains("third_party = \"ask\""));
     let body = get_config_json(&client, &addr).await;
     assert_eq!(body["search_third_party"], "ask", "{body}");
-    assert_eq!(body["search_third_party_source"], "default", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
 
     let (status, body) = post_set_config(&client, &addr, "search_provider", "bing", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
     let body = get_config_json(&client, &addr).await;
-    assert_eq!(body["search_third_party"], "on", "{body}");
-    assert_eq!(body["search_third_party_source"], "implied", "{body}");
+    assert_eq!(body["search_third_party"], "ask", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
     assert_eq!(body["search_provider"], "bing", "{body}");
     assert_eq!(body["search_provider_source"], "config", "{body}");
     let (status, body) =
@@ -14849,6 +14883,18 @@ async fn set_config_search_provider_persist_skips_tavily_autodetect() -> Result<
         !contents.contains("provider"),
         "GET -> POST round-trip must not pin autodetect: {contents}"
     );
+
+    let explicit: Value = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key":"search_provider","value":"tavily","pin":true,"persist":true}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(explicit["persisted"], true);
+    let saved = get_config_json(&client, &addr).await;
+    assert_eq!(saved["saved_search_provider"], "tavily");
+    assert_eq!(saved["search_third_party"], "ask");
 
     handle.abort();
     Ok(())
