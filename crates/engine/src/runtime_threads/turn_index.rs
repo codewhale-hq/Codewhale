@@ -416,6 +416,8 @@ impl RuntimeThreadStore {
                 existing.created_at = entry.created_at;
             } else {
                 entries.push(entry);
+                self.turn_index_differs_from_cache
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
         if invalidate_cache && self.persist_caches {
