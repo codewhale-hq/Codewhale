@@ -340,6 +340,28 @@ fn retained_output_bytes(app: &App) -> usize {
     cells + details
 }
 
+fn transcript_measurement(phase: &str, app: &App) {
+    println!(
+        "{phase}: {} cells, {} output bytes",
+        app.history.len(),
+        retained_output_bytes(app)
+    );
+    #[cfg(unix)]
+    if std::env::var_os("CODEWHALE_TEST_MEASURE_RSS").is_some() {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .expect("measure isolated test process");
+        assert!(output.status.success());
+        let kib = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap();
+        println!("{phase}: {kib} KiB resident");
+    }
+}
+
 #[test]
 fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
     use crate::tui::app::ToolDetailRecord;
@@ -350,6 +372,7 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
     const TURNS: usize = 200;
     let mut app = test_app();
     app.current_session_id = Some("long-session".into());
+    transcript_measurement("empty conversation", &app);
     let output = |kind: &str| format!("{kind} line\n").repeat(OUTPUT / (kind.len() + 6));
     for turn in 0..TURNS {
         app.add_message(HistoryCell::User {
@@ -397,6 +420,7 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         });
         crate::tui::tool_routing::release_oldest_tool_detail_outputs(&mut app);
     }
+    transcript_measurement("before compaction", &app);
     let before = retained_output_bytes(&app);
     assert!(before > 8 * 1024 * 1024, "{before}");
 
@@ -417,6 +441,7 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         content: "Last reply".into(),
         streaming: false,
     });
+    transcript_measurement("after 5001 more prompts", &app);
     let after = retained_output_bytes(&app);
     let rows = app.history.len();
     println!("tool output kept: {before} bytes before, {after} bytes after, {rows} cells");
@@ -478,4 +503,5 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
     assert!(tall.contains("the signing key has expired"), "{tall}");
     app.scroll_to_bottom();
     assert!(render(&mut app, 80, 24).contains("Last reply"));
+    transcript_measurement("after resize and Latest", &app);
 }
