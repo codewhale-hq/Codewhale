@@ -157,6 +157,23 @@ impl SyncState {
         for field in SyncedField::ALL {
             if computer.has(field) && computer.same(field, remote) {
                 self.settle(field, computer, remote);
+            } else if field == SyncedField::ModelPreferences
+                && let (Some(local), Some(account)) =
+                    (&computer.model_preferences, &remote.model_preferences)
+            {
+                for (key, preference) in local {
+                    if account.get(key) != Some(preference) {
+                        continue;
+                    }
+                    if !self.settled.contains(&field) {
+                        self.settled.push(field);
+                    }
+                    for side in [&mut self.computer, &mut self.remote] {
+                        side.model_preferences
+                            .get_or_insert_with(Default::default)
+                            .insert(key.clone(), preference.clone());
+                    }
+                }
             }
         }
     }

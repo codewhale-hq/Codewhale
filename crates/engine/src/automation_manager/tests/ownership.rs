@@ -910,12 +910,7 @@ async fn active_foreign_dispatch_blocks_settlement_and_new_scheduled_runs() -> R
     .await?;
     assert!(fixture_executions(&receipts).is_empty());
     assert_eq!(
-        shared_b
-            .lock()
-            .await
-            .list_runs(&automation.id, None)?
-            .into_iter()
-            .count(),
+        shared_b.lock().await.list_runs(&automation.id, None)?.len(),
         1,
         "no second scheduled run was claimed"
     );

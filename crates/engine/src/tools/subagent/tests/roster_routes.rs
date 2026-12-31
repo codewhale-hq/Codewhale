@@ -1964,6 +1964,10 @@ async fn task_provider_gateway_namespace_stays_on_session_provider_and_credentia
 }
 
 #[tokio::test]
+#[allow(
+    clippy::print_stdout,
+    reason = "Isolated benchmark output with --nocapture"
+)]
 async fn roster_refresh_measurement() {
     let repo = init_subagent_git_repo();
     let worktrees = tempdir().unwrap();

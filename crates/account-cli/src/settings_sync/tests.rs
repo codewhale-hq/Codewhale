@@ -1205,3 +1205,34 @@ fn disjoint_provider_choices_travel_both_ways_without_a_conflict() {
         doc.model_preferences
     );
 }
+
+#[test]
+fn pending_family_download_does_not_hide_a_settled_provider() {
+    let mut local = ComputerView::default();
+    let mut remote = UsableHere::default();
+    let mut state = SyncState::default();
+    let choice = PortablePreference::Recommended {};
+    local.settings.model_preferences =
+        Some([("deepseek".into(), choice.clone())].into_iter().collect());
+    remote.settings.model_preferences = Some(
+        [
+            ("deepseek".into(), choice.clone()),
+            ("anthropic".into(), choice),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    state.settle_matching(&local.settings, &remote.settings);
+    remote.settings.model_preferences.as_mut().unwrap().insert(
+        "deepseek".into(),
+        PortablePreference::LatestFamily {
+            model_family: "pro".into(),
+        },
+    );
+    let result = plan::Plan::merge(&local, &remote, &state);
+    assert!(result.disagree.is_empty());
+    assert_eq!(
+        result.to_computer.model_preferences,
+        remote.settings.model_preferences
+    );
+}
