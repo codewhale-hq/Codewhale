@@ -21297,7 +21297,7 @@ async fn fork_at_user_message_depth_one_drops_two_turns() -> Result<()> {
 }
 
 #[tokio::test]
-async fn named_turn_undo_reads_turn_store_once_and_drops_anchor() -> Result<()> {
+async fn named_turn_undo_reads_only_source_turns_once_and_drops_anchor() -> Result<()> {
     let manager = test_manager(test_runtime_dir())?;
     let thread = manager
         .create_thread(CreateThreadRequest::default())
@@ -21332,7 +21332,6 @@ async fn named_turn_undo_reads_turn_store_once_and_drops_anchor() -> Result<()> 
     ))?;
     let source_before = manager.get_thread(&thread.id).await?;
     let turns_before = manager.store.list_turns_for_thread(&thread.id)?;
-
     manager.reset_whole_store_scan_file_reads();
     let prepared = manager
         .prepare_fork_dropping_user_turn_in_sessions_dir(
@@ -21341,7 +21340,8 @@ async fn named_turn_undo_reads_turn_store_once_and_drops_anchor() -> Result<()> 
             manager.sessions_dir(),
         )
         .await?;
-    assert_eq!(manager.whole_store_scan_file_reads().0, 5);
+    assert_eq!(manager.whole_store_scan_file_reads().0, 0);
+    assert_eq!(manager.turn_record_files_read(), turns_before.len() as u64);
     assert_eq!(
         prepared.dropped_turn_id.as_deref(),
         Some(turn_ids[1].as_str())
