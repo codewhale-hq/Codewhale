@@ -53,10 +53,16 @@ pub(super) fn submit(app: &App, area: Rect) -> Option<Rect> {
     if foot.width < 12 {
         return None;
     }
-    let taken = chrome::permission_words(app).width() as u16 + GAP;
+    let mode = chrome::permission_words(app);
+    let taken = mode.width() as u16 + GAP;
     let words = send_words(app);
     let whole = words.text.width() as u16 + 1 + SEND_KEY;
-    let width = if taken + whole <= foot.width || (words.comes_first && whole <= foot.width) {
+    let label = mode.split(" \u{00B7} ").next().unwrap_or_default().width() as u16 + GAP;
+    let cut_anyway = taken + SEND_KEY > foot.width && label + whole <= foot.width;
+    let width = if taken + whole <= foot.width
+        || cut_anyway
+        || (words.comes_first && whole <= foot.width)
+    {
         whole
     } else {
         SEND_KEY

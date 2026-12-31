@@ -53,6 +53,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[EvanProgramming](https://github.com/EvanProgramming)** — protected existing server settings in both MCP add commands ([#7997](https://github.com/codewhale-hq/Codewhale/pull/7997)).
 - **[fireheartjerry](https://github.com/fireheartjerry)** — fixed quoted keys in named Fleet files ([#8036](https://github.com/codewhale-hq/Codewhale/pull/8036)).
 - **[gaord](https://github.com/gaord)** — added session role discovery and management to the Runtime API ([#8017](https://github.com/codewhale-hq/Codewhale/pull/8017)).
+- **[ICEQ-JO](https://github.com/ICEQ-JO)** — contributed provider shortcut handling for shifted Alt keys ([#8073](https://github.com/codewhale-hq/Codewhale/pull/8073)) and model maker identification from canonical owners ([#8075](https://github.com/codewhale-hq/Codewhale/pull/8075)).
 - **[ilyazub](https://github.com/ilyazub)** — added SerpApi as an optional Google search backend ([#8025](https://github.com/codewhale-hq/Codewhale/pull/8025)).
 - **[Jairam479](https://github.com/Jairam479)** — fixed rounding when displayed token counts cross into the next unit ([#8029](https://github.com/codewhale-hq/Codewhale/pull/8029)).
 - **[maralski](https://github.com/maralski)** — reduced event log reads during reconnects and at the end of a turn ([#8026](https://github.com/codewhale-hq/Codewhale/pull/8026)).

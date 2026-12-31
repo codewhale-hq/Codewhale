@@ -608,7 +608,11 @@ impl Engine {
             .is_some_and(FleetDenialGuard::report_only);
         // `take` is what keeps this request-scoped: the nudge is spent
         // here and never reaches `self.session.messages`.
-        let request_nudge = progress.reasoning_only_nudge.take();
+        let request_nudge = progress.reasoning_only_nudge.take().or_else(|| {
+            (progress.stream_partial_output_retry_budget.spent() > 0
+                && self.session.messages.last().is_some_and(|m| m.role == Role::InterruptedAssistant))
+                .then(|| "[runtime] The connection dropped before your last response was complete. Continue from where you left off without repeating content already delivered.".to_owned())
+        });
         // Build the request. Tool selection goes through the same
         // helper that seeded this turn and that `/preview-request`
         // reports, so a deferred tool activated mid-turn is reflected

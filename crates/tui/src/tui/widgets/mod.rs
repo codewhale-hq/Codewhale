@@ -5258,6 +5258,22 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_work_line_copies_the_words_it_shows() {
+        let (mut app, rendered) = finished_turn(vec![
+            success_tool_cell("read_file"),
+            command_cell("./build.sh", ToolStatus::Failed, "error: no such crate"),
+        ]);
+        let index = (0..app.history.len())
+            .find(|index| app.turn_work_at(*index).is_some())
+            .expect("the finished turn has a work line");
+        let words = app.turn_work_at(index).unwrap().words();
+        assert_eq!(words.trim_start(), "Worked for 9s \u{00B7} 1 failed");
+        assert!(rendered.contains(&words), "{rendered}");
+        assert!(crate::tui::ui::copy_cell_to_clipboard(&mut app, index));
+        assert_eq!(app.clipboard.last_written_text(), Some(words.as_str()));
+    }
+
+    #[test]
     fn a_failure_put_right_later_folds_away() {
         let (app, rendered) = finished_turn(vec![
             command_cell("./build.sh", ToolStatus::Failed, "error: no such crate"),
@@ -7402,6 +7418,7 @@ mod tests {
         app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
+        app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         let title = app.tr(MessageId::HistorySearchTitle);
         for draft in ["", "first line\nsecond line"] {
             app.clear_input();
@@ -7439,6 +7456,29 @@ mod tests {
         let rendered = render_composer(&app, 96, 8);
         assert_eq!(rendered.matches(entry).count(), 1);
         assert!(!rendered.contains(app.tr(MessageId::HistoryNoMatches).as_ref()));
+    }
+
+    #[test]
+    fn an_unenforced_files_notice_is_whole_or_leaves_room_for_send() {
+        let mut app = create_test_app();
+        app.composer_border = true;
+        app.sandbox_backend = None;
+        app.input = "ship it".to_string();
+        app.cursor_position = app.input.chars().count();
+        let notice = "files: workspace (unenforced)";
+        for width in 32..=120 {
+            let rendered = render_composer(&app, width, 12);
+            assert!(
+                rendered.contains("Ask before edits"),
+                "{width}:\n{rendered}"
+            );
+            assert!(
+                rendered.contains(notice) || rendered.contains("Send  ↵ "),
+                "{width}:\n{rendered}"
+            );
+        }
+        let wide = render_composer(&app, 80, 12);
+        assert!(wide.contains(notice) && wide.contains("Send  ↵ "), "{wide}");
     }
 
     #[test]

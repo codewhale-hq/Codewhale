@@ -5475,6 +5475,28 @@ wire = "{wire}"
     }
 
     #[test]
+    fn exec_stream_final_answer_text_joins_a_resumed_reply() {
+        let text = |role, text: &str| Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.into(),
+                cache_control: None,
+            }],
+        };
+        let messages = vec![
+            text(Role::User, "return JSON"),
+            text(Role::Assistant, "checking first"),
+            text(Role::InterruptedAssistant, "{\"items\": [1, "),
+            text(Role::InterruptedAssistant, "2, "),
+            text(Role::Assistant, "3]}"),
+        ];
+        assert_eq!(
+            exec_stream_final_answer_text(&messages, true).as_deref(),
+            Some("{\"items\": [1, 2, 3]}")
+        );
+    }
+
+    #[test]
     fn exec_stream_final_answer_text_requires_assistant_text() {
         assert_eq!(exec_stream_final_answer_text(&[] as &[Message], true), None);
         let user_only = vec![Message {

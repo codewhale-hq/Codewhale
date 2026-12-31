@@ -634,9 +634,9 @@ fn redact_credentials(text: &str) -> String {
     let res = regex_cache(
         &PATTERNS,
         [
-            // PEM private key blocks and bare headers.
+            // PEM private key blocks, and everything after an unclosed header.
             r"(?s)-----BEGIN[A-Z ]*PRIVATE KEY-----.*?-----END[A-Z ]*PRIVATE KEY-----",
-            r"-----BEGIN[A-Z ]*PRIVATE KEY-----",
+            r"(?s)-----BEGIN[A-Z ]*PRIVATE KEY-----.*",
             // Provider-prefixed keys: OpenAI/Anthropic/DeepSeek style
             // `sk-…`, GitHub `ghp_/gho_/ghu_/ghs_/ghr_`, AWS `AKIA…`,
             // Slack `xoxb-…`, Google `AIza…`.
@@ -649,6 +649,7 @@ fn redact_credentials(text: &str) -> String {
             r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9_\-\.=+/]{8,}",
             // `NAME=value` / `name: value` / `"name": "value"` where the name says secret.
             r#"(?i)(?:["'](?:[A-Za-z0-9_\-]*[_\-])?(?:(?:api[_\-]?key|secret|password|passwd|credential)(?:[_\-][A-Za-z0-9_\-]*)?|token(?:[_\-](?:value|secret|key))?)["']|\b[A-Za-z0-9_\-]*(?:api[_\-]?key|secret|token|password|passwd|credential)[A-Za-z0-9_\-]*)[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\S+)"#,
+            r#"["'][A-Za-z0-9_\-]*[a-z0-9](?:ApiKey|APIKey|Secret|Token|Password|Passwd|Credential)(?:Value|Key)?["'][ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\S+)"#,
             // Long opaque blobs with no word structure.
             r"\b[A-Za-z0-9_\-]{40,}\b",
         ],
@@ -1010,6 +1011,11 @@ mod tests {
         );
 
         for secret_line in [
+            r#""clientSecret": "hunter2secret""#,
+            r#""accessToken": "my-api-secret""#,
+            r#"'dbPassword': 'two words'"#,
+            r#""openaiApiKey": "hunter2secret""#,
+            "-----BEGIN PRIVATE KEY-----\nhunter2secret/my-api-secret+QUJD",
             r#""password": "hunter2secret""#,
             r#"'api_key': 'my-api-secret'"#,
             r#"password="my secret with spaces""#,
@@ -1042,6 +1048,10 @@ mod tests {
         assert_eq!(
             sanitize_field("Budget: \"max_tokens\": 8192"),
             "Budget: \"max_tokens\": 8192"
+        );
+        assert_eq!(
+            sanitize_field("Budget: \"maxTokens\": 8192"),
+            "Budget: \"maxTokens\": 8192"
         );
         assert_eq!(
             sanitize_field("Budget: \"token_budget\": 8192"),

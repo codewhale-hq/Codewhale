@@ -46,6 +46,10 @@ fn run_status_word(status: AutomationRunStatus) -> &'static str {
 /// action after its owning runtime store was lost (#7916).
 pub const AUTOMATION_OWNER_LOST_REASON: &str = "owner lost";
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct RunOwnerUnverified(String);
+
 pub(super) fn collect_foreign_unfinished_runs(
     runs: &[AutomationRunRecord],
     local_scope: &str,
@@ -234,6 +238,25 @@ impl AutomationManager {
         run_id: &str,
         expected_revision: Option<u64>,
     ) -> Result<AutomationRunRecord> {
+        self.settle_run_with(automation_id, run_id, expected_revision, false)
+    }
+
+    pub fn settle_confirmed_lost_run(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<AutomationRunRecord> {
+        self.settle_run_with(automation_id, run_id, expected_revision, true)
+    }
+
+    fn settle_run_with(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        expected_revision: Option<u64>,
+        owner_confirmed_gone: bool,
+    ) -> Result<AutomationRunRecord> {
         // Serialize with every scheduler dispatch and reconcile pass: a live
         // runtime holds this lock while an enqueue await is in flight. Settling
         // a run whose old owner is still admitting it would let the late
@@ -272,9 +295,16 @@ impl AutomationManager {
             if !self.run_owner_is_foreign(&run) {
                 bail!("Automation run {run_id} belongs to this live runtime");
             }
-            ensure_run_owner_dead(&run)
-                .with_context(|| format!("Automation run {run_id} was not settled"))
-                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            if let Err(error) = ensure_run_owner_dead(&run) {
+                let message = format!("Automation run {run_id} was not settled: {error:#}");
+                if !error.is::<crate::task_manager::MissingExecutionStore>() {
+                    bail!(message);
+                }
+                if !owner_confirmed_gone {
+                    return Err(RunOwnerUnverified(message).into());
+                }
+                tracing::warn!(automation_id, run_id, "settled on confirmation: {error:#}");
+            }
             let now = Utc::now();
             run.status = AutomationRunStatus::Failed;
             run.ended_at = Some(now);

@@ -1072,6 +1072,12 @@ async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> 
         let message = error.to_string();
         assert!(message.contains("owner cannot be determined"), "{message}");
         assert!(message.contains(expected), "{message}");
+        assert!(!error.is::<RunOwnerUnverified>());
+        let confirmed = fixture
+            .adopter
+            .settle_confirmed_lost_run(&fixture.automation.id, &fixture.run.id, None)
+            .expect_err("confirmation cannot override conflicting or incomplete records");
+        assert!(confirmed.to_string().contains(expected), "{confirmed}");
         assert_eq!(fs::read(&fixture.run_path)?, before);
         Ok(())
     };
@@ -1118,5 +1124,48 @@ async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> 
             .adopter
             .settle_owner_lost_run(&fixture.automation.id, &fixture.run.id, None)?;
     assert_eq!(settled.status, AutomationRunStatus::Failed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_person_can_settle_a_run_whose_store_is_gone_but_never_a_live_one() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let owner = fixture_tasks(&root.path().join("tasks-a"), &root.path().join("ran")).await?;
+    let fixture = run_owned_by_another_runtime(root, &owner)?;
+    let (id, run_id) = (&fixture.automation.id, &fixture.run.id);
+
+    let before = fs::read(&fixture.run_path)?;
+    let live = fixture
+        .adopter
+        .settle_confirmed_lost_run(id, run_id, None)
+        .expect_err("confirmation never overrides a live owner");
+    assert!(live.to_string().contains("still running"), "{live}");
+    assert!(!live.is::<RunOwnerUnverified>());
+    assert_eq!(fs::read(&fixture.run_path)?, before);
+
+    let store = owner.data_dir();
+    owner.shutdown_and_wait().await?;
+    drop(owner);
+    fs::remove_dir_all(&store)?;
+
+    let refused = fixture
+        .adopter
+        .settle_owner_lost_run(id, run_id, None)
+        .expect_err("a missing store is not proof");
+    assert!(refused.is::<RunOwnerUnverified>(), "{refused}");
+    assert_eq!(fs::read(&fixture.run_path)?, before);
+    assert!(fixture.adopter.delete_automation(id).is_err());
+
+    let settled = fixture
+        .adopter
+        .settle_confirmed_lost_run(id, run_id, None)?;
+    assert_eq!(settled.status, AutomationRunStatus::Failed);
+    assert_eq!(settled.error.as_deref(), Some(AUTOMATION_OWNER_LOST_REASON));
+
+    let mut due = fixture.adopter.get_automation(id)?;
+    due.next_run_at = Some(Utc::now() - Duration::minutes(1));
+    fixture.adopter.save_automation(&due)?;
+    assert_eq!(fixture.adopter.collect_due_runs(Utc::now())?.len(), 1);
+    fixture.adopter.delete_automation(id)?;
     Ok(())
 }

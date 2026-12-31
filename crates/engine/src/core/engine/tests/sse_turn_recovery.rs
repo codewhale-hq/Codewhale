@@ -18,6 +18,7 @@ const FIXTURE_OUTPUT_TOKENS: u32 = 5;
 #[derive(Clone, Copy)]
 enum Failure {
     TruncatedBody,
+    RetryAfterDrop,
     StalledBody,
 }
 
@@ -111,6 +112,11 @@ async fn serve_response(
         requests.push(request.clone());
         requests.len()
     };
+    if matches!(failure, Failure::RetryAfterDrop) && call == 2 {
+        reader.into_inner().write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        return;
+    }
+    let is_second_turn = is_second_turn || (matches!(failure, Failure::RetryAfterDrop) && call > 2);
     let text = if is_second_turn {
         NEXT_ANSWER.to_string()
     } else {
@@ -268,7 +274,9 @@ async fn verify_next_user_turn_after_loss(failure: Failure, retries: Option<u32>
     }
     let expected_resumes = match failure {
         Failure::StalledBody => 0,
-        Failure::TruncatedBody => stream_retry_limits.partial_output_retries,
+        Failure::TruncatedBody | Failure::RetryAfterDrop => {
+            stream_retry_limits.partial_output_retries
+        }
     };
     let (mut engine, handle) = Engine::new(
         EngineConfig {
@@ -290,6 +298,27 @@ async fn verify_next_user_turn_after_loss(failure: Failure, retries: Option<u32>
     }));
     send_user(&handle, &config, FIRST_USER).await;
     let mut first = Vec::new();
+    if matches!(failure, Failure::RetryAfterDrop) {
+        finish_turn(&handle, &mut first).await;
+        assert_eq!(terminal_status(&first), TurnOutcomeStatus::Completed);
+        let seen = server.requests.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3);
+        for request in &seen[1..] {
+            let tail = request["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(tail["role"], "user");
+            assert!(
+                tail["content"]
+                    .to_string()
+                    .contains("Continue from where you left off")
+            );
+        }
+        handle.send(Op::Shutdown).await.unwrap();
+        tokio::time::timeout(CONTROL_TIMEOUT, task)
+            .await
+            .unwrap()
+            .unwrap();
+        return;
+    }
     if matches!(failure, Failure::StalledBody) {
         tokio::time::timeout(model_turn_event_timeout(), async {
             loop {
@@ -324,6 +353,16 @@ async fn verify_next_user_turn_after_loss(failure: Failure, retries: Option<u32>
         );
     }
     let partial_count = 1 + expected_resumes as usize;
+    for request in &server.requests.lock().unwrap()[1..] {
+        let tail = request["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(tail["role"], "user", "a resume never prefills: {tail}");
+        assert!(
+            tail["content"]
+                .to_string()
+                .contains("Continue from where you left off"),
+            "{tail}"
+        );
+    }
     assert_eq!(
         server.requests.lock().unwrap().len(),
         partial_count,
@@ -525,4 +564,9 @@ async fn disabling_partial_sse_continuation_preserves_history_without_retry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_partial_sse_releases_connection_and_accepts_next_user_turn() {
     verify_next_user_turn_after_loss(Failure::StalledBody, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_reply_keeps_continuation_after_a_retryable_open_failure() {
+    verify_next_user_turn_after_loss(Failure::RetryAfterDrop, Some(1)).await;
 }

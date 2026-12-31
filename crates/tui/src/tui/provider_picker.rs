@@ -3603,7 +3603,7 @@ impl ProviderPickerView {
         }
         let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let shortcut = !self.onboarding_mode
-            && (key.modifiers == KeyModifiers::ALT
+            && (key.modifiers.difference(KeyModifiers::SHIFT) == KeyModifiers::ALT
                 || (!self.search_mode
                     && self.query.is_empty()
                     && bare
@@ -10579,6 +10579,33 @@ api_key = "fixture-moonshot-key"
                 let code = 'R';
                 picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
                 assert_eq!(picker.stage, Stage::KeyEntry, "R in {view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn alt_shift_letters_match_alt_letters_while_filtering_and_in_the_key_list() {
+        for open_keys in [false, true] {
+            for (code, modifiers) in [
+                ('r', KeyModifiers::ALT),
+                ('R', KeyModifiers::ALT),
+                ('R', KeyModifiers::ALT | KeyModifiers::SHIFT),
+            ] {
+                let mut picker = everyday_picker_with_saved_key();
+                picker.handle_key(key(KeyCode::Char('/')));
+                for letter in "deep".chars() {
+                    picker.handle_key(key(KeyCode::Char(letter)));
+                }
+                if open_keys {
+                    picker.handle_key(key(KeyCode::Char('?')));
+                }
+                picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
+                assert_eq!(
+                    picker.stage,
+                    Stage::KeyEntry,
+                    "{code} {modifiers:?} open_keys={open_keys}"
+                );
+                assert_eq!(picker.query, "deep");
             }
         }
     }

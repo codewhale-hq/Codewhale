@@ -43,7 +43,9 @@ impl KeyMenuRow {
                 let shifted = KeyModifiers::SHIFT;
                 wanted.eq_ignore_ascii_case(&typed)
                     && (self.key.modifiers == key.modifiers
-                        || self.key.modifiers.is_empty() && key.modifiers == shifted)
+                        || self.key.modifiers.is_empty() && key.modifiers == shifted
+                        || self.key.modifiers == KeyModifiers::ALT
+                            && key.modifiers == KeyModifiers::ALT | shifted)
             }
             (wanted, typed) => wanted == typed && self.key.modifiers == key.modifiers,
         }

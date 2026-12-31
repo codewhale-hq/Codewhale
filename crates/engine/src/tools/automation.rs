@@ -522,7 +522,15 @@ impl AutomationTool {
             require_within_session_authority(&context, &existing, "settle")?;
             manager
                 .settle_owner_lost_run(&id, &run_id, Some(existing.revision))
-                .map_err(|e| ToolError::execution_failed(e.to_string()))
+                .map_err(|e| {
+                    let mut message = e.to_string();
+                    if e.is::<crate::automation_manager::RunOwnerUnverified>() {
+                        message.push_str(&format!(
+                            ". If the user knows the old runtime is gone, they can run /automation settle {id} {run_id} in the terminal"
+                        ));
+                    }
+                    ToolError::execution_failed(message)
+                })
         })
         .await
         .map_err(|e| ToolError::execution_failed(e.to_string()))??;

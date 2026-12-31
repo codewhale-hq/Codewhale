@@ -31,7 +31,7 @@ use crate::task_manager::{NewTaskRequest, SharedTaskManager, TaskStatus};
 use codewhale_util::utils::spawn_supervised;
 
 mod foreign_runs;
-pub use foreign_runs::{AUTOMATION_OWNER_LOST_REASON, ForeignBlockingRun};
+pub use foreign_runs::{AUTOMATION_OWNER_LOST_REASON, ForeignBlockingRun, RunOwnerUnverified};
 
 #[derive(Clone)]
 pub struct ThreadEventSink(pub Arc<dyn Fn(String, &'static str, serde_json::Value) + Send + Sync>);

@@ -11,8 +11,8 @@ use codewhale_engine::automation_manager::{
 
 use super::auth::RuntimeAuthCaller;
 use super::{
-    ApiError, AutomationPreconditionQuery, RuntimeApiState, authority, automation_mutation,
-    map_automation_err, require_destination_thread,
+    ApiError, AutomationPreconditionQuery, AutomationSettleQuery, RuntimeApiState, authority,
+    automation_mutation, map_automation_err, require_destination_thread,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,25 +150,27 @@ pub(super) async fn adopt(
 
 /// #7916: explicitly settle one unfinished run from another runtime store as
 /// failed with reason `owner lost`, after user confirmation. A run owned by
-/// this live runtime is refused by the engine.
+/// this live runtime, or by one still running, is refused by the engine. When
+/// the store is missing, `owner_confirmed_gone=true` permits settlement.
 pub(super) async fn settle_run(
     State(state): State<RuntimeApiState>,
     Extension(caller): Extension<RuntimeAuthCaller>,
     Path((id, run_id)): Path<(String, String)>,
-    Query(query): Query<AutomationPreconditionQuery>,
+    Query(query): Query<AutomationSettleQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     automation_mutation(
         &state,
         &headers,
         &format!("POST /v1/automations/{id}/runs/{run_id}/settle"),
-        &query.expected_revision,
+        &(query.expected_revision, query.owner_confirmed_gone),
         StatusCode::OK,
         map_automation_err,
         async {
             let manager = state.automations.clone().lock_owned().await;
             let authority = authority::caller_authority(&state, caller);
             let expected = query.expected_revision;
+            let confirmed = query.owner_confirmed_gone;
             tokio::task::spawn_blocking(move || {
                 let expected = authority::admit_saved(
                     &manager,
@@ -177,7 +179,11 @@ pub(super) async fn settle_run(
                     "settle a lost-owner automation run",
                     expected,
                 )?;
-                manager.settle_owner_lost_run(&id, &run_id, expected)
+                if confirmed {
+                    manager.settle_confirmed_lost_run(&id, &run_id, expected)
+                } else {
+                    manager.settle_owner_lost_run(&id, &run_id, expected)
+                }
             })
             .await
             .context("automation settle worker failed")?

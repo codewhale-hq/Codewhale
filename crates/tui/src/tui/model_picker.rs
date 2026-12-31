@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::{buffer::Buffer, layout::Rect};
 
-use codewhale_config::catalog::maker::{ModelMaker, model_maker};
+use codewhale_config::catalog::maker::{ModelMaker, offering_maker};
 use codewhale_config::catalog::{CatalogSource, CatalogStatus};
 use codewhale_config::model_reference::ModelReferenceCard;
 use codewhale_config::pricing::OfferingPricing;
@@ -3521,7 +3521,7 @@ fn effective_picker_metadata_with_codex(
         };
     };
 
-    let maker = model_maker(offering.as_ref().and_then(|row| row.family.as_deref()));
+    let maker = offering.as_ref().and_then(offering_maker);
     let release_date = offering.as_ref().and_then(|row| row.release_date.clone());
     let admitted = captured
         .as_ref()
