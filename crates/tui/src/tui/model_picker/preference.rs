@@ -172,6 +172,43 @@ impl ModelPickerView {
         self.hits.get_mut().forget_actions();
     }
 
+    pub(crate) fn migration_marker(&self) -> Option<std::path::PathBuf> {
+        let identity = self.initial_identity.as_ref()?;
+        let ModelPreference::Legacy(old) = self.saved_preferences.get(identity) else {
+            return None;
+        };
+        let config = &self.route_config;
+        let account = if identity.provider == ProviderKind::Codewhale {
+            config
+                .account_model_access
+                .read()
+                .as_ref()
+                .filter(|access| access.profile == config.account_profile)
+                .map(|access| access.session_id.clone())
+                .or_else(|| config.account_profile.clone())
+        } else {
+            config
+                .provider_config_for(identity)
+                .and_then(|entry| entry.oauth_credential_generation.clone())
+        };
+        let key = codewhale_runtime::hashing::sha256_hex(
+            serde_json::to_vec(&(
+                identity.key.as_str(),
+                identity.persisted_id(),
+                config.base_url_for_route(identity),
+                account,
+                old,
+            ))
+            .ok()?,
+        );
+        Some(
+            codewhale_runtime::config::home_config_path()?
+                .parent()?
+                .join("model-migrations")
+                .join(key),
+        )
+    }
+
     pub(crate) fn offer_migration(&mut self) -> bool {
         if self.preference_dialog.is_some()
             || self.purpose != ModelPickerPurpose::Session
