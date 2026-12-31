@@ -49,6 +49,44 @@ impl FleetMissionsView {
             .chain(&self.live_board.posts)
     }
 
+    pub(super) fn preserve_displaced(
+        &mut self,
+        incoming: &LiveFleetBoardState,
+        session: Option<&str>,
+    ) {
+        if self.saved.session.as_deref() != session {
+            self.saved = Saved {
+                session: session.map(str::to_owned),
+                ..Saved::default()
+            };
+            self.board_scroll = None;
+            self.board_filter = None;
+            return;
+        }
+        if session.is_none()
+            || !self.saved.opened
+            || self.live_board.posts.is_empty()
+            || self.live_board.posts.front().map(PostId::of)
+                == incoming.posts.front().map(PostId::of)
+        {
+            return;
+        }
+        let mut seen: HashSet<_> = self
+            .saved
+            .posts
+            .iter()
+            .chain(&incoming.posts)
+            .map(PostId::of)
+            .collect();
+        self.saved.posts.extend(
+            self.live_board
+                .posts
+                .iter()
+                .filter(|post| seen.insert(PostId::of(post)))
+                .cloned(),
+        );
+    }
+
     pub(super) fn load_latest(&mut self) {
         if !self.saved.opened {
             self.saved.opened = true;
@@ -96,7 +134,19 @@ impl FleetMissionsView {
         let width = self.saved.width.get();
         let before = self.board_height(width);
         self.saved.earlier = page.earlier;
-        self.saved.posts.splice(0..0, page.posts);
+        let mut seen: HashSet<_> = self
+            .saved
+            .posts
+            .iter()
+            .chain(&self.live_board.posts)
+            .map(PostId::of)
+            .collect();
+        self.saved.posts.splice(
+            0..0,
+            page.posts
+                .into_iter()
+                .filter(|post| seen.insert(PostId::of(post))),
+        );
         if let Some(at) = self.board_scroll {
             let added = self.board_height(width).saturating_sub(before);
             self.board_scroll = Some(at.saturating_add(added));
@@ -398,6 +448,33 @@ mod tests {
         view.add_saved(page);
         assert!(!view.saved.earlier);
         assert!(view.board_posts().map(|item| item.seq).eq(1..=560));
+    }
+
+    #[tokio::test]
+    async fn new_posts_keep_the_first_visible_post_when_the_live_window_rolls_over() {
+        let session = format!("board-scroll-{}", uuid::Uuid::new_v4());
+        let mut live = LiveFleetBoardState::default();
+        for seq in 1..=500 {
+            live.apply_post(post(seq, seq));
+        }
+        let mut view = view(live.clone()).with_saved_board(Some(session.clone()));
+        view.saved.opened = true;
+        view.board_scroll = Some(0);
+        let first = screen(&view, 100, 24);
+        assert!(first.contains("body 1 "));
+        for seq in 501..=503 {
+            live.apply_post(post(seq, seq));
+            view.sync_live_board(live.clone(), true, Some(&session));
+        }
+        view.add_saved(SavedPage {
+            posts: vec![post(1, 1), post(2, 2)],
+            earlier: false,
+        });
+        assert!(view.board_posts().map(|item| item.seq).eq(1..=503));
+        assert!(screen(&view, 100, 24).contains("body 1 "));
+        assert_eq!(view.board_scroll, Some(0));
+        view.sync_live_board(LiveFleetBoardState::default(), true, None);
+        assert_eq!(view.board_posts().count(), 0);
     }
 
     #[tokio::test]

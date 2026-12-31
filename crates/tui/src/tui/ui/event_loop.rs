@@ -1625,6 +1625,7 @@ pub async fn run_tui(
         dispatch_completion_rx,
     ))
     .await;
+    crate::tui::app::fleet_journal::flush().await;
     automation_cancel.cancel();
     automation_scheduler.abort();
     // Settle the store this host actually owns at exit. A session switch may
@@ -5031,6 +5032,7 @@ pub(crate) async fn run_event_loop(
                                 missions_view.sync_live_board(
                                     app.fleet_board.clone(),
                                     app.fleet_coordination_mode,
+                                    app.current_session_id.as_deref(),
                                 );
                             }
                             received_engine_event = true;

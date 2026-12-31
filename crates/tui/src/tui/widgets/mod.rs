@@ -5281,9 +5281,10 @@ mod tests {
         for (after, counted) in [
             ("git status --short", true),
             ("cargo test -p tide other", true),
-            ("cargo test -p tide rows", false),
-            ("cargo test -p tide", false),
-            ("cargo test", false),
+            ("cargo test -p tide rows", true),
+            ("cargo test -p tide", true),
+            ("cargo test", true),
+            ("cd app && cargo test -p tide rows 2>&1 | tail -5", false),
         ] {
             let (app, rendered) = finished_turn(vec![failed(), ran(after)]);
             let rows = if counted { vec![0, 1, 2] } else { vec![0, 1] };
@@ -5293,6 +5294,26 @@ mod tests {
                 counted,
                 "{after}: {rendered}"
             );
+        }
+    }
+
+    #[test]
+    fn a_successful_prefix_cannot_settle_a_longer_command() {
+        for command in [
+            "cargo test --all-features",
+            "cargo test && failing-step",
+            "cargo test -- --ignored",
+        ] {
+            let (app, rendered) = finished_turn(vec![
+                command_cell(command, ToolStatus::Failed, "1 failed"),
+                command_cell("cargo test", ToolStatus::Success, "ok"),
+            ]);
+            assert_eq!(
+                app.collapsed_cell_map,
+                vec![0, 1, 2],
+                "{command}: {rendered}"
+            );
+            assert!(rendered.contains("1 failed"), "{command}: {rendered}");
         }
     }
 

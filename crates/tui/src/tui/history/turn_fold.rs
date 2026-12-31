@@ -9,7 +9,6 @@ use codewhale_localization::{Locale, MessageId, tr};
 
 use super::agent_activity::{agent_never_started, is_agent_inspection};
 use super::{ExecSource, HistoryCell, SubAgentCell, ToolCell, ToolStatus, TranscriptFold};
-use crate::tui::underwater::exec_is_verification;
 
 const MAX_KNOWN_CALLS: usize = 4_096;
 
@@ -328,7 +327,7 @@ fn close_turn(turn: OpenTurn, input: TurnFoldInput<'_>, projection: &mut TurnFol
                     }
                 ) && input
                     .subject_at(*later)
-                    .is_some_and(|later| later.settles(&failed))
+                    .is_some_and(|later| later == failed)
             })
         })
     };
@@ -463,19 +462,8 @@ fn sends(command: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum Subject {
     File(String),
-    Check(String),
+    Command(String, Option<String>),
     Call(String),
-}
-
-impl Subject {
-    fn settles(&self, failed: &Self) -> bool {
-        match (self, failed) {
-            (Self::Check(later), Self::Check(failed)) => failed
-                .strip_prefix(later.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
-            _ => self == failed,
-        }
-    }
 }
 
 fn words(text: &str) -> String {
@@ -487,24 +475,8 @@ fn subject(tool: &ToolCell) -> Option<Subject> {
         ToolCell::PatchSummary(patch) => {
             (!patch.path.is_empty()).then(|| Subject::File(patch.path.clone()))
         }
-        ToolCell::Exec(cell) => {
-            let check = cell
-                .command
-                .split("&&")
-                .map(str::trim)
-                .find(|run| exec_is_verification(run))
-                .and_then(|check| check.split(['|', '>', ';', '\n']).next())
-                .and_then(|run| run.split(" -- ").next());
-            Some(match check {
-                Some(run) => Subject::Check(
-                    run.split_whitespace()
-                        .filter(|word| *word != "2")
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-                None => Subject::Call(words(&cell.command)),
-            })
-        }
+        ToolCell::Exec(cell) => (!cell.command.trim().is_empty())
+            .then(|| Subject::Command(cell.command.clone(), cell.owner_agent_id.clone())),
         ToolCell::Generic(cell) => {
             let input = words(cell.input_summary.as_deref()?);
             (!input.is_empty()).then(|| Subject::Call(format!("{}\0{input}", cell.name)))
