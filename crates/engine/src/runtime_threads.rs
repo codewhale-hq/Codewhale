@@ -2882,7 +2882,7 @@ impl RuntimeThreadStore {
         Ok(value)
     }
 
-    fn save_seed_turns_batch(&self, turns: &[TurnRecord]) -> Result<()> {
+    fn save_turns_batch(&self, turns: &[&TurnRecord]) -> Result<()> {
         let _turn_mutation = self.turn_mutation.lock();
         let mut files = Vec::with_capacity(turns.len());
         for turn in turns {
@@ -2910,7 +2910,7 @@ impl RuntimeThreadStore {
         )?;
         batch
             .replace_siblings(&files)
-            .context("Failed to publish saved-session turns")?;
+            .with_context(|| format!("Failed to write {} store turns", turns.len()))?;
         #[cfg(unix)]
         codewhale_util::files::WorkspaceFile::open_resolved_root(
             root,

@@ -1381,7 +1381,7 @@ async fn mutate_in_owner(
                 })
                 .await?;
                 ensure!(
-                    saved_document_digest(&proposed)? == saved_document_digest(&observed)?,
+                    saved_document_digest(&proposed)? == *expected_document_digest,
                     "proposed history differs from protected saved document"
                 );
                 source_goal = goal;

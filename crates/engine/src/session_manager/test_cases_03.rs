@@ -1779,3 +1779,47 @@
             );
         }
     }
+
+    #[test]
+    fn id_prefix_lookup_reads_only_the_named_documents() {
+        let tmp = tempdir().expect("tempdir");
+        let manager = SessionManager::new(tmp.path().join("sessions")).expect("new");
+        let workspace = tmp.path();
+        let session = create_saved_session(&[], "model", workspace, 0, None);
+        let id = session.metadata.id.clone();
+        manager.save_session(&session).expect("save");
+        fs::write(manager.sessions_dir.join("unrelated.json"), b"{").expect("damaged neighbour");
+
+        assert_eq!(manager.resolve_session_id_prefix(&id).expect("full id"), id);
+        assert_eq!(
+            manager.resolve_session_id_prefix(&id[..8]).expect("prefix"),
+            id
+        );
+        assert_eq!(
+            manager
+                .resolve_session_id_prefix("unrelated")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(manager.list_sessions().is_err());
+    }
+
+    #[test]
+    fn legacy_session_names_participate_in_prefix_ambiguity() {
+        let tmp = tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+        let mut legacy = create_saved_session(&[], "model", tmp.path(), 0, None);
+        legacy.metadata.id = "same-old".into();
+        manager.save_session(&legacy).unwrap();
+        fs::rename(
+            manager.validated_session_path("same-old").unwrap(),
+            manager.sessions_dir.join("session_20260526_133732.json"),
+        ).unwrap();
+        assert_eq!(manager.resolve_session_id_prefix("same-").unwrap(), "same-old");
+        let mut recent = create_saved_session(&[], "model", tmp.path(), 0, None);
+        recent.metadata.id = "same-new".into();
+        manager.save_session(&recent).unwrap();
+        assert!(manager.resolve_session_id_prefix("same-").is_err());
+        assert_eq!(manager.resolve_session_id_prefix("same-old").unwrap(), "same-old");
+    }

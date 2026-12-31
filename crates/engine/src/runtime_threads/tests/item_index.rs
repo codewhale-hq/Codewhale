@@ -437,7 +437,7 @@ fn turn_owner_changes_survive_a_writer_that_never_opens_the_index() -> Result<()
             assert!(writer.turn_index_path().expect("cache path").exists());
             turn.thread_id = "thr_new".to_owned();
             if batch {
-                writer.save_seed_turns_batch(&[turn])?;
+                writer.save_turns_batch(&[&turn])?;
             } else {
                 writer.save_turn(&turn)?;
             }

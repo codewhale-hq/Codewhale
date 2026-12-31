@@ -7407,9 +7407,10 @@ impl SessionManager {
         include_recovery: bool,
     ) -> std::io::Result<String> {
         let mut matches: Vec<_> = self
-            .list_sessions()?
+            .scan_session_records_named(|id| id.starts_with(prefix) || id.starts_with("session_"))?
+            .into_complete()?
             .into_iter()
-            .map(|session| session.id)
+            .map(|(_, metadata)| metadata.id)
             .filter(|id| id.starts_with(prefix))
             .collect();
         for checkpoint in if include_recovery {
@@ -7556,6 +7557,13 @@ impl SessionManager {
     }
 
     fn scan_session_records(&self) -> io::Result<SessionCatalog> {
+        self.scan_session_records_named(|_| true)
+    }
+
+    fn scan_session_records_named(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+    ) -> io::Result<SessionCatalog> {
         let mut catalog = SessionCatalog::default();
         for entry in fs::read_dir(&self.sessions_dir)? {
             let entry = match entry {
@@ -7566,7 +7574,12 @@ impl SessionManager {
                 }
             };
             let path = entry.path();
-            if !Self::is_session_document(&path) {
+            if !Self::is_session_document(&path)
+                || !path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(&wanted)
+            {
                 continue;
             }
             match Self::load_session_metadata(&path) {

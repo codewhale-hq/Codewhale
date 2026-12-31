@@ -12210,11 +12210,9 @@ impl RuntimeThreadManager {
                 records.iter().flat_map(|(_, items)| items.iter()).collect();
             saved_item_ids.extend(batch.iter().map(|item| item.id.clone()));
             store.save_items_batch(&batch)?;
-            for (turn, _) in records {
-                store.save_turn(turn)?;
-                saved_turn_ids.push(turn.id.clone());
-            }
-            Ok(())
+            let turns: Vec<&TurnRecord> = records.iter().map(|(turn, _)| turn).collect();
+            saved_turn_ids.extend(turns.iter().map(|turn| turn.id.clone()));
+            store.save_turns_batch(&turns)
         })();
         if let Err(staging_error) = staging {
             Self::cleanup_unpublished_fork_in_store(
@@ -12928,7 +12926,8 @@ impl RuntimeThreadManager {
         let staged = (|| -> Result<()> {
             self.store
                 .save_items_batch(&seed_items.iter().collect::<Vec<_>>())?;
-            self.store.save_seed_turns_batch(&seed_turns)
+            self.store
+                .save_turns_batch(&seed_turns.iter().collect::<Vec<_>>())
         })();
         if let Err(error) = staged {
             // Roll back now; a rollback that fails leaves the journal, and

@@ -315,7 +315,7 @@ impl RuntimeThreadStore {
 
     /// Keep the turn index current across a turn write.
     ///
-    /// [`Self::save_turn`] and [`Self::save_seed_turns_batch`] are the paths
+    /// [`Self::save_turn`] and [`Self::save_turns_batch`] are the paths
     /// that put a turn in this store, so this makes the index exact rather
     /// than a snapshot. A write that races the directory read is queued and
     /// drained when the read publishes.
