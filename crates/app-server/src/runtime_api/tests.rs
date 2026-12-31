@@ -14726,7 +14726,10 @@ async fn refused_consent_answers_persist_no_provider_pin() -> Result<()> {
         "third_party_search": {
             "version": 1,
             "selected": "any",
-            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+            "providers": [
+                {"id": "any", "label": "Any", "keyless": true},
+                {"id": "bing", "label": "Bing", "keyless": true}
+            ]
         }
     });
 

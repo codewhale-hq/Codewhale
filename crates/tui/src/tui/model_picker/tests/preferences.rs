@@ -107,7 +107,10 @@ fn an_available_legacy_model_can_be_kept_without_pinning_the_session_override() 
 fn fresh_chatgpt_roster_replaces_missing_terra_even_when_old_row_is_locked_or_absent() {
     let _lock = crate::test_support::lock_test_env();
     let root = tempfile::tempdir().unwrap();
-    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let _home = crate::test_support::EnvVarGuard::set(
+        "CODEWHALE_HOME",
+        &root.path().canonicalize().unwrap(),
+    );
     let mut config = Config::default();
     codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
     let provider = ProviderKind::OpenaiCodex;

@@ -405,9 +405,14 @@ mod tests {
         let response: Value = serde_json::from_str(&result.content).unwrap();
         assert_eq!(response["receipt"]["backend"], "serpapi");
         assert_eq!(response["receipt"]["honored"]["recency"], false);
-        assert_eq!(
-            response["receipt"]["degraded"][0]["effective_window"],
-            "month"
+        assert!(
+            response["receipt"]["degraded"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["kind"] == "approximate_recency"
+                    && item["requested_days"] == 10
+                    && item["effective_window"] == "month")
         );
         for knob in ["locale", "domains", "max_results"] {
             assert_eq!(response["receipt"]["honored"][knob], true, "{knob}");

@@ -4689,7 +4689,7 @@ impl SessionManager {
     /// active branch and durable or pinned operations are never touched.
     /// Known limits: a file left over `limit` is parsed whole on every bounded
     /// read, and readers that bound the whole document (Runtime API history,
-    /// native fork, import merge) can see that write and still refuse.
+    /// import merge) can see that write and still refuse.
     fn compact_oversized_session(
         &self,
         mut session: SavedSession,

@@ -421,7 +421,9 @@ mod tests {
 
     #[test]
     fn recommended_tracks_the_account_and_only_new_sessions_follow_it() {
-        let _home = SealedHome::new();
+        let home = SealedHome::new();
+        let canonical = home.codewhale_home().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &canonical);
         let mut config = Config::default();
         codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
         let identity = config

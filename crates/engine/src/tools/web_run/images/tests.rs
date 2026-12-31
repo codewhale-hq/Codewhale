@@ -114,7 +114,8 @@ async fn successful_queries_survive_a_refused_batch_and_only_outstanding_items_m
     let url = server.uri();
     let ctx = ToolContext::new(".").with_state_namespace("image-refused");
     let ddg = transport(&ctx, &url, Provider::DuckDuckGo);
-    Mock::given(path("/"))
+    Mock::given(method("GET"))
+        .and(path("/"))
         .respond_with(ResponseTemplate::new(200).set_body_string("vqd='seed'"))
         .expect(3)
         .mount(&server)

@@ -4394,7 +4394,10 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].title, "Ratatui");
         assert_eq!(results[0].url, "https://ratatui.rs/");
-        assert_eq!(results[0].snippet.as_deref(), Some("Full model context"));
+        assert_eq!(
+            results[0].snippet.as_deref(),
+            Some("Cook up delicious terminal user interfaces in Rust.")
+        );
         assert_eq!(results[1].url, "https://example.com/plain");
         assert_eq!(results[1].snippet, None);
 
@@ -4465,7 +4468,10 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].title, "Ratatui");
         assert_eq!(results[0].url, "https://ratatui.rs/");
-        assert_eq!(results[0].snippet.as_deref(), Some("Full model context"));
+        assert_eq!(
+            results[0].snippet.as_deref(),
+            Some("Cook up delicious terminal user interfaces in Rust.")
+        );
         assert_eq!(
             results[1].url,
             "https://www.google.com/goto?url=https://example.com/redirected"

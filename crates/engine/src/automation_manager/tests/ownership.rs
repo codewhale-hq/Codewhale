@@ -1089,6 +1089,8 @@ async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> 
         "allow_shell": false,
         "trust_mode": false,
         "auto_approve": false,
+        "tool_calls": [],
+        "timeline": [],
         "status": "running",
         "created_at": Utc::now(),
         "execution_scope": scope,
