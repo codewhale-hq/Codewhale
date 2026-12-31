@@ -109,7 +109,7 @@ fn fresh_chatgpt_roster_replaces_missing_terra_even_when_old_row_is_locked_or_ab
     let root = tempfile::tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set(
         "CODEWHALE_HOME",
-        &root.path().canonicalize().unwrap(),
+        root.path().canonicalize().unwrap(),
     );
     let mut config = Config::default();
     codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
