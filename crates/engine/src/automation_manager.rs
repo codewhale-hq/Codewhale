@@ -2829,9 +2829,20 @@ impl AutomationManager {
         status_filter: Option<DelayedTriggerStatus>,
         limit: Option<usize>,
     ) -> Result<Vec<DelayedTriggerRecord>> {
-        let mut out = Vec::new();
-        if !self.triggers_dir.exists() {
-            return Ok(out);
+        self.trigger_page(status_filter, None, None, limit)
+    }
+
+    pub fn trigger_page(
+        &self,
+        status_filter: Option<DelayedTriggerStatus>,
+        destination: Option<&str>,
+        after: Option<(DateTime<Utc>, &str)>,
+        limit: Option<usize>,
+    ) -> Result<Vec<DelayedTriggerRecord>> {
+        use std::cmp::Reverse;
+        let mut page = std::collections::BTreeMap::new();
+        if !self.triggers_dir.exists() || limit == Some(0) {
+            return Ok(Vec::new());
         }
         for entry in fs::read_dir(&self.triggers_dir)
             .with_context(|| format!("Failed to read {}", self.triggers_dir.display()))?
@@ -2859,18 +2870,29 @@ impl AutomationManager {
                     {
                         continue;
                     }
-                    out.push(record);
+                    if destination
+                        .is_some_and(|id| record.destination_thread_id.as_deref() != Some(id))
+                        || after.is_some_and(|(date, id)| {
+                            (Reverse(record.created_at), record.trigger_id.as_str())
+                                <= (Reverse(date), id)
+                        })
+                    {
+                        continue;
+                    }
+                    page.insert(
+                        (Reverse(record.created_at), record.trigger_id.clone()),
+                        record,
+                    );
+                    if limit.is_some_and(|cap| page.len() > cap) {
+                        page.pop_last();
+                    }
                 }
                 None => {
                     tracing::warn!("Skipping unreadable trigger file {}", path.display());
                 }
             }
         }
-        out.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        if let Some(limit) = limit {
-            out.truncate(limit);
-        }
-        Ok(out)
+        Ok(page.into_values().collect())
     }
 
     /// List session-owned triggers, applying ownership before sorting and limit.

@@ -2713,9 +2713,12 @@ the raised access. Before you raise a thread, review the automations and
 triggers that name it: `GET /v1/automations` and `GET /v1/triggers?thread_id=`.
 
 **Delayed triggers** (one-shot messages; the HTTP face of `send_later`)
-- `GET /v1/triggers?thread_id=&status=&limit=50` — newest first; `thread_id`
-  filters by destination thread, `status` is one of `pending`,
-  `dispatching`, `fired`, `canceled`, `failed`
+- `GET /v1/triggers?thread_id=&status=&limit=50&cursor=` returns an array,
+  newest first, with ties ordered by trigger ID. The page size is 1–200.
+  Filter by destination with `thread_id` and by `status` with `pending`,
+  `dispatching`, `fired`, `canceled` or `failed`. When
+  `X-Codewhale-Has-More` is `true`, pass the `X-Codewhale-Next-Cursor`
+  response header as `cursor` and keep the filters unchanged.
 - `POST /v1/triggers` — `{"message", "fire_at" | "delay_minutes",
   "thread_id"?, "workspace"?, "owner_session_id"?}`; exactly one of `fire_at`
   (RFC 3339, in the future) or `delay_minutes` (>= 1). `owner_session_id`
