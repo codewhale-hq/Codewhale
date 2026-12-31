@@ -16705,20 +16705,9 @@ model = "local-model"
         );
         assert_eq!(custom["credentialState"], expected_state);
 
-        // An allow-list, not a snapshot: a new field here has to be argued for
-        // in this test before it can reach the wire. `credentialSource` and
-        // `credentialWritable` (#6179) are admissible because they are a
-        // *class* and a boolean — the source is one of four fixed enum
-        // spellings and can never interpolate a value, a path, or an
-        // environment variable name. `credentialWritableReason` is
-        // `skip_serializing_if = Option::is_none`, so it is absent for every
-        // writable route and is asserted separately below when present.
-        // `browserConnect` is the same kind of fact as `credentialWritable`: a
-        // boolean that says the route has a sign-in flow the client can drive.
-        // `billingRoutes` is `skip_serializing_if = Option::is_none` and holds
-        // only closed built-in billing-surface ids plus a boolean selection
-        // marker — never endpoint URLs, env-var names, or credentials.
-        // `modelListRefresh` is one of three fixed spellings.
+        // The allow-list admits credential classes and closed billing route ids,
+        // never endpoint URLs, env-var names, paths, or credentials. Model
+        // preferences carry only a selection mode and optional model or family.
         let allowed_fields: std::collections::BTreeSet<_> = [
             "billingRoutes",
             "browserConnect",
@@ -16730,8 +16719,12 @@ model = "local-model"
             "display_name",
             "has_model_catalog",
             "id",
+            "legacy_model",
             "modelListRefresh",
+            "model_preference",
             "model_provider_id",
+            "recommended_model",
+            "resolved_model",
         ]
         .into_iter()
         .collect();
@@ -16748,6 +16741,11 @@ model = "local-model"
                 actual_fields.is_subset(&allowed_fields),
                 "provider catalog must remain a non-secret projection: {actual_fields:?}"
             );
+            for field in ["legacy_model", "recommended_model", "resolved_model"] {
+                assert!(object[field].is_null() || object[field].is_string());
+            }
+            let _: Option<codewhale_account_cli::settings_sync::PortablePreference> =
+                serde_json::from_value(object["model_preference"].clone())?;
             let refresh = object["modelListRefresh"].as_str();
             assert!(matches!(refresh, Some("automatic" | "on_open" | "manual")));
             // The source is a closed vocabulary. If it ever stops being one,
