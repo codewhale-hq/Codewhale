@@ -132,6 +132,64 @@ fn a_short_tool_label_never_overrides_the_recorded_arguments() {
 }
 
 #[test]
+fn recorded_retries_must_match_the_command_directory_owner_and_patch_contents() {
+    use crate::tui::app::ToolDetailRecord;
+    use crate::tui::history::PatchSummaryCell;
+    use serde_json::json;
+
+    for name in ["exec_shell", "edit_file"] {
+        let mut app = test_app();
+        app.add_message(HistoryCell::User {
+            content: "go".into(),
+        });
+        for (index, status, value) in [(1, ToolStatus::Failed, "a"), (2, ToolStatus::Success, "b")]
+        {
+            let (cell, input) = if name == "exec_shell" {
+                (
+                    exec_cell("cargo test", status),
+                    json!({"command":"cargo test", "cwd":value}),
+                )
+            } else {
+                (
+                    HistoryCell::Tool(ToolCell::PatchSummary(PatchSummaryCell {
+                        path: "lib.rs".into(),
+                        summary: String::new(),
+                        status,
+                        error: None,
+                        receipt: None,
+                    })),
+                    json!({"path":"lib.rs","old_string":"old","new_string":value}),
+                )
+            };
+            app.add_message(cell);
+            app.tool_details_by_cell.insert(
+                index,
+                ToolDetailRecord {
+                    tool_id: index.to_string(),
+                    tool_name: name.into(),
+                    input,
+                    output: None,
+                },
+            );
+        }
+        let unresolved = app.turn_fold_projection();
+        assert_eq!(unresolved.steps, [1], "{name}");
+        assert_eq!(unresolved.turns[0].failed, 1, "{name}");
+        let original = app.tool_details_by_cell[&1].input.clone();
+        app.tool_details_by_cell.get_mut(&2).unwrap().input = original;
+        let retried = app.turn_fold_projection();
+        assert!(retried.steps.is_empty(), "{name}");
+        assert_eq!(retried.turns[0].failed, 0, "{name}");
+        if let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut app.history[2] {
+            exec.owner_agent_id = Some("other".into());
+            assert_eq!(app.turn_fold_projection().steps, [1]);
+        }
+        app.tool_details_by_cell.remove(&1);
+        assert_eq!(app.turn_fold_projection().steps, [1], "{name}");
+    }
+}
+
+#[test]
 fn streaming_text_appends_skip_collapse_projection_rebuild_while_tool_and_active_changes_rebuild() {
     let mut app = test_app();
     app.add_message(tool_cell("read_file", ToolStatus::Success));

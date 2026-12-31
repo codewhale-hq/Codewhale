@@ -475,8 +475,12 @@ fn sends(command: &str) -> bool {
 enum Subject<'a> {
     Recorded(&'a str, &'a serde_json::Value),
     ImageSearch,
-    File(String),
-    Command(String, Option<String>),
+    File(&'a str, Option<(&'a str, &'a serde_json::Value)>),
+    Command(
+        &'a str,
+        Option<&'a str>,
+        Option<(&'a str, &'a serde_json::Value)>,
+    ),
     Call(String),
 }
 
@@ -488,15 +492,21 @@ fn subject<'a>(
     tool: &'a ToolCell,
     detail: Option<&'a crate::tui::app::ToolDetailRecord>,
 ) -> Option<Subject<'a>> {
+    let recorded = detail
+        .filter(|detail| !detail.input.is_null())
+        .map(|detail| (detail.tool_name.as_str(), &detail.input));
     match tool {
         ToolCell::PatchSummary(patch) => {
-            (!patch.path.is_empty()).then(|| Subject::File(patch.path.clone()))
+            (!patch.path.is_empty()).then_some(Subject::File(&patch.path, recorded))
         }
-        ToolCell::Exec(cell) => (!cell.command.trim().is_empty())
-            .then(|| Subject::Command(cell.command.clone(), cell.owner_agent_id.clone())),
+        ToolCell::Exec(cell) => (!cell.command.trim().is_empty()).then_some(Subject::Command(
+            &cell.command,
+            cell.owner_agent_id.as_deref(),
+            recorded,
+        )),
         ToolCell::Generic(cell) => {
-            if let Some(detail) = detail.filter(|detail| !detail.input.is_null()) {
-                return Some(Subject::Recorded(&detail.tool_name, &detail.input));
+            if let Some((name, input)) = recorded {
+                return Some(Subject::Recorded(name, input));
             }
             let input = words(cell.input_summary.as_deref()?);
             if input.contains('…')
