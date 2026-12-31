@@ -2392,7 +2392,9 @@ Cursors:
 
 - `since_seq` is the per-thread cursor: events with `seq > since_seq` are sent.
   Omitted (and no `Last-Event-ID`), the stream starts from the beginning of the
-  thread's history.
+  thread's history. A reconnect can read only the tail needed for the cursor.
+  It may succeed even if an older record outside that range is malformed.
+  Replaying the full history still reports the malformed record.
 - Every journal frame carries `id: <seq>`, so a browser `EventSource` can
   resume through the `Last-Event-ID` header it sends on reconnect. An explicit
   `since_seq` wins over the header, so a deliberate replay from `0` is never
