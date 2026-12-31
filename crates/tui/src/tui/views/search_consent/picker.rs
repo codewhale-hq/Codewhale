@@ -1073,16 +1073,22 @@ mod tests {
         app.auto_model = false;
         app.offline_mode = false;
         app.onboarding_needs_api_key = false;
-        config
-            .search
-            .get_or_insert_with(Default::default)
-            .third_party = Some(SearchThirdParty::On);
+        let path = home.codewhale_home().join("config.toml");
+        app.config_path = Some(path.clone());
+        std::fs::write(&path, "[search]\nthird_party = 'ask'\n").unwrap();
+        open(&mut app, &config, "").await;
+        let mut pending = app.view_stack.pop().unwrap();
+        let asking = pending.as_any_mut().downcast_mut::<SearchPicker>().unwrap();
+        assert_eq!(asking.third_party, SearchThirdParty::Ask);
+        assert!(asking.fallback(asking.row().unwrap()).is_none());
+        std::fs::write(&path, "[search]\nthird_party = 'on'\n").unwrap();
         open(&mut app, &config, "").await;
         let mut modal = app.view_stack.pop().unwrap();
         let view = modal.as_any_mut().downcast_mut::<SearchPicker>().unwrap();
         let row = view.row().unwrap();
         assert_eq!(row.id, SEARCH_PROVIDER_ANY);
         assert_eq!(row.access, "model");
+        assert_eq!(view.third_party, SearchThirdParty::On);
         assert_eq!(
             row.label,
             format!("Automatic → {}", app.api_provider.provider().display_name())
