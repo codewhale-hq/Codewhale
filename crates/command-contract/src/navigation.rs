@@ -135,6 +135,11 @@ pub fn public_site_locale_segment(tag: &str) -> &'static str {
         "pt-BR" => "pt-BR",
         "ru" => "ru",
         "uk" => "uk",
+        "ca" => "ca",
+        "de" => "de",
+        "fr" => "fr",
+        "hi" => "hi",
+        "id" => "id",
         _ => "en",
     }
 }
