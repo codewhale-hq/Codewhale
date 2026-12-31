@@ -245,15 +245,7 @@ fn guard_search_provider_switch(
         Some(raw) => SearchProvider::parse(raw).context("Invalid search provider")?,
         None => implicit,
     };
-    if current != target
-        && !matches!(
-            target,
-            SearchProvider::Bing
-                | SearchProvider::DuckDuckGo
-                | SearchProvider::BaiduHtml
-                | SearchProvider::Searxng
-        )
-    {
+    if current != target {
         anyhow::bail!(
             "Cannot save a different search provider while [search].api_key belongs to the previous provider. Use a session-only switch or configure the new provider and its key together."
         );
@@ -451,6 +443,82 @@ pub fn persist_table_string_key(
     value: &str,
 ) -> anyhow::Result<PathBuf> {
     persist_table_value_key(config_path, table_name, key, value.into())
+}
+
+pub fn persist_search_selection(
+    config_path: Option<&Path>,
+    provider: Option<crate::config::SearchProvider>,
+) -> anyhow::Result<PathBuf> {
+    persist_search_selection_undoable(config_path, provider).map(|(path, _)| path)
+}
+
+pub fn persist_search_selection_undoable(
+    config_path: Option<&Path>,
+    provider: Option<crate::config::SearchProvider>,
+) -> anyhow::Result<(PathBuf, codewhale_config::ConfigDocumentUndo)> {
+    let path = config_toml_path(config_path)?;
+    let ((), undo) = codewhale_config::mutate_config_document_undoable_with_migration(
+        &path,
+        |doc, _| {
+            migrate_legacy_route_preferences(&path, doc)?;
+            use crate::config::{
+                SearchProvider, search_env_key, search_env_provider, trusted_endpoint,
+            };
+            let search = doc.get("search");
+            let endpoint = search
+                .and_then(|s| s.get("base_url"))
+                .and_then(toml_edit::Item::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            if endpoint.is_some()
+                && !matches!(
+                    provider,
+                    Some(SearchProvider::Searxng | SearchProvider::DuckDuckGo)
+                )
+            {
+                anyhow::bail!("Clear the existing search endpoint before changing providers.");
+            }
+            if (provider == Some(SearchProvider::Searxng) || endpoint.is_some())
+                && !trusted_endpoint(endpoint)
+            {
+                anyhow::bail!("Configure a trusted HTTP(S) search endpoint first.");
+            }
+            if search_env_provider().is_none()
+                && let Some(key) = search_env_key()
+            {
+                let implicit = if crate::config::looks_like_tavily_key(&key) {
+                    SearchProvider::Tavily
+                } else {
+                    SearchProvider::Firecrawl
+                };
+                let previous = search
+                    .and_then(|s| s.get("provider"))
+                    .and_then(toml_edit::Item::as_str)
+                    .and_then(SearchProvider::parse)
+                    .unwrap_or(implicit);
+                if previous != provider.unwrap_or(implicit) {
+                    anyhow::bail!(
+                        "A generic search key in the environment belongs to another provider. Use a session-only switch."
+                    );
+                }
+            }
+            let choice = ["search", "provider"];
+            if let Some(provider) = provider {
+                set_document_value(doc, &choice, provider.as_str())?;
+                if doc
+                    .get("search")
+                    .and_then(|search| search.get("third_party"))
+                    .is_none()
+                {
+                    set_document_value(doc, &["search", "third_party"], "ask")?;
+                }
+            } else {
+                unset_document_value(doc, &choice)?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok((path, undo))
 }
 
 pub fn persist_table_string_key_undoable(

@@ -6541,6 +6541,11 @@ async fn pin_consent_search_provider(
     if normalized == SEARCH_PROVIDER_ANY {
         return Ok(None);
     }
+    if state.config.read().saved_search_provider_is_outranked() {
+        return Err(invalid(
+            "Search provider is controlled by a higher-priority setting.".into(),
+        ));
+    }
     let offered = state.config.read().search_provider_options();
     let Some(provider) = SearchProvider::parse(&normalized)
         .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()))
@@ -6560,11 +6565,9 @@ async fn pin_consent_search_provider(
     let (_, undo) = tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        codewhale_runtime::config_persistence::persist_table_string_key_undoable(
+        codewhale_runtime::config_persistence::persist_search_selection_undoable(
             config_path.as_deref(),
-            "search",
-            "provider",
-            provider.as_str(),
+            Some(provider),
         )
     })
     .await
@@ -13646,6 +13649,8 @@ struct GuiConfigResponse {
     sandbox_mode: String,
     strict_tool_mode: bool,
     memory_enabled: bool,
+    saved_search_provider: Option<String>,
+    search_setup_catalog: Vec<codewhale_runtime::config::SearchSetupEntry>,
     search_provider: String,
     /// How `search_provider` was chosen: `default` / `config` /
     /// `env override` / `tavily key`. Runtime-only — never persisted.
@@ -13661,6 +13666,8 @@ struct GuiConfigResponse {
 /// Request body for `POST /v1/config` (set a single config key).
 #[derive(Debug, Deserialize)]
 struct SetConfigRequest {
+    #[serde(default)]
+    pin: bool,
     key: String,
     #[serde(default, deserialize_with = "present_config_value")]
     value: Option<String>,
@@ -13846,6 +13853,14 @@ async fn get_config(
             .unwrap_or_else(|| "workspace-write".to_string()),
         strict_tool_mode: config.strict_tool_mode.unwrap_or(false),
         memory_enabled: config.memory_enabled(),
+        saved_search_provider: codewhale_runtime::config_persistence::config_toml_path(
+            state.config_path.as_deref(),
+        )
+        .ok()
+        .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok())
+        .and_then(|choice| choice.provider)
+        .map(|provider| provider.as_str().to_string()),
+        search_setup_catalog: config.search_setup_catalog(),
         search_provider: search_provider.provider.as_str().to_string(),
         search_provider_source: search_provider.source.as_str().to_string(),
         search_third_party: search_third_party.value.as_str().to_string(),
@@ -13865,56 +13880,88 @@ async fn get_config(
 }
 
 fn set_search_choice(
+    config: &Config,
     config_path: Option<&std::path::Path>,
     key: &str,
     value: &str,
     persist: bool,
-) -> Result<Option<SetConfigResponse>, ApiError> {
-    use codewhale_runtime::config::{SEARCH_PROVIDER_ANY, SearchThirdParty};
+    pin: bool,
+) -> Result<SetConfigResponse, ApiError> {
+    use codewhale_runtime::config::{
+        SEARCH_PROVIDER_ANY, SearchProvider, SearchProviderSource, SearchThirdParty,
+    };
     use codewhale_runtime::config_persistence;
 
     let normalized = value.trim().to_ascii_lowercase();
-    let unset = match key {
-        "search_third_party" => match SearchThirdParty::parse(&normalized) {
-            Some(SearchThirdParty::Ask) => true,
-            Some(_) => false,
-            None => {
-                return Err(ApiError::bad_request(format!(
-                    "Invalid value '{value}' for search_third_party: expected one of ask, on, off"
-                )));
-            }
-        },
-        "search_provider" if normalized == SEARCH_PROVIDER_ANY => true,
-        _ => return Ok(None),
-    };
-    let leaf = if key == "search_third_party" {
-        "third_party"
-    } else {
-        "provider"
-    };
-    if persist {
-        let written = if unset {
-            config_persistence::persist_unset_table_key(config_path, "search", leaf)
-        } else {
-            config_persistence::persist_table_string_key(config_path, "search", leaf, &normalized)
-        };
-        written
-            .map_err(|error| ApiError::internal(format!("Failed to persist config: {error}")))?;
-    }
-    let message = match (persist, key) {
-        (false, _) => "Config not persisted (add persist: true to save)",
-        (true, "search_third_party") => {
-            "Search preference saved. Profile and managed restrictions still apply."
+    let mut persisted = persist;
+    let mut message = "Config not persisted (add persist: true to save)".to_owned();
+    if key == "search_third_party" {
+        if normalized != "reset" && SearchThirdParty::parse(&normalized).is_none() {
+            return Err(ApiError::bad_request("Expected ask, on, off or reset."));
         }
-        (true, _) => "Config persisted. Call /v1/config/reload to apply.",
-    };
-    Ok(Some(SetConfigResponse {
-        key: key.to_string(),
+        if persist {
+            if normalized == "reset" {
+                config_persistence::persist_unset_table_key(config_path, "search", "third_party")
+            } else {
+                config_persistence::persist_table_string_key(
+                    config_path,
+                    "search",
+                    "third_party",
+                    &normalized,
+                )
+            }
+            .map_err(|error| ApiError::internal(format!("Failed to persist config: {error}")))?;
+            message =
+                "Search preference saved. Profile and managed restrictions still apply.".into();
+        }
+    } else {
+        let provider = if normalized == SEARCH_PROVIDER_ANY {
+            None
+        } else {
+            Some(
+                SearchProvider::parse(&normalized)
+                    .ok_or_else(|| ApiError::bad_request("Unknown search provider."))?,
+            )
+        };
+        let resolution = config.live_search_provider_resolution(config_path);
+        if persist
+            && !pin
+            && provider == Some(resolution.provider)
+            && matches!(
+                resolution.source,
+                SearchProviderSource::Default
+                    | SearchProviderSource::TavilyKey
+                    | SearchProviderSource::EnvOverride
+            )
+        {
+            persisted = false;
+            message = format!(
+                "Config not persisted: '{}' is the resolved {} (source: {}), not a pin. Send pin=true to save explicitly.",
+                normalized,
+                resolution.provider.as_str(),
+                resolution.source.as_str()
+            );
+        } else if persist {
+            if config.saved_search_provider_is_outranked() {
+                return Err(ApiError::bad_request(
+                    "Search provider is controlled by a higher-priority setting.",
+                ));
+            }
+            config_persistence::persist_search_selection(config_path, provider).map_err(
+                |error| {
+                    ApiError::bad_request(format!("Failed to save the search provider: {error}"))
+                },
+            )?;
+            message = "Config persisted. Call /v1/config/reload to apply.".into();
+        }
+    }
+    Ok(SetConfigResponse {
+        key: key.to_owned(),
         value: normalized,
-        message: message.to_string(),
-        persisted: persist,
+        message,
+        persisted,
         requires_reload: persist && key != "search_third_party",
-    }))
+    })
 }
 
 async fn set_config(
@@ -13971,19 +14018,24 @@ async fn set_config(
 
     if matches!(key.as_str(), "search_third_party" | "search_provider") {
         let config_path = state.config_path.clone();
-        let (search_key, search_value) = (key.clone(), value.clone());
+        let config = state.config.read().clone();
         #[cfg(any(test, feature = "test-support"))]
         let env_ticket = codewhale_engine::test_support::env_scope_ticket();
         let chosen = tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
             let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-            set_search_choice(config_path.as_deref(), &search_key, &search_value, persist)
+            set_search_choice(
+                &config,
+                config_path.as_deref(),
+                &key,
+                &value,
+                persist,
+                req.pin,
+            )
         })
         .await
         .map_err(|_| ApiError::internal("search config save task failed"))??;
-        if let Some(response) = chosen {
-            return Ok(Json(response));
-        }
+        return Ok(Json(chosen));
     }
 
     // Reuse the shared validator and locked leaf writer, including the active
@@ -14272,46 +14324,6 @@ async fn set_config(
                     "memory",
                     "enabled",
                     enabled,
-                )
-            }
-            "search_provider" => {
-                let normalized = value.to_lowercase();
-                // GET returns the *resolved* provider. A settings save that
-                // round-trips that value must not turn autodetect (or the
-                // Firecrawl default) into a disk pin — `provider = "firecrawl"`
-                // would flip the source to `config` and permanently block a
-                // later Tavily key. A POST that differs from the resolved
-                // provider is an explicit change and still persists.
-                let resolution = state
-                    .config
-                    .read()
-                    .live_search_provider_resolution(config_path);
-                let posted = codewhale_runtime::config::SearchProvider::parse(&normalized);
-                if posted == Some(resolution.provider)
-                    && matches!(
-                        resolution.source,
-                        codewhale_runtime::config::SearchProviderSource::Default
-                            | codewhale_runtime::config::SearchProviderSource::TavilyKey
-                    )
-                {
-                    return Ok(Json(SetConfigResponse {
-                        key,
-                        value,
-                        message: format!(
-                            "Config not persisted: '{}' is the resolved {} (source: {}), not a pin. Set a different provider, or pin it in config.toml.",
-                            normalized,
-                            resolution.provider.as_str(),
-                            resolution.source.as_str()
-                        ),
-                        persisted: false,
-                        requires_reload: true,
-                    }));
-                }
-                config_persistence::persist_table_string_key(
-                    config_path,
-                    "search",
-                    "provider",
-                    &normalized,
                 )
             }
             "prompt_suggestion" => {

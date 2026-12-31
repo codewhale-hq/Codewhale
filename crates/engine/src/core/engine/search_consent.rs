@@ -41,8 +41,14 @@ impl super::EngineConfig {
 
 impl Engine {
     fn persisted_search_choice(&self) -> Option<PersistedSearchChoice> {
-        let path = self.api_config.loaded_config_path.as_deref()?;
-        match read_persisted_search_choice(path) {
+        let path = codewhale_runtime::config_persistence::config_toml_path(
+            self.api_config.loaded_config_path.as_deref(),
+        )
+        .ok()?;
+        if self.api_config.loaded_config_path.is_none() && !path.exists() {
+            return None;
+        }
+        match read_persisted_search_choice(&path) {
             Ok(choice) => Some(choice),
             Err(error) => {
                 tracing::warn!(target: "search", %error, "could not read [search] from config.toml");
@@ -114,9 +120,28 @@ impl Engine {
         };
         SearchGrant {
             value,
-            saved: saved
-                .and_then(|choice| choice.provider)
-                .map(|provider| self.chosen_search(provider)),
+            saved: saved.and_then(|choice| {
+                if self.api_config.saved_search_provider_is_outranked() {
+                    return None;
+                }
+                if let Some(provider) = choice.provider {
+                    return Some(self.chosen_search(provider));
+                }
+                if self
+                    .api_config
+                    .search
+                    .as_ref()
+                    .is_some_and(|s| s.provider.is_some())
+                {
+                    let mut current = self.api_config.clone();
+                    let provider = current.select_search_provider(None);
+                    return Some(ChosenSearch {
+                        provider,
+                        native_off: current.search_native() == Some(false),
+                    });
+                }
+                None
+            }),
         }
     }
 
@@ -132,9 +157,40 @@ impl Engine {
         self.third_party_search.clone()
     }
 
+    pub(super) fn select_search_provider(
+        &mut self,
+        provider: Option<SearchProvider>,
+        session_only: bool,
+    ) {
+        if self.api_config.saved_search_provider_is_outranked() {
+            return;
+        }
+        let mut current = self.api_config.clone();
+        let effective = current.select_search_provider(provider);
+        self.config.search_provider = effective;
+        self.config.search_native = current.search_native();
+        self.config.search_api_key = current.active_search_key().map(str::to_owned);
+        self.config.search_consent_implied = false;
+        self.config.search_third_party = current.search.as_ref().and_then(|s| s.third_party);
+        self.third_party_search
+            .update_session(|session| session.pinned = None);
+        if session_only {
+            self.third_party_search.pin(
+                ChosenSearch {
+                    provider: effective,
+                    native_off: current.search_native() == Some(false),
+                },
+                true,
+            );
+        } else {
+            self.api_config.search = current.search;
+        }
+        self.session_search();
+    }
+
     pub(super) fn set_search_provider(&mut self, provider: SearchProvider) {
         self.config.pin_search_provider(provider);
-        self.config.search_consent_implied = true;
+        self.config.search_consent_implied = false;
         let saved = self
             .applicable_search_choice()
             .and_then(|choice| choice.provider);
@@ -193,6 +249,9 @@ impl Engine {
                 .as_deref()
                 .filter(|_| active == self.config.search_provider),
         );
+        if self.config.search_base_url.is_some() {
+            options = self.api_config.search_provider_options();
+        }
         if self.search_provider_is_fixed() {
             options.retain(|option| option.id == SEARCH_PROVIDER_ANY);
         }

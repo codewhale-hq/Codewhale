@@ -404,7 +404,12 @@ mod tests {
         assert!(!result.content.contains(KEY));
         let response: Value = serde_json::from_str(&result.content).unwrap();
         assert_eq!(response["receipt"]["backend"], "serpapi");
-        for knob in ["recency", "locale", "domains", "max_results"] {
+        assert_eq!(response["receipt"]["honored"]["recency"], false);
+        assert_eq!(
+            response["receipt"]["degraded"][0]["effective_window"],
+            "month"
+        );
+        for knob in ["locale", "domains", "max_results"] {
             assert_eq!(response["receipt"]["honored"][knob], true, "{knob}");
         }
         assert_eq!(response["count"], 2);
@@ -569,7 +574,7 @@ mod tests {
         let batch = WebRunTool
             .execute(
                 json!({
-                    "search_query":[{"q":"NASA Earth science","max_results":99,"timeout_ms":60000}]
+                    "search_query":[{"q":"NASA Earth science","max_results":10,"timeout_ms":60000}]
                 }),
                 &context,
             )

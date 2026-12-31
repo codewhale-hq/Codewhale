@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const MAX_SEARCH_RESULTS: u8 = 10;
+pub const MAX_SEARCH_RESULTS: u8 = 50;
 
 /// Shared retrieval defaults. `web_search` and `web.run` both derive their
 /// search knobs from these so the surfaces cannot drift apart.
@@ -43,6 +43,9 @@ pub enum BackendId {
     TinyFish,
     #[serde(rename = "serpapi")]
     SerpApi,
+    Exa,
+    #[serde(rename = "exa-api")]
+    ExaApi,
 }
 
 impl BackendId {
@@ -67,6 +70,8 @@ impl BackendId {
             Self::SpecStream => "specstream",
             Self::TinyFish => "tinyfish",
             Self::SerpApi => "serpapi",
+            Self::Exa => "exa",
+            Self::ExaApi => "exa-api",
         }
     }
 }
@@ -214,6 +219,10 @@ pub enum DegradedReason {
         from: BackendId,
         to: BackendId,
     },
+    ApproximateRecency {
+        requested_days: u16,
+        effective_window: String,
+    },
     KnobIgnored {
         knob: QueryKnob,
     },
@@ -257,6 +266,7 @@ impl DegradedReason {
                 from.as_str(),
                 to.as_str()
             ),
+            Self::ApproximateRecency {requested_days,effective_window} => format!("requested {requested_days} days, searched by {effective_window} instead"),
             Self::KnobIgnored { knob } => {
                 format!("{} filter was not enforced by this backend", knob.as_str())
             }
@@ -345,6 +355,10 @@ pub struct SearchReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_detail: Option<String>,
     pub requested: SearchQuery,
+    #[serde(default)]
+    pub retrieved: usize,
+    #[serde(default)]
+    pub shown: usize,
     pub capabilities: QueryCapabilities,
     pub honored: HonoredQueryCapabilities,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -413,7 +427,7 @@ mod tests {
             Some(" en-US ".to_string()),
         );
 
-        assert_eq!(query.max_results, 10);
+        assert_eq!(query.max_results, 50);
         assert_eq!(query.domains, vec!["example.com"]);
         assert_eq!(query.locale.as_deref(), Some("en-US"));
         assert_eq!(query.recency.map(Recency::days), Some(7));
@@ -438,6 +452,8 @@ mod tests {
         let receipt = SearchReceipt {
             backend: BackendId::DuckDuckGo,
             backend_detail: None,
+            retrieved: 0,
+            shown: 0,
             requested: SearchQuery::new(
                 "fresh result".to_string(),
                 5,
@@ -468,6 +484,8 @@ mod tests {
         let receipt = SearchReceipt {
             backend: BackendId::Bing,
             backend_detail: None,
+            retrieved: 0,
+            shown: 0,
             requested: SearchQuery::new("fallback query".to_string(), 5, None, Vec::new(), None),
             capabilities: QueryCapabilities::count_only(),
             honored: HonoredQueryCapabilities {

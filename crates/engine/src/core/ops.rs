@@ -479,6 +479,10 @@ pub enum Op {
     SetSearchProvider {
         provider: codewhale_runtime::config::SearchProvider,
     },
+    SelectSearchProvider {
+        provider: Option<codewhale_runtime::config::SearchProvider>,
+        session_only: bool,
+    },
 
     /// Replace the engine's merged Fleet roster after the setup wizard saves a
     /// project or personal profile. Subsequent turns can use the new role

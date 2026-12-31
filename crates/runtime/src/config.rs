@@ -3705,23 +3705,13 @@ impl Config {
 
     #[must_use]
     pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
-        search_provider_options(self.search_provider(), self.active_search_key())
+        self.ready_search_providers()
     }
 
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
-        let previous = self.search_key_owner();
-        self.search
-            .get_or_insert_with(SearchConfig::default)
-            .provider = Some(provider);
-        let selected = self.search_provider();
-        if self.search_key_owner() != previous
-            && let Some(search) = self.search.as_mut()
-        {
-            search.api_key = None;
-        }
-        selected
+        self.select_search_provider(Some(provider))
     }
 
     /// Return `true` if the `[auto] cost_saving = true` opt-in is set

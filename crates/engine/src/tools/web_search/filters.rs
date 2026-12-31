@@ -2,9 +2,9 @@ use crate::tools::web::contract::{Recency, SearchQuery};
 
 /// The recency and locale knobs an adapter forwards to its backend.
 ///
-/// Recency is rounded *up* to the backend's nearest window (day, week, month,
-/// year), so `recency = 10` days asks for the last month: results are never
-/// cut tighter than requested, but may be older than asked. Locale is a BCP 47
+/// Recency is rounded to the backend's nearest window (day, week, month,
+/// year), so `recency = 10` days asks for the last month: requests beyond a year
+/// are limited to a year. Locale is a BCP 47
 /// style tag (`en`, `en-US`, `de_DE`); each backend takes the part it accepts.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct QueryFilters<'a> {
@@ -26,7 +26,7 @@ impl<'a> QueryFilters<'a> {
         }
     }
 
-    /// `day` / `week` / `month` / `year`, rounded up from the request.
+    /// `day` / `week` / `month` / `year`, rounded from the request.
     pub(super) fn window(self) -> Option<&'a str> {
         if let Some(prepared) = self.prepared {
             return prepared.window.as_deref();
@@ -67,4 +67,27 @@ pub(super) struct PreparedFilters {
     pub(super) window: Option<String>,
     pub(super) language: Option<String>,
     pub(super) region: Option<String>,
+}
+
+pub(super) fn report_approximation(
+    query: &SearchQuery,
+    capabilities: crate::tools::web::contract::QueryCapabilities,
+    raw: &mut super::BackendSearch,
+) -> bool {
+    use crate::tools::web::contract::{CapabilityState, DegradedReason, QueryKnob};
+    if let Some(Recency::Days(days)) = query.recency
+        && !matches!(days, 1 | 7 | 30 | 365)
+        && matches!(capabilities.recency, CapabilityState::Supported)
+        && !raw.degraded.contains(&DegradedReason::KnobIgnored {
+            knob: QueryKnob::Recency,
+        })
+        && let Some(window) = QueryFilters::of(query).window()
+    {
+        raw.degraded.push(DegradedReason::ApproximateRecency {
+            requested_days: days,
+            effective_window: window.to_owned(),
+        });
+        return true;
+    }
+    false
 }

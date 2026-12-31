@@ -73,6 +73,8 @@ pub fn search_probe_target(
         SearchProvider::SearchApi => (SEARCHAPI_ENDPOINT, false),
         SearchProvider::SpecStream => (specstream::ENDPOINT, false),
         SearchProvider::TinyFish => (tinyfish::ENDPOINT, false),
+        SearchProvider::Exa => (super::exa::MCP, false),
+        SearchProvider::ExaApi => (super::exa::API, false),
         SearchProvider::SerpApi => (serpapi::ENDPOINT, false),
     };
 
@@ -117,6 +119,8 @@ pub(super) const fn default_backend_host(backend: BackendId) -> Option<&'static 
         BackendId::SearchApi => Some("www.searchapi.io"),
         BackendId::SpecStream => Some("api.specstream.ai"),
         BackendId::TinyFish => Some("api.search.tinyfish.ai"),
+        BackendId::Exa => Some("mcp.exa.ai"),
+        BackendId::ExaApi => Some("api.exa.ai"),
         BackendId::SerpApi => Some(serpapi::HOST),
     }
 }
