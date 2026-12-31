@@ -65,6 +65,73 @@ fn exec_cell(command: &str, status: ToolStatus) -> HistoryCell {
 }
 
 #[test]
+fn a_separate_command_updates_the_cached_failure_count_without_joining_the_fold() {
+    let mut app = test_app();
+    app.add_message(HistoryCell::User {
+        content: "go".into(),
+    });
+    app.add_message(tool_cell("read_file", ToolStatus::Success));
+    app.add_message(exec_cell("git push origin tide", ToolStatus::Running));
+    let area = Rect::new(0, 0, 80, 24);
+    let draw = |app: &mut App| {
+        let mut buf = Buffer::empty(area);
+        ChatWidget::new(app, area).render(area, &mut buf);
+        buffer_text(&buf, area)
+    };
+    assert!(!draw(&mut app).contains("1 failed"));
+    let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut app.history[2] else {
+        panic!("missing push");
+    };
+    exec.status = ToolStatus::Failed;
+    exec.output = Some("error: remote unavailable".into());
+    app.bump_history_cell(2);
+    let failed = draw(&mut app);
+    assert!(failed.contains("remote unavailable"), "{failed}");
+    assert!(
+        app.turn_work_at(1).unwrap().words().contains("1 failed"),
+        "{failed}"
+    );
+    assert_eq!(app.collapsed_cell_map, [0, 1, 2]);
+
+    app.add_message(exec_cell("git push origin tide", ToolStatus::Success));
+    let retried = draw(&mut app);
+    assert!(
+        !app.turn_work_at(1).unwrap().words().contains("1 failed"),
+        "{retried}"
+    );
+    assert_eq!(app.collapsed_cell_map, [0, 1, 2, 3]);
+}
+
+#[test]
+fn a_short_tool_label_never_overrides_the_recorded_arguments() {
+    use crate::tui::app::ToolDetailRecord;
+    let mut app = test_app();
+    app.add_message(HistoryCell::User {
+        content: "go".into(),
+    });
+    for (index, status) in [(1, ToolStatus::Failed), (2, ToolStatus::Success)] {
+        app.add_message(tool_cell("read_file", status));
+        app.tool_details_by_cell.insert(
+            index,
+            ToolDetailRecord {
+                tool_id: index.to_string(),
+                tool_name: "read_file".into(),
+                input: serde_json::json!({"path": "log.txt", "offset": index}),
+                output: None,
+            },
+        );
+    }
+    let projection = app.turn_fold_projection();
+    assert_eq!(projection.steps, [1]);
+    assert_eq!(projection.turns[0].failed, 1);
+
+    app.tool_details_by_cell.get_mut(&2).unwrap().input["offset"] = serde_json::json!(1);
+    let retried = app.turn_fold_projection();
+    assert!(retried.steps.is_empty());
+    assert_eq!(retried.turns[0].failed, 0);
+}
+
+#[test]
 fn streaming_text_appends_skip_collapse_projection_rebuild_while_tool_and_active_changes_rebuild() {
     let mut app = test_app();
     app.add_message(tool_cell("read_file", ToolStatus::Success));

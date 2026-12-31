@@ -6357,6 +6357,7 @@ impl App {
             superseded_todos,
             durations: &self.turn_work_durations,
             thinking_folds: self.thinking_folds(),
+            details: &self.tool_details_by_cell,
             cell_folds: &self.cell_folds,
         })
     }
