@@ -7125,7 +7125,7 @@ async fn prepare_mounted_session(
         // checkpoint first: the mount below stamps a newer document, and the
         // later attach would then discard the checkpoint as stale. Then
         // capture the complete document and separate local goal.
-    startup_trace::mark("resume_resolved");
+        startup_trace::mark("resume_resolved");
         let _source_lease = manager.reserve_session_for_external_write(&id)?;
         if let Err(err) = manager.promote_interrupted_checkpoint(&id, Some(&selection_workspace)) {
             if err.kind() == std::io::ErrorKind::PermissionDenied
@@ -7158,7 +7158,7 @@ async fn prepare_mounted_session(
             }
             return Err(err.into());
         }
-    startup_trace::mark("resume_checkpoint");
+        startup_trace::mark("resume_checkpoint");
         let saved = manager.load_session_snapshot_bounded(&id, MAX_CANONICAL_HISTORY_BYTES)?;
         // Project grants were captured for this launch before awaiting. The
         // existing restore changes App workspace, so it cannot silently apply
@@ -7172,9 +7172,9 @@ async fn prepare_mounted_session(
             id,
             session_manager::shell_quote_path(&saved.metadata.workspace),
         );
-    startup_trace::mark("resume_snapshot");
+        startup_trace::mark("resume_snapshot");
         let digest = saved_document_digest(&saved)?;
-    startup_trace::mark("resume_digest");
+        startup_trace::mark("resume_digest");
         if let Some(binding) = saved.metadata.runtime_store.as_ref() {
             // Never let open_for_session recover a missing saved store here:
             // an empty replacement cannot prove the original durable history.

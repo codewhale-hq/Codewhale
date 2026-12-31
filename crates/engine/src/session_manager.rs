@@ -4668,6 +4668,13 @@ impl SessionManager {
         self.save_session_inner(session, JournalPrune::Excess, true)
     }
 
+    fn snapshot_bytes(session: &SavedSession) -> io::Result<u64> {
+        let mut counter = codewhale_util::utils::CountingWriter::new();
+        serde_json::to_writer(&mut counter, session)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(counter.count() as u64)
+    }
+
     /// Make a saved document whose file exceeds the full-history transport
     /// bound readable under it. The bound counts what a canonical handoff
     /// carries: compact JSON without the journal-derived `messages` copy
@@ -4675,22 +4682,20 @@ impl SessionManager {
     /// projected into the journal archive sidecar (the same durable step the
     /// autosave prune uses) and, only when the whole projected document is
     /// still over `limit`, ended non-durable unpinned Work Graph operations
-    /// beyond the newest `ENDED_OPERATION_CAP` are dropped too. Then, in
-    /// order: when the whole projected document fits, it is written; when the
-    /// carried form already fits as loaded, nothing is written; when the
-    /// projected carried form fits, the projection is written; otherwise
+    /// beyond the newest `ENDED_OPERATION_CAP` are dropped too. When the
+    /// projected carried form fits, the projection is written. Otherwise
     /// nothing is archived or rewritten and the projected carried size is
     /// returned with whether that projection pruned ended operations. The
     /// active branch and durable or pinned operations are never touched.
     /// Known limits: a file left over `limit` is parsed whole on every bounded
     /// read, and readers that bound the whole document (Runtime API history,
     /// native fork, import merge) can see that write and still refuse.
-    fn compact_oversized_session(&self, id: &str, limit: u64) -> io::Result<Option<(u64, bool)>> {
-        let size = |session: &SavedSession| -> io::Result<u64> {
-            serde_json::to_vec(session)
-                .map(|bytes| bytes.len() as u64)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-        };
+    fn compact_oversized_session(
+        &self,
+        mut session: SavedSession,
+        limit: u64,
+    ) -> io::Result<Option<(u64, bool)>> {
+        let size = Self::snapshot_bytes;
         let project = |session: &SavedSession| -> io::Result<(u64, u64)> {
             let mut projected = session.clone();
             if let Some(journal) = projected.journal.as_mut() {
@@ -4709,9 +4714,7 @@ impl SessionManager {
             projected.make_storage_compatible();
             Ok((size(&projected)?, size(&projected.transport_form())?))
         };
-        let mut session = self.load_session_snapshot_with_limit(id, None, false)?;
         session.capture_publication(SessionWriteOwner::control())?;
-        let loaded = size(&session.transport_form())?;
         let (mut whole, mut carried) = project(&session)?;
         let mut pruned_operations = false;
         let session_id = session.metadata.id.clone();
@@ -4745,9 +4748,6 @@ impl SessionManager {
                     "ended-operation prune refused; keeping the full Work Graph"
                 ),
             }
-        }
-        if whole > limit && loaded <= limit {
-            return Ok(None);
         }
         if whole > limit && carried > limit {
             return Ok(Some((carried, pruned_operations)));
@@ -6994,8 +6994,13 @@ impl SessionManager {
                 if file.metadata()?.len() > limit as u64 {
                     let before = file.metadata()?.len();
                     let mib = |bytes: u64| bytes as f64 / 1_048_576.0;
+                    let snapshot =
+                        self.load_session_snapshot_with_limit(id, None, admission_held)?;
+                    if Self::snapshot_bytes(&snapshot.transport_form())? <= limit as u64 {
+                        return Ok(snapshot);
+                    }
                     let projected = self
-                        .compact_oversized_session(id, limit as u64)
+                        .compact_oversized_session(snapshot, limit as u64)
                         .map_err(|error| {
                             io::Error::new(
                                 error.kind(),
@@ -7054,10 +7059,7 @@ impl SessionManager {
             self.apply_late_usage_to_metadata(&mut session.metadata);
         }
         if let Some(limit) = limit.filter(|_| oversized)
-            && serde_json::to_vec(&session.transport_form())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-                .len()
-                > limit
+            && Self::snapshot_bytes(&session.transport_form())? > limit as u64
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -10455,6 +10457,31 @@ mod journal_bound_tests {
                 .usage_source_fingerprints
                 .contains(&crate::cost_status::usage_source_fingerprint("call-8999"))
         );
+    }
+
+    #[test]
+    fn bounded_read_keeps_off_branch_history_when_transport_already_fits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+        let id = "carried-fit";
+        let session = compacted_session(id, tmp.path(), 3);
+        let path = manager.save_session(&session).unwrap();
+        let complete = manager.load_session_snapshot(id).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let limit = bytes.len().max(
+            serde_json::to_vec(&complete.transport_form())
+                .unwrap()
+                .len(),
+        );
+        bytes.resize(limit + 1, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        let loaded = manager.load_session_snapshot_bounded(id, limit).unwrap();
+        assert!(loaded.write_receipt.is_some());
+        assert_eq!(
+            loaded.journal.unwrap().entries,
+            complete.journal.unwrap().entries
+        );
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[test]

@@ -1340,7 +1340,7 @@ async fn mutate_in_owner(
                 session,
                 expected_document_digest,
             } => {
-                let mut proposed: SavedSession = serde_json::from_value(session.clone())?;
+                let mut proposed: SavedSession = serde::Deserialize::deserialize(session)?;
                 ensure!(
                     serde_json::to_value(&proposed)? == *session,
                     "saved history contains unsupported fields; source retained"
