@@ -10973,7 +10973,7 @@ async fn run_interactive_prepared(
         None
     };
 
-    Box::pin(tui::ui::run_prepared_tui(
+    Box::pin(tui::run_tui(
         config,
         tui::TuiOptions {
             model,
@@ -11002,7 +11002,6 @@ async fn run_interactive_prepared(
         cli.permission_mode,
         launch_external_agent,
         cloud,
-        true,
     ))
     .await
 }

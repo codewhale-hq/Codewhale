@@ -48,7 +48,7 @@ pub(super) fn rows(
                 .cloned(),
         );
         let line = Line::from(spans);
-        if line.width() > area.width.into() {
+        if line.width() > usize::from(area.width) {
             return None;
         }
         lines.push(line);

@@ -1100,33 +1100,6 @@ pub async fn run_tui(
     launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
     launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
 ) -> Result<()> {
-    run_prepared_tui(
-        config,
-        options,
-        plugin_registry,
-        pending_telemetry_notice,
-        launch_conversation_mode,
-        launch_session_role,
-        permission_mode,
-        launch_external_agent,
-        launch_cloud_session,
-        false,
-    )
-    .await
-}
-
-pub(crate) async fn run_prepared_tui(
-    config: &Config,
-    options: TuiOptions,
-    plugin_registry: std::sync::Arc<codewhale_plugins::PluginRegistry>,
-    pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
-    launch_conversation_mode: Option<String>,
-    launch_session_role: Option<codewhale_engine::session_roles::SessionRole>,
-    permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
-    launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
-    launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
-    mounted: bool,
-) -> Result<()> {
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
     let _ = crate::tui::notifications::settings(config);
@@ -1355,16 +1328,13 @@ pub(crate) async fn run_prepared_tui(
     if let Some(ref session_id) = options.resume_session_id
         && let Ok(manager) = SessionManager::default_location()
     {
-        let load_result = crate::launch_resume::attach_launch_session(
-            &manager,
-            session_id,
-            &options.workspace,
-            mounted,
-        );
+        let load_result = manager.attach_session(session_id);
         codewhale_runtime::startup_trace::mark("resume_attached");
         match load_result {
-            Ok(Some((saved, lease))) => match manager.load_session_goal(&saved.metadata.id) {
+            Ok((recovery, lease)) => match manager.load_session_goal(&recovery.session.metadata.id)
+            {
                 Ok(goal) => {
+                    let saved = recovery.session;
                     let saved_id = saved.metadata.id.clone();
                     match apply_loaded_session_with_goal(&mut app, config, saved, goal.as_ref()) {
                         // A store cannot be adopted here: this runs before
@@ -1395,12 +1365,6 @@ pub(crate) async fn run_prepared_tui(
                     );
                 }
             },
-            Ok(None) => {
-                crate::tui::ui::session_state::surface_session_load_failure(
-                    &mut app,
-                    "No sessions found to resume".to_string(),
-                );
-            }
             Err(e) => {
                 crate::tui::ui::session_state::surface_session_load_failure(
                     &mut app,
