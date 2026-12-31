@@ -295,6 +295,7 @@ pub struct ModelPickerView {
 enum ModelSortColumn {
     Model,
     Provider,
+    Maker,
     Context,
 }
 
@@ -1734,46 +1735,32 @@ impl ModelPickerView {
     }
 
     fn cycle_sort(&mut self) {
-        use ModelSortColumn::{Context, Model, Provider};
-        let next = match self.sort {
-            None => Some(ModelSort {
-                column: Model,
-                descending: false,
-            }),
-            Some(ModelSort {
-                column,
-                descending: false,
-            }) => Some(ModelSort {
-                column,
-                descending: true,
-            }),
-            Some(ModelSort {
-                column: Model,
-                descending: true,
-            }) => Some(ModelSort {
-                column: Provider,
-                descending: false,
-            }),
-            Some(ModelSort {
-                column: Provider,
-                descending: true,
-            }) => Some(ModelSort {
-                column: Context,
-                descending: false,
-            }),
-            Some(ModelSort {
-                column: Context,
-                descending: true,
-            }) => None,
+        use ModelSortColumn::{Context, Maker, Model, Provider};
+        if let Some(sort) = self.sort.filter(|sort| !sort.descending) {
+            self.sort_column(sort.column);
+            return;
+        }
+        let next = match self.sort.map(|sort| sort.column) {
+            None => Some(Model),
+            Some(Model) if self.provider_filter.is_none() => Some(Provider),
+            Some(Model | Provider) if self.maker_filter.is_none() => Some(Maker),
+            Some(Model | Provider | Maker) => Some(Context),
+            Some(Context) => None,
         };
-        self.set_sort(next);
+        self.set_sort(next.map(|column| ModelSort {
+            column,
+            descending: false,
+        }));
     }
 
     fn effective_view(&self) -> ModelListView {
         if self.view == ModelListView::Configured
-            && self
-                .sort
-                .is_some_and(|sort| sort.column == ModelSortColumn::Provider)
+            && self.sort.is_some_and(|sort| {
+                matches!(
+                    sort.column,
+                    ModelSortColumn::Provider | ModelSortColumn::Maker
+                )
+            })
         {
             ModelListView::Catalog
         } else {
@@ -3261,6 +3248,9 @@ fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow], sort: Mode
                     row_provider_identity(row)
                         .unwrap_or_default()
                         .to_ascii_lowercase(),
+                    row_maker(row)
+                        .filter(|_| sort.column == ModelSortColumn::Maker)
+                        .map(|maker| maker.name.to_ascii_lowercase()),
                 ),
             )
         })
@@ -3271,6 +3261,7 @@ fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow], sort: Mode
         let order = match sort.column {
             ModelSortColumn::Model => keys[left].0.cmp(&keys[right].0),
             ModelSortColumn::Provider => keys[left].1.cmp(&keys[right].1),
+            ModelSortColumn::Maker => keys[left].2.cmp(&keys[right].2),
             ModelSortColumn::Context => a.metadata.context_window.cmp(&b.metadata.context_window),
         };
         let order = if sort.descending {
@@ -3283,15 +3274,14 @@ fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow], sort: Mode
         a.provider
             .is_some()
             .cmp(&b.provider.is_some())
-            .then_with(|| {
-                if sort.column == ModelSortColumn::Context {
-                    a.metadata
-                        .context_window
-                        .is_none()
-                        .cmp(&b.metadata.context_window.is_none())
-                } else {
-                    std::cmp::Ordering::Equal
-                }
+            .then_with(|| match sort.column {
+                ModelSortColumn::Context => a
+                    .metadata
+                    .context_window
+                    .is_none()
+                    .cmp(&b.metadata.context_window.is_none()),
+                ModelSortColumn::Maker => keys[left].2.is_none().cmp(&keys[right].2.is_none()),
+                _ => std::cmp::Ordering::Equal,
             })
             .then(order)
             .then_with(|| keys[left].cmp(&keys[right]))
@@ -6095,6 +6085,7 @@ mod tests {
         for column in [
             ModelSortColumn::Model,
             ModelSortColumn::Provider,
+            ModelSortColumn::Maker,
             ModelSortColumn::Context,
         ] {
             for descending in [false, true] {

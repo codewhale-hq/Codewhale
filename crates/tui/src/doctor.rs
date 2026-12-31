@@ -19,21 +19,27 @@ pub(crate) mod secrets;
 pub(crate) mod setup_state;
 
 #[cfg(test)]
-mod detail_tests;
+#[path = "doctor/detail_tests.rs"]
+mod doctor_detail_tests;
 #[cfg(test)]
-mod endpoint_tests;
+#[path = "doctor/endpoint_tests.rs"]
+mod doctor_endpoint_tests;
 #[cfg(test)]
-mod legacy_state_tests;
+#[path = "doctor/legacy_state_tests.rs"]
+mod doctor_legacy_state_tests;
 #[cfg(test)]
-mod live_probe_tests;
+#[path = "doctor/live_probe_tests.rs"]
+mod doctor_live_probe_tests;
+#[cfg(test)]
+#[path = "doctor/setup_state_tests.rs"]
+mod doctor_setup_state_tests;
+#[cfg(test)]
+#[path = "doctor/verdict_tests.rs"]
+mod doctor_verdict_tests;
 #[cfg(test)]
 mod mcp_tests;
 #[cfg(test)]
 mod secret_scan_tests;
-#[cfg(test)]
-mod setup_state_tests;
-#[cfg(test)]
-mod verdict_tests;
 
 /// Canonical user-scoped paths reported by both human and JSON doctor output.
 ///
@@ -1325,7 +1331,7 @@ pub(crate) fn doctor_live_probe_failure(
             format!(
                 "The account model listing refused the key ({}). Check `codewhale auth status`, {}, or config.toml",
                 listing.label(),
-                crate::doctor_provider_key_place(provider)
+                report::doctor_provider_key_place(provider)
             )
         } else {
             format!(
@@ -1353,7 +1359,7 @@ pub(crate) fn doctor_live_probe_failure(
     let reasons = if names_status("401") || error_msg.contains("Unauthorized") {
         vec![format!(
             "Invalid API key. Check `codewhale auth status`, {}, or config.toml",
-            crate::doctor_provider_key_place(provider)
+            report::doctor_provider_key_place(provider)
         )]
     } else if names_status("403") || error_msg.contains("Forbidden") {
         vec![format!(
@@ -1361,7 +1367,7 @@ pub(crate) fn doctor_live_probe_failure(
             provider.provider().display_name()
         )]
     } else if timed_out || error_msg.contains("timeout") || error_msg.contains("Timeout") {
-        crate::doctor_timeout_recovery_lines(config)
+        endpoint::doctor_timeout_recovery_lines(config)
     } else if error_msg.contains("dns") || error_msg.contains("resolve") {
         vec!["DNS resolution failed. Check your network connection".to_string()]
     } else if error_msg.contains("connect") {

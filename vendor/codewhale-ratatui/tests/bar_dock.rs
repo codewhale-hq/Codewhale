@@ -61,54 +61,123 @@ fn bottom_bar_tabs_start_without_brand_offset() {
 #[test]
 fn disconnected_dock_uses_the_space_between_tabs_and_chevron() {
     let theme = dark_sea_theme();
-    let tabs = vec![BarTab::new("one", "New session"); 6];
-    let facts = [
+    for (count, label) in [
+        (6, "not connected"),
+        (6, "deepseek-v4-flash"),
+        (11, "deepseek-v4-flash"),
+    ] {
+        let tabs = vec![BarTab::new("one", "New session"); count];
+        let facts = [
+            BarFact::panel(WorkbarPanel::Tasks, ""),
+            BarFact::panel(WorkbarPanel::Fleet, ""),
+            BarFact::panel(WorkbarPanel::Terminal, ""),
+            BarFact::panel(WorkbarPanel::Files, ""),
+            BarFact::panel(WorkbarPanel::Context, ""),
+            BarFact::panel(WorkbarPanel::Git, ""),
+            BarFact::panel(WorkbarPanel::Cost, ""),
+            BarFact::new("model", "Model", label)
+                .logo(Logo::new("deepseek", "DeepSeek"))
+                .strong()
+                .keep(9),
+        ];
+        for width in [40, 59, 60, 61, 79, 80, 120] {
+            let frame = Rect::new(4, 2, width, 24);
+            let bar = Bar::new(&tabs, &facts).selected(Some(0));
+            let mut buf = Buffer::empty(frame);
+            bar.paint(frame, &mut buf, &theme);
+            let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+            assert_eq!(text.matches(label).count(), 1, "{width}, {count}, {text}");
+            let hits = bar.hitboxes(frame, &theme);
+            let check = |target| {
+                let mut found = hits.iter().filter(|h| h.target == target);
+                let area = found
+                    .next()
+                    .unwrap_or_else(|| panic!("{width}: {target:?}"))
+                    .area;
+                assert!(found.next().is_none(), "{width}: duplicate {target:?}");
+                for x in area.x..area.right() {
+                    assert_eq!(
+                        bar.target_at(frame, (x, area.y).into(), &theme),
+                        Some(target)
+                    );
+                }
+            };
+            check(BarTarget::Tab(0));
+            check(BarTarget::MoreTabs);
+            check(BarTarget::Chevron);
+            check(BarTarget::Fact(7));
+            check(BarTarget::NewTab);
+            if width >= 60 {
+                for i in 0..7 {
+                    check(BarTarget::Fact(i));
+                }
+            }
+            if width == 120 {
+                assert_eq!(text.matches("codewhale").count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn localized_open_panel_retains_the_reading_and_every_target_at_eighty_columns() {
+    let theme = dark_sea_theme();
+    let tabs = [BarTab::new("one", "Session")];
+    let model = "deepseek/deepseek-v4.1-flash";
+    let mut facts = [
         BarFact::panel(WorkbarPanel::Tasks, ""),
-        BarFact::panel(WorkbarPanel::Fleet, ""),
-        BarFact::panel(WorkbarPanel::Terminal, ""),
+        BarFact::panel(WorkbarPanel::Fleet, "12"),
+        BarFact::panel(WorkbarPanel::Terminal, "12"),
         BarFact::panel(WorkbarPanel::Files, ""),
-        BarFact::panel(WorkbarPanel::Context, ""),
+        BarFact::panel(WorkbarPanel::Context, "100%"),
         BarFact::panel(WorkbarPanel::Git, ""),
         BarFact::panel(WorkbarPanel::Cost, ""),
-        BarFact::new("model", "Model", "not connected")
-            .logo(Logo::new("deepseek", "DeepSeek"))
+        BarFact::panel(WorkbarPanel::Jobs, "1"),
+        BarFact::panel(WorkbarPanel::Notes, "").rare(false),
+        BarFact::new("model", "Model", model)
+            .logo(Logo::new("openrouter", "OpenRouter"))
             .strong()
             .keep(9),
     ];
-    for width in [40, 80, 120] {
-        let frame = Rect::new(4, 2, width, 24);
-        let bar = Bar::new(&tabs, &facts).selected(Some(0));
-        let mut buf = Buffer::empty(frame);
-        bar.paint(frame, &mut buf, &theme);
-        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
-        assert_eq!(text.matches("not connected").count(), 1, "{width}");
-        let hits = bar.hitboxes(frame, &theme);
-        let check = |target| {
-            let mut found = hits.iter().filter(|h| h.target == target);
-            let area = found
-                .next()
-                .unwrap_or_else(|| panic!("{width}: {target:?}"))
-                .area;
-            assert!(found.next().is_none(), "{width}: duplicate {target:?}");
-            for x in area.x..area.right() {
-                assert_eq!(
-                    bar.target_at(frame, (x, area.y).into(), &theme),
-                    Some(target)
-                );
+    facts[4].name = "コンテキスト".into();
+    facts[2].name = "Trình dòng lệnh".into();
+    for (open, reading, label) in [(4, "100%", "コ"), (2, "12", "Tr")] {
+        for place in [WorkbarPlacement::Top, WorkbarPlacement::Bottom] {
+            let frame = Rect::new(4, 2, 80, 24);
+            let bar = Bar::new(&tabs, &facts)
+                .place(place)
+                .size(BarSize::Open)
+                .selected(Some(0))
+                .open_fact(Some(open))
+                .whale(Picture::Kitty(42))
+                .show(LogoShow::Pictures);
+            let mut buf = Buffer::empty(frame);
+            bar.paint(frame, &mut buf, &theme);
+            let hits = bar.hitboxes(frame, &theme);
+            for target in [BarTarget::Tab(0), BarTarget::Chevron]
+                .into_iter()
+                .chain((0..facts.len()).map(BarTarget::Fact))
+            {
+                let area = hits
+                    .iter()
+                    .find(|h| h.target == target)
+                    .unwrap_or_else(|| panic!("{target:?} missing for {place:?} and {open}"))
+                    .area;
+                for x in area.x..area.right() {
+                    assert_eq!(
+                        bar.target_at(frame, (x, area.y).into(), &theme),
+                        Some(target)
+                    );
+                }
+                let text: String = (area.x..area.right())
+                    .map(|x| buf[(x, area.y)].symbol())
+                    .collect();
+                if target == BarTarget::Fact(open) {
+                    assert!(text.contains(label) && text.contains(reading), "{text}");
+                } else if target == BarTarget::Fact(9) {
+                    assert!(text.contains("dee") && text.contains('…'), "{text}");
+                }
             }
-        };
-        check(BarTarget::Tab(0));
-        check(BarTarget::MoreTabs);
-        check(BarTarget::Chevron);
-        check(BarTarget::Fact(7));
-        if width >= 80 {
-            check(BarTarget::NewTab);
-            for i in 0..7 {
-                check(BarTarget::Fact(i));
-            }
-        }
-        if width == 120 {
-            assert_eq!(text.matches("codewhale").count(), 1);
         }
     }
 }
@@ -172,7 +241,8 @@ fn three_stage_shedding_drops_plain_then_sheds_text_then_drops_icons() {
     );
 
     // Very narrow: stage 3 drops low-keep icons, open fact & strong model survive longest.
-    let tight = widths(60);
+    assert_eq!(widths(60).len(), mid.len());
+    let tight = widths(56);
     assert!(
         tight.len() < mid.len(),
         "stage 3 drops icons when strip is very narrow"

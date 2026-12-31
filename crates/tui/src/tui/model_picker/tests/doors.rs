@@ -188,6 +188,7 @@ fn visible_headers_sort_their_painted_columns() {
     for column in [
         ModelSortColumn::Model,
         ModelSortColumn::Provider,
+        ModelSortColumn::Maker,
         ModelSortColumn::Context,
     ] {
         let mut picker = model_with_doors();

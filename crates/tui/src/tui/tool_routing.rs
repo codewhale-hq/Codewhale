@@ -625,6 +625,13 @@ fn store_tool_detail_output(
     }
 }
 
+fn release_completed_tool_output(app: &mut App, cell_index: usize) {
+    if cell_index < app.history.len().saturating_sub(App::COMMAND_OUTPUT_WINDOW) {
+        app.release_command_output(cell_index);
+    }
+    release_oldest_tool_detail_outputs(app);
+}
+
 /// Hold the retained-output total under [`TOOL_DETAIL_TOTAL_BUDGET_BYTES`] by
 /// dropping the oldest cells' outputs. The records themselves stay, so the
 /// inspector still lists the call and its input.
@@ -905,6 +912,18 @@ fn fire_tool_completion_hooks(
     }
 }
 
+fn flushed_exploration(app: &App, id: &str) -> Option<(usize, usize)> {
+    let &index = app.tool_cells.get(id)?;
+    let HistoryCell::Tool(ToolCell::Exploring(cell)) = app.history.get(index)? else {
+        return None;
+    };
+    let [entry] = cell.entries.as_slice() else {
+        return None;
+    };
+    (entry.status.is_active() && app.tool_details_by_cell.get(&index)?.tool_id == id)
+        .then_some((index, 0))
+}
+
 pub(super) fn handle_tool_call_complete(
     app: &mut App,
     id: &str,
@@ -984,7 +1003,11 @@ pub(super) fn handle_tool_call_complete(
 
     // Exploring entries land in the per-tool map regardless of whether they
     // live in the active cell or in finalized history; the path is the same.
-    if let Some((cell_index, entry_index)) = app.exploring_entries.remove(id) {
+    if let Some((cell_index, entry_index)) = app
+        .exploring_entries
+        .remove(id)
+        .or_else(|| flushed_exploration(app, id))
+    {
         app.tool_cells.remove(id);
         store_tool_detail_output(app, id, cell_index, result);
         if let Some(HistoryCell::Tool(ToolCell::Exploring(cell))) =
@@ -1013,7 +1036,7 @@ pub(super) fn handle_tool_call_complete(
         }
         refresh_active_tool_completion_timestamp(app, cell_index);
         if cell_index < app.history.len() {
-            release_oldest_tool_detail_outputs(app);
+            release_completed_tool_output(app, cell_index);
         }
         return;
     }
@@ -1280,10 +1303,7 @@ pub(super) fn handle_tool_call_complete(
         }
         refresh_active_tool_completion_timestamp(app, cell_index);
     } else {
-        if cell_index < app.history.len().saturating_sub(App::COMMAND_OUTPUT_WINDOW) {
-            app.release_command_output(cell_index);
-        }
-        release_oldest_tool_detail_outputs(app);
+        release_completed_tool_output(app, cell_index);
     }
 
     if refreshes_workspace_context_on_completion(&semantic_name) && status != ToolStatus::Running {
@@ -3369,6 +3389,48 @@ mod tests {
         let bounded = super::bounded_tool_detail_output(&wide);
         assert!(bounded.starts_with('宽'));
         assert!(bounded.contains("excerpt"));
+    }
+
+    #[test]
+    fn a_read_finishing_after_a_flush_updates_its_own_row_and_respects_retention() {
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options(std::env::temp_dir()),
+        );
+        let first = app.history.len();
+        for id in ["old", "failure", "interrupted"] {
+            handle_tool_call_started(&mut app, id, "read_file", &json!({"path":id}));
+            if id == "interrupted" {
+                app.finalize_active_cell_as_interrupted();
+            } else {
+                app.flush_active_cell();
+            }
+        }
+        app.extend_history((0..App::COMMAND_OUTPUT_WINDOW).map(|_| HistoryCell::User {
+            content: "next".into(),
+        }));
+        handle_tool_call_started(&mut app, "new", "read_file", &json!({"path":"new"}));
+        for (id, result) in [
+            ("failure", ToolResult::error("missing file")),
+            ("old", ToolResult::success("contents")),
+            ("interrupted", ToolResult::success("late")),
+        ] {
+            handle_tool_call_complete(&mut app, id, "read_file", &Ok(result));
+        }
+        for (offset, expected) in [ToolStatus::Success, ToolStatus::Failed, ToolStatus::Stopped]
+            .into_iter()
+            .enumerate()
+        {
+            let HistoryCell::Tool(ToolCell::Exploring(cell)) = &app.history[first + offset] else {
+                panic!("expected the original file read");
+            };
+            assert_eq!(cell.status(), expected);
+        }
+        assert!(app.tool_details_by_cell[&first].output.is_none());
+        assert_eq!(
+            app.tool_details_by_cell[&(first + 1)].output.as_deref(),
+            Some("missing file")
+        );
+        assert!(app.active_tool_details["new"].output.is_none());
     }
 
     #[test]

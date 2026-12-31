@@ -214,7 +214,7 @@ impl<'a> BarFact<'a> {
         self.value_width() == 0
     }
 
-    fn strip_width(&self, compact: bool, open: bool) -> usize {
+    fn strip_width(&self, open: bool) -> usize {
         let vw = self.value_width();
         if open {
             let nw = text::width(&text::display_safe(&self.name));
@@ -223,7 +223,7 @@ impl<'a> BarFact<'a> {
             // `▐ ` + [mark + ` `] + name + [` ` + value] + ` ▌`
             4 + mark + nw + val
         } else if self.has_mark() {
-            if compact || vw == 0 { 2 } else { 3 + vw }
+            if vw == 0 { 2 } else { 3 + vw }
         } else {
             vw
         }
@@ -819,88 +819,115 @@ impl<'a> Bar<'a> {
     }
 
     /// The facts that fit in `room` cells using three-stage shedding:
-    /// 1. drop plain text facts by lowest `keep`;
-    /// 2. shed text from non-open, non-strong icon/logo facts (leaving 2-cell icon);
+    /// 1. drop plain, non-strong text facts by lowest `keep`;
+    /// 2. shed quiet readings, then shorten strong and open labels to retain controls;
     /// 3. drop remaining facts by lowest `keep` (keeping the open fact longest).
-    fn fitted(&self, room: usize) -> Vec<FittedFact> {
-        let gap: usize = if self.has_dock_marks() { 2 } else { 3 };
-        let mut items: Vec<(usize, bool)> = (0..self.facts.len())
-            .filter(|&i| self.fact_visible(i))
-            .map(|i| (i, false))
-            .collect();
-        let total_width = |items: &[(usize, bool)]| -> usize {
-            items
-                .iter()
-                .map(|&(i, compact)| self.facts[i].strip_width(compact, self.open_fact == Some(i)))
-                .sum::<usize>()
-                + gap * items.len().saturating_sub(1)
+    fn fitted(&self, room: usize, compact_strip: bool) -> Vec<FittedFact> {
+        let gap: usize = if compact_strip {
+            1
+        } else if self.has_dock_marks() {
+            2
+        } else {
+            3
         };
-
-        // Stage 1: drop plain facts (no icon/logo) first, lowest `keep` first.
-        while total_width(&items) > room {
-            let least = items
-                .iter()
-                .enumerate()
-                .filter(|(_, (i, _))| !self.facts[*i].has_mark() && self.open_fact != Some(*i))
-                .min_by_key(|(_, (i, _))| self.facts[*i].keep)
-                .map(|(at, _)| at);
-            if let Some(at) = least {
-                items.remove(at);
-            } else {
-                break;
-            }
-        }
-
-        // Stage 2: shed text from non-open, non-strong icon/logo facts.
-        while total_width(&items) > room {
-            let least = items
-                .iter()
-                .enumerate()
-                .filter(|(_, (i, compact))| {
-                    !*compact
-                        && self.facts[*i].has_mark()
-                        && !self.facts[*i].strong
-                        && self.open_fact != Some(*i)
-                        && !self.facts[*i].is_empty_value()
-                })
-                .min_by_key(|(_, (i, _))| self.facts[*i].keep)
-                .map(|(at, _)| at);
-            if let Some(at) = least {
-                items[at].1 = true;
-            } else {
-                break;
-            }
-        }
-
-        // Stage 3: drop remaining facts by lowest `keep` (open fact dropped last).
-        while !items.is_empty() && total_width(&items) > room {
-            let least = items
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (i, _))| (self.open_fact == Some(*i), self.facts[*i].keep))
-                .map(|(at, _)| at);
-            if let Some(at) = least {
-                items.remove(at);
-            }
-        }
-
-        let mut x = 0;
-        items
-            .into_iter()
-            .map(|(index, compact)| {
+        let mut items: Vec<_> = (0..self.facts.len())
+            .filter(|&i| self.fact_visible(i))
+            .map(|index| {
                 let open = self.open_fact == Some(index);
-                let width = self.facts[index].strip_width(compact, open);
-                let start = x;
-                x += width + gap;
                 FittedFact {
                     index,
-                    start,
-                    width,
-                    compact,
+                    start: 0,
+                    width: self.facts[index].strip_width(open),
+                    compact: false,
                     open,
                 }
             })
-            .collect()
+            .collect();
+        let total_width = |items: &[FittedFact]| {
+            items.iter().map(|item| item.width).sum::<usize>() + gap * items.len().saturating_sub(1)
+        };
+
+        while total_width(&items) > room {
+            let least = items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    let fact = &self.facts[item.index];
+                    !fact.has_mark() && !fact.strong && !item.open
+                })
+                .min_by_key(|(_, item)| self.facts[item.index].keep);
+            let Some((at, _)) = least else { break };
+            items.remove(at);
+        }
+
+        while total_width(&items) > room {
+            let least = items
+                .iter_mut()
+                .filter(|item| {
+                    let fact = &self.facts[item.index];
+                    item.width > 2 && fact.has_mark() && !fact.strong && !item.open
+                })
+                .min_by_key(|item| self.facts[item.index].keep);
+            let Some(item) = least else { break };
+            item.compact = true;
+            item.width = 2;
+        }
+
+        let mut excess = total_width(&items).saturating_sub(room);
+        if excess > 0 && !compact_strip {
+            let shrinkable = |item: &FittedFact| {
+                let fact = &self.facts[item.index];
+                if !item.open && !fact.strong {
+                    return 0;
+                }
+                let mark = if fact.has_mark() { 3 } else { 0 };
+                let fixed = if item.open {
+                    let value = fact.value_width();
+                    4 + value + usize::from(value > 0)
+                } else {
+                    0
+                };
+                item.width.saturating_sub(mark + fixed + 4)
+            };
+            if items.iter().map(shrinkable).sum::<usize>() >= excess {
+                while excess > 0 {
+                    let Some(item) = items
+                        .iter_mut()
+                        .filter(|item| shrinkable(item) > 0)
+                        .min_by_key(|item| (item.open, self.facts[item.index].keep))
+                    else {
+                        break;
+                    };
+                    let cut = excess.min(shrinkable(item));
+                    item.width -= cut;
+                    excess -= cut;
+                }
+            }
+        }
+
+        if compact_strip {
+            for item in &mut items {
+                if self.facts[item.index].strong && room >= 7 {
+                    item.width = item.width.min(room);
+                }
+            }
+        }
+
+        while total_width(&items) > room {
+            let least = items.iter().enumerate().min_by_key(|(_, item)| {
+                let fact = &self.facts[item.index];
+                (item.open, fact.strong, fact.has_mark(), fact.keep)
+            });
+            let Some((at, _)) = least else { break };
+            items.remove(at);
+        }
+
+        let mut x = 0;
+        for item in &mut items {
+            item.start = x;
+            x += item.width + gap;
+        }
+        items
     }
 
     fn plan(&self, layout: &BarLayout, theme: Option<&Theme>) -> Plan {
@@ -922,11 +949,18 @@ impl<'a> Bar<'a> {
             ..line
         };
         let mut plan = Plan::default();
+        let compact_strip = line.width < 80 && self.open_fact.is_none() && self.keys.is_none();
+        let overflow = if compact_strip {
+            self.overflow_width()
+        } else {
+            0
+        };
         let start = if layout.place == WorkbarPlacement::Top && layout.brand.width > 0 {
             layout.brand.right() + 2
         } else {
-            line.x + 3
+            line.x + 3u16.saturating_sub(overflow)
         };
+        let tab_gap = if compact_strip { 1 } else { 2 };
         let mut end = line.right().saturating_sub(1);
         if self.keys.is_some() {
             let width = self
@@ -947,9 +981,9 @@ impl<'a> Bar<'a> {
             // space back to the tab labels once the facts have been fitted.
             let mut room = end.saturating_sub(start);
             if !self.tabs.is_empty() {
-                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + 2);
+                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + tab_gap + overflow);
             }
-            let facts = self.fitted(usize::from(room));
+            let facts = self.fitted(usize::from(room), compact_strip);
             let wide = facts.last().map_or(0, |f| f.start + f.width);
             end -= wide as u16;
             for item in facts {
@@ -961,8 +995,16 @@ impl<'a> Bar<'a> {
                 });
             }
         }
-        self.plan_tabs(&mut plan, start, end.saturating_sub(2), at);
+        self.plan_tabs(&mut plan, start, end.saturating_sub(tab_gap), at);
         plan
+    }
+
+    fn overflow_width(&self) -> u16 {
+        if self.selected.is_some_and(|i| i < self.tabs.len()) && self.tabs.len() > 1 {
+            (self.tabs.len() - 1).ilog10() as u16 + 2
+        } else {
+            0
+        }
     }
 
     /// The open tab keeps its name longest; the others share what is left.
@@ -978,6 +1020,11 @@ impl<'a> Bar<'a> {
         };
         let mut left = room - Self::TAB_CONTROLS;
         let current = self.selected.filter(|i| *i < self.tabs.len());
+        if left < Self::TAB_MIN + 17 {
+            left = left
+                .saturating_sub(self.overflow_width())
+                .max(Self::TAB_MIN);
+        }
         let mine = current.map_or(0, |i| {
             full(&self.tabs[i]).min(left.saturating_sub(4).clamp(18.min(left), 40))
         });
@@ -1536,7 +1583,8 @@ impl<'a> Bar<'a> {
             }
             if x < limit {
                 let name = text::display_safe(&fact.name);
-                let room = usize::from(limit - x);
+                let value = fact.value_width();
+                let room = usize::from(limit - x).saturating_sub(value + usize::from(value > 0));
                 let shown = text::truncate(&name, room, theme.ascii());
                 let bold = theme.fg(Role::Foreground).add_modifier(Modifier::BOLD);
                 buf.set_string(x, area.y, &shown, bold);
@@ -1557,7 +1605,7 @@ impl<'a> Bar<'a> {
         }
         if !planned.compact && x < area.right() && !fact.is_empty_value() {
             let rest = Rect::new(x, area.y, area.right() - x, 1);
-            Line::from(fact.spans(theme)).render(rest, buf);
+            fact.short(usize::from(rest.width), theme).render(rest, buf);
         }
         self.touch(BarTarget::Fact(i), area, buf, theme);
     }

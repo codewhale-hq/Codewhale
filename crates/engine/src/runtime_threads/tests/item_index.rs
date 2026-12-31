@@ -135,6 +135,8 @@ fn turn_index_is_cached_and_reused_by_the_next_process() {
     );
 
     // A turn saved after the index is built joins it without a directory read.
+    let cache = store.turn_index_path().expect("cache path");
+    let original = std::fs::read(&cache).expect("read original index");
     let mut late = sample_turn("thr_0", "trn_late", RuntimeTurnStatus::Completed);
     late.created_at = Utc::now() + chrono::Duration::seconds(10);
     store.save_turn(&late).expect("save late turn");
@@ -154,6 +156,29 @@ fn turn_index_is_cached_and_reused_by_the_next_process() {
             .turn_dir_files_read
             .load(std::sync::atomic::Ordering::SeqCst),
         0
+    );
+    assert_eq!(
+        std::fs::read(&cache).expect("read retained index"),
+        original
+    );
+    store.cache_turn_index().expect("cache late turn");
+    drop(store);
+
+    let reopened = RuntimeThreadStore::open(dir.clone()).expect("reopen after late turn");
+    assert_eq!(
+        reopened.turn_ids_for_thread("thr_1").expect("other thread"),
+        ["trn_1", "trn_3"]
+    );
+    assert_eq!(
+        reopened
+            .turn_dir_files_read
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "opening the other thread must not reread the late turn"
+    );
+    assert_eq!(
+        reopened.turn_ids_for_thread("thr_0").expect("late turn"),
+        ids
     );
     let _ = std::fs::remove_dir_all(dir);
 }

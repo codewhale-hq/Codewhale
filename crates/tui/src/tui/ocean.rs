@@ -142,9 +142,12 @@ pub(crate) fn finish(
             let mut spaces = Vec::new();
             let width = usize::from(buf.area.width).max(1);
             for (y, row) in buf.content.chunks(width).enumerate() {
-                let has_ink = |c: &ratatui::buffer::Cell| !c.symbol().trim().is_empty();
-                if let (Some(first), Some(last)) =
-                    (row.iter().position(has_ink), row.iter().rposition(has_ink))
+                let has_ink = |c: &ratatui::buffer::Cell| {
+                    let symbol = c.symbol();
+                    symbol != " " && !symbol.trim().is_empty()
+                };
+                if let Some(first) = row.iter().position(has_ink)
+                    && let Some(last) = row.iter().rposition(has_ink)
                 {
                     spaces.extend(
                         (first..last)

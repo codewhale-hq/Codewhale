@@ -2,4 +2,4 @@
 section: Changed
 issues: #7907
 ---
-The launch card no longer blocks the first frame on the saved-session scan, host display refresh query, or `exec` prompt input: recent sessions load in the background with a loading row and never replace a newer list or move the selection, the display refresh probe reads in the background while callers use the default until it lands, and `exec` overlaps read-only configuration preparation with its piped-input wait while keeping prompt errors and side effects after the prompt is known.
+The launch card loads recent sessions and checks the display refresh rate in the background. Starter tasks wait for the session count, so they don’t briefly appear for returning users or replace a highlighted New Session action. `exec` reads configuration while waiting for piped input and waits for the prompt before making changes.

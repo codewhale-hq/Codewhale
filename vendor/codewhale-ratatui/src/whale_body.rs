@@ -246,6 +246,9 @@ impl Body {
         for j in 1..SIDE {
             for i in 1..SIDE - 1 {
                 let n = j * SIDE + i;
+                if self.part[n] == Part::Water {
+                    continue;
+                }
                 near(n, n - 1, PITCH);
                 near(n, n - SIDE, PITCH);
                 near(n, n - SIDE - 1, CORNER);
@@ -255,6 +258,9 @@ impl Body {
         for j in (0..SIDE - 1).rev() {
             for i in (1..SIDE - 1).rev() {
                 let n = j * SIDE + i;
+                if self.part[n] == Part::Water {
+                    continue;
+                }
                 near(n, n + 1, PITCH);
                 near(n, n + SIDE, PITCH);
                 near(n, n + SIDE + 1, CORNER);

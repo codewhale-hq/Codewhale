@@ -587,3 +587,72 @@ fn summary_notice_and_doctor_line_name_what_changed() {
     };
     assert_eq!(dry.notice(), None, "a dry run changed nothing");
 }
+
+#[tokio::test]
+async fn recovered_messages_can_protect_old_artifacts_on_the_next_pass() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    fx.store_with_thread("worker-anchor").await;
+    for id in ["rebuild", "unused-attachment"] {
+        fs::create_dir_all(fx.dir().join(id).join("artifacts")).unwrap();
+    }
+    let first = fx.run();
+    assert_eq!(first.sessions_recovered, 1, "{first:?}");
+    assert_eq!(first.artifact_dirs_set_aside, 0);
+    let second = fx.run();
+    assert_eq!(second.artifact_dirs_set_aside, 1, "{second:?}");
+    assert!(fx.dir().join("rebuild/artifacts").exists());
+    assert!(!fx.dir().join("unused-attachment").exists());
+}
+
+#[test]
+fn checkpoint_references_keep_overlapping_legacy_names_and_mixed_case_uuids() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    let uuid = "0abc0a0a-1111-4222-8333-555555555555";
+    let ids = ["Legacy-A", "Legacy-A-B", "Other-Case", uuid];
+    for id in ids {
+        fs::create_dir_all(fx.dir().join(id).join("artifacts")).unwrap();
+    }
+    let mut doc = fx.document("checkpoint-owner", None);
+    doc.metadata.title = format!("Legacy-A-B other-case {}", uuid.to_ascii_uppercase());
+    let checkpoints = fx.dir().join(CHECKPOINTS_DIR);
+    fs::create_dir_all(&checkpoints).unwrap();
+    fs::write(
+        checkpoints.join("checkpoint-owner.json"),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+
+    let summary = fx.run();
+    assert!(summary.errors.is_empty(), "{summary:?}");
+    assert_eq!(summary.artifact_dirs_kept, ids.len(), "{summary:?}");
+    assert_eq!(summary.artifact_dirs_set_aside, 0);
+    for id in ids {
+        assert!(fx.dir().join(id).is_dir());
+    }
+}
+
+#[test]
+fn incomplete_reference_scan_still_protects_stores_without_artifact_candidates() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    let store = fx.empty_store("unbound");
+    fx.document("too-large", None);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(fx.dir().join("too-large.json"))
+        .unwrap()
+        .set_len(crate::session_manager::SESSION_METADATA_READ_LIMIT as u64)
+        .unwrap();
+    let summary = fx.run();
+    assert!(
+        summary
+            .errors
+            .iter()
+            .any(|error| error.contains("exceeds 16 MiB")),
+        "{summary:?}"
+    );
+    assert_eq!(summary.stores_set_aside, 0);
+    assert!(store.is_dir());
+}

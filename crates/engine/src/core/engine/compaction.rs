@@ -1252,24 +1252,29 @@ impl Engine {
         let effective_fold_window = auto_compaction_config
             .effective_context_window
             .or_else(|| self.active_context_window.map(|window| window.tokens));
-        let fold_due = crate::compaction::fold::fold_due(
-            &self.session.messages,
-            &auto_compaction_config,
-            billed_input_tokens
-                .and_then(|tokens| usize::try_from(tokens).ok())
-                .unwrap_or(0),
-            effective_fold_window,
-        )
-        .is_some();
+        let input_tokens = billed_input_tokens
+            .and_then(|tokens| usize::try_from(tokens).ok())
+            .unwrap_or(0);
+        let at_threshold = input_tokens >= auto_compaction_config.token_threshold;
+        let fold_due = !at_threshold
+            && !*auto_compaction_suppressed
+            && auto_compaction_config.enabled
+            && crate::compaction::fold::fold_due(
+                &self.session.messages,
+                &auto_compaction_config,
+                input_tokens,
+                effective_fold_window,
+            )
+            .is_some();
         let prepared = if !*auto_compaction_suppressed
             && auto_compaction_config.enabled
-            && (fold_due
-                || billed_input_tokens
-                    .and_then(|tokens| usize::try_from(tokens).ok())
-                    .unwrap_or(0)
-                    >= auto_compaction_config.token_threshold)
+            && (fold_due || at_threshold)
         {
             let (mut prepared, meter) = self.prepare_metered_compaction(auto_compaction_config);
+            if at_threshold {
+                prepared.config.strategy =
+                    codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy;
+            }
             prepared.input_token_ratio = turn.input_token_ratio;
             prepared.tools = active_tools.map(<[Tool]>::to_vec);
             Some((prepared, meter))
@@ -1309,7 +1314,7 @@ impl Engine {
                     );
                     let pass = CompactionPass {
                         trigger: "auto",
-                        strategy: strategy_label(self.config.compaction.strategy),
+                        strategy: strategy_label(prepared.config.strategy),
                         fold_audit: None,
                         path: None,
                         messages_before: self.session.messages.len(),
@@ -1428,7 +1433,7 @@ impl Engine {
             let threshold_tokens = prepared.config.token_threshold;
             let compaction_window_tokens = prepared.config.effective_context_window;
             let calibration = turn.input_token_ratio;
-            let pass_strategy = strategy_label(self.config.compaction.strategy);
+            let pass_strategy = strategy_label(prepared.config.strategy);
             let pass =
                 |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
                     trigger: if fold_due { "fold" } else { "auto" },

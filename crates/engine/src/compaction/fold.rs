@@ -75,11 +75,21 @@ pub enum FoldPlanResult {
 }
 
 pub fn fold_block_id(text: &str) -> Option<&str> {
-    let rest = text.split_once(FOLD_BLOCK_PROVENANCE_PREFIX)?.1;
-    let rest = rest.split_once("id=")?.1;
-    rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-        .next()
-        .filter(|id| !id.is_empty())
+    let trailer = text.trim_end().strip_suffix(" -->")?;
+    let (_, fields) = trailer.rsplit_once(FOLD_BLOCK_PROVENANCE_PREFIX)?;
+    let (id, span) = fields
+        .strip_prefix(" id=")?
+        .split_once(", tier=1, span_tokens=")?;
+    let (tokens, archive) = span.split_once(", archive=")?;
+    tokens.parse::<usize>().ok()?;
+    let (first, last) = archive.split_once(',')?;
+    if [id, first, last]
+        .iter()
+        .any(|part| part.is_empty() || part.contains(char::is_whitespace))
+    {
+        return None;
+    }
+    Some(id)
 }
 
 fn checkpoint_text(message: &Message) -> Option<&str> {
@@ -92,17 +102,19 @@ fn checkpoint_text(message: &Message) -> Option<&str> {
 }
 
 fn estimate_span(messages: &[impl AsRef<Message>]) -> usize {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     estimate_tokens(messages).saturating_add(12 * messages.len())
+}
+
+fn workspace_tokens(config: &CompactionConfig) -> usize {
+    let floor = (config.token_threshold / 5).min(COMPACT_RETAINED_USER_MESSAGE_MAX_TOKENS);
+    config.fold.recent_workspace_tokens.max(floor)
 }
 
 pub fn fold_plan(messages: &[impl AsRef<Message>], config: &CompactionConfig) -> FoldPlanResult {
     let messages = codewhale_models::message_refs(messages);
     let messages = messages.as_slice();
-    let recent_tokens = config.fold.recent_workspace_tokens;
-    let cut = last_round::last_round_start(messages)
-        .min(last_round::recent_tail_start(messages, recent_tokens));
+    let recent_tokens = workspace_tokens(config);
+    let cut = last_round::recent_tail_start(messages, recent_tokens);
     let mut blocks = Vec::new();
     let mut increment = Vec::new();
     for (idx, message) in messages.iter().enumerate() {
@@ -115,28 +127,33 @@ pub fn fold_plan(messages: &[impl AsRef<Message>], config: &CompactionConfig) ->
     if blocks.len() + 1 > config.fold.summary_block_budget {
         return FoldPlanResult::BudgetExceeded;
     }
-    let workspace = last_round::replacement_messages(
+    let workspace = last_round::replacement_with_tail(
         messages,
         config.retained_user_message_tokens,
         recent_tokens,
+        std::convert::identity,
     )
     .into_iter()
     .filter(|message| !is_checkpoint_for_compaction(message))
     .collect::<Vec<_>>();
+    let growth_tokens = estimate_span(messages)
+        .saturating_sub(estimate_span(&blocks))
+        .saturating_sub(estimate_span(&workspace));
+    if growth_tokens == 0 {
+        increment.clear();
+    }
     let summary_span_tokens = estimate_span(&increment);
     FoldPlanResult::Plan(FoldPlan {
         blocks,
         increment,
         workspace,
         summary_span_tokens,
-        growth_tokens: summary_span_tokens,
+        growth_tokens,
     })
 }
 
 /// Restart-safe fold eligibility derived entirely from the transcript.
-/// Growth since the last fold equals the token estimate of the unconsumed
-/// increment, so a cancelled or restarted pass resets automatically without
-/// separate state or duplicate summaries.
+/// Only content that leaves the workspace counts toward the next fold.
 #[must_use]
 pub fn fold_due(
     messages: &[impl AsRef<Message>],
@@ -144,8 +161,6 @@ pub fn fold_due(
     input_tokens: usize,
     effective_window: Option<u32>,
 ) -> Option<FoldPlan> {
-    let messages = codewhale_models::message_refs(messages);
-    let messages = messages.as_slice();
     if config.strategy != CompactionStrategy::Fold {
         return None;
     }
@@ -163,48 +178,31 @@ pub fn fold_due(
     }
 }
 
-fn checkpoint_fold_key(message: &Message) -> Option<String> {
-    if !is_checkpoint_for_compaction(message) {
-        return None;
-    }
-    let text = message.content.iter().find_map(|block| match block {
-        ContentBlock::Text { text, .. } => Some(text.as_str()),
-        _ => None,
-    })?;
-    fold_block_id(text).map(str::to_owned)
-}
-
 pub(super) fn restore_fold_blocks(messages: &mut Vec<Message>, checkpoint: &SystemPrompt) -> bool {
-    let fold_blocks = messages
-        .iter()
-        .filter(|message| checkpoint_fold_key(message).is_some())
-        .count();
-    if fold_blocks < 2 {
-        return false;
-    }
-    let mut seen = std::collections::HashSet::new();
-    messages.retain(|message| {
-        if !is_checkpoint_for_compaction(message) {
-            return true;
-        }
-        match checkpoint_fold_key(message) {
-            Some(key) => seen.insert(key),
-            None => true,
-        }
-    });
     let saved = summary_prompt_text(checkpoint);
-    let present = messages.iter().any(|message| {
-        is_checkpoint_for_compaction(message)
-            && message.content.iter().any(|block| {
-                matches!(block, ContentBlock::Text { text, .. } if text.as_str() == saved.as_str())
-            })
-    });
-    if !present {
-        if let Some(index) = messages.iter().rposition(is_checkpoint_for_compaction) {
-            messages[index] = compaction_checkpoint_message(checkpoint);
-        } else {
-            messages.insert(0, compaction_checkpoint_message(checkpoint));
+    let Some(saved_id) = fold_block_id(&saved) else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    messages.retain_mut(|message| {
+        let Some(id) = codewhale_models::turn_classify::compaction_checkpoint_text(message)
+            .and_then(fold_block_id)
+        else {
+            return true;
+        };
+        if !seen.insert(id.to_owned()) {
+            return false;
         }
+        if id == saved_id {
+            *message = compaction_checkpoint_message(checkpoint);
+        }
+        true
+    });
+    if !seen.contains(saved_id) {
+        let Some(index) = messages.iter().rposition(is_checkpoint_for_compaction) else {
+            return false;
+        };
+        messages.insert(index + 1, compaction_checkpoint_message(checkpoint));
     }
     true
 }
@@ -403,7 +401,7 @@ pub async fn compact_fold(
         &replacement,
         &plan.blocks,
         pinned_anchors.as_deref(),
-        prepared.retained_recent_tokens(system_prompt),
+        workspace_tokens(&prepared.config),
     )?;
     let mut coverage = last_round::measure_coverage(
         messages,

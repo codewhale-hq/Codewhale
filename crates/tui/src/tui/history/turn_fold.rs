@@ -496,6 +496,10 @@ fn subject<'a>(
         .filter(|detail| !detail.input.is_null())
         .map(|detail| (detail.tool_name.as_str(), &detail.input));
     match tool {
+        ToolCell::Exploring(cell) if cell.entries.len() == 1 => {
+            let (name, input) = recorded?;
+            (!name.is_empty() && input.is_object()).then_some(Subject::Recorded(name, input))
+        }
         ToolCell::PatchSummary(patch) => {
             (!patch.path.is_empty()).then_some(Subject::File(&patch.path, recorded))
         }
