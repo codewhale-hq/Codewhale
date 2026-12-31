@@ -29,6 +29,11 @@ fn checked_index(
         ]
         .iter()
         .any(|key| config.string(*key).is_some())
+        || config
+            .string("core.autocrlf")
+            .is_some_and(|v| !v.eq_ignore_ascii_case(b"false"))
+        || gix::path::env::xdg_config("attributes", &mut |key| std::env::var_os(key))
+            .is_some_and(|path| path.try_exists().unwrap_or(true))
         || config.boolean("core.sparseCheckout") == Some(true)
         || config
             .string("status.showUntrackedFiles")
