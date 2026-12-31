@@ -1285,6 +1285,16 @@ fn prepare_import(
             provider,
         )?;
     }
+    if scope == BundleScope::Global {
+        plan.conflicting
+            .extend(model_edits.conflicting_aliases(&document.to_string())?);
+        if !plan.conflicting.is_empty() {
+            return Ok(PreparedImport {
+                plan,
+                candidate: store.config.clone(),
+            });
+        }
+    }
     model_edits
         .values
         .sort_by_key(|(_, key, _)| !key.starts_with("providers."));
