@@ -478,11 +478,8 @@ mod tests {
         let health = ProviderReadinessSnapshot::default();
         let primary = config.resolve_provider_pin_identity("primary").unwrap();
         let base = config.base_url_for_route(&primary);
-        let ticket = crate::provider_catalog_live::begin_refresh_for_identity(
-            primary.provider,
-            primary.key.as_str(),
-            &base,
-        );
+        let ticket = crate::provider_catalog_live::begin_scoped_refresh(&config, &primary, &base)
+            .expect("bind the test catalog to the primary connection before publishing it");
         crate::provider_catalog_live::record_success_if_current(
             &ticket,
             ProviderCatalogDelta {
@@ -513,9 +510,16 @@ mod tests {
                 .models
                 .iter()
                 .find(|row| row.model == selected)
-                .unwrap()
+                .unwrap_or_else(|| panic!("missing advertised fixture model {selected}"))
                 .selection;
-            let change=serde_json::from_value(json!({"action":"add","provider":provider,"model":model,"selection":selection,"expected_revision":view.revision})).unwrap();
+            let change = serde_json::from_value(json!({
+                "action": "add",
+                "provider": provider,
+                "model": model,
+                "selection": selection,
+                "expected_revision": view.revision,
+            }))
+            .unwrap();
             update(ws, &config, &health, change)
         };
         assert_eq!(
