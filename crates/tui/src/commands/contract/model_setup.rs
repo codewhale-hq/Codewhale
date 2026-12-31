@@ -28,6 +28,9 @@ impl<'a> TryFrom<ProviderAction<'a>> for AppAction {
     type Error = String;
     fn try_from(action: ProviderAction<'a>) -> Result<Self, String> {
         Ok(match action {
+            ProviderAction::SearchPicker(arg) => {
+                Self::OpenSearchProviderPicker(arg.unwrap_or_default().to_owned())
+            }
             ProviderAction::OpenPicker => Self::OpenProviderPicker,
             ProviderAction::Setup(None) => Self::OpenProviderSetup { provider: None },
             ProviderAction::Setup(Some(name)) => provider_setup_action_for_name(name)?,

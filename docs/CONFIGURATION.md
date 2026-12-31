@@ -4218,6 +4218,31 @@ graduate behind real gated flags.
 
 ## Web Search Provider
 
+Open `/search-provider` to see the active service and saved preference.
+Type a name, alias or capability such as `ddg`, `image` or `fetch`. Use the
+arrow keys and Enter or click a row for details. Esc goes back. **Change**
+on the consent card opens the same list without sending the pending query.
+Return to the card and choose **Enable** to continue.
+
+**Use this session** affects the next search here. **Save as default** also
+updates other sessions on their next search unless overridden. Select
+**Automatic** and **Reset to automatic** to remove a pin, or run
+`/config search.provider any --save`. Omit `--save` for this session only.
+Choosing a service does not grant permission to search. A profile, managed
+setting or environment override can prevent changes.
+
+Exa offers hosted MCP with a limited keyless quota (`exa`) and a separate
+API (`exa-api`, `EXA_API_KEY`). The keyless service never switches to the
+paid API. Use a dedicated key for each service. The connection check asks
+before sending **Codewhale documentation** once, without fallback or
+changing your selection. Paid services can charge for the check.
+
+To set image search separately, open DuckDuckGo or DeepSeek and choose
+**Use for image search**. `[search] image_provider` defaults to
+`"duckduckgo_images"` (no key). `"deepseek_search"` is paid and needs
+`DEEPSEEK_API_KEY` or a search key belonging to DeepSeek. Choosing DeepSeek
+for text alone does not opt you into paid image searches.
+
 `web_search` uses keyless Firecrawl by default. Runtime failure or an exhausted
 keyless quota degrades visibly through DuckDuckGo and Bing. Baidu HTML scraping
 is never called by default; China deployments can opt in to keyless Baidu HTML
@@ -4266,7 +4291,8 @@ interactive session follows the person's answer and, until there is one, does
 not contact a third-party search service. `"off"` is honored everywhere: in a
 profile or managed `[search]` table it also holds over the person's own saved
 choice, and a person's own `"off"` holds under a managed `"on"`. Change it with
-`/config search.third_party ask|on|off`; `ask` removes the key. Running
+`/config search.third_party ask|on|off|reset`. `ask` saves an explicit prompt
+even with a pinned provider. Only `reset` removes the key. Running
 sessions read it and the saved `provider` together before each web search, so
 a provider saved in one session applies to the others from their next search.
 `CODEWHALE_SEARCH_PROVIDER`, a profile or managed `[search]` table, and a

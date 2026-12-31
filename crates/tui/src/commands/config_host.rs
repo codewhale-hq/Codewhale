@@ -79,8 +79,12 @@ pub(crate) fn config_action_to_app_action(action: ConfigAction) -> AppAction {
             api_timeout_secs: config.api_timeout_secs,
             heartbeat_timeout_secs: config.heartbeat_timeout_secs,
         },
-        ConfigAction::SearchProviderChanged(provider) => AppAction::UpdateSearchProvider {
-            provider: to_search_provider(provider),
+        ConfigAction::SearchProviderChanged {
+            provider,
+            session_only,
+        } => AppAction::UpdateSearchProvider {
+            provider: provider.map(to_search_provider),
+            session_only,
         },
         ConfigAction::PromptSuggestionChanged { enabled } => {
             AppAction::UpdatePromptSuggestion { enabled }
@@ -151,9 +155,13 @@ pub(crate) fn app_action_to_config_action(action: AppAction) -> Option<ConfigAct
             api_timeout_secs,
             heartbeat_timeout_secs,
         }),
-        AppAction::UpdateSearchProvider { provider } => {
-            ConfigAction::SearchProviderChanged(from_search_provider(provider))
-        }
+        AppAction::UpdateSearchProvider {
+            provider,
+            session_only,
+        } => ConfigAction::SearchProviderChanged {
+            provider: provider.map(from_search_provider),
+            session_only,
+        },
         AppAction::UpdatePromptSuggestion { enabled } => {
             ConfigAction::PromptSuggestionChanged { enabled }
         }
@@ -246,6 +254,8 @@ pub(super) fn from_compaction_config(config: CompactionConfig) -> CommandCompact
 
 fn to_search_provider(provider: CommandSearchProvider) -> SearchProvider {
     match provider {
+        CommandSearchProvider::Exa => SearchProvider::Exa,
+        CommandSearchProvider::ExaApi => SearchProvider::ExaApi,
         CommandSearchProvider::Bing => SearchProvider::Bing,
         CommandSearchProvider::DuckDuckGo => SearchProvider::DuckDuckGo,
         CommandSearchProvider::Firecrawl => SearchProvider::Firecrawl,
@@ -268,6 +278,8 @@ fn to_search_provider(provider: CommandSearchProvider) -> SearchProvider {
 
 fn from_search_provider(provider: SearchProvider) -> CommandSearchProvider {
     match provider {
+        SearchProvider::Exa => CommandSearchProvider::Exa,
+        SearchProvider::ExaApi => CommandSearchProvider::ExaApi,
         SearchProvider::Bing => CommandSearchProvider::Bing,
         SearchProvider::DuckDuckGo => CommandSearchProvider::DuckDuckGo,
         SearchProvider::Firecrawl => CommandSearchProvider::Firecrawl,

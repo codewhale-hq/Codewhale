@@ -598,6 +598,7 @@ pub enum AppAction {
     OpenModelPicker,
     /// Open the `/provider` picker modal — DeepSeek / NVIDIA NIM / OpenRouter
     /// / Novita with inline API-key prompt for un-configured providers (#52).
+    OpenSearchProviderPicker(String),
     OpenProviderPicker,
     OpenProviderKeys,
     /// Open the `/provider` picker in setup/catalog mode, optionally focused on
@@ -835,7 +836,8 @@ pub enum AppAction {
     },
     /// Apply `/config search.provider` to the live Config and engine.
     UpdateSearchProvider {
-        provider: codewhale_runtime::config::SearchProvider,
+        provider: Option<codewhale_runtime::config::SearchProvider>,
+        session_only: bool,
     },
     /// Apply `/config prompt_suggestion` to the live Config.
     UpdatePromptSuggestion {

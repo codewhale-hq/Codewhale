@@ -717,6 +717,7 @@ fn doctor_search_provider_line_reports_explicit_tavily_missing_key() {
     }
     let config = {
         let __cw_config_init_30_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::Tavily),
             base_url: None,
             api_key: None,
@@ -770,6 +771,7 @@ fn doctor_search_provider_json_reports_config_source() {
     unsafe { std::env::remove_var("DEEPSEEK_SEARCH_PROVIDER") };
     let config = {
         let __cw_config_init_31_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::DuckDuckGo),
             base_url: None,
             api_key: None,
@@ -823,6 +825,7 @@ fn doctor_search_provider_line_says_firecrawl_needs_no_key_until_one_is_set() {
     .map(EnvVarGuard::remove);
     let with_config_key = |api_key: &str| {
         let __cw_config_init_32_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::Firecrawl),
             base_url: None,
             api_key: Some(api_key.to_string()),
@@ -865,6 +868,7 @@ fn doctor_search_provider_line_omits_switch_hint_when_bing_is_configured() {
     unsafe { std::env::remove_var("DEEPSEEK_SEARCH_PROVIDER") };
     let config = {
         let __cw_config_init_33_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::Bing),
             base_url: None,
             api_key: None,

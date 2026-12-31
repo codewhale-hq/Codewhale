@@ -1117,6 +1117,7 @@ pub enum ViewEvent {
     AgentSignInChosen {
         id: String,
     },
+    SearchProvider(search_consent::picker::Action),
     SearchConsentEnabled {
         request: search_consent::SearchConsentRequest,
     },

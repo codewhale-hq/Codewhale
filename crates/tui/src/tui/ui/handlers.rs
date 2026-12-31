@@ -1876,15 +1876,27 @@ pub(crate) async fn enable_search_consent(
     let chosen = request
         .chosen_provider()
         .and_then(codewhale_runtime::config::SearchProvider::parse)
-        .filter(|_| engine_handle.approval_is_pending(&request.tool_id));
+        .filter(|_| {
+            !config.saved_search_provider_is_outranked()
+                && engine_handle.approval_is_pending(&request.tool_id)
+        });
     let mut pin = None;
     if let Some(provider) = chosen {
-        match codewhale_runtime::config_persistence::persist_table_string_key_undoable(
-            app.config_path.as_deref(),
-            "search",
-            "provider",
-            provider.as_str(),
-        ) {
+        let path = app.config_path.clone();
+        #[cfg(test)]
+        let ticket = crate::test_support::env_scope_ticket();
+        match tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            let _membership = crate::test_support::join_env_scope(ticket);
+            codewhale_runtime::config_persistence::persist_search_selection_undoable(
+                path.as_deref(),
+                Some(provider),
+            )
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|value| value)
+        {
             Ok((_, undo)) => pin = Some((provider, undo)),
             Err(error) => {
                 app.show_command_result(
@@ -1897,6 +1909,7 @@ pub(crate) async fn enable_search_consent(
                         request,
                         app.ui_locale,
                     )
+                    .with_search_config(config)
                     .with_timeout(config.approval_timeout()),
                 );
                 return false;
@@ -1921,7 +1934,7 @@ pub(crate) async fn enable_search_consent(
     .await;
     if let Some((provider, undo)) = pin {
         if accepted {
-            config.set_search_provider(provider);
+            config.select_search_provider(Some(provider));
         } else if let Err(error) = undo.undo() {
             tracing::warn!(%error, "could not take back the [search] provider pin");
         }
@@ -2276,6 +2289,15 @@ pub(crate) async fn handle_view_events(
                         content: app.tr(MessageId::ApprovalTimedOutDenied).into_owned(),
                     });
                 }
+            }
+            ViewEvent::SearchProvider(action) => {
+                crate::tui::views::search_consent::picker::apply(
+                    app,
+                    config,
+                    engine_handle,
+                    action,
+                )
+                .await;
             }
             ViewEvent::SearchConsentEnabled { request } => {
                 enable_search_consent(app, engine_handle, config, request).await;

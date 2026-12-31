@@ -253,6 +253,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_plugin_detail_description" => MessageId::CmdPluginDetailDescription,
         "cmd_preview_request_description" => MessageId::CmdPreviewRequestDescription,
         "cmd_profile_description" => MessageId::CmdProfileDescription,
+        "cmd_search_provider_description" => MessageId::CmdSearchProviderDescription,
         "cmd_provider_description" => MessageId::CmdProviderDescription,
         "cmd_purge_description" => MessageId::CmdPurgeDescription,
         "cmd_queue_description" => MessageId::CmdQueueDescription,

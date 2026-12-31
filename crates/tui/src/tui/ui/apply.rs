@@ -2687,16 +2687,20 @@ async fn apply_command_result_inner(
                     );
                 }
             }
-            AppAction::UpdateSearchProvider { provider } => {
+            AppAction::UpdateSearchProvider {
+                provider,
+                session_only,
+            } => {
                 // Reserve before committing the config change so a full
                 // channel cannot desync the engine from it.
                 match engine_handle.tx_op.clone().try_reserve_owned() {
                     Ok(permit) => {
-                        let effective_provider = config.set_search_provider(provider);
+                        config.select_search_provider(provider);
                         engine_handle.send_reserved_op(
                             permit,
-                            Op::SetSearchProvider {
-                                provider: effective_provider,
+                            Op::SelectSearchProvider {
+                                provider,
+                                session_only,
                             },
                         );
                     }
@@ -2831,6 +2835,9 @@ async fn apply_command_result_inner(
                             .push(crate::tui::model_picker::ModelPickerView::new(app, config));
                     }
                 }
+            }
+            AppAction::OpenSearchProviderPicker(filter) => {
+                crate::tui::views::search_consent::picker::open(app, config, &filter).await;
             }
             AppAction::OpenProviderPicker => {
                 open_provider_entry(app, config, engine_handle).await;

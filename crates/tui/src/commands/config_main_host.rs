@@ -983,87 +983,9 @@ fn file_only_status(configured: Option<bool>) -> String {
     }
 }
 
-fn search_provider_display(config: &Config, locale: codewhale_localization::Locale) -> String {
-    let resolved = config.search_provider_resolution();
-    let source = match resolved.source {
-        SearchProviderSource::Default => tr(locale, MessageId::ConfigDefaultValue)
-            .trim_matches(&['(', ')'][..])
-            .to_string(),
-        SearchProviderSource::Config => "config.toml".to_string(),
-        SearchProviderSource::EnvOverride => "CODEWHALE_SEARCH_PROVIDER".to_string(),
-        // Same token doctor prints: the signal is a Tavily key, not a disk
-        // pin, so never name `TAVILY_API_KEY` (the winner may have been a
-        // generic `tvly-` `[search] api_key`).
-        SearchProviderSource::TavilyKey => "tavily key".to_string(),
-    };
-    tr(locale, MessageId::ConfigCommandSource)
-        .replace("{value}", resolved.provider.as_str())
-        .replace("{source}", &source)
-}
-
-fn search_third_party_display(app: &App, config: &Config) -> String {
-    let resolved = config.live_search_third_party_resolution(app.config_path.as_deref());
-    let source = match resolved.source {
-        SearchThirdPartySource::Default => tr(app.ui_locale, MessageId::ConfigDefaultValue)
-            .trim_matches(&['(', ')'][..])
-            .to_string(),
-        SearchThirdPartySource::Config => "config.toml".to_string(),
-        SearchThirdPartySource::Implied => "implied".to_string(),
-    };
-    tr(app.ui_locale, MessageId::ConfigCommandSource)
-        .replace("{value}", resolved.value.as_str())
-        .replace("{source}", &source)
-}
-
-pub(crate) fn set_search_third_party(app: &mut App, value: &str) -> ConfigReply {
-    let Some(choice) = SearchThirdParty::parse(value) else {
-        return ConfigReply::error(ConfigMessage::keyed_with(
-            "config_command_invalid_value",
-            vec![
-                (
-                    "key".to_string(),
-                    ConfigMessage::literal("search.third_party"),
-                ),
-                ("value".to_string(), ConfigMessage::literal(value)),
-                (
-                    "choices".to_string(),
-                    ConfigMessage::literal("ask, on, off"),
-                ),
-            ],
-        ));
-    };
-    let written = if choice == SearchThirdParty::Ask {
-        codewhale_runtime::config_persistence::persist_unset_table_key(
-            app.config_path.as_deref(),
-            "search",
-            "third_party",
-        )
-    } else {
-        persist_table_string_key(
-            app.config_path.as_deref(),
-            "search",
-            "third_party",
-            choice.as_str(),
-        )
-    };
-    match written {
-        Ok(path) => ConfigReply::message(format!(
-            "search.third_party = {} (saved to {}). Profile and managed restrictions still apply.",
-            choice.as_str(),
-            path.display()
-        )),
-        Err(err) => ConfigReply::error(ConfigMessage::keyed_with(
-            "startup_default_not_saved",
-            vec![
-                (
-                    "setting".to_string(),
-                    ConfigMessage::literal("search.third_party"),
-                ),
-                ("error".to_string(), ConfigMessage::literal(err.to_string())),
-            ],
-        )),
-    }
-}
+mod search;
+pub(crate) use search::set_search_provider;
+use search::{search_provider_display, search_third_party_display, set_search_third_party};
 
 fn prompt_suggestion_display(config: &Config) -> String {
     config.prompt_suggestion_enabled().to_string()
@@ -1080,64 +1002,6 @@ fn notifications_summary_value(notifications: &NotificationsConfig) -> String {
         notifications.threshold_secs,
         notifications.display(NotificationSetting::Sound),
         notifications.quiet
-    )
-}
-
-pub(crate) fn set_search_provider(app: &mut App, value: &str, persist: bool) -> ConfigReply {
-    let Some(provider) = SearchProvider::parse(value) else {
-        return ConfigReply::error(ConfigMessage::keyed_with(
-            "config_command_invalid_value",
-            vec![
-                ("key".to_string(), ConfigMessage::literal("search.provider")),
-                ("value".to_string(), ConfigMessage::literal(value)),
-                (
-                    "choices".to_string(),
-                    ConfigMessage::literal(SearchProvider::names_hint()),
-                ),
-            ],
-        ));
-    };
-
-    let scope = if persist {
-        match persist_table_string_key(
-            app.config_path.as_deref(),
-            "search",
-            "provider",
-            provider.as_str(),
-        ) {
-            Ok(path) => ConfigMessage::concat(vec![
-                ConfigMessage::keyed("config_scope_saved"),
-                ConfigMessage::literal(format!(" {}", path.display())),
-            ]),
-            Err(err) => {
-                return ConfigReply::error(ConfigMessage::keyed_with(
-                    "startup_default_not_saved",
-                    vec![
-                        (
-                            "setting".to_string(),
-                            ConfigMessage::literal("search.provider"),
-                        ),
-                        ("error".to_string(), ConfigMessage::literal(err.to_string())),
-                    ],
-                ));
-            }
-        }
-    } else {
-        ConfigMessage::keyed("config_scope_session")
-    };
-
-    config_action_reply(
-        ConfigMessage::keyed_with(
-            "config_search_updated",
-            vec![
-                (
-                    "value".to_string(),
-                    ConfigMessage::literal(provider.as_str()),
-                ),
-                ("scope".to_string(), scope),
-            ],
-        ),
-        AppAction::UpdateSearchProvider { provider },
     )
 }
 
@@ -5173,7 +5037,10 @@ api_key = "tvly-autodetected"
         let search = config_command(&mut app, Some("search.provider duckduckgo --save"));
         assert!(!search.is_error, "{:?}", search.message);
         match search.action {
-            Some(AppAction::UpdateSearchProvider { provider }) => {
+            Some(AppAction::UpdateSearchProvider {
+                provider: Some(provider),
+                session_only: false,
+            }) => {
                 assert_eq!(provider, SearchProvider::DuckDuckGo);
             }
             other => panic!("expected UpdateSearchProvider, got {other:?}"),
@@ -5225,6 +5092,8 @@ api_key = "tvly-autodetected"
         let message = shown.message.expect("search.third_party display");
         assert!(message.starts_with("search.third_party = ask"), "{message}");
 
+        let pin = config_command(&mut app, Some("search.provider firecrawl --save"));
+        assert!(!pin.is_error, "{:?}", pin.message);
         let off = config_command(&mut app, Some("search.third_party off"));
         assert!(!off.is_error, "{:?}", off.message);
         let message = off.message.expect("search.third_party reply");
@@ -5249,6 +5118,39 @@ api_key = "tvly-autodetected"
 
         let ask = config_command(&mut app, Some("search.third_party ask"));
         assert!(!ask.is_error, "{:?}", ask.message);
+        let saved = fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains(r#"third_party = "ask""#), "{saved}");
+        let loaded = load_command_config(&app).unwrap();
+        assert_eq!(
+            loaded
+                .live_search_third_party_resolution(Some(&config_path))
+                .value,
+            SearchThirdParty::Ask
+        );
+        let any = config_command(&mut app, Some("search.provider any"));
+        assert!(matches!(
+            any.action,
+            Some(AppAction::UpdateSearchProvider {
+                provider: None,
+                session_only: true
+            })
+        ));
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), saved);
+        let any = config_command(&mut app, Some("search.provider any --save"));
+        assert!(matches!(
+            any.action,
+            Some(AppAction::UpdateSearchProvider {
+                provider: None,
+                session_only: false
+            })
+        ));
+        assert!(
+            !fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("provider =")
+        );
+        let reset = config_command(&mut app, Some("search.third_party reset"));
+        assert!(!reset.is_error, "{:?}", reset.message);
         assert!(
             !fs::read_to_string(&config_path)
                 .unwrap()
