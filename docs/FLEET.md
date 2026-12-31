@@ -277,8 +277,19 @@ requirements belong on executable role members and are refused on shortlist rows
 The operator model reads this list when it assigns sub-agents (design
 `MODEL-ROUTING-CATALOG-20260901.md` §10, slice F2).
 The `agent` tool description points to `action=roster`, which returns the
-selected Fleet's exact model routes in file order (bounded at 64 rows with
-`model_total_count`), using the same spawn resolver so the disclosed route
+selected Fleet's exact model routes in file order. Use `offset` and `limit`
+(1–20, default 20) and follow `next_offset` until it is null. Models,
+profiles and load issues share a cursor. Built-in roles repeat on each page.
+`model_total_count` counts all selected routes. `inventory_eligible` describes
+the current inventory check for a managed worker. Member pins and provider
+worker approvals still apply. Tool and image support can be unknown.
+
+Paired clients with `fleet_selected_models` can read the shortlist at
+`GET /v1/fleet/selected/models`. A driver can add or remove a route using
+the returned revision. Reload after a conflict. Operator and member pins
+are protected. See the [Runtime API](RUNTIME_API.md).
+
+The roster uses the same spawn resolver so the disclosed route
 cannot drift from dispatch. Each row names its provenance (`source`),
 capability badges and catalog provenance, cost class, cached `readiness`,
 `verified_access`, and a `reachability_note`. A configured route is not proof

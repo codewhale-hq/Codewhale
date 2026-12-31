@@ -1,4 +1,63 @@
 use super::*;
+use crate::model_inventory::{ExactRouteInventory, exact_route_inventory};
+use codewhale_config::route::CapabilityState;
+
+fn apply_inventory(
+    runtime: &SubAgentRuntime,
+    inventories: &mut std::collections::HashMap<String, Option<ExactRouteInventory>>,
+    model: &crate::fleet::members::FleetModel,
+    entry: &mut Value,
+) {
+    entry["inventory_eligible"] = json!(false);
+    let Some(config) = runtime.api_config.as_deref() else {
+        return;
+    };
+    let Ok(identity) = config.resolve_provider_pin_identity(&model.provider) else {
+        return;
+    };
+    let Some(inventory) = inventories
+        .entry(model.provider.clone())
+        .or_insert_with(|| {
+            let health = runtime.provider_health.lock().clone();
+            exact_route_inventory(config, &identity, &health, &[]).ok()
+        })
+    else {
+        return;
+    };
+    let Some(row) = inventory.models.iter().find(|row| row.model == model.model) else {
+        return;
+    };
+    if !inventory.is_current(config, &identity) {
+        return;
+    }
+    entry["inventory_evidence"] = json!(row.evidence);
+    entry["inventory_readiness"] = json!(row.readiness.label());
+    let route = &mut entry["route"];
+    if route["provider"] != model.provider || route["model"] != model.model {
+        return;
+    }
+    if let Some(supported) = row.tools_supported {
+        route["native_tool_calls"] = json!(if supported {
+            CapabilityState::Supported
+        } else {
+            CapabilityState::Unsupported
+        });
+        route["tool_support_source"] = json!(row.evidence);
+    }
+    if let Ok(resolved) = crate::route_runtime::resolve_runtime_route_for_identity(
+        config,
+        &identity,
+        Some(&model.model),
+    ) && resolved.candidate.wire_model_id().as_str() == model.model
+    {
+        let image = resolved.candidate.capabilities().image_input;
+        if image != CapabilityState::Unknown {
+            route["image_input"] = json!(image);
+        }
+        entry["inventory_eligible"] =
+            json!(crate::worker_model_pool::eligible(row, inventory, false));
+    }
+}
 
 pub(super) async fn resolve(
     source: &SubAgentRuntime,
@@ -22,18 +81,23 @@ pub(super) async fn resolve(
     {
         profiles.push(resolved_profile_roster_entry(&runtime, &roster, member).await);
     }
+    let mut inventories = std::collections::HashMap::new();
     let mut model_rows = Vec::new();
     let selected_models = crate::fleet::members::fleet_models(&runtime.context.workspace);
     if let Ok(models) = &selected_models {
         for model in models.iter().skip(offset).take(limit) {
             let selector = format!("{}/{}", model.provider, model.model);
-            model_rows.push(resolved_spawn_roster_entry(
-                &runtime, &roster,
+            let mut entry = resolved_spawn_roster_entry(
+                &runtime,
+                &roster,
                 json!({"provider": model.provider, "model": model.model, "roles": model.roles,
                     "selector": {"model": selector}}),
                 json!({"prompt": "Preview selected model.", "type": "general", "model": selector}),
                 false,
-            ).await);
+            )
+            .await;
+            apply_inventory(&runtime, &mut inventories, model, &mut entry);
+            model_rows.push(entry);
         }
     }
     let no_fleet_models = matches!(&selected_models, Ok(models) if models.is_empty());

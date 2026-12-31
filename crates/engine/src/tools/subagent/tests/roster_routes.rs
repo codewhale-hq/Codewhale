@@ -1694,8 +1694,36 @@ async fn roster_selected_models_report_capability_and_configured_access_without_
     let root = tempdir().unwrap();
     let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("state"));
     let (client, calls, _, _) = delayed_chat_client(Duration::ZERO, "done").await;
-    let mut config = <codewhale_runtime::config::Config as Default>::default()
-        .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
+    let mut config = toml::from_str::<codewhale_runtime::config::Config>(
+        r#"
+[[custom_models]]
+provider = "textonly"
+base_url = "http://127.0.0.1:18002/v1"
+id = "shared"
+type = "chat"
+tool_call = false
+modalities = { input = ["text"], output = ["text"] }
+[[custom_models]]
+provider = "visualtools"
+base_url = "http://127.0.0.1:18003/v1"
+id = "shared"
+type = "chat"
+tool_call = true
+modalities = { input = ["text", "image"], output = ["text"] }
+[providers.textonly]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:18002/v1"
+auth_mode = "none"
+model = "shared"
+[providers.visualtools]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:18003/v1"
+auth_mode = "none"
+model = "shared"
+"#,
+    )
+    .unwrap()
+    .with_legacy_root(Some("test-key".into()), Some(client.base_url().into()));
     let local_route = config
         .providers
         .get_or_insert_with(Default::default)
@@ -1819,6 +1847,29 @@ async fn roster_selected_models_report_capability_and_configured_access_without_
     );
     assert_eq!(last["truncated"], false);
     assert!(last["next_offset"].is_null());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    fleet.members.clear();
+    for provider in ["textonly", "visualtools"] {
+        fleet.members.push(
+            serde_json::from_value(json!({
+                "id":provider, "role":"", "shortlist":true,
+                "provider":provider, "model":"shared"
+            }))
+            .unwrap(),
+        );
+    }
+    save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
+    let shared = tool
+        .execute(json!({"action":"roster"}), &context)
+        .await
+        .unwrap();
+    let shared: Value = serde_json::from_str(&shared.content).unwrap();
+    let rows = &shared["models"];
+    for field in ["native_tool_calls", "image_input"] {
+        assert_eq!(rows[0]["route"][field], "unsupported", "{shared}");
+        assert_eq!(rows[1]["route"][field], "supported", "{shared}");
+    }
+    assert_eq!(rows[0]["inventory_eligible"], false);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     fleet.members.clear();
     save_fleet(&fleet, FleetScope::Workspace, root.path()).unwrap();
