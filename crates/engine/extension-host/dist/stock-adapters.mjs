@@ -14,7 +14,7 @@ function string(value) {
 function array(value) {
   return Array.isArray(value) ? value : [];
 }
-function count(value, max = 10) {
+function count(value, max = 50) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new Error("invalid captured web count");
   return value;
 }
@@ -340,7 +340,7 @@ function finalization(input) {
   const requested = row(input.requested), capabilities = row(input.capabilities), counted = count(input.count);
   if (!Array.isArray(input.degraded)) throw new Error("invalid captured web receipt");
   const degraded = input.degraded.map((value) => row(value));
-  const ignored = (knob) => degraded.some((value) => row(value).kind === "knob_ignored" && row(value).knob === knob);
+  const ignored = (knob) => degraded.some((value) => row(value).kind === "knob_ignored" && row(value).knob === knob || knob === "recency" && row(value).kind === "approximate_recency");
   const honored = { max_results: capabilities.max_results === "supported", recency: false, domains: requested.domains === true, locale: false };
   for (const knob of ["recency", "locale"]) {
     if (knob === "locale") {
