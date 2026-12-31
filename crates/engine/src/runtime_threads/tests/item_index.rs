@@ -542,3 +542,28 @@ fn first_turn_scan_reconciles_deletion_and_reuse_before_publication() -> Result<
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn simultaneous_store_handles_track_new_moved_and_removed_turns() -> Result<()> {
+    let dir = test_runtime_dir();
+    let reader = RuntimeThreadStore::open(dir.clone())?;
+    let writer = RuntimeThreadStore::open(dir.clone())?;
+    assert!(reader.list_turns_for_thread("thr_old")?.is_empty());
+    let mut turn = sample_turn("thr_old", "trn_live", RuntimeTurnStatus::Completed);
+    writer.save_turn(&turn)?;
+    assert_eq!(reader.turn_ids_for_thread("thr_old")?, ["trn_live"]);
+    reader.cache_turn_index()?;
+    turn.thread_id = "thr_new".into();
+    writer.save_turns_batch(&[&turn])?;
+    assert!(reader.list_turns_for_thread("thr_old")?.is_empty());
+    assert_eq!(reader.turn_ids_for_thread("thr_new")?, ["trn_live"]);
+    reader.cache_turn_index()?;
+    drop(reader);
+    drop(writer);
+    let reader = RuntimeThreadStore::open(dir.clone())?;
+    assert_eq!(reader.turn_ids_for_thread("thr_new")?, ["trn_live"]);
+    RuntimeThreadStore::open(dir.clone())?.remove_turn("trn_live")?;
+    assert!(reader.list_turns_for_thread("thr_new")?.is_empty());
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

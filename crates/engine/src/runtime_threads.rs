@@ -1996,6 +1996,7 @@ impl RuntimeThreadStore {
         // same store. Reuse the root event lock before any owner-derived path
         // is computed so all processes load exactly one durable owner.
         let owner_id = load_or_create_runtime_store_owner(&owner_path, &event_lock_path)?;
+        let turns = turn_index::handles_for(runtime_execution_scope(&owner_id, &event_lock_path));
         let store = Self {
             threads_dir,
             turns_dir,
@@ -2009,16 +2010,16 @@ impl RuntimeThreadStore {
             state_path,
             event_lock_path,
             thread_mutation: Arc::new(parking_lot::Mutex::new(())),
-            turn_mutation: Arc::new(parking_lot::ReentrantMutex::new(())),
+            turn_mutation: turns.mutation,
             goal_mutation: Arc::new(parking_lot::Mutex::new(())),
             mail_mutation: Arc::new(parking_lot::Mutex::new(())),
             item_index: Arc::new(parking_lot::RwLock::new(ItemIndex::default())),
             item_index_seed: Arc::new(parking_lot::Mutex::new(())),
             persist_caches: true,
             item_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            turn_index: Arc::new(parking_lot::RwLock::new(TurnIndex::default())),
-            turn_index_seed: Arc::new(parking_lot::Mutex::new(())),
-            turn_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn_index: turns.index,
+            turn_index_seed: turns.seed,
+            turn_index_differs_from_cache: turns.dirty,
             thread_progress: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             #[cfg(any(test, feature = "test-support"))]
             turn_dir_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),

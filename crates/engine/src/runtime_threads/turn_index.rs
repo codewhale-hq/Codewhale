@@ -1,4 +1,52 @@
 use super::*;
+use parking_lot::{Mutex, ReentrantMutex, RwLock};
+use std::sync::{LazyLock, Weak, atomic::AtomicBool};
+
+#[derive(Default)]
+pub(super) struct TurnHandles {
+    pub(super) mutation: Arc<ReentrantMutex<()>>,
+    pub(super) index: Arc<RwLock<TurnIndex>>,
+    pub(super) seed: Arc<Mutex<()>>,
+    pub(super) dirty: Arc<AtomicBool>,
+}
+
+struct WeakHandles {
+    mutation: Weak<ReentrantMutex<()>>,
+    index: Weak<RwLock<TurnIndex>>,
+    seed: Weak<Mutex<()>>,
+    dirty: Weak<AtomicBool>,
+}
+
+impl WeakHandles {
+    fn upgrade(&self) -> Option<TurnHandles> {
+        Some(TurnHandles {
+            mutation: self.mutation.upgrade()?,
+            index: self.index.upgrade()?,
+            seed: self.seed.upgrade()?,
+            dirty: self.dirty.upgrade()?,
+        })
+    }
+}
+
+pub(super) fn handles_for(scope: String) -> TurnHandles {
+    static STORES: LazyLock<Mutex<HashMap<String, WeakHandles>>> = LazyLock::new(Default::default);
+    let mut stores = STORES.lock();
+    if let Some(handles) = stores.get(&scope).and_then(WeakHandles::upgrade) {
+        return handles;
+    }
+    stores.retain(|_, handles| handles.index.strong_count() > 0);
+    let handles = TurnHandles::default();
+    stores.insert(
+        scope,
+        WeakHandles {
+            mutation: Arc::downgrade(&handles.mutation),
+            index: Arc::downgrade(&handles.index),
+            seed: Arc::downgrade(&handles.seed),
+            dirty: Arc::downgrade(&handles.dirty),
+        },
+    );
+    handles
+}
 
 /// Order turns by creation time, keeping routed-usage partitions beside the
 /// parent they were split from. Shared by the whole-store scan and the
