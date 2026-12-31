@@ -1,14 +1,15 @@
 name: Nightly
 
-# Manual artifact build for final release validation.
 on:
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -19,6 +20,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'codewhale-hq/Codewhale'
     name: Build ${{ matrix.platform }}
     # Native builds use the same finite cold-build allowance as release/CI.
     timeout-minutes: 210
@@ -65,6 +67,8 @@ jobs:
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
