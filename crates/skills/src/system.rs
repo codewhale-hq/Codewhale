@@ -9,7 +9,7 @@ use codewhale_skill_install::skill_parse::{self, normalize_skill_name_for_lookup
 use sha2::{Digest, Sha256};
 
 #[cfg(test)]
-const BUNDLED_SKILL_VERSION: &str = "27";
+const BUNDLED_SKILL_VERSION: &str = "28";
 
 const SKILL_CREATOR_BODY: &str = include_str!("../assets/skills/skill-creator/SKILL.md");
 const PLUGIN_CREATOR_BODY: &str = include_str!("../assets/skills/plugin-creator/SKILL.md");

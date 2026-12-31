@@ -1238,6 +1238,7 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "memory_search"
             | "validate_data"
             | "tui_help"
+            | "codewhale_info"
             | "show_data"
             | "present"
             | "agents/list"
@@ -2095,6 +2096,7 @@ mod tests {
             "memory_search",
             "validate_data",
             "tui_help",
+            "codewhale_info",
             "show_data",
             "present",
             "agents/list",

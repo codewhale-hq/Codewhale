@@ -706,7 +706,8 @@ pub enum Event {
         message: String,
         /// Number of messages before compaction.
         messages_before: Option<usize>,
-        /// Number of messages after compaction.
+        /// Number of messages installed by compaction. A manual completion
+        /// with a before count and no after count kept the original history.
         messages_after: Option<usize>,
         /// Rendered text of the accumulated compaction summary prompt, if any.
         /// Host layers (e.g. the /v1 runtime) persist this into the thread
@@ -1032,6 +1033,7 @@ pub enum Event {
         /// `high`, `critical`); `None` for deterministic gates and failures.
         risk: Option<String>,
         reviewer_model: Option<String>,
+        reviewer_evidence: Option<ToolGateReviewerEvidence>,
         /// Bounded, control-stripped rationale safe to render as one line.
         reason: String,
         rule: Option<String>,
@@ -1290,6 +1292,19 @@ pub fn approval_wait_tool_call(message: &str) -> Option<&str> {
         .strip_prefix("Still waiting for tool approval on `")?
         .rsplit_once("` after ")
         .map(|(call, _)| call)
+}
+
+/// Reviewer confidence and usage attached to a guardian gate decision when the
+/// reviewer reports them. Absent for the default text reviewer and deterministic
+/// gates.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToolGateReviewerEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_cost_usd: Option<String>,
 }
 
 /// Which permission gate produced a [`Event::ToolGateDecision`].

@@ -30,8 +30,9 @@ manifest named `plugin.json` (the native Agent Plugins v1.0.0 format),
 A bundle that publishes multiple formats is read through `plugin.json` first,
 then `kimi.plugin.json`, then the legacy `plugin.toml`, then
 `.claude-plugin/plugin.json`.
-Computer Use installs from the first-party catalog as a normal user plugin.
-It updates independently of the Engine and requires review and enablement.
+Open `/plugin` and use the [Computer Use switch](PLUGIN_MARKETPLACE.md#computer-use-across-versions)
+to install and review Computer Use. The plugin updates independently of the Engine.
+The switch starts off and only controls the installed user plugin.
 The native Mac helper is installed separately for permission setup and the
 computer-control indicator. See the [Computer Use guide](https://github.com/codewhale-hq/codewhale-cu-plugin).
 
@@ -39,7 +40,7 @@ User plugins take precedence over workspace plugins. Symbolic-link roots,
 manifests, component paths, and nested component files fail closed.
 Historical built-in snapshots and receipts remain untouched for older binaries;
 the current Engine neither creates nor discovers a built-in Computer Use copy.
-Install and review the catalog plugin once when upgrading from that layout.
+Install and review the user plugin once when upgrading from that layout.
 
 New user and workspace bundles are always untrusted and disabled. Discovery is
 read-only and does not inspect any other application's extension or credential

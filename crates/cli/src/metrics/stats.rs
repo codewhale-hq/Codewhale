@@ -114,6 +114,11 @@ pub(super) struct ToolReport {
     pub failure_categories: BTreeMap<String, u64>,
     pub exact_error_signature_recovery_rate: Option<f64>,
     pub failure_rate_percent: Option<f64>,
+    pub truncated_known_samples: u64,
+    pub truncated_share_percent: Option<f64>,
+    pub spooled_known_samples: u64,
+    pub spooled_share_percent: Option<f64>,
+    pub top_failure_category: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -126,6 +131,10 @@ pub(super) struct CompactionReport {
     pub attributable_cost_usd: Option<f64>,
     pub attributable_cost_cny: Option<f64>,
     pub history_tokens_dropped: Option<u64>,
+    pub triggers: BTreeMap<String, u64>,
+    pub trigger_samples: u64,
+    pub summarizer_usage_samples: u64,
+    pub history_tokens_dropped_samples: u64,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -194,6 +203,36 @@ struct ToolObservation {
     history_conflicted: bool,
 }
 
+#[derive(Default)]
+struct CompactionCost {
+    usd_sum: f64,
+    usd_known: u64,
+    usd_unknown: u64,
+    cny_sum: f64,
+    cny_known: u64,
+    cny_unknown: u64,
+}
+
+impl CompactionCost {
+    fn record(&mut self, usd: Option<f64>, cny: Option<f64>) -> Result<()> {
+        match usd {
+            Some(value) => {
+                money_sum(&mut self.usd_sum, value)?;
+                checked_sum(&mut self.usd_known, 1)?;
+            }
+            None => checked_sum(&mut self.usd_unknown, 1)?,
+        }
+        match cny {
+            Some(value) => {
+                money_sum(&mut self.cny_sum, value)?;
+                checked_sum(&mut self.cny_known, 1)?;
+            }
+            None => checked_sum(&mut self.cny_unknown, 1)?,
+        }
+        Ok(())
+    }
+}
+
 struct Collector<'a> {
     args: &'a MetricsArgs,
     report: StatsReport,
@@ -212,6 +251,9 @@ struct Collector<'a> {
     compaction_details: BTreeSet<String>,
     compaction_identities: BTreeSet<String>,
     compaction_usage_identities: BTreeSet<String>,
+    compaction_history_identities: BTreeSet<String>,
+    compaction_triggers: BTreeMap<String, (u8, String)>,
+    compaction_cost: CompactionCost,
     session_sources: BTreeMap<String, BTreeSet<String>>,
     session_roles: BTreeMap<String, String>,
 }
@@ -403,7 +445,7 @@ impl<'a> Collector<'a> {
             "latest prepared-request component capture",
             "tool bytes actually replayed on each provider request",
             "exact repeated-error signature/recovery linkage",
-            "compaction source-to-money linkage",
+            "compaction cost/history reduction without audit estimates",
             "Fleet role-to-native-money linkage without a saved worker session",
             "Fleet worker/run attempt lifecycle and recovery linkage",
         ] {
@@ -427,6 +469,9 @@ impl<'a> Collector<'a> {
             compaction_details: BTreeSet::new(),
             compaction_identities: BTreeSet::new(),
             compaction_usage_identities: BTreeSet::new(),
+            compaction_history_identities: BTreeSet::new(),
+            compaction_triggers: BTreeMap::new(),
+            compaction_cost: CompactionCost::default(),
             session_sources: BTreeMap::new(),
             session_roles: BTreeMap::new(),
         }
@@ -816,14 +861,23 @@ impl<'a> Collector<'a> {
         if !self.retain(&key)? {
             return Ok(());
         }
-        self.compaction_details.insert(key.clone());
-        if let Some(cid) = event
+        let identity = event
             .payload
             .pointer("/item/metadata/compaction_id")
             .and_then(Value::as_str)
+            .map(|cid| format!("{}:{cid}", event.thread_id));
+        if let Some(auto) = event.payload.get("auto").and_then(Value::as_bool)
+            && !self.record_compaction_trigger(
+                identity.as_deref(),
+                if auto { "auto" } else { "manual" },
+                0,
+            )?
         {
-            self.compaction_identities
-                .insert(format!("{}:{cid}", event.thread_id));
+            return Ok(());
+        }
+        self.compaction_details.insert(key.clone());
+        if let Some(identity) = identity {
+            self.compaction_identities.insert(identity);
         }
         if self.compaction_items.insert(key) {
             checked_sum(&mut self.report.compaction.completed_items, 1)?;
@@ -835,6 +889,35 @@ impl<'a> Collector<'a> {
             optional_sum(&mut self.report.compaction.after_messages_known, after)?;
         }
         Ok(())
+    }
+
+    fn record_compaction_trigger(
+        &mut self,
+        identity: Option<&str>,
+        trigger: &str,
+        priority: u8,
+    ) -> Result<bool> {
+        let trigger = label(trigger);
+        let Some(identity) = identity else {
+            checked_sum(
+                self.report.compaction.triggers.entry(trigger).or_default(),
+                1,
+            )?;
+            checked_sum(&mut self.report.compaction.trigger_samples, 1)?;
+            return Ok(true);
+        };
+        let existing = self.compaction_triggers.get(identity).cloned();
+        if let Some((existing_priority, existing_trigger)) = existing
+            && (existing_trigger == trigger || existing_priority >= priority)
+        {
+            return Ok(true);
+        }
+        if !self.retain(&(identity, &trigger))? {
+            return Ok(false);
+        }
+        self.compaction_triggers
+            .insert(identity.to_string(), (priority, trigger));
+        Ok(true)
     }
 
     fn audit_compaction(&mut self, value: &Value) -> Result<()> {
@@ -862,6 +945,14 @@ impl<'a> Collector<'a> {
             }
         }
         let identity = super::compaction_receipt_identity(value, false);
+        if let Some(trigger) = value
+            .pointer("/details/trigger")
+            .and_then(Value::as_str)
+            .filter(|trigger| !trigger.is_empty())
+            && !self.record_compaction_trigger(identity.as_deref(), trigger, 1)?
+        {
+            return Ok(());
+        }
         let is_new_completion = match identity.as_ref() {
             Some(id) => !self.compaction_identities.contains(id),
             None => true,
@@ -887,6 +978,36 @@ impl<'a> Collector<'a> {
                 optional_sum(&mut self.report.compaction.after_messages_known, after)?;
             }
         }
+        let is_new_history = match identity.as_ref() {
+            Some(id) => !self.compaction_history_identities.contains(id),
+            None => true,
+        };
+        if is_new_history
+            && let (Some(before), Some(after)) = (
+                value
+                    .pointer("/details/estimated_tokens_before")
+                    .and_then(Value::as_u64),
+                value
+                    .pointer("/details/estimated_tokens_after")
+                    .and_then(Value::as_u64),
+            )
+            && before >= after
+        {
+            if let Some(id) = identity.as_ref() {
+                if !self.retain(id)? {
+                    return Ok(());
+                }
+                self.compaction_history_identities.insert(id.clone());
+            }
+            optional_sum(
+                &mut self.report.compaction.history_tokens_dropped,
+                before - after,
+            )?;
+            checked_sum(
+                &mut self.report.compaction.history_tokens_dropped_samples,
+                1,
+            )?;
+        }
         let is_new_usage = match identity.as_ref() {
             Some(id) => !self.compaction_usage_identities.contains(id),
             None => true,
@@ -904,11 +1025,11 @@ impl<'a> Collector<'a> {
                 || output > 0
                 || value.pointer("/details/path").and_then(Value::as_str) == Some("summary"))
         {
-            if let Some(id) = identity {
-                if !self.retain(&id)? {
+            if let Some(id) = identity.as_ref() {
+                if !self.retain(id)? {
                     return Ok(());
                 }
-                self.compaction_usage_identities.insert(id);
+                self.compaction_usage_identities.insert(id.clone());
             }
             optional_sum(
                 &mut self.report.compaction.summarizer_input_tokens_known,
@@ -918,6 +1039,16 @@ impl<'a> Collector<'a> {
                 &mut self.report.compaction.summarizer_output_tokens_known,
                 output,
             )?;
+            checked_sum(&mut self.report.compaction.summarizer_usage_samples, 1)?;
+            let usd = value
+                .pointer("/details/summarizer_cost_usd")
+                .and_then(Value::as_f64)
+                .filter(|cost| cost.is_finite() && *cost >= 0.0);
+            let cny = value
+                .pointer("/details/summarizer_cost_cny")
+                .and_then(Value::as_f64)
+                .filter(|cost| cost.is_finite() && *cost >= 0.0);
+            self.compaction_cost.record(usd, cny)?;
         }
         Ok(())
     }
@@ -1139,6 +1270,11 @@ impl<'a> Collector<'a> {
                 break;
             }
             if let Some(session) = receipt.and_then(|receipt| receipt.saved_session_id.as_ref()) {
+                if !self.matched_session_ids.contains(session) {
+                    self.report
+                        .coverage
+                        .gap("fleet_saved_session_not_collected");
+                }
                 if self.session_roles.contains_key(session) {
                     self.report.coverage.gap("fleet_saved_session_shared");
                 } else {
@@ -1150,6 +1286,10 @@ impl<'a> Collector<'a> {
                     }
                     self.session_roles.insert(session.clone(), name.clone());
                 }
+            } else {
+                self.report
+                    .coverage
+                    .gap("fleet_task_without_linked_saved_session");
             }
             let report = self.report.roles.entry(name).or_default();
             checked_sum(&mut report.recorded_tasks, 1)?;
@@ -1227,6 +1367,22 @@ impl<'a> Collector<'a> {
     }
 
     fn finish(mut self) -> Result<StatsReport> {
+        let triggers = std::mem::take(&mut self.compaction_triggers);
+        for (_, trigger) in triggers.into_values() {
+            checked_sum(
+                self.report.compaction.triggers.entry(trigger).or_default(),
+                1,
+            )?;
+            checked_sum(&mut self.report.compaction.trigger_samples, 1)?;
+        }
+        if self.args.project.is_none() {
+            self.report.compaction.attributable_cost_usd = (self.compaction_cost.usd_known > 0
+                && self.compaction_cost.usd_unknown == 0)
+                .then_some(self.compaction_cost.usd_sum);
+            self.report.compaction.attributable_cost_cny = (self.compaction_cost.cny_known > 0
+                && self.compaction_cost.cny_unknown == 0)
+                .then_some(self.compaction_cost.cny_sum);
+        }
         let mut selected_sources = BTreeMap::new();
         for (source, versions) in &self.sources {
             let mut selected: Option<&SourceEntry> = None;
@@ -1301,6 +1457,7 @@ impl<'a> Collector<'a> {
                 - usage.zero_usage_presence_ambiguous_sources
         };
         let mut role_usage = BTreeMap::<&str, (u64, [u64; 2], MoneyUsage)>::new();
+        let mut unusable_role_sessions = 0u64;
         for (session, role) in &self.session_roles {
             let (samples, priced, usage) = role_usage.entry(role.as_str()).or_default();
             let known_before = known_usage(usage);
@@ -1313,7 +1470,19 @@ impl<'a> Collector<'a> {
             }
             if known_usage(usage) > known_before {
                 checked_sum(samples, 1)?;
+            } else {
+                checked_sum(&mut unusable_role_sessions, 1)?;
             }
+        }
+        if unusable_role_sessions > 0 {
+            checked_sum(
+                self.report
+                    .coverage
+                    .gaps
+                    .entry("fleet_saved_session_without_counted_usage".to_string())
+                    .or_default(),
+                unusable_role_sessions,
+            )?;
         }
         for (role, (samples, priced, usage)) in role_usage {
             let Some(report) = self.report.roles.get_mut(role).filter(|_| samples > 0) else {
@@ -1348,8 +1517,14 @@ impl<'a> Collector<'a> {
             if let Some(bytes) = row.original_bytes {
                 optional_sum(&mut report.original_output_bytes_known, bytes)?;
             }
+            if row.truncated.is_some() {
+                checked_sum(&mut report.truncated_known_samples, 1)?;
+            }
             if row.truncated == Some(true) {
                 checked_sum(&mut report.truncated_samples, 1)?;
+            }
+            if row.spooled.is_some() {
+                checked_sum(&mut report.spooled_known_samples, 1)?;
             }
             if row.spooled == Some(true) {
                 checked_sum(&mut report.spooled_samples, 1)?;
@@ -1368,9 +1543,26 @@ impl<'a> Collector<'a> {
                     1,
                 )?;
             }
+        }
+        for report in self.report.tools.values_mut() {
             let judged = report.successful_executions + report.failed_executions;
             report.failure_rate_percent =
                 (judged > 0).then(|| 100.0 * report.failed_executions as f64 / judged as f64);
+            report.truncated_share_percent = (report.truncated_known_samples > 0).then(|| {
+                100.0 * report.truncated_samples as f64 / report.truncated_known_samples as f64
+            });
+            report.spooled_share_percent = (report.spooled_known_samples > 0).then(|| {
+                100.0 * report.spooled_samples as f64 / report.spooled_known_samples as f64
+            });
+            let mut categories = report.failure_categories.iter().collect::<Vec<_>>();
+            categories.sort_by(|(a_name, a_count), (b_name, b_count)| {
+                b_count
+                    .cmp(a_count)
+                    .then_with(|| a_name.as_str().cmp(b_name.as_str()))
+            });
+            report.top_failure_category = categories
+                .first()
+                .map(|(name, _)| name.as_str().to_string());
         }
         self.session_tokens.sort_unstable();
         let mut total = 0u64;
@@ -1742,34 +1934,9 @@ pub(super) fn print_human(report: &StatsReport) {
         "Latest prepared-request components: unavailable; no layer estimate is inferred from prefix hashes."
     );
     for (name, tool) in &report.tools {
-        println!(
-            "Tool {}: {} identified executions, {} success, {} failure, {} unknown outcomes; retained-text token estimate {} ({} samples).",
-            serde_json::to_string(name).unwrap_or_default(),
-            tool.identified_executions,
-            tool.successful_executions,
-            tool.failed_executions,
-            tool.unknown_outcomes,
-            optional_count(tool.retained_text_token_estimate_known),
-            tool.retained_text_samples
-        );
+        println!("{}", tool_line(name, tool));
     }
-    match (
-        report.compaction.summarizer_input_tokens_known,
-        report.compaction.summarizer_output_tokens_known,
-    ) {
-        (Some(input), Some(output)) => {
-            println!(
-                "Compaction: {} completed observations; summarizer {} input / {} output tokens; attributable cost and dropped-history tokens unavailable.",
-                report.compaction.completed_items, input, output
-            );
-        }
-        _ => {
-            println!(
-                "Compaction: {} completed observations; summarizer usage, attributable cost and dropped-history tokens unavailable.",
-                report.compaction.completed_items
-            );
-        }
-    }
+    println!("{}", compaction_line(&report.compaction));
     for (name, role) in &report.roles {
         println!("{}", role_line(name, role));
     }
@@ -1789,6 +1956,81 @@ pub(super) fn print_human(report: &StatsReport) {
             .collect::<Vec<_>>()
             .join("; ")
     );
+}
+
+fn percent_or_unknown(value: Option<f64>) -> String {
+    value.map_or_else(|| "unknown".to_string(), |percent| format!("{percent:.1}%"))
+}
+
+fn tool_line(name: &str, tool: &ToolReport) -> String {
+    let truncated = if tool.truncated_known_samples == 0 {
+        "unknown".to_string()
+    } else {
+        format!(
+            "{} of {} known ({})",
+            tool.truncated_samples,
+            tool.truncated_known_samples,
+            percent_or_unknown(tool.truncated_share_percent)
+        )
+    };
+    let spooled = if tool.spooled_known_samples == 0 {
+        "unknown".to_string()
+    } else {
+        format!(
+            "{} of {} known ({})",
+            tool.spooled_samples,
+            tool.spooled_known_samples,
+            percent_or_unknown(tool.spooled_share_percent)
+        )
+    };
+    let failure_rate = tool.failure_rate_percent.map_or_else(
+        || "unknown".to_string(),
+        |rate| {
+            format!(
+                "{rate:.1}% ({} of {} judged)",
+                tool.failed_executions,
+                tool.successful_executions + tool.failed_executions
+            )
+        },
+    );
+    format!(
+        "Tool {}: {} identified executions, {} success, {} failure, {} unknown outcomes; retained-text token estimate {} ({} samples); output shape unknown {}; truncated {}; spooled {}; failure rate {}; top error {}.",
+        serde_json::to_string(name).unwrap_or_default(),
+        tool.identified_executions,
+        tool.successful_executions,
+        tool.failed_executions,
+        tool.unknown_outcomes,
+        optional_count(tool.retained_text_token_estimate_known),
+        tool.retained_text_samples,
+        tool.output_shape_unknown_executions,
+        truncated,
+        spooled,
+        failure_rate,
+        tool.top_failure_category.as_deref().unwrap_or("unknown")
+    )
+}
+
+fn compaction_line(compaction: &CompactionReport) -> String {
+    let triggers = if compaction.triggers.is_empty() {
+        "unknown".to_string()
+    } else {
+        serde_json::to_string(&compaction.triggers).unwrap_or_default()
+    };
+    format!(
+        "Compaction: {} completed observations; triggers {} ({} observed); messages {} before / {} after; summarizer {} input / {} output tokens ({} measured); attributable cost USD {}, CNY {}; history tokens dropped {} ({} measured).",
+        compaction.completed_items,
+        triggers,
+        compaction.trigger_samples,
+        optional_count(compaction.before_messages_known),
+        optional_count(compaction.after_messages_known),
+        optional_count(compaction.summarizer_input_tokens_known),
+        optional_count(compaction.summarizer_output_tokens_known),
+        compaction.summarizer_usage_samples,
+        optional_money(compaction.attributable_cost_usd),
+        optional_money(compaction.attributable_cost_cny),
+        optional_count(compaction.history_tokens_dropped),
+        compaction.history_tokens_dropped_samples
+    )
 }
 
 fn model_line(name: &str, usage: &MoneyUsage) -> String {
@@ -3266,3 +3508,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod extra_tests;

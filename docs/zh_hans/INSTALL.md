@@ -410,8 +410,6 @@ source "$HOME/.cargo/env"
 rustc --version
 ```
 
-发行版自带的 Cargo 可能太旧，无法构建这个使用 Rust 2024 版的工作区。
-
 `libdbus-1-dev` **是必需的**。没有它，构建会在大约一分钟后失败：
 
 ```
@@ -539,7 +537,7 @@ mode = "off"   # auto | notify | off
 
 ### 回滚
 
-直接安装的二进制文件在更新时会把上一版保存在 `~/.codewhale/updates/previous/`。
+直接安装的二进制文件在更新时默认会把上一版保存在 `~/.codewhale/updates/previous/`。
 先运行 `codewhale doctor`。只有诊断结果提供以下命令时才能回滚。
 如果无法确认版本与迁移后的工作区状态兼容，回滚会被阻止。
 
@@ -547,7 +545,7 @@ mode = "off"   # auto | notify | off
 codewhale update --rollback
 ```
 
-常规更新不会降级。要查看旧版本号，请将 X.Y.Z 替换为已发布的版本号。
+常规更新不会降级。要试用旧版本，请将 `X.Y.Z` 替换为已发布的版本号。
 以下命令使用独立的二进制文件和状态目录，保留原来的 PATH。请勿用旧版本打开
 已迁移的工作区。通过包管理器安装的副本请使用原包管理器切换版本。
 

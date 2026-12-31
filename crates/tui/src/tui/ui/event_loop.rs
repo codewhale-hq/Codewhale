@@ -5410,6 +5410,7 @@ pub(crate) async fn run_event_loop(
                         decision,
                         risk,
                         reviewer_model,
+                        reviewer_evidence,
                         reason,
                         rule,
                         receipt_id,
@@ -5430,6 +5431,7 @@ pub(crate) async fn run_event_loop(
                                 receipt_id.as_deref(),
                                 call_digest.as_deref(),
                                 action_summary.as_deref(),
+                                reviewer_evidence.as_ref(),
                             );
                         audit["session_id"] = serde_json::json!(app.current_session_id);
                         tokio::task::spawn_blocking(move || {
@@ -5500,6 +5502,7 @@ pub(crate) async fn run_event_loop(
                             decision,
                             risk.as_deref(),
                             reviewer_model.as_deref(),
+                            reviewer_evidence.as_ref(),
                             &reason,
                             receipt_hint_id,
                         );
@@ -5645,7 +5648,7 @@ pub(crate) async fn run_event_loop(
             }
         }
 
-        if let Some(next) = queued_to_send {
+        if let Some(next) = queued_to_send.or_else(|| take_relay_follow_up(app)) {
             let _ = dispatch_user_message_with_recovery(
                 app,
                 config,
@@ -7263,12 +7266,12 @@ pub(crate) async fn run_event_loop(
                 .or_else(|| {
                     composer_submit_chord(key, app.composer_multiline_mode && !app.input.is_empty())
                 });
-            if matches!(portable_submit_chord, Some(ComposerSubmitChord::Enter))
-                && matches!(
-                    app.decide_composer_submit(ComposerSubmitChord::Enter),
+            if portable_submit_chord.is_some_and(|chord| {
+                matches!(
+                    app.decide_composer_submit(chord),
                     ComposerSubmitAction::SendQueuedNow
                 )
-            {
+            }) {
                 let _ = send_next_queued_message_now(app, config, &engine_handle).await?;
                 continue;
             }
@@ -8515,13 +8518,31 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
+    run_chatgpt_pkce_login_from_tui_mode(
+        terminal,
+        app,
+        engine_handle,
+        config,
+        codewhale_runtime::oauth::ChatgptLoginMode::FreshAccount,
+    )
+    .await
+}
+
+pub(crate) async fn run_chatgpt_pkce_login_from_tui_mode(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    mode: codewhale_runtime::oauth::ChatgptLoginMode,
+) -> Result<bool> {
     if crate::tui::external_agent::refuse_while_agent_busy(app) {
         return Ok(false);
     }
     pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
-    let login_result = codewhale_runtime::oauth::login_with_config(
+    let login_result = codewhale_runtime::oauth::login_with_config_mode(
         codewhale_runtime::oauth::OAuthProvider::Chatgpt,
         config,
+        mode,
     )
     .await;
     resume_terminal(

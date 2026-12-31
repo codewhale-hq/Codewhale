@@ -31,14 +31,14 @@ before upgrading.
 Run `codewhale doctor` in the same environment. The
 `legacy_state.session_recovery` section of `codewhale doctor --json`
 compares top-level session filenames and metadata. An explicit
-`CODEWHALE_HOME` disables fallback to the ambient legacy home.
+`CODEWHALE_HOME` keeps state isolated from the old home.
 
-After backing up both directories, run `codewhale sessions`. When only
-the legacy sessions directory exists, the resolver may **move** it to
-the primary home. If both exist, the [session manager](../crates/engine/src/session_manager.rs)
-copies missing entries, skipping `checkpoints` and existing files and
-subdirectories. Check the
-result with `codewhale doctor` and confirm the expected sessions are present.
+Starting with 0.10.6, the first normal startup migrates state from
+`~/.deepseek/` to `~/.codewhale/` and reports what moved. After backing up
+both directories, run `codewhale sessions`. If both session directories exist,
+the migration copies missing entries without overwriting existing sessions
+or merging checkpoint internals. Run `codewhale doctor` again and confirm
+the expected sessions are present.
 
 If sessions are still missing, keep both backups. Report the version,
 installation method and redacted diagnostic details. Leave chat contents,

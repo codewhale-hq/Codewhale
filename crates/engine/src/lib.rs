@@ -30,6 +30,7 @@ pub mod fleet;
 pub mod git_status;
 pub mod hooks;
 pub mod image_attach;
+pub mod install_info;
 pub mod keybinding_table;
 pub mod llm_client;
 pub mod llm_error_envelope;

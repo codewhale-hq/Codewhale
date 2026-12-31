@@ -37,7 +37,7 @@ export const PATH_MARKER_START = "# >>> codewhale PATH >>>";
 export const PATH_MARKER_END = "# <<< codewhale PATH <<<";
 
 export const INSTALL_COPY = {
-  windowsNote: { en: "Windows x64. Winget updates can lag behind GitHub releases; npm is another option.", zh: "适用于 Windows x64。Winget 更新可能晚于 GitHub 发布；也可以通过 npm 安装。" },
+  windowsNote: { en: "WinGet is for Windows x64 and can lag behind GitHub. For ARM64, use npm with native ARM64 Node.js.", zh: "WinGet 适用于 Windows x64，更新可能晚于 GitHub。ARM64 请使用原生 ARM64 Node.js 和 npm。" },
   cargoNote: { en: "Builds from source. Requires current stable Rust and build tools. The Cargo package can lag behind GitHub releases.", zh: "从源码构建，需要当前稳定版 Rust 和构建工具。Cargo 包可能晚于 GitHub 发布。" },
   metaTitle: { en: "Download or install Codewhale", zh: "下载或安装 Codewhale" },
   metaDescription: {
@@ -170,16 +170,16 @@ export const INSTALL_COPY = {
 
   firstTitle: { en: "Your first task", zh: "你的第一个任务" },
   firstStep1: {
-    en: "Run `codewhale` in the folder you want to work in. A git repository is not required. In a git repository, edits inside it run without asking. In a folder without git, Codewhale asks before every edit.",
-    zh: "在你想工作的文件夹中运行 `codewhale`。不要求是 git 仓库。在 git 仓库中，仓库内的编辑无需询问；在没有 git 的文件夹中，Codewhale 会在每次编辑前询问你。",
+    en: "Run `codewhale` in a project folder. Check the permissions shown before you start.",
+    zh: "在项目文件夹中运行 `codewhale`。开始前，请检查屏幕上显示的权限。",
   },
   firstStep2: {
-    en: "Type `/provider` before your first message and choose a provider, or paste a Custom endpoint.",
-    zh: "在发送第一条消息之前输入 `/provider`，选择一个提供商，或粘贴自定义端点。",
+    en: "Use `/connect` to choose a provider or a running local model. Use `/model` to switch models.",
+    zh: "输入 `/connect`，选择提供商或正在运行的本地模型。用 `/model` 切换模型。",
   },
   firstStep3: {
-    en: "Give it a small task. It asks before it runs a command or changes a file outside that rule. Then type `/receipts` to read what it did, and `/cost` to see what it cost or why the cost is unknown.",
-    zh: "给它一个小任务。在运行命令，或修改不符合上述规则的文件之前，它会先询问你。然后输入 `/receipts` 查看它做了什么，输入 `/cost` 查看费用，或查看费用未知的原因。",
+    en: "Try a small task and review any approval requests. Type `/receipts` to see what ran and `/cost` to check the cost.",
+    zh: "先试一个小任务，仔细查看审批请求。输入 `/receipts` 查看执行记录，输入 `/cost` 查看费用。",
   },
   quickstart: { en: "Read the quickstart", zh: "阅读快速入门" },
 
@@ -196,8 +196,8 @@ export const INSTALL_COPY = {
 
   updateTitle: { en: "Update", zh: "更新" },
   updateBody: {
-    en: "Run `codewhale update`. If you installed with npm, Cargo or Homebrew, update with that tool instead, as shown below.",
-    zh: "运行 `codewhale update`。如果你是通过 npm、Cargo 或 Homebrew 安装的，请改用对应的工具更新，见下文。",
+    en: "For a direct install, run `codewhale update --check` first. If it lists a newer release, run `codewhale update` and verify with `codewhale --version`. For a package manager install, use the same package manager.",
+    zh: "直接安装的版本先运行 `codewhale update --check`。如有新版，运行 `codewhale update`，再用 `codewhale --version` 确认版本。通过包管理器安装的版本请用原包管理器更新。",
   },
 
   removeTitle: { en: "Remove it", zh: "卸载" },
@@ -227,12 +227,12 @@ export const INSTALL_COPY = {
     zh: "如果 shell 提示 `codewhale: command not found`，说明它还没有读取到 PATH 设置。请在该 shell 中运行上面的那一行，或打开一个新终端。",
   },
   troubleQueued: {
-    en: "If messages say they were saved for later after you connect, quit with Ctrl+D and run `codewhale` again.",
-    zh: "如果在你连接提供商之后，消息仍显示为稍后保存，请按 Ctrl+D 退出，然后重新运行 `codewhale`。",
+    en: "If your first message stays in the input box, type `/connect` and finish choosing a model. Then send the message.",
+    zh: "如果第一条消息留在输入框中，请输入 `/connect`，选好模型后再发送消息。",
   },
   troubleLegacy: {
-    en: "A Custom (OpenAI-compatible) row in `/provider` may show \"legacy ! provider admission failed\" although the endpoint works.",
-    zh: "`/provider` 中的“Custom (OpenAI-compatible)”一行可能显示“legacy ! provider admission failed”，但该端点实际可以正常使用。",
+    en: "If a provider shows a saved key but cannot answer, use `codewhale auth status --provider <id>` to check the credential source.",
+    zh: "如果提供商显示已保存密钥却无法回答，请用 `codewhale auth status --provider <id>` 查看凭据来源。",
   },
   troubleMore: { en: "More fixes", zh: "更多解决办法" },
 
@@ -249,12 +249,12 @@ export const INSTALL_COPY = {
   windowsTitle: { en: "Windows", zh: "Windows" },
   windowsVerify: { en: "Open a new terminal and run `codewhale --version`.", zh: "打开一个新终端并运行 `codewhale --version`。" },
   windowsSandbox: {
-    en: "Windows has no operating-system sandbox yet. In Ask, Codewhale asks before shell commands that are not read-only.",
-    zh: "Windows 目前没有操作系统级沙箱。在 Ask 下，Codewhale 会在运行非只读的 shell 命令之前询问你。",
+    en: "Windows has no OS sandbox for shell commands. In Ask, review each command before you allow it.",
+    zh: "Windows 上的 shell 命令没有操作系统级沙箱保护。在 Ask 下，请先审查每条命令再批准。",
   },
   windowsPackage: {
-    en: "The winget package is for Windows x64 and can lag behind GitHub releases. On Windows ARM64, use npm under native ARM64 Node.js.",
-    zh: "winget 包适用于 Windows x64，可能晚于 GitHub 发布。在 Windows ARM64 上，请在原生 ARM64 的 Node.js 下使用 npm。",
+    en: "WinGet installs the x64 build. For ARM64, use npm with native ARM64 Node.js. Windows on ARM and early Windows 10 (version 1607) were not tested on real devices.",
+    zh: "WinGet 安装的是 x64 版本。ARM64 请使用原生 ARM64 Node.js 和 npm。未在 Windows on ARM 或早期 Windows 10（版本 1607）真机上测试。",
   },
   windowsUpdate: {
     en: "Update with `winget upgrade HunterBown.CodeWhale`, or with npm if you installed with npm. Remove it with winget or with npm, whichever installed it.",
@@ -299,8 +299,8 @@ export const INSTALL_COPY = {
     zh: "npmmirror 提供 npm 包。它安装的程序仍然要从发布资源来源下载：GitHub，或 CNB 镜像（npm 包在 Linux x64 上会自动尝试 CNB）。",
   },
   mirrorsCnb: {
-    en: "The CNB mirror carries the source of each release tag and, for tags it has built, Linux x64 binaries with a checksum manifest. A mirrored source tag is not a binary release, so confirm the version you want has binaries and a manifest, then verify the download:",
-    zh: "CNB 镜像保存每个发布标签的源码；对于它已构建的标签，还提供 Linux x64 二进制文件及校验清单。镜像的源码标签不等于二进制发布，请先确认你要的版本有二进制文件和校验清单，再校验下载文件：",
+    en: "CNB builds Linux x64 binaries from mirrored tags. For manual downloads, check the files against the CNB checksum list. Signed updates need the original GitHub manifest, its .sig file and matching binaries.",
+    zh: "CNB 使用镜像标签构建 Linux x64 二进制文件。手动下载后请用 CNB 校验清单核对文件。签名更新需要 GitHub 原始清单、配套的 .sig 文件和匹配的二进制文件。",
   },
   mirrorsGuide: { en: "Read the mirror guide", zh: "阅读镜像指南" },
 

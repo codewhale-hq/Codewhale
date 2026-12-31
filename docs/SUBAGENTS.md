@@ -157,13 +157,16 @@ turn's user message.
 
 `agent` starts fresh by default: the child gets its role prompt plus the
 task you pass. Use `fork_context: true` when the child should continue from
-the parent's current request prefix instead. (`fork_context` is not in the
+the parent's current conversation history instead. (`fork_context` is not in the
 advertised schema — it stays parse-accepted for compat callers, and
-auto-forking for read-only roles continues unchanged.) In fork mode the runtime keeps the
-parent prefill/prompt prefix byte-identical where available, appends a
-structured state snapshot, then adds the sub-agent role instructions and task
-at the tail. That preserves DeepSeek prefix-cache reuse while giving the child
-the context needed for continuation, review, summarization, or compaction work.
+auto-forking for read-only roles continues unchanged.) In fork mode the
+child's message history starts from a copy of the parent's messages; the
+runtime appends a structured state snapshot, then the sub-agent role
+instructions and task at the tail. The child's own system prompt and tool
+catalog differ from the parent's, so its provider request starts a new cache
+prefix and does not reuse the parent's cache. Later steps in the child reuse
+its own growing prefix, which gives the child the context needed for
+continuation, review, summarization, or compaction work.
 
 Use fresh sessions for independent exploration. Use forked sessions when the
 task depends on decisions, files, todos, or plan state already in the parent
@@ -648,8 +651,14 @@ When a Pod is selected, the `models` rows list its exact routes in saved order.
 Use a listed `provider/model` selector for a task on an unpinned role; the session
 model remains allowed. Off-list choices fail with the allowed routes, and a bare
 model shared by multiple providers requires an exact selector. Without selected
-models, current-provider overrides and `model_strength` retain their behavior;
-foreign-provider requests fail. These choices do not change child authority.
+models, an unpinned role accepts the session model or any exact `provider/model`
+this install can route with a credential present; a bare model stays on the
+session provider, and selecting another credentialed provider can start paid
+work on that provider. An uncredentialed provider is refused without
+substitution. When the session provider's own model ids start with a provider
+name, as on OpenRouter, or the session uses a custom endpoint, such an id stays
+on the session provider. `model_strength` retains its behavior. These choices
+do not change child authority.
 
 The `profiles` rows expose saved members from the existing selected Fleet or
 trusted config/personal/workspace/plugin layers, with bounded identities and the
@@ -664,9 +673,12 @@ Bot conversation or a computer lease.
 Cost classes describe current uncached text input/output rates, not the total
 price of a future task. Missing or routing-dependent prices remain unknown;
 subscription/local routes are labelled not money metered. Discovery makes no
-provider request. A route equal to the session's own route reports
-`reachability` as `configured`; every other route reports `unverified` with a
-`reachability_note`.
+provider request and never turns a configured route into a claim of live
+access. A route equal to the session's own route reports `reachability` as
+`configured`; every other route reports `verified_previously` when a cached
+readiness check passed for that exact route, `unavailable` when cached readiness
+cannot currently be attempted, or `configured_unprobed` otherwise. Each row
+carries `readiness`, `verified_access`, and a `reachability_note`.
 
 **Parse-accepted but unadvertised (compat).** Other inputs remain accepted
 for saved transcripts, ACP/MCP clients, fleet execution data, and

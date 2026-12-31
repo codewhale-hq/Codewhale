@@ -228,12 +228,18 @@ impl Engine {
         };
         mcp_tools.sort_by(|a, b| a.name.cmp(&b.name));
         let mcp_tool_names: Vec<String> = mcp_tools.iter().map(|tool| tool.name.clone()).collect();
+        let self_compact_enabled =
+            self.api_config.compaction_self_compact_enabled() && self.child_host.is_none();
         let allowed = Some(
             registry
                 .names()
                 .into_iter()
                 .map(str::to_string)
                 .chain(mcp_tool_names.iter().cloned())
+                .chain(
+                    self_compact_enabled
+                        .then_some(codewhale_tools::names::SELF_COMPACT_TOOL_NAME.to_string()),
+                )
                 .filter(|name| tool_catalog::tool_allowed(allowed.as_deref(), name))
                 .collect(),
         );
@@ -254,6 +260,9 @@ impl Engine {
             tool.defer_loading = Some(false);
             tool
         }));
+        if self_compact_enabled {
+            catalog.push(tool_catalog::self_compact_tool());
+        }
         let always_load = catalog.iter().map(|tool| tool.name.clone()).collect();
         TurnToolBuild {
             surface: ToolSurfacePolicy::new(

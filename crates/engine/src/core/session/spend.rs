@@ -54,6 +54,16 @@ impl SessionUsage {
             .saturating_add(u64::from(usage.input_tokens) + u64::from(usage.output_tokens));
     }
 
+    pub(crate) fn known_spend_cost(&self) -> (Option<f64>, Option<f64>) {
+        if self.spend.covered_tokens == 0 || !self.spend.estimate.is_finite_nonnegative() {
+            return (None, None);
+        }
+        (
+            (!self.spend.usd_missing).then_some(self.spend.estimate.usd),
+            (!self.spend.cny_missing).then_some(self.spend.estimate.cny),
+        )
+    }
+
     pub(crate) fn absorb_compaction_spend(&mut self, source: &mut Self) {
         let delta = std::mem::take(&mut source.spend);
         self.spend.covered_tokens = self
@@ -187,6 +197,22 @@ mod tests {
         session.spend.usd_missing = false;
         session.output_tokens += 1;
         assert!(session.spend_line().ends_with("cost unknown."));
+    }
+
+    #[test]
+    fn known_spend_cost_keeps_each_missing_currency_unknown() {
+        let mut session = SessionUsage::default();
+        assert_eq!(session.known_spend_cost(), (None, None));
+        session.spend.covered_tokens = 10;
+        session.spend.estimate = CostEstimate {
+            usd: 0.12,
+            cny: 0.90,
+        };
+        assert_eq!(session.known_spend_cost(), (Some(0.12), Some(0.90)));
+        session.spend.cny_missing = true;
+        assert_eq!(session.known_spend_cost(), (Some(0.12), None));
+        session.spend.usd_missing = true;
+        assert_eq!(session.known_spend_cost(), (None, None));
     }
 
     #[test]

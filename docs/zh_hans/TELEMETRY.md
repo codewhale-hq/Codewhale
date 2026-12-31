@@ -1,7 +1,7 @@
 # Codewhale 产品遥测
 
 > 英文原文：[TELEMETRY.md](../TELEMETRY.md)（schema v4 / 告知版本 6）。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-27。
 
 **当前源码默认开启使用统计，可随时退出。** 首次交互启动显示本地化、非阻塞告知，列明 **Codewhale**，并提供关闭入口。第 `6` 版告知说明这一默认开启政策以及 schema v4 的聚合内容；显示告知不等于代替用户记录同意。新安装缺少旧同意记录时仍默认开启；此前明确退出的选择继续有效，隐私状态不可读时保持关闭。环境和命令行关闭开关仍然优先。
 
@@ -330,8 +330,8 @@ Codewhale 没有恢复出厂设置命令，因此本文档也不会声称有。
 `agent`、`apply_patch`、`authenticate`、`automation_adopt`、`automation_create`、
 `automation_delete`、`automation_list`、`automation_pause`、`automation_read`、
 `automation_resume`、`automation_run`、`automation_update`、`bash`、
-`code_execution`、`context_archive_search`、`create_goal`、`edit`、
-`edit_file`、`exec_shell`、`execute_tools`、`fetch_url`、`file_search`、
+`code_execution`、`codewhale_info`、`context_archive_search`、`create_goal`、
+`edit`、`edit_file`、`exec_shell`、`execute_tools`、`fetch_url`、`file_search`、
 `fim_edit`、`get_goal`、`git_blame`、`git_commit_plan`、`git_diff`、`git_fetch`、
 `git_log`、`git_merge_tree`、`git_review_scope`、`git_show`、`git_status`、
 `github_close_issue`、`github_close_pr`、`github_comment`、

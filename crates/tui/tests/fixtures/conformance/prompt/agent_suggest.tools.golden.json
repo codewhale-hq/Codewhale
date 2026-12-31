@@ -385,6 +385,156 @@
     "defer_loading": false
   },
   {
+    "name": "retrieve_tool_result",
+    "description": "Inspect retained tool evidence with strict session ownership and bounds. Accepts an artifact id, validated session-relative path, or an ownership-proven legacy call/SHA reference. Unowned legacy-global evidence fails closed. Modes: metadata, summary, head, tail, lines, query, json, bytes. Lines longer than 2 KiB are split into numbered segments. json parses the evidence (JSON text inside it, such as an MCP text block, included) and returns the `jsonpath` selection, cut to max_bytes as valid JSON. bytes returns a bounded base64 slice for exact text or binary recovery.",
+    "input_schema": {
+      "properties": {
+        "context_lines": {
+          "description": "Extra lines around each query match. Default 1, hard cap 5.",
+          "type": "integer"
+        },
+        "end_line": {
+          "description": "1-based final line for mode=lines.",
+          "type": "integer"
+        },
+        "expected_sha256": {
+          "description": "Expected SHA256 from an earlier verified window; a changed snapshot is refused.",
+          "type": "string"
+        },
+        "generation": {
+          "description": "Optional expected evidence generation; mismatches fail closed.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "jsonpath": {
+          "description": "JSONPath subset for mode=json: $, .field, [index], [*], and ['field']. Defaults to $.",
+          "type": "string"
+        },
+        "length": {
+          "description": "Byte count for mode=bytes, capped at max_bytes.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "line_count": {
+          "description": "Number of lines for head/tail modes. Default 40, hard cap 500.",
+          "type": "integer"
+        },
+        "lines": {
+          "description": "Line selector for mode=lines, e.g. \"10\" or \"10-40\".",
+          "type": "string"
+        },
+        "max_bytes": {
+          "description": "Maximum bytes of excerpt text returned. Default 8192, hard cap 131072.",
+          "type": "integer"
+        },
+        "max_matches": {
+          "description": "Maximum query matches or signal lines returned. Default 20, hard cap 100.",
+          "type": "integer"
+        },
+        "mode": {
+          "description": "Retrieval mode. Defaults to summary.",
+          "enum": [
+            "metadata",
+            "summary",
+            "head",
+            "tail",
+            "lines",
+            "query",
+            "json",
+            "bytes"
+          ],
+          "type": "string"
+        },
+        "offset": {
+          "description": "Zero-based byte offset for mode=bytes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Case-insensitive substring to search for when mode=query.",
+          "type": "string"
+        },
+        "ref": {
+          "description": "Session-owned artifact id (`art_<id>`) or validated artifact-relative path. Legacy call-id/SHA references work only when origin-session ownership was recorded.",
+          "type": "string"
+        },
+        "start_line": {
+          "description": "1-based first line for mode=lines.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "type": "object"
+    },
+    "allowed_callers": [
+      "direct"
+    ],
+    "defer_loading": false
+  },
+  {
+    "name": "task_shell_wait",
+    "description": "Poll or wait on a single background shell task (`task_id`) or multiple tasks (`task_ids` with `until=\"any\"|\"all\"`) without blocking the agent indefinitely, or stop one task with cancel=true. Completion is delivered automatically; use this only for early output, explicit barriers, or gate evidence. If `gate` is supplied and the single shell task has completed, records structured gate evidence on the active durable task.",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "cancel": {
+          "description": "Stop (kill) the task instead of polling; not valid with gate.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "Original command, used when recording gate evidence.",
+          "type": "string"
+        },
+        "gate": {
+          "enum": [
+            "fmt",
+            "check",
+            "clippy",
+            "test",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Background shell task id.",
+          "type": "string"
+        },
+        "task_ids": {
+          "description": "Background shell task ids to poll or wait on together (mutually exclusive with task_id, cancel, and gate).",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "timeout_ms": {
+          "maximum": 600000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "until": {
+          "description": "With task_ids and wait=true, return when any task finishes (default) or when all finish.",
+          "enum": [
+            "any",
+            "all"
+          ],
+          "type": "string"
+        },
+        "wait": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "allowed_callers": [
+      "direct"
+    ],
+    "defer_loading": false
+  },
+  {
     "name": "todo_write",
     "description": "Replace the To-do list the user watches. For any task with three or more steps or more than one file, write the list before you start, keep exactly one item in_progress, and mark items done as you finish them. Skip it only for a single quick answer or edit.",
     "input_schema": {
@@ -471,19 +621,35 @@
     "defer_loading": false
   },
   {
-    "type": "execute_tools_20260918",
-    "name": "execute_tools",
-    "description": "Run a Python program over tools; only its return value comes back. Each call starts fresh. Write Python statements at the top level: no wrapper function, no `const`/`let`, no braced blocks. Top-level `await` and `return` work, e.g. `found = await tools.search(\"prune_context\")` then `return found`. Use it for MCP tools, tools not in your list, and dependent or batched calls. `await tools.list()` lists names and summaries. Use `await tools.search(query)` or `await tools.describe(names)` for Python signatures. `await tools.call(name, args)` or `await tools.<server>.<op>(args)` runs one (use `await gather(..., return_exceptions=True)` for independent parallel batches). Entries marked direct_only cannot run in a program: `await tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial raises an exception. Results are {'content', 'metadata', 'truncated'}; when truncated is set, content is partial: page the rest with retrieve_tool_result {'ref': truncated['ref'], 'mode': 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
+    "type": "tool_search_20251119",
+    "name": "tool_search",
+    "description": "Search deferred tool definitions, including tools from connected MCP servers, and return matching references; matches load into your next step. Calling a deferred tool by name also loads it.",
     "input_schema": {
       "type": "object",
       "properties": {
-        "code": {
+        "query": {
           "type": "string",
-          "description": "Python statements run top to bottom (top-level await and return are supported), e.g. found = await tools.search(\"prune_context\")\nreturn found. The return value (or raised exception) becomes the result; use await tools.list/tools.search/tools.describe for discovery and await tools.call(name, args_dict) or await tools.<namespace>.<op>(args_dict) for tool calls."
+          "description": "Search query for tool discovery."
+        },
+        "match": {
+          "type": "string",
+          "enum": [
+            "bm25",
+            "regex"
+          ],
+          "default": "bm25",
+          "description": "Matching algorithm: bm25 for natural-language matching, regex for a regular expression over tool names/descriptions/schema."
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 4,
+          "description": "Maximum number of matching tool references to return."
         }
       },
       "required": [
-        "code"
+        "query"
       ]
     },
     "allowed_callers": [

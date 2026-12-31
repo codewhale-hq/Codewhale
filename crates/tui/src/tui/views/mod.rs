@@ -48,6 +48,7 @@ pub mod fleet_setup;
 pub mod mode_picker;
 mod provider_picker_access;
 pub(crate) mod rounded;
+mod sub_agents_save;
 mod telemetry_row;
 pub use codewhale_tui_support::route_save_prompt;
 pub(crate) mod router_setup;
@@ -1057,15 +1058,14 @@ pub enum ContextMenuAction {
     ToggleWindowPin,
 }
 
-/// What an Extensions row menu entry does to its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionMenuVerb {
     /// The row's own action — what Enter runs.
     Activate,
     /// Show the row's state, description and detail in a pager.
     Details,
-    /// The row's reversible on/off switch.
     Toggle,
+    Update,
     /// Remove the row. The menu already asked for confirmation.
     Remove,
 }
@@ -1082,6 +1082,7 @@ pub enum PreferenceOverride {
 
 #[derive(Debug, Clone)]
 pub enum ViewEvent {
+    ComputerUseConfirmed(crate::tui::app::ComputerUseAction),
     AccountModelSelected {
         access: codewhale_runtime::config::AccountModelAccess,
         api_base: String,
@@ -1151,6 +1152,12 @@ pub enum ViewEvent {
         persist: bool,
     },
     SubAgentsRefresh,
+    FleetSaveWorkerModelInRole {
+        agent_id: String,
+        provider: String,
+        model: String,
+        role: String,
+    },
     StopActiveTurn,
     SidebarAgentCancel {
         agent_id: String,
@@ -1359,6 +1366,8 @@ pub enum ViewEvent {
     ProviderPickerXaiOAuthRequested,
     /// Emitted by provider/setup UI when native ChatGPT PKCE sign-in is requested.
     ProviderPickerChatgptOAuthRequested,
+    ProviderPickerChatgptReauthRequested,
+    ProviderPickerChatgptRevokeRequested,
     ProviderPickerPluginOAuthRequested {
         provider: String,
     },
@@ -1377,13 +1386,11 @@ pub enum ViewEvent {
     ProviderPickerExternalConsentRevoked {
         provider: codewhale_config::ProviderKind,
     },
-    /// Emitted by the `/provider` picker (the `M` action) to jump straight to
-    /// the `/model` picker pre-filtered to the highlighted provider (#3083).
+    /// Emitted by the `/provider` picker to open `/model` for this provider (#3083).
     ProviderPickerOpenModels {
         identity: codewhale_runtime::config::ProviderIdentity,
     },
-    /// Emitted by `/provider` `T`: probe `/models` and refresh readiness
-    /// without treating a 2xx as model-ready (#5350).
+    /// Emitted by `/provider` `T`: probe `/models` without treating 2xx as ready (#5350).
     ProviderPickerTestConnection {
         identity: codewhale_runtime::config::ProviderIdentity,
     },
@@ -3207,6 +3214,13 @@ impl ConfigView {
                 editable: true,
                 scope: ConfigScope::Saved,
                 facts: ConfigRowFacts::saved_setting(),
+            },
+            ConfigRow {
+                key: "inline_diff_external_paths".to_string(),
+                value: settings.inline_diff_external_paths.to_string(),
+                editable: true,
+                scope: ConfigScope::Saved,
+                facts: ConfigRowFacts::saved_setting().effective(app.inline_diff_external_paths.to_string()),
             },
             ConfigRow {
                 key: "status_indicator".to_string(),
@@ -7301,7 +7315,6 @@ fn lifecycle_to_subagent_status(status: AgentLifecycle, reason: Option<&str>) ->
         }
     }
 }
-
 /// The worker-status detail a transcript lifecycle adds to its projected
 /// manager status: a spawned but not yet started worker is `Queued`, which the
 /// row label and whale state show instead of the coarse `Running`.
@@ -7311,7 +7324,6 @@ fn lifecycle_worker_status(
     (status == AgentLifecycle::Pending)
         .then_some(codewhale_engine::tools::subagent::AgentWorkerStatus::Queued)
 }
-
 fn live_subagent_result(
     agent_id: &str,
     agent_type: FleetRole,
@@ -7353,7 +7365,6 @@ fn live_subagent_result(
         heartbeat_timeout_ms: None,
     }
 }
-
 impl SubAgentsView {
     pub fn new(agents: Vec<SubAgentResult>) -> Self {
         Self {
@@ -7371,7 +7382,6 @@ impl SubAgentsView {
             armed_stop: None,
         }
     }
-
     /// Open with the app's motion policy and locale so the whale rows follow
     /// the user's reduced-motion setting and language.
     pub fn for_app(app: &App, agents: Vec<SubAgentResult>) -> Self {
@@ -7380,12 +7390,10 @@ impl SubAgentsView {
         view.locale = app.ui_locale;
         view
     }
-
     fn selected_agent(&self) -> Option<&SubAgentResult> {
         let id = self.ordered_agent_ids().get(self.selected).cloned()?;
         self.agents.iter().find(|agent| agent.agent_id == id)
     }
-
     /// `X`: stop the selected agent. One that can change files arms first and
     /// stops on the second press, so a stray key cannot end a writer.
     fn press_stop(&mut self) -> ViewAction {
@@ -7400,7 +7408,6 @@ impl SubAgentsView {
         self.armed_stop = None;
         ViewAction::Emit(ViewEvent::SidebarAgentCancel { agent_id })
     }
-
     /// Mark this view as pushed on top of the Fleet roster (#5954), so the
     /// footer says `back` and `F` pops to the parked roster.
     #[must_use]
@@ -7408,7 +7415,6 @@ impl SubAgentsView {
         self.back_to_fleet_roster = true;
         self
     }
-
     /// Footer label for `Esc`: `back` while the roster is parked underneath,
     /// `close` at the root. The hint has to name what the key actually does.
     fn esc_hint_label(&self) -> std::borrow::Cow<'static, str> {
@@ -7434,7 +7440,6 @@ impl SubAgentsView {
         let mut interrupted = Vec::new();
         let mut failed = Vec::new();
         let mut cancelled = Vec::new();
-
         for agent in agents {
             match agent.status {
                 SubAgentStatus::Running => running.push(agent),
@@ -7604,6 +7609,9 @@ impl ModalView for SubAgentsView {
             },
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 ViewAction::Emit(ViewEvent::SubAgentsRefresh)
+            }
+            KeyCode::Char('s') | KeyCode::Char('S') => {
+                sub_agents_save::handle_save_in_role_key(self.selected_agent())
             }
             KeyCode::Char('c') | KeyCode::Char('C') => {
                 ViewAction::Emit(ViewEvent::CopyToClipboard {
@@ -7848,26 +7856,29 @@ impl ModalView for SubAgentsView {
             }
         }
 
-        let content = render_modal_footer(
-            area,
-            buf,
-            &[
-                ActionHint::new("Esc", self.esc_hint_label()),
-                ActionHint::new("↑/↓", tr(self.locale, MessageId::CtxInspActionSelect)),
-                ActionHint::new("Enter", tr(self.locale, MessageId::ExtensionsActionFocus)),
-                if self.armed_stop.is_some() {
-                    ActionHint::new(
-                        "X/Enter",
-                        tr(self.locale, MessageId::WorkSurfaceStopConfirmHint),
-                    )
-                } else {
-                    ActionHint::new("X", tr(self.locale, MessageId::SidebarStopControl))
-                },
-                ActionHint::new("C", "copy digest"),
-                ActionHint::new("R", tr(self.locale, MessageId::SubagentsActionRefresh)),
-                ActionHint::new("F", tr(self.locale, MessageId::SubagentsActionRosterSetup)),
-            ],
-        );
+        let mut footer_hints = vec![
+            ActionHint::new("Esc", self.esc_hint_label()),
+            ActionHint::new("↑/↓", tr(self.locale, MessageId::CtxInspActionSelect)),
+            ActionHint::new("Enter", tr(self.locale, MessageId::ExtensionsActionFocus)),
+            if self.armed_stop.is_some() {
+                ActionHint::new(
+                    "X/Enter",
+                    tr(self.locale, MessageId::WorkSurfaceStopConfirmHint),
+                )
+            } else {
+                ActionHint::new("X", tr(self.locale, MessageId::SidebarStopControl))
+            },
+            ActionHint::new("C", "copy digest"),
+            ActionHint::new("R", tr(self.locale, MessageId::SubagentsActionRefresh)),
+            ActionHint::new("F", tr(self.locale, MessageId::SubagentsActionRosterSetup)),
+        ];
+        if self
+            .selected_agent()
+            .is_some_and(|agent| sub_agents_save::save_target(agent).is_some())
+        {
+            footer_hints.push(ActionHint::new("S", "save in role"));
+        }
+        let content = render_modal_footer(area, buf, &footer_hints);
         let (running_count, completed_count, attention_count) = self.live_status_counts();
         let shell = ratatui::layout::Layout::default()
             .direction(ratatui::layout::Direction::Vertical)
@@ -8204,7 +8215,6 @@ fn format_agent_type(locale: Locale, agent_type: &FleetRole) -> Cow<'static, str
     };
     tr(locale, message_id)
 }
-
 fn format_agent_status(
     locale: Locale,
     status: &SubAgentStatus,
@@ -8256,7 +8266,6 @@ fn format_agent_status(
         ),
     }
 }
-
 fn format_subagent_shell(locale: Locale, shell: &str) -> Cow<'static, str> {
     match shell {
         "none" => tr(locale, MessageId::SubagentsShellNone),
@@ -8267,7 +8276,6 @@ fn format_subagent_shell(locale: Locale, shell: &str) -> Cow<'static, str> {
         _ => Cow::Owned(shell.to_string()),
     }
 }
-
 fn truncate_view_text(text: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -8277,7 +8285,6 @@ fn truncate_view_text(text: &str, max_chars: usize) -> String {
         None => text.to_string(),
     }
 }
-
 fn fit_config_column(text: &str, width: usize) -> String {
     codewhale_tui_kit::ui_text::pad_to_display_width(
         &codewhale_tui_kit::ui_text::truncate_line_to_width(text, width),

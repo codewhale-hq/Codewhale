@@ -14,6 +14,7 @@ use crate::tui::history::text::{history_cell_to_clipboard_text, history_cell_to_
 use crate::tui::history::{HistoryCell, NoticeKind, ToolCell, ToolStatus, tool_status_label};
 use crate::tui::pager::{PagerPage, PagerView};
 use crate::tui::views::ContextMenuAction;
+use crate::tui::widgets::tool_card::tool_display_label;
 use codewhale_localization::{MessageId, tr};
 use codewhale_snapshot::SnapshotRepo;
 use codewhale_tui_kit::ui_text::truncate_line_to_width;
@@ -363,7 +364,7 @@ pub(crate) fn open_details_pager_for_cell(app: &mut App, cell_index: usize) -> b
             .map(|area| area.width)
             .unwrap_or(80);
         let mut pager = PagerView::from_text(
-            format!("Raw detail — {}", detail.tool_name),
+            format!("Raw detail — {}", tool_display_label(&detail.tool_name)),
             &content,
             width.saturating_sub(2),
         );
@@ -424,9 +425,11 @@ pub(crate) fn open_focused_cell_pager(app: &mut App) -> bool {
         let Some(title) = crate::tui::history::turn_fold_changes(&turn, app.ui_locale) else {
             return false;
         };
-        let diff = crate::tui::history::turn_fold_diff(&turn, |index| {
-            app.cell_at_virtual_index(index).cloned()
-        });
+        let diff = crate::tui::history::turn_fold_diff_with_external_paths(
+            &turn,
+            |index| app.cell_at_virtual_index(index).cloned(),
+            app.inline_diff_external_paths,
+        );
         super::overlays::open_diff_pager(app, title, &diff);
         return true;
     }
@@ -621,7 +624,7 @@ pub(super) fn detail_target_cell_index(app: &App) -> Option<usize> {
 
 pub(crate) fn detail_target_label(app: &App, cell_index: usize) -> Option<String> {
     if let Some(detail) = app.tool_detail_record_for_cell(cell_index) {
-        return Some(detail.tool_name.clone());
+        return Some(tool_display_label(&detail.tool_name).into_owned());
     }
     let cell = app.cell_at_virtual_index(cell_index)?;
     match cell {
@@ -643,7 +646,9 @@ pub(crate) fn detail_target_label(app: &App, cell_index: usize) -> Option<String
                 format!("review {target}")
             })
         }
-        HistoryCell::Tool(ToolCell::Mcp(mcp)) => Some(format!("tool {}", mcp.tool)),
+        HistoryCell::Tool(ToolCell::Mcp(mcp)) => {
+            Some(format!("tool {}", tool_display_label(&mcp.tool)))
+        }
         HistoryCell::Tool(ToolCell::ViewImage(image)) => {
             Some(format!("image {}", image.path.display()))
         }
@@ -1320,7 +1325,10 @@ fn timeline_tool_summary(app: &App, idx: usize, tool: &ToolCell) -> (&'static st
                 },
             )
         }
-        ToolCell::Mcp(mcp) => ("MCP tool", truncate_line_to_width(&mcp.tool, 88)),
+        ToolCell::Mcp(mcp) => (
+            "MCP tool",
+            truncate_line_to_width(&tool_display_label(&mcp.tool), 88),
+        ),
         ToolCell::ViewImage(image) => (
             "image",
             truncate_line_to_width(&image.path.display().to_string(), 88),

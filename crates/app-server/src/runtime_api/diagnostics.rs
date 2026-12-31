@@ -228,21 +228,13 @@ fn log_sources() -> Vec<(PathBuf, Vec<PathBuf>)> {
     sources
 }
 
-/// Read the selected profile's crash store. Default profiles also retain
-/// access to legacy dumps; explicit profiles never expose ambient diagnostics.
+/// Read the selected profile's crash store. Explicit profiles never expose
+/// ambient diagnostics and legacy `~/.deepseek` crashes are not read.
 fn crash_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(home) = codewhale_config::codewhale_home() {
         let dir = home.join("crashes");
         if dir.is_dir() {
-            dirs.push(dir);
-        }
-    }
-    if !codewhale_config::codewhale_home_is_explicit()
-        && let Ok(home) = codewhale_config::legacy_deepseek_home()
-    {
-        let dir = home.join("crashes");
-        if dir.is_dir() && !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
@@ -420,6 +412,22 @@ mod tests {
         let selected = profile.join("crashes");
         std::fs::create_dir_all(&selected).expect("selected fixture");
         assert_eq!(crash_dirs(), vec![selected]);
+    }
+
+    #[test]
+    fn default_profile_reads_only_codewhale_crashes() {
+        use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir().expect("temp");
+        let _home = EnvVarGuard::set("HOME", tmp.path());
+        let _userprofile = EnvVarGuard::set("USERPROFILE", tmp.path());
+        let _codewhale_home = EnvVarGuard::remove("CODEWHALE_HOME");
+        let codewhale_crashes = tmp.path().join(".codewhale").join("crashes");
+        let legacy_crashes = tmp.path().join(".deepseek").join("crashes");
+        std::fs::create_dir_all(&codewhale_crashes).expect("canonical crashes");
+        std::fs::create_dir_all(&legacy_crashes).expect("legacy crashes");
+
+        assert_eq!(crash_dirs(), vec![codewhale_crashes]);
     }
 
     #[test]

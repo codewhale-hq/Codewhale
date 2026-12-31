@@ -80,8 +80,9 @@ export NO_COLOR=1            # terminal-owned colors; bold/underline remain
 * `/config calm_mode on --save`
 * `/config status_indicator off --save`
 
-这样写入的设置，在新安装上会保存到 `~/.codewhale/settings.toml`。旧版的
-`~/.deepseek/settings.toml` 和平台配置目录里的设置则保留下来，作为兼容回退。只要设了
+这样写入的设置，在新安装上会保存到 `~/.codewhale/settings.toml`；启动迁移会把旧
+`~/.deepseek/settings.toml` 移动到这里，平台配置目录里的 `deepseek/settings.toml`
+则在首次加载时迁移。只要设了
 `NO_ANIMATIONS` 环境变量，它在启动时依然优先，所以想让保存的选择生效，
 就得取消这个环境变量。
 

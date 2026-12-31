@@ -6,8 +6,7 @@
 //!
 //! Guarantees:
 //! - Startup schedules cache checks and refreshes in the background.
-//! - The app enables the signed provider registry by default. Other channels
-//!   require opt-in. Explicit disable covers both, and CI suppresses the network.
+//! - The signed facts channels are opt-in. CI suppresses the network.
 //! - The disk cache is re-verified on every load; untrusted bytes are cleared while the rollback floor is retained.
 //! - The fetch sends only a fixed user agent and `If-None-Match`; no
 //!   identifiers, cookies, or query parameters (PRD §5).
@@ -25,9 +24,6 @@ use codewhale_config::cloud_facts::{
 };
 use codewhale_config::persistence::atomic_write;
 use serde::{Deserialize, Serialize};
-
-pub mod registry;
-pub use registry::RegistrySettings;
 
 /// `{channel}` is replaced with the channel slug.
 pub const DEFAULT_URL_TEMPLATE: &str = "https://codewhale.net/api/facts/v1/{channel}";
@@ -47,6 +43,7 @@ const CACHE_SCHEMA_VERSION: u32 = 2;
 const MAX_SOURCE_BYTES: usize = 4096;
 const MAX_CACHE_BYTES: usize = MAX_BODY_BYTES * 6 + 32 * 1024;
 const BACKOFF_BASE_SECS: u64 = 10 * 60;
+const RETIRED_REGISTRY_CHANNEL: &str = "registry";
 
 /// Env: `1`/`0` overrides `[cloud_facts].enabled`.
 pub const ENV_ENABLED: &str = "CODEWHALE_CLOUD_FACTS";
@@ -76,7 +73,6 @@ const CI_MARKERS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: bool,
-    pub registry_enabled: bool,
     pub channel: String,
     pub url: Option<String>,
     pub ttl_secs: u64,
@@ -90,7 +86,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            registry_enabled: false,
             channel: "stable".to_string(),
             url: None,
             ttl_secs: DEFAULT_TTL_SECS,
@@ -115,7 +110,6 @@ impl Settings {
     pub fn resolve(mut self) -> Self {
         if let Some(enabled) = env_truthy(ENV_ENABLED) {
             self.enabled = enabled;
-            self.registry_enabled = enabled;
         }
         if let Ok(channel) = std::env::var(ENV_CHANNEL) {
             let channel = channel.trim();
@@ -137,7 +131,6 @@ impl Settings {
         }
         if hard_disabled() {
             self.enabled = false;
-            self.registry_enabled = false;
         }
         self.ttl_secs = self.ttl_secs.max(60);
         self
@@ -199,6 +192,11 @@ fn source(settings: &Settings) -> Result<String, RefreshError> {
     if !valid_channel(&settings.channel) {
         return Err(RefreshError::InvalidSettings("invalid channel".into()));
     }
+    if settings.channel == RETIRED_REGISTRY_CHANNEL {
+        return Err(RefreshError::InvalidSettings(
+            "the signed provider registry channel was retired".into(),
+        ));
+    }
     if let Some(path) = &settings.local_path {
         let path = if path.is_absolute() {
             path.clone()
@@ -233,7 +231,21 @@ fn checked_url(raw: &str) -> Result<String, RefreshError> {
             "URL must be HTTP(S), without credentials, query or fragment".into(),
         ));
     }
+    if is_retired_registry_url(&url) {
+        return Err(RefreshError::InvalidSettings(
+            "the signed provider registry URL was retired".into(),
+        ));
+    }
     Ok(url.to_string())
+}
+
+fn is_retired_registry_url(url: &reqwest::Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("codewhale.net"))
+        && matches!(
+            url.path(),
+            "/api/facts/v1/registry" | "/api/facts/v1/registry/"
+        )
 }
 
 fn source_identity(settings: &Settings, keys: &[TrustedKey]) -> Result<String, RefreshError> {
@@ -250,9 +262,8 @@ fn source_identity(settings: &Settings, keys: &[TrustedKey]) -> Result<String, R
 }
 
 fn overlay_identity(settings: &Settings, keys: &[TrustedKey]) -> Result<String, RefreshError> {
-    let registry = RegistrySettings::from_facts(settings);
     Ok(format!(
-        "{}\n{}\n{registry:?}",
+        "{}\n{}",
         source_identity(settings, keys)?,
         settings.enabled
     ))
@@ -265,7 +276,7 @@ pub fn configure(settings: &Settings) {
 }
 
 fn configure_with_keys(settings: &Settings, keys: &[TrustedKey]) {
-    if !(settings.enabled || settings.registry_enabled) || hard_disabled() {
+    if !settings.enabled || hard_disabled() {
         overlay::configure(false, "");
         return;
     }
@@ -288,8 +299,6 @@ fn configure_with_keys(settings: &Settings, keys: &[TrustedKey]) {
             None,
             state_status(CloudFactsState::Inert, None, ""),
         );
-    } else if !settings.enabled && overlay::status().state != CloudFactsState::Off {
-        overlay::publish(&ticket, None, CloudFactsStatus::default());
     }
 }
 
@@ -297,7 +306,7 @@ fn ticket(
     settings: &Settings,
     keys: &[TrustedKey],
 ) -> Result<overlay::OverlayTicket, RefreshError> {
-    if !(settings.enabled || settings.registry_enabled) || hard_disabled() {
+    if !settings.enabled || hard_disabled() {
         return Err(RefreshError::Disabled);
     }
     if !keys
@@ -631,7 +640,6 @@ pub fn maybe_load_persisted_cache(settings: &Settings) -> Option<u64> {
 }
 fn maybe_load_persisted_cache_with_keys(settings: &Settings, keys: &[TrustedKey]) -> Option<u64> {
     let ticket = ticket(settings, keys).ok()?;
-    registry::load_cached_registry(&RegistrySettings::from_facts(settings), &ticket, keys);
     load_cached_facts(settings, &ticket, keys)
 }
 
@@ -759,29 +767,9 @@ async fn fetch_limited(
 
 /// Uses only admitted settings; callers must configure synchronously first.
 pub async fn refresh(settings: &Settings, force: bool) -> Result<RefreshOutcome, RefreshError> {
-    if !settings.enabled {
-        return Err(RefreshError::Disabled);
-    }
-    let (facts, registry) = tokio::join!(
-        refresh_with_keys(settings, force, codewhale_config::cloud_facts::TRUSTED_KEYS),
-        refresh_registry(settings),
-    );
-    tracing::debug!(target: "cloud_facts", ?registry, "registry refresh settled");
-    facts
+    refresh_with_keys(settings, force, codewhale_config::cloud_facts::TRUSTED_KEYS).await
 }
 
-pub async fn refresh_registry(settings: &Settings) -> Result<Option<u64>, RefreshError> {
-    let keys = codewhale_config::cloud_facts::TRUSTED_KEYS;
-    let admitted = ticket(settings, keys)?;
-    registry::refresh_registry_using(
-        &RegistrySettings::from_facts(settings),
-        &admitted,
-        keys,
-        registry::network_suppressed() || !registry::remote_allowed(settings),
-        fetch_limited,
-    )
-    .await
-}
 async fn refresh_with_keys(
     settings: &Settings,
     force: bool,
@@ -1031,13 +1019,12 @@ pub fn spawn_background_refresh(
     settings: Settings,
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
-    spawn_background_refresh_if_enabled(settings, on_update, true);
+    spawn_background_refresh_if_enabled(settings, on_update);
 }
 
 pub fn spawn_background_refresh_if_enabled(
     settings: Settings,
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
-    automatic: bool,
 ) {
     if tokio::runtime::Handle::try_current().is_err() {
         return;
@@ -1045,12 +1032,6 @@ pub fn spawn_background_refresh_if_enabled(
     let Ok(admitted) = ticket(&settings, codewhale_config::cloud_facts::TRUSTED_KEYS) else {
         return;
     };
-    registry::spawn_registry_worker(
-        RegistrySettings::from_facts(&settings),
-        admitted.clone(),
-        on_update.clone(),
-        automatic && registry::remote_allowed(&settings),
-    );
     if !settings.enabled {
         return;
     }

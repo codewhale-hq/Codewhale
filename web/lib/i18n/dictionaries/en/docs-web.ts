@@ -9,7 +9,7 @@ import type { DocsWebDict } from "../types";
 export const docsWeb: DocsWebDict = {
   metaTitle: "Open the browser client · Codewhale Docs",
   metaDescription:
-    "Work with Codewhale in a browser tab on your own machine, or continue a running terminal session from the Codewhale web app with /rc.",
+    "Open Codewhale in a browser on this computer. Check the requirements for sharing a conversation with another device.",
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Open the browser client",
   lede:
@@ -50,20 +50,23 @@ export const docsWeb: DocsWebDict = {
     },
     {
       id: "remote",
-      title: "Continue a session from the web app",
+      title: "Remote Control preview",
       blocks: [
         {
-          p: "This is different: it hands a session already running in your terminal to the signed-in Codewhale web app, so you can keep going from another device. It needs a [Codewhale account](/docs/auth#account).",
+          p: "`codewhale web` works locally. Remote Control is off by default. It requires a [Codewhale account](/docs/account) and the service must accept your exact build. Check `/rc status`. If the service refuses the build, continue locally.",
         },
         {
-          code: `/rc          # in the running session; approve the one-time code in your browser
-/rc status   # who controls the session now
-/rc link     # print the session link
-/rc stop     # hand control back to the terminal`,
+          code: `/rc status
+/rc link
+/rc open
+/rc stop`,
           lang: "Codewhale",
         },
         {
-          p: "While the web app holds the session, new prompts and approvals come from the browser, and the terminal stays readable. Either side can interrupt. You can also start a session this way with `codewhale rc`.",
+          p: "When available, `/rc` requests sharing. Linked devices can see messages and approval requests, including task descriptions. Shared snapshots omit internal project instructions, skill lists and turn metadata. The session keeps its permissions, including Full Access. Check the action on the host before allowing it. Remote approvals allow one call at a time.",
+        },
+        {
+          p: "A follow-up in the terminal can wait for the previous remote turn to sync. A draft for a worker stays editable. Check the transcript before sending the same prompt again. Use `/rc stop` to stop sharing.",
         },
       ],
     },

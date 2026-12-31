@@ -130,7 +130,10 @@ Fleet 在持久化的 `.codewhale/fleet.jsonl` 账本之外，还支持本地优
 - `/fleet add <provider> <model> [role…]` 添加一个模型（每个角色一行成员，无角色的添加则是一行 `shortlist = true`）。该 provider 必须是你已配置的；并且当目录已知该 provider 时，它必须确实提供这个确切的 id。当角色成员被要求运行 fleet 自己的 operator route 时，它会继承该 route 而不是固定它——operator 变动时角色随之变动；固定到任何其他 route 则是有意的退出。已经固定 operator route 的文件按继承来读取。没有选中 fleet 时，会先创建并选中一个名为 `My fleet` 的用户级 fleet。`/fleet remove <provider> <model>` 会删除所有固定该 route 的行；operator route 用 `/fleet save` 更改，不能被移除。
 - 在 `/model` 中，`Shift+F` 为该确切 route 添加或移除一个显式候选行。它会保留已保存的角色固定项和 operator route；fleet 模型排在最前，空间足够时在行上标注为 `Fleet · <roles>`，选中时会在列表下方说明，位于你自己的 `Shift+P` 固定项和各 provider 列表之前。`/models` 会在 provider 列表之前先打印 fleet。
 
-operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-ROUTING-CATALOG-20260901.md` §10，切片 F2）。面向模型的名册通过与启动时相同的 route 准入代码来解析角色。显式配置与手动的角色固定项仍然具有权威性；一个唯一的已保存角色固定项也适用于只指名该角色的启动。对于未固定的角色，可以选择任务级 model，但限于选中的模型加上会话 route。候选模型行各自独立地披露其确切 route，与任何角色固定项无关。
+operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-ROUTING-CATALOG-20260901.md` §10，切片 F2）。
+`agent` 工具说明指向 `action=roster`：它按文件顺序返回所选 Fleet 的确切模型路由（上限 64 行，并给出 `model_total_count`），使用与启动相同的 route 解析器，确保披露的路由与实际派发一致。每行给出来源（`source`）、能力标签与目录来源、成本类别、缓存的 `readiness`、`verified_access` 以及 `reachability_note`。已配置的路由不等于已验证的可用访问：`configured` 表示当前会话路由，`verified_previously` 表示该确切路由曾通过检查，`configured_unprobed` 表示未进行实时探测，`unavailable` 表示缓存的就绪状态当前无法尝试。离线回退使用缓存的就绪快照，发现阶段不会探测提供商。显式配置与手动的角色固定项仍然具有权威性；一个唯一的已保存角色固定项也适用于只指名该角色的启动。对于未固定的角色，可以选择任务级 model，但限于选中的模型加上会话 route。候选模型行各自独立地披露其确切 route，与任何角色固定项无关。
+
+在 `/fleet workers`（`/subagents`）中，对某个已观察到确切路由（非回退、operator 替换或已保存 profile 的固定项）的 worker 按 `S`，即可把该 provider 与 model 保存到所选 Fleet 文件中对应的角色。保存复用 `/fleet add` 的同一 Fleet 写入器：检查已配置的提供商与目录，比对读取时的 Fleet 文件内容以防止覆盖并发编辑，并拒绝已经固定不同路由的角色。回退、operator 替换以及已保存 profile 的路由会被拒绝，不会写成过时的专家身份。现有 `/fleet setup` 角色分配和已保存 profile 文档保持不变。
 
 ### 交互式与持久状态
 

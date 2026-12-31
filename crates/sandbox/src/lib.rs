@@ -1447,7 +1447,9 @@ impl SandboxManager {
                 (unchanged, _) => unchanged.clone(),
             };
             effective.create_missing_git_logs(&spec.cwd);
-            git_guard::settled_roots(|| effective.get_writable_roots(&spec.cwd))?
+            let mut roots = git_guard::settled_roots(|| effective.get_writable_roots(&spec.cwd))?;
+            git_guard::materialize_hooks(&mut roots);
+            roots
         };
         let denied_read_exceptions: &[PathBuf] = if launch_identity.is_some() {
             &[]
@@ -2549,6 +2551,196 @@ mod tests {
         assert_eq!(scratch.path(), path.as_path());
         drop(scratch);
         assert!(!path.exists(), "{} leaked after drop", path.display());
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn git_workspace_without_hooks() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let root = workspace.path().canonicalize().expect("canonical");
+        let git_dir = root.join(".git");
+        std::fs::create_dir(&git_dir).expect("create .git");
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        std::fs::write(git_dir.join("config"), "[core]\n").expect("write config");
+        let hooks = git_dir.join("hooks");
+        assert!(!hooks.exists());
+        (workspace, root, hooks)
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn workspace_write_spec(root: &std::path::Path) -> CommandSpec {
+        CommandSpec::shell("true", root.to_path_buf(), Duration::from_secs(5)).with_policy(
+            SandboxPolicy::WorkspaceWrite {
+                writable_roots: Vec::new(),
+                network_access: false,
+                exclude_tmpdir: true,
+                exclude_slash_tmp: true,
+            },
+        )
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn has_bind(command: &[String], flag: &str, target: &str) -> bool {
+        command.windows(3).any(|args| {
+            args[0].as_str() == flag && args[1].as_str() == target && args[2].as_str() == target
+        })
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    #[test]
+    fn prepare_bwrap_creates_missing_git_hooks_as_read_only() {
+        let (_workspace, root, hooks) = git_workspace_without_hooks();
+        let spec = workspace_write_spec(&root);
+        let mut env = SandboxManager::with_bwrap_preference(true)
+            .prepare_bwrap(&spec, None)
+            .expect("prepared");
+        assert!(std::fs::symlink_metadata(&hooks).expect("hooks").is_dir());
+        let target = hooks.to_string_lossy().into_owned();
+        assert!(
+            has_bind(&env.command, "--ro-bind", &target),
+            "{:?}",
+            env.command
+        );
+        assert!(
+            !has_bind(&env.command, "--bind", &target),
+            "{:?}",
+            env.command
+        );
+        assert!(env.scratch.as_mut().expect("scratch").finish().is_empty());
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    #[test]
+    fn prepare_bwrap_keeps_existing_hooks_with_samples_read_only() {
+        let (_workspace, root, hooks) = git_workspace_without_hooks();
+        std::fs::create_dir(&hooks).expect("create hooks");
+        let sample = hooks.join("pre-commit.sample");
+        std::fs::write(&sample, "#!/bin/sh\nexit 0\n").expect("write sample");
+        let spec = workspace_write_spec(&root);
+        let mut env = SandboxManager::with_bwrap_preference(true)
+            .prepare_bwrap(&spec, None)
+            .expect("prepared");
+        let target = hooks.to_string_lossy().into_owned();
+        assert!(
+            has_bind(&env.command, "--ro-bind", &target),
+            "{:?}",
+            env.command
+        );
+        assert!(
+            !has_bind(&env.command, "--bind", &target),
+            "{:?}",
+            env.command
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sample).expect("sample"),
+            "#!/bin/sh\nexit 0\n"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(&hooks)
+            .expect("read hooks")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["pre-commit.sample".to_string()]);
+        assert!(env.scratch.as_mut().expect("scratch").finish().is_empty());
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    #[test]
+    fn prepare_bwrap_keeps_watch_for_hooks_it_cannot_create() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_workspace, root, hooks) = git_workspace_without_hooks();
+        let git_dir = hooks.parent().expect("git dir");
+        let spec = workspace_write_spec(&root);
+        std::fs::set_permissions(git_dir, std::fs::Permissions::from_mode(0o555))
+            .expect("lock git dir");
+        let prepared = SandboxManager::with_bwrap_preference(true).prepare_bwrap(&spec, None);
+        std::fs::set_permissions(git_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("unlock git dir");
+        let mut env = prepared.expect("prepared");
+        if hooks.exists() {
+            eprintln!("skipped: this user creates folders in a read-only directory");
+            return;
+        }
+        let target = hooks.to_string_lossy().into_owned();
+        assert!(
+            !has_bind(&env.command, "--ro-bind", &target),
+            "{:?}",
+            env.command
+        );
+        assert!(
+            !has_bind(&env.command, "--bind", &target),
+            "{:?}",
+            env.command
+        );
+        let staged = git_dir.join("staged-hooks");
+        std::fs::create_dir(&staged).expect("stage hooks");
+        std::fs::write(staged.join("pre-commit"), "#!/bin/sh\nexit 0\n").expect("write hook");
+        std::fs::rename(&staged, &hooks).expect("plant hooks");
+        let notices = env.scratch.as_mut().expect("scratch").finish();
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains(&target) && notice.contains("moved")),
+            "{notices:?}"
+        );
+        assert!(!hooks.exists());
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    #[test]
+    fn prepare_bwrap_creates_missing_hooks_in_a_linked_worktree_common_dir() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = temp.path().canonicalize().expect("canonical");
+        let common = base.join("main/.git");
+        let worktree_git = common.join("worktrees/side");
+        let side = base.join("side");
+        std::fs::create_dir_all(common.join("objects")).expect("objects");
+        std::fs::create_dir_all(common.join("refs")).expect("refs");
+        std::fs::create_dir_all(&worktree_git).expect("worktree git dir");
+        std::fs::create_dir_all(&side).expect("side");
+        std::fs::write(common.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        std::fs::write(common.join("config"), "[core]\n").expect("config");
+        let pointer = side.join(".git");
+        std::fs::write(&pointer, format!("gitdir: {}\n", worktree_git.display())).expect("pointer");
+        std::fs::write(worktree_git.join("commondir"), "../..").expect("commondir");
+        std::fs::write(worktree_git.join("gitdir"), pointer.display().to_string()).expect("gitdir");
+        let hooks = common.join("hooks");
+        assert!(!hooks.exists());
+        assert!(!worktree_git.join("hooks").exists());
+
+        let spec = workspace_write_spec(&side);
+        let mut env = SandboxManager::with_bwrap_preference(true)
+            .prepare_bwrap(&spec, None)
+            .expect("prepared");
+        let target = hooks.to_string_lossy().into_owned();
+        assert!(std::fs::symlink_metadata(&hooks).expect("hooks").is_dir());
+        assert!(
+            has_bind(&env.command, "--ro-bind", &target),
+            "{:?}",
+            env.command
+        );
+        assert!(!worktree_git.join("hooks").exists());
+        for root in [&side, &worktree_git, &common] {
+            let root = root.to_string_lossy().into_owned();
+            assert!(
+                has_bind(&env.command, "--bind", &root),
+                "{root}: {:?}",
+                env.command
+            );
+        }
+        let pointer = pointer.to_string_lossy().into_owned();
+        assert!(
+            has_bind(&env.command, "--ro-bind", &pointer),
+            "{:?}",
+            env.command
+        );
+        assert!(env.scratch.as_mut().expect("scratch").finish().is_empty());
     }
 
     #[cfg(target_os = "macos")]

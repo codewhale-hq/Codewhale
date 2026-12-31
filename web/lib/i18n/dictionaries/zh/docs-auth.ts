@@ -15,7 +15,7 @@ export const docsAuth: DocsAuthDict = {
       title: "保存提供商密钥",
       blocks: [
         {
-          p: "先在提供商那里申请 API 密钥，然后保存。Codewhale 会提示你输入密钥，输入内容不会回显。DeepSeek 是默认提供商，下面以它为例。",
+          p: "先向提供商申请密钥。下面以 DeepSeek 为例。在提示符后粘贴密钥，输入内容不会回显。",
         },
         {
           code: `codewhale auth set --provider deepseek
@@ -23,10 +23,13 @@ codewhale auth status --provider deepseek`,
           lang: "终端",
         },
         {
-          p: "`auth status` 会说明当前密钥来自哪里——配置文件、密钥存储还是环境变量——并且只显示最后四位。在脚本里可以用 `--api-key-stdin` 通过管道传入密钥，不必手动输入。",
+          p: "`auth status` 显示正在使用的密钥来源。在脚本中，用 `--api-key-stdin` 从标准输入传入密钥。",
         },
         {
-          p: "也可以在 Codewhale 里连接：按 F3（或输入 `/provider`），选择提供商，粘贴密钥，再选一个模型。",
+          p: "在终端应用中输入 `/connect`，选择提供商，按提示登录或保存密钥。用 `/model` 选择模型。在 0.10.6 中，在提供商列表中搜索 `vibe` 或输入 `/connect mistral`，即可选择输入 Mistral API 密钥，或用已安装的 Vibe 智能体开启新会话。Vibe 自行管理登录。",
+        },
+        {
+          p: "在 0.10.6 中，输入 `/connect openai-codex` 即可使用 ChatGPT 登录。登录后再次输入该命令，可以使用当前账号、切换账号、重新授权或退出登录。退出前，Codewhale 会请你确认。",
         },
       ],
     },
@@ -34,22 +37,23 @@ codewhale auth status --provider deepseek`,
       id: "which-key",
       title: "弄清用的是哪把密钥",
       blocks: [
-        { p: "同一个提供商的密钥如果设在多处，按下面的顺序取第一个找到的：" },
+        { p: "内置提供商在官方地址使用 API 密钥时，按以下顺序取第一个匹配项。OAuth 和本地服务另有规则。" },
         {
           steps: [
             "命令行上的 `--api-key`，只对这一次运行生效。",
-            "`~/.codewhale/config.toml` 中的 `api_key`。",
+            "`~/.codewhale/config.toml` 中 `[providers.<name>]` 下的 `api_key`。",
+            "该提供商设置中 `api_key_env` 指定的环境变量。",
             "`codewhale auth set` 写入的密钥存储。",
             "提供商自己的环境变量，例如 `DEEPSEEK_API_KEY`。",
           ],
         },
         {
-          p: "因此，导出一个新的环境变量并不会替换你之前保存的密钥。如果换过的密钥一直报错，先用 `auth status` 看看生效的是哪个来源，再保存新密钥，或清除已存的旧密钥：",
+          p: "更换密钥后如果仍然失败，先运行 `auth status`，再修改生效的来源或清除已保存的旧密钥。提供商的默认环境变量优先级最低。",
         },
         { code: "codewhale auth clear --provider deepseek", lang: "终端" },
         { note: "显示凭据来源不代表提供商已经接受该密钥。`doctor --json` 只做离线结构检查；`doctor --probe-api` 会连接所选服务，可能产生提供商用量。" },
         {
-          p: "在 Linux 上，密钥存储是 `~/.codewhale/secrets/` 下的一个私有文件（权限 0600），而不是系统钥匙串。`codewhale doctor --probe-api` 会发起一次测试调用，确认密钥和网络都正常。",
+          p: "默认情况下，`auth set` 将密钥写入 `~/.codewhale/secrets/` 下权限为 0600 的私有文件。官方 Linux 下载包使用文件存储。如需使用 Linux 系统钥匙串，请选用支持 Secret Service 的 GNU 构建，设置 `CODEWHALE_SECRET_BACKEND=system`，然后运行 `codewhale auth status --provider deepseek` 查看 `secret store` 一行。",
         },
       ],
     },
@@ -85,7 +89,7 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
       title: "Codewhale 账号",
       blocks: [
         {
-          p: "提供商密钥和 Codewhale 账号是两回事。云端计算机仅限受邀使用。提供商密钥通过 `codewhale auth set` 保存在你的机器上。",
+          p: "在 0.10.6 中，Codewhale 账号和模型提供商账号需要分别登录。使用云端计算机需要邀请。除非你明确选择共享，否则本地密钥会留在本机。",
         },
         {
           rows: [
@@ -96,7 +100,7 @@ codewhale --provider anthropic --model claude-sonnet-5-5`,
           codeTerms: true,
         },
         {
-          p: "`codewhale login` 不接收提供商密钥，提供商密钥一律通过 `codewhale auth set` 保存。登录会话按配置档和服务地址保存在 Codewhale 的私有密钥文件中。每个入口的登录步骤见[登录 Codewhale](/docs/account)。",
+          p: "登录会话按配置档和服务地址保存在 Codewhale 的私有密钥文件中。桌面版和旧版终端的登录方式见[登录 Codewhale](/docs/account)。",
         },
       ],
     },

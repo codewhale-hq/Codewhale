@@ -670,6 +670,7 @@ fn ensure_subagent_store_cutover(root: &Path, path: &Path) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("delegated store has no parent"))?;
+    let _ = codewhale_config::migrate_project_legacy_entry(root, "state");
     let legacy = parent.join(LEGACY_SUBAGENT_STATE_FILE);
     reject_state_path_symlinks(root, &legacy)?;
     if path.exists() {
@@ -697,13 +698,7 @@ fn ensure_subagent_store_cutover(root: &Path, path: &Path) -> Result<()> {
         } else if backup.is_file() {
             Some(backup.clone())
         } else {
-            let old = checked_subagent_state_path(
-                root,
-                &Path::new(".deepseek")
-                    .join("state")
-                    .join(LEGACY_SUBAGENT_STATE_FILE),
-            )?;
-            old.is_file().then_some(old)
+            None
         };
         let raw = source
             .as_ref()

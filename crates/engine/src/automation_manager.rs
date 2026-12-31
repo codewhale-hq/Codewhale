@@ -4011,21 +4011,14 @@ pub fn default_automations_dir() -> PathBuf {
     }
     // $CODEWHALE_HOME is a hard override of the base data directory
     // (docs/CONFIGURATION.md): when SET, automations live under it and we do
-    // NOT fall back to the legacy ~/.deepseek path — silent fallback would
-    // defeat the isolation the override promises. Check the env var directly
-    // (not codewhale_home()'s Ok/Err, which succeeds for the default home too).
+    // NOT read the legacy ~/.deepseek path — silent fallback would defeat the
+    // isolation the override promises. Check the env var directly (not
+    // codewhale_home()'s Ok/Err, which succeeds for the default home too).
     if let Some(home) = codewhale_paths::codewhale_home_override().ok().flatten() {
         return home.join("automations");
     }
     codewhale_paths::user_home()
-        .map(|home| {
-            let primary = home.join(".codewhale").join("automations");
-            let legacy = home.join(".deepseek").join("automations");
-            if primary.exists() || !legacy.exists() {
-                return primary;
-            }
-            legacy
-        })
+        .map(|home| home.join(".codewhale").join("automations"))
         .unwrap_or_else(|| PathBuf::from(".codewhale").join("automations"))
 }
 

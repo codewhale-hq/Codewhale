@@ -3282,6 +3282,14 @@ thread deletion.
   runtime inspects the UI declaration. For an active plugin, it reports a
   rejected UI declaration with a message and an optional code. An active
   plugin with no client UI omits the field.
+- `POST /v1/apps/plugins/{selector}/trust`, `/enable`, `/disable`, `/restage`,
+  `/revoke` and `/update`, and `DELETE /v1/apps/plugins/{selector}`, accept
+  optional `expected_content_hash` and `expected_state_generation` in the JSON
+  body (capability `plugin_expected_installation`). Send the `content_hash` and
+  `state_generation` from the summary that was reviewed. If either differs
+  from the installed plugin, or the plugin is replaced before the write,
+  nothing changes and the call returns `409 Conflict` (`plugin_changed`). A
+  request without them acts on the current installation.
 
 **Plugin index**
 - `GET /v1/apps/plugin-index` — `{workspace, items: [...], unavailable: [...],
@@ -3635,8 +3643,8 @@ repository's hooks, which a Review-sheet commit must run, so it is not used.
   with `offset`; `truncated` means bytes remain after the returned window
   (a tail read at EOF is `false`), `encoding` is `utf-8` or `base64`
 - `GET /v1/crashes`, `GET /v1/crashes/{name}` — the same list/read contract
-  over the crash-dump directories (`~/.codewhale/crashes`, legacy
-  `~/.deepseek/crashes` merged)
+  over the canonical crash-dump directories (`~/.codewhale/crashes` and the
+  active profile's crashes); legacy `~/.deepseek/crashes` is not read
 - `GET /v1/process` → `{pid, version, commit, started_at, uptime_seconds,
   executable, rss_bytes}` — `rss_bytes` only where the platform reports it
   (Linux `/proc`); absent rather than fabricated elsewhere
@@ -3761,8 +3769,8 @@ client probed `/v1/models`, `/v1/runtime/models`, and `/v1/runtime/providers`
 
 The response includes `catalog_revision` and `public_catalog`. When the
 revision changes, reload the provider names and the model pages for each
-connected route. The Engine checks codewhale.net for new model listings
-and verifies signed provider updates separately. Use `id` and
+connected route. The Engine checks codewhale.net for new model listings.
+Use `id` and
 `model_provider_id` for selection even if a display name changes.
 
 ```json
@@ -4826,6 +4834,13 @@ before freeze, and Fleet receipt list/detail endpoints include `resolved_route`
 the Fleet running. `interruptWorker` is the compatibility name for the same
 attempt-fenced cancellation transition. `stopFleetRun` cancels every queued or
 active task and marks the whole run cancelled.
+
+`interruptWorker`, `stopWorker` and `restartWorker` accept an optional JSON body
+with `expected_run_id`, `expected_task_id` and `expected_attempt` (capability
+`fleet_worker_expected_assignment`). Each field that is present must match the
+assignment the worker holds when the action is applied. Otherwise nothing
+changes and the call returns `409 Conflict` (`worker_assignment_changed`). A
+request without a body acts on the worker's current assignment.
 
 Replay covers aggregate run/task transitions and privacy-bounded individual
 worker transitions. Event bodies omit prompts, tool call IDs, completion text,

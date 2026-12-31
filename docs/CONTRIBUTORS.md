@@ -43,6 +43,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
+- **Inanna Malick** — contributed fixes to network policy enforcement and the Linux sandbox.
 - **[Anirban-Majumder](https://github.com/Anirban-Majumder)** — separated Fleet routes from the main server module ([#7971](https://github.com/codewhale-hq/Codewhale/pull/7971)).
 - **[Ciastekbatak](https://github.com/Ciastekbatak)** — sped up file search, suggestions for edits that fail to match and undo for turns with many files ([#7976](https://github.com/codewhale-hq/Codewhale/pull/7976), [#7977](https://github.com/codewhale-hq/Codewhale/pull/7977), [#7985](https://github.com/codewhale-hq/Codewhale/pull/7985)).
 - **[Cowboy9110](https://github.com/Cowboy9110)** — reduced the cost of measuring snapshot storage ([#7975](https://github.com/codewhale-hq/Codewhale/pull/7975)).

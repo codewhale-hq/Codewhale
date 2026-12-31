@@ -92,7 +92,9 @@ export DEEPSEEK_API_KEY="your-key"
 codewhale
 ```
 
-新的 Codewhale 配置存放在 `~/.codewhale/config.toml`。旧的 `~/.deepseek/config.toml` 文件仍受支持，供从旧名称迁移的用户使用。
+新的 Codewhale 配置存放在 `~/.codewhale/config.toml`。首次启动会把旧版
+`~/.deepseek/` 树一次性迁移到 `~/.codewhale/`，并告知你移动了什么；此后的读取
+使用 `~/.codewhale/`。
 
 用 `/constitution` 查看或更改常驻指引。设置完成后，运行一次 doctor 检查：
 
@@ -114,7 +116,9 @@ codewhale doctor --json
 JSON 把凭据的 `source`（来源）与字面的 `availability` 分开报告。配置的环境、外部认证、OAuth、consent 和 secret-store 来源仍为 `not_probed`；它们的声明本身并不会让 Setup 或 fleet 就绪。只有结构上存在的字面配置值，或一条不需要凭据的路由，才能证明离线就绪。对于无法使用共享存储的路由上的旧版密钥存储哨兵（secret-store sentinel），会单独报告为 `secret_store_unavailable`/`unavailable`，而不是简单的"符合条件"或"未知"。
 
 `doctor` 和 `doctor --json` 都还包含一项会话恢复诊断，它把旧会话文件名与当前存储对比，不读取会话内容，并报告以下之一：`isolated`、`no_legacy_sessions`、`migration_pending`、`migration_incomplete`、`migration_complete` 或 `scan_failed`。
-使用 `migration_pending` 或 `migration_incomplete` 作为提示，完成把会话从 `~/.deepseek` 迁移到 `~/.codewhale` 的工作——就是上面提到的旧路径迁移。显式设置 `CODEWHALE_HOME` 会抑制此环境检查。
+使用 `migration_pending` 或 `migration_incomplete` 作为提示，完成上面提到的把旧
+`~/.deepseek` 迁移到 `~/.codewhale` 的工作。显式设置 `CODEWHALE_HOME` 会抑制此环境检查
+以及启动迁移。
 
 下一步：[INSTALL.md](INSTALL.md) 涵盖各平台的安装路径，[CONFIGURATION.md](CONFIGURATION.md) 涵盖配置解析，[PROVIDERS.md](PROVIDERS.md) 涵盖提供商 ID 与凭据。
 
@@ -548,7 +552,7 @@ python3 your_file.py
 
 ### 我的配置存放在哪里？
 
-新的 Codewhale 配置使用 `~/.codewhale/config.toml`。旧的 `~/.deepseek/config.toml` 为兼容性仍然受支持。当工作区配置存在时，项目覆盖也可能影响行为。
+新的 Codewhale 配置使用 `~/.codewhale/config.toml`。启动迁移会把旧版 `~/.deepseek/` 树一次性移动到那里；此后的读取只使用规范路径。当工作区配置存在时，项目覆盖也可能影响行为。
 
 ### 如何让成本可预测？
 

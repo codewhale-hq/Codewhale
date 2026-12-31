@@ -409,6 +409,11 @@ pub struct CommandCompactionConfig {
     pub workspace: Option<PathBuf>,
     pub summary_instructions: Option<String>,
     pub retained_user_message_tokens: usize,
+    pub strategy: String,
+    pub fold_trigger_percent: u32,
+    pub fold_growth_tokens: usize,
+    pub fold_recent_workspace_tokens: usize,
+    pub fold_summary_block_budget: usize,
 }
 
 /// Subagent runtime configuration carried by `ConfigAction::SubagentRuntimeChanged`.

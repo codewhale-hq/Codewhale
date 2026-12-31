@@ -1869,6 +1869,8 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         worker_wake_and_revive: true,
         fleet_worker_model_hotswitch: true,
         fleet_saved_whale_revision_check: true,
+        fleet_worker_expected_assignment: true,
+        plugin_expected_installation: true,
     }
 }
 
@@ -3185,11 +3187,10 @@ fn web_launcher_warning(result: Result<()>) -> Option<String> {
 }
 
 fn fallback_sessions_dir() -> PathBuf {
-    if let Some(home) = codewhale_paths::codewhale_home_override().ok().flatten() {
-        return home.join("sessions");
-    }
-    codewhale_paths::legacy_deepseek_home()
-        .unwrap_or_else(|| PathBuf::from(codewhale_paths::LEGACY_APP_DIR))
+    codewhale_paths::codewhale_home()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| PathBuf::from(codewhale_paths::CODEWHALE_APP_DIR))
         .join("sessions")
 }
 

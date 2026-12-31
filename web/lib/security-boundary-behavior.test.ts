@@ -186,6 +186,42 @@ describe("public security boundaries", () => {
     expect(badType.status).toBe(415);
   });
 
+  it("bounds /api/admin/post request bodies without trusting Content-Length", async () => {
+    securityMocks.getAgentEnv.mockResolvedValue({ CURATED_KV: new FakeKv(), MAINTAINER_TOKEN: "[redacted]" });
+    const headers = {
+      "content-type": "application/json",
+      cookie: "mt_sid=test-session",
+      origin: "https://codewhale.net",
+    };
+    const chunked = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 8; i++) controller.enqueue(new Uint8Array(10_000).fill(65));
+        controller.close();
+      },
+    });
+    const over = await adminPost(new Request("https://codewhale.net/api/admin/post", {
+      method: "POST",
+      headers,
+      body: chunked,
+      duplex: "half",
+    } as RequestInit));
+    expect(over.status).toBe(413);
+
+    const badLength = await adminPost(new Request("https://codewhale.net/api/admin/post", {
+      method: "POST",
+      headers: { ...headers, "content-length": "not-a-number" },
+      body: "{}",
+    }));
+    expect(badLength.status).toBe(400);
+
+    const wrongType = await adminPost(new Request("https://codewhale.net/api/admin/post", {
+      method: "POST",
+      headers: { ...headers, "content-type": "text/plain" },
+      body: "{}",
+    }));
+    expect(wrongType.status).toBe(415);
+  });
+
   it("rejects invalid GITHUB_REPO and bounds oversized GitHub error bodies on /api/admin/post", async () => {
     const draft = {
       id: "42",

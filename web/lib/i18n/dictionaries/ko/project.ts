@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "샌드박스 안내",
   manyAgentsWorkInOnePlace: "여러 에이전트가 한곳에서 작업합니다",
   splitAJobAcrossSubAgentsA: "작업을 하위 에이전트, Fleet 또는 Workflow로 나누고 진행 상황을 함께 확인하세요.",
-  otherCodingAgentsCannotRunInsideCodewhale: "다른 코딩 에이전트를 Codewhale 안에서 실행할 수는 아직 없습니다. 긴 작업이 재시작 후 항상 이어지지는 않으며 긴 세션의 맥락 유지도 개선해야 합니다.",
+  otherCodingAgentsCannotRunInsideCodewhale: "긴 작업이 재시작 후 항상 이어지지는 않으며 긴 세션의 맥락 유지도 개선해야 합니다.",
   bringWhatYouAlreadyHave: "이미 쓰는 것을 가져오세요",
   codewhaleReadsAGENTSMdImportsClaudeCode: "Codewhale은 AGENTS.md를 읽고 Claude Code 설정과 플러그인을 가져오며 MCP 서버에 연결합니다.",
   deepseekHarnessPluginsAreNotYetFully: "DeepSeek Harness 플러그인은 macOS, Linux와 Windows에서 아직 완전히 호환되지 않습니다.",

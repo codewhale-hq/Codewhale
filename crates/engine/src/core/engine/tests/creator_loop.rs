@@ -243,24 +243,23 @@ fn extract_skill_base_dir(req: &MessageRequest) -> PathBuf {
     PathBuf::from(&rest[..end])
 }
 
-fn extract_connector_tool_name(text: &str, suffix: &str) -> String {
-    let parsed: Option<Value> = serde_json::from_str(text).ok();
-    if let Some(ref val) = parsed
-        && let Some(matches) = val.get("matches").and_then(Value::as_array)
-    {
-        for item in matches {
-            if let Some(name) = item.get("name").and_then(Value::as_str)
-                && name.contains("mcp_plugin-")
-                && name.ends_with(suffix)
-            {
-                return name.to_string();
-            }
-        }
-    }
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
-        .find(|token| token.starts_with("mcp_plugin-") && token.ends_with(suffix))
-        .unwrap_or_else(|| panic!("expected connector tool ending with {suffix} in:\n{text}"))
-        .to_string()
+pub(super) fn connector_tool_from_search(req: &MessageRequest, suffix: &str) -> String {
+    let text = latest_tool_result_text(req);
+    let search: Value = serde_json::from_str(&text).expect("tool search json");
+    let wire = search["tool_references"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["tool_name"].as_str())
+        .find(|name| name.starts_with("mcp_plugin-") && name.ends_with(suffix))
+        .unwrap_or_else(|| panic!("expected connector tool ending with {suffix} in:\n{text}"));
+    let canonical = crate::client::wire::from_api_tool_name(wire);
+    assert_eq!(crate::client::wire::to_api_tool_name(&canonical), wire);
+    assert!(
+        request_tool_names(req).contains(&canonical),
+        "{canonical} missing from the offered tools"
+    );
+    canonical
 }
 
 fn parse_tool_json(res: &Result<ToolResult, ToolError>) -> Value {
@@ -956,7 +955,7 @@ async fn creator_connection_template_against_a_local_connector() {
         r#"{"query":"mcp demo_ping"}"#,
     ));
     mock.push_factory(|req| {
-        let tool_name = extract_connector_tool_name(&latest_tool_result_text(req), "demo_ping");
+        let tool_name = connector_tool_from_search(req, "demo_ping");
         canned::tool_call_turn("call-mcp-ping", &tool_name, "{}")
     });
     mock.push_turn(canned::simple_text_turn("connector called"));
@@ -1674,7 +1673,7 @@ async fn creator_with_the_extension_host_switch_off_makes_a_connection_and_says_
         r#"{"query":"mcp demo_ping"}"#,
     ));
     mock.push_factory(|req| {
-        let tool_name = extract_connector_tool_name(&latest_tool_result_text(req), "demo_ping");
+        let tool_name = connector_tool_from_search(req, "demo_ping");
         canned::tool_call_turn("call-mcp-ping", &tool_name, "{}")
     });
     mock.push_turn(canned::simple_text_turn("mcp called"));

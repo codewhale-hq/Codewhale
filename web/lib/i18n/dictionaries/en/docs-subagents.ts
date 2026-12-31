@@ -80,6 +80,9 @@ Then summarize what would break if we changed the session format.`,
           p: "`/subagents` (the same view as `/fleet workers`) lists the agents attached to this session and what each one is doing. Select one to read its transcript.",
         },
         {
+          p: "In 0.10.6, press `F6` or type `/view` to open Agent View. Follow conversations, sub-agents and Fleet workers side by side.",
+        },
+        {
           p: "Sub-agents follow your [approval setting](/docs/modes) and may be more restricted. In Ask, a call that needs approval appears in your session while the agent waits. Auto-Review handles tool approvals through policy and eligible independent review; blocked calls or failed reviews are refused. Check the child transcript for decisions and refusal reasons. OS and connected-service permissions may still need your action.",
         },
       ],

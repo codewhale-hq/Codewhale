@@ -102,6 +102,8 @@ impl Engine {
             crate::mcp::McpAuthContext(Arc::clone(&authority.runtime.mcp_auth_context));
         config.todos = authority.runtime.todos.clone();
         config.max_spawn_depth = authority.runtime.max_spawn_depth;
+        config.compaction =
+            crate::tools::subagent::engine::bind_child_compaction_config(&authority.runtime);
         config.allow_shell = authority.runtime.allow_shell;
         config.trust_mode = authority.runtime.context.trust_mode;
         config.network_policy = authority.runtime.context.network_policy.clone();
@@ -320,10 +322,12 @@ impl Engine {
             // reuses the exact original task on this same Engine/FIFO; it rebuilds
             // tools, Native prompt sections and Core dispatch receipts together.
             let client = runtime.client.clone();
+            let compaction = crate::tools::subagent::engine::bind_child_compaction_config(&runtime);
             self.install_validated_runtime_route(route);
             self.model_client = Some(Arc::new(client));
             self.session.reasoning_effort = runtime.reasoning_effort.clone();
             self.session.reasoning_effort_auto = runtime.reasoning_effort_auto;
+            self.config.compaction = compaction;
             job.installed_replacement(&runtime.model);
             self.child_host
                 .as_mut()

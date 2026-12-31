@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use super::provenance::{CloudFactsState, CloudFactsStatus};
-use super::registry::{AdmittedRegistry, REGISTRY_SCHEMA};
 use super::scope::ScopedFacts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +29,6 @@ struct State {
     source_identity: String,
     highest_seen: BTreeMap<String, u64>,
     snapshot: OverlaySnapshot,
-    registry: Option<Arc<AdmittedRegistry>>,
 }
 
 static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| RwLock::new(State::default()));
@@ -54,7 +52,6 @@ pub fn hard_disabled() -> bool {
 fn disable(state: &mut State) {
     if state.enabled
         || state.snapshot.facts.is_some()
-        || state.registry.is_some()
         || state.snapshot.status.state != CloudFactsState::Off
     {
         state.epoch = state.epoch.saturating_add(1);
@@ -63,7 +60,6 @@ fn disable(state: &mut State) {
     state.enabled = false;
     state.snapshot.facts = None;
     state.snapshot.status = CloudFactsStatus::default();
-    state.registry = None;
 }
 
 fn admits(state: &mut State, ticket: &OverlayTicket) -> bool {
@@ -85,7 +81,6 @@ pub fn configure(enabled: bool, source_identity: &str) -> Option<OverlayTicket> 
         state.epoch = state.epoch.saturating_add(1);
         state.snapshot.generation = state.snapshot.generation.saturating_add(1);
         state.snapshot.facts = None;
-        state.registry = None;
         state.snapshot.status = CloudFactsStatus {
             state: CloudFactsState::BundledOnly,
             ..Default::default()
@@ -173,82 +168,12 @@ pub fn publish_with(
     true
 }
 
-pub fn publish_registry(
-    ticket: &OverlayTicket,
-    registry: Option<Arc<AdmittedRegistry>>,
-    before_publish: impl FnOnce(Option<u64>),
-) -> bool {
-    let Ok(mut state) = STATE.write() else {
-        return false;
-    };
-    if !admits(&mut state, ticket) {
-        return false;
-    }
-    if let Some(registry) = &registry {
-        if state
-            .highest_seen
-            .get(REGISTRY_SCHEMA)
-            .is_some_and(|revision| registry.revision < *revision)
-        {
-            return false;
-        }
-        state
-            .highest_seen
-            .insert(REGISTRY_SCHEMA.to_string(), registry.revision);
-    }
-    before_publish(state.highest_seen.get(REGISTRY_SCHEMA).copied());
-    if state.registry != registry {
-        state.snapshot.generation = state.snapshot.generation.saturating_add(1);
-    }
-    state.registry = registry;
-    true
-}
-
-#[must_use]
-pub fn pulled_registry() -> Option<Arc<AdmittedRegistry>> {
-    pulled_registry_at(crate::catalog::now_unix())
-}
-
-#[must_use]
-pub fn pulled_registry_at(now: u64) -> Option<Arc<AdmittedRegistry>> {
-    if let Ok(state) = STATE.read() {
-        let Some(registry) = &state.registry else {
-            return None;
-        };
-        if !hard_disabled() && !registry.is_expired_at(now) {
-            return Some(Arc::clone(registry));
-        }
-    }
-    let mut state = STATE.write().ok()?;
-    if hard_disabled() {
-        disable(&mut state);
-        return None;
-    }
-    if state
-        .registry
-        .as_ref()
-        .is_some_and(|registry| registry.is_expired_at(now))
-    {
-        state.registry = None;
-        state.snapshot.generation = state.snapshot.generation.saturating_add(1);
-    }
-    state.registry.clone()
-}
-
 fn snapshot_at(now: u64) -> OverlaySnapshot {
     let Ok(mut state) = STATE.write() else {
         return OverlaySnapshot::default();
     };
     if hard_disabled() {
         disable(&mut state);
-    }
-    if state
-        .registry
-        .as_ref()
-        .is_some_and(|registry| registry.is_expired_at(now))
-    {
-        state.registry = None;
-        state.snapshot.generation = state.snapshot.generation.saturating_add(1);
     }
     if state
         .snapshot
@@ -287,25 +212,15 @@ pub fn is_verified() -> bool {
 
 #[must_use]
 pub fn cloud_default_model(provider: &str) -> Option<(String, DefaultSource)> {
-    if let Some(overlay) = overlay()
-        && let Some(model) = overlay
-            .provider_defaults
-            .get(provider)
-            .and_then(|d| d.default_model.clone())
-    {
-        return Some((
-            model,
-            DefaultSource::CloudFacts {
-                facts_version: overlay.facts_version,
-            },
-        ));
-    }
-    let reg = pulled_registry()?;
-    let model = reg.compiled.provider_defaults.get(provider)?.clone();
+    let overlay = overlay()?;
+    let model = overlay
+        .provider_defaults
+        .get(provider)
+        .and_then(|d| d.default_model.clone())?;
     Some((
         model,
         DefaultSource::CloudFacts {
-            facts_version: reg.revision,
+            facts_version: overlay.facts_version,
         },
     ))
 }

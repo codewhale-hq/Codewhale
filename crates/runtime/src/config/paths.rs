@@ -61,8 +61,7 @@ pub(crate) fn codewhale_home_dir() -> Result<Option<PathBuf>, codewhale_paths::P
 }
 
 /// The user-global config document: `$CODEWHALE_HOME/config.toml` when an
-/// explicit home is set, otherwise `~/.codewhale/config.toml` (falling back to
-/// the legacy `~/.deepseek/config.toml` only when that file already exists).
+/// explicit home is set, otherwise `~/.codewhale/config.toml`.
 ///
 /// Credential writes are rerouted here when the ambient config path resolves
 /// to a workspace-scoped document (#5045, #5193); non-credential settings keep
@@ -110,17 +109,7 @@ fn home_config_path_from_environment() -> Option<PathBuf> {
         }
     }
 
-    codewhale_paths::user_home().map(|home| {
-        let primary = home.join(".codewhale").join("config.toml");
-        if primary.exists() {
-            return primary;
-        }
-        let legacy = home.join(".deepseek").join("config.toml");
-        if legacy.exists() {
-            return legacy;
-        }
-        primary
-    })
+    codewhale_paths::user_home().map(|home| home.join(".codewhale").join("config.toml"))
 }
 
 pub(crate) fn workspace_config_key(workspace: &Path) -> String {
@@ -156,37 +145,11 @@ pub(crate) fn expand_pathbuf(path: PathBuf) -> PathBuf {
 }
 
 pub(crate) fn default_managed_config_path() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        Some(PathBuf::from("/etc/deepseek/managed_config.toml"))
-    }
-    #[cfg(not(unix))]
-    {
-        codewhale_paths::user_home().map(|home| {
-            let primary = home.join(".codewhale").join("managed_config.toml");
-            if primary.exists() {
-                return primary;
-            }
-            home.join(".deepseek").join("managed_config.toml")
-        })
-    }
+    codewhale_paths::system_config_dir().map(|dir| dir.join("managed_config.toml"))
 }
 
 pub(crate) fn default_requirements_path() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        Some(PathBuf::from("/etc/deepseek/requirements.toml"))
-    }
-    #[cfg(not(unix))]
-    {
-        codewhale_paths::user_home().map(|home| {
-            let primary = home.join(".codewhale").join("requirements.toml");
-            if primary.exists() {
-                return primary;
-            }
-            home.join(".deepseek").join("requirements.toml")
-        })
-    }
+    codewhale_paths::system_config_dir().map(|dir| dir.join("requirements.toml"))
 }
 
 pub fn expand_path(path: &str) -> PathBuf {
@@ -253,17 +216,7 @@ fn default_user_state_path_from_environment(name: &str) -> Option<PathBuf> {
             return None;
         }
     }
-    codewhale_paths::user_home().map(|home| {
-        let primary = home.join(".codewhale").join(name);
-        if primary.exists() {
-            return primary;
-        }
-        let legacy = home.join(".deepseek").join(name);
-        if legacy.exists() {
-            return legacy;
-        }
-        primary
-    })
+    codewhale_paths::user_home().map(|home| home.join(".codewhale").join(name))
 }
 
 /// Resolve the directory pasted images should land in. Prefers

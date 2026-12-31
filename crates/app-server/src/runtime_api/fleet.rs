@@ -91,6 +91,30 @@ pub(super) struct FleetEventsQuery {
     limit: Option<usize>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FleetWorkerActionRequest {
+    #[serde(default)]
+    expected_run_id: Option<String>,
+    #[serde(default)]
+    expected_task_id: Option<String>,
+    #[serde(default)]
+    expected_attempt: Option<u32>,
+}
+
+impl FleetWorkerActionRequest {
+    fn expectation(
+        body: Option<Json<Self>>,
+    ) -> codewhale_engine::fleet::manager::FleetWorkerExpectation {
+        let request = body.map(|Json(request)| request).unwrap_or_default();
+        codewhale_engine::fleet::manager::FleetWorkerExpectation {
+            run_id: request.expected_run_id,
+            task_id: request.expected_task_id,
+            attempt: request.expected_attempt,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ReviveFleetWorkerRequest {
@@ -1649,6 +1673,9 @@ pub(super) fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::
 
     let message = format!("Failed to {action} Fleet worker '{worker_id}': {err}");
     match err.downcast_ref::<FleetControlError>() {
+        Some(FleetControlError::AssignmentChanged { .. }) => {
+            ApiError::conflict(message).with_code("worker_assignment_changed")
+        }
         Some(FleetControlError::NoActiveTask { .. } | FleetControlError::LeaseChanged { .. }) => {
             ApiError::conflict(message)
         }
@@ -1659,11 +1686,13 @@ pub(super) fn fleet_interrupt_error(action: &str, worker_id: &str, err: anyhow::
 pub(super) async fn interrupt_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
+    body: Option<Json<FleetWorkerActionRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    let expected = FleetWorkerActionRequest::expectation(body);
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
         let inspection = manager
-            .interrupt_worker(&worker_id)
+            .interrupt_worker_expecting(&worker_id, &expected)
             .map_err(|err| fleet_interrupt_error("interrupt", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
@@ -1681,11 +1710,13 @@ pub(super) async fn interrupt_fleet_worker(
 pub(super) async fn stop_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
+    body: Option<Json<FleetWorkerActionRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    let expected = FleetWorkerActionRequest::expectation(body);
     let response = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
         let inspection = manager
-            .interrupt_worker(&worker_id)
+            .interrupt_worker_expecting(&worker_id, &expected)
             .map_err(|err| fleet_interrupt_error("stop", &worker_id, err))?;
         let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
@@ -1926,7 +1957,9 @@ pub(super) async fn patch_fleet_worker(
 pub(super) async fn restart_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
+    body: Option<Json<FleetWorkerActionRequest>>,
 ) -> Result<Json<Value>, ApiError> {
+    let expected = FleetWorkerActionRequest::expectation(body);
     require_fleet_trust(&state).await?;
     let open_state = state.clone();
     let manager = tokio::task::spawn_blocking(move || open_fleet_manager(&open_state))
@@ -1937,14 +1970,19 @@ pub(super) async fn restart_fleet_worker(
     let restart_manager = manager.clone();
     let restart_worker = worker_id.clone();
     let (report, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
-        let report = restart_manager.restart_worker(&restart_worker)?;
+        let report = restart_manager.restart_worker_expecting(&restart_worker, &expected)?;
         let ledger_state = restart_manager.rebuild_state().ok();
         Ok::<_, anyhow::Error>((report, ledger_state))
     })
     .await
     .map_err(|err| {
         let message = format!("Failed to restart Fleet worker '{worker_id}': {err}");
-        if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
+        if matches!(
+            err.downcast_ref::<codewhale_engine::fleet::manager::FleetControlError>(),
+            Some(codewhale_engine::fleet::manager::FleetControlError::AssignmentChanged { .. })
+        ) {
+            ApiError::conflict(message).with_code("worker_assignment_changed")
+        } else if err.is::<codewhale_engine::fleet::manager::FleetRestartConflict>() {
             ApiError::conflict(message)
         } else {
             ApiError::bad_request(message)

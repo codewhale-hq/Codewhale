@@ -393,8 +393,13 @@ pub(super) fn plugin_row_detail(
 }
 
 pub(super) fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
+    let installed = app.plugin_registry.get("computer-use");
+    let source = installed.and_then(computer_use::source);
     let mut by_scope = [Vec::new(), Vec::new(), Vec::new()];
     for plugin in app.plugin_registry.list() {
+        if source.is_some() && installed.is_some_and(|bundle| bundle.id == plugin.id) {
+            continue;
+        }
         let scope = match plugin.scope {
             codewhale_plugins::types::PluginScope::Builtin => 0,
             codewhale_plugins::types::PluginScope::User => 1,
@@ -411,6 +416,7 @@ pub(super) fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
             detail: plugin_row_detail(locale, plugin),
             action: Some(action),
             toggle,
+            update: None,
             remove: None,
         });
     }
@@ -438,6 +444,19 @@ pub(super) fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
             items,
         })
         .collect::<Vec<_>>();
+    groups.insert(
+        0,
+        ExtensionGroup {
+            id: "codewhale".into(),
+            label: "Codewhale".into(),
+            items: vec![computer_use::row(
+                locale,
+                installed,
+                source,
+                codewhale_plugins::install::computer_use::SWITCH_SUPPORTED,
+            )],
+        },
+    );
     let problems = app
         .plugin_registry
         .diagnostics()
@@ -465,6 +484,7 @@ pub(super) fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 disposition: RowActionDisposition::InPlacePager,
             }),
             toggle: None,
+            update: None,
             remove: None,
         })
         .collect::<Vec<_>>();

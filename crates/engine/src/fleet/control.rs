@@ -707,7 +707,8 @@ pub fn execute_fleet_control_with(
                     let failure = match err.downcast_ref::<FleetControlError>() {
                         Some(
                             FleetControlError::NoActiveTask { .. }
-                            | FleetControlError::LeaseChanged { .. },
+                            | FleetControlError::LeaseChanged { .. }
+                            | FleetControlError::AssignmentChanged { .. },
                         ) => ControlFailure::conflict(message),
                         Some(
                             FleetControlError::UnknownRun { .. }

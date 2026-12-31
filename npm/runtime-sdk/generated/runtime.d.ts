@@ -124,6 +124,8 @@ export type RuntimeCapabilities = {
   worker_wake_and_revive: boolean
   fleet_worker_model_hotswitch: boolean
   fleet_saved_whale_revision_check: boolean
+  fleet_worker_expected_assignment: boolean
+  plugin_expected_installation: boolean
   [key: string]: Json | undefined
 }
 

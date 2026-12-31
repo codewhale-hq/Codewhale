@@ -1289,7 +1289,10 @@ async fn plan_registry_with_complete_judge_and_no_client_does_not_complete_the_g
     let (mut engine, _handle) = Engine::new(
         EngineConfig {
             goal_objective: Some("ship the slice".to_string()),
-            goal_complete_judge: true,
+            goal_gate: codewhale_runtime::goal_gates::GoalGateOptions {
+                complete_judge: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
         &Config::default(),

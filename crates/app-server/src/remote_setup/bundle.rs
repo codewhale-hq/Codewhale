@@ -316,8 +316,6 @@ Type=simple\n\
 User=codewhale\n\
 Group=codewhale\n\
 WorkingDirectory={workspace}\n\
-# Legacy /etc/deepseek is loaded first for old installs; /etc/codewhale wins.\n\
-EnvironmentFile=-/etc/deepseek/runtime.env\n\
 EnvironmentFile=-/etc/codewhale/runtime.env\n\
 ExecStart=/bin/sh -lc 'exec /home/codewhale/.cargo/bin/codewhale serve --http --host 127.0.0.1 --port \"${{CODEWHALE_RUNTIME_PORT:-${{DEEPSEEK_RUNTIME_PORT:-{port}}}}}\" --workers \"${{CODEWHALE_RUNTIME_WORKERS:-${{DEEPSEEK_RUNTIME_WORKERS:-{workers}}}}}\"'\n\
 Restart=on-failure\n\
@@ -345,8 +343,6 @@ Type=simple\n\
 User=codewhale\n\
 Group=codewhale\n\
 WorkingDirectory={install_dir}\n\
-# Legacy /etc/deepseek is loaded first for old installs; /etc/codewhale wins.\n\
-EnvironmentFile=-/etc/deepseek/{slug}-bridge.env\n\
 EnvironmentFile=-/etc/codewhale/{slug}-bridge.env\n\
 ExecStart=/usr/bin/node {install_dir}/src/index.mjs\n\
 Restart=on-failure\n\
@@ -701,8 +697,7 @@ mod tests {
         assert!(!unit.contains("--auth-token"));
         assert!(!unit.contains("CODEWHALE_RUNTIME_TOKEN"));
         assert!(!unit.contains(&inputs.runtime_token));
-        // Legacy path still loaded first.
-        assert!(unit.contains("/etc/deepseek/runtime.env"));
+        assert!(!unit.contains("/etc/deepseek/runtime.env"));
 
         let bridge_unit = &files
             .iter()

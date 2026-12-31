@@ -83,20 +83,10 @@ export const docsModes: DocsModesDict = {
       title: "Answer an approval prompt",
       blocks: [
         {
-          p: "Read the proposed tool call and the options on its card before answering. Ordinary tool approval cards support these keys when the matching option is offered:",
+          p: "Read the action and the choices shown on the card. Allow the call once, choose a wider scope if offered, or deny it.",
         },
         {
-          rows: [
-            ["y", "Allow this call once."],
-            ["a", "Choose the displayed session approval option when it is offered."],
-            ["p", "Save the displayed exact repository allow rule when it is offered."],
-            ["n", "Deny the call and tell Codewhale it was refused."],
-            ["Esc", "Stop the current turn on its own approval card. On a child agent's card, hide the card while its approval remains pending."],
-          ],
-          codeTerms: true,
-        },
-        {
-          p: "Workflow plan cards have different options, including editing or canceling the plan. Follow the labels on that card rather than the ordinary tool shortcuts above.",
+          p: "Workflow plan cards have different options, including editing or canceling the plan. Follow the labels on that card.",
         },
         {
           p: "A new approval card highlights Allow by default, so Enter allows the one action shown, once. Set `default_selection = \"deny\"` to make Enter refuse the call instead. Approval prompts wait indefinitely by default; set a timeout in your user configuration to deny unanswered prompts after 300 seconds:",
@@ -180,6 +170,26 @@ export const docsModes: DocsModesDict = {
             },
             {
               note: "Use [Review what changed](/docs/review) to inspect edits and available restore points.",
+            },
+          ],
+        },
+        {
+          id: "tool-shortcuts",
+          title: "Tool approval shortcuts",
+          blocks: [
+            {
+              p: "In 0.10.6, pause and read the action before you answer. The card ignores keys while opening. Use these shortcuts when offered. An agent still needs your confirmation to save a goal, even with Full Access.",
+            },
+            {
+              rows: [
+                ["y", "Allow this call once."],
+                ["a", "Highlight approval for this conversation. Press Enter to confirm or Esc to go back."],
+                ["m", "Choose a scope. Allow once, for this conversation, or always in this repository when offered."],
+                ["d / Tab", "Show or hide details."],
+                ["n", "Deny the call and tell Codewhale it was refused."],
+                ["Esc", "Stop the current turn on its own approval card. On a child agent's card, hide the card while its approval remains pending."],
+              ],
+              codeTerms: true,
             },
           ],
         },

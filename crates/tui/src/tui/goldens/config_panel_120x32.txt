@@ -1,7 +1,7 @@
                                                                                                                         
- ╭ Settings ────────────────────────────────────────────────────────────────────────────────────── Appearance · 22/72 ╮ 
+ ╭ Settings ────────────────────────────────────────────────────────────────────────────────────── Appearance · 23/73 ╮ 
  │  Appearance   Models & providers   Work   Tools & MCP   Trust   Advanced                                           │ 
- │  Search: type to filter  (22/72)                                                                                   │ 
+ │  Search: type to filter  (23/73)                                                                                   │ 
  │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │ 
  │ ▸ Display         │  Display                                              ┃│Theme                                  │ 
  │   Motion          │▸ Theme                            terminal       ‹ ›  ┃│Color palette used for the terminal    │ 
@@ -20,12 +20,12 @@
  │                   │  Pin last prompt while scrolling  ● On                ┃│                                       │ 
  │                   │  Tool detail level                ○ Off               ┃│                                       │ 
  │                   │  Inline file changes              Full diff      ‹ ›  ┃│                                       │ 
+ │                   │  Show external paths inline       ○ Off               ┃│                                       │ 
  │                   │  Output pacing                    auto           ‹ ›  ┃│                                       │ 
  │                   │  Cost currency                    usd            ‹ ›  ┃│                                       │ 
  │                   │  Transcript spacing               spacious       ‹ ›  ┃│                                       │ 
- │                   │  Tool cards                       compact        ‹ ›  ┃│                                       │ 
- │                   │                                                       ┃│                                       │ 
- │                   │  Motion                                               ││                                       │ 
+ │                   │  Tool cards                       compact        ‹ ›  ││                                       │ 
+ │                   │                                                       ││                                       │ 
  │ Preview:  ● Accept Edits                                                                                           │ 
  │ ↑↓ move · Enter edits · Tab switch · Esc close                                                                     │ 
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:32048d6057da -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -6,9 +6,9 @@
   <img src="../../brand/wordmark.svg" alt="Codewhale" width="320">
 </picture>
 
-**Codewhale은 Rust로 작성된 오픈 소스 코딩 에이전트로, 데스크톱 앱이나 터미널에서 사용할 수 있습니다. 어떤 모델과도 함께 작동하고, 하나의 작업을 여러 에이전트에 나눠 맡길 수 있으며, 에이전트의 모든 코드를 직접 읽을 수 있습니다.**
+**Codewhale은 Rust로 작성된 오픈 소스 코딩 에이전트로, 데스크톱 앱이나 터미널에서 사용할 수 있습니다. 호스팅 모델이나 로컬 모델을 선택하고 여러 에이전트에 작업을 분담한 뒤 결과를 검토할 수 있습니다.**
 
-macOS(Apple silicon 또는 Intel)나 Linux x64용 [데스크톱 앱](https://codewhale.net/install#desktop)을 내려받거나, 다음 명령으로 macOS 또는 Linux에 터미널 앱을 설치하세요(Windows에서는 winget을 사용하세요. [설치](#설치) 참고):
+macOS(Apple silicon 또는 Intel)나 Linux x64용 [데스크톱 앱](https://codewhale.net/install#desktop)을 내려받거나, 다음 명령으로 macOS 또는 Linux에 터미널 앱을 설치하세요(Windows x64에서는 winget을 사용하세요. [설치](#설치) 참고):
 
 ```bash
 curl -fsSL https://codewhale.net/install.sh | sh
@@ -34,6 +34,17 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 </div>
 
+## 터미널 버전 0.10.6의 새로운 기능
+
+- **오프라인 모델 검색** — `codewhale models --search "hy4.1 flash"`
+- **대화와 작업자 보기** — `F6` · `/view`
+- **작업자의 모델을 역할에 저장** — `/fleet workers` → `S`
+- **컨텍스트 압축 비용과 도구 오류 확인** — `codewhale stats`
+- **Computer Use 켜기 또는 끄기** — `/plugin` → **Computer Use**
+- **ChatGPT 계정 전환** — `/connect openai-codex`
+
+[업그레이드 안내 및 알려진 문제](../../CHANGELOG.md#0106---2026-12-28) · `/change`
+
 ## 설치
 
 ### 데스크톱 앱
@@ -42,7 +53,7 @@ Codewhale Desktop은 macOS(Apple silicon 또는 Intel)용으로는 서명 및 �
 
 ### 터미널 앱
 
-위 설치 스크립트는 macOS와 Linux에서 체크섬이 검증된 `codewhale`과 짧은 별칭 `codew`를 `~/.local/bin`에 설치합니다. 셸에서 `command not found`가 표시되면 `~/.local/bin`을 `PATH`에 추가하세요([자세히](../INSTALL.md#put-it-on-your-path)). `codewhale update`로 바로 업그레이드할 수 있습니다.
+위 설치 스크립트는 macOS와 Linux에서 체크섬이 검증된 `codewhale`과 짧은 별칭 `codew`를 `~/.local/bin`에 설치합니다. 셸에서 `command not found`가 표시되면 `~/.local/bin`을 `PATH`에 추가하세요([자세히](../INSTALL.md#put-it-on-your-path)). 직접 설치한 경우 `codewhale update --check`로 업데이트를 확인하고 `codewhale update`로 설치하세요. 패키지 관리자를 사용했다면 같은 도구로 업데이트하세요.
 
 ```bash
 winget install --id HunterBown.CodeWhale --exact --source winget  # Windows x64
@@ -50,7 +61,9 @@ npm install -g codewhale                                          # wraps the sa
 cargo install codewhale-cli --locked                              # builds from source; can trail GitHub Releases
 ```
 
-사전 빌드 바이너리는 Linux, macOS, Windows(x64 및 arm64)를 지원합니다. Scoop, Nix, Linux용 Homebrew, Android/Termux(프리뷰), 수동 다운로드는 [docs/INSTALL.md](../INSTALL.md), 컨테이너 이미지는 [docs/DOCKER.md](../DOCKER.md)에 안내되어 있습니다. `PATH`에서 바이너리가 충돌하지 않도록 머신당 하나의 설치 방법만 사용하세요.
+사전 빌드 바이너리는 Linux, macOS, Windows(x64 및 arm64)를 지원합니다.
+**0.10.6은 Windows on ARM과 초기 Windows 10(버전 1607)이 설치된 실제 기기에서 테스트하지 않았습니다.** Windows ARM64에서는 ARM64 네이티브 Node.js와 npm을 사용하세요.
+Scoop, Nix, Linux용 Homebrew, Android/Termux(프리뷰), 수동 다운로드는 [docs/INSTALL.md](../INSTALL.md), 컨테이너 이미지는 [docs/DOCKER.md](../DOCKER.md)에 안내되어 있습니다. `PATH`에서 바이너리가 충돌하지 않도록 머신당 하나의 설치 방법만 사용하세요.
 
 ## 빠른 시작
 
@@ -59,21 +72,21 @@ cargo install codewhale-cli --locked                              # builds from 
 터미널에서는:
 
 1. 작업 내용을 커밋하거나 스태시한 뒤 git 저장소 루트에서 `codewhale`을 실행합니다.
-2. `/connect`를 실행해 Codewhale에 로그인하거나, 이미 가진 계정 또는 API 키를 쓰거나, 이 컴퓨터의 모델을 사용합니다. 나중에 `/provider` 또는 `F3`로 바꿀 수 있습니다.
+2. 0.10.6 터미널에서 `/connect`로 첫 제공자나 로컬 모델을 직접 선택하세요. 제공자는 `/provider` 또는 `F3`으로, 모델은 `/model`로 바꿉니다. 기존 Codewhale 계정에는 `codewhale login` 또는 `/login`으로 로그인하세요.
 3. 작업을 입력합니다:
 
 ```text
 Fix the failing tests and explain what changed.
 ```
 
-읽기 전용 명령은 즉시 실행됩니다(Ask에서는 모든 명령 전에 묻습니다). 상태를 바꾸는 셸 명령은 실행 전에 승인을 묻습니다(`y` 한 번 실행, `a` 현재 세션에서 유사 명령 허용, `n` 거부). `/undo`로 직전 턴과 파일 변경을 되돌리고, `/help`로 명령과 단축키를 확인할 수 있습니다.
+승인 요청이 나타나면 작업 내용을 읽으세요. `d`로 세부 정보를 보고 `y`로 한 번 허용하거나 `n`으로 거부합니다. 0.10.6에서 `a`를 누르면 이 대화에서 허용하는 항목이 선택됩니다. `Enter`로 확인하거나 `Esc`로 돌아갑니다. `F6` 또는 `/view`로 에이전트 보기를 열어 응답을 기다리는 대화와 작업자를 찾으세요. 다른 명령과 단축키는 `/help`를 참고하세요.
 
 ## 주요 기능
 
-- **50개 이상의 내장 제공자와 로컬 모델:** Anthropic, OpenAI, DeepSeek(기본 `deepseek-flash` / V4.1 Flash, [자세히](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, 모든 OpenAI 호환 엔드포인트와 Ollama, vLLM, SGLang 로컬 런타임을 지원합니다. `/model`로 세션 중 모델을 전환하고, `/model auto`(`/router`)로 턴마다 라우팅하며, `/turn inspect`로 지연 시간과 비용을 확인합니다. [제공자 문서](../PROVIDERS.md)를 참고하세요.
-- **영수증과 롤백:** `/receipts`(종료 후 `codewhale receipts --last`)는 변경된 파일, 실행한 명령, 웹/MCP 호출, 서브 에이전트, 승인 내역, 실패를 기록합니다. `/undo`는 직전 턴을 한 번에 되돌리며, `/restore`는 작업 공간을 이전 스냅샷으로 복원합니다(`/trust on` 또는 Full Access 필요). [영수증 문서](../RECEIPTS.md)를 참고하세요.
-- **서브 에이전트, Fleet, 워크플로:** `/goal`로 여러 턴에 걸친 목표를 유지하고, [서브 에이전트](../SUBAGENTS.md)에 작업을 위임하거나 역할·모델별 [Fleet](../FLEET.md)을 조율하고, 저장소에 커밋된 [워크플로](../WORKFLOW_AUTHORING.md)를 실행할 수 있습니다.
-- **MCP, 스킬, 훅, 플러그인:** [MCP 서버](../MCP.md), [스킬](../SKILLS.md), [플러그인](../PLUGINS.md), 수명 주기 [훅](../HOOKS.md)을 연결합니다. 실험적 코드 모드(`execute_tools`)는 일반 승인 규칙 아래에서 여러 MCP/플러그인 호출을 묶어 실행합니다. 선택형 macOS [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)는 권한을 검토하고 직접 켜기 전까지 꺼져 있습니다.
+- **제공자와 로컬 모델.** Anthropic, OpenAI, DeepSeek(기본 `deepseek-flash` / V4.1 Flash, [자세히](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, OpenAI 호환 엔드포인트와 Ollama, vLLM, SGLang 로컬 런타임을 지원합니다. `/router`로 `/model auto`의 라우팅을 설정하고 `/turn inspect`로 지연 시간과 비용을 확인하세요. [제공자 문서](../PROVIDERS.md)를 참고하세요.
+- **영수증과 롤백:** `/receipts`(종료 후 `codewhale receipts --last`)는 변경된 파일, 실행한 명령, 웹/MCP 호출, 서브 에이전트, 승인 내역, 실패를 기록합니다. `/undo`는 복원 지점을 확인하고 이후 편집을 덮어쓸 수 있으면 중단합니다. `/undo select`로 돌아갈 지점을 선택합니다. `/restore`는 이후 편집을 덮어쓸 수 있으며 `/trust on` 또는 Full Access가 필요합니다. [영수증 문서](../RECEIPTS.md)를 참고하세요.
+- **서브 에이전트, Fleet, 워크플로:** `/goal`로 여러 턴에 걸친 목표를 유지하고, [서브 에이전트](../SUBAGENTS.md)에 작업을 위임하거나 역할·모델별 [Fleet](../FLEET.md)을 조율하고, 저장소에 커밋된 [워크플로](../WORKFLOW_AUTHORING.md)를 실행할 수 있습니다. Full Access에서도 에이전트가 제안한 지속 목표는 하나씩 직접 확인해야 합니다.
+- **MCP, 스킬, 훅, 플러그인:** [MCP 서버](../MCP.md), [스킬](../SKILLS.md), [플러그인](../PLUGINS.md), 수명 주기 [훅](../HOOKS.md)을 연결합니다. 기본적으로 `tool_search`가 필요할 때 MCP 도구의 스키마를 불러와 도구를 직접 호출할 수 있습니다. `execute_tools`를 사용하면 같은 승인 규칙으로 여러 호출을 묶어 실행할 수 있습니다. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)(macOS 및 Windows x64 미리 보기)는 직접 검토하고 켜기 전까지 꺼져 있습니다. `/plugin`에서 최신 안정 버전을 설치하고 권한을 검토한 뒤 켜거나 끌 수 있습니다. [설정 및 업데이트](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **호환성:** `AGENTS.md`를 자동으로 읽습니다. `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`는 [config.example.toml](../../config.example.toml)의 `project_instruction_imports`로 선택적으로 불러올 수 있습니다. `/import-claude`로 Claude Code 설정과 MCP 서버를 가져오고, `/plugin install`로 Claude Code 플러그인(스킬, 명령, 에이전트 프로필, MCP)과 DeepSeek Harness (DSH) 플러그인을 설치할 수 있습니다([자세히](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## 실행 방식
@@ -91,13 +104,13 @@ Fix the failing tests and explain what changed.
 
 ## 권한, 샌드박스 및 개인정보 보호
 
-`Shift+Tab`으로 권한 모드를 전환합니다: **Ask → Accept Edits → Plan → Auto-Review → Full Access**(`Tab`은 자동 완성 전용). **Accept Edits**(기본값)는 git 저장소 내 파일 편집을 바로 적용하고 명령 실행 전에 묻습니다. **Ask**는 모든 편집과 명령마다 묻습니다. **Plan**은 읽기 전용입니다. **Auto-Review**는 규칙과 리뷰어 모델로 일상 호출을 승인하고 고위험 작업을 차단합니다. **Full Access**는 확인을 건너뛰고 OS 샌드박스를 끕니다(저장소 규칙과 관리 정책은 유지됨). 자세한 내용은 [모드 문서](../MODES.md)를 참고하세요.
+`Shift+Tab`으로 권한 모드를 전환합니다: **Ask → Accept Edits → Plan → Auto-Review → Full Access**(`Tab`은 자동 완성 전용). **Accept Edits**(기본값)는 git 저장소 내 파일 편집을 바로 적용하고 명령 실행 전에 묻습니다. **Ask**는 편집과 셸 명령 실행 전에 묻습니다. **Plan**은 읽기 전용입니다. **Auto-Review**는 규칙과 리뷰어 모델로 일상 호출을 승인하고 고위험 작업을 차단합니다. **Full Access**는 일반 도구 승인을 건너뛰고 OS 샌드박스를 끕니다. 저장소 규칙과 관리 정책은 계속 적용됩니다. [모드 문서](../MODES.md)를 참고하세요.
 
 Ask, Accept Edits, Auto-Review에서는 지원하는 OS 샌드박스 안에서 명령을 실행합니다(macOS는 Seatbelt, Linux는 bubblewrap, Windows는 OS 샌드박스 미지원). 샌드박스된 명령과 터미널 세션은 `~/.ssh`, `~/.aws`, `.env` 같은 자격 증명 경로를 읽을 수 없습니다. `/preview-request`로 전송 전 마스킹된 요청을 미리 볼 수 있습니다.
 
-`/provider`로 추가한 API 키는 로컬 머신에만 저장되며 로컬 모델은 키가 필요 없습니다. `/cost`와 바닥글은 가격이 알려진 경우 세션 비용을 추적합니다(알 수 없는 가격은 무료가 아니라 알 수 없음으로 표시).
+제공자 키는 로컬에 저장됩니다. 클라우드 세션과 공유할 키를 직접 선택할 수 있습니다. 로그인만으로는 공유되지 않습니다. 로컬 모델에는 키가 필요 없습니다. 가격을 알 수 있으면 `/cost`와 바닥글에 세션 비용이 표시됩니다.
 
-집계 텔레메트리는 기본적으로 켜져 있습니다(버전, OS, 세션 길이/결과, 내장 제공자 ID, 내장 공개 카탈로그 모델 ID(사용자 지정·비공개·로컬 모델은 `other`로 기록), 총 토큰 수, 내장 도구 호출/오류 수, 기능/오류 횟수; 90일마다 교체되는 임의 설치 ID; 코드, 프롬프트, 대화, 사용자 지정/비공개 모델명, 파일/저장소/브랜치 이름, 자격 증명, IP 주소는 전송하지 않음). 끄려면 다음을 실행하세요:
+집계 텔레메트리는 기본적으로 켜져 있습니다(버전, OS, 세션 길이/결과, 내장 제공자 ID, 내장 공개 카탈로그 모델 ID(사용자 지정·비공개·로컬 모델은 `other`로 기록), 총 토큰 수, 내장 도구 호출/오류 수, 기능/오류 횟수; 90일마다 교체되는 임의 설치 ID; 코드, 프롬프트, 대화, 사용자 지정/비공개 모델명, 파일/저장소/브랜치 이름, 자격 증명, IP 주소는 전송하지 않음). 전송 대기 중인 보고서는 `codewhale config telemetry --show-pending`로 확인하세요. 보고를 끄려면 다음 명령을 실행하세요.
 
 ```bash
 codewhale config set telemetry false
@@ -107,7 +120,7 @@ codewhale config set telemetry false
 
 ## 문서
 
-가이드는 `main` 브랜치를 따르므로 최신 릴리스에 아직 포함되지 않은 변경 사항이 설명될 수 있습니다.
+이 가이드는 0.10.6 소스 기준입니다. `codewhale --version` 결과를 [최신 공개 버전](https://github.com/codewhale-hq/Codewhale/releases/latest)과 비교하세요.
 
 | 시작하기 | 참고 문서 |
 | --- | --- |

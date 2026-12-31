@@ -215,10 +215,29 @@ pub fn validate_absolute_path(
     }
 }
 
-/// Resolve the ambient legacy DeepSeek home used for compatibility reads.
+/// Canonical system-wide Codewhale configuration directory for managed
+/// policy files.
 ///
-/// This never follows `CODEWHALE_HOME`: callers must suppress legacy fallback
-/// whenever [`codewhale_home_is_explicit`] is true.
+/// `/etc/codewhale` on Unix platforms and `%ProgramData%\Codewhale` on
+/// Windows. Legacy `/etc/deepseek` system files are not read; administrators
+/// move them to this canonical location.
+#[must_use]
+pub fn system_config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        path_env("ProgramData").map(|root| root.join("Codewhale"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(PathBuf::from("/etc/codewhale"))
+    }
+}
+
+/// Resolve the ambient legacy DeepSeek home used only for one-time migration
+/// and keep-out security guards.
+///
+/// This never follows `CODEWHALE_HOME`: callers must suppress legacy migration
+/// and fallback whenever [`codewhale_home_is_explicit`] is true.
 #[must_use]
 pub fn legacy_deepseek_home() -> Option<PathBuf> {
     user_home().map(|home| home.join(LEGACY_APP_DIR))

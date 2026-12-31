@@ -41,9 +41,6 @@
 //!   supported manifest under the size cap, then extract just that subtree.
 //! * `place` — atomic rename into `<name>/`, marker write, and the
 //!   containment guards shared with discovery.
-//!
-//! Fetching is not ours: remote bytes come from
-//! [`codewhale_skill_install::install::fetch_tarball`], network gating included.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,6 +80,7 @@ use codewhale_skill_install::install::{
     sha256_hex, source_spec_string,
 };
 
+pub mod computer_use;
 pub mod dsh;
 pub(crate) mod npm_deps;
 mod place;
@@ -705,7 +703,7 @@ async fn publish_staged(
     url: Option<String>,
     checksum: String,
     user_plugins_dir: &Path,
-    update: bool,
+    update: impl Into<place::InstallMode>,
 ) -> Result<Option<PluginInstallOutcome>> {
     let staged = match staged {
         StagedOutcome::Ready(staged) => staged,
@@ -717,6 +715,7 @@ async fn publish_staged(
         return Err(PluginNameConflict(conflict).into());
     }
     let dir = user_plugins_dir.to_path_buf();
+    let update = update.into();
     off_runtime(move || {
         finalize_install(staged, &spec, url.as_deref(), &checksum, &dir, update).map(Some)
     })
@@ -949,7 +948,7 @@ async fn install_remote_bytes(
     network: &NetworkPolicy,
     user_plugins_dir: &Path,
     max_size: u64,
-    update: bool,
+    update: impl Into<place::InstallMode>,
     name_conflict: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     expected_content_hash: Option<&str>,
     unchanged_from: Option<(PathBuf, String)>,
@@ -1320,6 +1319,10 @@ pub fn clean_dir_is_strictly_inside(folder: &Path, project: &Path) -> bool {
 }
 
 fn read_install_marker(bundle_root: &Path) -> Option<InstalledFromMarker> {
+    serde_json::from_str(&read_install_marker_body(bundle_root)?).ok()
+}
+
+fn read_install_marker_body(bundle_root: &Path) -> Option<String> {
     use std::io::Read as _;
 
     let marker_path = bundle_root.join(INSTALLED_FROM_MARKER);
@@ -1335,7 +1338,7 @@ fn read_install_marker(bundle_root: &Path) -> Option<InstalledFromMarker> {
     if body.len() > 64 * 1024 {
         return None;
     }
-    serde_json::from_str(&body).ok()
+    Some(body)
 }
 
 #[must_use]

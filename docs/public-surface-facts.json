@@ -22,7 +22,7 @@
   "sourceCandidate": {
     "version": "0.10.6",
     "providerCount": 50,
-    "toolCount": 81,
+    "toolCount": 82,
     "sandboxBackends": [
       "seatbelt (macOS, when available)",
       "bubblewrap (Linux, default when installed and working)"
@@ -36,10 +36,10 @@
     "providerCountDefinition": "Website descriptor identities in this source snapshot, excluding Custom and retired identities; includes protocol/plan variants. Not a count of distinct vendors, ProviderKind identities, live catalogs, or providers in any published release."
   },
   "latestPublishedRelease": {
-    "tag": "v0.10.5",
-    "version": "0.10.5",
-    "publishedAt": "2026-12-09T22:49:03Z",
-    "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.5",
+    "tag": "v0.10.6",
+    "version": "0.10.6",
+    "publishedAt": "2026-12-30T02:08:00Z",
+    "url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.6",
     "sources": [
       "web/data/latest-published-release.json"
     ]
@@ -123,6 +123,8 @@
       "bash",
       "agent",
       "todo_write",
+      "task_shell_wait",
+      "retrieve_tool_result",
       "create_goal",
       "present",
       "load_skill"
@@ -239,6 +241,23 @@
         "max_bytes?",
         "offset?",
         "pages?"
+      ],
+      "retrieve_tool_result": [
+        "ref",
+        "context_lines?",
+        "end_line?",
+        "expected_sha256?",
+        "generation?",
+        "jsonpath?",
+        "length?",
+        "line_count?",
+        "lines?",
+        "max_bytes?",
+        "max_matches?",
+        "mode?",
+        "offset?",
+        "query?",
+        "start_line?"
       ],
       "task_shell_wait": [
         "cancel?",

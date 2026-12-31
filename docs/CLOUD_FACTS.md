@@ -1,8 +1,10 @@
 # Signed cloud facts
 
-The app checks the signed provider list by default. Other signed cloud facts,
-including model metadata and unset provider defaults, remain opt-in. Each
-download must pass the checks below before it can affect the app.
+Signed cloud facts, including model metadata and unset provider defaults, are
+opt-in and off unless enabled. The signed provider registry was removed
+(#8008); providers, their addresses and sign-in ship with the release, and
+models come from the public model list. Each download must pass the checks
+below before it can affect the app.
 
 One production key, `cwf-2026-09`, is pinned in the Rust and website trust
 tables with the `founder` role. This document and the source it describes do
@@ -19,13 +21,16 @@ Related: [models and providers](MODELS_AND_PROVIDERS.md), [catalog refresh](CATA
 
 ```toml
 [cloud_facts]
-# enabled = false
+# enabled = true
 channel = "stable"
 ttl_hours = 6
 ```
 
-Omitting `enabled` downloads only the signed registry. An explicit `false`
-disables both channels. An explicit `true` enables both.
+Omitting `enabled` or setting it to `false` leaves signed cloud facts off; an
+explicit `true` enables the signed facts channel. The retired
+`channel = "registry"` and the legacy
+`https://codewhale.net/api/facts/v1/registry` URL are rejected rather than
+silently replaced with `stable`.
 `CODEWHALE_CLOUD_FACTS=1|0` overrides the setting and
 `CODEWHALE_DISABLE_CLOUD_FACTS=1` is the hard disable. Channel, URL and local
 signed-envelope overrides are `CODEWHALE_CLOUD_FACTS_CHANNEL`,
@@ -88,9 +93,7 @@ What this does not do:
 
 - **No automation key is pinned**, and a test in each language fails if one
   appears without that test being changed.
-- **No client fetches a `-models` channel.** On the `registry` channel (below),
-  a future pinned automation key may sign bounded model-and-offering registry
-  updates, never new provider admissions.
+- **No client fetches a `-models` channel.**
 - **No scheduled publisher exists**, and `emit-sql --public-key` still performs
   no pin, role or scope check.
 - The seven-day limit bounds one payload. A client keeps applying a cached
@@ -231,53 +234,17 @@ cannot introduce a provider implementation, billing owner or wire protocol.
 A cloud `base_url` field is accepted only by the shared static public HTTPS
 endpoint contract; it is not consumed to migrate an execution endpoint.
 
-## Model and provider registry (`registry.json`)
+## Signed provider registry (retired)
 
-The signed models-and-providers registry (`codewhale.registry.v1`) travels in
-the same `facts/v1` Ed25519 envelope on the `registry` channel (up to 8 MiB
-payload), verified by `crates/config/src/cloud_facts/registry.rs` and fetched
-and cached by `crates/cloud-facts/src/registry.rs` at
-`$CODEWHALE_HOME/facts/registry-cache.json`. Full schema, resolver overlay
-precedence, and pulled-provider admission rules live in
-[Models and providers](MODELS_AND_PROVIDERS.md#4-signed-registryjson-codewhaleregistryv1-updates).
-
-Envelope and transport rules shared with cloud facts:
-
-- Checks for signed providers about hourly by default. Explicit opt-outs,
-  CI and the hard disable suppress automatic network checks.
-  When enabled, the source defaults to
-  `https://codewhale.net/api/facts/v1/registry` (or `CODEWHALE_CLOUD_FACTS_URL`
-  when templated with `{channel}`), overridable via `CODEWHALE_REGISTRY_URL` or
-  `CODEWHALE_REGISTRY_PATH`.
-- `envelope.facts_version` must equal `registry.revision` (`>= 1`),
-  `envelope.published_at` must equal `registry.generated_at` (not in the future
-  beyond clock tolerance), `sha256` must match, and `revision` must not fall
-  below the highest accepted revision. Floor checks and overlay installation
-  share the same lock and source-generation ticket as facts publication, and
-  disabling cloud facts clears the active registry overlay immediately.
-- Key-role boundary on `registry`: a `founder` key may sign model/offering
-  updates, naming-rule and default changes, and new public-HTTPS
-  OpenAI-compatible descriptor providers. An `automation` key is accepted only
-  with a valid bounded `not_after` window, and may change only models,
-  offerings and built-in providers' `models.aliases` / `models.wire_slugs`;
-  `accept`, `strip_prefixes`, `ids`, default models, offering default flags,
-  catalog headers, corrections and `pricing_withheld` need a founder signature
-  (exact rules in
-  [Models and providers](MODELS_AND_PROVIDERS.md#key-roles-automation-vs-founder)).
-  Built-in provider endpoints, auth modes and wire policies are never altered by
-  pulled data.
-- The admission `base_url` check is static. Model requests to a custom provider
-  whose host an active verified registry admitted resolve that host on every
-  connection and refuse private, loopback, link-local and cloud-metadata
-  answers; see
-  [Models and providers](MODELS_AND_PROVIDERS.md#pulled-provider-admission-ssrf-and-credential-isolation)
-  for what that guard does and does not cover.
-- The website relay (`web/app/api/facts/v1/[channel]/route.ts`) checks the
-  signed envelope on every read. Signing and publishing remain separate
-  operator actions. The [public model list](CATALOG_REFRESH.md#the-codewhalenet-model-list)
-  has no authority to add a provider or change a connection.
-- As for facts, an equal revision replaces the held copy, and a torn cache
-  file loses the floor at the next start.
+The signed provider registry (`codewhale.registry.v1`) was removed in #8008.
+No Engine code downloads, verifies or applies it, and the registry cache reader
+and `CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` are gone. A leftover
+`$CODEWHALE_HOME/facts/registry-cache.json` is ignored with no reads and no
+writes. Saved `[cloud_facts]` configuration keeps parsing, but
+`channel = "registry"` and the legacy
+`https://codewhale.net/api/facts/v1/registry` URL are rejected before any
+fetch instead of silently falling back to `stable`. The public model list has
+no authority to add a provider, endpoint, sign-in method or route owner.
 
 ## Website transport
 
@@ -292,32 +259,6 @@ invalid upstream data or unavailable backing storage produce explicit errors.
 HEAD responses, including errors, have no body. A strong ETag binds the complete
 verified envelope, including signatures, so trust-material changes cannot reuse
 an old representation validator. Conditional requests do not bypass validation.
-
-For the `registry` channel alone, the production Worker setting
-`PROVIDER_REGISTRY_SOURCE=website` selects a signed envelope stored at
-`provider-list:registry` in `CURATED_KV`. Other channels retain their existing transport.
-The same pinned keys, signature, role, channel, size and expiry checks apply.
-The website returns an error for a missing or invalid envelope and never
-falls back to a former provider list. A verified response carries
-`X-Facts-Source: website`. The ordinary model refresh cannot write this key.
-This setting does not enable downloads on any client. Changing the setting,
-admitting a new provider, signing and publishing each require authorization.
-
-To build the public provider names from a reviewed Engine commit, run the
-following from `web/` with a revision above the last published one.
-
-```sh
-revision=$(date -u +%s)
-generated=$(node -p "new Date($revision * 1000).toISOString().replace('.000Z', 'Z')")
-npm run provider-list -- --ref "$ENGINE_COMMIT" --revision "$revision" \
-  --generated-at "$generated" --out "$OUTPUT_DIR/registry.json"
-```
-
-This exports public identities and unambiguous aliases. It cannot authorize
-a new connection, replace defaults or override the four-hour model feed.
-Verify the signed envelope against the pinned founder key before storing
-it in the website KV namespace. The SQL publication command targets a
-different transport. Withdraw an update with a newer signed replacement.
 
 The default transport's required deployment configuration, if separately authorized, is `SUPABASE_URL`
 and `SUPABASE_PUBLISHABLE_KEY`. A service-role credential never belongs in the

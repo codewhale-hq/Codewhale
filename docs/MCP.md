@@ -531,7 +531,8 @@ tool-offering exec runs are saved with either plain-text or streaming output.
 
 Default path:
 
-- `~/.codewhale/mcp.json` (`~/.deepseek/mcp.json` is still read when the Codewhale file is absent)
+- `~/.codewhale/mcp.json` (a legacy `~/.deepseek/mcp.json` is moved into the
+  canonical home by startup migration)
 
 Overrides:
 
@@ -631,6 +632,22 @@ The CLI also exposes helper tools when MCP is enabled:
 - `mcp_read_resource` / `read_mcp_resource` (aliases)
 - `mcp_get_prompt`
 
+## Images and binary results
+
+By default, `tool_search` loads the schema for a direct MCP call. The model
+receives a validated image separately from the text on compatible routes.
+For the optional Python workflow, see [returning a tool image](TOOL_SURFACE.md#code-mode-execute_tools).
+
+When possible, Codewhale saves audio and embedded binary resources from a
+successful call under `sessions/<session-id>/mcp-media/` in Codewhale home.
+Each result can save up to eight items totaling 8 MiB. The text receipt gives
+the local path or explains why the file could not be saved. A nested call
+may save a file even if the program returns only a summary. These files stay
+with the session and are excluded from automatic model retrieval.
+
+Stopping a call retires its connection. If a remote action had already
+started, check the outcome before retrying it.
+
 ## Minimal Example
 
 ```json
@@ -665,9 +682,17 @@ to external servers.
 ### Client configuration vs server configuration
 
 `mcp.json` tells a client which servers to launch or contact. The native
-`codewhale serve --mcp` process separately reads `[server]` from the retained
-legacy path `~/.deepseek/mcp_server.toml`. By default it exposes only
-`file_read` and `search`. Writing files or running commands requires naming
+`codewhale serve --mcp` process separately reads `[server]` from
+`~/.codewhale/mcp_server.toml`; a legacy `~/.deepseek/mcp_server.toml` is moved
+there by startup migration. By default it exposes only
+the read-only `file_read`, `search` and
+[`codewhale_info`](TOOL_SURFACE.md#looking-up-this-install-codewhale_info).
+Another agent can call `codewhale_info` to find out which providers and models
+this install can use. It reports whether each provider has a credential, never
+its value. There is no session behind this server, so `overview` returns
+`session: null` and routes are described from the saved configuration. A server
+file with its own `expose_tools` list must add `codewhale_info` to serve it, and
+a list without it withholds the tool. Writing files or running commands requires naming
 those tools in `expose_tools` and explicitly setting `require_approval = false`
 in that server file. This stdio server has no interactive approval channel;
 with approval required, writing/executing tools are withheld and refused.
@@ -797,11 +822,10 @@ at the boundary, nothing is handed over and the servers restart as before;
 otherwise later calls from that conversation's background work fail instead of
 reconnecting.
 
-MCP-focused discovery — `tools.search`, `tools.describe`, and
-`tools.list("<server>")` inside `execute_tools` (or `tool_search` on surfaces
-without eager `execute_tools`, such as `code_mode = false`) — is also explicit
-discovery intent: search a configured server name (for example `engram`) or a
-part of it,
+MCP-focused discovery — `tool_search` by default, or `tools.search`,
+`tools.describe`, and `tools.list("<server>")` inside `execute_tools` when
+code mode is enabled (`code_mode = true`) — is also explicit discovery intent:
+search a configured server name (for example `engram`) or a part of it,
 an exact `mcp_<server>_...` name, `mcp` for any permitted server, or use
 `{"query":"mcp_.*","match":"regex"}`. An exact `mcp_<server>_...` term matches
 only the server whose prefix it carries. Other words in a ranked (`bm25`)

@@ -70,7 +70,10 @@ impl Engine {
                 &messages_snapshot,
                 &self.session.model,
                 self.session.reasoning_effort.clone(),
-                client.effective_max_output_tokens(&self.session.model),
+                client.effective_max_output_tokens_for_effort(
+                    &self.session.model,
+                    self.session.reasoning_effort.as_deref(),
+                ),
                 origin,
             ) => Some(planned),
         };

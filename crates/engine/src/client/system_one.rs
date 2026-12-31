@@ -26,6 +26,9 @@
 //!   (`crate::superfast`), whose questions ride the router's request when
 //!   `shadow_gate = true`, also reads `noul`. The transport strictly validates
 //!   Choice, Noul and fractional Score responses before either policy uses them.
+//! * The Auto-Review decision guardian (`[auto_review.decision]`) reuses this
+//!   request, response and validation transport for its own route, model and
+//!   key.
 
 use std::collections::BTreeMap;
 
@@ -273,6 +276,30 @@ impl CodewhaleClient {
         route: DecisionRouterRoute,
         base_url_override: Option<&str>,
     ) -> Result<Self> {
+        Self::for_decision_route_with_key(config, route, base_url_override, None)
+    }
+
+    /// Build the client that serves `route`, optionally reading a dedicated API
+    /// key from the named environment variable instead of the route's default
+    /// credential. OpenRouter ignores `base_url_override` here; callers that
+    /// need a custom OpenRouter origin set `[providers.openrouter] base_url`
+    /// on the config they pass.
+    pub fn for_decision_route_with_key(
+        config: &Config,
+        route: DecisionRouterRoute,
+        base_url_override: Option<&str>,
+        api_key_env: Option<&str>,
+    ) -> Result<Self> {
+        let key_override = match api_key_env.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => {
+                let key = std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .with_context(|| format!("API key not configured ({name})"))?;
+                Some(key)
+            }
+            None => None,
+        };
         match route {
             DecisionRouterRoute::Openrouter => {
                 let mut scoped = config.clone();
@@ -280,12 +307,22 @@ impl CodewhaleClient {
                 // The decision model id is not a chat route; it travels in the
                 // JSON body only.
                 scoped.default_text_model = None;
+                if let Some(key) = key_override {
+                    let providers = scoped
+                        .providers
+                        .get_or_insert_with(codewhale_runtime::config::ProvidersConfig::default);
+                    providers.openrouter.api_key = Some(key);
+                    providers.openrouter.api_key_env = None;
+                }
                 Self::new(&scoped)
             }
             DecisionRouterRoute::Typesafe => {
-                let key = typesafe_api_key(config).with_context(|| {
-                    format!("TypeSafe API key not configured ({TYPESAFE_API_KEY_ENV})")
-                })?;
+                let key = match key_override {
+                    Some(key) => key,
+                    None => typesafe_api_key(config).with_context(|| {
+                        format!("TypeSafe API key not configured ({TYPESAFE_API_KEY_ENV})")
+                    })?,
+                };
                 let base_url = base_url_override
                     .map(str::trim)
                     .filter(|url| !url.is_empty())

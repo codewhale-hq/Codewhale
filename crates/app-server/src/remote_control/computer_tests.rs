@@ -1,9 +1,10 @@
 use super::super::tests::{fixture_enrollment, turn_complete_event};
-use super::super::threads::{projected_turn_id, tests::manager};
+use super::super::threads::{projected_turn_id, tests::manager_with_provider};
 use super::*;
-use codewhale_engine::core::engine::{MockEngineHandle, mock_engine_handle};
+use codewhale_engine::core::engine::MockEngineHandle;
 use codewhale_engine::core::events::Event;
 use codewhale_engine::core::ops::Op;
+use codewhale_engine::runtime_threads::manager::install_mock_engine;
 use std::sync::Mutex;
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -265,6 +266,15 @@ impl Rig {
                 .mount(&server)
                 .await;
         }
+        // Settle the initial turn before the reconnect tests install their mock
+        // engine. A closed port triggers transport retries with variable backoff.
+        Mock::given(method("POST"))
+            .and(path_regex("^/v1/"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {"message": "fixture request finished", "type": "invalid_request_error"}
+            })))
+            .mount(&server)
+            .await;
         let url = format!("{}/", server.uri().trim_end_matches('/'));
         let plane_base =
             codewhale_engine::test_support::EnvVarGuard::set("CWC_RUNNER_CONTROL_PLANE_BASE", &url);
@@ -275,7 +285,7 @@ impl Rig {
         let account = Arc::new(parking_lot::Mutex::new(Some("account_fixture".to_string())));
         let probe = Arc::clone(&account);
         let runtime = ComputerRuntime {
-            manager: manager(root.path()),
+            manager: manager_with_provider(root.path(), &format!("{url}v1")),
             controls: Arc::new(ThreadRemoteControls::default()),
             config_path: None,
             profile: None,
@@ -330,7 +340,9 @@ impl Rig {
 
     async fn acknowledged(&self, run: &str, seq: u64) -> (String, String) {
         until("an answer to the remote request", || {
-            self.plane.acknowledgement(run, seq).is_some()
+            self.plane
+                .acknowledgement(run, seq)
+                .is_some_and(|(status, _)| status != "accepted")
         })
         .await;
         self.plane.acknowledgement(run, seq).unwrap()
@@ -358,11 +370,7 @@ impl Rig {
         })
         .await
         .unwrap();
-        let mut engine = mock_engine_handle();
-        manager
-            .install_test_engine(&thread_id, engine.handle.clone())
-            .await
-            .unwrap();
+        let mut engine = install_mock_engine(manager, &thread_id).await;
         self.plane.prompt("run_one", 2, folder);
         tokio::time::timeout(BUDGET, async {
             while !matches!(engine.rx_op.recv().await, Some(Op::SendMessage(_))) {}

@@ -1,8 +1,7 @@
 //! Cross-session composer input history (#366).
 //!
 //! Persists user-typed prompts to `~/.codewhale/composer_history.jsonl`
-//! (using the legacy `~/.deepseek` root only when one already exists,
-//! #3240) so pressing Up-arrow at the composer recalls
+//! so pressing Up-arrow at the composer recalls
 //! submissions from previous sessions, not just the current one. One entry
 //! per JSON line, oldest first. Existing `composer_history.txt` files are
 //! read verbatim on migration and left intact. The history is
@@ -56,26 +55,11 @@ fn default_history_path() -> Option<PathBuf> {
     history_path_with_home(codewhale_paths::user_home())
 }
 
-/// Resolve the composer-history file under `home`, preferring the CodeWhale
-/// root and only falling back to the legacy `.deepseek` root when a legacy
-/// file already exists.
-///
-/// On a fresh install (neither file present) this returns the `.codewhale`
-/// path, so the writer never recreates `~/.deepseek/` at runtime (#3240),
-/// while users who haven't migrated keep their existing history in that
-/// root. Mirrors the primary/legacy resolution used by
-/// `snapshot::paths` and `artifacts`.
+/// Resolve the composer-history file under `home` in the canonical
+/// `.codewhale` root. The writer never targets `~/.deepseek/`; startup
+/// migration moves any legacy file first.
 fn history_path_with_home(home: Option<PathBuf>) -> Option<PathBuf> {
-    let home = home?;
-    let primary = home.join(".codewhale").join(HISTORY_FILE_NAME);
-    if primary.exists() || primary.with_file_name(LEGACY_HISTORY_FILE_NAME).exists() {
-        return Some(primary);
-    }
-    let legacy = home.join(".deepseek").join(HISTORY_FILE_NAME);
-    if legacy.exists() || legacy.with_file_name(LEGACY_HISTORY_FILE_NAME).exists() {
-        return Some(legacy);
-    }
-    Some(primary)
+    Some(home?.join(".codewhale").join(HISTORY_FILE_NAME))
 }
 
 /// Read the persisted history into memory. Returns an empty vec if the
@@ -406,12 +390,12 @@ mod tests {
         );
     }
 
-    // Migration care: an existing legacy text history keeps its root and
-    // survives the first JSONL write byte-for-byte.
+    // Migration care: an existing legacy plain-text history in the canonical
+    // root survives the first JSONL write byte-for-byte.
     #[test]
-    fn existing_legacy_history_is_still_used() {
+    fn existing_legacy_history_in_canonical_root_is_still_used() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy = tmp.path().join(".deepseek").join(LEGACY_HISTORY_FILE_NAME);
+        let legacy = tmp.path().join(".codewhale").join(LEGACY_HISTORY_FILE_NAME);
         fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("mkdir legacy");
         fs::write(&legacy, "old entry\n").expect("seed legacy history");
         let path = history_path_with_home(Some(tmp.path().to_path_buf())).expect("path resolves");
@@ -422,18 +406,17 @@ mod tests {
         assert_eq!(fs::read_to_string(&legacy).unwrap(), "old entry\n");
     }
 
-    // Once a `.codewhale` history exists it wins over either legacy format.
+    // A legacy `.deepseek` history is never read directly; only the migrated
+    // canonical file is.
     #[test]
-    fn codewhale_history_preferred_over_legacy() {
+    fn legacy_deepseek_history_is_not_read_directly() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let primary = tmp.path().join(".codewhale").join(LEGACY_HISTORY_FILE_NAME);
         let legacy = tmp.path().join(".deepseek").join(HISTORY_FILE_NAME);
-        for p in [&primary, &legacy] {
-            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
-            fs::write(p, "x\n").expect("seed");
-        }
+        fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("mkdir legacy");
+        fs::write(&legacy, "legacy entry\n").expect("seed legacy history");
         let path = history_path_with_home(Some(tmp.path().to_path_buf())).expect("path resolves");
-        assert_eq!(path, primary.with_file_name(HISTORY_FILE_NAME));
+        assert_eq!(path, tmp.path().join(".codewhale").join(HISTORY_FILE_NAME));
+        assert!(load_history_from(&path).is_empty());
     }
 
     #[test]

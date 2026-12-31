@@ -1617,6 +1617,16 @@ mod tests {
     }
 
     #[test]
+    fn remote_control_from_help_only_drafts_the_command() {
+        let mut view = HelpView::new();
+        focus_label(
+            &mut view,
+            &tr(Locale::En, MessageId::CmdRemoteControlDescription),
+        );
+        assert_eq!(filled(view.handle_key(key(KeyCode::Enter))), "/rc");
+    }
+
+    #[test]
     fn plain_words_find_the_team_capability() {
         for words in ["team", "parallel"] {
             let mut view = HelpView::new();
@@ -2010,10 +2020,14 @@ mod tests {
                 "Shift+Tab",
                 "/undo",
                 "/resume",
+                "/provider",
                 "/review",
                 "/fleet <task>",
+                "/view",
                 "/goal",
                 "/plugin",
+                "/role",
+                "/rc",
             ],
             "everyday actions come before the one that costs more"
         );

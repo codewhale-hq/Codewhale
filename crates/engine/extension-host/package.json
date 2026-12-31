@@ -27,7 +27,7 @@
     "@types/semver": "7.8.0",
     "acorn": "8.18.0",
     "esbuild": "0.28.1",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "semver": "7.8.6",
     "typescript": "5.9.3"
   }

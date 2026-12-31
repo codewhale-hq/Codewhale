@@ -99,7 +99,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
   release, docs page and owning code, checked against the code by a test
 - [Contributors](CONTRIBUTORS.md)
 - [Changelog archive](CHANGELOG_ARCHIVE.md)
-- [Rebrand: DeepSeek TUI to Codewhale](REBRAND.md) and
+- [Migrating from DeepSeek TUI](REBRAND.md) and
   [legacy `.deepseek/` paths](LEGACY_PATHS.md)
 - Third-party notices for [adapted designs](THIRD_PARTY_NOTICES.md) and
   [vendored sources](../THIRD_PARTY_NOTICES.md)

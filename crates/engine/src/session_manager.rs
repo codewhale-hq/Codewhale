@@ -1894,6 +1894,7 @@ impl SessionGoalState {
             repeated_gap_count: self.repeated_gap_count,
             last_gap_pass: self.last_gap_pass,
             progress: None,
+            ..Default::default()
         }
     }
 }
@@ -8171,7 +8172,7 @@ impl SessionManager {
     ///
     /// `max_age` is checked against the metadata's `updated_at`
     /// timestamp embedded in the JSON, not the filesystem mtime — the
-    /// user may have rsynced their `~/.deepseek` between machines and
+    /// user may have rsynced their `~/.codewhale` between machines and
     /// fs mtimes can lie.
     pub fn prune_sessions_older_than(
         &self,
@@ -9257,12 +9258,11 @@ fn strip_workspace_prefix(path: &Path, base: &Path) -> Option<PathBuf> {
 
 /// Resolve the default session directory path.
 ///
-/// v0.8.44: prefers `~/.codewhale/sessions`, falls back to
-/// `~/.deepseek/sessions` for existing installs. Uses the write-path resolver
-/// so the first access relocates any legacy `~/.deepseek/sessions` into
-/// `~/.codewhale/sessions` when the primary directory is missing (#3240).
-/// If an older build already created an empty primary sessions directory, copy
-/// missing legacy entries into it without overwriting newer CodeWhale data.
+/// Uses the write-path resolver so the first access relocates any legacy
+/// `~/.deepseek/sessions` into `~/.codewhale/sessions` when the primary
+/// directory is missing (#3240). If an older build already created an empty
+/// primary sessions directory, copy missing legacy entries into it without
+/// overwriting newer CodeWhale data.
 pub fn default_sessions_dir() -> std::io::Result<PathBuf> {
     if let Some(dir) = unsealed_sessions_dir() {
         return Ok(dir);

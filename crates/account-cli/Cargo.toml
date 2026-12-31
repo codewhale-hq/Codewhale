@@ -30,4 +30,4 @@ webbrowser = "1.0"
 zeroize = "1.8.2"
 
 [dev-dependencies]
-tiny_http = "0.12"
+tiny_http = "0.12.2"

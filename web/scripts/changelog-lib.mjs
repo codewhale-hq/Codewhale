@@ -37,7 +37,7 @@ export function clip(text, max = DEFAULT_ITEM_CHARS) {
 /**
  * Parse a CHANGELOG.md string.
  *
- * @returns {{ releases: Array<{version: string, date: string | null, unreleased: boolean, sourceCandidate: boolean, compareUrl: string | null, sections: Array<{heading: string, items: string[], itemCount: number}>}> }}
+ * @returns {{ releases: Array<{version: string, summary: string | null, date: string | null, unreleased: boolean, sourceCandidate: boolean, compareUrl: string | null, sections: Array<{heading: string, items: string[], itemCount: number}>}> }}
  */
 export function parseChangelog(markdown, options = {}) {
   const limit = options.limit ?? DEFAULT_LIMIT;
@@ -55,8 +55,13 @@ export function parseChangelog(markdown, options = {}) {
   let release = null;
   let section = null;
   let item = null;
+  let summary = [];
 
   const flushItem = () => {
+    if (release && summary.length > 0) {
+      release.summary = plainText(summary.join(" "));
+      summary = [];
+    }
     if (section && item !== null) {
       section.raw.push(plainText(item));
     }
@@ -73,6 +78,7 @@ export function parseChangelog(markdown, options = {}) {
       const dateText = heading[2]?.trim() ?? null;
       release = {
         version: label,
+        summary: null,
         date: dateText && /^\d{4}-\d{2}-\d{2}$/.test(dateText) ? dateText : null,
         unreleased,
         sourceCandidate: dateText === "Unreleased candidate",
@@ -93,14 +99,24 @@ export function parseChangelog(markdown, options = {}) {
     }
     const bullet = line.match(/^- (.*)$/);
     if (bullet && !section) {
+      flushItem();
       section = { heading: "Changes", raw: [] };
       release.sections.push(section);
     }
-    if (!section) continue;
+    if (!section) {
+      if (!line.trim()) flushItem();
+      else if (release.summary === null && !/^\[.+?\]:|^#/.test(line)) summary.push(line);
+      continue;
+    }
 
     if (bullet) {
       flushItem();
       item = bullet[1];
+      continue;
+    }
+    if ((section.heading === "Upgrade notes" || section.heading === "Contributors") &&
+        line.trim() && !/^\[.+?\]:|^#/.test(line)) {
+      item = item === null ? line.trim() : `${item} ${line.trim()}`;
       continue;
     }
     if (item !== null && /^\s{2,}\S/.test(line)) {
@@ -116,6 +132,7 @@ export function parseChangelog(markdown, options = {}) {
   return {
     releases: releases.slice(0, limit).map((r) => ({
       version: r.version,
+      summary: r.summary,
       date: r.date,
       unreleased: r.unreleased,
       sourceCandidate: r.sourceCandidate,
@@ -186,6 +203,7 @@ export interface ChangelogSection {
 export interface ChangelogRelease {
   /** "Unreleased" or a semantic version such as "0.9.11". */
   version: string;
+  summary: string | null;
   /** ISO date from the heading, or null for the unreleased lane. */
   date: string | null;
   unreleased: boolean;

@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::TranscriptSpacing;
 use crate::tui::motion::MotionMode;
+use crate::tui::widgets::tool_card::tool_display_label;
 use codewhale_engine::runtime_handoff::is_turn_metadata_block;
 use codewhale_engine::tools::plan::PlanSnapshot;
 use codewhale_engine::tools::review::ReviewOutput;
@@ -92,9 +93,11 @@ use tool_run::ToolRunActivitySummary;
 pub use tool_run::detect_tool_runs;
 pub use tool_run::{ToolRun, detect_tool_runs_from_slices, tool_run_summary};
 pub(crate) use turn_fold::superseded_todo_write_indices;
+#[cfg(test)]
+pub use turn_fold::turn_fold_diff;
 pub use turn_fold::{
     TurnFold, TurnFoldProjection, detect_turn_folds, turn_fold_changes, turn_fold_changes_in,
-    turn_fold_diff, turn_fold_headline,
+    turn_fold_diff_with_external_paths, turn_fold_headline,
 };
 
 #[cfg(test)]
@@ -263,6 +266,7 @@ pub struct TranscriptRenderOptions {
     pub verbose: bool,
     pub show_tool_details: bool,
     pub inline_diff_mode: codewhale_runtime::settings::InlineDiffMode,
+    pub inline_diff_external_paths: bool,
     pub calm_mode: bool,
     pub low_motion: bool,
     pub motion_mode: MotionMode,
@@ -307,6 +311,7 @@ impl Default for TranscriptRenderOptions {
             verbose: false,
             show_tool_details: true,
             inline_diff_mode: codewhale_runtime::settings::InlineDiffMode::Full,
+            inline_diff_external_paths: false,
             calm_mode: false,
             low_motion: false,
             motion_mode: MotionMode::Full,
@@ -566,6 +571,7 @@ impl HistoryCell {
                 options.low_motion,
                 RenderMode::Live,
                 options.inline_diff_mode,
+                options.inline_diff_external_paths,
                 options.locale,
             ),
             HistoryCell::Tool(cell)
@@ -1317,6 +1323,7 @@ impl ToolCell {
                 low_motion,
                 mode,
                 codewhale_runtime::settings::InlineDiffMode::Full,
+                false,
                 locale,
             ),
             ToolCell::Review(cell) => cell.render(width, low_motion, mode, locale),
@@ -2074,20 +2081,28 @@ impl PatchSummaryCell {
         low_motion: bool,
         mode: RenderMode,
         inline_diff_mode: codewhale_runtime::settings::InlineDiffMode,
+        inline_diff_external_paths: bool,
         locale: Locale,
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
-        let header_summary = self
-            .receipt
-            .as_ref()
-            .map(|receipt| {
-                if inline_diff_mode == codewhale_runtime::settings::InlineDiffMode::Off {
-                    receipt.outcome_label(locale)
-                } else {
-                    receipt.semantic_summary(locale)
-                }
-            })
-            .unwrap_or_else(|| self.path.clone());
+        let header_summary = if self.status == ToolStatus::Success {
+            self.receipt
+                .as_ref()
+                .map(|receipt| {
+                    if inline_diff_mode == codewhale_runtime::settings::InlineDiffMode::Off {
+                        receipt
+                            .outcome_label_with_external_paths(locale, inline_diff_external_paths)
+                    } else {
+                        receipt.semantic_summary_with_external_paths(
+                            locale,
+                            inline_diff_external_paths,
+                        )
+                    }
+                })
+                .unwrap_or_else(|| self.path.clone())
+        } else {
+            self.path.clone()
+        };
         lines.push(render_tool_header_with_summary(
             "File",
             Some(&header_summary),
@@ -2103,7 +2118,12 @@ impl PatchSummaryCell {
             if mode == RenderMode::Source {
                 lines.push(Line::from(receipt.inspect_text(locale)));
             } else {
-                lines.extend(receipt.render_inline(width, inline_diff_mode, locale));
+                lines.extend(receipt.render_inline(
+                    width,
+                    inline_diff_mode,
+                    locale,
+                    inline_diff_external_paths,
+                ));
             }
         } else {
             lines.extend(render_compact_kv(
@@ -2280,7 +2300,7 @@ impl McpToolCell {
         let mut lines = Vec::new();
         lines.push(render_tool_header_with_summary(
             "Tool",
-            Some(&self.tool),
+            Some(&tool_output::shown_name(&self.tool, mode)),
             None,
             self.status,
             None,
@@ -2464,7 +2484,7 @@ fn should_show_raw_tool_name(
         || name.starts_with("mcp_")
 }
 
-fn execute_tools_header_summary(output: &str) -> Option<String> {
+fn execute_tools_header_summary(output: &str, mode: RenderMode) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(output).ok()?;
     let calls = codewhale_engine::receipts::parse_nested_calls(&value);
     if calls.is_empty() {
@@ -2483,12 +2503,9 @@ fn execute_tools_header_summary(output: &str) -> Option<String> {
     }
     let tool_list = tool_counts
         .iter()
-        .map(|(name, count)| {
-            if *count > 1 {
-                format!("{name} x{count}")
-            } else {
-                (*name).to_string()
-            }
+        .map(|(name, count)| match *count {
+            1 => tool_output::shown_name(name, mode).into_owned(),
+            n => format!("{} x{n}", tool_output::shown_name(name, mode)),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -2531,6 +2548,7 @@ fn format_execute_tools_failure(output: &str) -> Option<String> {
                         return None;
                     }
                     let tool = call.get("tool").and_then(serde_json::Value::as_str)?;
+                    let tool = tool_display_label(tool);
                     let label = status.unwrap_or("failed");
                     let note = call
                         .get("note")
@@ -2557,15 +2575,15 @@ fn format_execute_tools_failure(output: &str) -> Option<String> {
 }
 
 impl GenericToolCell {
-    fn header_summary(&self) -> Option<String> {
+    fn header_summary(&self, mode: RenderMode) -> Option<String> {
         if self.name == "execute_tools"
             && let Some(output) = self.output.as_deref()
-            && let Some(summary) = execute_tools_header_summary(output)
+            && let Some(summary) = execute_tools_header_summary(output, mode)
         {
             return Some(format!("execute_tools · {summary}"));
         }
         crate::tui::widgets::tool_card::tool_header_summary_for_name(
-            &self.name,
+            &tool_output::shown_name(&self.name, mode),
             self.input_summary.as_deref(),
         )
     }
@@ -2655,7 +2673,7 @@ impl GenericToolCell {
             if should_collapse
                 || (self.spillover_path.is_some() && self.status != ToolStatus::Failed)
             {
-                let header_summary = self.header_summary();
+                let header_summary = self.header_summary(mode);
                 let mut collapsed = vec![render_tool_header_with_family_and_summary(
                     family,
                     header_summary.as_deref(),
@@ -2678,7 +2696,7 @@ impl GenericToolCell {
         // gives a `GenericToolCell` the right verb glyph (◐ delegate, ⋮⋮
         // fanout, etc.) instead of falling back to the neutral bullet.
         let family = crate::tui::widgets::tool_card::tool_family_for_name(&self.name);
-        let header_summary = self.header_summary();
+        let header_summary = self.header_summary(mode);
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),

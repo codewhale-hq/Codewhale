@@ -76,8 +76,7 @@ pub enum InstructionOrigin {
     Agents,
     /// A `CLAUDE.md` / `.claude/CLAUDE.md` / `.claude/instructions.md`.
     Claude,
-    /// Codewhale's own `.codewhale/instructions.md` or legacy
-    /// `.deepseek/instructions.md`.
+    /// Codewhale's own `.codewhale/instructions.md`.
     Instructions,
     /// The assembled rules block.
     Rules,

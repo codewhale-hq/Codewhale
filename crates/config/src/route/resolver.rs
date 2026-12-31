@@ -35,7 +35,6 @@ use super::ids::{AUTO_SENTINEL, LogicalModelRef, ModelId, ProviderId, WireModelI
 use super::offering::{ProviderModelOffering, RouteLimits, bundled_offerings};
 use super::policy::wildcard_match;
 use crate::catalog::{CatalogOffering, seed_catalog_offerings};
-use crate::cloud_facts::CompiledNamingRules;
 use crate::descriptors::{ModelIdsPolicy, model_rules_for, normalize_model_lookup_key};
 use crate::provider::{WireFormat, WirePolicy};
 use crate::{ProviderKind, provider_preserves_custom_base_url_model};
@@ -54,10 +53,6 @@ static DEFAULT_OFFERINGS: OnceLock<Vec<ProviderModelOffering>> = OnceLock::new()
 
 fn default_offerings_slice() -> &'static [ProviderModelOffering] {
     DEFAULT_OFFERINGS.get_or_init(build_default_offerings)
-}
-
-pub(crate) fn seed_route_offerings() -> &'static [ProviderModelOffering] {
-    default_offerings_slice()
 }
 
 #[must_use]
@@ -86,21 +81,12 @@ pub fn resolve_model_with_literal_auto(
     base_url: Option<&str>,
     literal_auto: bool,
 ) -> Result<ResolvedModel, RouteError> {
-    let pulled = crate::cloud_facts::overlay::pulled_registry();
-    let offerings: &[ProviderModelOffering] = match pulled.as_deref() {
-        Some(reg) => reg.compiled.route_offerings.as_slice(),
-        None => default_offerings_slice(),
-    };
-    let naming = pulled
-        .as_deref()
-        .and_then(|reg| reg.compiled.naming.get(provider.as_str()));
     resolve_model_against_offerings(
         provider,
         raw,
         base_url,
-        offerings,
+        default_offerings_slice(),
         &[],
-        naming,
         literal_auto,
     )
 }
@@ -207,7 +193,6 @@ fn resolve_model_against_offerings(
     base_url: Option<&str>,
     offerings: &[ProviderModelOffering],
     configured_offerings: &[(String, ProviderModelOffering)],
-    pulled_naming: Option<&CompiledNamingRules>,
     literal_auto: bool,
 ) -> Result<ResolvedModel, RouteError> {
     let trimmed = raw.trim();
@@ -258,11 +243,7 @@ fn resolve_model_against_offerings(
     }
 
     let mut stripped = trimmed;
-    for prefix in pulled_naming
-        .into_iter()
-        .flat_map(|n| n.strip_prefixes.iter().map(String::as_str))
-        .chain(rules.strip_prefixes.iter().copied())
-    {
+    for prefix in rules.strip_prefixes {
         if stripped.len() >= prefix.len()
             && stripped.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
         {
@@ -288,9 +269,7 @@ fn resolve_model_against_offerings(
 
     let key = normalize_model_lookup_key(stripped);
     let (alias_matched, candidate) =
-        if let Some(target) = pulled_naming.and_then(|n| n.aliases.get(&key).map(String::as_str)) {
-            (true, target)
-        } else if let Some((_, target)) = rules.aliases.iter().find(|(k, _)| *k == key) {
+        if let Some((_, target)) = rules.aliases.iter().find(|(k, _)| *k == key) {
             (true, *target)
         } else {
             (false, stripped)
@@ -313,15 +292,11 @@ fn resolve_model_against_offerings(
     let matched_offering = find_offering(offerings, &provider_id, candidate, true, allow_tail);
 
     let slug_key = normalize_model_lookup_key(candidate);
-    let wire_slug = pulled_naming
-        .and_then(|n| n.wire_slugs.get(&slug_key).map(String::as_str))
-        .or_else(|| {
-            rules
-                .wire_slugs
-                .iter()
-                .find(|(k, _)| *k == slug_key)
-                .map(|(_, v)| *v)
-        });
+    let wire_slug = rules
+        .wire_slugs
+        .iter()
+        .find(|(k, _)| *k == slug_key)
+        .map(|(_, v)| *v);
 
     if let Some(slug) = wire_slug {
         let slug_offering = find_offering(offerings, &provider_id, slug, true, false);
@@ -348,9 +323,7 @@ fn resolve_model_against_offerings(
         }
         ModelIdsPolicy::Strict if !alias_matched && matched_offering.is_none() => {
             let lower = candidate.to_ascii_lowercase();
-            let accepted = rules.accept.iter().any(|pat| wildcard_match(pat, &lower))
-                || pulled_naming
-                    .is_some_and(|n| n.accept.iter().any(|pat| wildcard_match(pat, &lower)));
+            let accepted = rules.accept.iter().any(|pat| wildcard_match(pat, &lower));
             if !accepted {
                 return Err(RouteError::ForeignModelForDirectProvider {
                     provider: provider_id,
@@ -426,7 +399,6 @@ pub struct RouteResolver {
     offerings: Vec<ProviderModelOffering>,
     configured_offerings: Vec<(String, ProviderModelOffering)>,
     chatgpt_image_inputs: std::collections::BTreeMap<String, bool>,
-    follow_registry_overlay: bool,
     go_catalog: Option<std::sync::Arc<GoCatalogRoutes>>,
 }
 
@@ -496,7 +468,6 @@ impl RouteResolver {
             offerings: default_offerings(),
             configured_offerings: Vec::new(),
             chatgpt_image_inputs: Default::default(),
-            follow_registry_overlay: true,
             go_catalog: None,
         }
     }
@@ -531,7 +502,6 @@ impl RouteResolver {
             offerings,
             configured_offerings: Vec::new(),
             chatgpt_image_inputs: Default::default(),
-            follow_registry_overlay: false,
             go_catalog: None,
         }
     }
@@ -575,13 +545,6 @@ impl RouteResolver {
         if crate::catalog::configured::validate_configured_models(models).is_err() {
             return self;
         }
-        let pulled = self
-            .follow_registry_overlay
-            .then(crate::cloud_facts::overlay::pulled_registry)
-            .flatten();
-        let current_offerings = pulled.as_deref().map_or(self.offerings.as_slice(), |reg| {
-            reg.compiled.route_offerings.as_slice()
-        });
         for model in models
             .iter()
             .filter(|model| model.matches_route(identity, base_url))
@@ -590,7 +553,7 @@ impl RouteResolver {
             offering.provider = ProviderId::from(provider.as_str());
             // Preserve an adapter's established protocol for an existing ID.
             // The label/config declaration cannot choose a new wire dialect.
-            if let Some(existing) = current_offerings.iter().find(|row| {
+            if let Some(existing) = self.offerings.iter().find(|row| {
                 row.provider == offering.provider && row.wire_model_id == offering.wire_model_id
             }) {
                 offering.endpoint_key.clone_from(&existing.endpoint_key);
@@ -680,24 +643,14 @@ impl RouteResolver {
         endpoint_catalog_authoritative: bool,
         literal_auto: bool,
     ) -> Result<ReadyRouteCandidate, RouteError> {
-        let pulled = self
-            .follow_registry_overlay
-            .then(crate::cloud_facts::overlay::pulled_registry)
-            .flatten();
-        let active_offerings = pulled.as_deref().map_or(self.offerings.as_slice(), |reg| {
-            reg.compiled.route_offerings.as_slice()
-        });
+        let active_offerings = self.offerings.as_slice();
         let provider = req.explicit_provider.unwrap_or_default();
-        let active_naming = pulled
-            .as_deref()
-            .and_then(|reg| reg.compiled.naming.get(provider.as_str()));
         if self.configured_offerings.is_empty() {
             return self.resolve_scoped(
                 req,
                 endpoint_catalog_authoritative,
                 literal_auto,
                 active_offerings,
-                active_naming,
             );
         }
         let mut scoped_offerings = active_offerings.to_vec();
@@ -729,7 +682,6 @@ impl RouteResolver {
             offerings: scoped_offerings,
             configured_offerings: scoped_configured,
             chatgpt_image_inputs: self.chatgpt_image_inputs.clone(),
-            follow_registry_overlay: false,
             go_catalog: self.go_catalog.clone(),
         };
         scoped.resolve_scoped(
@@ -737,7 +689,6 @@ impl RouteResolver {
             endpoint_catalog_authoritative,
             literal_auto,
             &scoped.offerings,
-            active_naming,
         )
     }
 
@@ -747,7 +698,6 @@ impl RouteResolver {
         endpoint_catalog_authoritative: bool,
         literal_auto: bool,
         offerings: &[ProviderModelOffering],
-        pulled_naming: Option<&CompiledNamingRules>,
     ) -> Result<ReadyRouteCandidate, RouteError> {
         // 1. Provider scope from explicit choice only; default otherwise.
         //    The provider is NEVER inferred from a model prefix.
@@ -834,7 +784,6 @@ impl RouteResolver {
                 custom_endpoint,
                 require_catalog_match,
                 offerings,
-                pulled_naming,
                 literal_auto,
             )?
         };
@@ -1088,7 +1037,6 @@ impl RouteResolver {
         custom_endpoint: bool,
         require_catalog_match: bool,
         offerings: &[ProviderModelOffering],
-        pulled_naming: Option<&CompiledNamingRules>,
         literal_auto: bool,
     ) -> Result<ResolvedOffering, RouteError> {
         let resolved = resolve_model_against_offerings(
@@ -1097,7 +1045,6 @@ impl RouteResolver {
             base_url_override,
             offerings,
             &self.configured_offerings,
-            pulled_naming,
             literal_auto,
         )?;
         if let Some(offering) = resolved.offering {

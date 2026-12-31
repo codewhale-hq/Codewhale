@@ -70,99 +70,28 @@ pub struct StashedDraft {
 }
 
 fn default_stash_path() -> Option<PathBuf> {
-    codewhale_paths::user_home().map(|home| {
-        let primary = home.join(".codewhale").join(STASH_FILE_NAME);
-        let legacy = home.join(".deepseek").join(STASH_FILE_NAME);
-        if primary.exists() || !legacy.exists() {
-            return primary;
-        }
-        legacy
-    })
+    codewhale_paths::codewhale_home()
+        .ok()
+        .flatten()
+        .map(|home| home.join(STASH_FILE_NAME))
 }
 
 /// Inspect the composer stash for `doctor` without changing product state.
 ///
-/// Ordinary composer reads retain their historical legacy fallback behavior.
-/// Diagnostics follow the same behavior only when no explicit
-/// `CODEWHALE_HOME` is configured; an explicit home is an isolation boundary
-/// and must not cause doctor to inspect an ambient `$HOME/.codewhale` or
-/// `$HOME/.deepseek` stash.
+/// Only the canonical `~/.codewhale` stash is inspected (or the explicit
+/// `CODEWHALE_HOME` stash); a legacy `~/.deepseek` stash is never read.
 pub(crate) fn diagnostic_stash_report() -> DiagnosticStashReport {
-    let primary = match codewhale_config::codewhale_home() {
-        Ok(home) => home.join(STASH_FILE_NAME),
-        Err(error) => {
-            return DiagnosticStashReport {
-                path: None,
-                present: false,
-                count: 0,
-                error: Some(format!(
-                    "could not resolve the Codewhale stash path: {error}"
-                )),
-            };
-        }
-    };
-
-    let explicit_home = codewhale_config::codewhale_home_is_explicit();
-    let legacy = if explicit_home {
-        None
-    } else {
-        match codewhale_config::legacy_deepseek_home() {
-            Ok(home) => Some(home.join(STASH_FILE_NAME)),
-            Err(error) => {
-                return DiagnosticStashReport {
-                    path: Some(primary),
-                    present: false,
-                    count: 0,
-                    error: Some(format!(
-                        "could not resolve the legacy composer stash path: {error}"
-                    )),
-                };
-            }
-        }
-    };
-
-    diagnostic_stash_report_from_paths(primary, legacy, explicit_home)
-}
-
-fn diagnostic_stash_report_from_paths(
-    primary: PathBuf,
-    legacy: Option<PathBuf>,
-    explicit_home: bool,
-) -> DiagnosticStashReport {
-    let path = match std::fs::symlink_metadata(&primary) {
-        Ok(_) => primary,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !explicit_home => {
-            let Some(legacy) = legacy else {
-                return diagnostic_stash_report_at(primary);
-            };
-            match std::fs::symlink_metadata(&legacy) {
-                Ok(_) => legacy,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => primary,
-                Err(error) => {
-                    return DiagnosticStashReport {
-                        path: Some(legacy),
-                        present: false,
-                        count: 0,
-                        error: Some(format!(
-                            "could not inspect legacy composer stash metadata: {error}"
-                        )),
-                    };
-                }
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => primary,
-        Err(error) => {
-            return DiagnosticStashReport {
-                path: Some(primary),
-                present: false,
-                count: 0,
-                error: Some(format!(
-                    "could not inspect composer stash metadata: {error}"
-                )),
-            };
-        }
-    };
-    diagnostic_stash_report_at(path)
+    match codewhale_config::codewhale_home() {
+        Ok(home) => diagnostic_stash_report_at(home.join(STASH_FILE_NAME)),
+        Err(error) => DiagnosticStashReport {
+            path: None,
+            present: false,
+            count: 0,
+            error: Some(format!(
+                "could not resolve the Codewhale stash path: {error}"
+            )),
+        },
+    }
 }
 
 fn diagnostic_stash_report_at(path: PathBuf) -> DiagnosticStashReport {
@@ -508,14 +437,14 @@ this is not json
     }
 
     #[test]
-    fn diagnostic_stash_honors_an_explicit_home_without_legacy_fallback() {
+    fn diagnostic_stash_never_falls_back_to_a_legacy_deepseek_file() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let primary = tmp.path().join("isolated-codewhale").join(STASH_FILE_NAME);
         let legacy = tmp.path().join("ambient-deepseek").join(STASH_FILE_NAME);
         std::fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("legacy parent");
         std::fs::write(&legacy, r#"{"text":"ambient draft"}"#).expect("legacy stash");
 
-        let report = diagnostic_stash_report_from_paths(primary.clone(), Some(legacy), true);
+        let report = diagnostic_stash_report_at(primary.clone());
 
         assert_eq!(report.path.as_deref(), Some(primary.as_path()));
         assert!(!report.present);
@@ -538,7 +467,7 @@ this is not json
         std::fs::write(&external, r#"{"text":"external draft"}"#).expect("external stash");
         symlink(&external, &primary).expect("symlink stash");
 
-        let report = diagnostic_stash_report_from_paths(primary.clone(), None, true);
+        let report = diagnostic_stash_report_at(primary.clone());
 
         assert_eq!(report.path.as_deref(), Some(primary.as_path()));
         assert!(!report.present);

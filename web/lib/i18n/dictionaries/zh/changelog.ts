@@ -19,7 +19,7 @@ export const changelog: ChangelogDict = {
   candidateMatches: "{version} · 与已发布版本一致",
   releasesLink: "GitHub Releases ↗",
   unreleasedHeading: "未发布",
-  unreleasedNote: "自上一个标签以来合并到主分支的改动。它们属于源码候选版，不属于任何已发布的包。",
+  unreleasedNote: "以下改动属于源码候选版。可下载的版本见 GitHub Releases。",
   compareLink: "在 GitHub 上比较 ↗",
   releasePageLink: "发布页 ↗",
   moreEntries: "显示 {shown} / {total} 条",

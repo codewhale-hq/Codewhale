@@ -34,7 +34,8 @@ CARGO_BUILD_JOBS=1 scripts/dev-test.sh tui
 ```
 
 筛选测试只能缩小执行范围，仍然需要编译测试二进制文件。如果单个编译器进程仍然超出
-内存限制，可以同时设置 `CARGO_PROFILE_DEV_CODEGEN_UNITS=4`。这样可能增加构建时间。
+内存限制，请保持 `CARGO_BUILD_JOBS=1`，再尝试设置 `CARGO_PROFILE_DEV_CODEGEN_UNITS=4`。
+这样可能增加构建时间。
 交叉构建时可以给 Cargo 传入 `-j1`。
 
 ## 测量本地构建

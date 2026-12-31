@@ -505,17 +505,28 @@ fn starter_pack_does_not_advertise_capabilities_the_runtime_lacks() {
 }
 
 #[test]
-fn help_is_a_bounded_explicit_only_router() {
+fn help_is_a_bounded_listed_router() {
     let (_tmp, registry) = installed_registry();
     let help = registry.get("help").expect("help must be installed");
-    assert_eq!(help.invocation, SkillInvocation::ExplicitOnly);
+    assert_eq!(help.invocation, SkillInvocation::ModelAndUser);
+    assert!(help.description.chars().count() <= crate::DEFAULT_SKILL_DESCRIPTION_CHARS);
     // Bounded: a routing card, not an embedded manual.
     assert!(
         help.body.lines().count() < 80,
         "help must stay a router, not a manual: {} lines",
         help.body.lines().count()
     );
-    for surface in ["/help", "/skills", "/config", "doctor"] {
+    for surface in [
+        "/help",
+        "/skills",
+        "/config",
+        "codewhale doctor --json",
+        "codewhale_info",
+        "codewhale auth list",
+        "/fleet models",
+        "https://codewhale.net/llms.txt",
+        "Never read `config.toml`",
+    ] {
         assert!(
             help.body.contains(surface),
             "help must route to the installed {surface} surface"

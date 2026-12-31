@@ -1220,7 +1220,11 @@ fn extensions_modal_has_complete_translated_placeholder_parity() {
         .filter(|key| key.starts_with("Extensions"))
         .cloned()
         .collect::<Vec<_>>();
-    assert_eq!(keys.len(), 99, "the complete extensions locale set changed");
+    assert_eq!(
+        keys.len(),
+        103,
+        "the complete extensions locale set changed"
+    );
 
     let prose_keys = [
         "ExtensionsMcpEmpty",

@@ -90,36 +90,44 @@ describe("admin login with real credential and session helpers", () => {
     expect(sessions.size).toBe(0);
   });
 
-  it("refuses a correct credential after five attempts without reading or comparing it", async () => {
+  it("throttles wrong credentials after five attempts while keeping maintainer sign-in available", async () => {
     for (let index = 0; index < 5; index++) {
-      expect((await POST(request(`wrong-${index}`, `192.0.2.${index}`))).status).toBe(303);
+      const response = await POST(request(`wrong-${index}`, `192.0.2.${index}`));
+      expect(response.status).toBe(303);
+      expect(response.headers.get("Location")).toBe("https://codewhale.net/en/admin?err=1");
     }
-    const denied = request(FIXTURE_TOKEN, "198.51.100.1");
-    const response = await POST(denied);
-    expect(response.status).toBe(429);
-    expect(response.headers.get("Retry-After")).toBe("60");
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(denied.bodyUsed).toBe(false);
-    expect(safeEqual).toHaveBeenCalledTimes(5);
+    const denied = request("wrong-5", "198.51.100.1");
+    const throttled = await POST(denied);
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("Retry-After")).toBe("60");
+    expect(throttled.headers.get("Cache-Control")).toBe("no-store");
+    expect(safeEqual).toHaveBeenCalledTimes(6);
     expect(createSession).not.toHaveBeenCalled();
     expect(kv.put).not.toHaveBeenCalled();
     expect(sessions.size).toBe(0);
     expect(new Set(mocks.limit.mock.calls.map(([options]) => options.key)).size).toBe(1);
+
+    const valid = await POST(request(FIXTURE_TOKEN, "198.51.100.2"));
+    expect(valid.status).toBe(303);
+    expect(valid.headers.get("Location")).toBe("https://codewhale.net/en/admin");
+    const sid = valid.cookies.get("mt_sid")?.value;
+    expect(sid).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await validateSession(sessionKv, sid, FIXTURE_TOKEN)).toBe(true);
+    expect(mocks.limit).toHaveBeenCalledTimes(6);
+    expect(new Set(mocks.limit.mock.calls.map(([options]) => options.key)).size).toBe(1);
   });
 
-  it.each(["missing", "failed"])("fails closed before comparison when the limiter is %s", async (mode) => {
+  it.each(["missing", "failed"])("fails closed before issuing a session when the limiter is %s", async (mode) => {
     if (mode === "missing") {
       mocks.getAgentEnv.mockResolvedValue({ MAINTAINER_TOKEN: FIXTURE_TOKEN, CURATED_KV: sessionKv });
     } else {
       mocks.limit.mockRejectedValue(new Error("fixture limiter unavailable"));
     }
-    const denied = request();
+    const denied = request("wrong-local-fixture");
     const response = await POST(denied);
     expect(response.status).toBe(503);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(response.headers.get("Set-Cookie")).toBeNull();
-    expect(denied.bodyUsed).toBe(false);
-    expect(safeEqual).not.toHaveBeenCalled();
     expect(createSession).not.toHaveBeenCalled();
     expect(kv.put).not.toHaveBeenCalled();
     expect(sessions.size).toBe(0);

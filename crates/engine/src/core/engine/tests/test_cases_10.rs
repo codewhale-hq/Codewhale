@@ -1,6 +1,6 @@
 #[test]
 fn default_active_contract_keeps_discovery_and_core_tools_eager() {
-    const EXPECTED_NATIVE: [&str; 12] = [
+    const EXPECTED_NATIVE: [&str; 14] = [
         "read",
         "write",
         "edit",
@@ -10,6 +10,8 @@ fn default_active_contract_keeps_discovery_and_core_tools_eager() {
         "bash",
         "agent",
         "todo_write",
+        "task_shell_wait",
+        "retrieve_tool_result",
         "create_goal",
         "present",
         "load_skill",
@@ -131,6 +133,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
             api_tool("Run"),
             api_tool("remember"),
             api_tool("tui_help"),
+            api_tool("codewhale_info"),
         ],
         vec![api_tool("list_mcp_resources"), api_tool("mcp_server_write")],
         AppMode::Agent,
@@ -151,6 +154,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("remember"), Some(true));
     assert_eq!(defer_loading("tui_help"), Some(true));
+    assert_eq!(defer_loading("codewhale_info"), Some(true));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }
@@ -434,28 +438,23 @@ fn tool_catalog_surface_metrics(catalog: &[Tool]) -> serde_json::Value {
 
 fn public_tool_inputs(active: &[Tool], catalog: &[Tool]) -> Value {
     let mut tools = active.to_vec();
-    for name in ["get_goal", "update_goal", "task_shell_wait"] {
-        tools.push(
-            catalog
-                .iter()
-                .find(|tool| tool.name == name)
-                .expect("deferred tool")
-                .clone(),
-        );
+    for name in [
+        "get_goal",
+        "update_goal",
+        "task_shell_wait",
+        "tool_search",
+        "execute_tools",
+    ] {
+        if !tools.iter().any(|tool| tool.name == name) {
+            tools.push(
+                catalog
+                    .iter()
+                    .find(|tool| tool.name == name)
+                    .expect("documented tool in full catalog")
+                    .clone(),
+            );
+        }
     }
-    let mut direct = Vec::new();
-    super::tool_catalog::ensure_advanced_tooling(
-        &mut direct,
-        AppMode::Agent,
-        &HashSet::new(),
-        super::tool_catalog::ToolMode::Direct,
-    );
-    tools.push(
-        direct
-            .into_iter()
-            .find(|tool| tool.name == "tool_search")
-            .expect("direct discovery"),
-    );
     let mut schemas = json!({});
     let mut defaults = json!({});
     for tool in tools {
@@ -639,20 +638,22 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
             assert!(!full.contains(hidden), "{mode} must hide {hidden}");
         }
-        // #6562: `[features] code_mode` defaults on, so Plan, Act, and Operate
-        // promote `execute_tools` into the request head in place of `tool_search`.
+        // Direct execution is the default: `tool_search` is in the request
+        // head and `execute_tools` stays deferred as an optional composer.
+        assert!(
+            full.contains("tool_search"),
+            "{mode} must include tool_search"
+        );
         assert!(
             full.contains("execute_tools"),
-            "{mode} must include execute_tools"
-        );
-        assert!(
-            !full.contains("tool_search"),
-            "{mode} offers tool_search only without execute_tools"
+            "{mode} keeps execute_tools deferred in the catalog"
         );
         let mut expected_mode_active = expected_active.clone();
-        expected_mode_active.insert("execute_tools");
+        expected_mode_active.insert("tool_search");
         if mode != "plan" {
             expected_mode_active.insert("bash");
+            expected_mode_active.insert("task_shell_wait");
+            expected_mode_active.insert("retrieve_tool_result");
         }
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),

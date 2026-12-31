@@ -90,7 +90,7 @@ use codewhale_app_server::exec_agent::{
     write_exec_failure_receipt,
 };
 use codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL;
-use codewhale_engine::mcp::{McpCommandAvailability, McpPool};
+use codewhale_engine::mcp::{McpCommandAvailability, McpPool, format_mcp_tool_description};
 #[cfg(test)]
 use codewhale_engine::session_manager::create_saved_session;
 use codewhale_engine::session_manager::{SessionManager, truncate_id};
@@ -1758,6 +1758,9 @@ struct ModelsArgs {
     /// Limit listing or refresh to this exact provider identity
     #[arg(long, value_name = "ID")]
     provider: Option<String>,
+    /// Search every provider's models by id or name, with price, limits and routability
+    #[arg(long, value_name = "TEXT", conflicts_with = "update")]
+    search: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -2265,6 +2268,14 @@ pub fn run(options: RuntimeOptions, args: Vec<String>) -> std::process::ExitCode
     }
 }
 
+fn startup_migration_applies(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        Some("doctor") => false,
+        Some("setup") => !args.iter().skip(2).any(|arg| arg == "--status"),
+        _ => true,
+    }
+}
+
 /// Internal implementation that mirrors the old `main()` but takes explicit
 /// args instead of reading `std::env::args()`. Startup facts are captured by
 /// the canonical CLI and applied before config/discovery or worker startup.
@@ -2285,6 +2296,9 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
     }
 
     startup_trace::mark_process_start();
+    if startup_migration_applies(&args) {
+        let _ = codewhale_config::migrate_legacy_home_and_report();
+    }
     configure_windows_console_utf8();
     install_rustls_crypto_provider();
     // The TUI is the terminal host for every mode this binary runs
@@ -10116,6 +10130,7 @@ async fn run_models(config: &Config, args: ModelsArgs) -> Result<()> {
         config,
         args.update,
         args.provider.as_deref(),
+        args.search.as_deref(),
         args.json,
     )
     .await
@@ -13999,6 +14014,7 @@ async fn run_mcp_command(
             )?
             .with_backend(config.mcp_backend());
             if let Some(name) = server {
+                let label = codewhale_engine::mcp::model_server_label(&name);
                 if let Err(err) = pool.get_or_connect(&name).await {
                     if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
                         let hint = codewhale_engine::mcp::oauth::auth_required_login_hint(&name);
@@ -14006,7 +14022,7 @@ async fn run_mcp_command(
                     }
                     return Err(err);
                 }
-                println!("Connected to MCP server: {name}");
+                println!("Connected to MCP server: {label}");
                 print_mcp_own_process_note();
             } else {
                 let errors = pool.connect_all().await;
@@ -14015,13 +14031,7 @@ async fn run_mcp_command(
                     print_mcp_own_process_note();
                 } else {
                     for (name, err) in errors {
-                        eprintln!("Failed to connect {name}: {err:#}");
-                        if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
-                            eprintln!(
-                                "  {}",
-                                codewhale_engine::mcp::oauth::auth_required_login_hint(&name)
-                            );
-                        }
+                        mcp_cli::report_connect_error(&name, &err);
                     }
                     bail!("one or more MCP servers failed to connect");
                 }
@@ -14036,6 +14046,7 @@ async fn run_mcp_command(
             )?
             .with_backend(config.mcp_backend());
             if let Some(name) = server {
+                let label = codewhale_engine::mcp::model_server_label(&name);
                 let conn = match pool.get_or_connect(&name).await {
                     Ok(conn) => conn,
                     Err(err) => {
@@ -14050,14 +14061,14 @@ async fn run_mcp_command(
                 if let Some(tool_name) = tool {
                     let Some(found) = conn.tools().iter().find(|entry| entry.name == tool_name)
                     else {
-                        bail!("MCP tool '{tool_name}' not found on server '{name}'");
+                        bail!("MCP tool '{tool_name}' not found on server '{label}'");
                     };
                     if !conn.config().is_tool_enabled(&found.name) {
-                        bail!("MCP tool '{tool_name}' is disabled on server '{name}'");
+                        bail!("MCP tool '{tool_name}' is disabled on server '{label}'");
                     }
                     if !found.is_model_visible() {
                         bail!(
-                            "MCP tool '{tool_name}' on server '{name}' is restricted to app UI visibility"
+                            "MCP tool '{tool_name}' on server '{label}' is restricted to app UI visibility"
                         );
                     }
                     if json {
@@ -14071,7 +14082,7 @@ async fn run_mcp_command(
                             }))?
                         );
                     } else {
-                        println!("{name}.{}", found.name);
+                        println!("{label}.{}", found.name);
                         if let Some(desc) = found
                             .description
                             .as_deref()
@@ -14105,29 +14116,21 @@ async fn run_mcp_command(
                         .collect();
                     println!("{}", serde_json::to_string_pretty(&payload)?);
                 } else if visible_tools.is_empty() {
-                    println!("No tools found for MCP server: {name}");
+                    println!("No tools found for MCP server: {label}");
                 } else {
-                    println!("Tools for {name}:");
+                    println!("Tools for {label}:");
                     for entry in visible_tools {
                         println!(
                             "  - {}{}",
                             entry.name,
-                            codewhale_engine::mcp::format_mcp_tool_description(
-                                entry.description.as_deref()
-                            )
+                            format_mcp_tool_description(entry.description.as_deref())
                         );
                     }
                 }
             } else {
                 let errors = pool.connect_all().await;
                 for (name, err) in errors {
-                    eprintln!("Failed to connect {name}: {err:#}");
-                    if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
-                        eprintln!(
-                            "  {}",
-                            codewhale_engine::mcp::oauth::auth_required_login_hint(&name)
-                        );
-                    }
+                    mcp_cli::report_connect_error(&name, &err);
                 }
                 let tools: Vec<_> = pool
                     .all_operator_tools()
@@ -14153,10 +14156,8 @@ async fn run_mcp_command(
                     for (qualified, entry) in tools {
                         println!(
                             "  - {}{}",
-                            qualified,
-                            codewhale_engine::mcp::format_mcp_tool_description(
-                                entry.description.as_deref()
-                            )
+                            mcp_cli::operator_tool_label(&qualified, &entry.name),
+                            format_mcp_tool_description(entry.description.as_deref())
                         );
                     }
                 }
@@ -15097,9 +15098,9 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(
         })
 }
 
-/// Load project-level config from `$WORKSPACE/.codewhale/config.toml`, with
-/// legacy `$WORKSPACE/.deepseek/config.toml` fallback, then apply its fields as
-/// overrides on top of the global config (#485).
+/// Load project-level config from `$WORKSPACE/.codewhale/config.toml` (a legacy
+/// `$WORKSPACE/.deepseek/config.toml` copy is migrated there first), then apply
+/// its fields as overrides on top of the global config (#485).
 /// Only explicitly set fields in the project file are applied; everything
 /// else falls back to the global value.
 #[cfg(test)]
@@ -15142,22 +15143,12 @@ fn merge_project_config_with_approval_baseline(
         return Ok(());
     }
 
-    // v0.8.44: prefer .codewhale/config.toml, fall back to .deepseek/
-    let primary = workspace
-        .join(codewhale_config::CODEWHALE_APP_DIR)
-        .join("config.toml");
+    // Prefer .codewhale/config.toml; a legacy .deepseek copy is migrated there
+    // once before reading.
+    let primary = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
     let (path, raw) = match read_project_config_file(&primary) {
         Ok(Some(raw)) => (primary, raw),
-        Ok(None) => {
-            let legacy = workspace
-                .join(codewhale_config::LEGACY_APP_DIR)
-                .join("config.toml");
-            match read_project_config_file(&legacy) {
-                Ok(Some(raw)) => (legacy, raw),
-                Ok(None) => return Ok(()),
-                Err(err) => return Err(project_config_unusable(&legacy, &err.to_string())),
-            }
-        }
+        Ok(None) => return Ok(()),
         Err(err) => return Err(project_config_unusable(&primary, &err.to_string())),
     };
     let project: toml::Value = toml::from_str(&raw).map_err(|err| {
@@ -15192,7 +15183,7 @@ fn merge_project_config_with_approval_baseline(
     }
 
     // #417: dangerous keys are denied at project scope. A malicious
-    // `<workspace>/.deepseek/config.toml` could otherwise:
+    // `<workspace>/.codewhale/config.toml` could otherwise:
     // * `api_key` / `base_url` / `provider` — exfiltrate prompts to a
     //   look-alike endpoint by swapping the user's credentials and
     //   target host with project-controlled values.
@@ -15603,7 +15594,6 @@ fn prepare_interactive_config(
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     // Merge project-level config from $WORKSPACE/.codewhale/config.toml
-    // or legacy $WORKSPACE/.deepseek/config.toml
     // unless --no-project-config was passed (#485).
     let mut merged_config = config.clone();
     merge_user_workspace_config(&mut merged_config, cli.config.clone(), &workspace);
@@ -15701,16 +15691,6 @@ async fn run_interactive_prepared(
             Ok(None) => {}
             Err(err) => logging::warn(format!("Failed to create first-run config file: {err}")),
         }
-    }
-
-    // v0.8.44: migrate config from ~/.deepseek/ to ~/.codewhale/ on first
-    // launch. Non-fatal — existing installs keep working either way.
-    match codewhale_config::migrate_config_if_needed() {
-        Ok(Some(migration)) => {
-            eprintln!("{}", migration.user_notice());
-        }
-        Ok(None) => {}
-        Err(err) => logging::warn(format!("Config migration skipped: {err}")),
     }
 
     let model = config.default_model();
@@ -16397,8 +16377,7 @@ async fn build_direct_workflow_tool(
         .flatten();
     surface.speech_output_dir = config.speech_output_dir();
     surface.goal_state = Some(new_shared_goal_state());
-    surface.goal_complete_judge = config.goal_complete_judge();
-    surface.goal_blocked_judge = config.goal_blocked_judge();
+    surface.goal_gate = config.goal_gate_options();
 
     let client = CodewhaleClient::new(config)?;
     // A FIXED model with `reasoning_effort = auto` (the shape a Fleet worker
@@ -20145,14 +20124,26 @@ mod project_config_tests {
     use std::fs;
     use tempfile::tempdir;
 
-    /// Write a `<workspace>/.deepseek/config.toml` and return the workspace
+    /// Write a `<workspace>/.codewhale/config.toml` and return the workspace
     /// root so the merge function can find it.
     fn workspace_with_project_config(body: &str) -> tempfile::TempDir {
         let tmp = tempdir().expect("tempdir");
-        let project_dir = tmp.path().join(".deepseek");
-        fs::create_dir_all(&project_dir).expect("mkdir .deepseek");
+        let project_dir = tmp.path().join(".codewhale");
+        fs::create_dir_all(&project_dir).expect("mkdir .codewhale");
         fs::write(project_dir.join("config.toml"), body).expect("write project config");
         tmp
+    }
+
+    #[test]
+    fn project_overlay_migrates_legacy_deepseek_config() {
+        let tmp = tempdir().expect("tempdir");
+        let legacy_dir = tmp.path().join(".deepseek");
+        fs::create_dir_all(&legacy_dir).expect("mkdir");
+        fs::write(legacy_dir.join("config.toml"), "model = \"legacy-model\"\n").expect("write");
+        let mut config = Config::default();
+        merge_project_config(&mut config, tmp.path());
+        assert_eq!(config.default_text_model.as_deref(), Some("legacy-model"));
+        assert!(tmp.path().join(".codewhale").join("config.toml").is_file());
     }
 
     #[cfg(unix)]
@@ -22560,7 +22551,6 @@ fn fleet_report_cli_keeps_task_scope_and_saved_build_identifiers() {
         );
     }
 }
-
 #[test]
 fn fleet_build_cli_requires_a_run_and_keeps_snapshot_options() {
     assert!(Cli::try_parse_from(["codewhale", "fleet", "build"]).is_err());

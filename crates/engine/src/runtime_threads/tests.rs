@@ -12535,6 +12535,7 @@ async fn host_goal_loop_kickoff_arms_one_continuation_and_parks_at_engine_cap() 
             enforce_token_budget: None,
             complete_judge: None,
             blocked_judge: None,
+            ..Default::default()
         });
         let mut __cw_config_init_26_value: Config = Config::default();
         __cw_config_init_26_value.goal = __cw_config_init_26_0;
@@ -12994,6 +12995,7 @@ async fn model_created_goal_persists_through_adopted_revision() -> Result<()> {
                 enforce_token_budget: None,
                 complete_judge: None,
                 blocked_judge: None,
+                ..Default::default()
             });
             let mut __cw_config_init_27_value: Config = Config::default();
             __cw_config_init_27_value.goal = __cw_config_init_27_0;
@@ -28872,6 +28874,7 @@ async fn runtime_threads_syncs_child_auto_review_blocks_without_retry_grant() ->
             decision: crate::core::events::ToolGateVerdict::Denied,
             risk: Some("high".to_string()),
             reviewer_model: Some("mock".to_string()),
+            reviewer_evidence: None,
             reason: "unexpected network script".to_string(),
             rule: Some("subagent-return".to_string()),
             receipt_id: None,

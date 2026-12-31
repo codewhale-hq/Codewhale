@@ -15,9 +15,12 @@ model. Pertahankan `DEEPSEEK_API_KEY` dan konfigurasi penyedia Anda.
    Beberapa paket juga menyediakan
    `codew`. Berkas `codewhale-tui-*` hanya untuk pembaruan klien lama.
 
+Sejak 0.10.6, saat pertama kali dijalankan secara normal, Codewhale
+memindahkan data lama dari `~/.deepseek/` ke `~/.codewhale/` dan melaporkan
+apa yang dipindahkan. Bila `CODEWHALE_HOME` diatur secara eksplisit,
+Codewhale hanya menggunakan lokasi itu.
+
 Jika sesi hilang, jalankan `codewhale doctor`. Setelah mencadangkan data,
-jalankan `codewhale sessions`. Direktori sesi lama dapat dipindahkan bila
-direktori baru belum ada. Jika keduanya ada, entri yang belum ada disalin
-dengan melewati `checkpoints`, berkas dan subdirektori yang sudah ada. `CODEWHALE_HOME` yang diatur secara eksplisit
-menonaktifkan pencarian di direktori lama bawaan. Lihat
-[aturan lokasi data](../LEGACY_PATHS.md).
+jalankan `codewhale sessions`. Jika kedua direktori sesi ada, migrasi
+menyalin entri yang belum ada tanpa menimpa sesi yang sudah ada atau
+menggabungkan isi `checkpoints`. Lihat [aturan lokasi data](../LEGACY_PATHS.md).

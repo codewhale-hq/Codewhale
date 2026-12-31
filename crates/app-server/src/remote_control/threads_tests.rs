@@ -33,12 +33,19 @@ struct Rig {
 }
 
 pub(in crate::remote_control) fn manager(root: &Path) -> SharedRuntimeThreadManager {
+    manager_with_provider(root, "http://127.0.0.1:1/v1")
+}
+
+pub(in crate::remote_control) fn manager_with_provider(
+    root: &Path,
+    provider_url: &str,
+) -> SharedRuntimeThreadManager {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(root.join("sessions")).unwrap();
     let mut config = Config::default().with_legacy_root(
         Some("remote-control-test-key".to_string()),
-        Some("http://127.0.0.1:1/v1".to_string()),
+        Some(provider_url.to_string()),
     );
     config.mcp_config_path = Some(root.join("mcp.json").to_string_lossy().to_string());
     Arc::new(

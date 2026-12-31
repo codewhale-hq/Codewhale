@@ -779,6 +779,7 @@ mod tests {
                     previous_path: None,
                     outcome: FileMutationOutcome::Updated,
                 }],
+                external_display: None,
                 added: 1,
                 deleted: 0,
             }),

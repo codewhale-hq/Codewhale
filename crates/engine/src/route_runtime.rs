@@ -164,6 +164,7 @@ pub fn resolve_context_window(
             source: ContextWindowSource::Configured,
         };
     }
+    let route_limits = crate::route_budget::canonical_route_limits(provider, model, route_limits);
     if let Some(tokens) = route_limits
         .and_then(|limits| limits.context_tokens)
         .and_then(|tokens| u32::try_from(tokens).ok())

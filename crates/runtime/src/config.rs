@@ -597,7 +597,7 @@ pub struct TuiConfig {
     /// empty `Some(vec![])` means "show nothing in the footer".
     ///
     /// Edited interactively via `/statusline`; persisted to `tui.status_items`
-    /// in `~/.deepseek/config.toml`.
+    /// in `~/.codewhale/config.toml`.
     #[serde(default, deserialize_with = "deser_status_items")]
     pub status_items: Option<Vec<StatusItem>>,
     /// How much of the posture bar — the first row under the composer — to
@@ -844,7 +844,7 @@ pub struct ToolsConfig {
 }
 
 /// Persistent-goal loop controls (`[goal]` table in config.toml, #5052).
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 pub struct GoalConfig {
     /// Optional safety backstop on automatic goal continuation passes.
     /// Goals are unlimited by default; a token budget is telemetry unless
@@ -894,6 +894,41 @@ pub struct GoalConfig {
     /// `false`/`None` keeps the ungated behavior.
     #[serde(default)]
     pub blocked_judge: Option<bool>,
+
+    /// Optional read-only stage after an upheld `complete` judge verdict.
+    /// `false`/`None` completes as soon as the complete judge upholds the claim.
+    #[serde(default)]
+    pub after_verify: Option<bool>,
+    /// `bug_hunt` (default), `security`, or `custom`. Invalid values fail config load.
+    #[serde(default)]
+    pub after_verify_stage: Option<String>,
+    /// Prompt for `after_verify_stage = "custom"`.
+    #[serde(default)]
+    pub after_verify_prompt: Option<String>,
+
+    /// Opt into the `needs_input` status (a concrete question with options).
+    /// `false`/`None` keeps the existing `update_goal` status enum.
+    #[serde(default)]
+    pub needs_input: Option<bool>,
+    /// Opt into the `deferred` status (recorded milestone, goal stays active).
+    #[serde(default)]
+    pub deferred: Option<bool>,
+    /// Opt into the `stalled` status (bounded strategy-switch escalation).
+    #[serde(default)]
+    pub stalled: Option<bool>,
+
+    /// Attempts per gate invocation; default 2 (initial + one strict-JSON re-ask).
+    #[serde(default)]
+    pub max_judge_attempts: Option<u32>,
+    /// Ceiling on judge sub-agent calls across one goal run; default 5.
+    #[serde(default)]
+    pub max_gate_rounds: Option<u32>,
+    /// Backstop seconds for a single judge sub-agent call; default 300.
+    #[serde(default)]
+    pub judge_timeout_seconds: Option<u64>,
+    /// Consecutive `stalled` reports before pausing; default 3.
+    #[serde(default)]
+    pub stalled_max_cycles: Option<u32>,
 }
 
 /// Reasoning-only recovery controls (`[reasoning_only]` table in config.toml).
@@ -1174,12 +1209,12 @@ pub const MIN_COMPACTION_RETAINED_USER_MESSAGE_TOKENS: usize = 2_000;
 /// re-trigger compaction on the next turn.
 pub const MAX_COMPACTION_RETAINED_USER_MESSAGE_TOKENS: usize = 200_000;
 
-/// Compaction summarizer tuning (`[compaction]`, #5956).
+/// Compaction summarizer tuning (`[compaction]`, #5956, #7206, #6426).
 ///
-/// `auto_compact` / `auto_compact_threshold_percent` (settings.toml) decide
-/// *when* compaction runs; these two keys decide *how* the pass behaves. Both
-/// are absent by default and absent means today's built-in behavior, byte for
-/// byte.
+/// `auto_compact` / `auto_compact_threshold_percent` decide *when* the
+/// emergency pass runs; these keys decide *how* passes behave and whether
+/// the opt-in fold layout or self-compact tool is available. Absent keeps
+/// built-in behavior byte for byte.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct CompactionSettings {
     /// Standing operator instructions appended to the built-in summarizer
@@ -1197,7 +1232,24 @@ pub struct CompactionSettings {
     /// [`DEFAULT_COMPACTION_RETAINED_USER_MESSAGE_TOKENS`].
     #[serde(default, alias = "retained_user_message_max_tokens")]
     pub retained_user_message_tokens: Option<usize>,
+    /// `"legacy"` (default) or `"fold"` (#7206). Unknown values warn and
+    /// resolve to `"legacy"`.
+    #[serde(default)]
+    pub strategy: Option<String>,
+    #[serde(default)]
+    pub fold_trigger_percent: Option<u32>,
+    #[serde(default)]
+    pub fold_growth_tokens: Option<usize>,
+    #[serde(default)]
+    pub recent_workspace_tokens: Option<usize>,
+    #[serde(default)]
+    pub summary_block_budget: Option<usize>,
+    /// Model-invoked `self_compact` tool (#6426). Default off.
+    #[serde(default)]
+    pub self_compact: Option<bool>,
 }
+
+pub mod compaction_options;
 
 /// Fleet-role model overrides for delegated workers. Canonical keys in
 /// `models` are `worker`, `scout`, `planner`, `reviewer`, `builder`,
@@ -1529,10 +1581,10 @@ fn default_cloud_facts_ttl_hours() -> u64 {
     codewhale_cloud_facts::DEFAULT_TTL_SECS / 3600
 }
 
-/// Signed provider downloads are on by default. Other cloud facts are opt-in.
+/// Signed cloud facts are opt-in and off unless enabled.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct CloudFactsConfig {
-    /// Explicit false disables both channels.
+    /// Explicit true enables the signed facts channel.
     #[serde(default)]
     pub enabled: Option<bool>,
     /// Channel slug (`stable` / `beta`).
@@ -1558,13 +1610,37 @@ impl Default for CloudFactsConfig {
 }
 
 impl CloudFactsConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.channel.trim() == "registry" {
+            anyhow::bail!(
+                "[cloud_facts] channel = \"registry\" was retired; use channel = \"stable\" or the model list"
+            );
+        }
+        if let Some(url) = self
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            && reqwest::Url::parse(url).is_ok_and(|url| {
+                url.host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("codewhale.net"))
+                    && matches!(
+                        url.path(),
+                        "/api/facts/v1/registry" | "/api/facts/v1/registry/"
+                    )
+            })
+        {
+            anyhow::bail!("[cloud_facts] url points at the retired signed provider registry");
+        }
+        Ok(())
+    }
+
     /// Runtime settings with env overrides applied.
     #[must_use]
     pub fn settings(&self) -> codewhale_cloud_facts::Settings {
         let channel = self.channel.trim();
         codewhale_cloud_facts::Settings {
             enabled: self.enabled.unwrap_or(false),
-            registry_enabled: self.enabled.unwrap_or(true),
             channel: if codewhale_cloud_facts::valid_channel(channel) {
                 channel.to_string()
             } else {
@@ -2080,7 +2156,7 @@ pub struct Config {
     #[serde(default)]
     pub update: Option<UpdateConfig>,
 
-    /// Cloud facts overlay (`[cloud_facts]`). Absent enables only signed providers.
+    /// Signed cloud facts overlay (`[cloud_facts]`). Absent keeps it off.
     #[serde(default)]
     pub cloud_facts: Option<CloudFactsConfig>,
 
@@ -2318,6 +2394,8 @@ pub struct AutoReviewConfig {
     #[serde(default)]
     pub reviewer_model: Option<String>,
     #[serde(default)]
+    pub decision: Option<AutoReviewDecisionConfig>,
+    #[serde(default)]
     pub allow: Vec<AutoReviewRuleConfig>,
     #[serde(default)]
     pub block: Vec<AutoReviewRuleConfig>,
@@ -2342,6 +2420,9 @@ impl AutoReviewConfig {
         if let Some(reviewer_model) = self.reviewer_model.as_deref() {
             validate_auto_review_reviewer_model(reviewer_model)?;
         }
+        if let Some(decision) = &self.decision {
+            decision.validate()?;
+        }
         validate_auto_review_rules("allow", &self.allow)?;
         validate_auto_review_rules("block", &self.block)?;
         validate_auto_review_environment(&self.environment)?;
@@ -2349,6 +2430,11 @@ impl AutoReviewConfig {
     }
 }
 
+mod auto_review_decision;
+pub use auto_review_decision::{
+    AutoReviewDecisionConfig, DEFAULT_AUTO_REVIEW_DECISION_MIN_CONFIDENCE,
+    DEFAULT_AUTO_REVIEW_DECISION_TIMEOUT_SECS, MAX_AUTO_REVIEW_DECISION_TIMEOUT_SECS,
+};
 pub fn validate_auto_review_environment(entries: &[String]) -> Result<()> {
     for (index, entry) in entries.iter().enumerate() {
         let trimmed = entry.trim();
@@ -3107,19 +3193,11 @@ fn allow_shell_env_is_set() -> bool {
 }
 
 fn project_config_root_bool(workspace: &Path, key: &str) -> Option<bool> {
-    [
-        workspace
-            .join(codewhale_config::CODEWHALE_APP_DIR)
-            .join("config.toml"),
-        workspace
-            .join(codewhale_config::LEGACY_APP_DIR)
-            .join("config.toml"),
-    ]
-    .into_iter()
-    .find(|path| path.exists())
-    .and_then(|path| std::fs::read_to_string(path).ok())
-    .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
-    .and_then(|document| document.get(key).and_then(toml::Value::as_bool))
+    let path = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+        .and_then(|document| document.get(key).and_then(toml::Value::as_bool))
 }
 
 /// Map the saved TUI permission posture onto the approval-policy ordering used
@@ -4064,6 +4142,13 @@ impl Config {
 
     /// Validate that critical config fields are present.
     pub fn validate(&self) -> Result<()> {
+        if let Err(error) = crate::goal_gates::validate_gate_config(
+            self.goal
+                .as_ref()
+                .unwrap_or(&crate::config::GoalConfig::default()),
+        ) {
+            anyhow::bail!("{error}");
+        }
         if let Some(skills) = &self.skills {
             if skills
                 .listing_max_description_chars
@@ -4238,6 +4323,9 @@ impl Config {
                     "approval_policy = \"auto\" is disabled by managed configuration (`auto_review.disabled = true`)"
                 );
             }
+        }
+        if let Some(cloud_facts) = &self.cloud_facts {
+            cloud_facts.validate()?;
         }
         if let Some(providers) = &self.providers {
             providers.validate()?;
@@ -6856,6 +6944,13 @@ impl Config {
     }
 
     #[must_use]
+    pub fn auto_review_decision(&self) -> Option<&AutoReviewDecisionConfig> {
+        self.auto_review
+            .as_ref()
+            .and_then(|cfg| cfg.decision.as_ref())
+    }
+
+    #[must_use]
     pub fn auto_review_environment(&self) -> &[String] {
         self.auto_review
             .as_ref()
@@ -6931,6 +7026,29 @@ impl Config {
             .as_ref()
             .and_then(|goal| goal.blocked_judge)
             .unwrap_or(false)
+    }
+
+    /// Runtime-owned goal gate policy derived from `[goal]` (#6013). All
+    /// flags default off so an unconfigured run keeps existing behavior.
+    #[must_use]
+    pub fn goal_gate_options(&self) -> crate::goal_gates::GoalGateOptions {
+        let goal = self.goal.as_ref();
+        crate::goal_gates::GoalGateOptions {
+            complete_judge: self.goal_complete_judge(),
+            blocked_judge: self.goal_blocked_judge(),
+            after_verify: goal.and_then(|g| g.after_verify).unwrap_or(false),
+            after_verify_stage: goal
+                .and_then(|g| g.after_verify_stage.clone())
+                .unwrap_or_default(),
+            after_verify_prompt: goal.and_then(|g| g.after_verify_prompt.clone()),
+            needs_input: goal.and_then(|g| g.needs_input).unwrap_or(false),
+            deferred: goal.and_then(|g| g.deferred).unwrap_or(false),
+            stalled: goal.and_then(|g| g.stalled).unwrap_or(false),
+            max_judge_attempts: goal.and_then(|g| g.max_judge_attempts),
+            max_gate_rounds: goal.and_then(|g| g.max_gate_rounds),
+            judge_timeout_seconds: goal.and_then(|g| g.judge_timeout_seconds),
+            stalled_max_cycles: goal.and_then(|g| g.stalled_max_cycles),
+        }
     }
 
     /// Quiet period between successful interactive goal turns (#5508).
@@ -7915,8 +8033,7 @@ pub use paths::{
 pub fn initialize_cloud_facts(config: &Config) {
     let settings = config.cloud_facts_config().settings();
     codewhale_cloud_facts::configure(&settings);
-    let automatic = config.catalog_auto_refresh_enabled();
-    codewhale_cloud_facts::spawn_background_refresh_if_enabled(settings, None, automatic);
+    codewhale_cloud_facts::spawn_background_refresh_if_enabled(settings, None);
 }
 
 pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {
@@ -7957,10 +8074,7 @@ pub fn workspace_trust_config_candidate_paths() -> Vec<PathBuf> {
     let Some(home) = codewhale_paths::user_home() else {
         return Vec::new();
     };
-    vec![
-        home.join(".codewhale").join("config.toml"),
-        home.join(".deepseek").join("config.toml"),
-    ]
+    vec![home.join(".codewhale").join("config.toml")]
 }
 
 pub fn needs_trust(workspace: &Path) -> bool {
@@ -12987,6 +13101,9 @@ fn clear_active_provider_api_key_under_lock(provider: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod auto_review_decision_tests;
 
 #[cfg(test)]
 mod model_resolution_golden;

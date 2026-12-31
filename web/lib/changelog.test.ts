@@ -82,6 +82,34 @@ Trailing prose that is not a bullet.
     expect(releases[1].sections[0].items).toEqual(["Only fix."]);
   });
 
+  it("keeps the opening summary, upgrade instructions and contributor credits", () => {
+    const md = `## [1.2.3] - 2026-01-02
+
+Use \`/view\` to follow workers
+in one place.
+
+### Upgrade notes
+
+**Sharing.** Check the action
+on the host before approving.
+
+Stop sharing with \`/rc stop\`.
+
+### Contributors
+
+Thanks to [@helper](https://github.com/helper).
+
+[1.2.3]: https://example.com/compare
+`;
+    const [release] = parseChangelog(md).releases;
+    expect(release.summary).toBe("Use /view to follow workers in one place.");
+    expect(release.sections[0].items).toEqual([
+      "Sharing. Check the action on the host before approving.",
+      "Stop sharing with /rc stop.",
+    ]);
+    expect(release.sections[1].items).toEqual(["Thanks to @helper."]);
+  });
+
   it("keeps most of the release record readable in place", () => {
     // The web clip is a courtesy, not the record: the page must show more
     // than it hides, and the per-release link carries whatever it does hide.

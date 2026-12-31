@@ -28,6 +28,7 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_stream;
+mod fleet_worker_expectation;
 mod goal_token_budget;
 mod headless_catalog;
 #[cfg(any(unix, windows))]
@@ -39,6 +40,7 @@ mod owner_bootstrap;
 mod patch_undo_batch;
 use patch_undo_batch::span_receipt;
 mod plugin_audit;
+mod plugin_expectation;
 mod plugin_index;
 mod plugin_installation;
 mod plugin_ui;
@@ -17396,6 +17398,9 @@ async fn switch_provider_with_explicit_model_arg_persists_model() -> Result<()> 
         r#"provider = "deepseek"
 default_text_model = "deepseek-v4-pro"
 
+[cloud_facts]
+enabled = false
+
 [providers.volcengine]
 api_key = "ark-test"
 base_url = "https://ark.cn-beijing.volces.com/api/plan/v3"
@@ -29955,16 +29960,17 @@ mod thread_snapshot_ownership {
             .await?;
         let resumed_id = resumed["thread_id"].as_str().context("resumed thread")?;
         assert_ne!(resumed_id, thread_id);
+        let detail = fx.detail(resumed_id).await?;
+        assert_eq!(detail["turns"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            detail["thread"]["saved_session_checkpoint"]["messages_len"],
+            resumed["message_count"]
+        );
         let before = fx.thread_count().await?;
         let resp = fx.patch_undo(resumed_id, 0).await?;
         let status = resp.status();
         let body: Value = resp.json().await?;
-        assert_eq!(
-            status,
-            StatusCode::CONFLICT,
-            "{body:#}\n{:#}",
-            fx.detail(resumed_id).await?
-        );
+        assert_eq!(status, StatusCode::CONFLICT, "{body:#}\n{detail:#}");
         assert_eq!(
             body["error"]["code"], "restore_point_unavailable",
             "{body:#}"

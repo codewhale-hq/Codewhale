@@ -36,7 +36,7 @@ const EN: DocsPageDict = {
           p: "With an existing account, open `app.codewhale.net/login` and choose how to continue: Continue with GitHub, Continue with Google, or Continue with email. For email, Codewhale sends a code or a link to your address, depending on how sign-in is set up; follow it to finish. The page needs JavaScript.",
         },
         {
-          note: "For Remote Control, open the session link on your other device and sign in to the same account. Check the code on your computer before approving a new connection.",
+          note: "Remote Control is a preview. The service must accept your exact build. Check `/rc status` before relying on a link. See [sharing and approvals](/docs/web#remote).",
         },
       ],
     },
@@ -79,7 +79,7 @@ const EN: DocsPageDict = {
           codeTerms: true,
         },
         {
-          p: "`codewhale login` is also available as `codewhale account login`. It never takes a provider key; those go through `codewhale auth set`.",
+          p: "Signing in alone does not upload keys. If the 0.10.6 terminal offers to share selected provider keys with cloud computers, press Enter to skip. Browser sign-ins stay on this device.",
         },
       ],
     },
@@ -100,7 +100,7 @@ const EN: DocsPageDict = {
       title: "Sign in on a phone",
       blocks: [
         {
-          p: "The phone apps are not public yet, so there is nothing to sign in to on a phone today.",
+          p: "The mobile apps are not public yet. For a browser, see [web sign-in](/docs/account#web).",
         },
       ],
     },
@@ -219,7 +219,7 @@ const ZH: DocsPageDict = {
           p: "已有账号时，打开 `app.codewhale.net/login`，选择登录方式：使用 GitHub 继续、使用 Google 继续，或使用邮箱继续。选择邮箱时，Codewhale 会根据登录的设置向你的地址发送验证码或链接，按提示完成即可。该页面需要 JavaScript。",
         },
         {
-          note: "使用远程控制时，请在另一台设备上打开会话链接，登录同一个账号。批准新连接前，请核对电脑上显示的验证码。",
+          note: "远程控制是预览功能，服务必须先接受当前构建。使用链接前请运行 `/rc status`。详见[共享与审批](/docs/web#remote)。",
         },
       ],
     },
@@ -262,7 +262,7 @@ const ZH: DocsPageDict = {
           codeTerms: true,
         },
         {
-          p: "`codewhale login` 也可以写成 `codewhale account login`。它不接受提供商密钥；密钥请用 `codewhale auth set`。",
+          p: "仅登录不会上传密钥。如果 0.10.6 终端询问是否与云端计算机共享选定的提供商密钥，可按回车键跳过。浏览器登录凭据保留在本机。",
         },
       ],
     },
@@ -283,7 +283,7 @@ const ZH: DocsPageDict = {
       title: "在手机上登录",
       blocks: [
         {
-          p: "手机应用尚未公开，所以目前在手机上没有可登录的地方。",
+          p: "手机应用尚未公开。使用浏览器时，参阅[在网页上登录](/docs/account#web)。",
         },
       ],
     },

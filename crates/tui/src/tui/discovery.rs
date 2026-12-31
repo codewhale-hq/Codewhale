@@ -44,7 +44,7 @@ const fn command(label: MessageId, shown: &'static str, fill: &'static str) -> C
     }
 }
 
-pub(crate) const CAPABILITIES: [Capability; 8] = [
+pub(crate) const CAPABILITIES: [Capability; 12] = [
     command(MessageId::CapabilityPlan, "/mode plan", "/mode plan"),
     Capability {
         label: MessageId::CapabilityPermissions,
@@ -53,6 +53,7 @@ pub(crate) const CAPABILITIES: [Capability; 8] = [
     },
     command(MessageId::CmdUndoDescription, "/undo", "/undo"),
     command(MessageId::CapabilityResume, "/resume", "/resume"),
+    command(MessageId::CmdProviderDescription, "/provider", "/provider"),
     command(MessageId::CapabilityReview, "/review", "/review "),
     Capability {
         label: MessageId::CmdFleetDescription,
@@ -62,8 +63,11 @@ pub(crate) const CAPABILITIES: [Capability; 8] = [
         },
         note: Some(MessageId::CapabilityTeamNote),
     },
+    command(MessageId::CmdViewDescription, "/view", "/view"),
     command(MessageId::CapabilityGoal, "/goal", "/goal "),
     command(MessageId::CapabilityPlugins, "/plugin", "/plugin"),
+    command(MessageId::CmdRoleDescription, "/role", "/role "),
+    command(MessageId::CmdRemoteControlDescription, "/rc", "/rc"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

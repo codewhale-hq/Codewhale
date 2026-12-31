@@ -757,6 +757,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "automation_update",
     "bash",
     "code_execution",
+    "codewhale_info",
     "context_archive_search",
     "create_goal",
     "edit",

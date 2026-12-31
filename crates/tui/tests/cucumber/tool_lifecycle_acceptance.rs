@@ -793,7 +793,7 @@ fn tool_result_message(request: &Value) -> Option<&Value> {
         .find(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
 }
 
-fn request_contains_user_text(request: &Value, expected: &str) -> bool {
+pub(super) fn request_contains_user_text(request: &Value, expected: &str) -> bool {
     request
         .get("messages")
         .and_then(Value::as_array)

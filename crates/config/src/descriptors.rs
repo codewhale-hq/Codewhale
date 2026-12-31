@@ -87,9 +87,7 @@ pub struct ProviderCompatibility {
 impl ProviderCompatibility {
     #[must_use]
     pub fn display_label(&self) -> String {
-        crate::cloud_facts::overlay::pulled_registry()
-            .and_then(|registry| registry.compiled.provider_labels.get(self.id).cloned())
-            .unwrap_or_else(|| self.label.to_owned())
+        self.label.to_owned()
     }
 }
 
@@ -259,43 +257,7 @@ pub fn bundled_provider_canonical_id(id: &str) -> Option<String> {
 
 #[must_use]
 pub fn active_provider_descriptors() -> Vec<ProviderDescriptor> {
-    let mut out = bundled_provider_descriptors().to_vec();
-    if let Some(admitted) = crate::cloud_facts::overlay::pulled_registry() {
-        for row in &mut out {
-            if let Some(label) = admitted.compiled.provider_labels.get(&row.id) {
-                row.label.clone_from(label);
-            }
-            if let Some(default_model) = admitted.compiled.descriptor_defaults.get(&row.id) {
-                row.default_model.clone_from(default_model);
-            }
-        }
-        out.extend(
-            admitted
-                .providers
-                .iter()
-                .map(crate::cloud_facts::PulledProvider::to_descriptor),
-        );
-    }
-    out
-}
-
-#[must_use]
-pub fn is_registry_admitted_base_url(base_url: &str) -> bool {
-    fn host(raw: &str) -> Option<String> {
-        url::Url::parse(raw.trim()).ok().and_then(|url| {
-            url.host_str()
-                .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
-        })
-    }
-    let Some(target) = host(base_url) else {
-        return false;
-    };
-    crate::cloud_facts::overlay::pulled_registry().is_some_and(|admitted| {
-        admitted
-            .providers
-            .iter()
-            .any(|provider| host(&provider.base_url).as_deref() == Some(target.as_str()))
-    })
+    bundled_provider_descriptors().to_vec()
 }
 
 #[must_use]

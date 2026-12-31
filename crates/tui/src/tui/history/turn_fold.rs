@@ -313,14 +313,24 @@ pub fn turn_fold_changes_in(fold: &TurnFold, locale: Locale, ascii_safe: bool) -
     })
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn turn_fold_diff(fold: &TurnFold, cells: impl Fn(usize) -> Option<HistoryCell>) -> String {
+    turn_fold_diff_with_external_paths(fold, cells, false)
+}
+
+#[must_use]
+pub fn turn_fold_diff_with_external_paths(
+    fold: &TurnFold,
+    cells: impl Fn(usize) -> Option<HistoryCell>,
+    show_external_paths: bool,
+) -> String {
     let mut diff = String::new();
     for &index in &fold.members {
         if let Some(HistoryCell::Tool(ToolCell::PatchSummary(patch))) = cells(index)
             && let Some(receipt) = patch.receipt.as_ref()
         {
-            diff.push_str(&receipt.display_diff);
+            diff.push_str(receipt.display_diff_for(show_external_paths));
             if !diff.ends_with('\n') {
                 diff.push('\n');
             }
@@ -351,6 +361,7 @@ mod tests {
                     previous_path: None,
                     outcome: FileMutationOutcome::Updated,
                 }],
+                external_display: None,
                 added,
                 deleted,
             }),
@@ -405,5 +416,45 @@ mod tests {
             turn_fold_changes(fold, Locale::En).as_deref(),
             Some("1 file changed")
         );
+    }
+
+    #[test]
+    fn turn_fold_diff_respects_external_path_opt_in() {
+        let result = codewhale_engine::tools::spec::ToolResult::success("ok").with_metadata(
+            serde_json::json!({
+                "mutation": {
+                    "diff": "--- a//Users/alice/private.rs\n+++ b//Users/alice/private.rs\n@@ -1 +1 @@\n-old\n+new\n",
+                    "files": [{ "path": "/Users/alice/private.rs", "outcome": "updated" }],
+                    "renames": []
+                }
+            }),
+        );
+        let receipt =
+            FileMutationReceipt::from_success(std::path::Path::new("/workspace/project"), &result)
+                .expect("receipt");
+        let cell = || {
+            HistoryCell::Tool(ToolCell::PatchSummary(PatchSummaryCell {
+                path: "<external file>".to_string(),
+                summary: String::new(),
+                status: ToolStatus::Success,
+                error: None,
+                receipt: Some(receipt.clone()),
+            }))
+        };
+        let fold = TurnFold {
+            key: 0,
+            members: vec![0],
+            failed: 0,
+            files: 1,
+            added: Some(1),
+            deleted: Some(1),
+            duration: None,
+        };
+        let redacted = turn_fold_diff(&fold, |_| Some(cell()));
+        assert!(redacted.contains("--- a/<external file>"), "{redacted}");
+        assert!(!redacted.contains("alice"), "{redacted}");
+        let shown = turn_fold_diff_with_external_paths(&fold, |_| Some(cell()), true);
+        assert!(shown.contains("--- a//Users/alice/private.rs"), "{shown}");
+        assert!(!shown.contains("<external file>"), "{shown}");
     }
 }

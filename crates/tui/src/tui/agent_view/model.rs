@@ -102,7 +102,7 @@ impl ConversationRow {
         if let Some(decision) = self.decisions.first() {
             let more = self.decisions.len().saturating_sub(1);
             let base = if decision.summary.trim().is_empty() {
-                decision.tool_name.clone()
+                crate::tui::widgets::tool_card::tool_display_label(&decision.tool_name).into_owned()
             } else {
                 decision.summary.clone()
             };

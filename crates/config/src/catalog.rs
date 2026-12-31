@@ -591,9 +591,6 @@ pub(crate) fn seed_catalog_offerings() -> &'static [CatalogOffering] {
 
 #[must_use]
 pub fn bundled_catalog_offerings() -> Vec<CatalogOffering> {
-    if let Some(reg) = crate::cloud_facts::overlay::pulled_registry() {
-        return reg.compiled.catalog_offerings.clone();
-    }
     seed_catalog_offerings().to_vec()
 }
 

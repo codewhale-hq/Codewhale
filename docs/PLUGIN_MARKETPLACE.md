@@ -86,10 +86,37 @@ silently inherit an earlier receipt.
 
 ## Computer Use across versions
 
-Current Codewhale installs `computer-use` from the catalog as an ordinary user
-plugin, then reviews, trusts, and enables it. It no longer creates or discovers
-an embedded built-in copy; any old built-in snapshots and receipts remain
-intact, and a built-in receipt cannot authorize a downloaded bundle.
+On macOS and Windows x64 preview, open `/plugin` and select **Computer Use**.
+The switch is built in and starts **Off**. Opening the list does not download
+anything. The plugin requires Node.js 20 or later. On a Mac, install the
+[native helper](https://codewhale.net/computer-use) to grant Accessibility
+and Screen Recording access.
+
+1. **Turn on** with the switch or `/plugin computer-use on`. If the plugin is
+   missing, approve one download from GitHub. Codewhale checks the official
+   stable release against the bundled minimum version, GitHub asset digests,
+   the release checksums and the plugin manifest. The installed plugin stays
+   off while you review its capabilities. Closing the review leaves it off.
+2. **Confirm access** to trust and enable that exact version. Your operating
+   system still controls its permissions. An unchanged, reviewed copy can be
+   switched back on offline. A copy installed from the Mac companion app is
+   checked against the signed app. Keep the app installed and use it to update
+   that copy. Codewhale leaves unrelated plugins with the same name alone.
+   Run `/mcp` to check the connection. Try `/computer status` to check the
+   helper and system permissions without sending input. A connected server
+   can still require your approval for a particular action.
+3. **Turn off** with the same switch or `/plugin computer-use off`. Codewhale
+   stops the plugin's MCP server and keeps the installed files. This does not
+   quit the companion app, revoke system permissions or stop an independent
+   MCP connection you configured yourself.
+4. **Check for updates** on a downloaded copy with the row action or
+   `/plugin computer-use update`. A new version replaces the previous pin
+   and requires another review. If the version is unchanged, your current
+   setting stays in place. Generic `/plugin update` keeps the recorded pin.
+
+The explicit catalog command `/plugin marketplace install codewhale computer-use`
+still selects the version in that catalog. Older built-in copies and receipts
+stay intact. Their approvals do not transfer to a downloaded plugin.
 
 Older CLI releases (such as `v0.10.2`) embedded an older built-in copy of
 Computer Use. On those older releases, follow the
@@ -100,10 +127,8 @@ user-plugin commands.
 
 Computer Use has its own [published releases](https://github.com/codewhale-hq/codewhale-cu-plugin/releases)
 and [contribution guide](https://github.com/codewhale-hq/codewhale-cu-plugin/blob/main/CONTRIBUTING.md).
-Install the native Mac helper separately using the
-[setup guide](https://codewhale.net/computer-use) for system permissions and
-Pause/Stop controls. A helper release, a plugin bundle and an Engine release
-have separate versions; their presence alone does not qualify a combination.
+The helper, plugin and Engine have independent versions. Check the helper's
+Pause and Stop controls before using it with a new plugin version.
 
 ## Chromewhale
 

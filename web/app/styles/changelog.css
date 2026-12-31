@@ -48,6 +48,14 @@
   line-height: 1.6;
 }
 
+.changelog-summary {
+  max-width: 72ch;
+  margin-top: var(--space-4);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.changelog-summary:first-child { margin-top: 0; }
+
 .changelog-sections { display: grid; gap: var(--space-5); margin-top: var(--space-5); }
 
 .changelog-sections h3 {

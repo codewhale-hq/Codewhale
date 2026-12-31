@@ -4,7 +4,7 @@ import type { DocsWebDict } from "../types";
 export const docsWeb: DocsWebDict = {
   metaTitle: "打开浏览器客户端 · Codewhale 文档",
   metaDescription:
-    "在你自己机器上的浏览器标签页里使用 Codewhale，或者用 /rc 在 Codewhale 网页应用中接着使用正在终端里运行的会话。",
+    "在本机浏览器中打开 Codewhale，了解与其他设备共享对话的条件。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "打开浏览器客户端",
   lede:
@@ -45,20 +45,23 @@ export const docsWeb: DocsWebDict = {
     },
     {
       id: "remote",
-      title: "在网页应用中接着使用会话",
+      title: "远程控制预览",
       blocks: [
         {
-          p: "这是另一回事：它把已经在终端里运行的会话交给已登录的 Codewhale 网页应用，让你可以换一台设备继续。这需要一个 [Codewhale 账号](/docs/auth#account)。",
+          p: "`codewhale web` 在本机运行。远程控制默认关闭，需要 [Codewhale 账号](/docs/account)，且服务必须接受你当前使用的构建版本。用 `/rc status` 检查状态。如果服务拒绝该版本，请继续在本机使用。",
         },
         {
-          code: `/rc          # in the running session; approve the one-time code in your browser
-/rc status   # who controls the session now
-/rc link     # print the session link
-/rc stop     # hand control back to the terminal`,
+          code: `/rc status
+/rc link
+/rc open
+/rc stop`,
           lang: "Codewhale",
         },
         {
-          p: "网页应用接管会话期间，新的提示和审批都来自浏览器，终端仍可查看内容。任何一方都可以中断。你也可以用 `codewhale rc` 直接以这种方式启动会话。",
+          p: "服务可用时，用 `/rc` 请求共享。已关联的设备可以查看消息和审批请求，其中可能包含任务说明。共享的会话快照会略去内部项目指令、技能列表和回合元数据。会话保留原有权限，包括完全访问权限。允许前请先在主机上核对具体操作。远程审批每次只能允许一次调用。",
+        },
+        {
+          p: "在终端输入的后续消息可能要等上一个远程回合同步完成才会发出。发给 worker 的草稿仍可编辑。请先查看对话记录，再决定是否重发。用 `/rc stop` 停止共享。",
         },
       ],
     },

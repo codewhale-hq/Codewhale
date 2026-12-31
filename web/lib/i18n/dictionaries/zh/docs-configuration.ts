@@ -17,7 +17,10 @@ export const docsConfiguration: DocsConfigurationDict = {
         { p: "你的设置保存在 `~/.codewhale/config.toml`。可以打印确切路径，或直接用编辑器打开：" },
         { code: "codewhale config path\ncodewhale config edit", lang: "终端" },
         {
-          p: "想使用别的文件，传入 `--config <path>` 或设置 `CODEWHALE_CONFIG_PATH`；两者同时存在时以命令行参数为准。Codewhale 曾名为 DeepSeek-TUI：如果只有旧的 `~/.deepseek/` 文件夹，仍会读取它，而新设置一律写入 `~/.codewhale/`。",
+          p: "如需使用其他配置文件，传入 `--config <path>`。命令行参数优先于环境变量 `CODEWHALE_CONFIG_PATH`。",
+        },
+        {
+          p: "0.10.6 首次启动时会将旧数据从 `~/.deepseek/` 移到 `~/.codewhale/`，并保留已有文件。启动前，请从 `[cloud_facts]` 中移除旧版注册表通道或注册表网址。",
         },
       ],
     },

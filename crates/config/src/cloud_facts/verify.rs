@@ -65,7 +65,6 @@ pub enum FactsRejection {
     NotApplicable { applies_to: String },
     Rollback { got: u64, highest_seen: u64 },
     OutOfScope(String),
-    WrongSchema { got: String },
 }
 
 impl std::fmt::Display for FactsRejection {
@@ -92,7 +91,6 @@ impl std::fmt::Display for FactsRejection {
                 write!(f, "rollback (v{got} < seen v{highest_seen})")
             }
             Self::OutOfScope(msg) => write!(f, "outside the automation key's scope: {msg}"),
-            Self::WrongSchema { got } => write!(f, "unsupported registry schema {got:?}"),
         }
     }
 }
@@ -166,7 +164,6 @@ pub(crate) struct Authenticated {
 pub(crate) struct EnvelopeLimits {
     pub envelope_bytes: usize,
     pub payload_bytes: usize,
-    pub facts_metadata: bool,
 }
 
 pub(crate) fn authenticate(
@@ -186,11 +183,10 @@ pub(crate) fn authenticate(
             envelope.envelope
         )));
     }
-    if limits.facts_metadata
-        && (envelope.schema_version.is_none()
-            || envelope.applies_to.is_none()
-            || envelope.published_at.is_none()
-            || envelope.sha256.is_none())
+    if envelope.schema_version.is_none()
+        || envelope.applies_to.is_none()
+        || envelope.published_at.is_none()
+        || envelope.sha256.is_none()
     {
         return Err(FactsRejection::BadEnvelope(
             "missing signed-payload metadata".into(),
@@ -354,7 +350,6 @@ pub fn verify_envelope(
         EnvelopeLimits {
             envelope_bytes: MAX_ENVELOPE_BYTES,
             payload_bytes: MAX_PAYLOAD_BYTES,
-            facts_metadata: true,
         },
     )?;
 
@@ -671,21 +666,6 @@ pub fn automation_window_violation(
         }
         Some(_) => None,
     }
-}
-
-pub fn check_automation_window(
-    published_at: u64,
-    not_after: Option<u64>,
-    now_unix: u64,
-) -> Result<u64, FactsRejection> {
-    if let Some(violation) = automation_window_violation(published_at, not_after) {
-        return Err(FactsRejection::OutOfScope(violation.into()));
-    }
-    let expires = not_after.expect("checked above");
-    if now_unix >= expires {
-        return Err(FactsRejection::OutOfScope("not_after has expired".into()));
-    }
-    Ok(expires)
 }
 
 /// Evaluate a Cargo-style semver requirement against the running version.

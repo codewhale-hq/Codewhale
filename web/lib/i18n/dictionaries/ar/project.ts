@@ -12,7 +12,7 @@ export const project = {
   sandboxGuide: "دليل بيئة العزل",
   manyAgentsWorkInOnePlace: "تعمل عدة وكلاء في مكان واحد",
   splitAJobAcrossSubAgentsA: "وزّع المهمة على وكلاء فرعيين أو Fleet أو Workflow، وتابع تقدمهم معًا.",
-  otherCodingAgentsCannotRunInsideCodewhale: "لا يمكن بعد تشغيل وكلاء البرمجة الآخرين داخل Codewhale. ولا يستمر العمل الطويل دائمًا بعد إعادة التشغيل، كما يحتاج الاحتفاظ بالسياق في الجلسات الطويلة إلى تحسين.",
+  otherCodingAgentsCannotRunInsideCodewhale: "لا يستمر العمل الطويل دائمًا بعد إعادة التشغيل، كما يحتاج الاحتفاظ بالسياق في الجلسات الطويلة إلى تحسين.",
   bringWhatYouAlreadyHave: "استخدم ما لديك بالفعل",
   codewhaleReadsAGENTSMdImportsClaudeCode: "يقرأ Codewhale ملف AGENTS.md، ويستورد إعدادات Claude Code وإضافاته، ويتصل بخوادم MCP.",
   deepseekHarnessPluginsAreNotYetFully: "إضافات DeepSeek Harness ليست متوافقة بالكامل بعد مع macOS وLinux وWindows.",

@@ -256,7 +256,6 @@ pub const PROJECT_INSTRUCTION_CANDIDATES: &[&str] = &[
     "CLAUDE.md",
     ".claude/instructions.md",
     ".codewhale/instructions.md",
-    ".deepseek/instructions.md",
     ".cursorrules",
     ".cursor/rules",
     ".clinerules",

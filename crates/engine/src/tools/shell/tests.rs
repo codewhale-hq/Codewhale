@@ -18,6 +18,23 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 const BACKGROUND_COMPLETION_WAIT_MS: u64 = 30_000;
 
 #[test]
+fn default_execpolicy_path_uses_codewhale_home() {
+    let _lock = crate::test_support::lock_test_env();
+    let tmp = tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("HOME", tmp.path());
+    let _userprofile = crate::test_support::EnvVarGuard::set("USERPROFILE", tmp.path());
+    let _codewhale_home = crate::test_support::EnvVarGuard::remove("CODEWHALE_HOME");
+    let legacy_dir = tmp.path().join(".deepseek");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("execpolicy.toml"), "").unwrap();
+
+    assert_eq!(
+        default_execpolicy_path(),
+        Some(tmp.path().join(".codewhale").join("execpolicy.toml"))
+    );
+}
+
+#[test]
 fn foreground_input_preserves_write_errors_and_stops_after_a_partial_write() {
     let mut storage = [0; 2];
     let checks = std::cell::Cell::new(0);

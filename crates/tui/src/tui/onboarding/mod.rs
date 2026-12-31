@@ -391,37 +391,12 @@ pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
 
 pub fn default_marker_path() -> Option<PathBuf> {
     let primary_home = codewhale_config::codewhale_home().ok()?;
-    let legacy_home = if codewhale_config::codewhale_home_is_explicit() {
-        None
-    } else {
-        codewhale_config::legacy_deepseek_home().ok()
-    };
-    Some(marker_path_with_roots(
-        &primary_home,
-        legacy_home.as_deref(),
-    ))
+    Some(primary_home.join(ONBOARDED_MARKER_FILE))
 }
 
 #[cfg(test)]
 fn marker_path_with_home(home: &Path) -> PathBuf {
-    marker_path_with_roots(
-        &home.join(".codewhale"),
-        Some(home.join(".deepseek").as_path()),
-    )
-}
-
-fn marker_path_with_roots(primary_home: &Path, legacy_home: Option<&Path>) -> PathBuf {
-    let primary = primary_home.join(ONBOARDED_MARKER_FILE);
-    if primary.exists() {
-        return primary;
-    }
-    if let Some(legacy_home) = legacy_home {
-        let legacy = legacy_home.join(ONBOARDED_MARKER_FILE);
-        if legacy.exists() {
-            return legacy;
-        }
-    }
-    primary
+    home.join(".codewhale").join(ONBOARDED_MARKER_FILE)
 }
 
 pub fn is_onboarded() -> bool {
@@ -965,17 +940,19 @@ mod tests {
     }
 
     #[test]
-    fn existing_legacy_marker_is_preserved() {
+    fn legacy_deepseek_marker_is_not_read_directly() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let legacy = tmp.path().join(".deepseek").join(ONBOARDED_MARKER_FILE);
         std::fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("mkdir legacy");
         std::fs::write(&legacy, "").expect("seed legacy marker");
 
-        assert_eq!(marker_path_with_home(tmp.path()), legacy);
+        let primary = tmp.path().join(".codewhale").join(ONBOARDED_MARKER_FILE);
+        assert_eq!(marker_path_with_home(tmp.path()), primary);
         assert_eq!(
             mark_onboarded_at_home(tmp.path()).expect("mark onboarded"),
-            legacy
+            primary
         );
+        assert!(legacy.exists(), "legacy marker is left for manual cleanup");
     }
 
     #[test]

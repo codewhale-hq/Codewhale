@@ -413,6 +413,52 @@ pub(super) struct TrustPluginRequest {
     pub(super) token: String,
     #[serde(default)]
     pub(super) host_services_token: Option<String>,
+    #[serde(flatten)]
+    pub(super) expected: PluginExpectation,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct PluginExpectation {
+    #[serde(default)]
+    pub(super) expected_content_hash: Option<String>,
+    #[serde(default)]
+    pub(super) expected_state_generation: Option<u64>,
+}
+
+impl PluginExpectation {
+    fn from_body(body: Option<Json<Self>>) -> Self {
+        body.map(|Json(expected)| expected).unwrap_or_default()
+    }
+
+    fn check(
+        &self,
+        registry: &codewhale_plugins::PluginRegistry,
+        selector: &str,
+    ) -> Result<(), ApiError> {
+        if self.expected_content_hash.is_none() && self.expected_state_generation.is_none() {
+            return Ok(());
+        }
+        let current = registry.get(selector).is_some_and(|plugin| {
+            self.expected_content_hash
+                .as_deref()
+                .is_none_or(|hash| hash == plugin.content_hash)
+                && self
+                    .expected_state_generation
+                    .is_none_or(|generation| generation == plugin.state_generation)
+        });
+        if current {
+            Ok(())
+        } else {
+            Err(plugin_changed(selector))
+        }
+    }
+}
+
+fn plugin_changed(selector: &str) -> ApiError {
+    ApiError::conflict(format!(
+        "plugin '{selector}' changed after it was reviewed; reload its detail before changing it"
+    ))
+    .with_code("plugin_changed")
 }
 
 #[derive(Debug, Deserialize)]
@@ -1632,6 +1678,7 @@ fn plugin_ui_base(
 async fn run_plugin_mutation(
     state: &RuntimeApiState,
     request: PluginMutationRequest,
+    expected: PluginExpectation,
 ) -> Result<PluginMutationResponse, PolicyOrApiError> {
     let network = {
         let config = state.config.read();
@@ -1646,10 +1693,21 @@ async fn run_plugin_mutation(
         max_size: codewhale_plugins::install::DEFAULT_MAX_SIZE_BYTES,
     };
     let mut registry = (*registry_for_state(state)).clone();
+    if let PluginMutationRequest::Update { selector }
+    | PluginMutationRequest::Uninstall { selector } = &request
+    {
+        expected.check(&registry, selector)?;
+    }
     let receipt = codewhale_plugins::mutation::execute(request, &ctx, &mut registry)
         .await
         .map_err(|error| {
             if error
+                .downcast_ref::<codewhale_plugins::mutation::PluginInstallationChanged>()
+                .is_some()
+            {
+                ApiError::conflict(format!("plugin mutation failed: {error:#}"))
+                    .with_code("plugin_changed")
+            } else if error
                 .downcast_ref::<codewhale_plugins::install::PluginNameConflict>()
                 .is_some()
                 || error
@@ -1735,8 +1793,10 @@ async fn run_registry_mutation(
     state: &RuntimeApiState,
     selector: &str,
     mutation: RegistryMutation<'_>,
+    expected: PluginExpectation,
 ) -> Result<PluginActionResponse, ApiError> {
     let registry = registry_for_state(state);
+    expected.check(&registry, selector)?;
     if let RegistryMutation::Trust { token, .. } = &mutation {
         let Some(plugin) = registry.get(selector) else {
             return Err(ApiError::not_found(format!(
@@ -1760,27 +1820,41 @@ async fn run_registry_mutation(
     };
 
     let mut registry = (*registry).clone();
-    let result = match mutation {
-        RegistryMutation::Trust {
-            host_services_token,
-            ..
-        } => registry.trust_reviewed(
-            selector,
-            ReviewApproval {
-                approved_by: PluginApprover::person(PersonVia::App),
-                host_services: host_services_token.map(str::to_owned),
+    let result = match (mutation, expected.expected_state_generation) {
+        (
+            RegistryMutation::Trust {
+                host_services_token,
+                ..
             },
-        ),
-        RegistryMutation::Enable => {
-            registry.enable_by(selector, PluginApprover::person(PersonVia::App))
+            _,
+        ) => registry
+            .trust_reviewed(
+                selector,
+                ReviewApproval {
+                    approved_by: PluginApprover::person(PersonVia::App),
+                    host_services: host_services_token.map(str::to_owned),
+                },
+            )
+            .map(|()| true),
+        (RegistryMutation::Enable, _) => registry
+            .enable_by(selector, PluginApprover::person(PersonVia::App))
+            .map(|()| true),
+        (RegistryMutation::Restage, _) => registry.restage(selector).map(|()| true),
+        (RegistryMutation::Disable, Some(generation)) => {
+            registry.disable_expecting(selector, generation)
         }
-        RegistryMutation::Restage => registry.restage(selector),
-        RegistryMutation::Disable => registry.disable(selector),
-        RegistryMutation::Revoke => registry.revoke_trust(selector),
+        (RegistryMutation::Disable, None) => registry.disable(selector).map(|()| true),
+        (RegistryMutation::Revoke, Some(generation)) => {
+            registry.revoke_trust_expecting(selector, generation)
+        }
+        (RegistryMutation::Revoke, None) => registry.revoke_trust(selector).map(|()| true),
     };
-    result.map_err(|error| {
+    let applied = result.map_err(|error| {
         ApiError::conflict(format!("{action} failed for '{selector}': {error}"))
     })?;
+    if !applied {
+        return Err(plugin_changed(selector));
+    }
 
     state.plugin_ui_grants.revoke_selector(selector);
 
@@ -2639,7 +2713,7 @@ pub(super) async fn install_plugin_api(
         },
         None => PluginMutationRequest::Install { source },
     };
-    let response = run_plugin_mutation(&state, request).await?;
+    let response = run_plugin_mutation(&state, request, PluginExpectation::default()).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 
@@ -2689,6 +2763,7 @@ pub(super) async fn preview_dsh_plugin_api(
 pub(super) async fn update_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
+    body: Option<Json<PluginExpectation>>,
 ) -> Result<Json<PluginMutationResponse>, PolicyOrApiError> {
     find_plugin(&state, &selector)?;
     Ok(Json(
@@ -2697,6 +2772,7 @@ pub(super) async fn update_plugin_api(
             PluginMutationRequest::Update {
                 selector: selector.clone(),
             },
+            PluginExpectation::from_body(body),
         )
         .await?,
     ))
@@ -2706,6 +2782,7 @@ pub(super) async fn update_plugin_api(
 pub(super) async fn uninstall_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
+    body: Option<Json<PluginExpectation>>,
 ) -> Result<Json<PluginMutationResponse>, PolicyOrApiError> {
     find_plugin(&state, &selector)?;
     Ok(Json(
@@ -2714,6 +2791,7 @@ pub(super) async fn uninstall_plugin_api(
             PluginMutationRequest::Uninstall {
                 selector: selector.clone(),
             },
+            PluginExpectation::from_body(body),
         )
         .await?,
     ))
@@ -2733,6 +2811,7 @@ pub(super) async fn trust_plugin_api(
                 token: &req.token,
                 host_services_token: req.host_services_token.as_deref(),
             },
+            req.expected,
         )
         .await?,
     ))
@@ -2742,18 +2821,32 @@ pub(super) async fn trust_plugin_api(
 pub(super) async fn enable_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
+    body: Option<Json<PluginExpectation>>,
 ) -> Result<Json<PluginActionResponse>, ApiError> {
     Ok(Json(
-        run_registry_mutation(&state, &selector, RegistryMutation::Enable).await?,
+        run_registry_mutation(
+            &state,
+            &selector,
+            RegistryMutation::Enable,
+            PluginExpectation::from_body(body),
+        )
+        .await?,
     ))
 }
 
 pub(super) async fn restage_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
+    body: Option<Json<PluginExpectation>>,
 ) -> Result<Json<PluginActionResponse>, ApiError> {
     Ok(Json(
-        run_registry_mutation(&state, &selector, RegistryMutation::Restage).await?,
+        run_registry_mutation(
+            &state,
+            &selector,
+            RegistryMutation::Restage,
+            PluginExpectation::from_body(body),
+        )
+        .await?,
     ))
 }
 
@@ -2761,9 +2854,16 @@ pub(super) async fn restage_plugin_api(
 pub(super) async fn disable_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
+    body: Option<Json<PluginExpectation>>,
 ) -> Result<Json<PluginActionResponse>, ApiError> {
     Ok(Json(
-        run_registry_mutation(&state, &selector, RegistryMutation::Disable).await?,
+        run_registry_mutation(
+            &state,
+            &selector,
+            RegistryMutation::Disable,
+            PluginExpectation::from_body(body),
+        )
+        .await?,
     ))
 }
 
@@ -2771,9 +2871,16 @@ pub(super) async fn disable_plugin_api(
 pub(super) async fn revoke_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
+    body: Option<Json<PluginExpectation>>,
 ) -> Result<Json<PluginActionResponse>, ApiError> {
     Ok(Json(
-        run_registry_mutation(&state, &selector, RegistryMutation::Revoke).await?,
+        run_registry_mutation(
+            &state,
+            &selector,
+            RegistryMutation::Revoke,
+            PluginExpectation::from_body(body),
+        )
+        .await?,
     ))
 }
 
@@ -2934,6 +3041,7 @@ pub(super) async fn install_marketplace_candidate_api(
                 },
             )?,
         },
+        PluginExpectation::default(),
     )
     .await?;
     Ok((StatusCode::CREATED, Json(response)))

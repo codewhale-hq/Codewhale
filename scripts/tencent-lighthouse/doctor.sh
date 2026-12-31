@@ -5,11 +5,7 @@ CODEWHALE_USER="${CODEWHALE_USER:-${DEEPSEEK_USER:-codewhale}}"
 CODEWHALE_ROOT="${CODEWHALE_ROOT:-${DEEPSEEK_ROOT:-/opt/codewhale}}"
 WHALEBRO_ROOT="${WHALEBRO_ROOT:-/opt/whalebro}"
 if [[ -z "${RUNTIME_ENV:-}" ]]; then
-  if [[ -f /etc/codewhale/runtime.env || ! -f /etc/deepseek/runtime.env ]]; then
-    RUNTIME_ENV="/etc/codewhale/runtime.env"
-  else
-    RUNTIME_ENV="/etc/deepseek/runtime.env"
-  fi
+  RUNTIME_ENV="/etc/codewhale/runtime.env"
 fi
 REPO_ROOT="${REPO_ROOT:-${WHALEBRO_ROOT}/codewhale}"
 BRIDGE_KIND="${CODEWHALE_BRIDGE:-${DEEPSEEK_BRIDGE:-feishu}}"
@@ -17,11 +13,7 @@ BRIDGE_KIND="${CODEWHALE_BRIDGE:-${DEEPSEEK_BRIDGE:-feishu}}"
 case "${BRIDGE_KIND}" in
   feishu|lark)
     if [[ -z "${BRIDGE_ENV:-}" ]]; then
-      if [[ -f /etc/codewhale/feishu-bridge.env || ! -f /etc/deepseek/feishu-bridge.env ]]; then
-        BRIDGE_ENV="/etc/codewhale/feishu-bridge.env"
-      else
-        BRIDGE_ENV="/etc/deepseek/feishu-bridge.env"
-      fi
+      BRIDGE_ENV="/etc/codewhale/feishu-bridge.env"
     fi
     BRIDGE_DIR="${BRIDGE_DIR:-${CODEWHALE_ROOT}/bridge}"
     BRIDGE_UNIT="${BRIDGE_UNIT:-codewhale-feishu-bridge}"
@@ -29,11 +21,7 @@ case "${BRIDGE_KIND}" in
     ;;
   telegram)
     if [[ -z "${BRIDGE_ENV:-}" ]]; then
-      if [[ -f /etc/codewhale/telegram-bridge.env || ! -f /etc/deepseek/telegram-bridge.env ]]; then
-        BRIDGE_ENV="/etc/codewhale/telegram-bridge.env"
-      else
-        BRIDGE_ENV="/etc/deepseek/telegram-bridge.env"
-      fi
+      BRIDGE_ENV="/etc/codewhale/telegram-bridge.env"
     fi
     BRIDGE_DIR="${BRIDGE_DIR:-${CODEWHALE_ROOT}/telegram-bridge}"
     BRIDGE_UNIT="${BRIDGE_UNIT:-codewhale-telegram-bridge}"

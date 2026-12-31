@@ -94,13 +94,11 @@ pub fn spillover_root() -> Option<PathBuf> {
         return Some(root);
     }
 
-    let home = codewhale_paths::user_home()?;
-    let primary = home.join(".codewhale").join(SPILLOVER_DIR_NAME);
-    let legacy = home.join(".deepseek").join(SPILLOVER_DIR_NAME);
-    if primary.exists() || !legacy.exists() {
-        return Some(primary);
-    }
-    Some(legacy)
+    let home = codewhale_paths::codewhale_home()
+        .ok()
+        .flatten()
+        .or_else(|| codewhale_paths::user_home().map(|home| home.join(".codewhale")))?;
+    Some(home.join(SPILLOVER_DIR_NAME))
 }
 
 /// Override the spillover root for tests without mutating `$HOME`.

@@ -4,6 +4,8 @@ pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
 pub const PRUNE_CONTEXT_NAME: &str = "prune_context";
 
+pub const SELF_COMPACT_TOOL_NAME: &str = "self_compact";
+
 pub const TERMINAL_RUN_NAME: &str = "terminal_run";
 pub const TERMINAL_SEND_NAME: &str = "terminal_send";
 pub const TERMINAL_WAIT_NAME: &str = "terminal_wait";

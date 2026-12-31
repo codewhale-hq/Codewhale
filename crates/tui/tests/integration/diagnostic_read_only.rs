@@ -358,8 +358,12 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
             ["doctor", "--full"] => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    stdout.contains("default_mode=plan (settings)"),
-                    "doctor must report the legacy default mode\nstdout:\n{stdout}"
+                    stdout.contains("default_mode=agent (settings)"),
+                    "doctor must ignore legacy-root settings and report defaults\nstdout:\n{stdout}"
+                );
+                assert!(
+                    !stdout.contains("default_mode=plan (settings)"),
+                    "doctor must not read legacy-root settings\nstdout:\n{stdout}"
                 );
                 assert!(
                     !stdout.contains("prefer_external_pdftotext"),
@@ -371,7 +375,7 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
                     serde_json::from_slice(&output.stdout).expect("machine-readable doctor report");
                 assert_eq!(
                     report["setup"]["runtime_posture"]["default_mode"]["value"],
-                    "plan"
+                    "agent"
                 );
                 assert_eq!(
                     report["setup"]["runtime_posture"]["default_mode"]["source"],
@@ -381,8 +385,12 @@ fn diagnostics_read_home_legacy_settings_without_migrating_them() {
             ["setup", "--status"] => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    stdout.contains("default_mode: plan (settings)"),
-                    "setup status must report the legacy default mode\nstdout:\n{stdout}"
+                    stdout.contains("default_mode: agent (settings)"),
+                    "setup status must report defaults instead of legacy-root settings\nstdout:\n{stdout}"
+                );
+                assert!(
+                    !stdout.contains("default_mode: plan (settings)"),
+                    "setup status must not read legacy-root settings\nstdout:\n{stdout}"
                 );
             }
             _ => unreachable!("fixed diagnostic command list"),

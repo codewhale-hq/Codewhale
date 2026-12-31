@@ -173,14 +173,19 @@ impl ReasoningReceipt {
             ],
             WireDialect::AnthropicMessages => &["thinking", "output_config"],
             WireDialect::OpenAiResponses => &["reasoning", "include"],
-            WireDialect::GenerateContent => &[],
+            WireDialect::GenerateContent => &["thinkingConfig"],
         }
     }
 
     fn from_body(dialect: WireDialect, body: &Value, requested_effort: Option<String>) -> Self {
         let mut wire_controls = Vec::new();
         for key in Self::control_keys(dialect) {
-            if let Some(value) = body.get(*key) {
+            let value = if dialect == WireDialect::GenerateContent {
+                body.pointer("/generationConfig/thinkingConfig")
+            } else {
+                body.get(*key)
+            };
+            if let Some(value) = value {
                 wire_controls.push(((*key).to_string(), value.clone()));
             }
         }
@@ -213,6 +218,18 @@ impl ReasoningReceipt {
     pub fn wire_effort(&self) -> Option<(&'static str, &str)> {
         if let Some(effort) = self.wire_effort_string() {
             return Some(("reasoning_effort", effort));
+        }
+        if let Some((_, value)) = self
+            .wire_controls
+            .iter()
+            .find(|(key, _)| key == "thinkingConfig")
+        {
+            if let Some(level) = value.get("thinkingLevel").and_then(Value::as_str) {
+                return Some(("thinkingConfig.thinkingLevel", level));
+            }
+            if value.get("thinkingBudget").and_then(Value::as_i64) == Some(0) {
+                return Some(("thinkingConfig.thinkingBudget", "off"));
+            }
         }
         for (key, value) in &self.wire_controls {
             let Some(effort) = value.get("effort").and_then(Value::as_str) else {

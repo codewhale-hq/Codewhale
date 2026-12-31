@@ -100,9 +100,10 @@ enum Stage {
     List,
     /// Choose an API key or a provider-specific account route.
     SubscriptionAuthChoice,
-    /// Official ChatGPT plan sign-in; imported CLI credentials cannot grant
-    /// plan permission to this route.
+    /// Official ChatGPT plan sign-in/account management; imported CLI
+    /// credentials cannot grant plan permission to this route.
     ChatgptAuthChoice,
+    ChatgptSignOutConfirm,
     KeySourceChoice,
     BrowserSignIn,
     KeyEntry,
@@ -256,6 +257,8 @@ pub struct ProviderPickerView {
     key_entry_error: Option<String>,
     locale: Locale,
     subscription_auth_choice: SubscriptionAuthChoice,
+    chatgpt_choice: usize,
+    chatgpt_sign_out_selected: bool,
     key_source: browser_sign_in::KeySource,
     browser_sign_in: Option<browser_sign_in::BrowserSignIn>,
     key_env_var: Option<String>,
@@ -2203,6 +2206,8 @@ impl ProviderPickerView {
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
+            chatgpt_choice: 0,
+            chatgpt_sign_out_selected: false,
             key_source: browser_sign_in::KeySource::Paste,
             browser_sign_in: None,
             key_env_var: None,
@@ -2308,8 +2313,8 @@ impl ProviderPickerView {
     }
 
     /// Open the picker as a first-run/setup catalog: every built-in provider is
-    /// visible, and an optional target is focused. Missing-auth targets jump
-    /// straight to the existing masked key-entry stage; configured/local
+    /// visible, and an optional target is focused. Missing-auth targets open
+    /// setup. ChatGPT always opens its account menu. Other configured/local
     /// targets stay on the list so Enter applies them normally.
     #[must_use]
     pub fn new_for_setup(
@@ -2382,7 +2387,10 @@ impl ProviderPickerView {
             {
                 picker.show_all_providers = true;
             }
-            if key_entry_for_missing_auth && !picker.selected_has_key() {
+            if key_entry_for_missing_auth
+                && (!picker.selected_has_key()
+                    || picker.selected_provider() == ProviderKind::OpenaiCodex)
+            {
                 picker.begin_setup();
             }
         }
@@ -2679,10 +2687,7 @@ impl ProviderPickerView {
             return false;
         }
         if self.selected_provider() == ProviderKind::OpenaiCodex {
-            return codewhale_runtime::oauth::credentials_valid(
-                codewhale_runtime::oauth::OAuthProvider::Chatgpt,
-                &self.route_config,
-            );
+            return self.chatgpt_signed_in();
         }
         matches!(
             self.rows[self.selected_idx].credential_state,
@@ -2736,14 +2741,18 @@ impl ProviderPickerView {
         self.selected_model = None;
     }
 
+    fn offers_subscription_choice(&self) -> bool {
+        matches!(
+            self.selected_provider(),
+            ProviderKind::Xai | ProviderKind::Mistral
+        )
+    }
+
     /// Start guided setup for the selected row. Providers that bill on more
     /// than one endpoint choose the route first so the key is validated
     /// against the endpoint it will actually be saved for (#4526).
     fn begin_setup(&mut self) {
-        if matches!(
-            self.selected_provider(),
-            ProviderKind::Xai | ProviderKind::Mistral
-        ) {
+        if self.offers_subscription_choice() {
             self.enter_subscription_auth_choice();
         } else if self.selected_provider() == ProviderKind::OpenaiCodex {
             self.enter_chatgpt_auth_choice();
@@ -2756,8 +2765,23 @@ impl ProviderPickerView {
         }
     }
 
+    fn chatgpt_signed_in(&self) -> bool {
+        self.selected_provider() == ProviderKind::OpenaiCodex
+            && matches!(
+                self.rows[self.selected_idx].key_place,
+                list_view::KeyPlace::SignedIn(_)
+            )
+    }
+
+    fn set_chatgpt_stage(&mut self, stage: Stage) {
+        self.choice_row_hitboxes.get_mut().clear();
+        self.chatgpt_sign_out_selected = false;
+        self.stage = stage;
+    }
+
     fn enter_chatgpt_auth_choice(&mut self) {
-        self.stage = Stage::ChatgptAuthChoice;
+        self.set_chatgpt_stage(Stage::ChatgptAuthChoice);
+        self.chatgpt_choice = 0;
         self.api_key_input.clear();
         self.key_entry_error = None;
         self.pending_api_key = None;
@@ -3793,19 +3817,74 @@ impl ProviderPickerView {
                 },
                 _ => ViewAction::None,
             },
-            Stage::ChatgptAuthChoice => match key.code {
-                KeyCode::Esc => {
-                    self.stage = Stage::List;
-                    ViewAction::None
+            Stage::ChatgptAuthChoice => {
+                let signed_in = self.chatgpt_signed_in();
+                match key.code {
+                    KeyCode::Esc => self.set_chatgpt_stage(Stage::List),
+                    KeyCode::Up if signed_in && key.modifiers.is_empty() => {
+                        self.chatgpt_choice = self.chatgpt_choice.saturating_sub(1);
+                    }
+                    KeyCode::Down if signed_in && key.modifiers.is_empty() => {
+                        self.chatgpt_choice = (self.chatgpt_choice + 1).min(3);
+                    }
+                    KeyCode::Char(c @ '1'..='4') if signed_in && key.modifiers.is_empty() => {
+                        self.chatgpt_choice = usize::from(c as u8 - b'1');
+                    }
+                    KeyCode::Enter | KeyCode::Char('e' | 'E')
+                        if !signed_in && key.modifiers.is_empty() =>
+                    {
+                        return ViewAction::EmitAndClose(
+                            ViewEvent::ProviderPickerChatgptOAuthRequested,
+                        );
+                    }
+                    KeyCode::Enter if signed_in && key.modifiers.is_empty() => {
+                        match self.chatgpt_choice {
+                            0 => {
+                                if let Some(identity) = self.selected_identity() {
+                                    return ViewAction::EmitAndClose(
+                                        ViewEvent::ProviderPickerOpenModels { identity },
+                                    );
+                                }
+                            }
+                            1 => {
+                                return ViewAction::EmitAndClose(
+                                    ViewEvent::ProviderPickerChatgptOAuthRequested,
+                                );
+                            }
+                            2 => {
+                                return ViewAction::EmitAndClose(
+                                    ViewEvent::ProviderPickerChatgptReauthRequested,
+                                );
+                            }
+                            3 => self.set_chatgpt_stage(Stage::ChatgptSignOutConfirm),
+                            _ => {}
+                        }
+                    }
+                    _ => {}
                 }
-                KeyCode::Enter => {
-                    ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
+                ViewAction::None
+            }
+            Stage::ChatgptSignOutConfirm => {
+                match key.code {
+                    KeyCode::Esc => self.set_chatgpt_stage(Stage::ChatgptAuthChoice),
+                    KeyCode::Up | KeyCode::Char('1') if key.modifiers.is_empty() => {
+                        self.chatgpt_sign_out_selected = false;
+                    }
+                    KeyCode::Down | KeyCode::Char('2') if key.modifiers.is_empty() => {
+                        self.chatgpt_sign_out_selected = true;
+                    }
+                    KeyCode::Enter if key.modifiers.is_empty() => {
+                        if self.chatgpt_sign_out_selected && self.chatgpt_signed_in() {
+                            return ViewAction::EmitAndClose(
+                                ViewEvent::ProviderPickerChatgptRevokeRequested,
+                            );
+                        }
+                        self.set_chatgpt_stage(Stage::ChatgptAuthChoice);
+                    }
+                    _ => {}
                 }
-                KeyCode::Char(c) if key.modifiers.is_empty() && c.eq_ignore_ascii_case(&'e') => {
-                    ViewAction::EmitAndClose(ViewEvent::ProviderPickerChatgptOAuthRequested)
-                }
-                _ => ViewAction::None,
-            },
+                ViewAction::None
+            }
             Stage::KeySourceChoice => self.handle_key_source_key(key),
             Stage::BrowserSignIn => self.handle_browser_sign_in_key(key),
             Stage::KeyEntry => self.handle_key_entry_key(key),
@@ -4036,7 +4115,8 @@ impl ProviderPickerView {
             | Stage::StepfunBillingRoute
             | Stage::SubscriptionAuthChoice
             | Stage::KeySourceChoice
-            | Stage::ChatgptAuthChoice => {
+            | Stage::ChatgptAuthChoice
+            | Stage::ChatgptSignOutConfirm => {
                 let hit = self
                     .choice_row_hitboxes
                     .borrow()
@@ -4144,6 +4224,7 @@ impl ModalView for ProviderPickerView {
             }
             Stage::SubscriptionAuthChoice
             | Stage::ChatgptAuthChoice
+            | Stage::ChatgptSignOutConfirm
             | Stage::ExternalConsentChoice
             | Stage::ExternalConsentConfirm
             | Stage::ExternalConsentRevokeConfirm
@@ -4380,6 +4461,8 @@ fn select_preferred_model_option(
 
 #[cfg(test)]
 mod tests {
+    mod chatgpt;
+
     use super::*;
     use crate::test_support::EnvVarGuard;
     use codewhale_config::descriptors::bundled_provider_descriptors;
@@ -9430,6 +9513,24 @@ api_key = "fixture-moonshot-key"
         assert!(compact.contains("外部凭据访问"), "{choices}");
         assert!(compact.contains("禁用（默认）"), "{choices}");
         assert!(compact.contains("托管（不可用）"), "{choices}");
+    }
+
+    #[test]
+    fn onboarding_vibe_search_shows_both_options_before_enter() {
+        let mut picker = ProviderPickerView::new_for_onboarding(
+            ProviderKind::Deepseek,
+            None,
+            &Config::default(),
+            None,
+        );
+        for ch in "vibe".chars() {
+            picker.handle_key(key(KeyCode::Char(ch)));
+        }
+        let rendered = render_text(&picker, 74, 22);
+        assert!(rendered.contains("Mistral Vibe / add a key"), "{rendered}");
+        assert!(rendered.contains("Enter choose"), "{rendered}");
+        picker.handle_key(key(KeyCode::Enter));
+        assert_eq!(picker.stage, Stage::SubscriptionAuthChoice);
     }
 
     #[test]

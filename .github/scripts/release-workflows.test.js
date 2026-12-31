@@ -48,6 +48,7 @@ const cnbSync = read(".github/workflows/sync-cnb.yml");
 const bundles = read("scripts/release/create-release-bundles.sh");
 const archiveInstaller = read("scripts/release/install.sh");
 const cliDispatcher = read("crates/cli/src/lib.rs");
+const runbook = read("docs/RELEASE_RUNBOOK.md");
 
 function jobBlock(source, job) {
   const match = source.match(new RegExp(`^  ${job}:\\n([\\s\\S]*?)(?=^  \\S|(?![\\s\\S]))`, "m"));
@@ -880,6 +881,13 @@ assert.doesNotMatch(
   /\bcargo\s+build\b|^FROM\s+rust:/m,
   "release container assembly must reuse the already-verified release binaries",
 );
+
+assert.match(runbook, /release[- ]candidate/i);
+assert.match(runbook, /expected_sha/);
+assert.match(runbook, /does not create a tag/i);
+assert.match(runbook, /explicit.*approval/i);
+assert.match(runbook, /last[- ]useful[- ]log/i, "runbook must document the last-useful-log rule (#5496)");
+assert.match(runbook, /404 logs/i, "runbook must document the 404-log cancellation rule (#5496)");
 
 const cnbRustGates = cnb.match(
   /\.rust_workspace_gates_stage: &rust_workspace_gates_stage([\s\S]*?)\n\.linux_rust_gates:/,

@@ -24,6 +24,49 @@
 //! a future visual refresh only has to touch the constants here.
 
 use codewhale_localization::Locale;
+use std::borrow::Cow;
+
+pub(crate) const COMPUTER_USE: &str = "Computer Use";
+
+pub(crate) fn computer_use_operation(name: &str) -> Option<&str> {
+    codewhale_engine::mcp::computer_use_operation(name).or_else(|| {
+        name.strip_prefix("computer_use.")
+            .or_else(|| name.strip_prefix("tools.computer_use."))
+            .filter(|op| {
+                !op.is_empty() && op.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+    })
+}
+
+pub(crate) fn tool_display_label(name: &str) -> Cow<'_, str> {
+    if let Some(op) = computer_use_operation(name) {
+        return Cow::Owned(format!("{COMPUTER_USE} · {}", op.replace('_', " ")));
+    }
+    if let Some(raw) = name.strip_prefix("mcp_")
+        && let Some((plugin, tail)) = codewhale_engine::mcp::split_qualified_plugin_server_name(raw)
+        && let Some((server, op)) = tail.split_once('_')
+        && !server.is_empty()
+        && !op.is_empty()
+    {
+        if let Some(source) = codewhale_engine::mcp::mcp_tool_server_name(name)
+            && let Some(operation) = raw
+                .strip_prefix(source.as_str())
+                .and_then(|op| op.strip_prefix('_'))
+            && !operation.is_empty()
+        {
+            return Cow::Owned(format!(
+                "{} · {}",
+                codewhale_engine::mcp::model_server_label(&source),
+                operation.replace('_', " ")
+            ));
+        }
+        if op.contains('_') {
+            return Cow::Owned(format!("{plugin} · {tail}"));
+        }
+        return Cow::Owned(format!("{plugin}/{server} · {op}"));
+    }
+    Cow::Borrowed(name)
+}
 
 /// Tool family — the verb the agent is performing. Used to pick a glyph
 /// and label for the card header.
@@ -151,7 +194,7 @@ pub fn tool_activity_label_for_name(name: &str, locale: Locale) -> String {
     let family = tool_family_for_name(name);
     let label = family_label(family, locale);
     if matches!(family, ToolFamily::Generic) {
-        format!("{label} {name}")
+        format!("{label} {}", tool_display_label(name))
     } else {
         label.into_owned()
     }

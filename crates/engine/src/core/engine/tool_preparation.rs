@@ -252,6 +252,23 @@ pub(super) fn prepare_tool_call(
         });
     }
 
+    if name == codewhale_tools::names::SELF_COMPACT_TOOL_NAME {
+        return Ok(PreparedToolPolicy {
+            call: PreparedToolCall {
+                name: name.to_string(),
+                input,
+                description: "Model-invoked self-compaction".to_string(),
+                read_only: false,
+                schedule_as_read_only: false,
+                supports_parallel: false,
+                starts_detached: false,
+                approval: ApprovalRequirement::Auto,
+                resources: global_exclusive_claim(),
+            },
+            auto_approve: session_auto_approve,
+        });
+    }
+
     if name == PRUNE_CONTEXT_NAME {
         return Ok(PreparedToolPolicy {
             call: PreparedToolCall {
@@ -396,6 +413,7 @@ fn registered_resource_claims(
         | "pr_attempt_read"
         | "tasks"
         | "tui_help"
+        | "codewhale_info"
         | "handle_read"
         | "registry_sync"
         | "get_goal"

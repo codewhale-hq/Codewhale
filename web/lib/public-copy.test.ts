@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { FACTS } from "./facts.generated";
-import { RELEASE_CONTRIBUTORS, RELEASE_HELPERS } from "./release-credits";
+import { RELEASE_CONTRIBUTORS, RELEASE_HELPERS, RELEASE_UNLINKED_CONTRIBUTORS } from "./release-credits";
 import { EN_CHROME, EN_DOCS_SHELL, EN_HOME, getChrome } from "./i18n/dictionaries";
 
 function pageSource(path: string): string {
@@ -133,5 +133,9 @@ describe("public website copy contracts", () => {
     );
     expect([...websiteHandles].sort()).toEqual(changelogHandles);
     expect(docHandles).toEqual(changelogHandles);
+    for (const name of RELEASE_UNLINKED_CONTRIBUTORS) {
+      expect(contributorSection).toContain(name);
+      expect(currentDocBand).toContain(name);
+    }
   });
 });

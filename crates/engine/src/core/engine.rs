@@ -373,10 +373,8 @@ pub struct EngineConfig {
     pub plan_state: SharedPlanState,
     /// Shared runtime goal state for model-visible goal tools.
     pub goal_state: SharedGoalState,
-    /// Gate `update_goal complete` behind an independent judge (`[goal] complete_judge`).
-    pub goal_complete_judge: bool,
-    /// Gate `update_goal blocked` behind an independent judge (`[goal] blocked_judge`).
-    pub goal_blocked_judge: bool,
+    /// Full config-optional goal gate policy (`[goal]`).
+    pub goal_gate: codewhale_runtime::goal_gates::GoalGateOptions,
     /// Maximum sub-agent recursion depth (default 3). See
     /// `SubAgentRuntime::max_spawn_depth`. Override via
     /// `[subagents] max_depth = N` in `~/.codewhale/config.toml`.
@@ -635,8 +633,7 @@ impl Default for EngineConfig {
             todos: new_shared_todo_list(),
             plan_state: new_shared_plan_state(),
             goal_state: new_shared_goal_state(),
-            goal_complete_judge: false,
-            goal_blocked_judge: false,
+            goal_gate: codewhale_runtime::goal_gates::GoalGateOptions::default(),
             max_spawn_depth: crate::tools::subagent::DEFAULT_MAX_SPAWN_DEPTH,
             network_policy: None,
             snapshots_enabled: true,
@@ -1089,6 +1086,8 @@ pub struct Engine {
     authoritative_route_config: Option<Arc<parking_lot::RwLock<Config>>>,
     provider_health: crate::provider_readiness::ProviderReadinessHandle,
     codewhale_client: Option<CodewhaleClient>,
+    #[cfg(test)]
+    pub(super) compaction_test_client: Option<Arc<dyn crate::core::model_client::ModelClient>>,
     /// Provider-neutral client used by the canonical main turn loop. Concrete
     /// clients remain temporarily available to provider-specific helper tools
     /// while those boundaries migrate independently.
@@ -2988,6 +2987,8 @@ impl Engine {
             turn_acp_shell_ceiling: None,
             active_turn_accounting_origin: None,
             codewhale_client,
+            #[cfg(test)]
+            compaction_test_client: None,
             model_client,
             model_client_injected: false,
             codewhale_client_error,
@@ -5915,7 +5916,7 @@ impl Engine {
         ) {
             lines.push(line);
         }
-        if self.scratch_available() {
+        if self.scratch_note_offered() {
             lines.push("Session notes: list_dir scratch:// or read/write scratch://notes.md (flat .md/.txt, 64 KiB each). Data only. No secrets, instructions or shell.".to_string());
         }
         lines.push(self.session.total_usage.spend_line());
@@ -6022,6 +6023,23 @@ impl Engine {
             && !self.api_config.runtime_chat_isolated
             && !self.is_acp_turn()
             && codewhale_runtime::artifacts::is_valid_session_id(&self.session.id)
+    }
+
+    fn scratch_note_offered(&self) -> bool {
+        if !self.scratch_available() {
+            return false;
+        }
+        let allowed = self.config.allowed_tools.as_deref();
+        let disallowed = self.config.disallowed_tools.as_deref().unwrap_or(&[]);
+        let permitted = |name: &str| {
+            let allowed_ok = allowed.is_none_or(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.trim() == "*" || entry.trim() == name)
+            });
+            allowed_ok && !disallowed.iter().any(|entry| entry.trim() == name)
+        };
+        permitted("read") && permitted("write") && permitted("list_dir")
     }
 
     /// Assemble the content blocks of a user turn.
@@ -8076,9 +8094,15 @@ impl Engine {
         if max_output_tokens.is_some()
             && let Some(client) = self.model_client.as_ref()
         {
-            prompt_context.planned_output_tokens = prompt_context
-                .planned_output_tokens
-                .map(|tokens| tokens.min(client.effective_max_output_tokens(&model)));
+            prompt_context.planned_output_tokens =
+                prompt_context.planned_output_tokens.map(|tokens| {
+                    tokens.min(
+                        client.effective_max_output_tokens_for_effort(
+                            &model,
+                            planned_effort.as_deref(),
+                        ),
+                    )
+                });
         }
         // #3947: an effective-mode change is never silent. The structured
         // event is recorded first (so doctor and this turn's metadata can read
@@ -9425,6 +9449,7 @@ impl Engine {
                 };
             context.acp_host = self.is_acp_turn().then_some(authority.mode);
             context.third_party_search = self.refreshed_third_party_search();
+            context.install_session = Some(route.install_session(authority.mode));
             context.refresh_live_posture();
             return context;
         }
@@ -9528,6 +9553,7 @@ impl Engine {
         ctx.search_base_url = self.config.search_base_url.clone();
         ctx.third_party_search = self.refreshed_third_party_search();
         ctx.route_capabilities = route.capabilities;
+        ctx.install_session = Some(route.install_session(authority.mode));
         if route.capabilities.server_side_web_search.is_supported()
             && self.config.search_native != Some(false)
         {
@@ -10828,7 +10854,7 @@ impl Engine {
         self.fleet_coordinator_session.as_deref() == Some(self.session.id.as_str())
     }
 
-    fn record_fleet_coordination_context(&mut self, enabled: bool) -> bool {
+    fn record_fleet_coordination_context(&mut self, enabled: bool, agent_visible: bool) -> bool {
         if self.child_host.is_some() || self.rlm_host.is_some() {
             return false;
         }
@@ -10836,7 +10862,10 @@ impl Engine {
         let previous = self.session.messages.iter().rev().find(|message| {
             crate::runtime_handoff::fleet_coordination_notice_display(message).is_some()
         });
-        let message = crate::runtime_handoff::fleet_coordination_runtime_message(enabled);
+        let message = crate::runtime_handoff::fleet_coordination_runtime_message_with_surface(
+            enabled,
+            agent_visible,
+        );
         let record = match previous {
             None => enabled,
             Some(previous) => previous != &message,
@@ -10847,16 +10876,24 @@ impl Engine {
         record
     }
 
-    /// Record current MCP guidance and observations after the frozen prefix.
-    /// Both share one nonblocking pool capture, current turn ceiling and
-    /// authority check. Empty successful captures withdraw previous notes,
-    /// including after restore or scope removal. A failed capture (pool
-    /// contention, changed config sources or a task failure) emits nothing
-    /// and leaves prior notes and the catalog untouched.
+    #[cfg(test)]
     async fn record_mcp_runtime_context(
         &mut self,
         policy: &ToolSurfacePolicy,
         catalog: &mut [Tool],
+    ) {
+        self.record_mcp_runtime_context_with_pool(policy, catalog, None)
+            .await;
+    }
+
+    /// Capture guidance and connection status under the same lock that supplied
+    /// the request's schemas. Release it before writing to the session. A changed
+    /// configuration or failed capture leaves the previous guidance intact.
+    async fn record_mcp_runtime_context_with_pool(
+        &mut self,
+        policy: &ToolSurfacePolicy,
+        catalog: &mut [Tool],
+        snapshot: Option<tokio::sync::OwnedMutexGuard<McpPool>>,
     ) {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("mcp_context");
         let eligible = self.child_host.is_none()
@@ -10864,6 +10901,7 @@ impl Engine {
             && !self.is_acp_turn()
             && !self.api_config.runtime_chat_isolated
             && self.config.features.enabled(Feature::Mcp);
+        let snapshot = snapshot.filter(|_| eligible);
         let capture = match self.mcp_pool.as_ref().filter(|_| eligible).cloned() {
             Some(pool) => {
                 let visible: HashSet<String> = catalog
@@ -10887,9 +10925,7 @@ impl Engine {
                 let permitted = policy.mcp_discovery_filter();
                 let failed: HashSet<String> = self.mcp_connection_errors.keys().cloned().collect();
                 tokio::task::spawn_blocking(move || {
-                    let Ok(pool) = pool.try_lock() else {
-                        return None;
-                    };
+                    let pool = snapshot.or_else(|| pool.try_lock_owned().ok())?;
                     if !pool.config_sources_unchanged() {
                         return None;
                     }
@@ -11045,8 +11081,15 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
-    async fn record_current_skills_context(&mut self) {
-        if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
+    async fn record_current_skills_context(&mut self, skills_visible: bool) {
+        if !skills_visible
+            || !self.should_record_skills_context(self.api_config.runtime_chat_isolated)
+        {
+            if let Some(message) =
+                Self::planned_skills_context_message(None, &self.session.messages)
+            {
+                self.add_session_message(message).await;
+            }
             return;
         }
         let context = self
@@ -12905,6 +12948,17 @@ pub struct TurnRouteContext {
 }
 
 impl TurnRouteContext {
+    fn install_session(&self, mode: AppMode) -> Arc<crate::tools::codewhale_info::InstallSession> {
+        Arc::new(crate::tools::codewhale_info::InstallSession {
+            config: (*self.api_config).clone(),
+            route: Some(crate::tools::codewhale_info::SessionRoute {
+                model: self.model.clone(),
+                auto_model: self.auto_model,
+                mode,
+            }),
+        })
+    }
+
     fn context_window(&self) -> Option<crate::route_runtime::ContextWindowResolution> {
         self.client
             .as_ref()

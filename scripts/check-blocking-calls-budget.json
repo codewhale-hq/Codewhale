@@ -89,8 +89,8 @@
   "crates/config/src/config_document.rs": {
     "std_fs": 3
   },
-  "crates/config/src/config_migration.rs": {
-    "std_fs": 1
+  "crates/config/src/legacy_migration.rs": {
+    "path_canonicalize": 2
   },
   "crates/config/src/path_io.rs": {
     "path_canonicalize": 2
@@ -107,7 +107,7 @@
   },
   "crates/config/src/state_dirs.rs": {
     "path_canonicalize": 1,
-    "std_fs": 7
+    "std_fs": 11
   },
   "crates/config/src/user_constitution.rs": {
     "std_fs": 2
@@ -589,7 +589,7 @@
     "thread_sleep": 1
   },
   "crates/tui/src/composer_stash.rs": {
-    "std_fs": 4
+    "std_fs": 2
   },
   "crates/tui/src/doctor.rs": {
     "std_fs": 1

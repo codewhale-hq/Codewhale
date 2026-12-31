@@ -337,7 +337,7 @@ export function buildLlmsTxt(input: AgentTextInput = {}): string {
     `- [Feature JSON](${SITE_URL}/features.json): The generated feature registry, including its source hash.`,
     `- [Full documentation](${SITE_URL}/llms-full.txt): Every documentation topic as plain text.`,
     `- [Runtime API](${SITE_URL}/docs-markdown/runtime-api.md): HTTP/SSE API and ACP integration.`,
-    `- [MCP](${SITE_URL}/docs-markdown/mcp.md): Connect tools or run codewhale mcp-server / codewhale serve --mcp. Default server tools are read-only file_read and search.`,
+    `- [MCP](${SITE_URL}/docs-markdown/mcp.md): Connect tools or run codewhale mcp-server / codewhale serve --mcp. Default server tools are read-only file_read, search and codewhale_info.`,
     "", "## Plugins and MCP", "",
     `- [Choose an integration](${SITE_URL}/en/plugins): Skills are instructions; plugins package reviewed capabilities; MCP servers supply external tools, resources and prompts.`,
     `- [Connect MCP servers](${SITE_URL}/en/docs/mcp): Local stdio and remote Streamable HTTP, legacy SSE, environment-backed tokens and direct-server OAuth. Plugin-bundled MCP does not support OAuth.`,

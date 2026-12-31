@@ -46,16 +46,11 @@ fn note(workspace: &Path, content: Option<&str>) -> CommandResult {
     }
 }
 
-/// Resolve the notes file. An existing `.codewhale` notes file is preferred;
-/// otherwise the `.deepseek` notes path is used (D3 — the fallback stays
-/// handler-owned through standard filesystem operations). The dock's NOTES
-/// view reads the same file through this resolver (#6565).
+/// Resolve the notes file under `<workspace>/.codewhale/notes.md`. An existing
+/// legacy `<workspace>/.deepseek/notes.md` copy is migrated there once; the
+/// dock's NOTES view reads the same file through this resolver (#6565).
 pub(crate) fn notes_path(workspace: &Path) -> PathBuf {
-    let primary = workspace.join(".codewhale").join("notes.md");
-    if primary.symlink_metadata().is_ok() || workspace.join(".codewhale").is_symlink() {
-        return primary;
-    }
-    workspace.join(".deepseek").join("notes.md")
+    codewhale_config::migrate_project_legacy_entry(workspace, "notes.md")
 }
 
 /// The notes file lives in the workspace, which may be a cloned repository:
@@ -387,7 +382,7 @@ mod tests {
     }
 
     fn notes_path(tmpdir: &TempDir) -> PathBuf {
-        tmpdir.path().join(".deepseek").join("notes.md")
+        tmpdir.path().join(".codewhale").join("notes.md")
     }
 
     fn message(result: CommandResult) -> String {
@@ -413,20 +408,33 @@ mod tests {
                     std::fs::create_dir(&parent).unwrap();
                     symlink(&target, parent.join("notes.md")).unwrap();
                 }
-                for command in [
-                    "list",
-                    "show 1",
-                    "add next",
-                    "edit 1 next",
-                    "remove 1",
-                    "clear",
-                ] {
-                    let result = note(workspace.path(), Some(command));
-                    assert!(
-                        result.is_error,
-                        "{directory}, {linked_directory}, {command}"
-                    );
+                if directory == ".codewhale" {
+                    for command in [
+                        "list",
+                        "show 1",
+                        "add next",
+                        "edit 1 next",
+                        "remove 1",
+                        "clear",
+                    ] {
+                        let result = note(workspace.path(), Some(command));
+                        assert!(
+                            result.is_error,
+                            "{directory}, {linked_directory}, {command}"
+                        );
+                        assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+                    }
+                } else {
+                    let added = note(workspace.path(), Some("add canonical note"));
+                    assert!(!added.is_error, "{:?}", added.message);
                     assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+                    let notes = workspace.path().join(".codewhale").join("notes.md");
+                    assert!(notes.is_file());
+                    assert!(
+                        std::fs::read_to_string(&notes)
+                            .unwrap()
+                            .contains("canonical note")
+                    );
                 }
             }
         }
@@ -442,8 +450,16 @@ mod tests {
             let parent = workspace.path().join(directory);
             std::fs::create_dir(&parent).unwrap();
             std::os::unix::fs::symlink(&target, parent.join("notes.md")).unwrap();
-            for command in ["list", "add next", "clear"] {
-                assert!(note(workspace.path(), Some(command)).is_error);
+            if directory == ".codewhale" {
+                for command in ["list", "add next", "clear"] {
+                    assert!(note(workspace.path(), Some(command)).is_error);
+                    assert!(!target.exists());
+                }
+            } else {
+                let listed = note(workspace.path(), Some("list"));
+                assert!(!listed.is_error, "{:?}", listed.message);
+                let added = note(workspace.path(), Some("add canonical note"));
+                assert!(!added.is_error, "{:?}", added.message);
                 assert!(!target.exists());
             }
             if directory == ".codewhale" {
@@ -567,7 +583,7 @@ mod tests {
         let outside = TempDir::new().unwrap();
         let rc = outside.path().join("zshrc");
         std::fs::write(&rc, "export PATH=keep\n").unwrap();
-        std::fs::create_dir_all(tmpdir.path().join(".deepseek")).unwrap();
+        std::fs::create_dir_all(tmpdir.path().join(".codewhale")).unwrap();
         std::os::unix::fs::symlink(&rc, notes_path(&tmpdir)).unwrap();
         for command in ["clear", "remove 1", "edit 1 x", "list", "hello"] {
             let result = note(tmpdir.path(), Some(command));
@@ -576,9 +592,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&rc).unwrap(), "export PATH=keep\n");
 
         let linked = TempDir::new().unwrap();
-        std::os::unix::fs::symlink(outside.path(), linked.path().join(".deepseek")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), linked.path().join(".codewhale")).unwrap();
         assert!(note(linked.path(), Some("clear")).is_error);
         assert!(!outside.path().join("notes.md").exists());
+
+        let legacy_linked = TempDir::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), legacy_linked.path().join(".deepseek")).unwrap();
+        let added = note(legacy_linked.path(), Some("add canonical note"));
+        assert!(!added.is_error, "{:?}", added.message);
+        assert!(!outside.path().join("notes.md").exists());
+        assert!(
+            legacy_linked
+                .path()
+                .join(".codewhale")
+                .join("notes.md")
+                .is_file()
+        );
     }
 
     #[test]
@@ -598,8 +627,23 @@ mod tests {
         let workspace = fake_workspace(&tmpdir);
 
         let path = message(note(&workspace.path, Some("path")));
-        assert!(path.contains(".deepseek"));
+        assert!(path.contains(".codewhale"));
         assert!(path.contains("notes.md"));
+        assert!(!path.contains(".deepseek"));
+    }
+
+    #[test]
+    fn test_note_migrates_legacy_notes_file() {
+        let tmpdir = TempDir::new().unwrap();
+        let legacy_dir = tmpdir.path().join(".deepseek");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("notes.md"), "---\nlegacy note").unwrap();
+        let workspace = fake_workspace(&tmpdir);
+
+        let listed = message(note(&workspace.path, Some("list")));
+        assert!(listed.contains("legacy note"), "{listed}");
+        assert!(notes_path(&tmpdir).is_file());
+        assert!(legacy_dir.join("notes.md").is_file());
     }
 
     #[test]
