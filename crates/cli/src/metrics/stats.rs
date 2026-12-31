@@ -2917,8 +2917,13 @@ mod tests {
                 .expect("probe session")
         );
         let session_bytes = probe.retained_bytes;
+        let mut transcript = Transcript::default();
+        let signature = transcript
+            .call("exec_a_1", &json!({"name":"read_file","input":{}}))
+            .expect("read_file signature");
         let one_tool_bytes = Collector::retained_size(&ToolObservation {
             name: "read_file".to_string(),
+            call_signature: signature,
             ..Default::default()
         })
         .expect("tool size");
