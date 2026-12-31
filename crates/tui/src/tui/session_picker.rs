@@ -81,6 +81,8 @@ pub struct SessionPickerView {
     /// The store could not be listed. Shown instead of "no saved sessions",
     /// which would claim an empty store nobody observed.
     load_error: Option<String>,
+    order: Vec<usize>,
+    page_start: usize,
     filtered: Vec<SessionMetadata>,
     selected: usize,
     list_scroll: Cell<usize>,
@@ -237,6 +239,8 @@ impl SessionPickerView {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: Vec::new(),
+            page_start: 0,
             filtered: Vec::new(),
             selected: 0,
             list_scroll: Cell::new(0),
@@ -330,18 +334,20 @@ impl SessionPickerView {
 
     /// Move the selection onto `session_id` if it is in the filtered list.
     fn select_session_id(&mut self, session_id: &str) -> bool {
-        let Some(index) = self.filtered.iter().position(|s| s.id == session_id) else {
+        let Some(index) = self
+            .order
+            .iter()
+            .position(|&i| self.sessions[i].id == session_id)
+        else {
             return false;
         };
-        self.selected = index;
-        self.ensure_selected_visible();
-        self.refresh_preview();
+        self.move_to(index);
         true
     }
 
     /// The query this picker's current view represents.
     ///
-    /// Built here and handed to [`codewhale_engine::session_projection::select_sessions`]
+    /// Built here and handed to [`codewhale_engine::session_projection::ordered_session_indices`]
     /// so the picker's list is literally the same selection the rail and
     /// `/v1/sessions` compute — filter, workspace scope, fuzzy search, sort,
     /// and tie-breaks included. The picker used to own private copies of all
@@ -443,7 +449,7 @@ impl SessionPickerView {
         let branches = &mut self.workspace_branches;
         let normalized = search.trim().to_lowercase();
         let tokens: Vec<_> = normalized.split_whitespace().collect();
-        self.filtered = codewhale_engine::session_projection::select_sessions_where(
+        self.order = codewhale_engine::session_projection::ordered_session_indices(
             &self.sessions,
             &query,
             |session| {
@@ -458,18 +464,28 @@ impl SessionPickerView {
                 }
                 session_matches_multitoken_query(&tokens, session, branches)
             },
-        )
-        .into_iter()
-        .cloned()
-        .collect();
+        );
+        let index = keep
+            .and_then(|id| self.order.iter().position(|&i| self.sessions[i].id == id))
+            .unwrap_or_default();
+        self.filtered.clear();
+        self.move_to(index);
+    }
 
-        if let Some(index) = keep.and_then(|id| self.filtered.iter().position(|row| row.id == id)) {
-            self.selected = index;
-        } else if self.selected >= self.filtered.len() {
-            self.selected = 0;
+    fn move_to(&mut self, index: usize) {
+        let start = index / MAX_PROJECTED_SESSIONS * MAX_PROJECTED_SESSIONS;
+        if self.filtered.is_empty() || start != self.page_start {
+            self.page_start = start;
+            self.filtered = self.order[start..]
+                .iter()
+                .take(MAX_PROJECTED_SESSIONS)
+                .map(|&i| self.sessions[i].clone())
+                .collect();
+            self.last_row_hitboxes.get_mut().clear();
+            self.list_scroll.set(0);
         }
+        self.selected = index - start;
         self.ensure_selected_visible();
-
         self.refresh_preview();
     }
 
@@ -482,14 +498,15 @@ impl SessionPickerView {
             return false;
         }
         let page = self.list_visible_rows.get().max(1);
-        let Some(next) =
-            codewhale_tui_kit::list_nav::apply(self.selected, self.filtered.len(), page, motion)
-        else {
+        let Some(next) = codewhale_tui_kit::list_nav::apply(
+            self.page_start + self.selected,
+            self.order.len(),
+            page,
+            motion,
+        ) else {
             return false;
         };
-        self.selected = next;
-        self.ensure_selected_visible();
-        self.refresh_preview();
+        self.move_to(next);
         true
     }
 
@@ -612,12 +629,12 @@ impl SessionPickerView {
     fn enter_search(&mut self) {
         self.search_mode = true;
         self.search_input.clear();
+        self.apply_sort_and_filter();
         self.status = Some(tr(self.locale, MessageId::SessionsSearchPrompt).into_owned());
     }
 
     fn exit_search(&mut self) {
         self.search_mode = false;
-        self.apply_sort_and_filter();
         self.status = None;
     }
 
@@ -960,9 +977,7 @@ impl SessionPickerView {
             && !self.recovery_sessions.contains(&session_id)
         {
             self.sessions.retain(|session| session.id != session_id);
-            self.filtered.retain(|session| session.id != session_id);
-            self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
-            self.refresh_preview();
+            self.apply_sort_and_filter();
             return;
         }
         if self
@@ -1254,16 +1269,23 @@ impl ModalView for SessionPickerView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let mut count_meta = if self.filtered.len() == self.sessions.len() {
-            format!("{} · {}", self.filtered.len(), self.sort_label())
+        let mut count_meta = if self.order.len() == self.sessions.len() {
+            format!("{} · {}", self.order.len(), self.sort_label())
         } else {
             format!(
                 "{}/{} · {}",
-                self.filtered.len(),
+                self.order.len(),
                 self.sessions.len(),
                 self.sort_label()
             )
         };
+        if self.order.len() > MAX_PROJECTED_SESSIONS {
+            count_meta = format!(
+                "{}–{} · {count_meta}",
+                self.page_start + 1,
+                self.page_start + self.filtered.len()
+            );
+        }
         if self.recovery_only {
             count_meta.push_str(&format!(" · {}", recovery_badge()));
         }
@@ -2256,6 +2278,8 @@ mod tests {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: (0..sessions.len()).collect(),
+            page_start: 0,
             filtered: sessions,
             selected: 0,
             list_scroll: Cell::new(0),
@@ -2285,6 +2309,52 @@ mod tests {
         };
         view.apply_sort_and_filter();
         view
+    }
+
+    #[test]
+    fn session_pages_cross_boundaries_in_both_directions_and_reset_on_filter() {
+        use codewhale_tui_kit::list_nav::Motion;
+        let prototype = test_session(1, "Matched title");
+        let sessions: Vec<_> = (0..501)
+            .rev()
+            .map(|i| SessionMetadata {
+                id: format!("session-{i:03}"),
+                ..prototype.clone()
+            })
+            .collect();
+        let mut view = picker_with(sessions, None);
+        for mode in [
+            SessionSortMode::Recent,
+            SessionSortMode::Name,
+            SessionSortMode::Size,
+        ] {
+            view.sort_mode = mode;
+            view.set_search_for_test("Matched");
+            assert_eq!(view.filtered.len(), MAX_PROJECTED_SESSIONS);
+            for i in 0..501 {
+                assert_eq!(
+                    view.selected_session().unwrap().id,
+                    format!("session-{i:03}")
+                );
+                assert!(view.apply_motion(Motion::Next));
+            }
+            assert_eq!(view.selected_session().unwrap().id, "session-000");
+            assert!(view.apply_motion(Motion::Prev));
+            assert_eq!(view.page_start, 500);
+            assert_eq!(view.selected_session().unwrap().id, "session-500");
+            assert!(view.apply_motion(Motion::Prev));
+            assert_eq!(view.selected_session().unwrap().id, "session-499");
+            assert!(view.apply_motion(Motion::PageNext));
+            assert_eq!(view.selected_session().unwrap().id, "session-500");
+            view.set_search_for_test("session-500");
+            assert_eq!(view.page_start, 0);
+            assert_eq!(view.filtered.len(), 1);
+            view.set_search_for_test("");
+            assert!(view.select_session_id("session-500"));
+            assert_eq!(view.page_start, 500);
+            view.toggle_all_workspaces();
+            assert_eq!(view.page_start, 0);
+        }
     }
 
     /// Deleting the session open in this window would leave it unable to
@@ -3476,6 +3546,8 @@ mod tests {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: (0..sessions.len()).collect(),
+            page_start: 0,
             filtered: sessions,
             selected: 0,
             list_scroll: Cell::new(0),

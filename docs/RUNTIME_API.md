@@ -1369,7 +1369,16 @@ as quoted third-party text inside a directional isolate (such as `<bdi>`) beside
 
 **Sessions** (durable session manager)
 - `GET /v1/sessions?limit=50&search=<fuzzy>&include_archived=false&archived_only=false&include_non_interactive=false&workspace=<path>&sort=recent|name|size`
-- `GET /v1/sessions/summary?…` (same query params; projected row shape)
+- `GET /v1/sessions/summary?…` (same query parameters, projected row shape)
+
+  Both listings default to 50 rows and return up to 500 per page. When
+  `X-Codewhale-Has-More` is `true`, pass `X-Codewhale-Next-Cursor` as the
+  next request’s `cursor` parameter. Keep the same filters and sort order.
+  Start without a cursor after changing them. If the last row was removed
+  or its sort key changed, the server returns HTTP 400 so you can restart.
+  The metadata response remains an object containing `sessions`, and the
+  summary response remains an array.
+
 - `GET /v1/sessions/{id}` (add `?peek=true&entries=12` for a bounded, redacted
   read-only peek instead of the full transcript). The full response carries
   `turn_outcomes` when a turn ended `Failed`: `{ status, error, ended_at,
