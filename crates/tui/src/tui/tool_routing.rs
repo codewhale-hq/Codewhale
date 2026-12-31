@@ -625,6 +625,13 @@ fn store_tool_detail_output(
     }
 }
 
+fn release_completed_tool_output(app: &mut App, cell_index: usize) {
+    if cell_index < app.history.len().saturating_sub(App::COMMAND_OUTPUT_WINDOW) {
+        app.release_command_output(cell_index);
+    }
+    release_oldest_tool_detail_outputs(app);
+}
+
 /// Hold the retained-output total under [`TOOL_DETAIL_TOTAL_BUDGET_BYTES`] by
 /// dropping the oldest cells' outputs. The records themselves stay, so the
 /// inspector still lists the call and its input.
@@ -1013,7 +1020,7 @@ pub(super) fn handle_tool_call_complete(
         }
         refresh_active_tool_completion_timestamp(app, cell_index);
         if cell_index < app.history.len() {
-            release_oldest_tool_detail_outputs(app);
+            release_completed_tool_output(app, cell_index);
         }
         return;
     }
@@ -1280,10 +1287,7 @@ pub(super) fn handle_tool_call_complete(
         }
         refresh_active_tool_completion_timestamp(app, cell_index);
     } else {
-        if cell_index < app.history.len().saturating_sub(App::COMMAND_OUTPUT_WINDOW) {
-            app.release_command_output(cell_index);
-        }
-        release_oldest_tool_detail_outputs(app);
+        release_completed_tool_output(app, cell_index);
     }
 
     if refreshes_workspace_context_on_completion(&semantic_name) && status != ToolStatus::Running {

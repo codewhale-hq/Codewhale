@@ -49,6 +49,7 @@ impl App {
             return;
         }
         match tool {
+            ToolCell::Exploring(_) => {}
             ToolCell::Exec(exec) if exec.waiting.is_none() => {
                 if let Some(output) = exec.output.take().or(exec.live_output.take()) {
                     exec.output_summary.get_or_insert_with(|| brief(&output));
