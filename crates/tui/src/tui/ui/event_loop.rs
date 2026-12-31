@@ -1325,10 +1325,10 @@ pub async fn run_tui(
         let _ = open_setup_checkpoint_if_due(&mut app, config, options.skip_onboarding);
     }
 
-    // Load existing session if resuming.
     if let Some(ref session_id) = options.resume_session_id
         && let Ok(manager) = SessionManager::default_location()
     {
+        let manager = manager.for_resume();
         let load_result = manager.attach_session(session_id);
         codewhale_runtime::startup_trace::mark("resume_attached");
         match load_result {

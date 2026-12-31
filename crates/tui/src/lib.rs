@@ -7088,11 +7088,9 @@ async fn prepare_mounted_session(
         mutate_thread_history_in_runtime, recover_thread_history_operation_in_runtime,
         session_goal_digest,
     };
-    use codewhale_engine::runtime_threads::manager::history::{
-        history_owner_work, saved_document_digest,
-    };
-    use codewhale_engine::runtime_threads::{
-        manager::RuntimeThreadManager, manager::RuntimeThreadManagerConfig,
+    use codewhale_engine::runtime_threads::manager::{
+        RuntimeThreadManager, RuntimeThreadManagerConfig,
+        history::{history_owner_work, saved_document_digest},
     };
     use codewhale_protocol::{
         CanonicalHistoryOptions, CanonicalHistorySource, CanonicalThreadMutation,
@@ -7113,11 +7111,13 @@ async fn prepare_mounted_session(
     startup_trace::mark("resume_lookup_start");
     let (saved, source_digest, source_goal_digest) = history_owner_work(move || {
         let manager = SessionManager::new(read_dir)?;
+        let manager = match intent {
+            MountedHistoryIntent::Resume => manager.for_resume(),
+            MountedHistoryIntent::Fork => manager,
+        };
         let id = if selector == "latest" {
-            manager
-                .get_latest_session_for_workspace(&selection_workspace)?
-                .ok_or_else(|| anyhow!("No saved sessions found for this workspace"))?
-                .id
+            manager.get_latest_session_for_workspace(&selection_workspace)?
+                .ok_or_else(|| anyhow!("No saved sessions found for this workspace"))?.id
         } else {
             manager.resolve_recoverable_session_id_prefix(&selector)?
         };

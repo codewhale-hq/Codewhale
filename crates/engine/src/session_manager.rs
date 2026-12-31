@@ -2796,6 +2796,7 @@ pub struct SessionManager {
     /// retention. Without this, a backlog past the cap would nest one
     /// cleanup per archived transcript instead of draining in one pass.
     retention_in_progress: AtomicBool,
+    defer_automatic_retention: bool,
 }
 
 /// One interactive editor owns a session's unsent text until its last queued
@@ -3049,7 +3050,14 @@ impl SessionManager {
         Ok(Self {
             sessions_dir,
             retention_in_progress: AtomicBool::new(false),
+            defer_automatic_retention: false,
         })
+    }
+
+    #[must_use]
+    pub fn for_resume(mut self) -> Self {
+        self.defer_automatic_retention = true;
+        self
     }
 
     pub fn open_read_only(sessions_dir: PathBuf) -> io::Result<Option<Self>> {
@@ -3058,6 +3066,7 @@ impl SessionManager {
             Ok(metadata) if metadata.is_dir() => Ok(Some(Self {
                 sessions_dir,
                 retention_in_progress: AtomicBool::new(false),
+                defer_automatic_retention: false,
             })),
             Ok(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -7952,6 +7961,9 @@ impl SessionManager {
         keep: Option<&str>,
         exec_mode: Option<bool>,
     ) -> std::io::Result<()> {
+        if self.defer_automatic_retention && exec_mode.is_some() {
+            return Ok(());
+        }
         // Archiving saves the record, and every save runs retention again.
         // Drain a backlog in one pass here instead of nesting one cleanup per
         // archived transcript.
