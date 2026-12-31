@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use codewhale_dependencies::Git;
-use codewhale_util::git_metadata::{GitHead, GitReadError, is_git_metadata_name, read_head};
+use codewhale_util::git_metadata::{
+    GitHead, GitReadError, is_git_metadata_name, read_head, read_status,
+};
 
 use super::{ApiError, RuntimeApiState, map_thread_err};
 
@@ -297,6 +299,36 @@ pub(super) fn collect_workspace_status(workspace: &FsPath) -> WorkspaceStatusRes
         workspace_trusted: codewhale_runtime::config::is_workspace_trusted(workspace),
     };
 
+    match read_status(workspace, std::time::Duration::from_secs(60)) {
+        Ok(native) => {
+            status.git_repo = true;
+            (status.branch, status.head) = branch_and_head(&native.head);
+            status.dirty = !native.entries.is_empty();
+            for entry in native.entries {
+                if entry.code == *b"??" {
+                    status.untracked += 1;
+                    continue;
+                }
+                if entry.code[0] != b' ' {
+                    status.staged += 1
+                }
+                if entry.code[1] != b' ' {
+                    status.unstaged += 1
+                }
+            }
+            if let Some((_, ahead, behind)) = native.tracking {
+                status.ahead = Some(ahead as u32);
+                status.behind = Some(behind as u32);
+            }
+            return status;
+        }
+        Err(GitReadError::Unsupported(_)) => {}
+        Err(GitReadError::NotRepository) => return status,
+        Err(_) => {
+            status.status_unavailable = true;
+            return status;
+        }
+    }
     let Some(head) = read_workspace_head(workspace) else {
         return status;
     };
@@ -344,6 +376,18 @@ pub(super) fn collect_workspace_status(workspace: &FsPath) -> WorkspaceStatusRes
 }
 
 pub(super) fn collect_workspace_git_metadata(workspace: &FsPath) -> WorkspaceGitMetadata {
+    match read_status(workspace, std::time::Duration::from_secs(60)) {
+        Ok(native) => {
+            let (branch, head) = branch_and_head(&native.head);
+            return WorkspaceGitMetadata {
+                branch,
+                head,
+                dirty: !native.entries.is_empty(),
+            };
+        }
+        Err(GitReadError::Unsupported(_)) => {}
+        Err(_) => return WorkspaceGitMetadata::default(),
+    }
     match read_workspace_head(workspace) {
         Some(head) => workspace_git_metadata(workspace, &head),
         None => WorkspaceGitMetadata::default(),

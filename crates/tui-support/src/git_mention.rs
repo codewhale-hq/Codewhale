@@ -8,11 +8,11 @@
 //!
 //! Two deliberate boundaries:
 //!
-//! * **Read-only and bounded.** Only `git status` and `git diff` run, always
+//! * **Read-only and bounded.** Status and diff use gix or the Git compatibility path,
 //!   with an explicit byte budget and time limit. A repository with a huge
 //!   working-tree diff truncates with a visible marker rather than flooding
 //!   the turn, and a wedged git reports a timeout instead of hanging it.
-//! * **Honest when unavailable.** No git binary, or a directory that is not a
+//! * **Honest when unavailable.** A failed read or a directory that is not a
 //!   repository, produces an explicit `<git-unavailable>` block. A mention
 //!   never silently contributes nothing.
 
@@ -161,23 +161,51 @@ impl GitMentionCache {
 /// the turn records why the mention contributed nothing.
 #[must_use]
 pub fn resolve_git_mention(kind: GitMentionKind, cwd: &Path) -> GitMentionPayload {
-    if !Git::available() {
-        return GitMentionPayload::unavailable(kind, "git not found on PATH");
-    }
-    match git_output(&["rev-parse", "--is-inside-work-tree"], cwd) {
-        Ok(out) if out.trim() == "true" => {}
-        Ok(_) | Err(GIT_COMMAND_FAILED) => {
-            return GitMentionPayload::unavailable(kind, "not a git repository");
+    use codewhale_util::git_metadata::{self, GitReadError};
+    let native = match kind {
+        GitMentionKind::Status => {
+            git_metadata::read_status(cwd, GIT_MENTION_TIMEOUT).and_then(|status| {
+                if status.workspace != status.root
+                    || status.entries.iter().any(|e| {
+                        e.path.contains(' ') || e.source.as_deref().is_some_and(|p| p.contains(' '))
+                    })
+                {
+                    return Err(GitReadError::Unsupported(
+                        "relative or quoted status".into(),
+                    ));
+                }
+                Ok(status.porcelain(true))
+            })
         }
-        Err(reason) => return GitMentionPayload::unavailable(kind, reason),
-    }
+        GitMentionKind::Diff => {
+            git_metadata::read_diff(cwd, git_metadata::DiffScope::Head, GIT_MENTION_TIMEOUT)
+        }
+    };
+    let raw = match native {
+        Ok(text) => Ok(text),
+        Err(GitReadError::NotRepository) => Err("not a git repository"),
+        Err(GitReadError::Cancelled) => Err(GIT_COMMAND_TIMED_OUT),
+        Err(GitReadError::Corrupt(_)) => Err(GIT_COMMAND_FAILED),
+        Err(GitReadError::Unsupported(_)) => {
+            if !Git::available() {
+                return GitMentionPayload::unavailable(kind, "git not found on PATH");
+            }
+            match git_output(&["rev-parse", "--is-inside-work-tree"], cwd) {
+                Ok(out) if out.trim() == "true" => {}
+                Ok(_) | Err(GIT_COMMAND_FAILED) => {
+                    return GitMentionPayload::unavailable(kind, "not a git repository");
+                }
+                Err(reason) => return GitMentionPayload::unavailable(kind, reason),
+            }
 
-    let raw = match kind {
-        GitMentionKind::Status => git_status_payload(cwd),
-        GitMentionKind::Diff => git_output(
-            &[&["diff"][..], &Git::REVIEW_DIFF_ARGS[..], &["HEAD"][..]].concat(),
-            cwd,
-        ),
+            match kind {
+                GitMentionKind::Status => git_status_payload(cwd),
+                GitMentionKind::Diff => git_output(
+                    &[&["diff"][..], &Git::REVIEW_DIFF_ARGS[..], &["HEAD"][..]].concat(),
+                    cwd,
+                ),
+            }
+        }
     };
     let raw = match raw {
         Ok(raw) => raw,

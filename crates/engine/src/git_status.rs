@@ -3,20 +3,8 @@
 //! Cached and non-blocking: probes run off the render path on a background
 //! thread and the renderer only ever reads [`cached_status`].
 //!
-//! A probe shells out to the real `git` binary. One
-//! `status --porcelain=v2 --branch -z` carries the branch, its upstream,
-//! ahead/behind and every changed path, replacing the separate
-//! `symbolic-ref`, `rev-list` and `status --porcelain` calls it used to make
-//! (#6565). Around it: `rev-parse --show-toplevel`, one
-//! `rev-parse --git-dir --git-common-dir` (repository name and linked
-//! worktree), `log -5` for recent commits, and `remote get-url origin` by way
-//! of [`observed_git_repo`]. Output without a porcelain v2 branch header, or a
-//! git that rejects the porcelain v2 option, falls back to the old three
-//! calls; any other failed `git status` is reported instead of starting that
-//! fallback. Each read runs under a timeout, so a wedged git fails its probe
-//! instead of holding the caller. All of these run with
-//! `GIT_OPTIONAL_LOCKS=0` so a read never contends for `.git/index.lock` in
-//! the user's repository.
+//! Repository identity, origin, branch, tracking and status use bounded gix
+//! reads. Unsupported layouts retain the Git compatibility path.
 //!
 //! The worktree list is read in process through `gix`
 //! ([`codewhale_util::git_metadata::read_worktrees`]): it starts no `git`
@@ -24,16 +12,11 @@
 //! trusted only through `safe.directory`, it falls back to
 //! `git worktree list --porcelain`.
 //!
-//! The same status call and parser back the composer's "branch | status"
-//! badge ([`context_line`]) and the engine's per-turn git line
-//! ([`probe_workspace_status`]), so the chrome, the Git view and the model
-//! read one parser instead of three.
-//!
 //! This module owns capability and state outside the renderer so
 //! `widgets/mod.rs` / `ui.rs` stay projection-only.
 
 use codewhale_dependencies::{ExternalTool, Git, run_bounded_git_with_timeout};
-use codewhale_util::git_metadata::GitReadError;
+use codewhale_util::git_metadata::{self, GitReadError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -278,8 +261,7 @@ pub(crate) fn parse_porcelain_v1(raw: &str) -> (ChangeCounts, Vec<ChangedPath>, 
     (counts, paths, path_count)
 }
 
-/// Branch, upstream and changes for `workspace` from one git call (two on a
-/// git without porcelain v2). Errors outside a repository or when status fails.
+/// Branch, upstream and changes for `workspace`. Errors outside a repository or when status fails.
 /// Concurrent calls for the same repository and working directory share the
 /// single in-flight probe.
 ///
@@ -302,6 +284,38 @@ fn probe_workspace_status_fresh(workspace: &Path) -> Result<PorcelainStatus, Str
 }
 
 fn probe_workspace_status_inner(workspace: &Path) -> Result<PorcelainStatus, String> {
+    match git_metadata::read_status(workspace, GIT_READ_TIMEOUT) {
+        Ok(native) => {
+            let mut status = PorcelainStatus {
+                head: native.head.branch,
+                oid: native.head.id,
+                changed_path_count: native.entries.len(),
+                ..Default::default()
+            };
+            if let Some((name, ahead, behind)) = native.tracking {
+                status.upstream = Some(name);
+                status.ahead = ahead as u32;
+                status.behind = behind as u32;
+            }
+            for entry in native.entries {
+                let [x, y] = entry.code;
+                status.changes.record(
+                    x as char,
+                    y as char,
+                    x == b'U' || y == b'U' || matches!(&entry.code, b"AA" | b"DD"),
+                );
+                if status.changed_paths.len() < MAX_CHANGED_PATHS {
+                    status.changed_paths.push(ChangedPath {
+                        code: format!("{}{}", x as char, y as char),
+                        path: entry.path,
+                    });
+                }
+            }
+            return Ok(status);
+        }
+        Err(GitReadError::Unsupported(_)) => {}
+        Err(error) => return Err(error.to_string()),
+    }
     match git_output_with_locale(
         workspace,
         &[
@@ -408,6 +422,48 @@ pub fn context_line(snap: &GitStatusSnapshot) -> Option<String> {
     Some(format!("{branch} | {}", snap.changes.summary()))
 }
 
+fn relative_time(seconds: i64) -> String {
+    fn unit(count: i64, name: &str) -> String {
+        format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+    }
+    let now = chrono::Utc::now().timestamp();
+    if seconds > now {
+        return "in the future".into();
+    }
+    let mut age = now.saturating_sub(seconds);
+    for (limit, divisor, name) in [
+        (90, 60, "second"),
+        (90, 60, "minute"),
+        (36, 24, "hour"),
+        (14, 7, "day"),
+    ] {
+        if age < limit {
+            return format!("{} ago", unit(age, name));
+        }
+        if name == "day" {
+            break;
+        }
+        age = (age + divisor / 2) / divisor;
+    }
+    if age < 70 {
+        return format!("{} ago", unit((age + 3) / 7, "week"));
+    }
+    if age < 365 {
+        return format!("{} ago", unit((age + 15) / 30, "month"));
+    }
+    if age < 1825 {
+        let months = (age * 12 + 182) / 365;
+        if months % 12 != 0 {
+            return format!(
+                "{}, {} ago",
+                unit(months / 12, "year"),
+                unit(months % 12, "month")
+            );
+        }
+    }
+    format!("{} ago", unit((age + 183) / 365, "year"))
+}
+
 fn parse_recent_commits(raw: &str) -> Vec<RecentCommit> {
     raw.lines()
         .filter_map(|line| {
@@ -432,8 +488,7 @@ pub struct WorktreeEntry {
 
 const CACHE_TTL: Duration = Duration::from_secs(2);
 
-/// Probe cadence while the session is in use. One probe is about a dozen
-/// `git` processes, none of them counted in the TUI's own CPU time.
+/// Probe cadence while the session is in use.
 pub const ACTIVE_PROBE_INTERVAL: Duration = CACHE_TTL;
 
 /// How long a session must see no input and no engine event before the probe
@@ -809,27 +864,41 @@ fn probe_status_inner(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot
     // spawns a doomed `git` process on every tick forever. `find_git_root`
     // walks parents and understands the `gitdir:` pointer file, so linked
     // worktrees and submodules are still recognised — a bare `.git`
-    // directory test would not be (#5617). The `rev-parse` below still runs
-    // for the cases this cannot see, such as bare repositories.
+    // directory test would not be (#5617).
     if crate::project_context::find_git_root(workspace).is_none() {
         snap.error = Some("not a git repository".into());
         return snap;
     }
 
-    // Resolve git root.
-    let root = match git_output(workspace, &["rev-parse", "--show-toplevel"]) {
-        Ok(root) => PathBuf::from(root.trim()),
-        Err(error) => {
-            snap.error = Some(if error.contains("not a git repository") {
-                "not a git repository".into()
-            } else {
-                format!("git unavailable: {}", error.trim())
-            });
-            return snap;
-        }
-    };
+    let (root, repository_name, is_linked_worktree, remote_slug) =
+        match git_metadata::repository_info(workspace, GIT_READ_TIMEOUT) {
+            Ok(info) => {
+                let name = repository_name_from_common_dir(&info.root, &info.common_dir);
+                (
+                    info.root,
+                    name,
+                    info.linked,
+                    info.origin.as_deref().and_then(normalize_observed_git_repo),
+                )
+            }
+            Err(GitReadError::Unsupported(_)) => {
+                let root = match git_output(workspace, &["rev-parse", "--show-toplevel"]) {
+                    Ok(root) => PathBuf::from(root.trim()),
+                    Err(error) => {
+                        snap.error = Some(error);
+                        return snap;
+                    }
+                };
+                let (name, linked) = repository_identity(&root);
+                let origin = cli_origin(&root);
+                (root, name, linked, origin)
+            }
+            Err(error) => {
+                snap.error = Some(error.to_string());
+                return snap;
+            }
+        };
     snap.root = Some(root.clone());
-    let (repository_name, is_linked_worktree) = repository_identity(&root);
     snap.repository_name = repository_name;
     snap.is_linked_worktree = is_linked_worktree;
 
@@ -849,10 +918,26 @@ fn probe_status_inner(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot
 
     // The forge slug (`owner/name`). Rides this cached probe so the topbar
     // never shells out per frame.
-    snap.remote_slug = observed_git_repo(&root);
+    snap.remote_slug = remote_slug;
 
-    if let Ok(log) = git_output(&root, &["log", RECENT_COMMITS, "--format=%h%x1f%s%x1f%cr"]) {
-        snap.recent_commits = parse_recent_commits(&log);
+    match git_metadata::recent_commits(&root, GIT_READ_TIMEOUT) {
+        Ok(commits) => {
+            snap.recent_commits = commits
+                .into_iter()
+                .map(|commit| RecentCommit {
+                    hash: commit.hash,
+                    subject: commit.subject,
+                    when: relative_time(commit.seconds),
+                })
+                .collect()
+        }
+        Err(GitReadError::Unsupported(_)) => {
+            if let Ok(log) = git_output(&root, &["log", RECENT_COMMITS, "--format=%h%x1f%s%x1f%cr"])
+            {
+                snap.recent_commits = parse_recent_commits(&log);
+            }
+        }
+        Err(error) => tracing::warn!(%error, "recent commits unavailable"),
     }
 
     snap.worktrees = read_worktrees(&root);
@@ -888,8 +973,7 @@ fn can_probe_status_only(prev: &GitStatusSnapshot, workspace: &Path) -> bool {
         && prev.root.is_some()
 }
 
-/// The back-off probe: one `git status` (two processes) instead of the dozen
-/// the full probe starts, spliced into `prev`. Branch, dirty state and
+/// The back-off probe refreshes status in `prev`. Branch, dirty state and
 /// ahead/behind still follow whatever happens in another terminal; the
 /// commit list and worktree list wait for the next full probe (#6728).
 ///
@@ -1193,6 +1277,14 @@ pub fn normalize_observed_git_repo(input: &str) -> Option<String> {
 }
 
 pub fn observed_git_repo(workspace: &Path) -> Option<String> {
+    match git_metadata::repository_info(workspace, GIT_READ_TIMEOUT) {
+        Ok(info) => info.origin.as_deref().and_then(normalize_observed_git_repo),
+        Err(GitReadError::Unsupported(_)) => cli_origin(workspace),
+        Err(_) => None,
+    }
+}
+
+fn cli_origin(workspace: &Path) -> Option<String> {
     let mut command = Git::review_base(workspace).ok()?;
     command.args(["remote", "get-url", "origin"]);
     let output = run_bounded_git_with_timeout(&mut command, "remote", GIT_READ_TIMEOUT).ok()?;
@@ -1284,7 +1376,7 @@ mod tests {
         ));
     }
 
-    /// The back-off probe runs one `git status` and leaves everything else
+    /// The back-off probe reads status once and leaves everything else
     /// the full probe learned in place.
     #[test]
     fn a_status_only_refresh_keeps_identity_commits_and_worktrees() {
@@ -2175,7 +2267,7 @@ locked
     }
 
     /// One probe of a real repository: branch, changes, commits, and the
-    /// badge string, through the single porcelain v2 status call.
+    /// badge string, through the shared status reader.
     #[test]
     fn a_probe_of_a_real_repository_fills_the_git_view() {
         let dir = tempfile::tempdir().expect("tempdir");
