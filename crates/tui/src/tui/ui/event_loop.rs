@@ -2864,6 +2864,7 @@ pub(crate) async fn run_event_loop(
         // mailbox events in one drain otherwise each take the manager write
         // lock and trigger a full O(N) list reconcile.
         let mut subagent_list_refresh_requested = false;
+        let mut subagent_list_received = false;
         let mut queued_to_send: Option<QueuedMessage> = None;
         let mut respawn_after_provider_rollback: Option<String> = None;
         let mut fallback_after_engine_error: Option<ProviderFallbackRollback> = None;
@@ -4960,16 +4961,7 @@ pub(crate) async fn run_event_loop(
                         app.subagent_cache = sorted;
                         apply_coordination_detail_projection(app, coordination);
                         reconcile_subagent_activity_state(app);
-                        let view_agents = subagent_view_agents(app, &app.subagent_cache);
-                        if app.view_stack.update_subagents(&view_agents) {
-                            app.show_event_notice(
-                                current_session_fleet_workers_status(
-                                    app.ui_locale,
-                                    view_agents.len(),
-                                ),
-                                StatusToastLevel::Info,
-                            );
-                        }
+                        subagent_list_received = true;
                         // Individual spawn/complete events already log to history;
                         // full list available via /agents command.
                     }
@@ -5644,9 +5636,18 @@ pub(crate) async fn run_event_loop(
             // ListSubAgents can wait behind the parent's active turn. The
             // open register must also reflect the already-received, session-
             // scoped lifecycle events, using the same projection as opening it.
-            if app.view_stack.contains_kind(ModalKind::SubAgents) {
+            if app.view_stack.contains_kind(ModalKind::SubAgents)
+                || (subagent_list_received
+                    && (app.view_stack.contains_kind(ModalKind::AgentBoard)
+                        || app.view_stack.contains_kind(ModalKind::AgentView)))
+            {
                 let agents = subagent_view_agents(app, &app.subagent_cache);
-                app.view_stack.update_subagents(&agents);
+                if app.view_stack.update_subagents(&agents) && subagent_list_received {
+                    app.show_event_notice(
+                        current_session_fleet_workers_status(app.ui_locale, agents.len()),
+                        StatusToastLevel::Info,
+                    );
+                }
             }
             app.needs_redraw = true;
         }
