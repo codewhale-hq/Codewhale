@@ -4,14 +4,18 @@ use crate::tui::views::setup_window::{
     SetupHits, SetupRow, SetupSearch, SetupText, SetupWindow, Tone,
 };
 use crate::tui::views::{ActionHint, ModalKind, ModalView, ViewAction, ViewEvent};
+use codewhale_config::route::{RouteRequest, RouteResolver};
+use codewhale_engine::client::ProviderNativeSearchClient;
 use codewhale_engine::core::engine::EngineHandle;
 use codewhale_engine::core::ops::Op;
 use codewhale_localization::{Locale, MessageId, tr};
+use codewhale_net::network_policy::{Decision, NetworkPolicy};
 use codewhale_runtime::config::{
     Config, SEARCH_PROVIDER_ANY, SearchProvider, SearchProviderSource, SearchSetupEntry,
     SearchThirdParty,
 };
 use codewhale_runtime::config_persistence as persistence;
+use codewhale_runtime::features::Feature;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -66,12 +70,17 @@ pub(crate) struct SearchPicker {
     checking: Option<oneshot::Receiver<Result<usize, String>>>,
     result: Option<(Tone, String)>,
     native_first: bool,
+    automatic: SearchProvider,
+    third_party: SearchThirdParty,
+    restricted: bool,
+    web_enabled: bool,
 }
 
 pub(super) fn label(locale: Locale, access: &str) -> String {
     tr(
         locale,
         match access {
+            "model" => MessageId::ConfigSectionModel,
             "keyed" => MessageId::SearchProviderKeyed,
             "self-hosted" => MessageId::SearchProviderHosted,
             _ => MessageId::SearchProviderKeyless,
@@ -80,23 +89,83 @@ pub(super) fn label(locale: Locale, access: &str) -> String {
     .into_owned()
 }
 
+fn model_search(app: &App, config: &Config) -> Option<&'static str> {
+    if app.offline_mode
+        || app.onboarding_needs_api_key
+        || app.cloud_thread.is_some()
+        || app.external_agent.is_some()
+        || !config.features().enabled(Feature::WebSearch)
+    {
+        return None;
+    }
+    let (provider, model, endpoint) = if let Some(turn) = &app.active_turn {
+        let route = turn.route.as_ref()?;
+        let receipt = route.receipt.as_ref()?;
+        (
+            receipt.provider(),
+            receipt.wire_model(),
+            route.base_url.as_str(),
+        )
+    } else if app.auto_model || app.pending_turn_route.is_some() {
+        return None;
+    } else {
+        (
+            app.api_provider,
+            app.model.as_str(),
+            app.active_route_base_url.as_str(),
+        )
+    };
+    if endpoint.is_empty()
+        || model.is_empty()
+        || !ProviderNativeSearchClient::supports_provider(provider)
+    {
+        return None;
+    }
+    if let Some(network) = config.network.clone() {
+        let url = url::Url::parse(endpoint).ok()?;
+        if NetworkPolicy::from(network).decide(url.host_str()?) != Decision::Allow {
+            return None;
+        }
+    }
+    let route = RouteResolver::bundled()
+        .resolve(&RouteRequest {
+            explicit_provider: Some(provider),
+            model_selector: Some(model.to_owned().into()),
+            base_url_override: Some(endpoint.to_owned()),
+            ..Default::default()
+        })
+        .ok()?;
+    route
+        .capabilities()
+        .server_side_web_search
+        .is_supported()
+        .then(|| provider.provider().display_name())
+}
+
+fn route_name(locale: Locale, config: &Config, native: Option<&str>) -> String {
+    if let Some(name) = native.filter(|_| config.search_native() != Some(false)) {
+        format!("{} · {name}", tr(locale, MessageId::ConfigSectionModel))
+    } else {
+        config.search_provider().display_name().to_owned()
+    }
+}
+
 pub(crate) async fn open(app: &mut App, config: &Config, filter: &str) {
     let path = app.config_path.clone();
     let session = app.search_override(config);
     let mut current = config.clone();
     #[cfg(test)]
     let ticket = crate::test_support::env_scope_ticket();
-    let Ok((current, saved, image, off)) = tokio::task::spawn_blocking(move || {
+    let Ok((current, saved, image, third_party)) = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         let _membership = crate::test_support::join_env_scope(ticket);
         let saved = persistence::config_toml_path(path.as_deref())
             .ok()
             .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok());
         let image = current.live_image_search_provider();
-        let off = current
+        let third_party = current
             .live_search_third_party_resolution(path.as_deref())
-            .value
-            == SearchThirdParty::Off;
+            .value;
         if !current.saved_search_provider_is_outranked()
             && let Some(provider) = session.or_else(|| saved.map(|choice| choice.provider))
         {
@@ -106,7 +175,7 @@ pub(crate) async fn open(app: &mut App, config: &Config, filter: &str) {
             current,
             saved.and_then(|choice| choice.provider),
             image,
-            off,
+            third_party,
         )
     })
     .await
@@ -117,20 +186,22 @@ pub(crate) async fn open(app: &mut App, config: &Config, filter: &str) {
         );
         return;
     };
-    let mut view = SearchPicker::new(&current, app.ui_locale, filter, None);
-    if session.is_some() {
-        view.active = app
-            .tr(MessageId::ConfigCommandSource)
-            .replace("{value}", current.search_provider().display_name())
-            .replace("{source}", &app.tr(MessageId::ConfigScopeSession));
-    }
+    let mut view = SearchPicker::for_route(
+        &current,
+        app.ui_locale,
+        filter,
+        None,
+        model_search(app, &current),
+        third_party,
+        session.is_some(),
+    );
     view.image = image.unwrap_or_else(|| "duckduckgo_images".into());
     view.active.push_str(&format!(
         " · {} {}",
         app.tr(MessageId::ConfigScopeSaved),
         saved.map_or("any", SearchProvider::as_str)
     ));
-    if !off {
+    if third_party != SearchThirdParty::Off {
         view.test_config = Some(Box::new(current));
     }
     app.view_stack.push(view);
@@ -239,7 +310,7 @@ pub(crate) async fn apply(
                     return;
                 }
             }
-            let effective = app.select_search_provider(config, provider, session_only);
+            app.select_search_provider(config, provider, session_only);
             engine.send_reserved_op(
                 permit,
                 Op::SelectSearchProvider {
@@ -252,16 +323,16 @@ pub(crate) async fn apply(
             } else {
                 MessageId::ConfigScopeSaved
             });
-            let value = provider.map_or_else(
-                || {
-                    format!(
-                        "{} → {}",
-                        app.tr(MessageId::SearchProviderAuto),
-                        effective.display_name()
-                    )
-                },
-                |value| value.display_name().to_owned(),
-            );
+            let value = if let Some(provider) = provider {
+                provider.display_name().to_owned()
+            } else {
+                let config = app.search_config(config);
+                format!(
+                    "{} → {}",
+                    app.tr(MessageId::SearchProviderAuto),
+                    route_name(app.ui_locale, &config, model_search(app, &config))
+                )
+            };
             app.show_command_result(
                 app.tr(MessageId::ConfigSearchUpdated)
                     .replace("{scope}", &scope)
@@ -280,6 +351,26 @@ impl SearchPicker {
         filter: &str,
         request: Option<&SearchConsentRequest>,
     ) -> Self {
+        Self::for_route(
+            config,
+            locale,
+            filter,
+            request,
+            None,
+            config.search_third_party_resolution().value,
+            false,
+        )
+    }
+
+    fn for_route(
+        config: &Config,
+        locale: Locale,
+        filter: &str,
+        request: Option<&SearchConsentRequest>,
+        native: Option<&str>,
+        third_party: SearchThirdParty,
+        session: bool,
+    ) -> Self {
         let mut rows = config.search_setup_catalog();
         for row in &mut rows {
             row.capabilities.retain(|capability| capability != "image");
@@ -293,9 +384,11 @@ impl SearchPicker {
             SearchProviderSource::EnvOverride => "CODEWHALE_SEARCH_PROVIDER",
             _ => resolved.source.as_str(),
         };
+        let scope = tr(locale, MessageId::ConfigScopeSession);
+        let active_value = route_name(locale, config, native);
         let active = tr(locale, MessageId::ConfigCommandSource)
-            .replace("{value}", resolved.provider.display_name())
-            .replace("{source}", source);
+            .replace("{value}", &active_value)
+            .replace("{source}", if session { &scope } else { source });
         let chosen = request
             .and_then(|r| r.providers.get(r.selected))
             .map_or_else(
@@ -314,30 +407,64 @@ impl SearchPicker {
         let pending = request.map(|r| r.providers.iter().map(|option| option.id.clone()).collect());
         let mut automatic = config.clone();
         let first = automatic.select_search_provider(None);
+        let recipient = request
+            .and_then(|request| {
+                request
+                    .providers
+                    .iter()
+                    .find(|p| p.id == SEARCH_PROVIDER_ANY)
+            })
+            .and_then(|any| {
+                rows.iter()
+                    .find(|row| row.label == any.label)
+                    .map(|row| (row, any))
+            });
         if let Some(mut row) = automatic
             .search_setup_catalog()
             .into_iter()
             .find(|row| row.id == first.as_str())
         {
+            let automatic_label = tr(
+                locale,
+                if request.is_some() {
+                    MessageId::SearchConsentProviderAny
+                } else {
+                    MessageId::SearchProviderAuto
+                },
+            );
+            if let Some((target, option)) = recipient {
+                row = target.clone();
+                row.label = format!("{automatic_label} → {}", target.label);
+                if row.access != "self-hosted" {
+                    row.access = if option.keyless { "keyless" } else { "keyed" }.into();
+                }
+            } else if let Some(name) =
+                native.filter(|_| automatic.search_native() != Some(false) && row.ready)
+            {
+                row.label = format!("{automatic_label} → {name}");
+                row.access = "model".into();
+                row.reason = if automatic.search_native() == Some(true) {
+                    "search.native = true".to_owned()
+                } else {
+                    format!("search.native · {}", SearchProviderSource::Default.as_str())
+                };
+            } else {
+                row.label = if third_party == SearchThirdParty::Off && row.access != "self-hosted" {
+                    format!(
+                        "{automatic_label} · {}",
+                        tr(locale, MessageId::ConfigValueOff)
+                    )
+                } else {
+                    format!("{automatic_label} → {}", first.display_name())
+                };
+                row.reason = format!(
+                    "{} · {}",
+                    automatic.search_provider_resolution().source.as_str(),
+                    row.reason
+                );
+            }
             row.id = SEARCH_PROVIDER_ANY.into();
-            row.label = format!(
-                "{} → {}",
-                tr(
-                    locale,
-                    if request.is_some() {
-                        MessageId::SearchConsentProviderAny
-                    } else {
-                        MessageId::SearchProviderAuto
-                    }
-                ),
-                first.display_name()
-            );
             row.aliases = vec!["auto".into()];
-            row.reason = format!(
-                "{} · {}",
-                automatic.search_provider_resolution().source.as_str(),
-                row.reason
-            );
             row.setup_url = None;
             row.capabilities = vec!["web".into()];
             rows.insert(0, row);
@@ -358,6 +485,10 @@ impl SearchPicker {
             checking: None,
             result: None,
             native_first: config.search.as_ref().and_then(|s| s.native) == Some(true),
+            automatic: first,
+            third_party,
+            restricted: config.network.is_some(),
+            web_enabled: config.features().enabled(Feature::WebSearch),
         };
         view.filter_text(filter);
         view.selected = view
@@ -565,6 +696,36 @@ impl SearchPicker {
         ViewAction::EmitAndClose(ViewEvent::SearchProvider(selected))
     }
 
+    fn fallback(&self, row: &SearchSetupEntry) -> Option<String> {
+        if self.pending.is_some()
+            || !self.web_enabled
+            || !row.ready
+            || self.third_party != SearchThirdParty::On
+            || self.restricted
+        {
+            return None;
+        }
+        let provider = if row.id == SEARCH_PROVIDER_ANY {
+            self.automatic
+        } else {
+            SearchProvider::parse(&row.id)?
+        };
+        let mut hops = Vec::new();
+        if row.access == "model" {
+            hops.push(provider.display_name());
+        }
+        match provider {
+            SearchProvider::Exa
+            | SearchProvider::ExaApi
+            | SearchProvider::Bing
+            | SearchProvider::BaiduHtml => {}
+            SearchProvider::DuckDuckGo if row.access == "self-hosted" => {}
+            SearchProvider::DuckDuckGo => hops.push("Bing"),
+            _ => hops.extend(["DuckDuckGo", "Bing"]),
+        }
+        (!hops.is_empty()).then(|| format!("→ {}", hops.join(" → ")))
+    }
+
     fn render_details(&self, window: &mut SetupWindow, row: &SearchSetupEntry) {
         let details = format!(
             "{} · {} · {}",
@@ -628,18 +789,13 @@ impl SearchPicker {
                             .if_room(),
                     );
                 }
-                if row.ready
-                    && !matches!(row.id.as_str(), "bing" | "exa" | "searxng")
-                    && row.access != "self-hosted"
-                {
+                if let Some(fallback) = self.fallback(row) {
+                    window.text(SetupText::new(Tone::Muted, fallback).if_room());
+                } else if self.third_party != SearchThirdParty::On && row.access != "self-hosted" {
                     window.text(
                         SetupText::new(
                             Tone::Muted,
-                            if row.id == "duckduckgo" {
-                                "→ Bing"
-                            } else {
-                                "→ DuckDuckGo → Bing"
-                            },
+                            format!("search.third_party = {}", self.third_party.as_str()),
                         )
                         .if_room(),
                     );
@@ -845,6 +1001,91 @@ mod tests {
 
     fn enter(view: &mut SearchPicker) -> ViewAction {
         view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn fallback_hints_respect_provider_and_search_consent() {
+        let _guard = crate::test_support::lock_test_env();
+        let _exa = crate::test_support::EnvVarGuard::set("EXA_API_KEY", "fixture");
+        let mut view = SearchPicker::new(&Config::default(), Locale::En, "", None);
+        view.third_party = SearchThirdParty::On;
+        let hint = |view: &SearchPicker, id: &str| {
+            let row = view.rows.iter().find(|row| row.id == id).unwrap();
+            assert!(row.ready);
+            view.fallback(row)
+        };
+        for id in ["exa", "exa-api", "bing", "baidu_html"] {
+            assert_eq!(hint(&view, id), None);
+        }
+        assert_eq!(hint(&view, "duckduckgo").as_deref(), Some("→ Bing"));
+        assert_eq!(
+            hint(&view, "firecrawl").as_deref(),
+            Some("→ DuckDuckGo → Bing")
+        );
+        for permission in [SearchThirdParty::Off, SearchThirdParty::Ask] {
+            view.third_party = permission;
+            assert_eq!(hint(&view, "firecrawl"), None);
+        }
+        let mut config = Config::default();
+        let search = config.search.get_or_insert_with(Default::default);
+        search.base_url = Some("https://search.example.org".into());
+        search.third_party = Some(SearchThirdParty::On);
+        let private = SearchPicker::new(&config, Locale::En, "", None);
+        assert_eq!(hint(&private, "duckduckgo"), None);
+    }
+
+    #[tokio::test]
+    async fn automatic_search_checks_the_active_endpoint_credentials_and_pins() {
+        let home = crate::test_support::SealedHome::new();
+        let _provider = crate::test_support::EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+        let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+        let _tavily = crate::test_support::EnvVarGuard::remove("TAVILY_API_KEY");
+        let mut config = Config::default();
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(home.codewhale_home()),
+            &config,
+        );
+        app.ui_locale = Locale::En;
+        app.api_provider = codewhale_config::ProviderKind::Deepseek;
+        app.active_route_base_url = app.api_provider.provider().default_base_url().into();
+        app.model = "deepseek-flash".into();
+        app.auto_model = false;
+        app.offline_mode = false;
+        app.onboarding_needs_api_key = false;
+        config
+            .search
+            .get_or_insert_with(Default::default)
+            .third_party = Some(SearchThirdParty::On);
+        open(&mut app, &config, "").await;
+        let mut modal = app.view_stack.pop().unwrap();
+        let view = modal.as_any_mut().downcast_mut::<SearchPicker>().unwrap();
+        let row = view.row().unwrap();
+        assert_eq!(row.id, SEARCH_PROVIDER_ANY);
+        assert_eq!(row.access, "model");
+        assert_eq!(
+            row.label,
+            format!("Automatic → {}", app.api_provider.provider().display_name())
+        );
+        assert!(view.active.contains("Model"));
+        assert_eq!(
+            view.fallback(row).as_deref(),
+            Some("→ Firecrawl → DuckDuckGo → Bing")
+        );
+        config.select_search_provider(Some(SearchProvider::Bing));
+        assert_eq!(
+            route_name(Locale::En, &config, model_search(&app, &config)),
+            "Bing"
+        );
+        config.search.as_mut().unwrap().native = Some(true);
+        assert!(route_name(Locale::En, &config, model_search(&app, &config)).contains("Model"));
+        app.offline_mode = true;
+        assert_eq!(model_search(&app, &config), None);
+        app.offline_mode = false;
+        app.onboarding_needs_api_key = true;
+        assert_eq!(model_search(&app, &config), None);
+        app.onboarding_needs_api_key = false;
+        app.active_route_base_url = "https://compatible.example/v1".into();
+        assert_eq!(model_search(&app, &config), None);
     }
 
     #[tokio::test]
