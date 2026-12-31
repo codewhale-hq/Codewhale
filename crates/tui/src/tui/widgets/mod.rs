@@ -7418,7 +7418,6 @@ mod tests {
         app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
-        app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         let title = app.tr(MessageId::HistorySearchTitle);
         for draft in ["", "first line\nsecond line"] {
             app.clear_input();
