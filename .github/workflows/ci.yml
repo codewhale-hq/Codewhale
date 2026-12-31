@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       workspace_test_mode:
-        description: Workspace runner (shared-process qualification uses Ubuntu only; other gates still run)
+        description: Workspace runner (shared-process qualification uses Ubuntu only and skips the smokes that reuse the suite's executable; other gates still run)
         type: choice
         default: nextest
         options:
@@ -131,8 +131,6 @@ jobs:
           echo "scoped=${scoped}" >> "${GITHUB_OUTPUT}"
           echo "scoped_os=${scoped_os}" >> "${GITHUB_OUTPUT}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
       - name: Check the dispatched commit
         shell: bash
         env:
@@ -226,6 +224,7 @@ jobs:
           node --test .github/scripts/zh-hans-review.test.js
           node --test scripts/release/assemble-release-assets.test.js
           node --test scripts/release/ensure-release-assets-absent.test.js
+          python3 -B scripts/ci/fast-gates.test.py
           python3 -B scripts/test_ci_migration_wiring.py
           python3 -B -m unittest scripts/test_check_command_session_proof.py
           node --test scripts/ci/compiled-host-native-receipt.test.js
@@ -235,20 +234,25 @@ jobs:
         # web client's event/snapshot state machine; it ran nowhere before.
         run: node --test crates/app-server/tests/runtime_web_client.test.mjs
 
-  format:
-    name: Formatting
+  fast-gates:
+    name: Fast gates
     needs: changes
     if: needs.changes.outputs.scoped != 'true'
-    timeout-minutes: 10
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Run every inexpensive check in parallel
+        run: python3 scripts/ci/fast-gates.py
 
   plugin-conversion:
     name: Plugin conversion
@@ -273,7 +277,7 @@ jobs:
 
   integrations:
     name: Integrations
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 15
     runs-on: ubuntu-24.04
@@ -402,7 +406,7 @@ jobs:
 
   safety-gate:
     name: Safety gate
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 45
     runs-on: ubuntu-24.04
@@ -464,21 +468,28 @@ jobs:
 
   lint:
     name: Lint
-    needs: [changes, versions, format]
-    if: needs.changes.outputs.scoped != 'true'
-    # Measured on 89ee629e with runner headroom: clippy 10 min, runtime-contract
-    # budget 16 min, and persistence-backlog still running at the old 45-minute
-    # cancellation. Commands, filters and budgets are unchanged.
+    needs: [changes, versions, fast-gates]
+    if: ${{ !cancelled() && needs.changes.outputs.scoped != 'true' }}
     timeout-minutes: 75
     runs-on: ubuntu-24.04
     steps:
+      - name: Require change detection, version drift and the fast gates
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          VERSIONS: ${{ needs.versions.result }}
+          FAST_GATES: ${{ needs.fast-gates.result }}
+        run: |
+          if [[ "${CHANGES}/${VERSIONS}/${FAST_GATES}" != "success/success/success" ]]; then
+            echo "::error::Lint did not start: Change detection ${CHANGES}, Version drift ${VERSIONS}, Fast gates ${FAST_GATES}. Fix the failed job first; its log names the command."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
-          components: rustfmt, clippy
+          components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: "v0.19.0"
@@ -510,8 +521,6 @@ jobs:
           # Other refs restore the cache seeded by main but skip the expensive
           # post-job save; sccache covers their compilation deltas.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check formatting
-        run: cargo fmt --all -- --check
       - name: Run clippy
         # --all-targets, because without it CI never lints test code at all.
         # That gap is not theoretical: the v0.9.10 release gate opened with
@@ -543,75 +552,6 @@ jobs:
           trap 'rm -f "$graph"' EXIT
           cargo tree --locked -p codewhale-portable-core-navigation --edges normal --all-features --target all --prefix none > "$graph"
           python3 -B scripts/check-command-core-navigation-proof.py --graph "$graph"
-      - name: Check provider registry drift
-        run: |
-          python3 scripts/check-provider-registry.py
-          python3 scripts/check-config-example.py
-      - name: Check the offline model seed is generated
-        # crates/config/assets/models_dev.bundled.json is rendered from
-        # scripts/catalog/models_dev_seed.toml and its lock (#6396). A hand edit
-        # fails here; docs/CATALOG_REFRESH.md has the regenerate steps. The age
-        # check fails a pin that has silently rotted: render --check only proves
-        # the asset matches the lock, never that the lock is recent.
-        run: |
-          python3 scripts/catalog/catalog_models_dev.py seed render --check
-          python3 scripts/catalog/catalog_models_dev.py seed age --max-days 30
-          python3 -m unittest scripts/catalog/catalog_models_dev_test.py
-      - name: Check command-contract prototype boundary
-        run: |
-          python3 scripts/test_check_command_crate_boundaries.py
-          python3 scripts/check-command-crate-boundaries.py
-      - name: Check command migration manifest
-        run: |
-          python3 scripts/test_check_command_migration_manifest.py
-          python3 scripts/check-command-migration-manifest.py
-      - name: Check reqwest client constructors
-        run: |
-          python3 scripts/test_check_reqwest_builders.py
-          python3 scripts/check-reqwest-builders.py
-      - name: Check git spawns
-        run: |
-          python3 scripts/test_check_bare_git.py
-          python3 scripts/check-bare-git.py
-      # Clippy above runs with `--all-targets` (see the clippy step), so the
-      # gap this ratchet covers is not "tests keep it alive" but suppression
-      # itself: it refuses to let dead-code suppression rise (#4785), counting
-      # both `#[allow(dead_code)]` and `#[expect(dead_code)]`, because counting
-      # one spelling let a sweep rewrite allows as expects and book it as
-      # progress (#6241).
-      - name: Test dead-code, blocking-calls and file-size budget scripts
-        run: |
-          python3 scripts/test_check_dead_code_budget.py
-          python3 scripts/test_check_blocking_calls_budget.py
-          python3 scripts/test_check_file_size_budget.py
-      # The budget ratchets below (dead-code, blocking-calls, swallowed-errors,
-      # file-size, runtime-contract, persistence-backlog) assert whole-repo
-      # properties.
-      # scripts/ci/ratchet-gate.sh blocks on a failure and prints the `--update`
-      # receipt command that lands the fix.
-      - name: Check dead-code budget
-        run: >-
-          bash scripts/ci/ratchet-gate.sh --name dead-code
-          --update "python3 scripts/check-dead-code-budget.py --update"
-          -- python3 scripts/check-dead-code-budget.py
-      # Ratchet for blocking calls that could park Tokio workers: any new
-      # thread::sleep/std::fs site outside spawn_blocking, dedicated-thread,
-      # or test scopes must be isolated or budgeted (#6149).
-      - name: Check blocking-calls budget
-        run: >-
-          bash scripts/ci/ratchet-gate.sh --name blocking-calls
-          --update "python3 scripts/check-blocking-calls-budget.py --update"
-          -- python3 scripts/check-blocking-calls-budget.py
-      - name: Check swallowed-errors budget
-        run: >-
-          bash scripts/ci/ratchet-gate.sh --name swallowed-errors
-          --update "python3 scripts/check-swallowed-errors-budget.py --update"
-          -- python3 scripts/check-swallowed-errors-budget.py
-      - name: Check file-size budget
-        run: >-
-          bash scripts/ci/ratchet-gate.sh --name file-size
-          --update "python3 scripts/check-file-size-budget.py --update"
-          -- python3 scripts/check-file-size-budget.py
       - name: Test runtime-contract measurement harness
         run: |
           python3 scripts/test_measure_runtime_contract.py
@@ -645,30 +585,16 @@ jobs:
           bash scripts/ci/ratchet-gate.sh --name persistence-backlog
           --update "python3 scripts/check-persistence-backlog-budget.py --update"
           -- python3 scripts/check-persistence-backlog-budget.py
-      - name: Check changelog fragments
-        run: |
-          python3 scripts/release/compile-changelog.test.py
-          python3 scripts/release/compile-changelog.py --check
-      - name: Check README translations stay in sync
-        run: python3 scripts/check-readme-translations.py
-      - name: Check README locale link symmetry
-        run: bash scripts/check-readme-locales.sh
-      - name: Check TUI locale pack parity
-        run: python3 scripts/check-tui-locale-parity.py
-      - name: Check TUI product vocabulary
-        run: sh scripts/check-tui-product-vocabulary.sh
       - name: Report docs findings (warn-only)
         continue-on-error: true
         run: sh scripts/docs/run-checks.sh
-      - name: Check website locale dictionary parity
-        run: node web/scripts/check-locales.mjs
 
   msrv:
     # The workspace must build on its minimum supported toolchain. A lint
     # expectation that newer rustc fulfils can be unfulfilled on 1.98 and
     # fail the build there while stable stays green (#6543).
     name: MSRV check (1.98)
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 45
     runs-on: ubuntu-24.04
@@ -689,45 +615,13 @@ jobs:
       - name: cargo +1.98 check
         run: cargo +1.98 check --workspace --locked
 
-  workflow-rlm-cache:
-    name: Workflow RLM cache
-    needs: changes
-    if: needs.changes.outputs.scoped != 'true'
-    timeout-minutes: 30
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: "v0.19.0"
-        id: sccache
-        # Every run reads the GitHub Actions cache main wrote; only main writes (see Enable sccache).
-        continue-on-error: true
-      - name: Enable sccache
-        if: steps.sccache.outcome == 'success'
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "${GITHUB_ENV}"
-          if [ "${GITHUB_REF}" = refs/heads/main ]; then rw=READ_WRITE; else rw=READ_ONLY; fi
-          echo "SCCACHE_GHA_RW_MODE=${rw}" >> "${GITHUB_ENV}"
-          echo "RUSTC_WRAPPER=sccache" >> "${GITHUB_ENV}"
-          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "${GITHUB_ENV}"
-          echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run workflow crate tests
-        run: sh scripts/with-hermetic-test-home.sh cargo test -p codewhale-workflow --locked
-
   test:
     # Manual shared-process qualification only (workspace_test_mode =
     # shared-process-twice): the GH6698 evidence of two libtest passes at one
     # exact revision on one hosted Ubuntu runner. Every other run executes the
     # suite through test-build, test-shard and test-suite below.
     name: Shared-process tests
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: inputs.workspace_test_mode == 'shared-process-twice' && needs.changes.outputs.scoped != 'true'
     # A cold GitHub-hosted runner spent 111 minutes compiling with no cache on
     # 2026-10-04. The limit stays a literal (release-workflows.test.js, #5496);
@@ -900,7 +794,7 @@ jobs:
   # tests plus setup. Hosted macOS is the scarce pool, so it gets three shards.
   test-ubuntu:
     name: Sharded tests (ubuntu-latest)
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: >-
       needs.changes.outputs.scoped != 'true' &&
       inputs.workspace_test_mode != 'shared-process-twice'
@@ -914,7 +808,7 @@ jobs:
 
   test-macos:
     name: Sharded tests (macos-latest)
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: >-
       needs.changes.outputs.scoped != 'true' &&
       inputs.workspace_test_mode != 'shared-process-twice'
@@ -929,7 +823,7 @@ jobs:
 
   test-windows:
     name: Sharded tests (windows-latest)
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: >-
       needs.changes.outputs.scoped != 'true' &&
       inputs.workspace_test_mode != 'shared-process-twice'
@@ -1092,61 +986,54 @@ jobs:
           retention-days: 7
 
   macos-budget:
-    # The RSS budget and the offline eval each rebuild codewhale-tui on a cold
-    # hosted Mac, so they run here under their own timeout instead of inside
-    # the sharded macOS suite. Every full dispatch (main-landing issues one
-    # per push to main) runs it.
     name: macOS budget and eval
-    needs: [changes, versions, format]
-    if: needs.changes.outputs.scoped != 'true'
-    # Cold hosted builds consumed 73 minutes before eval could start (F run
-    # 37497498829). Match Test's compile allowance; RSS/eval limits stay intact.
-    timeout-minutes: 210
+    needs: [changes, test-macos]
+    if: >-
+      needs.changes.outputs.scoped != 'true' &&
+      inputs.workspace_test_mode != 'shared-process-twice'
+    timeout-minutes: 30
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
-          cache-bin: false
-          save-if: false
-      - name: Fetch dependencies before offline measurement
-        run: cargo fetch --locked
+          tool: cargo-nextest@0.9.151
+      - name: Download the macOS test archive this run built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: test-archive-macos-latest
+          path: ${{ runner.temp }}/test-archive
       - name: Check persistence-backlog RSS budget
-        run: python3 scripts/check-persistence-backlog-budget.py
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/nextest-extract"
+          cargo nextest list --archive-file "${RUNNER_TEMP}/test-archive/nextest-archive.tar.zst" \
+            --extract-to "${RUNNER_TEMP}/nextest-extract" --workspace-remap . --profile ci \
+            -E 'package(codewhale-tui-persistence) & kind(lib)' \
+            --message-format json > "${RUNNER_TEMP}/persistence-suite.json"
+          CODEWHALE_PERSISTENCE_TEST_BINARY="$(python3 -I scripts/ci/nextest-shard-count.py binary "${RUNNER_TEMP}/persistence-suite.json" codewhale-tui-persistence)"
+          export CODEWHALE_PERSISTENCE_TEST_BINARY
+          python3 scripts/check-persistence-backlog-budget.py
       - name: Run Offline Eval Harness
-        run: cargo run -p codewhale-cli --bin codewhale --all-features -- eval
+        run: |
+          chmod +x "${RUNNER_TEMP}/test-archive/codewhale"
+          "${RUNNER_TEMP}/test-archive/codewhale" eval
 
   npm-wrapper-smoke:
     name: npm wrapper smoke
-    needs: [changes, versions, format]
-    if: needs.changes.outputs.scoped != 'true'
-    # A cold Windows compile can take 42 minutes; leave room for cache save
-    # after the separately bounded five-minute install/entrypoint smoke test.
-    timeout-minutes: 60
+    needs: [changes, test-ubuntu, test-windows]
+    if: >-
+      needs.changes.outputs.scoped != 'true' &&
+      inputs.workspace_test_mode != 'shared-process-twice'
+    timeout-minutes: 20
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: "v0.19.0"
-        id: sccache
-        continue-on-error: true
-        # Every run reads the GitHub Actions cache main wrote; only main writes (see Enable sccache).
-      - name: Enable sccache
-        if: steps.sccache.outcome == 'success' && matrix.os != 'windows-latest'
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "${GITHUB_ENV}"
-          if [ "${GITHUB_REF}" = refs/heads/main ]; then rw=READ_WRITE; else rw=READ_ONLY; fi
-          echo "SCCACHE_GHA_RW_MODE=${rw}" >> "${GITHUB_ENV}"
-          echo "RUSTC_WRAPPER=sccache" >> "${GITHUB_ENV}"
-          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "${GITHUB_ENV}"
-          echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
@@ -1154,73 +1041,42 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Download the executable this run's suite built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build wrapper binaries
-        # The smoke validates wrapper install/delegation plumbing, not
-        # codegen quality, so skip fat LTO + codegen-units=1 for a much
-        # cheaper release build. Shipped binaries keep the real profile via
-        # the Release workflow.
-        env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: cargo build --release --locked -p codewhale-cli --bin codewhale
+          name: native-engine-${{ matrix.os }}
+          path: target/release
       - name: Smoke wrapper install and delegated entrypoints
-        timeout-minutes: 5
-        run: node scripts/release/npm-wrapper-smoke.js
-      - name: sccache stats
-        if: steps.sccache.outcome == 'success'
-        continue-on-error: true
+        timeout-minutes: 10
         shell: bash
-        run: sccache --show-stats
+        run: |
+          chmod +x target/release/codewhale*
+          node scripts/release/npm-wrapper-smoke.js
 
   mobile-smoke:
     name: Mobile runtime smoke
-    needs: [changes, versions, format]
-    if: needs.changes.outputs.scoped != 'true'
-    timeout-minutes: 45
+    needs: [changes, test-ubuntu]
+    if: >-
+      needs.changes.outputs.scoped != 'true' &&
+      inputs.workspace_test_mode != 'shared-process-twice'
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
-        with:
-          version: "v0.19.0"
-        id: sccache
-        # Every run reads the GitHub Actions cache main wrote; only main writes (see Enable sccache).
-        continue-on-error: true
-      - name: Enable sccache
-        if: steps.sccache.outcome == 'success'
-        shell: bash
-        run: |
-          echo "SCCACHE_GHA_ENABLED=true" >> "${GITHUB_ENV}"
-          if [ "${GITHUB_REF}" = refs/heads/main ]; then rw=READ_WRITE; else rw=READ_ONLY; fi
-          echo "SCCACHE_GHA_RW_MODE=${rw}" >> "${GITHUB_ENV}"
-          echo "RUSTC_WRAPPER=sccache" >> "${GITHUB_ENV}"
-          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "${GITHUB_ENV}"
-          echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
       - name: Install Linux system dependencies
         run: |
           bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Download the executable this run's suite built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          name: native-engine-ubuntu-latest
+          path: ${{ runner.temp }}/native-engine
       - name: Run mobile smoke tests
-        # The smoke exercises HTTP/SSE runtime behaviour, not codegen
-        # quality; skipping fat LTO + codegen-units=1 cuts the in-script
-        # release build from ~12min to a fraction of that.
         env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: ./scripts/e2e/mobile-smoke.sh
-      - name: sccache stats
-        if: steps.sccache.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        run: sccache --show-stats
+          BINARY: ${{ runner.temp }}/native-engine/codewhale
+        run: |
+          chmod +x "${BINARY}"
+          ./scripts/e2e/mobile-smoke.sh
 
   actionlint:
     name: Workflow lint
@@ -1244,7 +1100,7 @@ jobs:
   # Check documentation builds without warnings
   docs:
     name: Documentation
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: needs.changes.outputs.scoped != 'true'
     timeout-minutes: 60
     runs-on: ubuntu-24.04
@@ -1277,6 +1133,6 @@ jobs:
 
   ohos:
     name: OpenHarmony
-    needs: [changes, versions, format]
+    needs: [changes, versions, fast-gates]
     if: needs.changes.outputs.scoped != 'true'
     uses: ./.github/workflows/ohos.yml

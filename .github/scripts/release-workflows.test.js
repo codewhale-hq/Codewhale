@@ -270,19 +270,18 @@ for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
 const npmSmokeJob = ci.match(/^  npm-wrapper-smoke:\n([\s\S]*?)(?=^  \S)/m)?.[1];
 assert.ok(npmSmokeJob, "CI must retain the npm-wrapper job");
 assert.match(
-  namedStep(npmSmokeJob, "Build wrapper binaries"),
-  /run: cargo build --release --locked -p codewhale-cli --bin codewhale/,
+  namedStep(npmSmokeJob, "Download the executable this run's suite built"),
+  /name: native-engine-\$\{\{ matrix\.os \}\}\n\s+path: target\/release(?:\n|$)/,
+  "the wrapper smoke must install the executable the suite built at this commit",
 );
 assert.match(
   namedStep(npmSmokeJob, "Smoke wrapper install and delegated entrypoints"),
-  /run: node scripts\/release\/npm-wrapper-smoke\.js/,
+  /\n\s+node scripts\/release\/npm-wrapper-smoke\.js/,
 );
 const npmSmokeSteps = npmSmokeJob.split(/(?=^      - )/m).slice(1);
 const npmSmokeCases = [
-  ["Ubuntu", "ubuntu-latest", true],
-  ["Ubuntu cache failure", "ubuntu-latest", false],
-  ["Windows", "windows-latest", true],
-  ["Windows cache failure", "windows-latest", false],
+  ["Ubuntu", "ubuntu-latest"],
+  ["Windows", "windows-latest"],
 ];
 for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
   const enabled = source.match(/SCCACHE_GHA_ENABLED=true/g) ?? [];
@@ -291,21 +290,17 @@ for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
   assert.equal(modes.length, enabled.length, `${name}: every sccache enable must be read-only off main`);
   assert.doesNotMatch(source, /sccache-action[^\n]*\n(?:[^\n]*\n){0,4}\s+if: [^\n]*github\.ref == 'refs\/heads\/main'/, `${name}: sccache must install on every run`);
 }
-for (const [label, os, cache] of npmSmokeCases) {
+for (const [label, os] of npmSmokeCases) {
   const context = {
     needs: { changes: { outputs: { scoped: "false" } } },
     github: { ref: "refs/heads/main" },
     matrix: { os },
-    steps: { sccache: { outcome: cache ? "success" : "failure" } },
   };
   for (const step of npmSmokeSteps) {
     const name = step.match(/^      - (?:name|uses): (.+)$/m)?.[1];
     const guard = step.match(/^        if: (.+)$/m)?.[1];
     assert.ok(name, "every wrapper step must have a name or uses");
-    let expected = true;
-    if (name === "Install Linux system dependencies") expected = os === "ubuntu-latest";
-    else if (name === "Enable sccache") expected = cache && os !== "windows-latest";
-    else if (name === "sccache stats") expected = cache;
+    const expected = name !== "Install Linux system dependencies" || os === "ubuntu-latest";
     assert.equal(
       guard ? Boolean(vm.runInNewContext(guard, context)) : true,
       expected,
@@ -666,6 +661,11 @@ assert.match(
   /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
 );
 assert.match(release, /^  resolve:\n(?:.*\n)*?      actions: read\n/m, "resolve needs actions: read for the RC receipt");
+assert.doesNotMatch(
+  parity[1],
+  /ref: \$\{\{ needs\.resolve\.outputs\.sha \}\}/,
+  "parity must checkout GITHUB_SHA after resolve, not interpolate the tag SHA into ref",
+);
 const parityReceipt = namedStep(parity[1], "Look for a green full CI run of this exact commit");
 assert.match(parityReceipt, /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
 const parityReused = ["Format check", "Clippy", "Build headroom", "Build canonical executable for acceptance tests", "Workspace tests", "Workspace doctests"];
@@ -687,11 +687,6 @@ for (const [exit, expected] of [[0, "verified=true\n"], [1, "verified=false\n"]]
 for (const [name, source] of [["release.yml", release], ["release-candidate.yml", candidate]]) {
   assert.match(jobBlock(source, "parity"), /^    permissions:\n      contents: read\n      actions: read$/m, `${name}: parity reads the full CI receipt`);
 }
-assert.doesNotMatch(
-  parity[1],
-  /ref: \$\{\{ needs\.resolve\.outputs\.sha \}\}/,
-  "parity must checkout GITHUB_SHA after resolve, not interpolate the tag SHA into ref",
-);
 assert.match(parity[1], /prefix-key: v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-stable/);
 const parityRustCache = [...parity[1].matchAll(/uses: Swatinem\/rust-cache@[\s\S]*?(?=\n      - )/g)].map(
   (match) => match[0],
@@ -921,7 +916,7 @@ assert.doesNotMatch(
 // itself runs none: its parity job calls release-parity.yml.
 let hermeticInvocations = 0;
 for (const [label, workflow, expected] of [
-  ["CI", ci, 5],
+  ["CI", ci, 4],
   ["CI test suite", ciSuite, 5],
   ["release", release, 0],
   ["release parity", parityWorkflow, 4],
@@ -1319,6 +1314,11 @@ assert.match(verifyWindows, /cp "\$bin_dir\/codewhale\.exe" "\$bin_dir\/codew\.e
 assert.match(verifyWindows, /check-windows-imports\.py --expected-machine \$env:PLATFORM/);
 assert.match(verifyWindows, /windows-terminal-clipboard\.mjs/);
 assert.deepEqual([...packagePreflight.matchAll(/^ +path: (.+)$/gm)].map((match) => match[1]), [
+  "${{ runner.temp }}/package-preflight/verification.log",
+  "${{ runner.temp }}/windows-imports-${{ matrix.platform }}/",
+  "${{ runner.temp }}/windows-clipboard/",
+]);
+
 const candidateConcurrency = candidate.match(/^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$/m);
 const candidateRun = (ref, sha) => {
   const context = { github: { ref, sha }, startsWith: (value, prefix) => value.startsWith(prefix) };
@@ -1331,11 +1331,6 @@ for (const ref of ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/release/1"
   assert.notEqual(candidateRun(ref, "a")[0], candidateRun(ref, "b")[0], `${ref} candidates are keyed by SHA`);
   assert.equal(candidateRun(ref, "a")[1], "false", `${ref} candidates are never cancelled`);
 }
-  "${{ runner.temp }}/package-preflight/verification.log",
-  "${{ runner.temp }}/windows-imports-${{ matrix.platform }}/",
-  "${{ runner.temp }}/windows-clipboard/",
-]);
-
 const nightlyCandidate = read(".github/workflows/nightly-candidate.yml");
 const fullCiReceipt = read("scripts/release/require-full-ci-receipt.sh");
 assert.match(nightlyCandidate, /^  schedule:\n    - cron: '\d+ \d+ \* \* \*'\n  workflow_dispatch:\n/m);
@@ -1408,10 +1403,24 @@ const mainLanding = read(".github/workflows/main-landing.yml");
 const landingPreflight = jobBlock(mainLanding, "preflight");
 assert.match(mainLanding, /^  push:\n    branches: \[main\]\n/m, "the landing gate must run on every push to main");
 assert.doesNotMatch(landingPreflight, /scripts\/preflight\.sh/, "the landing preflight must invoke direct checks instead of retired scripts/preflight.sh");
+const fastGates = JSON.parse(execFileSync("python3", ["-B", path.join(repoRoot, "scripts/ci/fast-gates.py"), "--list"], { encoding: "utf8" }))
+  .flatMap((gate) => gate.commands.map((command) => command.join(" ")));
 for (const cmd of [
+  "cargo fmt --all -- --check",
   "bash scripts/sync-changelog.sh --check",
   "python3 scripts/release/compile-changelog.py --check",
+  "python3 scripts/check-readme-translations.py",
+  "python3 scripts/check-dead-code-budget.py",
+  "python3 scripts/check-blocking-calls-budget.py",
+  "python3 scripts/check-swallowed-errors-budget.py",
   "python3 scripts/check-file-size-budget.py",
+  "python3 scripts/check-bare-git.py",
+  "python3 scripts/check-tui-locale-parity.py",
+]) {
+  assert.ok(fastGates.includes(cmd), `the fast gates must run ${cmd}`);
+}
+for (const cmd of [
+  "python3 scripts/ci/fast-gates.py",
   "node web/scripts/check-facts.mjs",
   "node web/scripts/check-cloud-facts.mjs",
   "node web/scripts/check-release-docs.mjs",
