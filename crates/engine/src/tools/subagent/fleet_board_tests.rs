@@ -312,6 +312,70 @@ async fn fleet_board_names_unnamed_workers_apart_and_matches_the_name_they_post_
 }
 
 #[tokio::test]
+async fn wait_board_acknowledges_only_the_returned_page_and_never_a_timeout() {
+    let dir = tempdir().unwrap();
+    let manager = new_shared_subagent_manager(dir.path().to_path_buf(), 4);
+    let mut runtime = super::tests::stub_runtime().with_fleet_coordination(true);
+    runtime.manager = Arc::clone(&manager);
+    let mut held = manager.write().await;
+    let id = held.insert_test_running_agent("scout", dir.path());
+    register(&mut held, &id);
+    runtime.parent_agent_id = Some(id.clone());
+    let tool = AgentTool::new(Arc::clone(&manager), runtime);
+    let since = board(&held).head_seq;
+    for _ in 0..board::DEFAULT_BOARD_READ_LIMIT {
+        post(&mut held, "coordinator", "unrelated");
+    }
+    let ping = post(&mut held, "coordinator", &format!("@{id} please review"));
+    post(&mut held, "coordinator", "later");
+    drop(held);
+    let (posts, head) = tool
+        .wait_for_board(SESSION, since, None, true, Duration::ZERO)
+        .await;
+    assert_eq!(posts, [ping.clone()]);
+    assert_eq!(head, ping.seq + 1);
+    let (posts, _) = tool
+        .wait_for_board(SESSION, ping.seq, None, true, Duration::ZERO)
+        .await;
+    assert!(posts.is_empty());
+    let held = manager.read().await;
+    let member = row(&held, "scout");
+    assert_eq!(member.last_read_seq, ping.seq);
+    assert_eq!(member.state, FleetBoardMemberState::Working);
+}
+
+#[tokio::test]
+async fn a_parked_coordinator_cannot_read_or_update_the_next_mission() {
+    let dir = tempdir().unwrap();
+    let manager = new_shared_subagent_manager(dir.path().to_path_buf(), 4);
+    let mut runtime = super::tests::stub_runtime().with_fleet_coordination(true);
+    runtime.manager = Arc::clone(&manager);
+    let tool = AgentTool::new(Arc::clone(&manager), runtime);
+    let wait = tool.wait_for_board(SESSION, 0, None, true, Duration::from_secs(30));
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        _ = &mut wait => panic!("wait ended before a new mission"),
+        () = tokio::task::yield_now() => {}
+    }
+    let mut held = manager.write().await;
+    assert_eq!(
+        row(&held, "coordinator").state,
+        FleetBoardMemberState::Waiting
+    );
+    assert!(held.start_fleet_mission(SESSION, 1, None));
+    post(&mut held, "scout", "@coordinator new mission");
+    drop(held);
+    let (posts, head) = tokio::time::timeout(Duration::from_secs(2), wait)
+        .await
+        .unwrap();
+    assert!(posts.is_empty());
+    assert_eq!(head, 0);
+    let held = manager.read().await;
+    assert!(board(&held).members.iter().all(|m| m.name != "coordinator"));
+}
+
+#[tokio::test]
 async fn fleet_board_continued_worker_keeps_its_name_row_and_missed_mentions() {
     let dir = tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
@@ -360,6 +424,11 @@ async fn fleet_board_continued_worker_keeps_its_name_row_and_missed_mentions() {
         FleetBoardMemberState::Stopped
     );
     post(&mut guard, "coordinator", "@remote7899 use the new schema");
+    post(
+        &mut guard,
+        "coordinator",
+        &format!("@{source} check the parser"),
+    );
     post(&mut guard, "coordinator", "nothing for that worker");
 
     let successor = guard
@@ -369,6 +438,7 @@ async fn fleet_board_continued_worker_keeps_its_name_row_and_missed_mentions() {
     assert_ne!(successor, source);
     let prompt = guard.agents[&successor].prompt.clone();
     assert!(prompt.contains("from @coordinator]: @remote7899 use the new schema"));
+    assert!(prompt.contains(&format!("from @coordinator]: @{source} check the parser")));
     assert!(!prompt.contains("nothing for that worker"));
     let member = row(&guard, "remote7899");
     assert_eq!(member.agent_id.as_deref(), Some(successor.as_str()));

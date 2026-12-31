@@ -117,6 +117,91 @@ impl AgentTool {
         manager.fleet_board_key(session, self.runtime.parent_agent_id.as_deref())
     }
 
+    pub(super) async fn wait_for_board(
+        &self,
+        session: &str,
+        since: u64,
+        channel: Option<&str>,
+        mentions_only: bool,
+        timeout: Duration,
+    ) -> (Vec<FleetBoardPost>, u64) {
+        let caller = self.runtime.parent_agent_id.as_deref();
+        let (name, notify) = {
+            let mut manager = self.manager.write().await;
+            let name = manager.fleet_board_resolve_caller_name(caller);
+            let board = self.caller_board(&manager, session);
+            (name, manager.fleet_board_notify(&board))
+        };
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut parked = false;
+        let mut head = 0;
+        let mut timed_out = false;
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            {
+                let mut manager = self.manager.write().await;
+                let key = self.caller_board(&manager, session);
+                let Some(board) = manager
+                    .fleet_boards
+                    .get_mut(&key)
+                    .filter(|board| Arc::ptr_eq(&board.notify, &notify))
+                else {
+                    return (Vec::new(), head);
+                };
+                head = board.head_seq();
+                let posts = if timed_out {
+                    Vec::new()
+                } else {
+                    board.read_matching(
+                        &name,
+                        since,
+                        channel,
+                        mentions_only,
+                        board::DEFAULT_BOARD_READ_LIMIT,
+                    )
+                };
+                let waiting = !timed_out && posts.is_empty();
+                if waiting != parked {
+                    let state = if waiting {
+                        FleetBoardMemberState::Waiting
+                    } else {
+                        FleetBoardMemberState::Working
+                    };
+                    let parked_on = waiting
+                        .then(|| if mentions_only { "@mentions" } else { "board" }.to_string());
+                    let member = board.upsert_member_state(
+                        &name,
+                        self.runtime.parent_agent_id.clone(),
+                        None,
+                        None,
+                        None,
+                        state,
+                        parked_on,
+                    );
+                    self.emit_board(
+                        session,
+                        &key,
+                        MailboxMessage::FleetMemberState {
+                            agent_id: self.fleet_caller(),
+                            member,
+                        },
+                    );
+                    parked = waiting;
+                }
+                if !waiting {
+                    return (posts, head);
+                }
+                notified.as_mut().enable();
+            }
+            timed_out = tokio::select! {
+                () = &mut notified => false,
+                () = tokio::time::sleep_until(deadline) => true,
+                () = self.runtime.cancel_token.cancelled() => true,
+            };
+        }
+    }
+
     pub(super) fn emit_board(&self, session: &str, board: &str, message: MailboxMessage) {
         emit_board_event(self.runtime.event_tx.as_ref(), session, board, message);
     }
@@ -165,6 +250,7 @@ impl SubAgentManager {
         for (id, name) in &running {
             previous.bind_author(name, id);
         }
+        previous.notify.notify_waiters();
         let next = previous.next_mission(mission);
         let after_seq = next.head_seq();
         self.fleet_boards.insert(session.to_string(), next);
@@ -701,8 +787,6 @@ impl SubAgentManager {
         if post.mentions.is_empty() {
             return Vec::new();
         }
-        let author_key = board::normalize_member_key(&post.author);
-        let broadcast_all = post.mentions.iter().any(|m| m == "all");
         let targets: Vec<(String, String)> = self
             .agents
             .iter()
@@ -714,15 +798,8 @@ impl SubAgentManager {
                 let display = self.fleet_board_resolve_caller_name(Some(id));
                 let display_key = board::normalize_member_key(&display);
                 let id_key = board::normalize_member_key(id);
-                if display_key == author_key || id_key == author_key {
-                    return None;
-                }
-                let matched = broadcast_all
-                    || post
-                        .mentions
-                        .iter()
-                        .any(|m| m == &display_key || m == &id_key);
-                matched.then(|| (id.clone(), display))
+                post.mentions_member(&display_key, Some(&id_key))
+                    .then(|| (id.clone(), display))
             })
             .collect();
         let note = format!(
