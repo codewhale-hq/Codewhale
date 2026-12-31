@@ -114,6 +114,69 @@ fn disconnected_dock_uses_the_space_between_tabs_and_chevron() {
 }
 
 #[test]
+fn localized_open_panel_retains_the_reading_and_every_target_at_eighty_columns() {
+    let theme = dark_sea_theme();
+    let tabs = [BarTab::new("one", "Session")];
+    let model = "deepseek/deepseek-v4.1-flash";
+    let mut facts = [
+        BarFact::panel(WorkbarPanel::Tasks, ""),
+        BarFact::panel(WorkbarPanel::Fleet, "12"),
+        BarFact::panel(WorkbarPanel::Terminal, "12"),
+        BarFact::panel(WorkbarPanel::Files, ""),
+        BarFact::panel(WorkbarPanel::Context, "100%"),
+        BarFact::panel(WorkbarPanel::Git, ""),
+        BarFact::panel(WorkbarPanel::Cost, ""),
+        BarFact::panel(WorkbarPanel::Jobs, "1"),
+        BarFact::panel(WorkbarPanel::Notes, "").rare(false),
+        BarFact::new("model", "Model", model)
+            .logo(Logo::new("openrouter", "OpenRouter"))
+            .strong()
+            .keep(9),
+    ];
+    facts[4].name = "コンテキスト".into();
+    facts[2].name = "Trình dòng lệnh".into();
+    for (open, reading, label) in [(4, "100%", "コ"), (2, "12", "Tr")] {
+        for place in [WorkbarPlacement::Top, WorkbarPlacement::Bottom] {
+            let frame = Rect::new(4, 2, 80, 24);
+            let bar = Bar::new(&tabs, &facts)
+                .place(place)
+                .size(BarSize::Open)
+                .selected(Some(0))
+                .open_fact(Some(open))
+                .whale(Picture::Kitty(42))
+                .show(LogoShow::Pictures);
+            let mut buf = Buffer::empty(frame);
+            bar.paint(frame, &mut buf, &theme);
+            let hits = bar.hitboxes(frame, &theme);
+            for target in [BarTarget::Tab(0), BarTarget::Chevron]
+                .into_iter()
+                .chain((0..facts.len()).map(BarTarget::Fact))
+            {
+                let area = hits
+                    .iter()
+                    .find(|h| h.target == target)
+                    .unwrap_or_else(|| panic!("{target:?} missing for {place:?} and {open}"))
+                    .area;
+                for x in area.x..area.right() {
+                    assert_eq!(
+                        bar.target_at(frame, (x, area.y).into(), &theme),
+                        Some(target)
+                    );
+                }
+                let text: String = (area.x..area.right())
+                    .map(|x| buf[(x, area.y)].symbol())
+                    .collect();
+                if target == BarTarget::Fact(open) {
+                    assert!(text.contains(label) && text.contains(reading), "{text}");
+                } else if target == BarTarget::Fact(9) {
+                    assert!(text.contains("dee") && text.contains('…'), "{text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn three_stage_shedding_drops_plain_then_sheds_text_then_drops_icons() {
     let theme = dark_sea_theme();
     let tabs = [BarTab::new("one", "Session")];
@@ -172,7 +235,8 @@ fn three_stage_shedding_drops_plain_then_sheds_text_then_drops_icons() {
     );
 
     // Very narrow: stage 3 drops low-keep icons, open fact & strong model survive longest.
-    let tight = widths(60);
+    assert_eq!(widths(60).len(), mid.len());
+    let tight = widths(56);
     assert!(
         tight.len() < mid.len(),
         "stage 3 drops icons when strip is very narrow"

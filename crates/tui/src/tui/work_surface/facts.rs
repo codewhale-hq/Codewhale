@@ -202,7 +202,7 @@ fn panel_fact(app: &App, panel: RailPanel, files: FileCounts) -> BarFact<'static
         }
         RailPanel::Notepad => {
             let count = app.workspace_notes.len();
-            BarFact::panel(kind, when_nonzero(count)).summary(
+            BarFact::panel(kind, "").rare(count == 0).summary(
                 app.tr(MessageId::OneSeaFolderNotes)
                     .replace("{count}", &count.to_string()),
             )
@@ -368,7 +368,8 @@ mod tests {
         assert!(items[0].summary.contains('1') && items[0].summary.contains('3'));
         assert_eq!(items[1].parts[0].0, "1");
         assert_eq!(items[7].parts[0].0, "2");
-        assert_eq!(items[8].parts[0].0, "2");
+        assert_eq!(items[8].parts[0].0, "");
+        assert!(!items[8].rare);
         assert!(items[8].summary.contains('2'));
         assert_eq!(app.work_surface.panel, RailPanel::Notepad);
         assert_eq!(app.work_surface.latest_rows.len(), 2);

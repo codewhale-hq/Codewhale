@@ -798,6 +798,50 @@ mod tests {
     }
 
     #[test]
+    fn terminal_focus_yields_hotbar_and_panel_shortcuts_but_keeps_ordinary_input() {
+        let mut app = app();
+        interaction::select_dock_panel(&mut app, RailPanel::Terminal);
+        draw(&mut app, 80, 24);
+        assert_eq!(
+            app.focus(),
+            crate::tui::shell_key_routing::Focus::TerminalPanel
+        );
+        for digit in '1'..='8' {
+            let key = KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT);
+            assert!(super::super::handle_key(&mut app, key).is_none());
+            assert_eq!(
+                ui::hotbar_slot_from_key(&app, &key),
+                Some(digit as u8 - b'0')
+            );
+        }
+        for (symbol, panel) in [
+            ('!', RailPanel::Tasks),
+            ('@', RailPanel::Agents),
+            ('#', RailPanel::Context),
+            ('$', RailPanel::Files),
+            ('%', RailPanel::Files),
+        ] {
+            let key = KeyEvent::new(
+                KeyCode::Char(symbol),
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+            );
+            assert!(super::super::handle_key(&mut app, key).is_none());
+            assert_eq!(RailPanel::from_alt_shortcut(&key), Some(panel));
+        }
+        for key in [
+            KeyEvent::from(KeyCode::Char('1')),
+            KeyEvent::from(KeyCode::Tab),
+            KeyEvent::new(KeyCode::Char('9'), KeyModifiers::ALT),
+            KeyEvent::new(
+                KeyCode::Char('@'),
+                KeyModifiers::ALT | KeyModifiers::CONTROL,
+            ),
+        ] {
+            assert!(super::super::handle_key(&mut app, key).is_some(), "{key:?}");
+        }
+    }
+
+    #[test]
     fn every_panel_opens_from_the_bar_by_mouse_and_keyboard_on_every_edge() {
         fn close_panel(app: &mut App) {
             use crate::tui::shell_key_routing::Focus;
@@ -839,8 +883,26 @@ mod tests {
                     files_touched: 0,
                 });
                 app.workspace_notes.push("Remember the tide".into());
+                let route = "deepseek/deepseek-v4.1-flash";
+                app.pending_turn_route = Some((
+                    codewhale_config::ProviderKind::Openrouter,
+                    route.into(),
+                    false,
+                ));
                 for panel in RailPanel::ORDER {
-                    let (_, screen) = draw(&mut app, width, height);
+                    let (layout, screen) = draw(&mut app, width, height);
+                    assert!(
+                        app.viewport
+                            .interaction_targets
+                            .iter()
+                            .any(|target| target.id == InteractionTargetId::HEADER_MODEL
+                                && target.mouse_action == Some(InteractionAction::OpenModelPicker)
+                                && layout.bar.intersects(target.area)),
+                        "{placement:?} at {width}x{height}\n{screen}"
+                    );
+                    if placement.is_strip() && width >= 120 {
+                        assert!(screen.contains(route), "{screen}");
+                    }
                     let cell = app
                         .work_surface
                         .dock_tabs
@@ -855,7 +917,12 @@ mod tests {
                         MouseEventKind::Up(MouseButton::Left),
                     ] {
                         assert!(
-                            mouse(&mut app, pointer(Position::new(cell.x, cell.y), kind)),
+                            crate::tui::mouse_ui::handle_mouse_event(
+                                &mut app,
+                                pointer(Position::new(cell.x, cell.y), kind),
+                                Instant::now(),
+                            )
+                            .is_empty(),
                             "{panel:?} at {width}x{height} {placement:?}"
                         );
                     }
@@ -869,7 +936,13 @@ mod tests {
                 }
 
                 let mut reached = Vec::new();
+                let cycle = KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL);
                 for _ in 0..RailPanel::ORDER.len() {
+                    assert!(super::super::handle_key(&mut app, cycle).is_none());
+                    assert_eq!(
+                        ui::shell_binding_for_key(&app, &cycle),
+                        Some(crate::tui::shell_key_routing::ShellBindingId::ViewCycle)
+                    );
                     super::super::cycle_view(&mut app, true);
                     let (open, screen) = draw(&mut app, width, height);
                     assert!(
@@ -878,8 +951,8 @@ mod tests {
                         app.work_surface.panel
                     );
                     reached.push(app.work_surface.panel);
-                    close_panel(&mut app);
                 }
+                close_panel(&mut app);
                 for panel in RailPanel::ORDER {
                     assert!(reached.contains(&panel), "{panel:?} unreachable");
                 }

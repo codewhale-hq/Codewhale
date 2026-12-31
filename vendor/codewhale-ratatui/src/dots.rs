@@ -140,6 +140,7 @@ pub(crate) struct Lamps {
     cols: u16,
     rows: u16,
     lit: Vec<Lit>,
+    spans: Vec<(u16, u16)>,
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +163,7 @@ impl Lamps {
         Self {
             cols,
             rows,
+            spans: vec![(cols, 0); usize::from(rows)],
             lit: vec![Self::OUT; usize::from(cols) * usize::from(rows) * 8],
         }
     }
@@ -174,6 +176,10 @@ impl Lamps {
         }
         let lit = &mut self.lit[y as usize * usize::from(self.cols) * 2 + x as usize];
         if near >= lit.near {
+            let col = (x as usize / 2) as u16;
+            let (left, right) = &mut self.spans[y as usize / 4];
+            *left = (*left).min(col);
+            *right = (*right).max(col + 1);
             *lit = Lit {
                 strength,
                 near,
@@ -195,11 +201,14 @@ impl Lamps {
         let dims = theme.depth() == ColorDepth::TrueColor;
         let visible = area.intersection(buf.area);
         for y in visible.top()..visible.bottom() {
-            for x in visible.left()..visible.right() {
-                let (col, row) = (usize::from(x - area.x), usize::from(y - area.y));
-                if col >= usize::from(self.cols) || row >= usize::from(self.rows) {
-                    continue;
-                }
+            let row = usize::from(y - area.y);
+            let Some(&(left, right)) = self.spans.get(row) else {
+                break;
+            };
+            let start = visible.left().max(area.x.saturating_add(left));
+            let end = visible.right().min(area.x.saturating_add(right));
+            for x in start..end {
+                let col = usize::from(x - area.x);
                 let (mut bits, mut count, mut sum) = (0, 0.0_f32, 0.0_f32);
                 let mut inks = [(Color::Reset, 0.0_f32); 8];
                 for (dy, pair) in BITS.iter().enumerate() {

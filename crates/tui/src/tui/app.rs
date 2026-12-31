@@ -890,7 +890,7 @@ impl LaunchState {
 
     /// Whether installing a late list would leave the highlighted row on a
     /// row whose identity does not depend on the recent list.
-    fn recent_load_keeps_selection(&self) -> bool {
+    fn recent_load_keeps_selection(&self, load: &launch_recent::LaunchRecent) -> bool {
         match self.menu_selected {
             None => true,
             Some(index) => self.row_hitboxes.get(index).is_some_and(|(id, _)| {
@@ -898,9 +898,8 @@ impl LaunchState {
                     id,
                     LaunchRowId::ConnectModel
                         | LaunchRowId::AnswerQuestion
-                        | LaunchRowId::NewSession
                         | LaunchRowId::ReturnToSession
-                )
+                ) || (matches!(id, LaunchRowId::NewSession) && load.saved > 0)
             }),
         }
     }
@@ -920,7 +919,7 @@ impl LaunchState {
         match received {
             Some(Ok(message)) => {
                 if message.generation == self.recent_generation {
-                    if self.recent_load_keeps_selection() {
+                    if self.recent_load_keeps_selection(&message.load) {
                         self.recent_receiver = None;
                         self.install_recent_load(message.load);
                         changed = true;
@@ -940,9 +939,10 @@ impl LaunchState {
             }
             None => {}
         }
-        if let Some(deferred) = self.deferred_recent_load.clone()
-            && deferred.generation == self.recent_generation
-            && self.recent_load_keeps_selection()
+        if self.deferred_recent_load.as_ref().is_some_and(|deferred| {
+            deferred.generation == self.recent_generation
+                && self.recent_load_keeps_selection(&deferred.load)
+        }) && let Some(deferred) = self.deferred_recent_load.take()
         {
             self.recent_receiver = None;
             self.install_recent_load(deferred.load);

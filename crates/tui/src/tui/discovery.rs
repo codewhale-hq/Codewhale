@@ -149,7 +149,8 @@ pub(crate) fn fill_composer(app: &mut App, text: String) {
 }
 
 pub(crate) fn launch_is_first_run(app: &App) -> bool {
-    app.launch.saved_sessions == 0
+    !app.launch.recent_loading
+        && app.launch.saved_sessions == 0
         && app.launch.total_workspace_sessions == 0
         && app.launch.recent.is_empty()
         && !app.launch.recent_expanded
@@ -160,6 +161,7 @@ pub(crate) fn launch_is_first_run(app: &App) -> bool {
 /// The examples the launch screen should offer right now.
 pub(crate) fn launch_examples(app: &App) -> &'static [Example] {
     if !app.guidance.enabled()
+        || app.launch.recent_loading
         || (app.onboarding_needs_api_key && !launch_is_first_run(app))
         || app.launch.return_to_session
         || app.launch.recent_expanded
@@ -328,6 +330,40 @@ mod tests {
                 assert_eq!(app.approval_mode, ApprovalMode::AcceptEdits);
             }
         }
+    }
+
+    #[test]
+    fn pending_session_counts_do_not_paint_first_run_examples() {
+        use crate::tui::app::LaunchRowId;
+        use crate::tui::underwater::{launch_rows_for_app, refresh_launch_row_hitboxes};
+
+        let folder = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(folder.path());
+        app.launch.visible = true;
+        app.launch.saved_sessions = 0;
+        app.launch.recent.clear();
+        app.launch.total_workspace_sessions = 0;
+        app.launch.recent_loading = true;
+        app.set_contextual_tips_enabled(true);
+        for keyless in [false, true] {
+            app.onboarding_needs_api_key = keyless;
+            assert!(!launch_is_first_run(&app));
+            assert!(launch_examples(&app).is_empty());
+            refresh_launch_row_hitboxes(&mut app, ratatui::layout::Rect::new(0, 0, 80, 24));
+            let rows = launch_rows_for_app(&app);
+            assert!(rows.iter().any(|row| row.id == LaunchRowId::NewSession));
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| matches!(row.id, LaunchRowId::Example(_)))
+            );
+        }
+        app.launch.recent_loading = false;
+        assert!(launch_is_first_run(&app));
+        assert_eq!(launch_examples(&app), Example::LAUNCH);
+        app.launch.saved_sessions = 500;
+        assert!(!launch_is_first_run(&app));
+        assert!(launch_examples(&app).is_empty());
     }
 
     #[test]
