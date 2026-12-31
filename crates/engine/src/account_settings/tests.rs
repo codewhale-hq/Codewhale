@@ -349,3 +349,52 @@ fn the_sync_record_sits_beside_the_settings_it_describes() {
     let path = computer(&home, "", "").state_path().unwrap();
     assert_eq!(path, home.codewhale_home().join("settings.sync.json"));
 }
+
+#[test]
+fn provider_policies_sync_without_sending_account_models_or_replacing_other_routes() {
+    use codewhale_account_cli::settings_sync::PortablePreference;
+    let home = SealedHome::new();
+    let local = computer(
+        &home,
+        "provider = 'deepseek'\n[providers.deepseek]\nmodel_policy = 'recommended'\n[providers.openai]\nbase_url = 'https://private.example/v1'\nmodel_policy = 'pinned'\nmodel = 'internal'\n",
+        "",
+    );
+    let view = local.read().unwrap();
+    assert!(view.settings.default_model.is_none());
+    let choices = view.settings.model_preferences.unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(
+        choices.get("deepseek"),
+        Some(&PortablePreference::Recommended {})
+    );
+    let remote = SyncedSettings {
+        default_model: Some(model("deepseek", "deepseek-v4-pro")),
+        model_preferences: Some(
+            [(
+                "anthropic".into(),
+                PortablePreference::LatestFamily {
+                    model_family: "sonnet".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        ..Default::default()
+    };
+    let usable = local.usable(&remote).unwrap();
+    assert!(usable.settings.default_model.is_none());
+    local.apply(&usable.settings).unwrap();
+    let config = saved(&home, "config.toml");
+    assert_eq!(
+        config["providers"]["deepseek"]["model_policy"].as_str(),
+        Some("recommended")
+    );
+    assert_eq!(
+        config["providers"]["anthropic"]["model_family"].as_str(),
+        Some("sonnet")
+    );
+    assert_eq!(
+        config["providers"]["openai"]["model"].as_str(),
+        Some("internal")
+    );
+}

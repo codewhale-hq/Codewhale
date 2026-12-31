@@ -72,7 +72,7 @@ pub struct SyncedModel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PortablePreference {
-    Recommended,
+    Recommended {},
     LatestFamily { model_family: String },
     Pinned { model: String },
 }
@@ -80,7 +80,7 @@ pub enum PortablePreference {
 impl PortablePreference {
     pub fn value(&self) -> &str {
         match self {
-            Self::Recommended => "recommended",
+            Self::Recommended {} => "recommended",
             Self::LatestFamily { model_family } => model_family,
             Self::Pinned { model } => model,
         }
@@ -195,7 +195,7 @@ impl SyncedSettings {
                             "{} {}",
                             printable(provider),
                             match choice {
-                                PortablePreference::Recommended => "recommended".to_owned(),
+                                PortablePreference::Recommended {} => "recommended".to_owned(),
                                 PortablePreference::Pinned { model } =>
                                     format!("pinned {}", printable(model)),
                                 PortablePreference::LatestFamily { model_family } =>

@@ -12398,6 +12398,10 @@ struct RefreshProviderModelsResponse {
 /// Entry in `GET /v1/providers/{id}/models`.
 #[derive(Debug, Clone, Serialize)]
 struct ProviderModelEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_date: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     model_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -12719,6 +12723,8 @@ fn provider_model_entry_for_api(
 
     let provider = identity.provider;
     let mut entry = ProviderModelEntry {
+        model_family: None,
+        release_date: None,
         model_type: None,
         capabilities: None,
         route: None,
@@ -12746,6 +12752,8 @@ fn provider_model_entry_for_api(
     .ok();
     if let Some(offering) = offering.as_ref() {
         let pricing = codewhale_config::pricing::OfferingPricing::from_catalog_offering(offering);
+        entry.model_family.clone_from(&offering.family);
+        entry.release_date.clone_from(&offering.release_date);
         entry.facts = Some(serde_json::json!({
             "wire_model_id": offering.wire_model_id,
             "canonical_model_id": offering.canonical_model,

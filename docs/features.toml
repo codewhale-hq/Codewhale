@@ -1393,3 +1393,13 @@ surfaces = { tui = "none", web = "none", api = "none" }
 since = "unreleased"
 docs = "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list"
 owner = "web/lib/model-list.ts"
+
+[[feature]]
+id = "provider-model-preferences"
+name = "Model preferences for new conversations"
+summary = "Follow the recommended model, follow a family or keep one specific model for a provider."
+status = "experimental"
+surfaces = { tui = "preview", api = "preview", web = "none" }
+since = "unreleased"
+docs = "docs/PROVIDERS.md#model-preferences-for-new-conversations"
+owner = "crates/engine/src/model_preference.rs"

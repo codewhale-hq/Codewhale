@@ -33,6 +33,50 @@ host is a `[providers.<name>]` table with a base URL, a model, and a key env
 and a key" path for exactly this. Where available, offerings come from live
 `GET /v1/models` plus the Codewhale catalog (#5350, #6289).
 
+### Model preferences for new conversations
+
+Open `/model`, highlight a model and press Shift+D (Alt+D during a search).
+The picker shows the saved choice and the model it resolves to on this computer.
+Use the arrows and Enter to save a preference. Enter in the regular list still
+changes just the current conversation. Resuming a session keeps its model.
+
+- **Recommended** follows the provider default. For ChatGPT this follows the
+  connected account’s roster. This is the initial choice for new connections.
+- **Latest in family** follows new versions within the highlighted family.
+  If the family is unavailable, choose another family or model.
+- **Specific model** keeps that model until you change it.
+
+You can also inspect or change the startup provider and its preference from
+the command line. These commands use the local catalog without sending a prompt.
+
+```sh
+codewhale models --provider openai-codex --preference show --json
+codewhale models --provider openai-codex --preference recommended
+codewhale models --provider anthropic --preference latest_family --family sonnet
+codewhale models --provider deepseek --preference pinned --pin deepseek-v4-pro
+```
+
+The corresponding provider tables in `config.toml` store the choice.
+
+```toml
+[providers.openai_codex]
+model_policy = "recommended"
+
+[providers.anthropic]
+model_policy = "latest_family"
+model_family = "sonnet"
+
+[providers.deepseek]
+model_policy = "pinned"
+model = "deepseek-v4-pro"
+```
+
+An older saved model stays in place until you choose how to follow releases.
+An offline preview uses the local cache. Account access can change before the
+next refresh. Run `codewhale models --update` to refresh connected catalogs.
+A Codewhale account is optional. With [settings sync](ACCOUNT.md#settings-sync)
+enabled, each device resolves shared preferences against its own catalog.
+
 ### Connecting from the terminal model picker
 
 In `/provider`, type a provider name and press Enter to browse its models.

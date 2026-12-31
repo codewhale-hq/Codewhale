@@ -62,6 +62,10 @@ impl Plan {
             {
                 continue;
             }
+            if field == SyncedField::ModelPreferences {
+                plan.merge_preferences(&here, there, state);
+                continue;
+            }
             if view.settings.same(field, there) {
                 continue;
             }
@@ -81,6 +85,47 @@ impl Plan {
         }
         plan.offer_provider_change(view);
         plan
+    }
+
+    fn merge_preferences(
+        &mut self,
+        here: &SyncedSettings,
+        there: &SyncedSettings,
+        state: &SyncState,
+    ) {
+        let field = SyncedField::ModelPreferences;
+        let settled = state.settled.contains(&field);
+        let empty = ModelPreferences::default();
+        let local = here.model_preferences.as_ref().unwrap_or(&empty);
+        let remote = there.model_preferences.as_ref().unwrap_or(&empty);
+        let prior_local = state.computer.model_preferences.as_ref().unwrap_or(&empty);
+        let prior_remote = state.remote.model_preferences.as_ref().unwrap_or(&empty);
+        for key in local
+            .keys()
+            .chain(remote.keys().filter(|key| !local.contains_key(*key)))
+        {
+            let left = local.get(key);
+            let right = remote.get(key);
+            if left == right {
+                continue;
+            }
+            let upload = left.filter(|_| !settled || left != prior_local.get(key));
+            let download = right.filter(|_| !settled || right != prior_remote.get(key));
+            let (dest, value) = match (upload, download) {
+                (Some(_), Some(_)) => {
+                    if !self.disagree.contains(&field) {
+                        self.disagree.push(field);
+                    }
+                    continue;
+                }
+                (Some(value), None) => (&mut self.to_account, value),
+                (None, Some(value)) => (&mut self.to_computer, value),
+                (None, None) => continue,
+            };
+            dest.model_preferences
+                .get_or_insert_with(Default::default)
+                .insert(key.clone(), value.clone());
+        }
     }
 
     fn offer_provider_change(&mut self, view: &ComputerView) {
@@ -127,7 +172,15 @@ impl Plan {
         let mut view = usable.settings.clone();
         for field in SyncedField::ALL {
             if self.to_account.has(field) {
-                view.copy(field, &self.to_account);
+                if field == SyncedField::ModelPreferences {
+                    if let Some(delta) = &self.to_account.model_preferences {
+                        view.model_preferences
+                            .get_or_insert_with(Default::default)
+                            .extend(delta.clone());
+                    }
+                } else {
+                    view.copy(field, &self.to_account);
+                }
             }
         }
         view

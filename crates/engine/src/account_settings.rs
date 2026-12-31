@@ -309,10 +309,14 @@ impl ComputerSettings for ThisComputer {
             }
         }
         if let Some(entry) = account.default_model.as_ref().filter(|entry| {
-            !account
-                .model_preferences
-                .as_ref()
-                .is_some_and(|choices| choices.contains_key(&entry.provider))
+            !ProviderKind::parse_config_identity(&entry.provider)
+                .and_then(|kind| config.builtin_provider_identity(kind).ok())
+                .and_then(|identity| config.provider_config_for(&identity))
+                .is_some_and(|provider| provider.model_policy.is_some())
+                && !account
+                    .model_preferences
+                    .as_ref()
+                    .is_some_and(|choices| choices.contains_key(&entry.provider))
         }) {
             match model_problem(&config, entry) {
                 None => usable.settings.default_model = Some(entry.clone()),
@@ -381,6 +385,10 @@ impl ComputerSettings for ThisComputer {
             codewhale_config::mutate_config_document_undoable_with_migration(
                 &self.config_path,
                 |doc, moved| {
+                    codewhale_runtime::config_persistence::migrate_legacy_route_preferences(
+                        &self.config_path,
+                        doc,
+                    )?;
                     let saved =
                         codewhale_runtime::config::parse_config_after_locked_migration_diagnosed(
                             "Could not read settings",

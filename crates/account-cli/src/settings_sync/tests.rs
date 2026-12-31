@@ -1129,7 +1129,7 @@ fn portable_choices_never_require_a_resolved_model() {
     let settings = SyncedSettings {
         model_preferences: Some(
             [
-                ("openai-codex".into(), PortablePreference::Recommended),
+                ("openai-codex".into(), PortablePreference::Recommended {}),
                 (
                     "anthropic".into(),
                     PortablePreference::LatestFamily {
@@ -1163,5 +1163,42 @@ fn portable_choices_never_require_a_resolved_model() {
             json!({"mode":"recommended","model":"gpt-stale"})
         )
         .is_err()
+    );
+}
+
+#[test]
+fn disjoint_provider_choices_travel_both_ways_without_a_conflict() {
+    let mut local = ComputerView::default();
+    local.settings.model_preferences = Some(
+        [("deepseek".into(), PortablePreference::Recommended {})]
+            .into_iter()
+            .collect(),
+    );
+    let mut remote = UsableHere::default();
+    remote.settings.model_preferences = Some(
+        [(
+            "anthropic".into(),
+            PortablePreference::LatestFamily {
+                model_family: "sonnet".into(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let result = plan::Plan::merge(&local, &remote, &SyncState::default());
+    assert!(result.disagree.is_empty());
+    assert_eq!(
+        result.to_account.model_preferences,
+        local.settings.model_preferences
+    );
+    assert_eq!(
+        result.to_computer.model_preferences,
+        remote.settings.model_preferences
+    );
+    let doc = result.document(&remote.settings, &remote);
+    assert_eq!(doc.model_preferences.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        result.remote_view(&remote).model_preferences,
+        doc.model_preferences
     );
 }

@@ -4303,6 +4303,24 @@ URL; no status, error or log line carries it, the key, the code or the verifier.
 
 ### `POST /v1/providers/{id}/switch`
 
+To set a startup preference, send one of the following request bodies.
+
+```json
+{ "model_preference": { "mode": "recommended" } }
+```
+```json
+{ "model_preference": { "mode": "latest_family", "model_family": "sonnet" } }
+```
+```json
+{ "model_preference": { "mode": "pinned", "model": "deepseek-v4-pro" } }
+```
+
+Omit the top-level `model` when sending an automatic preference. With a pin,
+a supplied `model` must match. `GET /v1/providers` separates `model_preference`
+from the local `resolved_model` and `recommended_model`. An older selection of
+unknown origin appears as `legacy_model`. An unavailable preview can be null.
+Model rows include `model_family` and `release_date` when the catalog supplies them.
+
 ```json
 // request  (model is optional; omit to take the provider default)
 { "model": "qwen3.8-max" }

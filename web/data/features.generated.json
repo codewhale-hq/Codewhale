@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "c53e6e25f4a5676453e4cd7ce31201149e9cd10692e999b79184574ced702934"
+    "sha256": "cc4ff4c5e7b99fb44a31514c8e5e47345a7ff5495085f6b6830a3644861f36e5"
   },
   "features": [
     {
@@ -1893,6 +1893,21 @@
       "flag": null,
       "docs": "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list",
       "registryLine": 1388
+    },
+    {
+      "id": "provider-model-preferences",
+      "name": "Model preferences for new conversations",
+      "summary": "Follow the recommended model, follow a family or keep one specific model for a provider.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "api": "preview",
+        "web": "none"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/PROVIDERS.md#model-preferences-for-new-conversations",
+      "registryLine": 1398
     }
   ]
 }

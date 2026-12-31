@@ -308,7 +308,7 @@ use codewhale_account_cli::settings_sync::PortablePreference;
 impl From<PortablePreference> for ModelPreference {
     fn from(value: PortablePreference) -> Self {
         match value {
-            PortablePreference::Recommended => Self::Recommended,
+            PortablePreference::Recommended {} => Self::Recommended,
             PortablePreference::LatestFamily { model_family } => Self::LatestFamily(model_family),
             PortablePreference::Pinned { model } => Self::Pinned(model),
         }
@@ -319,7 +319,7 @@ impl ModelPreference {
     pub fn portable(&self) -> Option<PortablePreference> {
         Some(match self {
             Self::Legacy(_) => return None,
-            Self::Recommended => PortablePreference::Recommended,
+            Self::Recommended => PortablePreference::Recommended {},
             Self::LatestFamily(family) => PortablePreference::LatestFamily {
                 model_family: family.clone(),
             },
