@@ -55,9 +55,7 @@ const OUTPUT_LIMIT: usize = 12 * 1024;
 /// ask for the whole window at once.
 #[cfg(unix)]
 pub const READ_LIMIT: usize = 64 * 1024;
-#[cfg(unix)]
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
-#[cfg(unix)]
 const MAX_TIMEOUT_SECS: u64 = 600;
 #[cfg(unix)]
 const CANCEL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1367,7 +1365,17 @@ fn wait_shared_session(
     session: &SharedSession,
     timeout: Duration,
 ) -> Result<(Option<(i32, String)>, bool), ToolError> {
-    let deadline = Instant::now() + timeout;
+    let start = Instant::now();
+    wait_shared_until(session, timeout, || start.elapsed(), std::thread::sleep)
+}
+
+#[cfg(unix)]
+fn wait_shared_until(
+    session: &SharedSession,
+    timeout: Duration,
+    elapsed: impl Fn() -> Duration,
+    pause: impl Fn(Duration),
+) -> Result<(Option<(i32, String)>, bool), ToolError> {
     loop {
         let done = {
             let session = poll(session, true)?;
@@ -1379,10 +1387,11 @@ fn wait_shared_session(
         if let Some(done) = done {
             return Ok((Some(done), false));
         }
-        if Instant::now() >= deadline {
+        let remaining = timeout.saturating_sub(elapsed());
+        if remaining.is_zero() {
             return Ok((None, true));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        pause(remaining.min(Duration::from_millis(25)));
     }
 }
 
@@ -1522,6 +1531,12 @@ fn session_result_with_status(
         "session": session.durable.name,
         "session_id": session.durable.session_id,
     });
+    if timed_out && exit.is_none() {
+        content["running"] = json!(true);
+        content["message"] = json!(
+            "The wait expired. The command is still running. Use terminal_wait on this session to keep waiting or terminal_cancel to interrupt it."
+        );
+    }
     if let Some(exit) = exit {
         content["message"] = json!(if rejected {
             "Shell exited. Request not executed. Use terminal_reset."
@@ -1566,9 +1581,13 @@ fn session_name(input: &serde_json::Value, required: bool) -> Result<&str, ToolE
 
 #[cfg(unix)]
 fn timeout_secs(input: &serde_json::Value, key: &str) -> Result<Duration, ToolError> {
-    Ok(Duration::from_secs(
-        optional_u64(input, key, DEFAULT_TIMEOUT_SECS)?.clamp(1, MAX_TIMEOUT_SECS),
-    ))
+    let seconds = optional_u64(input, key, DEFAULT_TIMEOUT_SECS)?;
+    if !(1..=MAX_TIMEOUT_SECS).contains(&seconds) {
+        return Err(ToolError::execution_failed(format!(
+            "{key} must be between 1 and {MAX_TIMEOUT_SECS} seconds. Use terminal_wait again for longer waits."
+        )));
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 fn shell_allowed(context: &ToolContext, name: &str) -> Result<(), ToolError> {
@@ -1624,7 +1643,7 @@ impl ToolSpec for TerminalRunTool {
         "Run a command in a persistent PTY shell session. cd, exports, shell functions, and activated environments persist across calls in this process. Identity and a non-secret last-known summary persist across restarts; prior shells are surfaced as stale/lost and are never reattached. On timeout the wait is abandoned but the command keeps running in the session (use terminal_wait or terminal_cancel). (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
-        json!({"type":"object","properties":{"command":{"type":"string"},"session":{"type":"string","default":"term-1"},"timeout_secs":{"type":"integer","default":120}},"required":["command"]})
+        json!({"type":"object","properties":{"command":{"type":"string"},"session":{"type":"string","default":"term-1"},"timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_TIMEOUT_SECS,"default":DEFAULT_TIMEOUT_SECS,"description":"Seconds to wait (1–600). A timeout leaves the command running. Call terminal_wait again or terminal_cancel."}},"required":["command"]})
     }
     async fn execute(
         &self,
@@ -1635,6 +1654,7 @@ impl ToolSpec for TerminalRunTool {
         #[cfg(unix)]
         {
             let command = required_str(&input, "command")?.to_string();
+            let timeout = timeout_secs(&input, "timeout_secs")?;
             let name = session_name(&input, false)?.to_string();
             let session = get_or_create(
                 &context.state_namespace,
@@ -1644,7 +1664,6 @@ impl ToolSpec for TerminalRunTool {
                 &context.shell_manager,
             )
             .map_err(ToolError::execution_failed)?;
-            let timeout = timeout_secs(&input, "timeout_secs")?;
             return tokio::task::spawn_blocking(move || {
                 {
                     let mut session = poll(&session, false)?;
@@ -1739,7 +1758,7 @@ impl ToolSpec for TerminalWaitTool {
         "Wait for the foreground command. New output since last call is about 12KiB plus a truncation marker. Omitted text is lost to later terminal_wait calls. Only the latest 512KiB are retained. Prior shells report stale/lost. (Unix only)"
     );
     fn input_schema(&self) -> serde_json::Value {
-        json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","default":120}},"required":["session"]})
+        json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","minimum":1,"maximum":MAX_TIMEOUT_SECS,"default":DEFAULT_TIMEOUT_SECS,"description":"Seconds to wait (1–600). A timeout leaves the command running. Call terminal_wait again or terminal_cancel."}},"required":["session"]})
     }
     async fn execute(
         &self,
@@ -1749,10 +1768,10 @@ impl ToolSpec for TerminalWaitTool {
         shell_allowed(context, self.name())?;
         #[cfg(unix)]
         {
+            let timeout = timeout_secs(&input, "timeout_secs")?;
             let name = session_name(&input, true)?.to_string();
             let session = find(&context.state_namespace, &name, &context.workspace)
                 .map_err(ToolError::execution_failed)?;
-            let timeout = timeout_secs(&input, "timeout_secs")?;
             return tokio::task::spawn_blocking(move || {
                 let (done, timed_out) = wait_shared_session(&session, timeout)?;
                 let mut session = session
@@ -2312,6 +2331,64 @@ mod tests {
             .content
             .contains("present")
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn terminal_wait_limits_and_renewal_use_the_same_running_command() {
+        for schema in [
+            TerminalRunTool.input_schema(),
+            TerminalWaitTool.input_schema(),
+        ] {
+            let field = &schema["properties"]["timeout_secs"];
+            assert_eq!(field["minimum"], 1);
+            assert_eq!(field["maximum"], 600);
+            assert_eq!(field["default"], 120);
+        }
+        for seconds in [0, 601] {
+            assert!(timeout_secs(&json!({"timeout_secs":seconds}), "timeout_secs").is_err());
+        }
+        let session = fresh("test-renew-wait");
+        assert!(run(&session, "printf ready", Duration::from_secs(10)).success);
+        let id = {
+            let mut guard = session.lock().unwrap();
+            start_command(&mut guard, "printf 'st''arted'; sleep 30").unwrap();
+            guard.command.as_ref().unwrap().id.clone()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let started = output_snapshot(&session.lock().unwrap()).contains("started");
+            if started {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "shell never reached the sleep command"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for (input, seconds) in [
+            (json!({}), 120),
+            (json!({"timeout_secs":1}), 1),
+            (json!({"timeout_secs":600}), 600),
+        ] {
+            let timeout = timeout_secs(&input, "timeout_secs").unwrap();
+            assert_eq!(timeout, Duration::from_secs(seconds));
+            let clock = std::cell::Cell::new(Duration::ZERO);
+            let (done, expired) =
+                wait_shared_until(&session, timeout, || clock.get(), |_| clock.set(timeout))
+                    .unwrap();
+            assert!(expired && done.is_none());
+            let mut guard = session.lock().unwrap();
+            assert_eq!(guard.command.as_ref().unwrap().id, id);
+            let result = session_result(&mut guard, done, expired);
+            assert!(
+                result.content.contains("terminal_wait")
+                    && result.content.contains("terminal_cancel")
+            );
+            assert_eq!(guard.durable.state, DurableTerminalState::Running);
+        }
+        assert_eq!(cancel_shared_session(&session).unwrap().0.unwrap().0, 130);
     }
 
     #[test]
