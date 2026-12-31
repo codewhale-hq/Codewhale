@@ -74,7 +74,7 @@ pub(crate) async fn acknowledge_new_session(app: &mut App, result: &CommandResul
             expected: None,
             control,
             session_id: app.current_session_id.clone(),
-            messages: app.api_messages.as_ref().clone(),
+            messages: app.api_messages.to_messages(),
             system_prompt: app.system_prompt.clone(),
             system_prompt_override: false,
             model: app.model.clone(),
@@ -1107,7 +1107,7 @@ fn branch_snapshot_roundtrip_preserves_siblings_ids_stamps_and_engine_projection
     };
     assert_eq!(session_id.as_deref(), Some(id.as_str()));
     assert_eq!(messages, vec![message("root"), message("chosen")]);
-    assert_eq!(app.api_messages.as_ref(), &messages);
+    assert_eq!(app.api_messages, messages);
     assert!(
         !app.history
             .iter()

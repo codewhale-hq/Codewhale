@@ -5,9 +5,10 @@ use codewhale_engine::core::events::TurnOutcomeStatus;
 use codewhale_engine::llm_client::mock::{MockLlmClient, canned};
 use codewhale_models::{ContentBlock, Message};
 
-fn prompts(messages: &[Message]) -> Vec<String> {
+fn prompts(messages: &[impl AsRef<Message>]) -> Vec<String> {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .filter(|message| {
             matches!(
                 codewhale_models::turn_classify::classify_user_turn_prompt(message),
@@ -46,7 +47,9 @@ async fn settled(app: &mut App, handle: &EngineHandle, answer: &str) {
         .clone()
         .map(codewhale_engine::session_manager::SessionWriteOwner::Engine);
     app.current_session_id = Some(snapshot.session_id);
-    app.set_api_messages(Arc::new(snapshot.messages));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        snapshot.messages,
+    ));
     app.system_prompt = snapshot.system_prompt;
     app.model = snapshot.model;
     app.is_loading = false;
@@ -209,13 +212,13 @@ fn undo_retry_apply_path_keeps_engine_request_and_reopened_session_consistent() 
         handle.send(sync_snapshot(&compacted, app.session_sync_control())).await.unwrap();
         loop {
             let event = handle.rx_event.write().await.recv().await.unwrap();
-            if matches!(&event, EngineEvent::SessionUpdated { messages, .. } if messages.contains(&checkpoint)) {
+            if matches!(&event, EngineEvent::SessionUpdated { messages, .. } if messages.iter().any(|message| message == &checkpoint)) {
                 assert!(super::super::event_loop::apply_engine_session_projection(&mut app, &config, event));
                 break;
             }
         }
         assert!(codewhale_engine::compaction::extract_compaction_summary(app.system_prompt.as_ref()).is_none());
-        assert!(app.api_messages.contains(&checkpoint));
+        assert!(app.api_messages.iter().any(|message| message == &checkpoint));
         let id = app.current_session_id.clone().unwrap();
         flush_persistence(&actor).await;
         let mut old = build_session_snapshot(&mut app, &manager).unwrap();
@@ -466,10 +469,10 @@ fn undo_retry_apply_path_keeps_engine_request_and_reopened_session_consistent() 
         assert!(app.history.iter().any(|cell| {
             matches!(cell, HistoryCell::System { content } if content == &checkpoint_text)
         }));
-        assert!(app.api_messages.contains(&checkpoint));
+        assert!(app.api_messages.iter().any(|message| message == &checkpoint));
         let restore = AppAction::SyncSession {
             session_id: app.current_session_id.clone(),
-            messages: app.api_messages.as_ref().clone(),
+            messages: app.api_messages.to_messages(),
             system_prompt: app.system_prompt.clone(),
             model: app.model.clone(),
             workspace: app.workspace.clone(),
@@ -607,7 +610,7 @@ fn undo_retry_apply_path_keeps_engine_request_and_reopened_session_consistent() 
         assert_eq!(mock.captured_requests().len(), 6);
         handle.send(sync_snapshot(&before_failure, app.session_sync_control())).await.unwrap();
         assert_eq!(handle.get_session_snapshot().await.unwrap().messages, before_failure.messages);
-        app.set_api_messages(Arc::new(before_failure.messages));
+        app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(before_failure.messages));
         app.push_history_cell(HistoryCell::User { content: "keep this".into() });
         let loaded = commands::execute("/edit", &mut app);
         assert!(!loaded.is_error, "{:?}", loaded.message);
@@ -635,7 +638,7 @@ fn undo_retry_apply_path_keeps_engine_request_and_reopened_session_consistent() 
                 .contains("session save failed")
         );
         assert!(
-            app.api_messages.as_slice() == [checkpoint.clone()],
+            app.api_messages.iter().eq(std::iter::once(&checkpoint)),
             "acknowledged undo remains visible after save failure"
         );
         assert_eq!(app.input, "replacement after failed save");
@@ -652,7 +655,7 @@ fn undo_retry_apply_path_keeps_engine_request_and_reopened_session_consistent() 
 
         handle.send(Op::Shutdown).await.unwrap();
         engine_task.await.unwrap();
-        app.set_api_messages(Arc::new(reopened.messages));
+        app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(reopened.messages));
         app.push_history_cell(HistoryCell::User {
             content: "keep this".into(),
         });
@@ -987,7 +990,7 @@ fn range_undo_refuses_in_flight_child_and_restores_settled_delegated_writes_acro
                 expected: None,
                 control: app.session_sync_control(),
                 session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
+                messages: app.api_messages.to_messages(),
                 system_prompt: app.system_prompt.clone(),
                 system_prompt_override: false,
                 model: app.model.clone(),

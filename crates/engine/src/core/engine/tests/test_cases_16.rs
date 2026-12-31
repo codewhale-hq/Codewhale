@@ -97,7 +97,7 @@ async fn trust_warning_is_internal_and_tracks_current_state() {
         panic!("expected session update");
     };
     assert_eq!(
-        messages.as_slice(),
+        messages.to_messages().as_slice(),
         &[warning.clone(), prompt, resolved, warning]
     );
 }

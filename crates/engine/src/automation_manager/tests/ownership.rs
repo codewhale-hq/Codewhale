@@ -509,6 +509,7 @@ fn explicit_settlement_of_lost_owner_run_restores_scheduling_and_deletion() -> R
     fs::create_dir_all(&store_a)?;
     fs::create_dir_all(&store_b)?;
     let scope_a = crate::task_manager::test_execution_scope("settle-scope-a");
+    crate::task_manager::record_dead_test_owner(&store_a, &scope_a)?;
     let scope_b = crate::task_manager::test_execution_scope("settle-scope-b");
 
     let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
@@ -665,6 +666,7 @@ fn settling_one_of_two_foreign_runs_keeps_the_other_blocking() -> Result<()> {
     fs::create_dir_all(&store_a)?;
     fs::create_dir_all(&store_b)?;
     let scope_a = crate::task_manager::test_execution_scope("two-scope-a");
+    crate::task_manager::record_dead_test_owner(&store_a, &scope_a)?;
     let scope_b = crate::task_manager::test_execution_scope("two-scope-b");
 
     let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
@@ -787,6 +789,7 @@ fn stale_enqueue_receipt_never_overwrites_owner_lost_settlement() -> Result<()> 
     let store_a = root.path().join("store-a");
     fs::create_dir_all(&store_a)?;
     let scope_a = crate::task_manager::test_execution_scope("stale-scope-a");
+    crate::task_manager::record_dead_test_owner(&store_a, &scope_a)?;
     let scope_b = crate::task_manager::test_execution_scope("stale-scope-b");
 
     let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
@@ -941,5 +944,182 @@ async fn active_foreign_dispatch_blocks_settlement_and_new_scheduled_runs() -> R
             .as_ref()
             .is_some_and(|dispatch| dispatch.accepted)
     );
+    Ok(())
+}
+
+struct TwoRuntimes {
+    root: tempfile::TempDir,
+    automation: AutomationRecord,
+    run: AutomationRunRecord,
+    run_path: PathBuf,
+    adopter: AutomationManager,
+}
+
+fn run_owned_by_another_runtime(
+    root: tempfile::TempDir,
+    owner: &SharedTaskManager,
+) -> Result<TwoRuntimes> {
+    let mut manager_a = AutomationManager::open(root.path().join("automations"))?;
+    manager_a.bind_task_manager(owner)?;
+    let mut automation = fixture_due_automation(&manager_a, "two-runtimes", 1);
+    automation.execution_scope = Some(owner.execution_scope().to_owned());
+    manager_a.save_automation(&automation)?;
+    let proposed = manager_a.collect_due_runs(Utc::now())?.remove(0);
+    let run = manager_a
+        .claim_scheduled_run(&proposed.0, proposed.1, &owner.data_dir())?
+        .context("claim under the first runtime")?;
+    let run_path = manager_a.run_path(&run)?;
+    let mut adopter = AutomationManager::open(root.path().join("automations"))?;
+    adopter.execution_scope = Some(crate::task_manager::test_execution_scope("adopter"));
+    let automation = adopter.adopt_automation_if(&automation.id, None)?;
+    Ok(TwoRuntimes {
+        root,
+        automation,
+        run,
+        run_path,
+        adopter,
+    })
+}
+
+#[tokio::test]
+async fn settlement_refuses_a_run_whose_owner_lives_in_another_runtime() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let owner = fixture_tasks(&root.path().join("tasks-a"), &root.path().join("ran")).await?;
+    let fixture = run_owned_by_another_runtime(root, &owner)?;
+    let before = fs::read(&fixture.run_path)?;
+    let revision = fixture
+        .adopter
+        .get_automation(&fixture.automation.id)?
+        .revision;
+
+    let error = fixture
+        .adopter
+        .settle_owner_lost_run(&fixture.automation.id, &fixture.run.id, None)
+        .expect_err("the owner still holds its execution lease");
+    assert!(error.to_string().contains("still running"), "{error}");
+    assert_eq!(fs::read(&fixture.run_path)?, before);
+    assert_eq!(
+        fixture
+            .adopter
+            .get_automation(&fixture.automation.id)?
+            .revision,
+        revision
+    );
+    assert_eq!(
+        fixture
+            .adopter
+            .get_automation_view(&fixture.automation.id)?
+            .blocking_foreign_runs
+            .len(),
+        1,
+        "the refused run is still reported"
+    );
+    assert!(
+        fixture
+            .adopter
+            .delete_automation(&fixture.automation.id)
+            .is_err()
+    );
+    owner.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settlement_after_the_other_runtime_exits_restores_schedule_and_delete() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let owner = fixture_tasks(&root.path().join("tasks-a"), &root.path().join("ran")).await?;
+    let fixture = run_owned_by_another_runtime(root, &owner)?;
+    let (id, run_id) = (&fixture.automation.id, &fixture.run.id);
+    assert!(
+        fixture
+            .adopter
+            .settle_owner_lost_run(id, run_id, None)
+            .is_err()
+    );
+    owner.shutdown_and_wait().await?;
+    drop(owner);
+
+    let settled = fixture.adopter.settle_owner_lost_run(id, run_id, None)?;
+    assert_eq!(settled.status, AutomationRunStatus::Failed);
+    assert_eq!(settled.error.as_deref(), Some(AUTOMATION_OWNER_LOST_REASON));
+
+    let mut due = fixture.adopter.get_automation(id)?;
+    due.next_run_at = Some(Utc::now() - Duration::minutes(1));
+    fixture.adopter.save_automation(&due)?;
+    let (observed, proposed) = fixture.adopter.collect_due_runs(Utc::now())?.remove(0);
+    let store_b = fixture.root.path().join("tasks-b");
+    fs::create_dir_all(&store_b)?;
+    let mut fired = fixture
+        .adopter
+        .claim_scheduled_run(&observed, proposed, &store_b)?
+        .context("the schedule fires after settlement")?;
+    fired.status = AutomationRunStatus::Completed;
+    fired.ended_at = Some(Utc::now());
+    fixture.adopter.save_run(&fired)?;
+    fixture.adopter.delete_automation(id)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let owner = fixture_tasks(&root.path().join("tasks-a"), &root.path().join("ran")).await?;
+    let fixture = run_owned_by_another_runtime(root, &owner)?;
+    let store = owner.data_dir();
+    owner.shutdown_and_wait().await?;
+    drop(owner);
+    let refuse = |expected: &str| -> Result<()> {
+        let before = fs::read(&fixture.run_path)?;
+        let error = fixture
+            .adopter
+            .settle_owner_lost_run(&fixture.automation.id, &fixture.run.id, None)
+            .expect_err("uncertain ownership is not proof of death");
+        let message = error.to_string();
+        assert!(message.contains("owner cannot be determined"), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(fs::read(&fixture.run_path)?, before);
+        Ok(())
+    };
+
+    let task_id = fixture.run.task_id.clone().context("bound task")?;
+    let dispatch = fixture.run.dispatch.clone().context("dispatch")?;
+    let scope = dispatch.execution_scope.clone().context("scope")?;
+    let mut task = serde_json::json!({
+        "schema_version": 1,
+        "id": task_id,
+        "prompt": dispatch.request.prompt,
+        "model": "fixture",
+        "workspace": fixture.root.path(),
+        "mode": "agent",
+        "allow_shell": false,
+        "trust_mode": false,
+        "auto_approve": false,
+        "status": "running",
+        "created_at": Utc::now(),
+        "execution_scope": scope,
+        "execution_generation": "0".repeat(32),
+    });
+    let task_path = store.join("tasks").join(format!("{task_id}.json"));
+    fs::write(&task_path, serde_json::to_vec(&task)?)?;
+    refuse("running task")?;
+    task["execution_generation"] =
+        crate::task_manager::record_dead_test_owner(&store, &scope)?.into();
+    fs::write(&task_path, serde_json::to_vec(&task)?)?;
+
+    let owners = store.join("execution-owners");
+    let parked = store.join("parked-owners");
+    fs::rename(&owners, &parked)?;
+    refuse("no ownership records")?;
+    assert!(!owners.exists(), "the check creates nothing in the store");
+    fs::create_dir(&owners)?;
+    refuse("no record of it")?;
+    fs::remove_dir(&owners)?;
+    fs::rename(&parked, &owners)?;
+
+    let settled =
+        fixture
+            .adopter
+            .settle_owner_lost_run(&fixture.automation.id, &fixture.run.id, None)?;
+    assert_eq!(settled.status, AutomationRunStatus::Failed);
     Ok(())
 }

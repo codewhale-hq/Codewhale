@@ -27,7 +27,7 @@ impl McpServerDoctorStatus {
         }
     }
 
-    fn detail(&self) -> &str {
+    pub(crate) fn detail(&self) -> &str {
         match self {
             Self::Ok(detail) | Self::Warning(detail) | Self::Error(detail) => detail,
         }

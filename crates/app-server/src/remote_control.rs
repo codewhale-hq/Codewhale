@@ -2690,7 +2690,7 @@ impl RemoteControlController {
         self.try_queue_initial_snapshot(run_id, envelope);
     }
 
-    pub async fn upload_snapshot_async(&mut self, run_id: &str, messages: &[Message]) {
+    pub async fn upload_snapshot_async(&mut self, run_id: &str, messages: &[impl AsRef<Message>]) {
         if self.uploaded_snapshots.contains(run_id) {
             return;
         }
@@ -3642,7 +3642,7 @@ impl RemoteControlController {
 
     /// Uploads a bounded current-history snapshot to repair account truth
     /// after deltas were shed under pressure.
-    pub fn upload_resync_snapshot(&mut self, run_id: &str, messages: &[Message]) {
+    pub fn upload_resync_snapshot(&mut self, run_id: &str, messages: &[impl AsRef<Message>]) {
         let seq = self.next_runtime_seq(run_id);
         let envelope = bounded_session_snapshot_envelope(seq, messages);
         let payload = envelope
@@ -4036,11 +4036,12 @@ fn runtime_envelope_seq(envelope: &Value) -> Option<u64> {
         .filter(|seq| (1..=JS_MAX_SAFE_INTEGER).contains(seq))
 }
 
-fn bounded_session_snapshot_envelope(seq: u64, messages: &[Message]) -> Value {
+fn bounded_session_snapshot_envelope(seq: u64, messages: &[impl AsRef<Message>]) -> Value {
     let timestamp = chrono::Utc::now().to_rfc3339();
     let candidates = messages
         .iter()
         .rev()
+        .map(AsRef::as_ref)
         .filter_map(project_session_message)
         .take(MAX_SNAPSHOT_MESSAGES)
         .collect::<Vec<_>>();

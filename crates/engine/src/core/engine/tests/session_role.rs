@@ -48,7 +48,7 @@ async fn a_role_is_recorded_once_and_leaves_the_system_prompt_alone() {
 
     engine.record_current_project_instructions().await;
     engine.record_current_project_instructions().await;
-    let first = recorded(&engine.session.messages);
+    let first = recorded(&engine.session.messages.to_messages());
     assert_eq!(first.len(), 1);
     assert!(first[0].contains("Read diffs only."), "{}", first[0]);
     assert_eq!(engine.session.system_prompt, plain.session.system_prompt);
@@ -56,7 +56,7 @@ async fn a_role_is_recorded_once_and_leaves_the_system_prompt_alone() {
     engine.session.messages = Vec::new().into();
     engine.record_current_project_instructions().await;
     assert_eq!(
-        recorded(&engine.session.messages),
+        recorded(&engine.session.messages.to_messages()),
         first,
         "a role dropped by compaction is recorded again"
     );

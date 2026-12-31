@@ -139,11 +139,13 @@ struct ApprovalStep {
 /// `turn` is a 1-based turn number; `None` covers the whole session.
 pub fn session_receipt(
     source: ReceiptSource,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     approval_receipts: &[ApprovalReceipt],
     turn_outcomes: &[crate::session_manager::SavedTurnOutcome],
     turn: Option<&str>,
 ) -> anyhow::Result<Receipt> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut notes = BTreeSet::new();
     let (steps, turn_postures, turn_prompts) = steps_from_messages(messages);
     let failures = turn_outcomes
@@ -497,7 +499,11 @@ pub fn run_receipts_command(
 /// messages and tool results do not start one.
 /// Each turn's prompt text (the user's words, without the `<turn_meta>`
 /// block) comes back too: it labels the turn's workspace snapshots.
-fn steps_from_messages(messages: &[Message]) -> (Vec<ToolStep>, Vec<TurnPosture>, Vec<TurnPrompt>) {
+fn steps_from_messages(
+    messages: &[impl AsRef<Message>],
+) -> (Vec<ToolStep>, Vec<TurnPosture>, Vec<TurnPrompt>) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut steps: Vec<ToolStep> = Vec::new();
     let mut by_id = HashMap::new();
     let mut call_counts = HashMap::<codewhale_models::ToolCallKey<'_>, usize>::new();

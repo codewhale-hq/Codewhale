@@ -363,7 +363,7 @@ fn verify_stored_bytes(attachment_id: String, b64: &str) -> Option<(StoredImage,
 
 fn resolve_from_conversation_blocking(
     held: Option<HeldImage>,
-    messages: Option<&[Message]>,
+    messages: Option<&[Arc<Message>]>,
     attachment_id: &str,
 ) -> Option<(StoredImage, DynamicImage)> {
     if let Some(held) = held
@@ -655,7 +655,7 @@ async fn handle_read(call: &BrokerCall, input: ReadInput) -> Result<Value, Broke
         .execution
         .session_objects
         .as_ref()
-        .map(|snapshot| Arc::clone(&snapshot.messages));
+        .map(|snapshot| snapshot.messages.clone());
     let attachment_ref = input.attachment;
     let resolved = tokio::task::spawn_blocking(move || {
         let (stored, _) = resolve_from_conversation_blocking(
@@ -748,7 +748,7 @@ async fn handle_read_request(
         .execution
         .session_objects
         .as_ref()
-        .map(|snapshot| Arc::clone(&snapshot.messages));
+        .map(|snapshot| snapshot.messages.clone());
     let budget = input.max_bytes.unwrap_or(MAX_IMAGE_BYTES);
     let wanted_w = input.width;
     let wanted_h = input.height;

@@ -68,9 +68,11 @@ pub(super) struct ResolvedPurge {
     pub(super) edited: Vec<Message>,
 }
 
-pub(super) fn resolve_purge(messages: &[Message], ops: &[PurgeOp]) -> ResolvedPurge {
+pub(super) fn resolve_purge(messages: &[impl AsRef<Message>], ops: &[PurgeOp]) -> ResolvedPurge {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let expansion = expand_purge_targets(messages, ops);
-    let mut edited = messages.to_vec();
+    let mut edited = messages.iter().copied().cloned().collect::<Vec<_>>();
     let mut listed = FastHashSet::default();
     let mut changes = Vec::with_capacity(ops.len());
     for op in ops {
@@ -123,7 +125,9 @@ pub(super) fn resolve_purge(messages: &[Message], ops: &[PurgeOp]) -> ResolvedPu
 }
 
 impl PurgePreview {
-    pub fn new(messages: &[Message], ops: &[PurgeOp]) -> Self {
+    pub fn new(messages: &[impl AsRef<Message>], ops: &[PurgeOp]) -> Self {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let ResolvedPurge {
             expansion, changes, ..
         } = resolve_purge(messages, ops);
@@ -218,7 +222,9 @@ impl PairedPurgeChange {
 }
 
 impl PurgeTarget {
-    fn new(messages: &[Message], msg_id: usize) -> Self {
+    fn new(messages: &[impl AsRef<Message>], msg_id: usize) -> Self {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let message = msg_id.checked_sub(1).and_then(|idx| messages.get(idx));
         Self {
             message: msg_id,

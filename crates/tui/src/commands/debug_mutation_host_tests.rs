@@ -49,7 +49,9 @@ fn acknowledge_file_undo(app: &mut App, result: &CommandResult) {
     {
         app.truncate_history_to(index);
     }
-    app.set_api_messages(std::sync::Arc::new(sync.messages.clone()));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        sync.messages.clone(),
+    ));
 }
 fn retry(app: &mut App) -> CommandResult {
     super::execute("/retry", app)
@@ -288,13 +290,15 @@ fn conversation_undo_includes_following_tool_results_and_runtime_notes() {
         {"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":"undone tool result"}]},
         {"role":"assistant","content":[{"type":"text","text":"undone answer"}]}
     ])).unwrap();
-    app.set_api_messages(std::sync::Arc::new(messages.clone()));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        messages.clone(),
+    ));
     let result = undo_conversation(&mut app);
     let Some(AppAction::ConversationUndo { sync, .. }) = result.action else {
         panic!("missing rollback")
     };
     assert_eq!(sync.messages, messages[..2]);
-    assert_eq!(app.api_messages.as_ref(), &messages);
+    assert_eq!(app.api_messages, messages);
 }
 
 #[test]
@@ -375,13 +379,13 @@ fn test_patch_undo_requests_durable_rewind_after_restore() {
             Some(AppAction::UndoLatestRequest { force }) if force == command.ends_with(" force")
         ));
         assert_eq!(fx.read("a.txt"), "modified");
-        assert_eq!(app.api_messages.as_ref(), &messages);
+        assert_eq!(app.api_messages, messages);
     }
     app.is_loading = false;
     let result = patch_undo(&mut app);
     assert!(!result.is_error, "{:?}", result.message);
     assert_eq!(fx.read("a.txt"), "original");
-    assert_eq!(app.api_messages.as_ref(), &messages);
+    assert_eq!(app.api_messages, messages);
     assert!(
         matches!(result.action, Some(AppAction::ConversationUndo { ref sync, .. }) if sync.messages.is_empty())
     );
@@ -460,13 +464,13 @@ fn test_undo_reports_that_files_were_not_reverted_when_the_repo_is_unavailable()
     app.workspace = tmp.path().to_path_buf();
     app.current_session_id = Some("s1".to_string());
     push_exchange(&mut app, "change something");
-    app.api_messages_mut()
-        .insert(1, fixture_call("host-call", "a.txt", "new bytes"));
-    let before = app.api_messages.as_ref().clone();
+    let mut before = app.api_messages.to_messages();
+    before.insert(1, fixture_call("host-call", "a.txt", "new bytes"));
+    *app.api_messages_mut() = before.clone().into();
     let result = patch_undo(&mut app);
     assert!(result.is_error, "{:?}", result.message);
     assert!(result.action.is_none());
-    assert_eq!(app.api_messages.as_ref(), &before);
+    assert_eq!(app.api_messages, before);
     assert_eq!(std::fs::read_to_string(file).unwrap(), "user bytes");
 }
 
@@ -589,7 +593,7 @@ fn push_recorded_turn(app: &mut App, messages: Vec<Message>) {
         content: "done".to_string(),
         streaming: false,
     });
-    app.api_messages_mut().extend(messages);
+    app.api_messages_mut().push_batch(messages);
 }
 
 fn push_exchange(app: &mut App, prompt: &str) {
@@ -716,7 +720,7 @@ fn patch_undo_refuses_when_a_changed_path_changed_since() {
     assert!(result.is_error, "{:?}", result.message);
     assert_eq!(fx.read("a.txt"), "a-user");
     assert_eq!(fx.read("b.txt"), "b1");
-    assert_eq!(app.api_messages.as_ref(), &messages);
+    assert_eq!(app.api_messages, messages);
     assert!(result.action.is_none());
     assert_eq!(fx.repo.list(usize::MAX).unwrap().len(), before);
 }
@@ -897,11 +901,11 @@ fn undo_cuts_the_conversation_at_the_prompt_not_at_a_tool_result() {
     let mut app = fx.app("s1");
     push_exchange(&mut app, "keep this");
     push_recorded_turn(&mut app, messages);
-    let original = app.api_messages.as_ref().clone();
+    let original = app.api_messages.to_messages();
     let result = patch_undo(&mut app);
     assert!(!result.is_error, "{:?}", result.message);
     assert_eq!(fx.read("a.txt"), "a0");
-    assert_eq!(app.api_messages.as_ref(), &original);
+    assert_eq!(app.api_messages, original);
     assert!(
         matches!(result.action, Some(AppAction::ConversationUndo { ref sync, .. }) if sync.messages == original[..2])
     );
@@ -930,7 +934,7 @@ fn undo_never_reverts_files_of_a_request_the_conversation_still_holds() {
 }
 
 fn assert_undo_identity_refused(fx: &UndoFixture, app: &mut App) {
-    let messages = app.api_messages.as_ref().clone();
+    let messages = app.api_messages.to_messages();
     let history = app.history.len();
     let contents = fx.read("a.txt");
     let snapshots: Vec<_> = fx
@@ -943,7 +947,7 @@ fn assert_undo_identity_refused(fx: &UndoFixture, app: &mut App) {
     let result = patch_undo(app);
     assert!(result.is_error, "{:?}", result.message);
     assert!(result.action.is_none());
-    assert_eq!(app.api_messages.as_ref(), &messages);
+    assert_eq!(app.api_messages, messages);
     assert_eq!(app.history.len(), history);
     assert_eq!(fx.read("a.txt"), contents);
     assert_eq!(

@@ -568,7 +568,7 @@ async fn turning_plugin_creator_off_retires_the_module_and_its_tickets() {
             "fixture-model".into(),
             temp.path().to_path_buf(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ))
         .with_origin_turn_id("creator-turn");
 

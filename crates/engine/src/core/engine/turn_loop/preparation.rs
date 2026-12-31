@@ -885,7 +885,7 @@ impl Engine {
             "The request still exceeds this model's context budget and automatic recovery did not complete. The conversation is saved; retry or choose a larger context route.".to_string()
         } else {
             let prefix_tokens = crate::compaction::estimate_request_input_tokens(
-                &[],
+                &[] as &[codewhale_models::Message],
                 self.session.system_prompt.as_ref(),
                 tools,
             );

@@ -479,16 +479,16 @@ pub(crate) enum DoctorModelResolution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DoctorApiTarget {
     pub(super) provider: String,
-    pub(super) base_url: String,
+    pub(crate) base_url: String,
     pub(super) model: String,
     pub(super) resolution: DoctorModelResolution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DoctorStrictToolModeStatus {
-    enabled: bool,
+    pub(super) enabled: bool,
     pub(super) status: &'static str,
-    function_strict_sent: bool,
+    pub(super) function_strict_sent: bool,
     pub(super) message: String,
     pub(super) recommended_base_url: Option<String>,
 }

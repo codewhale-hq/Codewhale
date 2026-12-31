@@ -405,7 +405,7 @@ impl TurnContext {
     #[must_use]
     pub fn live_input_tokens_for_compaction(
         &self,
-        messages: &[codewhale_models::Message],
+        messages: &[impl AsRef<codewhale_models::Message>],
         system_prompt: Option<&codewhale_models::SystemPrompt>,
         session_billed: Option<u32>,
     ) -> Option<u64> {
@@ -415,7 +415,7 @@ impl TurnContext {
 
     pub(crate) fn input_pressure(
         &self,
-        messages: &[codewhale_models::Message],
+        messages: &[impl AsRef<codewhale_models::Message>],
         system_prompt: Option<&codewhale_models::SystemPrompt>,
         session_billed: Option<u32>,
     ) -> InputPressure {

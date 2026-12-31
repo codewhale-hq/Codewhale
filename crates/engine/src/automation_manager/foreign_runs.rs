@@ -109,6 +109,17 @@ pub(super) fn format_foreign_block_reason(blocking: &[ForeignBlockingRun]) -> St
     }
 }
 
+fn ensure_run_owner_dead(run: &AutomationRunRecord) -> Result<()> {
+    let (Some(dispatch), Some(task_id)) = (&run.dispatch, &run.task_id) else {
+        bail!("its owner cannot be determined because the run has no task binding");
+    };
+    let scope = dispatch
+        .execution_scope
+        .as_deref()
+        .context("its owner cannot be determined because the run does not name one")?;
+    crate::task_manager::ensure_execution_owner_dead(&dispatch.task_data_dir, scope, task_id)
+}
+
 impl AutomationManager {
     pub fn adopt_automation_if(
         &self,
@@ -214,7 +225,9 @@ impl AutomationManager {
     /// Explicit user action (#7916): mark one unfinished foreign run failed
     /// with reason `owner lost` so scheduling and deletion resume. The run is
     /// never settled automatically: only a caller naming this `run_id` can
-    /// trigger it, and a run bound to this live runtime scope is refused.
+    /// trigger it. A run bound to this live runtime scope, to an owner whose
+    /// execution lease is still held, or to an owner that cannot be determined
+    /// is refused.
     pub fn settle_owner_lost_run(
         &self,
         automation_id: &str,
@@ -259,6 +272,9 @@ impl AutomationManager {
             if !self.run_owner_is_foreign(&run) {
                 bail!("Automation run {run_id} belongs to this live runtime");
             }
+            ensure_run_owner_dead(&run)
+                .with_context(|| format!("Automation run {run_id} was not settled"))
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
             let now = Utc::now();
             run.status = AutomationRunStatus::Failed;
             run.ended_at = Some(now);

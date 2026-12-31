@@ -148,7 +148,7 @@ fn compacted_context_uses_the_typed_completed_output_receipt() {
     let mut app = test_app();
     app.clipboard = ClipboardHandler::for_test(false, false);
     add_completed_assistant(&mut app, "visible answer before compaction");
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::User,
             content: vec![ContentBlock::Text {

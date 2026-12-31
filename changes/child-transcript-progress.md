@@ -2,6 +2,4 @@
 section: Changed
 issues: #7902
 ---
-Running agents keep their latest checkpoint without copying its message tail
-into every progress update. Retracting an unsent child message now shares the
-existing history while saving the transcript.
+Agent lists omit checkpoint message bodies and look up each workspace's branch once per refresh. Running transcript previews catch up even when an agent pauses after its last update.

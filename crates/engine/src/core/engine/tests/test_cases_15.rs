@@ -1371,7 +1371,7 @@ fn messages_with_turn_metadata_preserves_stored_messages_for_prefix_cache() {
     let first_request = engine.messages_with_turn_metadata();
     assert_eq!(
         &first_request[..engine.session.messages.len()],
-        &engine.session.messages[..]
+        &engine.session.messages.to_messages()[..]
     );
     assert_eq!(first_request.len(), engine.session.messages.len());
     assert_eq!(first_request.first(), Some(&first_user));
@@ -1397,7 +1397,7 @@ fn messages_with_turn_metadata_preserves_stored_messages_for_prefix_cache() {
     let second_request = engine.messages_with_turn_metadata();
     assert_eq!(
         &second_request[..engine.session.messages.len()],
-        &engine.session.messages[..]
+        &engine.session.messages.to_messages()[..]
     );
     assert_eq!(second_request.len(), engine.session.messages.len());
     assert_eq!(second_request.first(), Some(&first_user));

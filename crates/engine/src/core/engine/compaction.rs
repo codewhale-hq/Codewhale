@@ -411,7 +411,7 @@ impl Engine {
         current_text: &str,
         prompt_context: &NextTurnPromptContext,
         system_prompt: Option<&SystemPrompt>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
         planned_compaction: Option<&CompactionConfig>,
     ) -> Option<String> {
         let input_tokens = crate::compaction::estimate_request_input_tokens(
@@ -480,7 +480,7 @@ impl Engine {
     ) -> Option<usize> {
         let rejection =
             crate::llm_client::image_count_rejection(&format!("{err:#}").to_lowercase())?;
-        let mut messages = self.session.messages.to_vec();
+        let mut messages = self.session.messages.to_messages();
         crate::image_attach::strip_images_when_unsupported(
             &mut messages,
             prepared.config.image_input,
@@ -2116,7 +2116,7 @@ mod tests {
             child: None,
             origin: None,
         }));
-        let history = [serde_json::from_value(serde_json::json!({
+        let history = [serde_json::from_value::<Message>(serde_json::json!({
             "role": "user", "content": [{"type": "text", "text": "Repair the parser."}]
         }))
         .unwrap()];

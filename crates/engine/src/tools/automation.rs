@@ -200,14 +200,21 @@ impl ToolSpec for AutomationTool {
                 "status".to_string(),
                 json!({ "type": "string", "enum": ["active", "paused"], "description": "(action=update)" }),
             );
+            properties.insert(
+                "run_id".to_string(),
+                json!({ "type": "string", "description": "Unfinished run id to settle as failed with reason 'owner lost' (action=settle)." }),
+            );
         }
         properties.insert(
-            "run_id".to_string(),
-            json!({ "type": "string", "description": "Unfinished run id to settle as failed with reason 'owner lost' (action=settle)." }),
-        );
-        properties.insert(
             "automation_id".to_string(),
-            json!({ "type": "string", "description": "Automation id (read/update/pause/resume/adopt/settle/delete/run)." }),
+            json!({
+                "type": "string",
+                "description": if self.read_only {
+                    "Automation id (action=read)."
+                } else {
+                    "Automation id (read/update/pause/resume/adopt/settle/delete/run)."
+                }
+            }),
         );
         properties.insert(
             "limit".to_string(),
@@ -992,6 +999,11 @@ mod tests {
             .expect("action enum");
         assert_eq!(actions, &vec![json!("list"), json!("read")]);
         assert!(!schema["properties"]["rrule"].is_object());
+        assert!(!schema["properties"]["run_id"].is_object());
+        assert!(!schema.to_string().contains("settle"));
+        assert!(
+            AutomationTool::new("automation").input_schema()["properties"]["run_id"].is_object()
+        );
         assert_eq!(tool.approval_requirement(), ApprovalRequirement::Auto);
         assert!(tool.is_read_only());
     }

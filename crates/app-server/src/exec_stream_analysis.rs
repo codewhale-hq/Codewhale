@@ -1,4 +1,4 @@
-use codewhale_models::{ContentBlock, Message, SystemPrompt};
+use codewhale_models::{ContentBlock, Message, Role, SystemPrompt};
 
 #[derive(Debug, Default, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct ExecStreamInputAnalysis {
@@ -22,7 +22,7 @@ pub struct ExecStreamInputAnalysis {
 }
 
 pub(crate) fn exec_stream_input_analysis(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system: Option<&SystemPrompt>,
 ) -> ExecStreamInputAnalysis {
     let mut analysis = ExecStreamInputAnalysis {
@@ -35,7 +35,7 @@ pub(crate) fn exec_stream_input_analysis(
         ..ExecStreamInputAnalysis::default()
     };
 
-    for message in messages {
+    for message in messages.iter().map(AsRef::as_ref) {
         match message.role.as_str() {
             "user" => analysis.user_message_count += 1,
             "assistant" => analysis.assistant_message_count += 1,
@@ -136,4 +136,43 @@ fn exec_stream_estimate_system_tokens(system: Option<&SystemPrompt>) -> usize {
             .sum(),
         None => 0,
     }
+}
+
+/// The final visible assistant reply for the terminal receipt: the text
+/// blocks of the last assistant-like message after the current user prompt.
+/// Tool results also use the user role, so they must not start a new turn.
+/// A resumed session can be synchronized before its new prompt is accepted;
+/// without current output its old answer must never become a new deliverable.
+pub(crate) fn exec_stream_final_answer_text(
+    messages: &[impl AsRef<Message>],
+    current_turn_has_output: bool,
+) -> Option<String> {
+    if !current_turn_has_output {
+        return None;
+    }
+    let turn_start = messages.iter().map(AsRef::as_ref).rposition(|message| {
+        message.role == Role::User
+            && !codewhale_models::turn_classify::is_runtime_owned_user_message(message)
+            && !message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+    })?;
+    let text = messages
+        .iter()
+        .map(AsRef::as_ref)
+        .skip(turn_start + 1)
+        .rev()
+        .find(|message| message.role.is_assistant_like())?
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+    (!text.is_empty()).then_some(text)
 }

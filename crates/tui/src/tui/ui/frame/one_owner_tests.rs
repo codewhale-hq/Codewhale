@@ -623,13 +623,14 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
         }];
         app.resync_history_revisions();
         app.last_billed_input_tokens = None;
-        app.api_messages = std::sync::Arc::new(vec![Message {
-            role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: "context ".repeat(400),
-                cache_control: None,
-            }],
-        }]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "context ".repeat(400),
+                    cache_control: None,
+                }],
+            }]);
         app.input = "next".to_string();
         app.cursor_position = app.input.chars().count();
         app.status_items = StatusItem::default_footer();

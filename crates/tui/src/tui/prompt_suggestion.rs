@@ -546,11 +546,14 @@ fn message_summary(m: &codewhale_models::Message) -> Option<String> {
 
 /// Build a one-line-per-message summary of recent conversation context.
 /// Takes the last N messages, skipping tool-only messages.
-pub fn summarize_recent_messages(messages: &[codewhale_models::Message], limit: usize) -> String {
+pub fn summarize_recent_messages(
+    messages: &[impl AsRef<codewhale_models::Message>],
+    limit: usize,
+) -> String {
     let start = messages.len().saturating_sub(limit);
     messages[start..]
         .iter()
-        .filter_map(message_summary)
+        .filter_map(|message| message_summary(message.as_ref()))
         .collect::<Vec<_>>()
         .join("\n")
 }

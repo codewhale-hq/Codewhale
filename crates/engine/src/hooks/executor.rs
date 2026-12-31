@@ -1808,6 +1808,11 @@ impl HookExecutor {
                         .has_shell_hooks_in_scope(event, self.tool_gates_only)))
     }
 
+    #[must_use]
+    pub fn may_run_hooks(&self) -> bool {
+        self.config.enabled && (self.native_policy || !self.config.hooks.is_empty())
+    }
+
     /// Check if there are any background hooks configured for a specific event.
     ///
     /// Background hooks fire and forget — their `exit_code` is always `None`,

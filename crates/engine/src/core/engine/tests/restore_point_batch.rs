@@ -465,10 +465,32 @@ async fn skip_gate_refuses_hooks_extension_host_workers_and_approval_wait() {
         workspace.clone(),
     )));
     assert!(
-        engine.reusable_pre_tool_tree(false).await.is_none(),
-        "a configured hook executor forbids the skip path"
+        engine.reusable_pre_tool_tree(false).await.is_some(),
+        "an executor without hooks cannot write to the workspace"
     );
+    engine.config.hook_executor = Some(Arc::new(crate::hooks::HookExecutor::new(
+        codewhale_config::hooks::HooksConfig {
+            enabled: true,
+            hooks: vec![codewhale_config::hooks::Hook::new(
+                codewhale_config::hooks::HookEvent::ToolCallAfter,
+                "true",
+            )],
+            ..Default::default()
+        },
+        workspace.clone(),
+    )));
+    assert!(
+        engine.reusable_pre_tool_tree(false).await.is_none(),
+        "a configured hook forbids the skip path"
+    );
+    engine.begin_tool_batch();
     engine.config.hook_executor = None;
+    seed_post_tool_marker(&mut engine, &tree).await;
+    assert!(
+        engine.reusable_pre_tool_tree(false).await.is_none(),
+        "a hook seen earlier in the session can still be running"
+    );
+    engine.restore_point_hooks_seen = false;
     assert!(engine.reusable_pre_tool_tree(false).await.is_some());
 
     engine.extension_host = Some(crate::extension_host::manager().attach(Arc::new(

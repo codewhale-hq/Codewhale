@@ -64,7 +64,7 @@ const COMPACTION_THRESHOLD_PERCENT: u32 = 80;
 pub use codewhale_core::request::{
     CacheControl, ContentBlock, ConversationTitleConfig, INTERRUPTED_ASSISTANT_CONTEXT_PREFIX,
     INTERRUPTED_ASSISTANT_ROLE, ImageUrlContent, Message, MessageRequest, OpaqueReasoningState,
-    SafetyCheckConfig, SystemBlock, SystemPrompt, Tool, ToolCallKey, ToolCaller,
+    SafetyCheckConfig, SystemBlock, SystemPrompt, Tool, ToolCallKey, ToolCaller, message_refs,
 };
 #[allow(unused_imports)]
 pub use codewhale_core::role::Role;

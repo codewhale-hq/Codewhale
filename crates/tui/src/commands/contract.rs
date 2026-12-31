@@ -2308,7 +2308,7 @@ impl CommandSessionContext for SessionAdapter<'_> {
     }
 
     fn api_messages(&self) -> Vec<Message> {
-        self.host.app.borrow().api_messages.as_ref().clone()
+        self.host.app.borrow().api_messages.to_messages()
     }
 
     fn add_message(&mut self, message: Message) {
@@ -8491,7 +8491,10 @@ mod tests {
         let mut app = control_test_app(&tmpdir);
         app.current_session_id = Some("midturn-1".to_string());
         app.capture_session_fixture_source();
-        app.api_messages = std::sync::Arc::new(vec![user_message("first turn still streaming")]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+                "first turn still streaming",
+            )]);
 
         let receipt = {
             let mut bundle = app.command_contexts();

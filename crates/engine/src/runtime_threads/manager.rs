@@ -7751,7 +7751,11 @@ impl RuntimeThreadManager {
         let turn_id = turn.id.clone();
         let turn_created_at = turn.created_at;
         let already_emitted = tokio::task::spawn_blocking(move || {
-            store.contains_turn_completed(&thread_id, &turn_id, turn_created_at)
+            store.contains_turn_completed(
+                &thread_id,
+                &turn_id,
+                (!recovered).then_some(turn_created_at),
+            )
         })
         .await
         .context("Runtime turn-completion dedupe scan failed")??;
@@ -8898,7 +8902,7 @@ impl RuntimeThreadManager {
     pub async fn running_threads(&self) -> Result<Vec<RunningThread>> {
         let store = self.store.clone();
         let managers = self.shell_managers_snapshot().await;
-        let (mut active_by_thread, mut jobs_by_thread) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
                 std::collections::BTreeMap::new();
             for turn in store.list_all_turns()? {
@@ -8912,7 +8916,7 @@ impl RuntimeThreadManager {
                         });
                 }
             }
-            let mut jobs: std::collections::BTreeMap<String, Vec<ActiveJob>> =
+            let mut jobs_by_thread: std::collections::BTreeMap<String, Vec<ActiveJob>> =
                 std::collections::BTreeMap::new();
             for (thread_id, manager) in managers {
                 let mut guard = manager.lock().unwrap_or_else(|e| e.into_inner());
@@ -8927,46 +8931,46 @@ impl RuntimeThreadManager {
                     })
                     .collect();
                 if !running.is_empty() {
-                    jobs.insert(thread_id, running);
+                    jobs_by_thread.insert(thread_id, running);
                 }
             }
-            Ok::<_, anyhow::Error>((active_by_thread, jobs))
+            if active_by_thread.is_empty()
+                && !jobs_by_thread
+                    .values()
+                    .flatten()
+                    .any(|job| job.hold.is_some())
+            {
+                store.forget_thread_progress(&HashSet::new());
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::with_capacity(active_by_thread.len());
+            for thread in store.list_threads()? {
+                let active_turns = active_by_thread.remove(&thread.id).unwrap_or_default();
+                let active_jobs = jobs_by_thread.remove(&thread.id).unwrap_or_default();
+                if active_turns.is_empty() && !active_jobs.iter().any(|job| job.hold.is_some()) {
+                    continue;
+                }
+                let last_progress_at = active_jobs
+                    .iter()
+                    .map(|job| job.last_progress_at)
+                    .chain(store.thread_last_progress_at(&thread.id))
+                    .max();
+                out.push(RunningThread {
+                    thread_id: thread.id.clone(),
+                    model: thread.model.clone(),
+                    title: thread.title.clone(),
+                    active_turns,
+                    active_jobs,
+                    last_progress_at,
+                });
+            }
+            store.forget_thread_progress(
+                &out.iter().map(|thread| thread.thread_id.clone()).collect(),
+            );
+            Ok(out)
         })
         .await
-        .context("running job scan failed")??;
-        if active_by_thread.is_empty()
-            && !jobs_by_thread
-                .values()
-                .flatten()
-                .any(|job| job.hold.is_some())
-        {
-            self.store.forget_thread_progress(&HashSet::new());
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::with_capacity(active_by_thread.len());
-        for thread in self.store.list_threads()? {
-            let active_turns = active_by_thread.remove(&thread.id).unwrap_or_default();
-            let active_jobs = jobs_by_thread.remove(&thread.id).unwrap_or_default();
-            if active_turns.is_empty() && !active_jobs.iter().any(|job| job.hold.is_some()) {
-                continue;
-            }
-            let last_progress_at = active_jobs
-                .iter()
-                .map(|job| job.last_progress_at)
-                .chain(self.store.thread_last_progress_at(&thread.id))
-                .max();
-            out.push(RunningThread {
-                thread_id: thread.id.clone(),
-                model: thread.model.clone(),
-                title: thread.title.clone(),
-                active_turns,
-                active_jobs,
-                last_progress_at,
-            });
-        }
-        self.store
-            .forget_thread_progress(&out.iter().map(|thread| thread.thread_id.clone()).collect());
-        Ok(out)
+        .context("running job scan failed")?
     }
 
     /// Flush queued recovery receipts for every thread on a page.

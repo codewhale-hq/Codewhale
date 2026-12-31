@@ -8349,7 +8349,7 @@ fn turn_completion_search_reads_back_to_the_turn_creation() -> Result<()> {
             encoded[0] = b'!';
             std::fs::write(store.events_path(thread_id)?, &encoded)?;
         }
-        store.contains_turn_completed(thread_id, "turn_new", created_at)
+        store.contains_turn_completed(thread_id, "turn_new", Some(created_at))
     };
     let started = [("turn.started", "turn_new", 10, 0)];
     let finished = [("turn.completed", "turn_new", 10, 0)];
@@ -8361,6 +8361,11 @@ fn turn_completion_search_reads_back_to_the_turn_creation() -> Result<()> {
         true
     )?);
     assert!(completed(&[&old, &started, &recent, &finished], true)?);
+    assert!(
+        store
+            .contains_turn_completed(thread_id, "turn_new", None)
+            .is_err()
+    );
     assert!(completed(&[&old, &started, &finished, &recent], true)?);
     // A completion is found even if it was recorded before the start.
     assert!(completed(
@@ -20630,7 +20635,9 @@ async fn compaction_lifecycle_emits_item_events_with_compaction_counts() -> Resu
                                 source: request.snapshot.source.clone(),
                                 checkpoint: Some(request),
                                 session_id: checkpoint_thread.clone(),
-                                messages: Arc::new(messages),
+                                messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(
+                                    messages,
+                                ),
                                 system_prompt: None,
                                 instruction_assembly: None,
                                 model: String::new(),

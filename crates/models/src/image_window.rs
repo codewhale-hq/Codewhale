@@ -49,9 +49,10 @@ fn block_carries_image(block: &ContentBlock) -> bool {
 }
 
 #[must_use]
-pub fn count_request_images(messages: &[Message]) -> usize {
+pub fn count_request_images(messages: &[impl AsRef<Message>]) -> usize {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .flat_map(|message| &message.content)
         .filter(|block| block_carries_image(block))
         .count()

@@ -1951,7 +1951,7 @@ pub(crate) fn resolve_loaded_session_route(app: &mut App, config: &Config) {
 ///    `SESSION_TITLE_MAX_CHARS`, never splitting mid-word.
 ///
 /// Never leaks raw prompt text — the result is always a concise label.
-pub(crate) fn derive_session_title(messages: &[Message]) -> Option<String> {
+pub(crate) fn derive_session_title(messages: &[impl AsRef<Message>]) -> Option<String> {
     let text = codewhale_engine::session_manager::conversation_title_prompt(messages)?;
 
     let first_line = codewhale_engine::session_manager::sanitize_session_title(

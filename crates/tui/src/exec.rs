@@ -850,6 +850,7 @@ fn external_agent_usage(
 #[cfg(test)]
 mod prompt_overlap_tests {
     use super::resolve_exec_prompt_overlapped;
+    use anyhow::Result;
     use std::sync::mpsc;
     use std::time::Duration;
 

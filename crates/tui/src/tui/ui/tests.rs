@@ -9852,7 +9852,7 @@ fn apply_loaded_session_keeps_submitted_user_tail_in_history() {
 
     apply_loaded_session(&mut app, &mut Config::default(), &session).expect("restore session");
 
-    assert_eq!(*app.api_messages, vec![submitted]);
+    assert_eq!(app.api_messages, vec![submitted]);
     assert!(app.input.is_empty());
     assert!(app.queued_draft.is_none());
     assert!(app.history.iter().any(|cell| {
@@ -9978,7 +9978,7 @@ fn apply_loaded_session_keeps_user_authored_shell_event_lookalikes() {
         let session = saved_session_with_messages(vec![user]);
         let mut app = create_test_app();
         apply_loaded_session(&mut app, &mut Config::default(), &session).expect("restore session");
-        assert_eq!(*app.api_messages, session.messages);
+        assert_eq!(app.api_messages, session.messages);
         assert!(matches!(
             app.history.as_slice(),
             [HistoryCell::User { content }] if content == literal
@@ -12983,7 +12983,10 @@ async fn paused_dispatch_at_compaction_threshold_enqueues_one_atomic_send() {
     app.auto_compact = true;
     app.auto_compact_threshold_percent = 10.0;
     app.api_messages =
-        std::sync::Arc::new(vec![text_message("assistant", &"context ".repeat(240_000))]);
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![text_message(
+            "assistant",
+            &"context ".repeat(240_000),
+        )]);
     let planned_compaction = app.compaction_config_for_route(
         app.api_provider,
         &app.model,
@@ -14190,7 +14193,7 @@ fn context_override_drives_compaction_meter_and_preflight_budget() {
             )
     );
 
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "context ".repeat(2_000),
@@ -14260,7 +14263,7 @@ fn compaction_trigger_meter_and_ladder_share_the_resolved_window() {
         )
     );
 
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "context ".repeat(100_000),
@@ -14770,7 +14773,10 @@ async fn live_steer_crosses_message_submit_transform_exactly_once() {
         "a steer the engine has not recorded yet must not be in the local transcript"
     );
 
-    app.api_messages = std::sync::Arc::new(vec![text_message("user", &framed)]);
+    app.api_messages =
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![text_message(
+            "user", &framed,
+        )]);
     settle_accepted_steers(&mut app);
     let user_cells: Vec<&str> = app
         .history
@@ -14801,7 +14807,11 @@ async fn a_steer_settles_even_though_the_engine_stored_it_trimmed() {
     let _environment = crate::test_support::lock_test_env();
     let mut app = create_test_app();
     let session = super::event_loop::ensure_runtime_session_id(&mut app);
-    app.api_messages = std::sync::Arc::new(vec![text_message("user", "original request")]);
+    app.api_messages =
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![text_message(
+            "user",
+            "original request",
+        )]);
     app.is_loading = true;
     let mut engine = codewhale_engine::core::engine::mock_engine_handle();
 
@@ -14837,7 +14847,7 @@ async fn a_steer_settles_even_though_the_engine_stored_it_trimmed() {
             )),
             checkpoint: None,
             session_id: session,
-            messages: std::sync::Arc::new(vec![
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
                 text_message("user", "original request"),
                 text_message("user", "check the job status"),
             ]),
@@ -14869,7 +14879,11 @@ async fn steer_becomes_the_newest_transcript_entry_only_when_the_engine_records_
     let _environment = crate::test_support::lock_test_env();
     let mut app = create_test_app();
     let session = super::event_loop::ensure_runtime_session_id(&mut app);
-    app.api_messages = std::sync::Arc::new(vec![text_message("user", "original request")]);
+    app.api_messages =
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![text_message(
+            "user",
+            "original request",
+        )]);
     app.add_message(HistoryCell::Assistant {
         content: "work produced before the steer arrived".to_string(),
         streaming: false,
@@ -14921,7 +14935,7 @@ async fn steer_becomes_the_newest_transcript_entry_only_when_the_engine_records_
             )),
             checkpoint: None,
             session_id: session,
-            messages: std::sync::Arc::new(vec![
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
                 text_message("user", "original request"),
                 text_message("assistant", "work produced before the steer arrived"),
                 text_message("user", "actually use the other file"),
@@ -15681,7 +15695,11 @@ async fn reserved_dispatch_replaced_engine_or_session_leaves_current_state_untou
         if !replace_engine {
             let _ = codewhale_engine::cost_status::close_current_scope();
         }
-        app.api_messages = std::sync::Arc::new(vec![text_message("user", "replacement session")]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![text_message(
+                "user",
+                "replacement session",
+            )]);
         app.input = "new draft".to_string();
         assert!(app.dispatch_in_flight, "old admission is still outstanding");
         app.is_loading = false;
@@ -16104,7 +16122,10 @@ async fn hook_rewritten_turn_undoes_one_exchange_live_and_after_resume() {
         assert_eq!(super::backtrack_api_cut_index(app, 0), Some(2));
         assert!(crate::commands::undo_range_input(app, 2).is_ok());
         let sync = crate::commands::staged_conversation_undo(app).expect("undo is available");
-        assert_eq!(sync.messages.as_slice(), &app.api_messages[..2]);
+        assert_eq!(
+            sync.messages,
+            app.api_messages.iter().take(2).cloned().collect::<Vec<_>>()
+        );
     }
 
     let dir = TempDir::new().expect("tempdir");
@@ -19898,7 +19919,7 @@ fn slow_external_url_command() -> Command {
 fn context_usage_snapshot_prefers_estimate_when_reported_exceeds_window() {
     let mut app = create_test_app();
     app.session.last_prompt_tokens = Some(1_200_000);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
@@ -19917,7 +19938,7 @@ fn context_usage_snapshot_prefers_estimate_when_reported_exceeds_window() {
 #[test]
 fn context_usage_cache_tracks_append_and_compaction_lengths() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "first".to_string(),
@@ -19937,7 +19958,7 @@ fn context_usage_cache_tracks_append_and_compaction_lengths() {
     context_usage_snapshot(&app).expect("context usage should be available");
     assert_eq!(app.context_token_cache.borrow().message_tokens.len(), 2);
 
-    app.api_messages_mut().truncate(1);
+    app.api_messages_mut().truncate_to(1);
     context_usage_snapshot(&app).expect("context usage should be available");
     assert_eq!(app.context_token_cache.borrow().message_tokens.len(), 1);
 }
@@ -19945,7 +19966,7 @@ fn context_usage_cache_tracks_append_and_compaction_lengths() {
 #[test]
 fn context_usage_cache_refreshes_after_compaction_replaces_messages() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(
         (0..3)
             .map(|_| Message {
                 role: Role::User,
@@ -19958,7 +19979,7 @@ fn context_usage_cache_refreshes_after_compaction_replaces_messages() {
     );
     let (before, _, _) = context_usage_snapshot(&app).expect("context usage should be available");
 
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::Text {
             text: "compact summary".to_string(),
@@ -19998,7 +20019,7 @@ fn context_usage_cache_resets_when_a_smaller_session_is_restored() {
     let expected = estimated_context_tokens(&fresh);
 
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(
         (0..3)
             .map(|_| Message {
                 role: Role::User,
@@ -20019,7 +20040,7 @@ fn context_usage_cache_resets_when_a_smaller_session_is_restored() {
 fn context_usage_snapshot_prefers_estimate_when_reported_is_inflated_by_old_reasoning() {
     let mut app = create_test_app();
     app.session.last_prompt_tokens = Some(980_000);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "small current context".to_string(),
@@ -20044,7 +20065,7 @@ fn context_usage_snapshot_prefers_estimate_when_reported_is_inflated_by_old_reas
 #[test]
 fn context_usage_does_not_drop_when_reported_shrinks_after_multi_round_turn() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "context ".repeat(2_000), // ~14k tokens estimated
@@ -20078,7 +20099,7 @@ fn context_usage_snapshot_prefers_live_estimate_while_loading() {
     let mut app = create_test_app();
     app.is_loading = true;
     app.session.last_prompt_tokens = Some(128);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "context ".repeat(6_000),
@@ -20103,7 +20124,7 @@ fn context_usage_snapshot_prefers_live_estimate_while_loading() {
 #[test]
 fn context_meter_and_compaction_gate_share_one_estimator() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -20137,7 +20158,7 @@ fn context_meter_and_compaction_gate_share_one_estimator() {
 #[test]
 fn automatic_compaction_does_not_warn_at_its_threshold() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "context ".repeat(240_000),
@@ -20162,7 +20183,7 @@ fn automatic_compaction_does_not_warn_at_its_threshold() {
 #[test]
 fn context_pressure_warning_survives_later_status_and_can_be_dismissed() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             // Sized for the honest (non-inflated) meter: ~66% of a 1M window,
@@ -20213,7 +20234,7 @@ fn context_pressure_warning_survives_later_status_and_can_be_dismissed() {
 #[test]
 fn context_pressure_warning_clears_when_compaction_starts() {
     let mut app = create_test_app();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             // ~66% of a 1M window under the honest (non-inflated) estimator.
@@ -20278,10 +20299,12 @@ fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_stic
     maybe_warn_context_pressure(&mut app);
     assert!(app.sticky_status.is_none());
 
-    app.set_api_messages(std::sync::Arc::new(vec![
-        text_message("user", "turn one"),
-        text_message("assistant", "reply one"),
-    ]));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        vec![
+            text_message("user", "turn one"),
+            text_message("assistant", "reply one"),
+        ],
+    ));
     app.last_billed_input_tokens = Some(1_150_000);
     let (over_used, over_max, over_percent) =
         context_usage_snapshot(&app).expect("over-window snapshot");
@@ -20313,7 +20336,9 @@ fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_stic
             )),
             checkpoint: None,
             session_id: session,
-            messages: std::sync::Arc::new(vec![text_message("user", "compacted summary")]),
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
+                text_message("user", "compacted summary")
+            ]),
             system_prompt: None,
             instruction_assembly: None,
             model,
@@ -20508,7 +20533,7 @@ fn local_cancel_marks_late_stream_events_for_suppression() {
             source: None,
             checkpoint: None,
             session_id: "session".to_string(),
-            messages: std::sync::Arc::new(Vec::new()),
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(Vec::new()),
             system_prompt: None,
             instruction_assembly: None,
             model: "deepseek-v4-flash".to_string(),
@@ -22521,7 +22546,7 @@ async fn redaction_confirmation_restores_history_before_first_local_provider_req
     app.onboarding = OnboardingState::None;
     app.redaction_gate = true;
     app.current_session_id = Some("local-consent-resumed-session".to_string());
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -25857,16 +25882,18 @@ fn picker_renamed_active_title_survives_automatic_snapshot() {
     let mut app = create_test_app();
     let manager = SessionManager::new(tempfile::tempdir().expect("tempdir").path().to_path_buf())
         .expect("session manager");
-    let mut metadata = codewhale_engine::session_manager::create_saved_session_with_id_and_mode(
-        "session-active".to_string(),
-        &app.api_messages,
-        &app.model,
-        &app.workspace,
-        0,
-        app.system_prompt.as_ref(),
-        Some(app.mode.as_setting()),
-    )
-    .metadata;
+    let mut metadata =
+        codewhale_engine::session_manager::create_saved_session_with_id_mode_and_stamps(
+            "session-active".to_string(),
+            &app.api_messages,
+            &[],
+            &app.model,
+            &app.workspace,
+            0,
+            app.system_prompt.as_ref(),
+            Some(app.mode.as_setting()),
+        )
+        .metadata;
     metadata.title = "Before".to_string();
     metadata.parent_session_id = Some("session-parent".to_string());
     metadata.forked_from_message_count = Some(7);
@@ -25904,16 +25931,18 @@ fn stale_cached_placeholder_title_does_not_override_generated_title() {
     });
     // Cache pinned to the placeholder title — exactly what the old behavior
     // left behind when the first snapshot ran before any user message existed.
-    let mut cached = codewhale_engine::session_manager::create_saved_session_with_id_and_mode(
-        "session-title-bug".to_string(),
-        &app.api_messages,
-        &app.model,
-        &app.workspace,
-        0,
-        app.system_prompt.as_ref(),
-        Some(app.mode.as_setting()),
-    )
-    .metadata;
+    let mut cached =
+        codewhale_engine::session_manager::create_saved_session_with_id_mode_and_stamps(
+            "session-title-bug".to_string(),
+            &app.api_messages,
+            &[],
+            &app.model,
+            &app.workspace,
+            0,
+            app.system_prompt.as_ref(),
+            Some(app.mode.as_setting()),
+        )
+        .metadata;
     cached.title = "New Session".to_string();
     app.current_session_id = Some(cached.id.clone());
     app.current_session_metadata = Some(cached);
@@ -25972,16 +26001,18 @@ fn persisted_placeholder_title_yields_to_computed_title_when_conversation_has_co
 #[test]
 fn picker_rename_of_inactive_session_does_not_touch_active_metadata() {
     let mut app = create_test_app();
-    let mut active = codewhale_engine::session_manager::create_saved_session_with_id_and_mode(
-        "session-active".to_string(),
-        &app.api_messages,
-        &app.model,
-        &app.workspace,
-        0,
-        app.system_prompt.as_ref(),
-        Some(app.mode.as_setting()),
-    )
-    .metadata;
+    let mut active =
+        codewhale_engine::session_manager::create_saved_session_with_id_mode_and_stamps(
+            "session-active".to_string(),
+            &app.api_messages,
+            &[],
+            &app.model,
+            &app.workspace,
+            0,
+            app.system_prompt.as_ref(),
+            Some(app.mode.as_setting()),
+        )
+        .metadata;
     active.title = "Active".to_string();
     let mut inactive = active.clone();
     inactive.id = "session-inactive".to_string();
@@ -26612,7 +26643,8 @@ fn renamed_title_survives_next_in_memory_automatic_snapshot() {
     let mut app = create_test_app();
     app.current_session_id = Some(session.metadata.id.clone());
     app.capture_session_fixture_source();
-    app.api_messages = std::sync::Arc::new(session.messages.clone());
+    app.api_messages =
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(session.messages.clone());
 
     let renamed = crate::commands::execute("/rename Renamed In Memory", &mut app);
     assert!(!renamed.is_error, "{:?}", renamed.message);
@@ -26807,7 +26839,7 @@ fn custom_session_resume_requires_structural_route_not_client_construction() {
         app.current_session_id.as_deref(),
         Some(session.metadata.id.as_str())
     );
-    assert_eq!(*app.api_messages, session.messages);
+    assert_eq!(app.api_messages, session.messages);
     assert!(app.input.is_empty());
     assert!(app.queued_draft.is_none());
     assert_eq!(app.workspace, PathBuf::from("/tmp/other-workspace"));
@@ -26928,7 +26960,7 @@ async fn file_load_uses_one_fresh_config_snapshot_for_custom_route_and_app_state
     assert!(respawn.respawn);
     assert_eq!(app.provider_identity_for_persistence(), "custom-b");
     assert_eq!(app.model_selection_for_persistence(), "model-b");
-    assert_eq!(*app.api_messages, session.messages);
+    assert_eq!(app.api_messages, session.messages);
     assert_eq!(stale_config.provider.as_deref(), Some("custom-b"));
     assert_eq!(
         stale_config.active_route_base_url(),
@@ -26993,7 +27025,7 @@ fn session_load_resumes_an_exact_custom_record_on_the_migrated_table() {
     apply_loaded_session(&mut app, &mut config, &session)
         .expect("exact table record resumes on the migrated table");
     assert_ne!(app.api_messages, previous_messages);
-    assert_eq!(*app.api_messages, session.messages);
+    assert_eq!(app.api_messages, session.messages);
     assert_ne!(app.provider_identity_for_persistence(), previous_identity);
     assert_eq!(app.provider_identity_for_persistence(), "custom");
     assert_eq!(config.active_route_base_url(), "http://127.0.0.1:18181/v1");
@@ -34831,7 +34863,9 @@ fn backtrack_cut_index_skips_tool_result_user_messages() {
             app.add_message(cell);
         }
     }
-    app.set_api_messages(Arc::new(msgs));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        msgs,
+    ));
     // depth 0 = cut at the last real user prompt ("second", idx 4).
     assert_eq!(super::backtrack_api_cut_index(&app, 0), Some(4));
     // depth 1 = cut at the first real user prompt ("first", idx 0) — NOT the
@@ -34868,7 +34902,9 @@ fn backtrack_depths_ignore_answer_cells() {
             app.add_message(cell);
         }
     }
-    app.set_api_messages(Arc::new(msgs));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        msgs,
+    ));
     // The same text as the real prompt, so a naive text count would miscount.
     app.add_message(crate::tui::history::HistoryCell::Answer {
         content: "Yes".into(),
@@ -35654,7 +35690,7 @@ fn terminal_snapshot_fixture(
     codewhale_engine::core::ops::SessionSnapshot {
         session_id: app.current_session_id.clone().unwrap(),
         source: Some(source.clone()),
-        messages: app.api_messages.to_vec(),
+        messages: app.api_messages.to_messages(),
         total_tokens: 0,
         model: app.model.clone(),
         model_provider: "fixture".into(),
@@ -35689,7 +35725,7 @@ fn terminal_snapshot_after_cancel_accepts_only_the_interrupted_tail_and_fences_t
     assert_eq!(app.api_messages.len(), 1);
     snapshot.messages[1].role = Role::InterruptedAssistant;
     reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).unwrap();
-    assert_eq!(app.api_messages.as_slice(), snapshot.messages.as_slice());
+    assert_eq!(app.api_messages, snapshot.messages);
     assert!(app.suppress_stream_events_until_turn_complete);
     app.suppress_stream_events_until_turn_complete = false;
     let next = SessionSnapshotSource::turn("next".into(), Some("second-input".into()));
@@ -35699,7 +35735,7 @@ fn terminal_snapshot_after_cancel_accepts_only_the_interrupted_tail_and_fences_t
     completed.messages.push(text_message("assistant", "done"));
     assert!(reconcile_terminal_snapshot(&mut app, &source, snapshot).is_err());
     reconcile_terminal_snapshot(&mut app, &next, completed.clone()).unwrap();
-    assert_eq!(app.api_messages.as_slice(), completed.messages.as_slice());
+    assert_eq!(app.api_messages, completed.messages);
     let mut cancelled = terminal_snapshot_fixture(&app, &next);
     let mut result = text_message("user", "");
     result.content = vec![ContentBlock::ToolResult {
@@ -35713,7 +35749,7 @@ fn terminal_snapshot_after_cancel_accepts_only_the_interrupted_tail_and_fences_t
     cancelled.messages.push(result);
     app.suppress_stream_events_until_turn_complete = true;
     reconcile_terminal_snapshot(&mut app, &next, cancelled.clone()).unwrap();
-    assert_eq!(app.api_messages.as_slice(), cancelled.messages.as_slice());
+    assert_eq!(app.api_messages, cancelled.messages);
     codewhale_engine::session_manager::set_live_session(None);
 }
 
@@ -35745,7 +35781,7 @@ fn terminal_snapshot_reconciles_only_an_owned_append_before_committing_the_check
     let original = app.api_messages.clone();
     let mut snapshot = terminal_snapshot_fixture(&app, &source);
     reconcile_terminal_snapshot(&mut app, &source, snapshot.clone()).unwrap();
-    assert!(Arc::ptr_eq(&app.api_messages, &original));
+    assert!(app.api_messages.ptr_eq(&original));
     snapshot
         .messages
         .push(text_message("assistant", "late answer"));
@@ -35794,7 +35830,7 @@ fn terminal_snapshot_reconciles_only_an_owned_append_before_committing_the_check
             reconcile_terminal_snapshot(&mut app, &expected, other).is_err(),
             "{conflict}"
         );
-        assert!(Arc::ptr_eq(&app.api_messages, &original));
+        assert!(app.api_messages.ptr_eq(&original));
         app.dispatch_in_flight = false;
         app.session_write_owner = Some(owner.clone());
     }
@@ -36590,7 +36626,11 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
     assert!(!result.is_error, "{:?}", result.message);
     let current = app.current_session_id.clone().unwrap();
     assert_ne!(current, previous);
-    app.api_messages = std::sync::Arc::new(vec![text_message("user", "current host transcript")]);
+    app.api_messages =
+        codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![text_message(
+            "user",
+            "current host transcript",
+        )]);
     app.system_prompt = Some(SystemPrompt::Text("current prompt".into()));
     app.input = "typing remains responsive".into();
     let workspace = app.workspace.clone();
@@ -36604,7 +36644,9 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
             source: None,
             checkpoint: None,
             session_id: previous,
-            messages: std::sync::Arc::new(vec![text_message("user", "stale transcript")]),
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
+                text_message("user", "stale transcript")
+            ]),
             system_prompt: Some(SystemPrompt::Text("stale prompt".into())),
             instruction_assembly: None,
             model: "stale-model".into(),
@@ -36613,7 +36655,7 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
     ));
     assert_eq!(app.current_session_id.as_deref(), Some(current.as_str()));
     assert_eq!(
-        *app.api_messages,
+        app.api_messages,
         vec![text_message("user", "current host transcript")]
     );
     assert_eq!(
@@ -36695,7 +36737,9 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
                     source: snapshot.source.clone(),
                     checkpoint: Some(request),
                     session_id: snapshot.session_id.clone(),
-                    messages: std::sync::Arc::new(snapshot.messages.clone()),
+                    messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(
+                        snapshot.messages.clone()
+                    ),
                     system_prompt: None,
                     instruction_assembly: None,
                     model: snapshot.model.clone(),
@@ -36713,7 +36757,7 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
         );
         assert_eq!(app.current_session_id.as_deref(), Some(current.as_str()));
         assert_eq!(
-            *app.api_messages,
+            app.api_messages,
             vec![text_message("user", "current host transcript")]
         );
         assert_eq!(
@@ -36746,7 +36790,7 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
             )),
             checkpoint: None,
             session_id: current.clone(),
-            messages: std::sync::Arc::new(vec![
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
                 text_message("user", "expected engine transcript",)
             ]),
             system_prompt: None,
@@ -36757,7 +36801,7 @@ fn stale_session_projection_cannot_rewind_a_host_launch() {
     ));
     assert_eq!(app.current_session_id.as_deref(), Some(current.as_str()));
     assert_eq!(
-        *app.api_messages,
+        app.api_messages,
         vec![text_message("user", "expected engine transcript")]
     );
     assert_eq!(app.input, "typing remains responsive");
@@ -40043,10 +40087,9 @@ fn fleet_worker_mention_routes_known_workers_and_ignores_files_and_unknown_handl
 fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identical_steer() {
     let mut app = create_test_app();
     app.is_loading = true;
-    app.set_api_messages(std::sync::Arc::new(vec![text_message(
-        "user",
-        "steer that landed",
-    )]));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        vec![text_message("user", "steer that landed")],
+    ));
     app.inflight_steers
         .push_back(crate::tui::app::InflightSteer {
             message: QueuedMessage::new("steer that landed".to_string(), None),
@@ -40078,10 +40121,9 @@ fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identic
                 references: Vec::new(),
             });
     }
-    repeat_app.set_api_messages(std::sync::Arc::new(vec![text_message(
-        "user",
-        "same instruction",
-    )]));
+    repeat_app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        vec![text_message("user", "same instruction")],
+    ));
     super::dispatch::settle_accepted_steers(&mut repeat_app);
     assert_eq!(repeat_app.inflight_steers.len(), 1);
     assert_eq!(

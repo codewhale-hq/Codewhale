@@ -40,7 +40,7 @@ impl DataDisplayCell {
     pub fn from_history(
         call: &codewhale_models::ContentBlock,
         input: &serde_json::Value,
-        messages: &[codewhale_models::Message],
+        messages: &[impl AsRef<codewhale_models::Message>],
     ) -> Self {
         use codewhale_models::ContentBlock;
         let mut cell = Self::from_input(input, ToolStatus::Stopped);
@@ -52,7 +52,7 @@ impl DataDisplayCell {
         };
         let matching: Vec<_> = messages
             .iter()
-            .flat_map(|message| &message.content)
+            .flat_map(|message| &message.as_ref().content)
             .filter(|block| block.tool_call_key().as_ref() == Some(&key))
             .collect();
         if matching

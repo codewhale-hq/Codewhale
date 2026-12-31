@@ -130,6 +130,17 @@ pub struct Message {
     pub content: Vec<ContentBlock>,
 }
 
+/// Borrow owned or shared messages uniformly, so one reader serves both.
+pub fn message_refs<M: AsRef<Message>>(messages: &[M]) -> Vec<&Message> {
+    messages.iter().map(AsRef::as_ref).collect()
+}
+
+impl AsRef<Message> for Message {
+    fn as_ref(&self) -> &Message {
+        self
+    }
+}
+
 impl Message {
     pub fn interrupted_assistant(text: &str) -> Self {
         Self {

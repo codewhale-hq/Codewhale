@@ -61,7 +61,10 @@ fn agent_mode_elevates_writes_without_granting_network() {
         .as_ref()
         .expect("Plan mode should make the shell sandbox policy explicit");
     assert!(
-        matches!(plan_policy, codewhale_sandbox::SandboxPolicy::ReadOnly { .. }),
+        matches!(
+            plan_policy,
+            codewhale_sandbox::SandboxPolicy::ReadOnly { .. }
+        ),
         "Plan mode must use ReadOnly sandbox to deny workspace writes (#1077); got {plan_policy:?}",
     );
     assert!(!plan_policy.has_network_access());
@@ -183,11 +186,14 @@ async fn session_update_preserves_reasoning_tool_only_turn() {
     };
     let Event::SessionUpdated {
         source: _,
-        messages, .. } = event else {
+        messages,
+        ..
+    } = event
+    else {
         panic!("expected session update event");
     };
 
-    assert_eq!(*messages, vec![assistant]);
+    assert_eq!(messages, vec![assistant]);
 }
 
 #[tokio::test]
@@ -610,8 +616,8 @@ async fn ordinary_request_bodies_do_not_inject_the_todo_list() {
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let todos = crate::tools::todo::new_shared_todo_list();
     let plan = crate::tools::plan::new_shared_plan_state();
     let work = crate::work_graph::new_shared_work_runtime(todos.clone(), plan.clone());
@@ -1103,7 +1109,7 @@ async fn unchanged_compaction_config_is_acknowledged_silently() {
                 ..
             } => {
                 assert_eq!(session_id, "resumed-session");
-                assert_eq!(*messages, restored_messages);
+                assert_eq!(messages, restored_messages);
                 assert_eq!(model, current.model);
                 assert_eq!(workspace, tmp.path());
                 session_updated = true;
@@ -1156,7 +1162,10 @@ async fn change_mode_op_updates_current_mode_and_emits_status() {
         .expect("event");
     let Event::SessionUpdated {
         source: _,
-        messages, .. } = session_updated else {
+        messages,
+        ..
+    } = session_updated
+    else {
         panic!("should emit SessionUpdated after mode change, got: {session_updated:?}");
     };
     assert!(

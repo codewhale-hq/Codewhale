@@ -30,7 +30,7 @@ pub(super) fn event_owner_is_active(
     !owner_session_id.is_empty() && current_session_id == Some(owner_session_id)
 }
 
-fn is_interrupted_assistant_append(app: &App, messages: &[Message]) -> bool {
+fn is_interrupted_assistant_append(app: &App, messages: &[Arc<Message>]) -> bool {
     messages.get(app.api_messages.len()..).is_some_and(|tail| {
         !tail.is_empty()
             && tail.iter().all(|message| {
@@ -49,11 +49,11 @@ fn apply_recovery_messages(
     app: &mut App,
     session_id: &str,
     workspace: &std::path::Path,
-    messages: Arc<Vec<Message>>,
+    messages: codewhale_runtime::prompt_zones::AppendLog,
 ) -> bool {
     if !event_owner_is_active(app.current_session_id.as_deref(), session_id)
         || workspace != app.workspace
-        || !messages.starts_with(&app.api_messages)
+        || messages.shared_prefix_len(&app.api_messages) != app.api_messages.len()
     {
         return false;
     }
@@ -567,7 +567,7 @@ pub(super) fn reconcile_terminal_snapshot(
     } else if app.workspace != snapshot.workspace {
         "workspace"
     } else if snapshot.messages.len() == app.api_messages.len() {
-        if snapshot.messages.as_slice() == app.api_messages.as_slice() {
+        if snapshot.messages == app.api_messages {
             return Ok(());
         }
         "divergent transcript"
@@ -2460,7 +2460,7 @@ pub(crate) async fn run_event_loop(
                         app,
                         &snapshot.session_id,
                         &snapshot.workspace,
-                        Arc::new(snapshot.messages),
+                        snapshot.messages.into(),
                     )
                 {
                     persist_recovery_snapshot(app);
@@ -2962,7 +2962,7 @@ pub(crate) async fn run_event_loop(
                         && app.owns_session_projection(source.as_ref())
                         && is_interrupted_assistant_append(app, messages)
                     {
-                        apply_recovery_messages(app, session_id, workspace, Arc::clone(messages));
+                        apply_recovery_messages(app, session_id, workspace, messages.clone());
                     }
                     if suppress_engine_event_after_local_cancel(&event) {
                         continue;
@@ -4072,8 +4072,7 @@ pub(crate) async fn run_event_loop(
                         }
                         if let Some(launch) = suggestion_launch {
                             let suggestion_cell = app.prompt_suggestion_cell.clone();
-                            let messages: std::sync::Arc<Vec<codewhale_models::Message>> =
-                                app.api_messages.clone();
+                            let messages = app.api_messages.clone();
                             let gen_token = app
                                 .prompt_suggestion_gen
                                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -8315,7 +8314,7 @@ pub(crate) async fn run_cache_warmup(app: &App, config: &Config) -> Result<Cache
         .map(str::to_string);
     let request = MessageRequest {
         model: route.model.clone(),
-        messages: app.api_messages.as_ref().clone(),
+        messages: app.api_messages.to_messages(),
         max_tokens: CACHE_WARMUP_MAX_TOKENS,
         system: app.system_prompt.clone(),
         tools: app.session.last_tool_catalog.clone(),

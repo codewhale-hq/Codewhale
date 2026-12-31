@@ -897,7 +897,7 @@ pub fn history_cells_from_message_with_results(
 /// keeps the workspace-relative labels and locale its cards were shown with.
 pub fn history_cells_from_message_in_workspace(
     msg: &Message,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     workspace: &Path,
     locale: Locale,
 ) -> Vec<HistoryCell> {
@@ -1063,7 +1063,7 @@ pub fn history_cells_from_message_in_workspace(
                     match key.and_then(|key| {
                         messages
                             .iter()
-                            .flat_map(|message| &message.content)
+                            .flat_map(|message| &message.as_ref().content)
                             .find_map(|candidate| match candidate {
                                 ContentBlock::ToolResult { is_error, .. }
                                     if candidate.tool_call_key() == Some(key) =>
@@ -1094,7 +1094,7 @@ pub fn history_cells_from_message_in_workspace(
                 let restored = key.and_then(|key| {
                     messages
                         .iter()
-                        .flat_map(|message| &message.content)
+                        .flat_map(|message| &message.as_ref().content)
                         .find_map(|candidate| match candidate {
                             ContentBlock::ToolResult {
                                 content,
@@ -1149,7 +1149,10 @@ pub fn history_cells_from_message_in_workspace(
                 }
                 let mut calls = 0;
                 let mut replies = 0;
-                for candidate in messages.iter().flat_map(|message| &message.content) {
+                for candidate in messages
+                    .iter()
+                    .flat_map(|message| &message.as_ref().content)
+                {
                     if candidate.tool_call_key() != Some(key) {
                         continue;
                     }

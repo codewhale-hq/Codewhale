@@ -9363,7 +9363,7 @@ pub fn create_saved_session_with_id_and_mode(
 /// live stamp log pass `&[]` and get the historical save-time behavior.
 pub fn create_saved_session_with_id_mode_and_stamps(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     message_stamps: &[DateTime<Utc>],
     model: &str,
     workspace: &Path,
@@ -9371,10 +9371,16 @@ pub fn create_saved_session_with_id_mode_and_stamps(
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     create_saved_session_inner(
         id,
         messages,
-        SessionJournal::from_messages_stamped(messages.to_vec(), message_stamps, 0),
+        SessionJournal::from_messages_stamped(
+            messages.iter().copied().cloned().collect(),
+            message_stamps,
+            0,
+        ),
         model,
         workspace,
         total_tokens,
@@ -9395,7 +9401,7 @@ pub fn create_saved_session_with_id_mode_and_stamps(
 /// journal-only snapshot directly must run `make_storage_compatible` first.
 pub fn create_saved_session_journal_only(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     journal: SessionJournal,
     model: &str,
     workspace: &Path,
@@ -9442,7 +9448,7 @@ fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
 
 fn create_saved_session_inner(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     journal: SessionJournal,
     model: &str,
     workspace: &Path,
@@ -9451,6 +9457,8 @@ fn create_saved_session_inner(
     mode: Option<&str>,
     fill_messages: bool,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let now = Utc::now();
 
     // Generate title from the first real user message (runtime-owned control
@@ -9462,7 +9470,7 @@ fn create_saved_session_inner(
     let (leaf_id, spawn_depth) = (journal.leaf_id.clone(), journal.spawn_depth);
     SavedSession {
         messages: if fill_messages {
-            messages.to_vec()
+            messages.iter().copied().cloned().collect()
         } else {
             Vec::new()
         },
@@ -9499,10 +9507,12 @@ fn create_saved_session_inner(
 /// Update an existing session with new messages
 pub fn update_session(
     mut session: SavedSession,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     total_tokens: u64,
     system_prompt: Option<&SystemPrompt>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     session.schema_version = CURRENT_SESSION_SCHEMA_VERSION;
     session.ensure_journal();
     let old_len = session.messages.len();
@@ -9513,14 +9523,14 @@ pub fn update_session(
         .take_while(|(a, b)| same_recorded_turn(a, b))
         .count();
     let mut kept_recorded_metadata = false;
-    if new_len >= old_len && messages[..old_len] == session.messages[..] {
+    if new_len >= old_len && messages[..old_len].iter().copied().eq(&session.messages) {
         if let Some(journal) = session.journal.as_mut() {
             for msg in &messages[old_len..] {
-                journal.append_message(msg.clone());
+                journal.append_message((*msg).clone());
             }
             session.leaf_id = journal.leaf_id.clone();
         }
-    } else if (new_len != old_len || messages != session.messages.as_slice())
+    } else if (new_len != old_len || !messages.iter().copied().eq(&session.messages))
         && let Some(journal) = session.journal.as_mut()
     {
         kept_recorded_metadata = journal
@@ -9532,7 +9542,7 @@ pub fn update_session(
         session.messages = journal.to_messages();
     } else {
         session.messages.clear();
-        session.messages.extend_from_slice(messages);
+        session.messages.extend(messages.iter().copied().cloned());
     }
     session
         .turn_outcomes
@@ -9895,16 +9905,17 @@ pub(crate) fn truncate_title(s: &str, max_len: usize) -> String {
 /// `role = "user"`, but an internal envelope is not what the person typed.
 /// Prompt eligibility comes from the existing user-turn classifier; the live
 /// title fallback shares the same selection through `conversation_title_prompt`.
-fn conversation_derived_title(messages: &[Message]) -> Option<String> {
+fn conversation_derived_title(messages: &[impl AsRef<Message>]) -> Option<String> {
     conversation_title_prompt(messages).map(|prompt| truncate_title(prompt, 50))
 }
 
 /// Select the first real user turn's text for persisted and live titles.
 /// Keep an image-only turn as the first user boundary, and strip historical
 /// leading turn metadata without introducing another provenance classifier.
-pub fn conversation_title_prompt(messages: &[Message]) -> Option<&str> {
+pub fn conversation_title_prompt(messages: &[impl AsRef<Message>]) -> Option<&str> {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .find(|message| {
             codewhale_models::turn_classify::classify_user_turn_prompt(message)
                 != codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
@@ -10136,7 +10147,7 @@ mod canonical_journal_admission_tests {
         graph.rebranch_active_messages(&alternative);
         let retained_entries = graph.entries.clone();
         assert_eq!(retained_entries.len(), 2);
-        graph.rebranch_active_messages(&[]);
+        graph.rebranch_active_messages(&[] as &[codewhale_models::Message]);
         empty_root.leaf_id = None;
         empty_root.messages.clear();
         empty_root.metadata.message_count = 0;

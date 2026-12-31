@@ -263,7 +263,7 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
     // text is re-scanned here; a message is tool output when every block in
     // it is a tool result.
     let system_tokens = codewhale_engine::compaction::estimate_input_tokens_conservative(
-        &[],
+        &[] as &[codewhale_models::Message],
         app.system_prompt.as_ref(),
     );
     let tools = app

@@ -1991,9 +1991,10 @@ pub enum EditLastTurnTarget {
 
 /// Locate the latest real user boundary without skipping unsupported content.
 #[must_use]
-pub fn edit_last_turn_target(messages: &[Message]) -> EditLastTurnTarget {
+pub fn edit_last_turn_target(messages: &[impl AsRef<Message>]) -> EditLastTurnTarget {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .enumerate()
         .rev()
         .find_map(

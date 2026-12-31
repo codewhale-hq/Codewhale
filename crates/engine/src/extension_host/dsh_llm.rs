@@ -685,7 +685,7 @@ mod tests {
             MODEL.into(),
             workspace.path().to_path_buf(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ));
         (workspace, context)
     }

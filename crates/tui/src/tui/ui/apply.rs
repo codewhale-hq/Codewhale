@@ -1352,7 +1352,7 @@ pub(super) async fn apply_conversation_undo(
             && before.mode == app.mode.as_setting()
             && codewhale_engine::compaction::strip_compaction_summaries(app.system_prompt.as_ref())
                 == before_prompt
-            && before.messages.as_slice() == app.api_messages.as_slice()
+            && app.api_messages == before.messages
             && captured_owner
                 .as_ref()
                 .zip(before.source.as_ref())
@@ -1377,7 +1377,10 @@ pub(super) async fn apply_conversation_undo(
         ConversationRewind::Backtrack(depth) | ConversationRewind::FileRange(depth) => {
             let cut =
                 backtrack_api_cut_index(app, depth).ok_or_else(|| anyhow::anyhow!(changed()))?;
-            (app.api_messages[..cut].to_vec(), Some(depth))
+            (
+                app.api_messages.iter().take(cut).cloned().collect(),
+                Some(depth),
+            )
         }
     };
     anyhow::ensure!(
@@ -1436,7 +1439,9 @@ pub(super) async fn apply_conversation_undo(
     let previous_had_messages = !app.api_messages.is_empty();
     let has_journal_entries = !app.session_journal.entries.is_empty();
     let rollback_empty = installed.messages.is_empty();
-    let exact = app.set_api_messages(Arc::new(installed.messages));
+    let exact = app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        installed.messages,
+    ));
     if previous_had_messages || has_journal_entries {
         if rollback_empty {
             app.window_reroot_cause = Some("rollback_to_empty");
@@ -1548,7 +1553,7 @@ pub(super) async fn apply_range_undo(
     })?;
     let before = engine.get_session_snapshot().await?;
     anyhow::ensure!(
-        before.messages == *app.api_messages
+        app.api_messages == before.messages
             && before.workspace == app.workspace
             && before.model == app.model
             && before.mode == app.mode.as_setting()

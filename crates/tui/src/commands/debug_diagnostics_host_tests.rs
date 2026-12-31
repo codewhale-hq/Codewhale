@@ -1757,7 +1757,7 @@ mod zones_tests {
             crate::tui::test_support::test_tui_options(PathBuf::from(".")),
             &Config::default(),
         );
-        app.api_messages = std::sync::Arc::new(Vec::new());
+        app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(Vec::new());
         app.last_pinned_prefix_hash = None;
         app.prefix_change_count = 0;
 

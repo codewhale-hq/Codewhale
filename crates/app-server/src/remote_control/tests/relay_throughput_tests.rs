@@ -496,7 +496,7 @@ fn delta_pressure_sheds_to_resync_and_preserves_integrity_capacity() {
         Some("run_fixture"),
         "the shed run resynchronizes at its terminal boundary"
     );
-    controller.upload_resync_snapshot("run_fixture", &[]);
+    controller.upload_resync_snapshot("run_fixture", &[] as &[codewhale_models::Message]);
     assert!(
         controller
             .pending_runtime_events

@@ -123,7 +123,7 @@ impl PluginsFixture {
                 "fixture-model".into(),
                 workspace,
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("plugins-turn")
             .with_origin_tool_call_id("plugins-tool-call");

@@ -38,12 +38,12 @@ impl DoctorLegacyStateStatus {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DoctorLegacyStateEntry {
-    name: &'static str,
+    pub(super) name: &'static str,
     primary_path: PathBuf,
     legacy_path: PathBuf,
     primary_present: bool,
     legacy_present: bool,
-    status: DoctorLegacyStateStatus,
+    pub(super) status: DoctorLegacyStateStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,27 +71,27 @@ impl DoctorSessionRecoveryStatus {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DoctorRecoverableSessionEntry {
-    name: PathBuf,
+    pub(super) name: PathBuf,
     source_path: PathBuf,
     destination_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct DoctorSessionRecoveryReport {
-    status: DoctorSessionRecoveryStatus,
+    pub(super) status: DoctorSessionRecoveryStatus,
     primary_sessions_path: PathBuf,
     legacy_sessions_path: PathBuf,
-    codewhale_home_is_explicit: bool,
-    legacy_session_file_count: usize,
-    already_present_file_count: usize,
-    recoverable_file_count: usize,
+    pub(super) codewhale_home_is_explicit: bool,
+    pub(super) legacy_session_file_count: usize,
+    pub(super) already_present_file_count: usize,
+    pub(super) recoverable_file_count: usize,
     /// Bounded filename/path sample; the total is `recoverable_file_count`.
-    recoverable: Vec<DoctorRecoverableSessionEntry>,
-    error: Option<String>,
+    pub(super) recoverable: Vec<DoctorRecoverableSessionEntry>,
+    pub(super) error: Option<String>,
 }
 
 impl DoctorSessionRecoveryReport {
-    fn needs_attention(&self) -> bool {
+    pub(super) fn needs_attention(&self) -> bool {
         matches!(
             self.status,
             DoctorSessionRecoveryStatus::MigrationPending

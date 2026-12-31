@@ -183,8 +183,8 @@ async fn purge_preview_then_confirm_applies_the_same_operations_once() {
 
     assert_eq!(mock.call_count(), 1);
     assert_eq!(engine.session.messages.len(), 2);
-    assert_eq!(engine.session.messages[0], before[0]);
-    assert_eq!(engine.session.messages[1], before[2]);
+    assert_eq!(*engine.session.messages[0], before[0]);
+    assert_eq!(*engine.session.messages[1], before[2]);
     assert!(!engine.cancel_token.is_cancelled());
     assert!(!handle.is_cancelled());
     assert!(
@@ -278,7 +278,7 @@ async fn purge_cancel_leaves_history_offload_storage_and_prefix_state_untouched(
             }
         ));
         assert_eq!(
-            serde_json::to_vec(&engine.session.messages.to_vec()).unwrap(),
+            serde_json::to_vec(&engine.session.messages.to_messages()).unwrap(),
             serde_json::to_vec(&before).unwrap()
         );
         assert_eq!(
@@ -359,7 +359,7 @@ async fn purge_preview_wait_remains_cancellable_by_engine_handle() {
             ..
         }
     ));
-    assert_eq!(engine.session.messages.to_vec(), before);
+    assert_eq!(engine.session.messages.to_messages(), before);
     assert!(!artifacts.exists());
     assert_eq!(mock.call_count(), 1);
     assert!(
@@ -412,7 +412,7 @@ async fn cancelling_while_the_model_plans_ends_the_purge() {
             ..
         }
     ));
-    assert_eq!(engine.session.messages.to_vec(), before);
+    assert_eq!(engine.session.messages.to_messages(), before);
 }
 
 #[tokio::test]
@@ -453,7 +453,7 @@ async fn an_unanswered_purge_preview_expires_without_changing_anything() {
             ..
         }
     ));
-    assert_eq!(engine.session.messages.to_vec(), before);
+    assert_eq!(engine.session.messages.to_messages(), before);
 }
 
 #[tokio::test]
@@ -479,7 +479,7 @@ async fn a_purge_plan_for_an_older_conversation_is_not_applied() {
         matches!(seen.as_slice(), [Event::PurgeFailed { message }] if message.contains("expired")),
         "{seen:?}"
     );
-    assert_eq!(engine.session.messages.to_vec(), current);
+    assert_eq!(engine.session.messages.to_messages(), current);
 }
 
 #[tokio::test]

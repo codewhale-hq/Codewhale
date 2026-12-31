@@ -110,13 +110,13 @@ pub fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<u
 /// image-heavy session.
 pub const IMAGE_TOKEN_ESTIMATE: usize = 1000;
 
-pub fn estimate_tokens(messages: &[Message]) -> usize {
+pub fn estimate_tokens(messages: &[impl AsRef<Message>]) -> usize {
     // Count every retained reasoning
     // block: DeepSeek/Kimi replay text-only assistant reasoning too. This
     // route-neutral estimate cannot assume a transport will omit it.
     messages
         .iter()
-        .map(|message| estimate_tokens_for_message(message, true))
+        .map(|message| estimate_tokens_for_message(message.as_ref(), true))
         .sum()
 }
 
@@ -148,14 +148,14 @@ pub fn estimate_system_tokens_conservative(system: Option<&SystemPrompt>) -> usi
 /// Conservative estimate for full request input tokens (messages + system + framing).
 #[must_use]
 pub fn estimate_input_tokens_conservative(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system: Option<&SystemPrompt>,
 ) -> usize {
     estimate_input_tokens_conservative_with_text(messages, system, "")
 }
 
 pub fn estimate_input_tokens_conservative_with_text(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system: Option<&SystemPrompt>,
     current_text: &str,
 ) -> usize {
@@ -191,7 +191,7 @@ pub fn estimate_input_tokens_conservative_with_text(
 /// prompt tokens when the caller has them.
 #[must_use]
 pub fn estimate_input_tokens_for_pressure(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system: Option<&SystemPrompt>,
 ) -> usize {
     let message_tokens = estimate_tokens(messages);
@@ -204,7 +204,7 @@ pub fn estimate_input_tokens_for_pressure(
 
 #[must_use]
 pub fn estimate_request_input_tokens(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system: Option<&SystemPrompt>,
     tools: Option<&[Tool]>,
 ) -> usize {

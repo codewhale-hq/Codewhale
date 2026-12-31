@@ -8,6 +8,7 @@ use codewhale_engine::tools::plan::{PlanItemArg, StepStatus, UpdatePlanArgs};
 use codewhale_engine::tools::todo::TodoStatus;
 use codewhale_models::Usage;
 use codewhale_runtime::config::{Config, ProviderConfig, ProvidersConfig};
+use codewhale_runtime::prompt_zones::AppendLog;
 use codewhale_runtime::settings::Settings;
 
 fn test_options(yolo: bool) -> TuiOptions {
@@ -35,13 +36,12 @@ fn shorter_api_snapshots_keep_preserved_stamps_in_place() {
     };
     let first = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
     let third = first + chrono::Duration::minutes(2);
-    app.api_messages =
-        std::sync::Arc::new(vec![message("first"), message("second"), message("third")]);
+    app.api_messages = AppendLog::from(vec![message("first"), message("second"), message("third")]);
     app.api_message_stamps = vec![first, first + chrono::Duration::minutes(1), third];
-    app.set_api_messages(Arc::new(vec![message("first"), message("second")]));
+    app.set_api_messages(AppendLog::from(vec![message("first"), message("second")]));
     assert_eq!(app.api_messages.len(), 2);
     assert_eq!(app.api_message_stamps.len(), 2);
-    app.set_api_messages(Arc::new(vec![message("first")]));
+    app.set_api_messages(AppendLog::from(vec![message("first")]));
     assert_eq!(app.api_messages.len(), 1);
     assert_eq!(app.api_message_stamps, vec![first]);
 }
@@ -49,17 +49,17 @@ fn shorter_api_snapshots_keep_preserved_stamps_in_place() {
 #[test]
 fn set_api_messages_installs_the_shared_snapshot_without_copying() {
     let mut app = App::new(test_options(false), &Config::default());
-    let snapshot = Arc::new(vec![Message {
+    let snapshot = AppendLog::from(vec![Message {
         role: codewhale_models::Role::User,
         content: vec![codewhale_models::ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
         }],
     }]);
-    app.set_api_messages(Arc::clone(&snapshot));
-    assert!(Arc::ptr_eq(&app.api_messages, &snapshot));
+    app.set_api_messages(snapshot.clone());
+    assert!(app.api_messages.ptr_eq(&snapshot));
     let stamps = app.api_message_stamps.clone();
-    assert_eq!(app.set_api_messages(Arc::clone(&snapshot)), 1);
+    assert_eq!(app.set_api_messages(snapshot.clone()), 1);
     assert_eq!(app.api_message_stamps, stamps);
     // Mutating the mirror detaches; the engine snapshot is untouched.
     app.push_api_message(Message {
@@ -72,9 +72,11 @@ fn set_api_messages_installs_the_shared_snapshot_without_copying() {
         codewhale_engine::session_manager::SavedTurnOutcome::failed("shared failure", 1),
         codewhale_engine::session_manager::SavedTurnOutcome::failed("replaced failure", 2),
     ];
-    let replacement = Arc::new(vec![snapshot[0].clone(), snapshot[0].clone()]);
-    app.set_api_messages(Arc::clone(&replacement));
-    assert!(Arc::ptr_eq(&app.api_messages, &replacement));
+    assert!(Arc::ptr_eq(&app.api_messages[0], &snapshot[0]));
+    let mut replacement = snapshot.clone();
+    replacement.push(snapshot[0].clone());
+    app.set_api_messages(replacement.clone());
+    assert!(app.api_messages.ptr_eq(&replacement));
     assert_eq!(app.session_turn_outcomes.len(), 1);
     assert_eq!(app.session_turn_outcomes[0].error, "shared failure");
 }
