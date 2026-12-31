@@ -604,4 +604,62 @@ fn journal_depths_survive_saving_and_resuming_a_conversation() {
     assert_eq!(resumed.shore.readings[0].depth, 0.1);
     assert_eq!(resumed.shore.readings[1].depth, 0.8);
     assert!(depths::saved(&resumed, "unrelated").is_empty());
+    for size in [Size::new(100, 40), Size::new(40, 12)] {
+        tick(&mut resumed, size, false);
+        assert_eq!(
+            depths::saved(&resumed, &loaded.metadata.id),
+            loaded.context_depths
+        );
+    }
+    resumed.viewport.transcript_cache.ensure(
+        &resumed.history,
+        &resumed.history_revisions,
+        40,
+        resumed.transcript_render_options(),
+    );
+    for (reading, expected) in resumed.shore.readings.iter().zip([0.1, 0.8]) {
+        let top = resumed
+            .viewport
+            .transcript_cache
+            .line_meta()
+            .iter()
+            .position(|meta| {
+                meta.cell_line()
+                    .is_some_and(|(cell, _)| cell == reading.cell)
+            })
+            .expect("restored message");
+        resumed.viewport.transcript_scroll =
+            codewhale_tui_kit::scrolling::TranscriptScroll::at_line(top);
+        resumed.viewport.last_transcript_top = top;
+        assert_eq!(
+            water_reading(&resumed, &resumed.shore.readings),
+            Some(expected)
+        );
+    }
+    resumed.is_compacting = true;
+    tick(&mut resumed, Size::new(40, 12), false);
+    resumed.is_compacting = false;
+    assert_eq!(
+        depths::saved(&resumed, &loaded.metadata.id),
+        loaded.context_depths
+    );
+    let mut legacy = loaded.clone();
+    legacy.context_depths.clear();
+    apply_loaded_session(&mut resumed, &mut Config::default(), &legacy).unwrap();
+    tick(&mut resumed, Size::new(40, 12), false);
+    assert!(resumed.shore.readings.is_empty());
+    resumed.push_api_message(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "another question".into(),
+            cache_control: None,
+        }],
+    });
+    resumed.add_message(HistoryCell::User {
+        content: "another question".into(),
+    });
+    resumed.last_billed_input_tokens = Some(resumed.effective_context_window() / 2);
+    tick(&mut resumed, Size::new(40, 12), false);
+    assert_eq!(resumed.shore.readings.len(), 1);
+    assert!((resumed.shore.readings[0].depth - 0.5).abs() < 0.01);
 }

@@ -24,9 +24,16 @@ pub(crate) fn saved(app: &App, session: &str) -> Vec<SavedContextDepth> {
         .collect()
 }
 
+pub(super) fn tail(app: &App) -> Option<(usize, DateTime<Utc>)> {
+    app.api_message_stamps
+        .last()
+        .map(|at| (app.api_message_stamps.len(), *at))
+}
+
 pub(crate) fn restore(app: &mut App, saved: &[SavedContextDepth], message_ends: &[usize]) {
     let readings = placed(saved, &app.api_message_stamps, message_ends);
     app.shore.readings = readings;
+    app.shore.restored_tail = tail(app);
     app.shore
         .reading_session
         .clone_from(&app.current_session_id);
