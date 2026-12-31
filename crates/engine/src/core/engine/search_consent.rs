@@ -99,7 +99,7 @@ impl Engine {
         .value
     }
 
-    fn search_consent_can_prompt(&self) -> bool {
+    pub(super) fn search_consent_can_prompt(&self) -> bool {
         self.child_host.is_none()
             && self.turn_owner_present
             && self.turn_run_origin == RunOrigin::Interactive

@@ -373,6 +373,10 @@ async fn run_batch(
     batch
 }
 
+pub(super) fn compact(batch: &[ImageQueryResult]) -> Vec<Value> {
+    batch.iter().map(|row|json!({"query":row.query,"source":row.source,"status":row.status,"count":row.count,"failure":row.failure,"attempts":row.attempts})).collect()
+}
+
 pub(super) fn recovery(batch: &[ImageQueryResult]) -> Option<Value> {
     let failed = batch.iter().find(|r| r.failure.is_some())?;
     let outstanding: Vec<_> = batch
