@@ -332,19 +332,35 @@ directly, outside these scripts, does not take it, and on platforms without
    per-worktree build dirs, and the optional accelerators below. A shared
    `CARGO_TARGET_DIR` is documented only for serialized trunk work.
 
+## Turn future measurements (#7925)
+
+The 0.10.7 candidate at `a30ab7d88bb` binds the pinned `Engine::run_turn`
+future to `BoxFuture`. The runtime thread manager still uses its concrete
+pinned future. Both paths keep the original heap allocation for Windows
+stack headroom. The type annotation changes dispatch without adding a
+second allocation.
+
+On 2026-12-31, a 14-core Apple M4 Max with 36 GB RAM and rustc 1.100.0
+ran `cargo check --timings --locked -p codewhale-engine --lib` with four
+jobs, incremental compilation off and dev debug info disabled. After
+warming the cache, each check touched `core/engine.rs` to recheck the
+Engine. The baseline removed the Engine type annotation. The manager
+variant applied the annotation only to the turn-start future.
+
+| Variant | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Earlier cloud median (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Concrete pinned futures | 208.705 | 195.750 | 225.374 | 208.705 | 43.044 |
+| Engine only | 183.706 | 193.071 | 199.505 | 193.071 | 40.202 |
+| Manager only | 188.761 | 199.174 | 189.120 | 189.120 | 50.729 |
+
+The starting variant rotated each round. The Engine check was faster
+than baseline in all three local rounds and in the earlier cloud median.
+The manager result changed direction between machines. The candidate
+keeps the Engine annotation alone. These are warm compile checks on a
+shared machine. They do not measure runtime speed or Windows stack use.
+
 ## Measured and deliberately not adopted
 
-- Boxing the full `Engine::run_turn` future or the runtime-thread turn-start
-  future a second time as `BoxFuture` (#7925). The cloud three-run warm checks
-  gave medians of 43.044 s baseline, 40.202 s for the Engine change and
-  50.729 s for the manager change, so neither edit showed a clear gain. Both
-  spots already sit inside `Box::pin` boundaries from the 0.10.2 shared Engine
-  future boundary (`crates/engine/src/core/engine.rs:8759`,
-  `crates/engine/src/runtime_threads/manager.rs:14693`), kept for Windows
-  stack headroom. A local repeat on a 14-core Apple M4 Max (rustc 1.100.0,
-  base `edd913cb9bc`) was not practical on 2026-12-30: the one-minute load
-  average was ~59 from concurrent worktree builds, so the existing types are
-  retained unless a clean repeat shows a gain.
 - `[profile.dev.package."*"] opt-level = 1` (dependencies optimized once,
   workspace crates untouched). Paired measurement, back to back, same
   target layout: cold `cargo test -p codewhale-tui --lib --no-run` from an
