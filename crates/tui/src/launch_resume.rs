@@ -95,12 +95,20 @@ pub fn cloud_flag_refusal(flag: &str) -> String {
 
 fn is_local_session(selector: &str) -> bool {
     selector == "latest"
-        || SessionManager::default_location().map_or(true, |manager| {
-            !matches!(
-                manager.resolve_recoverable_session_id_prefix(selector),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        })
+        || SessionManager::default_location()
+            .map_or(true, |manager| has_local_candidate(&manager, selector))
+}
+
+fn has_local_candidate(manager: &SessionManager, selector: &str) -> bool {
+    if uuid::Uuid::try_parse(selector).is_ok()
+        && (manager.session_document_exists(selector) || manager.session_has_checkpoint(selector))
+    {
+        return true;
+    }
+    !matches!(
+        manager.resolve_recoverable_session_id_prefix(selector),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 pub(crate) async fn cloud_session(cli: &Cli, selector: Option<&str>) -> Option<CloudLaunch> {
@@ -242,4 +250,29 @@ pub(crate) fn resolve_session_id(
         return Ok(id);
     }
     pick_session_id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_launch_recognizes_documents_checkpoints_and_prefixes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = SessionManager::new(dir.path().join("sessions"))?;
+        let saved = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        let recovering = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        manager.save_session(&saved)?;
+        manager.save_checkpoint(&recovering)?;
+        for session in [&saved, &recovering] {
+            let id = &session.metadata.id;
+            assert!(has_local_candidate(&manager, id));
+            assert!(has_local_candidate(&manager, &id[..12]));
+        }
+        assert!(!has_local_candidate(
+            &manager,
+            &uuid::Uuid::new_v4().to_string()
+        ));
+        Ok(())
+    }
 }
