@@ -52,7 +52,7 @@ use codewhale_localization::{Locale, MessageId, resolve_locale, tr};
 use codewhale_models::{ContentBlock, Message, SystemPrompt, Tool, Usage};
 use codewhale_palette::{self as palette, UiTheme};
 use codewhale_runtime::artifacts::ArtifactRecord;
-use codewhale_runtime::config::{ApprovalPolicyControl, Config};
+use codewhale_runtime::config::{ApprovalPolicyControl, Config, SearchProvider};
 use codewhale_runtime::settings::{InlineDiffMode, Settings};
 use codewhale_tui_kit::paste_burst::{FlushResult, PasteBurst};
 use codewhale_tui_kit::scrolling::{MouseScrollState, TranscriptLineMeta, TranscriptScroll};
@@ -2421,6 +2421,7 @@ pub struct App {
     pub undo_selection: bool,
     /// Current session ID for auto-save updates
     pub current_session_id: Option<String>,
+    pub(crate) session_search_provider: Option<Option<SearchProvider>>,
     pub(crate) conversation_mode: Option<String>,
     pub(crate) conversation_mode_unavailable: Option<String>,
     pub(crate) session_role: Option<codewhale_engine::session_roles::SessionRole>,
@@ -5869,8 +5870,38 @@ impl App {
             || crate::tui::ui::session_confirmation_pending(self)
     }
 
+    pub(crate) fn select_search_provider(
+        &mut self,
+        config: &mut Config,
+        provider: Option<SearchProvider>,
+        session_only: bool,
+    ) -> SearchProvider {
+        self.session_search_provider = session_only.then_some(provider);
+        if session_only {
+            config.clone().select_search_provider(provider)
+        } else {
+            config.select_search_provider(provider)
+        }
+    }
+
+    pub(crate) fn search_override(&self, config: &Config) -> Option<Option<SearchProvider>> {
+        self.session_search_provider
+            .filter(|_| !config.saved_search_provider_is_outranked())
+    }
+
+    pub(crate) fn search_config<'a>(&self, config: &'a Config) -> std::borrow::Cow<'a, Config> {
+        if let Some(provider) = self.search_override(config) {
+            let mut current = config.clone();
+            current.select_search_provider(provider);
+            std::borrow::Cow::Owned(current)
+        } else {
+            std::borrow::Cow::Borrowed(config)
+        }
+    }
+
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
+            self.session_search_provider = None;
             self.settled_compaction = None;
             self.view_stack.remove_owned_evidence_pagers();
             self.mcp_announced_problems.clear();

@@ -1,9 +1,22 @@
 use super::*;
 
-pub(super) fn search_provider_display(
-    config: &Config,
-    locale: codewhale_localization::Locale,
-) -> String {
+pub(super) fn search_provider_display(config: &Config, app: &App) -> String {
+    let locale = app.ui_locale;
+    if app.search_override(config).is_some() {
+        let active = app
+            .tr(MessageId::ConfigCommandSource)
+            .replace(
+                "{value}",
+                app.search_config(config).search_provider().as_str(),
+            )
+            .replace("{source}", &app.tr(MessageId::ConfigScopeSession));
+        let saved = config
+            .search
+            .as_ref()
+            .and_then(|s| s.provider)
+            .map_or("any", SearchProvider::as_str);
+        return format!("{active} · {} {saved}", app.tr(MessageId::ConfigScopeSaved));
+    }
     let resolved = config.search_provider_resolution();
     let source = match resolved.source {
         SearchProviderSource::Default => tr(locale, MessageId::ConfigDefaultValue)

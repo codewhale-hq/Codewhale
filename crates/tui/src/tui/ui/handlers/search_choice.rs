@@ -79,7 +79,7 @@ pub(crate) async fn enable_search_consent(
     .await;
     if let Some((provider, undo)) = pin {
         if accepted {
-            config.select_search_provider(provider);
+            app.select_search_provider(config, provider, false);
         } else if let Err(error) = undo.undo() {
             tracing::warn!(%error, "could not take back the [search] provider pin");
         }

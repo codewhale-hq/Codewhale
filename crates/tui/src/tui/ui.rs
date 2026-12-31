@@ -516,6 +516,16 @@ async fn spawn_tui_engine(
     )
     .await;
     handle.enable_terminal_transcripts();
+    if let Some(provider) = app.search_override(api_config)
+        && let Err(error) = handle
+            .send(Op::SelectSearchProvider {
+                provider,
+                session_only: true,
+            })
+            .await
+    {
+        tracing::warn!(%error, "Could not restore temporary search selection");
+    }
     app.mcp_snapshot_generation = 0;
     app.mcp_snapshot_generation_invalidated = false;
     app.fleet_board.engine_replaced();

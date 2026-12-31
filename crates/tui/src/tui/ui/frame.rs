@@ -1100,6 +1100,7 @@ pub(crate) fn build_preview_request_inputs(
 }
 
 pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
+    let search = app.search_config(config);
     let identity = app
         .provider_identity
         .as_ref()
@@ -1242,12 +1243,13 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
             codewhale_runtime::active_workshop::install_active_workshop(config.workshop.as_ref());
             config.workshop.clone()
         },
-        search_provider: config.search_provider(),
-        search_api_key: config.active_search_key().map(str::to_owned),
-        search_base_url: config.search.as_ref().and_then(|s| s.base_url.clone()),
-        search_native: config.search_native(),
-        search_third_party: config.search.as_ref().and_then(|search| search.third_party),
-        search_consent_implied: config.search_consent_implied(),
+        search_provider: search.search_provider(),
+        search_api_key: search.active_search_key().map(str::to_owned),
+        search_base_url: search.search.as_ref().and_then(|s| s.base_url.clone()),
+        search_native: search.search_native(),
+        search_third_party: search.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: app.search_override(config).is_none()
+            && search.search_consent_implied(),
         tools_always_load: config.tools_always_load(),
         user_input_limits: codewhale_engine::tools::user_input::UserInputLimits::from_config(
             config,

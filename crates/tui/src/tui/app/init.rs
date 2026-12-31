@@ -1134,6 +1134,7 @@ impl App {
             backtrack: crate::tui::backtrack::BacktrackState::new(),
             undo_selection: false,
             current_session_id: None,
+            session_search_provider: None,
             conversation_mode: None,
             conversation_mode_unavailable: None,
             session_role: None,
