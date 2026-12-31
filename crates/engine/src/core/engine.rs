@@ -9580,6 +9580,7 @@ impl Engine {
 
         // Wire search provider config.
         ctx.search_provider = self.config.search_provider;
+        ctx.configure_image_search(&self.api_config);
         ctx.search_api_key = self.config.search_api_key.clone();
         ctx.search_base_url = self.config.search_base_url.clone();
         ctx.third_party_search = self.refreshed_third_party_search();

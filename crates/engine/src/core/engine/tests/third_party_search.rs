@@ -1009,6 +1009,26 @@ async fn a_managed_off_reaches_every_agent_whatever_the_person_saved() {
 }
 
 #[tokio::test]
+async fn image_consent_names_the_paid_route_separately_from_web_search() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let session = SearchSession::with_config(
+        dir.path(),
+        "[search]\nprovider = 'bing'\nimage_provider = 'deepseek_search'\nthird_party = 'ask'\n",
+    );
+    let card = session
+        .engine
+        .search_consent_card("call", &json!({"image_query":[{"q":"blue"}]}));
+    let marker = &card.input["third_party_search"];
+    assert_eq!(marker["image_provider"], "deepseek_search");
+    assert_eq!(marker["providers"].as_array().unwrap().len(), 1);
+    assert_eq!(marker["providers"][0]["id"], "any");
+    assert!(card.description.contains("DeepSeek Search (paid images)"));
+    assert!(!card.description.contains("Bing"));
+}
+
+#[tokio::test]
 async fn the_card_names_the_provider_the_search_would_use() {
     let dir = tempdir().expect("tempdir");
     let _home = crate::test_support::SealedHome::at(dir.path());

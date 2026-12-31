@@ -747,6 +747,8 @@ pub struct ToolExecutionState {
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY`.
     pub search_api_key: Option<String>,
+    pub image_search_provider: Option<String>,
+    pub image_search_path: Option<PathBuf>,
     /// Optional DuckDuckGo-compatible HTML endpoint override for `web_search`.
     pub search_base_url: Option<String>,
     pub third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
@@ -787,6 +789,21 @@ impl std::ops::DerefMut for ToolContext {
 }
 
 impl ToolContext {
+    pub fn configure_image_search(&mut self, config: &codewhale_runtime::config::Config) {
+        self.image_search_provider = config
+            .search
+            .as_ref()
+            .and_then(|s| s.image_provider.clone());
+        self.image_search_path = if config.search_layer_outranks_document {
+            None
+        } else {
+            config
+                .loaded_config_path
+                .clone()
+                .or_else(codewhale_runtime::config::home_config_path)
+        };
+    }
+
     /// Create an inert context for a registry that intentionally has no tools.
     ///
     /// Empty paths are deliberate: isolated Runtime Chat must not retain the
@@ -864,6 +881,8 @@ impl ToolContext {
                 large_output_router: None,
                 search_provider: codewhale_runtime::config::SearchProvider::default(),
                 search_api_key: None,
+                image_search_provider: None,
+                image_search_path: None,
                 search_base_url: None,
                 third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
                 provider_native_search: None,

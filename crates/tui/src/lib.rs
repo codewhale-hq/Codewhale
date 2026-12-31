@@ -11462,6 +11462,7 @@ async fn build_direct_workflow_tool(
         context.memory_path = Some(config.memory_path());
     }
     context.search_provider = config.search_provider();
+    context.configure_image_search(config);
     context.search_api_key = config.active_search_key().map(str::to_owned);
     context.search_base_url = config
         .search

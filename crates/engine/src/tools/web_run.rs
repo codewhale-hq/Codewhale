@@ -18,7 +18,7 @@ use async_trait::async_trait;
 #[cfg(test)]
 use codewhale_net::guard::DnsPin;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -32,9 +32,10 @@ use super::web::contract::{
     DEFAULT_SEARCH_RESULTS, DEFAULT_SEARCH_TIMEOUT_MS, MAX_SEARCH_RESULTS, MAX_SEARCH_TIMEOUT_MS,
     Recency, SearchQuery, SearchReceipt, SearchResult as NormalizedSearchResult,
 };
-use super::web::scrape::BROWSER_USER_AGENT as USER_AGENT;
+mod images;
 use super::web::scrape::decode_html_entities;
-use super::web_search::{domain_matches, execute_search};
+use super::web_search::execute_search;
+use images::ImageQueryResult;
 
 // Search and open share the retrieval-path defaults from `web::contract` and
 // `web::fetch` so `web.run` cannot drift from `web_search` / `fetch_url`.
@@ -62,10 +63,7 @@ struct WebRunSessionState {
     next_turn: u64,
     refs: VecDeque<String>,
     last_access: Instant,
-    /// Hosts that refused to serve a page this session (HTTP 401/403 even
-    /// after the browser-agent fallback). Later search results from them are
-    /// ranked after sources that are likely to load.
-    refusing_hosts: HashSet<String>,
+    refusing_pages: HashMap<String, Instant>,
 }
 
 impl Default for WebRunSessionState {
@@ -74,7 +72,7 @@ impl Default for WebRunSessionState {
             next_turn: 0,
             refs: VecDeque::new(),
             last_access: Instant::now(),
-            refusing_hosts: HashSet::new(),
+            refusing_pages: HashMap::new(),
         }
     }
 }
@@ -152,18 +150,38 @@ impl WebRunState {
         current
     }
 
-    fn note_refusing_host(&mut self, namespace: &str, host: &str) {
+    fn note_page_status(&mut self, namespace: &str, url: &str, refused: bool) {
+        let Some(key) = super::web::citations::normalize_http_url(url) else {
+            return;
+        };
         self.touch_session(namespace);
-        if let Some(session) = self.sessions.get_mut(namespace) {
-            session.refusing_hosts.insert(host.to_string());
+        let Some(session) = self.sessions.get_mut(namespace) else {
+            return;
+        };
+        if !refused {
+            session.refusing_pages.remove(&key);
+            return;
         }
+        if session.refusing_pages.len() >= MAX_PAGES_PER_SESSION
+            && let Some(oldest) = session
+                .refusing_pages
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(url, _)| url.clone())
+        {
+            session.refusing_pages.remove(&oldest);
+        }
+        session.refusing_pages.insert(key, Instant::now());
     }
 
-    fn refusing_hosts(&self, namespace: &str) -> HashSet<String> {
-        self.sessions
-            .get(namespace)
-            .map(|session| session.refusing_hosts.clone())
-            .unwrap_or_default()
+    fn refusing_pages(&mut self, namespace: &str) -> HashSet<String> {
+        let Some(session) = self.sessions.get_mut(namespace) else {
+            return HashSet::new();
+        };
+        session
+            .refusing_pages
+            .retain(|_, at| at.elapsed() < Duration::from_secs(300));
+        session.refusing_pages.keys().cloned().collect()
     }
 
     fn store_page(&mut self, namespace: &str, ref_id: &str, page: WebPage) {
@@ -256,8 +274,18 @@ impl ResponseLength {
         match self {
             Self::Short => DEFAULT_SEARCH_RESULTS,
             Self::Medium => 8,
-            Self::Long => usize::from(MAX_SEARCH_RESULTS),
+            Self::Long => 10,
         }
+    }
+
+    fn requested_results(self, input: &Value) -> Result<usize, ToolError> {
+        let count = optional_u64(input, "max_results", self.max_results() as u64)?;
+        if !(1..=u64::from(MAX_SEARCH_RESULTS)).contains(&count) {
+            return Err(ToolError::invalid_input(format!(
+                "max_results must be between 1 and {MAX_SEARCH_RESULTS}"
+            )));
+        }
+        Ok(count as usize)
     }
 
     fn max_find_matches(self) -> usize {
@@ -328,36 +356,10 @@ struct ScreenshotResult {
     content: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct ImageResultEntry {
-    ref_id: String,
-    image: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    thumbnail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    width: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    height: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ImageQueryResult {
-    query: String,
-    source: String,
-    count: usize,
-    results: Vec<ImageResultEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    warning: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Default)]
 struct WebRunOutput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_recovery: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     search_query: Option<Vec<WebRunSearchResult>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -436,7 +438,7 @@ impl ToolSpec for WebRunTool {
                         "properties": {
                             "q": { "type": "string" },
                             "recency": { "type": "integer", "minimum": 1, "maximum": 3650 },
-                            "max_results": { "type": "integer" },
+                            "max_results": { "type": "integer", "minimum": 1, "maximum": MAX_SEARCH_RESULTS },
                             "timeout_ms": { "type": "integer" },
                             "domains": { "type": "array", "items": { "type": "string" } }
                         },
@@ -449,8 +451,8 @@ impl ToolSpec for WebRunTool {
                         "type": "object",
                         "properties": {
                             "q": { "type": "string" },
-                            "recency": { "type": "integer" },
-                            "max_results": { "type": "integer" },
+                            "locale": { "type": "string", "description": "Optional supported image market, for example ja-JP. Image queries do not support recency." },
+                            "max_results": { "type": "integer", "minimum": 1, "maximum": MAX_SEARCH_RESULTS },
                             "timeout_ms": { "type": "integer" },
                             "domains": { "type": "array", "items": { "type": "string" } }
                         },
@@ -572,13 +574,7 @@ impl ToolSpec for WebRunTool {
                     continue;
                 }
                 let recency = optional_u64(search, "recency", 0)?;
-                let max_results = usize::try_from(optional_u64(
-                    search,
-                    "max_results",
-                    response_length.max_results() as u64,
-                )?)
-                .unwrap_or(response_length.max_results())
-                .clamp(1, usize::from(MAX_SEARCH_RESULTS));
+                let max_results = response_length.requested_results(search)?;
                 let timeout_ms = optional_u64(search, "timeout_ms", DEFAULT_SEARCH_TIMEOUT_MS)?
                     .min(MAX_SEARCH_TIMEOUT_MS);
 
@@ -611,9 +607,9 @@ impl ToolSpec for WebRunTool {
                     context,
                 )
                 .await?;
-                let refusing_hosts =
-                    with_state(|state| state.refusing_hosts(&context.state_namespace));
-                prefer_loading_sources(&mut response.results, &refusing_hosts);
+                let refusing_pages =
+                    with_state(|state| state.refusing_pages(&context.state_namespace));
+                prefer_loading_sources(&mut response.results, &refusing_pages);
                 let warning = response.receipt.warning();
                 search_counter += 1;
                 let ref_id = format!("{scope}turn{turn}search{search_counter}");
@@ -636,74 +632,12 @@ impl ToolSpec for WebRunTool {
             }
         }
 
-        if let Some(images) = input.get("image_query").and_then(|v| v.as_array()) {
-            let mut results = Vec::new();
-            for image in images {
-                let query = required_str(image, "q")?.trim().to_string();
-                if query.is_empty() {
-                    continue;
-                }
-                let recency = optional_u64(image, "recency", 0)?;
-                let max_results = usize::try_from(optional_u64(
-                    image,
-                    "max_results",
-                    response_length.max_results() as u64,
-                )?)
-                .unwrap_or(response_length.max_results())
-                .clamp(1, usize::from(MAX_SEARCH_RESULTS));
-                let timeout_ms = optional_u64(image, "timeout_ms", DEFAULT_SEARCH_TIMEOUT_MS)?
-                    .min(MAX_SEARCH_TIMEOUT_MS);
-
-                let domains = image
-                    .get("domains")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-
-                let (mut entries, warning) =
-                    run_image_search(&query, max_results, timeout_ms, &domains, context).await?;
-                entries.retain_mut(|entry| {
-                    let canonical_url = entry.url.as_deref().unwrap_or(&entry.image);
-                    let Some(citation) = super::web::citations::register(
-                        &context.state_namespace,
-                        canonical_url,
-                        entry.title.as_deref(),
-                    ) else {
-                        return false;
-                    };
-                    entry.ref_id = citation.ref_id;
-                    true
-                });
-
-                let mut warnings = Vec::new();
-                if recency > 0 {
-                    warnings.push(format!(
-                        "Recency filter not enforced (requested last {recency} days)"
-                    ));
-                }
-                if let Some(w) = warning {
-                    warnings.push(w);
-                }
-
-                results.push(ImageQueryResult {
-                    query,
-                    source: "duckduckgo_images".to_string(),
-                    count: entries.len(),
-                    results: entries,
-                    warning: if warnings.is_empty() {
-                        None
-                    } else {
-                        Some(warnings.join("; "))
-                    },
-                });
-            }
-            if !results.is_empty() {
-                output.image_query = Some(results);
-            }
+        if let Some(queries) = input
+            .get("image_query")
+            .and_then(Value::as_array)
+            .filter(|q| !q.is_empty())
+        {
+            output.image_query = Some(images::run(queries, response_length, context).await?);
         }
 
         if let Some(opens) = input.get("open").and_then(|v| v.as_array()) {
@@ -728,6 +662,9 @@ impl ToolSpec for WebRunTool {
                 view_counter += 1;
                 let view_ref = format!("{scope}turn{turn}view{view_counter}");
                 store_page(&context.state_namespace, &view_ref, (*page).clone());
+                with_state(|state| {
+                    state.note_page_status(&context.state_namespace, &page.url, false)
+                });
                 output.sources.push(SourceEntry::loaded(&view_ref, &page));
 
                 let view = render_view(&view_ref, &page, lineno, response_length);
@@ -770,6 +707,9 @@ impl ToolSpec for WebRunTool {
                 click_counter += 1;
                 let click_ref = format!("{scope}turn{turn}click{click_counter}");
                 store_page(&context.state_namespace, &click_ref, (*fetched).clone());
+                with_state(|state| {
+                    state.note_page_status(&context.state_namespace, &target, false)
+                });
                 output
                     .sources
                     .push(SourceEntry::loaded(&click_ref, &fetched));
@@ -844,7 +784,7 @@ impl ToolSpec for WebRunTool {
             )));
         }
 
-        let mut result = bounded_web_run_result(&output, context)?;
+        let mut result = output.into_result(context)?;
         if failed > 0 {
             // A site refusing a page is an outcome of the browse, not a tool
             // failure: the call still succeeds, and clients render these
@@ -885,11 +825,8 @@ fn source_failure(namespace: &str, url: &str, error: ToolError) -> Result<Source
     };
     if let Some(code) = http_status_of(&reason)
         && matches!(code, 401 | 403)
-        && let Some(host) = reqwest::Url::parse(url)
-            .ok()
-            .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
     {
-        with_state(|state| state.note_refusing_host(namespace, &host));
+        with_state(|state| state.note_page_status(namespace, url, true));
     }
     Ok(SourceEntry {
         ref_id: None,
@@ -906,18 +843,15 @@ fn http_status_of(message: &str) -> Option<u16> {
     tail.get(..3)?.parse().ok()
 }
 
-/// Rank results from hosts that already refused this session after the ones
-/// likely to load, keeping each group's order and renumbering `rank`.
 fn prefer_loading_sources(
     results: &mut [NormalizedSearchResult],
-    refusing_hosts: &HashSet<String>,
+    refusing_pages: &HashSet<String>,
 ) {
-    if refusing_hosts.is_empty() {
-        return;
-    }
-    results.sort_by_key(|result| refusing_hosts.contains(&result.domain));
-    for (index, result) in results.iter_mut().enumerate() {
-        result.rank = u8::try_from(index + 1).unwrap_or(u8::MAX);
+    if !refusing_pages.is_empty() {
+        results.sort_by_key(|result| {
+            super::web::citations::normalize_http_url(&result.url)
+                .is_some_and(|url| refusing_pages.contains(&url))
+        });
     }
 }
 
@@ -931,6 +865,16 @@ const WEB_RUN_OP_KEYS: [&str; 6] = [
 ];
 
 impl WebRunOutput {
+    fn into_result(mut self, context: &ToolContext) -> Result<ToolResult, ToolError> {
+        self.image_recovery = self.image_query.as_deref().and_then(images::recovery);
+        let mut result = bounded_web_run_result(&self, context)?;
+        if let Some(recovery) = self.image_recovery {
+            result.success = false;
+            result.metadata.get_or_insert_with(|| json!({}))["image_search_failure"] = recovery;
+        }
+        Ok(result)
+    }
+
     fn performed_no_op(&self) -> bool {
         self.search_query.is_none()
             && self.image_query.is_none()
@@ -1071,29 +1015,6 @@ fn looks_like_url(value: &str) -> bool {
     value.starts_with("http://") || value.starts_with("https://")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DuckDuckGoImageResponse {
-    #[serde(default)]
-    results: Vec<DuckDuckGoImageResult>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DuckDuckGoImageResult {
-    image: String,
-    #[serde(default)]
-    thumbnail: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(default)]
-    width: Option<u32>,
-    #[serde(default)]
-    height: Option<u32>,
-}
-
 fn extract_duckduckgo_vqd(html: &str) -> Option<String> {
     let html = html.trim();
     if html.is_empty() {
@@ -1129,180 +1050,6 @@ fn extract_duckduckgo_vqd(html: &str) -> Option<String> {
     }
 
     None
-}
-
-async fn run_image_search(
-    query: &str,
-    max_results: usize,
-    timeout_ms: u64,
-    domains: &[String],
-    context: &ToolContext,
-) -> Result<(Vec<ImageResultEntry>, Option<String>), ToolError> {
-    super::web_search::check_policy(context.network_policy.as_ref(), "duckduckgo.com")?;
-    let client = crate::platform_client_builder()
-        .timeout(Duration::from_millis(timeout_ms))
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| ToolError::execution_failed(format!("Failed to build HTTP client: {e}")))?;
-
-    // Step 1: fetch the HTML page to obtain the `vqd` token used by the images API.
-    let encoded = url_encode(query);
-    let seed_url = format!("https://duckduckgo.com/?q={encoded}&iax=images&ia=images");
-    let seed_resp = client
-        .get(&seed_url)
-        .header(
-            "Accept",
-            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        )
-        .header("Accept-Language", "en-US,en;q=0.5")
-        .send()
-        .await
-        .map_err(|e| {
-            ToolError::execution_failed(format!("Image search seed request failed: {e}"))
-        })?;
-
-    let seed_status = seed_resp.status();
-    let seed_body = if super::web::adapter::search_selected(context) {
-        super::web::adapter::read_response_with_limit(seed_resp, context, HARD_MAX_BYTES)
-            .await
-            .map_err(ToolError::from)?
-    } else {
-        let bytes = codewhale_util::utils::read_response_body_capped(seed_resp, HARD_MAX_BYTES)
-            .await
-            .map_err(|e| {
-                ToolError::execution_failed(format!("Failed to read image seed response: {e}"))
-            })?;
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-
-    if !seed_status.is_success() {
-        return Err(ToolError::execution_failed(format!(
-            "Image search seed request failed: HTTP {}",
-            seed_status.as_u16()
-        )));
-    }
-
-    let vqd = extract_duckduckgo_vqd(&seed_body).ok_or_else(|| {
-        ToolError::execution_failed("Failed to extract DuckDuckGo image token (vqd)")
-    })?;
-
-    // Step 2: query the DuckDuckGo images JSON endpoint.
-    let api_url = format!("https://duckduckgo.com/i.js?l=us-en&o=json&q={encoded}&vqd={vqd}&p=1");
-    super::web_search::check_policy(context.network_policy.as_ref(), "duckduckgo.com")?;
-    let api_resp = client
-        .get(&api_url)
-        .header("Accept", "application/json")
-        .header("Referer", "https://duckduckgo.com/")
-        .send()
-        .await
-        .map_err(|e| ToolError::execution_failed(format!("Image search request failed: {e}")))?;
-
-    let api_status = api_resp.status();
-    let api_body = if super::web::adapter::search_selected(context) {
-        super::web::adapter::read_response(api_resp, context)
-            .await
-            .map_err(ToolError::from)?
-    } else {
-        let bytes = codewhale_util::utils::read_response_body_capped(api_resp, HARD_MAX_BYTES)
-            .await
-            .map_err(|e| {
-                ToolError::execution_failed(format!("Failed to read image response: {e}"))
-            })?;
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-
-    if !api_status.is_success() {
-        return Err(ToolError::execution_failed(format!(
-            "Image search failed: HTTP {}",
-            api_status.as_u16()
-        )));
-    }
-
-    let mut parsed: DuckDuckGoImageResponse = serde_json::from_str(&api_body).map_err(|e| {
-        ToolError::execution_failed(format!("Failed to parse image search JSON: {e}"))
-    })?;
-
-    if super::web::adapter::search_selected(context) {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Proposal {
-            kind: String,
-            entries: Vec<DuckDuckGoImageResult>,
-            max_results: usize,
-        }
-        let mut urls = super::web_search::OpaqueUrls::default();
-        let mut captured = parsed.clone();
-        for entry in &mut captured.results {
-            entry.image = urls.capture(&entry.image);
-            if let Some(value) = entry.thumbnail.as_mut() {
-                *value = urls.capture(value);
-            }
-            if let Some(value) = entry.url.as_mut() {
-                *value = urls.capture(value);
-            }
-        }
-        let proposal: Proposal = super::web::adapter::transform(
-            crate::extension_host::StockOperation::WebImages,
-            json!({"max_results":max_results,"parsed":captured}),
-            context,
-            Duration::from_millis(timeout_ms),
-        )
-        .await
-        .map_err(ToolError::from)?;
-        if proposal.kind != "web_images"
-            || proposal.max_results != max_results
-            || proposal.entries.len() > parsed.results.len()
-        {
-            return Err(ToolError::execution_failed(
-                "Web Host returned inconsistent image candidates; no fallback was attempted",
-            ));
-        }
-        parsed.results = proposal.entries;
-        for entry in &mut parsed.results {
-            entry.image = urls.restore(&entry.image).map_err(ToolError::from)?;
-            if let Some(value) = entry.thumbnail.as_mut() {
-                *value = urls.restore(value).map_err(ToolError::from)?;
-            }
-            if let Some(value) = entry.url.as_mut() {
-                *value = urls.restore(value).map_err(ToolError::from)?;
-            }
-        }
-    }
-
-    let mut results = parsed
-        .results
-        .into_iter()
-        .filter(|item| !item.image.trim().is_empty())
-        .map(|item| ImageResultEntry {
-            ref_id: String::new(),
-            image: item.image,
-            thumbnail: item.thumbnail,
-            title: item.title,
-            url: item.url,
-            source: item.source,
-            width: item.width,
-            height: item.height,
-        })
-        .collect::<Vec<_>>();
-
-    // Domain filter is applied to the source page URL when available.
-    let warning = if !domains.is_empty() {
-        let before = results.len();
-        results.retain(|entry| match entry.url.as_deref() {
-            Some(url) => domain_matches(url, domains),
-            None => true,
-        });
-        if before != results.len() {
-            Some("Filtered image results by domain list".to_string())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    results.truncate(max_results);
-    Ok((results, warning))
 }
 
 fn page_from_search(query: &str, results: &[NormalizedSearchResult]) -> WebPage {
@@ -1884,16 +1631,13 @@ fn wrap_line(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn url_encode(input: &str) -> String {
-    codewhale_util::utils::url_encode(input)
-}
-
 // === Tests ===
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tools::web::scrape::{parse_bing_results, parse_duckduckgo_results};
+    use crate::tools::web_search::domain_matches;
     use std::path::PathBuf;
     use tokio::sync::{Mutex, MutexGuard};
 
@@ -2199,10 +1943,22 @@ mod tests {
     #[test]
     fn response_length_result_counts_are_anchored_to_the_shared_contract() {
         assert_eq!(ResponseLength::Short.max_results(), DEFAULT_SEARCH_RESULTS);
-        assert_eq!(
-            ResponseLength::Long.max_results(),
-            usize::from(MAX_SEARCH_RESULTS)
-        );
+        assert_eq!(ResponseLength::Long.max_results(), 10);
+        for count in [10, 11, 25, 50] {
+            assert_eq!(
+                ResponseLength::Medium
+                    .requested_results(&json!({"max_results":count}))
+                    .unwrap(),
+                count
+            );
+        }
+        for count in [0, 51] {
+            assert!(
+                ResponseLength::Medium
+                    .requested_results(&json!({"max_results":count}))
+                    .is_err()
+            );
+        }
         assert!(ResponseLength::Medium.max_results() <= usize::from(MAX_SEARCH_RESULTS));
     }
 
@@ -2691,8 +2447,9 @@ mod tests {
         .expect("a refusal is a source outcome");
         assert_eq!(refused.status, SourceStatus::Unavailable);
         assert!(
-            with_state(|state| state.refusing_hosts(namespace)).contains("reviews.example.com"),
-            "a refusing host is remembered for this session"
+            with_state(|state| state.refusing_pages(namespace))
+                .contains("https://reviews.example.com/espresso"),
+            "only the refused resource is remembered"
         );
 
         let flaky = source_failure(
@@ -2730,7 +2487,7 @@ mod tests {
     }
 
     #[test]
-    fn search_results_prefer_hosts_that_load() {
+    fn search_results_keep_the_original_rank_and_allow_sibling_pages_and_recovery() {
         let mut results = vec![
             NormalizedSearchResult::new(
                 1,
@@ -2739,18 +2496,28 @@ mod tests {
                 None,
                 None,
             ),
-            NormalizedSearchResult::new(2, "b".into(), "https://open.example/b".into(), None, None),
+            NormalizedSearchResult::new(
+                2,
+                "b".into(),
+                "https://blocked.example/b".into(),
+                None,
+                None,
+            ),
             NormalizedSearchResult::new(3, "c".into(), "https://open.example/c".into(), None, None),
         ];
-        let refusing = HashSet::from(["blocked.example".to_string()]);
+        let mut state = WebRunState::default();
+        state.note_page_status("demo", "https://blocked.example/a", true);
+        let refusing = state.refusing_pages("demo");
+        state.note_page_status("demo", "https://blocked.example/a", false);
+        assert!(state.refusing_pages("demo").is_empty());
         prefer_loading_sources(&mut results, &refusing);
         let order: Vec<_> = results.iter().map(|r| (r.rank, r.url.as_str())).collect();
         assert_eq!(
             order,
             vec![
-                (1, "https://open.example/b"),
-                (2, "https://open.example/c"),
-                (3, "https://blocked.example/a"),
+                (2, "https://blocked.example/b"),
+                (3, "https://open.example/c"),
+                (1, "https://blocked.example/a"),
             ]
         );
     }
