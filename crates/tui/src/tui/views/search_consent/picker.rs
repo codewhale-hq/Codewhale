@@ -140,13 +140,19 @@ pub(crate) async fn apply(
             }
         }
         Action::Image(id) => {
-            if config.saved_search_provider_is_outranked()
-                || !matches!(id, "duckduckgo_images" | "deepseek_search")
-            {
+            let Some(row) = config
+                .image_search_setup_catalog()
+                .into_iter()
+                .find(|row| row.id == id && row.editable)
+            else {
                 app.show_command_result(
                     app.tr(MessageId::SearchProviderLocked).into_owned(),
                     StatusToastLevel::Warning,
                 );
+                return;
+            };
+            if !row.ready {
+                app.show_command_result(row.reason, StatusToastLevel::Warning);
                 return;
             }
             let path = app.config_path.clone();
@@ -261,6 +267,12 @@ impl SearchPicker {
         request: Option<&SearchConsentRequest>,
     ) -> Self {
         let mut rows = config.search_setup_catalog();
+        for row in &mut rows {
+            row.capabilities.retain(|capability| capability != "image");
+        }
+        if request.is_none() {
+            rows.extend(config.image_search_setup_catalog());
+        }
         let resolved = config.search_provider_resolution();
         let source = match resolved.source {
             SearchProviderSource::Config => "[search] provider",
@@ -392,8 +404,8 @@ impl SearchPicker {
 
     fn image_id(&self) -> Option<&'static str> {
         match self.row()?.id.as_str() {
-            "duckduckgo" => Some("duckduckgo_images"),
-            "deepseek" => Some("deepseek_search"),
+            "duckduckgo_images" => Some("duckduckgo_images"),
+            "deepseek_search" => Some("deepseek_search"),
             _ => None,
         }
     }
@@ -422,6 +434,13 @@ impl SearchPicker {
                     self.text(MessageId::CtxInspActionSelect),
                 ));
             }
+        } else if self.image_id().is_some() {
+            if row.ready && row.editable {
+                choices.push((
+                    OptionKind::Image,
+                    self.text(MessageId::SearchProviderImages),
+                ));
+            }
         } else if row.editable {
             if row.ready || row.id == SEARCH_PROVIDER_ANY {
                 choices.push((
@@ -443,12 +462,6 @@ impl SearchPicker {
                 && self.checking.is_none()
             {
                 choices.push((OptionKind::Test, self.text(MessageId::ProviderKeysTest)));
-            }
-            if row.ready && self.image_id().is_some() {
-                choices.push((
-                    OptionKind::Image,
-                    self.text(MessageId::SearchProviderImages),
-                ));
             }
         }
         if row.setup_url.is_some() {
@@ -567,7 +580,7 @@ impl SearchPicker {
                     if self.image_id() == Some("deepseek_search") {
                         self.text(MessageId::SearchProviderPaidImages)
                     } else {
-                        "DuckDuckGo Images".into()
+                        "DuckDuckGo Images · duckduckgo.com".into()
                     },
                 )
                 .cut_last(),
@@ -590,7 +603,15 @@ impl SearchPicker {
             if let Some(link) = &row.setup_url {
                 window.text(SetupText::new(Tone::Muted, link).if_room());
             }
-            if self.pending.is_none() {
+            if self.image_id().is_some() && row.ready && row.access == "keyed" {
+                window.text(SetupText::new(
+                    Tone::Muted,
+                    self.text(MessageId::ConfigCommandSource)
+                        .replace("{value}", &self.text(MessageId::SearchProviderKeyed))
+                        .replace("{source}", &row.source),
+                ));
+            }
+            if self.pending.is_none() && self.image_id().is_none() {
                 if row.id != SEARCH_PROVIDER_ANY && !self.native_first {
                     window.text(
                         SetupText::new(Tone::Muted, self.text(MessageId::SearchProviderNative))
@@ -777,7 +798,7 @@ impl ModalView for SearchPicker {
                             } else {
                                 self.text(MessageId::SetupStatusNeedsAction)
                             };
-                            let marker = if self.chosen == row.id {
+                            let marker = if self.chosen == row.id || self.image == row.id {
                                 codewhale_tui_kit::glyphs::CURRENT
                             } else {
                                 codewhale_tui_kit::glyphs::AVAILABLE
@@ -836,25 +857,53 @@ mod tests {
     }
 
     #[test]
+    fn image_selection_remains_available_with_an_overridden_private_text_endpoint() {
+        let _guard = crate::test_support::lock_test_env();
+        let _provider =
+            crate::test_support::EnvVarGuard::set("CODEWHALE_SEARCH_PROVIDER", "duckduckgo");
+        let _key = crate::test_support::EnvVarGuard::set("DEEPSEEK_API_KEY", "configured");
+        let mut config = Config::default();
+        config.search.get_or_insert_with(Default::default).base_url =
+            Some("https://search.example.org".into());
+        let mut view = SearchPicker::new(&config, Locale::En, "image", None);
+        assert_eq!(view.matches().len(), 2);
+        assert!(
+            view.rows
+                .iter()
+                .any(|row| row.id == "duckduckgo" && !row.editable && row.access == "self-hosted")
+        );
+        let public = view.row().unwrap();
+        assert_eq!(public.reason, "duckduckgo.com");
+        assert_eq!(public.access, "keyless");
+        assert!(
+            view.options()
+                .iter()
+                .all(|(kind, _)| matches!(kind, OptionKind::Image))
+        );
+        view.selected = 1;
+        assert_eq!(view.row().unwrap().source, "environment");
+        assert!(matches!(enter(&mut view), ViewAction::Redraw));
+        assert!(matches!(enter(&mut view), ViewAction::Redraw));
+        assert!(view.step == Step::Image);
+        view.move_by(1);
+        assert!(matches!(
+            enter(&mut view),
+            ViewAction::EmitAndClose(ViewEvent::SearchProvider(Action::Image("deepseek_search")))
+        ));
+    }
+
+    #[test]
     fn test_and_paid_images_default_to_cancel() {
         let _guard = crate::test_support::lock_test_env();
         let _provider = crate::test_support::EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
         let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
-        let mut view = SearchPicker::new(&Config::default(), Locale::En, "image", None);
-        assert_eq!(view.matches().len(), 2);
-        view.selected = view
-            .matches()
-            .iter()
-            .position(|row| row.id == "deepseek")
-            .unwrap();
-        view.rows
-            .iter_mut()
-            .find(|row| row.id == "deepseek")
-            .unwrap()
-            .ready = true;
-        view.test_config = Some(Box::default());
-        assert!(matches!(enter(&mut view), ViewAction::Redraw));
+        let _key = crate::test_support::EnvVarGuard::set("DEEPSEEK_API_KEY", "configured");
         for image in [false, true] {
+            let mut view = SearchPicker::new(&Config::default(), Locale::En, "deepseek", None);
+            let id = if image { "deepseek_search" } else { "deepseek" };
+            view.selected = view.matches().iter().position(|row| row.id == id).unwrap();
+            view.test_config = Some(Box::default());
+            assert!(matches!(enter(&mut view), ViewAction::Redraw));
             view.option = view
                 .options()
                 .iter()
