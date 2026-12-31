@@ -1567,7 +1567,7 @@ async fn compact_messages_with_metadata(
     let recent_tokens = prepared.retained_recent_tokens(system_prompt);
     let summary_end = prepared.summary_end(messages, recent_tokens);
     let mut selected_indices = (0..messages.len())
-        .filter(|&idx| idx < summary_end || is_checkpoint_for_compaction(&messages[idx]))
+        .filter(|&idx| idx < summary_end || is_checkpoint_for_compaction(messages[idx]))
         .collect::<Vec<_>>();
     if selected_indices.is_empty() {
         selected_indices.extend(0..messages.len());

@@ -10,9 +10,16 @@ pub(super) fn run(config: &Config, args: ModelsArgs) -> Result<()> {
         None => config.active_provider_identity(),
     }
     .map_err(anyhow::Error::msg)?;
+    let path = codewhale_runtime::config_persistence::config_toml_path(
+        config.loaded_config_path.as_deref(),
+    )?;
     let action = args.preference.as_deref();
     let mut choice = match (action, args.family, args.pin) {
-        (Some("show"), None, None) => preference(config, &identity),
+        (Some("show"), None, None) => {
+            let store = codewhale_config::ConfigStore::load(Some(path.clone()))?;
+            let saved = codewhale_engine::route_preferences::saved_config(&store)?;
+            preference(&saved, &identity)
+        }
         (Some("recommended"), None, None) => ModelPreference::Recommended,
         (Some("pinned"), None, Some(model)) => ModelPreference::Pinned(model),
         (Some("latest_family"), Some(family), None) => ModelPreference::LatestFamily(family),
@@ -31,9 +38,6 @@ pub(super) fn run(config: &Config, args: ModelsArgs) -> Result<()> {
             }
             raw.clone_from(id);
         }
-        let path = codewhale_runtime::config_persistence::config_toml_path(
-            config.loaded_config_path.as_deref(),
-        )?;
         persist(&path, &identity, &choice)?;
     }
     let provider = identity.key.as_str();

@@ -1891,13 +1891,18 @@ async fn apply_command_result_inner(
                 )
                 .await;
                 let runtime = config.clone();
+                let local = app.cloud_thread.is_none() && app.external_agent.is_none();
                 let identity = app.admitted_provider_identity().cloned();
                 #[cfg(test)]
                 let ticket = crate::test_support::env_scope_ticket();
                 let target = tokio::task::spawn_blocking(move || {
                     #[cfg(test)]
                     let _membership = crate::test_support::join_env_scope(ticket);
-                    codewhale_engine::model_preference::new_session_route(&runtime, &identity?)
+                    if local {
+                        codewhale_engine::model_preference::new_session_route(&runtime, &identity?)
+                    } else {
+                        Ok(None)
+                    }
                 })
                 .await
                 .map_err(|e| e.to_string())

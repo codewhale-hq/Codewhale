@@ -319,7 +319,7 @@ fn append_offload_advice(
             if idx >= protected_from {
                 return None;
             }
-            offload_advice_result_bytes(&messages[idx], pairs.paired_blocks[idx])
+            offload_advice_result_bytes(messages[idx], pairs.paired_blocks[idx])
                 .map(|bytes| total.saturating_add(bytes))
         });
         if result_bytes.is_none_or(|bytes| bytes < MIN_RESULT_BYTES) {
