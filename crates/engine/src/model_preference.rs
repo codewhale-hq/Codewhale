@@ -61,10 +61,10 @@ pub fn try_launch_model(config: &Config) -> Result<String, String> {
     Ok(config.default_model())
 }
 
-pub fn new_session_model(
+pub fn new_session_route(
     config: &Config,
     identity: &ProviderIdentity,
-) -> Result<Option<String>, String> {
+) -> Result<Option<ResolvedRuntimeRoute>, String> {
     if config.environment_model_applied || config.project_model.is_some() {
         return Ok(None);
     }
@@ -77,7 +77,7 @@ pub fn new_session_model(
     if !uses_policy(&saved, identity) {
         return Ok(None);
     }
-    resolve_preference(config, identity, &preference(&saved, identity)).map(Some)
+    resolve_route(config, identity, &preference(&saved, identity)).map(Some)
 }
 
 pub fn launch_model(config: &Config) -> String {
@@ -382,7 +382,10 @@ mod tests {
         assert_eq!(try_launch_model(&active).unwrap(), "gpt-6.2-astra");
         install(&["gpt-6.3-astra", "gpt-6.2-astra", "gpt-5.6-terra"]);
         assert_eq!(
-            new_session_model(&active, &identity).unwrap().as_deref(),
+            new_session_route(&active, &identity)
+                .unwrap()
+                .as_ref()
+                .map(|route| route.model.as_str()),
             Some("gpt-6.3-astra")
         );
         let resumed = crate::route_runtime::resolve_runtime_route_for_identity(
@@ -446,7 +449,7 @@ mod tests {
         let original = preference(&config, &identity);
         assert_eq!(original, ModelPreference::Legacy("deepseek-v4-pro".into()));
         assert_eq!(original.portable(), None);
-        assert_eq!(new_session_model(&config, &identity).unwrap(), None);
+        assert!(new_session_route(&config, &identity).unwrap().is_none());
         for choice in [
             ModelPreference::LatestFamily("deepseek-pro".into()),
             ModelPreference::Pinned("deepseek-v4-pro".into()),

@@ -71,6 +71,7 @@ pub(crate) async fn acknowledge_new_session(app: &mut App, result: &CommandResul
     let control = app.session_sync_control();
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control,
             session_id: app.current_session_id.clone(),

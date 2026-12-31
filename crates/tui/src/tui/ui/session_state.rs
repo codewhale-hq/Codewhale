@@ -1356,6 +1356,7 @@ async fn confirm_pending_launch(
         }
         let control = codewhale_engine::core::ops::SessionControlId::new();
         engine.try_send(Op::SyncSession {
+            fresh_route: None,
             expected: Some(Box::new(previous)),
             control: control.clone(),
             session_id: app.current_session_id.clone(),
@@ -2717,6 +2718,7 @@ pub(crate) struct PendingFreshSession {
     provider_identity: codewhale_runtime::config::ProviderIdentity,
     model: String,
     pub(super) target_model: String,
+    pub(super) target_route: Option<Box<codewhale_engine::route_runtime::ValidatedRuntimeRoute>>,
     workspace: PathBuf,
     mode: AppMode,
     agent_preset: Option<String>,
@@ -2792,6 +2794,7 @@ pub(crate) fn begin_fresh_session(
         provider_identity,
         model: app.model.clone(),
         target_model: app.model.clone(),
+        target_route: None,
         workspace: app.workspace.clone(),
         mode: app.mode,
         agent_preset,
@@ -2875,6 +2878,17 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             engine.send_reserved_op(
                 first,
                 Op::SyncSession {
+                    fresh_route: pending.target_route.as_deref().map(|route| {
+                        let compaction = app.compaction_config_for_route(
+                            route.identity.provider,
+                            &route.model,
+                            codewhale_engine::route_budget::known_route_limits(
+                                route.candidate.limits(),
+                            ),
+                            Some(route.context_window),
+                        );
+                        Box::new((route.clone(), compaction))
+                    }),
                     expected: Some(Box::new(snapshot)),
                     control: pending.control.clone(),
                     session_id: Some(pending.id.clone()),
@@ -3052,8 +3066,14 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.session_context_references.clear();
     app.tool_evidence.clear();
     app.set_current_session_id(Some(pending.id.clone()));
-    if app.model != pending.target_model {
+    if let Some(route) = pending.target_route {
         app.set_model_selection(pending.target_model);
+        app.set_active_route_resolution(
+            route.candidate.endpoint().base_url.clone(),
+            route.candidate.limits(),
+            route.context_window,
+        );
+        app.update_model_compaction_budget();
     }
     app.install_conversation_mode(pending.agent_preset.clone(), None);
     app.install_session_role(pending.session_role.clone());

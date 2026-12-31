@@ -351,6 +351,7 @@ async fn notice_turns(options: NoticeTurns) -> NoticeRun {
             assert_ne!(parent.session_id, "forked-session");
             handle
                 .send(Op::SyncSession {
+                    fresh_route: None,
                     expected: None,
                     control: crate::core::ops::SessionControlId::new(),
                     session_id: Some("forked-session".to_string()),

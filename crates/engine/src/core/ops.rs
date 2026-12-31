@@ -489,6 +489,12 @@ pub enum Op {
 
     /// Sync engine session state (used for resume/load)
     SyncSession {
+        fresh_route: Option<
+            Box<(
+                crate::route_runtime::ValidatedRuntimeRoute,
+                CompactionConfig,
+            )>,
+        >,
         expected: Option<Box<SessionSnapshot>>,
         control: SessionControlId,
         session_id: Option<String>,

@@ -970,6 +970,7 @@ pub async fn run_exec_agent(
 
         engine_handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: codewhale_engine::core::ops::SessionControlId::new(),
                 session_id: Some(saved_id.clone()),
@@ -993,6 +994,7 @@ pub async fn run_exec_agent(
         let snapshot = engine_handle.get_session_snapshot().await?;
         engine_handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: codewhale_engine::core::ops::SessionControlId::new(),
                 session_id: Some(snapshot.session_id),

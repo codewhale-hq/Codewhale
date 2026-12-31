@@ -10090,6 +10090,7 @@ impl RuntimeThreadManager {
         };
         engine
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: crate::core::ops::SessionControlId::new(),
                 session_id: Some(thread.id.clone()),
@@ -16706,6 +16707,7 @@ source_usage_records: Default::default(),
             if !session_messages.is_empty() || sys_prompt.is_some() {
                 engine
                     .send(Op::SyncSession {
+                        fresh_route: None,
                         expected: None,
                         control: crate::core::ops::SessionControlId::new(),
                         // Same identity the engine was built with: a

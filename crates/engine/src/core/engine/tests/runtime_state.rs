@@ -801,6 +801,7 @@ async fn edit_last_turn_restores_the_exchange_when_the_replacement_never_starts(
     };
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("edit-restore".to_string()),
@@ -845,6 +846,7 @@ async fn sync_with_mode(
 ) {
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some(session_id.to_string()),
@@ -1071,4 +1073,63 @@ async fn approved_project_mcp_servers_load_without_a_home_directory() {
         }),
         "{statuses:?}"
     );
+}
+
+#[tokio::test]
+async fn fresh_session_installs_the_new_window_only_with_the_expected_snapshot() {
+    let _home = crate::test_support::SealedHome::new();
+    let tmp = tempdir().unwrap();
+    let api = Config::default().with_legacy_root(
+        Some("fixture-key".into()),
+        Some("http://127.0.0.1:9".into()),
+    );
+    let identity = api.active_provider_identity().unwrap();
+    let mut route = crate::route_runtime::resolve_runtime_route_for_identity(
+        &api,
+        &identity,
+        Some("deepseek-v4-pro"),
+    )
+    .unwrap()
+    .validate_async()
+    .await
+    .unwrap();
+    route.context_window.tokens = 65536;
+    let (engine, handle) = Engine::new_with_model_client(
+        EngineConfig {
+            workspace: tmp.path().to_owned(),
+            model: "deepseek-v4-flash".into(),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..Default::default()
+        },
+        &api,
+        Arc::new(MockLlmClient::new(Vec::new())),
+    );
+    let run = tokio::spawn(engine.run());
+    let original = session_snapshot(&handle).await;
+    let change = |expected: SessionSnapshot| Op::SyncSession {
+        expected: Some(Box::new(expected)),
+        fresh_route: Some(Box::new((route.clone(), Default::default()))),
+        control: crate::core::ops::SessionControlId::new(),
+        session_id: Some("new-window".into()),
+        messages: Vec::new(),
+        system_prompt: None,
+        system_prompt_override: false,
+        model: route.model.clone(),
+        workspace: tmp.path().to_owned(),
+        mode: AppMode::Agent,
+        agent_preset: None,
+        session_role: None,
+    };
+    let mut stale = original.clone();
+    stale.session_id = "different".into();
+    handle.send(change(stale)).await.unwrap();
+    assert_eq!(session_snapshot(&handle).await, original);
+    handle.send(change(original)).await.unwrap();
+    assert_eq!(session_snapshot(&handle).await.session_id, "new-window");
+    let budget = handle.get_context_budget().await.unwrap().unwrap();
+    assert_eq!(budget.model, route.model);
+    assert_eq!(budget.window_tokens, 65536);
+    handle.send(Op::Shutdown).await.unwrap();
+    run.await.unwrap();
 }

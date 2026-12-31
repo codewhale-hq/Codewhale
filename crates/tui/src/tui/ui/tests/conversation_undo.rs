@@ -64,6 +64,7 @@ fn sync_snapshot(
     control: codewhale_engine::core::ops::SessionControlId,
 ) -> Op {
     Op::SyncSession {
+        fresh_route: None,
         expected: None,
         control,
         session_id: Some(snapshot.session_id.clone()),
@@ -987,6 +988,7 @@ fn range_undo_refuses_in_flight_child_and_restores_settled_delegated_writes_acro
         );
         handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: app.session_sync_control(),
                 session_id: app.current_session_id.clone(),

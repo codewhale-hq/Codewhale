@@ -1897,16 +1897,24 @@ async fn apply_command_result_inner(
                 let target = tokio::task::spawn_blocking(move || {
                     #[cfg(test)]
                     let _membership = crate::test_support::join_env_scope(ticket);
-                    codewhale_engine::model_preference::new_session_model(&runtime, &identity?)
+                    codewhale_engine::model_preference::new_session_route(&runtime, &identity?)
                 })
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|result| result);
+                let target = match target {
+                    Ok(Some(route)) if route.model != app.model => {
+                        route.validate_async().await.map(Some)
+                    }
+                    Ok(_) => Ok(None),
+                    Err(reason) => Err(reason),
+                };
                 let started = role.and_then(|role| {
                     let target = target?;
                     begin_fresh_session(app, engine_handle, sync, force, draft, role)?;
-                    if let (Some(pending), Some(model)) = (&mut app.pending_fresh_session, target) {
-                        pending.target_model = model;
+                    if let (Some(pending), Some(route)) = (&mut app.pending_fresh_session, target) {
+                        pending.target_model.clone_from(&route.model);
+                        pending.target_route = Some(Box::new(route));
                     }
                     Ok(())
                 });
@@ -1997,6 +2005,7 @@ async fn apply_command_result_inner(
                     .await;
                 let _ = engine_handle
                     .send(Op::SyncSession {
+                        fresh_route: None,
                         expected: None,
                         control: app.session_sync_control(),
                         session_id,

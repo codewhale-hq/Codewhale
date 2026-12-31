@@ -5138,6 +5138,7 @@ impl Engine {
                         }
                         Op::SetSessionRole { role } => self.set_session_role(role).await,
                         Op::SyncSession {
+                            fresh_route,
                             expected,
                             control,
                             session_id,
@@ -5169,6 +5170,22 @@ impl Engine {
                             } else {
                                 previous_session_id.clone()
                             };
+                            if let Some(target) = fresh_route.as_deref()
+                                && (expected.is_none()
+                                    || next_session_id == previous_session_id
+                                    || !messages.is_empty()
+                                    || target.0.model != model
+                                    || self.api_provider_identity.as_ref()
+                                        != Some(&target.0.identity))
+                            {
+                                let _ = self
+                                    .send_event(Event::error(ErrorEnvelope::transient(
+                                        "The requested model does not match the new session route."
+                                            .to_string(),
+                                    )))
+                                    .await;
+                                continue;
+                            }
                             let keep_identity = next_session_id == previous_session_id
                                 && !self.session.messages.is_empty();
                             let keep_conversation_mode =
@@ -5227,6 +5244,11 @@ impl Engine {
                             self.instruction_guard_key = None;
                             self.pending_instruction_notices.clear();
                             self.session.instruction_assembly = None;
+                            if let Some(target) = fresh_route {
+                                let (route, compaction) = *target;
+                                self.install_validated_runtime_route(route);
+                                self.config.compaction = compaction;
+                            }
                             let _ = self.install_synced_session_id(next_session_id);
                             self.restore_session_history(
                                 messages,

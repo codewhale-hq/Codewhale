@@ -16,6 +16,7 @@ impl App {
 
     pub(crate) fn session_sync_op(&mut self) -> Op {
         Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: self.session_sync_control(),
             session_id: self.current_session_id.clone(),

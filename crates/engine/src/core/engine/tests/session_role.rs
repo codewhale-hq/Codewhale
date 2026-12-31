@@ -83,6 +83,7 @@ async fn each_conversation_sends_only_its_own_role() {
     let model = engine.session.model.clone();
     let task = tokio::spawn(engine.run());
     let sync = |id: &str, session_role| Op::SyncSession {
+        fresh_route: None,
         expected: None,
         control: crate::core::ops::SessionControlId::new(),
         session_id: Some(id.to_string()),
@@ -194,6 +195,7 @@ async fn role_operations_reach_the_next_nested_model_call() {
     wait_for_completed_turn(&handle).await;
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("another-conversation".to_string()),

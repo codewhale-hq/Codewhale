@@ -9179,6 +9179,7 @@ mod launch_session_sync_tests {
         let control = codewhale_engine::core::ops::SessionControlId::new();
         handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: control.clone(),
                 session_id: Some("launch-session".to_string()),
