@@ -202,18 +202,41 @@ impl Engine {
             .map(|provider| provider.as_str())
             .filter(|id| options.iter().any(|option| option.id == *id))
             .unwrap_or(SEARCH_PROVIDER_ANY);
-        let provider = if consent::searches_only_images(input) {
-            SearchProvider::DuckDuckGo
-        } else {
-            active
-        };
+        let mut marker = consent::consent_marker(&options, selected);
+        let mut description = consent::consent_description(active);
+        if consent::has_image_query(input) {
+            let provider = self
+                .api_config
+                .live_image_search_provider()
+                .unwrap_or_else(|| "duckduckgo_images".to_owned());
+            let paid = provider == "deepseek_search";
+            let label = if paid {
+                "DeepSeek Search (paid images)"
+            } else {
+                "DuckDuckGo Images"
+            };
+            if consent::searches_only_images(input) {
+                marker = consent::consent_marker(
+                    &[codewhale_runtime::config::SearchProviderOption {
+                        id: SEARCH_PROVIDER_ANY.to_owned(),
+                        label: label.to_owned(),
+                        keyless: !paid,
+                    }],
+                    SEARCH_PROVIDER_ANY,
+                );
+                description = consent::consent_description(if paid {
+                    SearchProvider::DeepSeek
+                } else {
+                    SearchProvider::DuckDuckGo
+                });
+            }
+            marker["image_provider"] = json!(provider);
+            description.push_str(&format!(" Image queries go to {label}."));
+        }
         let id = consent::consent_approval_id(tool_id);
         SearchConsentCard {
-            input: consent::input_with_consent_marker(
-                input,
-                consent::consent_marker(&options, selected),
-            ),
-            description: consent::consent_description(provider),
+            input: consent::input_with_consent_marker(input, marker),
+            description,
             approval_key: id.clone(),
             id,
         }
@@ -228,6 +251,11 @@ impl Engine {
         withdraw: Option<&tokio_util::sync::CancellationToken>,
     ) -> SearchConsentStep {
         let card = self.search_consent_card(tool_id, input);
+        let image_route = card
+            .input
+            .pointer("/third_party_search/image_provider")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         super::tool_execution::emit_tool_audit(json!({
             "event": "tool.approval_required",
             "tool_id": card.id.clone(),
@@ -250,6 +278,23 @@ impl Engine {
             .request_tool_approval_until(&card.id, tool_name, event, withdraw)
             .await;
         let (decision, step) = match answer {
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+                if image_route.is_some_and(|route| {
+                    route
+                        != self
+                            .api_config
+                            .live_image_search_provider()
+                            .as_deref()
+                            .unwrap_or("duckduckgo_images")
+                }) =>
+            {
+                (
+                    "route_changed",
+                    SearchConsentStep::Answered(Err(ToolError::permission_denied(
+                        "The image provider changed while awaiting permission. Request approval again.",
+                    ))),
+                )
+            }
             Ok(ApprovalResult::Approved(ApprovalDecider::User)) => {
                 self.record_search_consent(SearchThirdParty::On).await;
                 ("approved", SearchConsentStep::Enabled)
