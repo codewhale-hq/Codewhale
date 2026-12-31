@@ -266,6 +266,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saving_a_policy_rechecks_the_preview_without_changing_the_live_conversation() {
+        use codewhale_engine::model_preference::{ModelPreference, preference, resolve_preference};
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let (mut app, config) = open_picker(root.path());
+        app.current_session_id = Some("open-thread".into());
+        app.model = "session-only".into();
+        let identity = config
+            .builtin_provider_identity(codewhale_config::ProviderKind::Deepseek)
+            .unwrap();
+        let path = codewhale_runtime::config::home_config_path().unwrap();
+        let original = std::fs::read(&path).ok();
+        let choice = ModelPreference::Recommended;
+        save_default(
+            &mut app,
+            &config,
+            identity.clone(),
+            choice.clone(),
+            "outdated-preview".into(),
+            None,
+        )
+        .await;
+        assert_eq!(std::fs::read(&path).ok(), original);
+        for choice in [ModelPreference::Pinned("deepseek-v4-pro".into()), choice] {
+            let resolved = resolve_preference(&config, &identity, &choice).unwrap();
+            save_default(
+                &mut app,
+                &config,
+                identity.clone(),
+                choice.clone(),
+                resolved,
+                None,
+            )
+            .await;
+            let store = codewhale_config::ConfigStore::load(Some(path.clone())).unwrap();
+            let saved = codewhale_engine::route_preferences::saved_config(&store).unwrap();
+            assert!(
+                saved
+                    .provider_config_for(&identity)
+                    .unwrap()
+                    .model_policy
+                    .is_some()
+            );
+            assert_eq!(preference(&saved, &identity), choice);
+            assert_eq!(app.model, "session-only");
+            assert_eq!(app.current_session_id.as_deref(), Some("open-thread"));
+        }
+    }
+
+    #[tokio::test]
     async fn ctrl_r_checks_for_new_models_and_shows_progress_and_the_result() {
         let _lock = crate::test_support::lock_test_env();
         let root = tempfile::tempdir().expect("home");

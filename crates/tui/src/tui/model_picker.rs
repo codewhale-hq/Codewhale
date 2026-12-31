@@ -4625,6 +4625,7 @@ fn default_picker_effort_idx(
 mod tests {
     mod doors;
     mod pages;
+    mod preferences;
 
     use super::rows::model_facts;
     use super::*;
@@ -5073,11 +5074,13 @@ mod tests {
                     ViewAction::Emit(ViewEvent::ModelPickerTogglePin { model, .. }) => {
                         assert_eq!((code, model.as_str()), (KeyCode::Char('P'), "model"));
                     }
-                    ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
-                        model,
-                        save_as_startup_default: true,
-                        ..
-                    }) => assert_eq!((code, model.as_str()), (KeyCode::Char('D'), "model")),
+                    ViewAction::Redraw if code == KeyCode::Char('D') => {
+                        assert!(picker.preference_dialog.is_some());
+                        let screen = render_text(&picker, width, height);
+                        assert!(!picker.hits.borrow().keys.is_empty(), "{screen}");
+                        picker.handle_key(plain(KeyCode::Esc));
+                        assert!(picker.preference_dialog.is_none());
+                    }
                     other => panic!("{code:?} at {width}x{height}: {other:?}"),
                 }
                 assert!(picker.keys_selected.is_none());
@@ -5085,11 +5088,9 @@ mod tests {
             picker.update_query("model".into());
             assert!(matches!(
                 picker.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)),
-                ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
-                    save_as_startup_default: true,
-                    ..
-                })
+                ViewAction::Redraw
             ));
+            assert!(picker.preference_dialog.is_some());
         }
     }
 
