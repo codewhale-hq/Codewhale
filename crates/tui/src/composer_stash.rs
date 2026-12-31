@@ -69,11 +69,11 @@ pub struct StashedDraft {
     pub text: String,
 }
 
-fn default_stash_path() -> Option<PathBuf> {
+fn default_stash_path() -> io::Result<PathBuf> {
     codewhale_paths::codewhale_home()
-        .ok()
-        .flatten()
+        .map_err(io::Error::other)?
         .map(|home| home.join(STASH_FILE_NAME))
+        .ok_or_else(|| io::Error::other("stash path unavailable"))
 }
 
 /// Inspect the composer stash for `doctor` without changing product state.
@@ -133,7 +133,7 @@ fn diagnostic_stash_report_at(path: PathBuf) -> DiagnosticStashReport {
         };
     }
 
-    match load_stash_for_diagnostic(&path) {
+    match read_valid_drafts(&path) {
         Ok(entries) => DiagnosticStashReport {
             path: Some(path),
             present: true,
@@ -149,7 +149,7 @@ fn diagnostic_stash_report_at(path: PathBuf) -> DiagnosticStashReport {
     }
 }
 
-fn load_stash_for_diagnostic(path: &Path) -> Result<Vec<StashedDraft>, String> {
+fn read_valid_drafts(path: &Path) -> Result<Vec<StashedDraft>, String> {
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -182,47 +182,43 @@ fn load_stash_for_diagnostic(path: &Path) -> Result<Vec<StashedDraft>, String> {
 /// written (oldest first). Self-healing: malformed lines are
 /// dropped silently. Returns an empty vec when the file doesn't
 /// exist.
-#[must_use]
-pub fn load_stash() -> Vec<StashedDraft> {
-    let Some(path) = default_stash_path() else {
-        return Vec::new();
-    };
-    load_stash_from(&path)
+pub fn load_stash() -> io::Result<Vec<StashedDraft>> {
+    load_stash_from(&default_stash_path()?)
 }
 
-fn load_stash_from(path: &Path) -> Vec<StashedDraft> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<StashedDraft>(&line).ok())
-        .filter(|draft| !draft.text.is_empty())
-        .collect()
+fn load_stash_from(path: &Path) -> io::Result<Vec<StashedDraft>> {
+    if !stash_exists(path)? {
+        return Ok(Vec::new());
+    }
+    read_valid_drafts(path).map_err(io::Error::other)
 }
 
 fn stash_lock(path: &Path) -> io::Result<fs::File> {
     let lock = fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
         .open(path.with_extension("lock"))?;
     codewhale_util::lock::try_lock_exclusive(&lock)?;
     Ok(lock)
 }
 
-fn read_for_update(path: &Path) -> io::Result<Vec<StashedDraft>> {
+fn stash_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-        Ok(meta) if !meta.is_file() => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid stash file",
-            ));
-        }
-        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+        Ok(meta) if !meta.is_file() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid stash file",
+        )),
+        Ok(_) => Ok(true),
+    }
+}
+
+fn read_for_update(path: &Path) -> io::Result<Vec<StashedDraft>> {
+    if !stash_exists(path)? {
+        return Ok(Vec::new());
     }
     let mut entries = Vec::new();
     for line in BufReader::new(fs::File::open(path)?).lines() {
@@ -247,13 +243,12 @@ pub(crate) async fn stash_input(app: &mut App) {
     }
     let text = app.input.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let path =
-            default_stash_path().ok_or_else(|| io::Error::other("stash path unavailable"))?;
+        let path = default_stash_path()?;
         push_stash_to(&path, &text)
     })
     .await
     .map_err(io::Error::other)
-    .and_then(|result| result);
+    .flatten();
     finish_stash(app, result);
 }
 
@@ -307,8 +302,7 @@ fn push_stash_to(path: &Path, text: &str) -> io::Result<PushOutcome> {
 
 /// Remove and return the most recently pushed draft, if any.
 /// Rewrites the on-disk file with the remaining entries.
-#[must_use]
-pub fn pop_stash() -> Option<StashedDraft> {
+pub fn pop_stash() -> io::Result<Option<(StashedDraft, usize)>> {
     let path = default_stash_path()?;
     pop_stash_from(&path)
 }
@@ -317,20 +311,15 @@ pub fn pop_stash() -> Option<StashedDraft> {
 /// that were dropped (so the caller can report it). Returns 0
 /// when the file doesn't exist or had no entries.
 pub fn clear_stash() -> io::Result<usize> {
-    let Some(path) = default_stash_path() else {
-        return Ok(0);
-    };
-    clear_stash_at(&path)
+    clear_stash_at(&default_stash_path()?)
 }
 
 fn clear_stash_at(path: &Path) -> io::Result<usize> {
-    if !path.try_exists()? {
+    if !stash_exists(path)? {
         return Ok(0);
     }
     let _lock = stash_lock(path)?;
-    let count = load_stash_for_diagnostic(path)
-        .map_err(io::Error::other)?
-        .len();
+    let count = read_valid_drafts(path).map_err(io::Error::other)?.len();
     // Clear means the file is empty afterwards, not that no *valid* draft was
     // found: malformed-only lines are still stashed text on disk (U01-m3).
     if count == 0 && fs::metadata(path)?.len() == 0 {
@@ -340,12 +329,17 @@ fn clear_stash_at(path: &Path) -> io::Result<usize> {
     Ok(count)
 }
 
-fn pop_stash_from(path: &Path) -> Option<StashedDraft> {
-    let _lock = stash_lock(path).ok()?;
-    let mut entries = read_for_update(path).ok()?;
-    let popped = entries.pop()?;
-    write_stash_to(path, &entries).ok()?;
-    Some(popped)
+fn pop_stash_from(path: &Path) -> io::Result<Option<(StashedDraft, usize)>> {
+    if !stash_exists(path)? {
+        return Ok(None);
+    }
+    let _lock = stash_lock(path)?;
+    let mut entries = read_for_update(path)?;
+    let Some(popped) = entries.pop() else {
+        return Ok(None);
+    };
+    write_stash_to(path, &entries)?;
+    Ok(Some((popped, entries.len())))
 }
 
 fn write_stash_to(path: &Path, entries: &[StashedDraft]) -> io::Result<()> {
@@ -373,7 +367,7 @@ mod tests {
         let (_tmp, path) = temp_stash_path();
         push_stash_to(&path, "first draft").unwrap();
         push_stash_to(&path, "second draft").unwrap();
-        let entries = load_stash_from(&path);
+        let entries = load_stash_from(&path).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].text, "first draft");
         assert_eq!(entries[1].text, "second draft");
@@ -385,9 +379,10 @@ mod tests {
         let (_tmp, path) = temp_stash_path();
         push_stash_to(&path, "first").unwrap();
         push_stash_to(&path, "second").unwrap();
-        let popped = pop_stash_from(&path).expect("non-empty stash");
+        let (popped, count) = pop_stash_from(&path).unwrap().expect("non-empty stash");
+        assert_eq!(count, 1);
         assert_eq!(popped.text, "second");
-        let remaining = load_stash_from(&path);
+        let remaining = load_stash_from(&path).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].text, "first");
     }
@@ -395,7 +390,19 @@ mod tests {
     #[test]
     fn pop_on_empty_stash_returns_none() {
         let (_tmp, path) = temp_stash_path();
-        assert!(pop_stash_from(&path).is_none());
+        assert!(pop_stash_from(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn unavailable_storage_is_not_an_empty_stash() {
+        let (_tmp, path) = temp_stash_path();
+        assert!(load_stash_from(&path).unwrap().is_empty());
+        fs::create_dir(&path).unwrap();
+        assert!(load_stash_from(&path).is_err());
+        assert!(pop_stash_from(&path).is_err());
+        assert!(push_stash_to(&path, "keep").is_err());
+        assert!(clear_stash_at(&path).is_err());
+        assert!(path.is_dir());
     }
 
     #[test]
@@ -403,7 +410,7 @@ mod tests {
         let (_tmp, path) = temp_stash_path();
         push_stash_to(&path, "").unwrap();
         push_stash_to(&path, "   \n  ").unwrap();
-        assert!(load_stash_from(&path).is_empty());
+        assert!(load_stash_from(&path).unwrap().is_empty());
     }
 
     #[test]
@@ -411,7 +418,7 @@ mod tests {
         let (_tmp, path) = temp_stash_path();
         let multiline = "first line\nsecond line\n  third line";
         push_stash_to(&path, multiline).unwrap();
-        let entries = load_stash_from(&path);
+        let entries = load_stash_from(&path).unwrap();
         assert_eq!(entries.len(), 1);
         // Multi-line text round-trips because JSON escapes the newlines.
         assert_eq!(entries[0].text, multiline);
@@ -430,7 +437,7 @@ this is not json
 {}
 ";
         std::fs::write(&path, raw).unwrap();
-        let entries = load_stash_from(&path);
+        let entries = load_stash_from(&path).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].text, "good one");
         assert_eq!(entries[1].text, "good two");
@@ -469,7 +476,7 @@ this is not json
         let dropped = clear_stash_at(&path).expect("clear succeeds");
         assert_eq!(dropped, 3);
         // File still exists but is empty so subsequent loads come back clean.
-        assert!(load_stash_from(&path).is_empty());
+        assert!(load_stash_from(&path).unwrap().is_empty());
     }
 
     #[test]
@@ -496,13 +503,19 @@ this is not json
         for (i, draft) in drafts.iter().enumerate() {
             assert_eq!(draft.text, format!("draft {i}\nbody"));
         }
-        assert_eq!(pop_stash_from(&path).unwrap().text, "draft 199\nbody");
+        assert_eq!(
+            pop_stash_from(&path).unwrap().unwrap().0.text,
+            "draft 199\nbody"
+        );
         assert_eq!(
             push_stash_to(&path, "incoming").unwrap(),
             PushOutcome::Saved
         );
-        assert_eq!(pop_stash_from(&path).unwrap().text, "incoming");
-        assert_eq!(pop_stash_from(&path).unwrap().text, "draft 198\nbody");
+        assert_eq!(pop_stash_from(&path).unwrap().unwrap().0.text, "incoming");
+        assert_eq!(
+            pop_stash_from(&path).unwrap().unwrap().0.text,
+            "draft 198\nbody"
+        );
     }
 
     fn test_app(path: &Path) -> App {
@@ -521,7 +534,7 @@ this is not json
         ] {
             fs::write(&path, data).unwrap();
             assert!(push_stash_to(&path, "incoming").is_err());
-            assert!(pop_stash_from(&path).is_none());
+            assert!(pop_stash_from(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(), data);
         }
     }
@@ -554,7 +567,10 @@ this is not json
         assert!(app.input.is_empty());
         assert!(app.queued_draft.is_none());
         assert_eq!(app.queued_messages.back().unwrap().display, "original");
-        assert_eq!(pop_stash_from(&path).unwrap().text, "edited\ntext");
+        assert_eq!(
+            pop_stash_from(&path).unwrap().unwrap().0.text,
+            "edited\ntext"
+        );
     }
 
     #[test]
