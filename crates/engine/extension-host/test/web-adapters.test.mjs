@@ -107,6 +107,24 @@ test('receipt composes ignored knobs around mandatory Core domain facts and opaq
  assert.deepEqual(got.honored,{max_results:true,recency:false,domains:true,locale:true});assert.equal(got.prefix,'Found 2 result(s). ');assert.match(got.suffix,/incomplete/)
  assert.deepEqual(got.degraded,[{kind:'answer_cut_by_provider'},{kind:'knob_ignored',knob:'recency'},{kind:'post_filtered',knob:'domains'}])
 })
+test('search receipts keep the Core result limit and mark rounded dates as approximate',()=>{
+ const finalize=(count,degraded)=>transform('web_finalize',{
+  requested:{recency:true},capabilities:{max_results:'supported',recency:'supported'},
+  count,degraded,domain_extra:[],has_note:false,
+ })
+ for(const [requested_days,effective_window] of [[10,'month'],[400,'year']]){
+  assert.equal(transform('web_filters',{recency_days:requested_days}).window,effective_window)
+  const reasons=[{kind:'approximate_recency',requested_days,effective_window}]
+  for(const count of [10,11,25,50]){
+   const receipt=finalize(count,reasons)
+   assert.equal(receipt.prefix,`Found ${count} result(s)`)
+   assert.equal(receipt.honored.recency,false)
+   assert.deepEqual(receipt.degraded,reasons)
+  }
+ }
+ assert.equal(finalize(5,[]).honored.recency,true)
+ assert.throws(()=>finalize(51,[]),/invalid captured web count/)
+})
 test('malformed and oversized proposals refuse rather than return partial/empty results',()=>{
  for(const [op,value]of [['web_provider',{backend:'unknown',parsed:{},max_results:5,number_facts:{}}],['web_images',{max_results:5,parsed:{results:[{image:'u',width:-1}]}}],['web_filters',{recency_days:3651}],['web_entries',{entries:[{title:4,url:'u'}]}]])assert.throws(()=>transform(op,value))
  assert.throws(()=>decode('tavily',{results:[{title:'x'.repeat(1024*1024),url:'u'}]}),/1 MiB/)
