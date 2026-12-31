@@ -12233,6 +12233,10 @@ fn snapshot_entries_for_workspace(
 /// provider configuration.
 #[derive(Debug, Clone, Serialize)]
 struct ProviderEntry {
+    model_preference: Option<codewhale_account_cli::settings_sync::PortablePreference>,
+    resolved_model: Option<String>,
+    legacy_model: Option<String>,
+    recommended_model: Option<String>,
     /// Stable generic provider kind — matches `ProviderKind::as_str()` and is
     /// suitable for `CreateThreadRequest.model_provider`. This is not always
     /// the exact configured route id: named custom routes also require
@@ -13064,7 +13068,24 @@ fn provider_entry_for_api(
     claude_org_available: bool,
 ) -> ProviderEntry {
     let writeability = secrets::credential_writeability(config, identity);
+    use codewhale_engine::model_preference::{ModelPreference, preference, resolve_preference};
+    let choice = preference(config, identity);
+    let recommended_model =
+        resolve_preference(config, identity, &ModelPreference::Recommended).ok();
+    let resolved_model = if choice == ModelPreference::Recommended {
+        recommended_model.clone()
+    } else {
+        resolve_preference(config, identity, &choice).ok()
+    };
     ProviderEntry {
+        model_preference: choice.portable(),
+        legacy_model: if let ModelPreference::Legacy(model) = choice {
+            Some(model)
+        } else {
+            None
+        },
+        resolved_model,
+        recommended_model,
         id: identity.persisted_kind().to_string(),
         model_provider_id: identity.persisted_id().map(str::to_string),
         display_name: identity
@@ -13111,6 +13132,7 @@ async fn list_providers(
         let current = active_identity.as_ref().map_or_else(|| config.provider.clone().unwrap_or_else(|| "unavailable".into()), |identity| identity.persisted_kind().to_string());
         let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, state.runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
         providers.extend(config.unadmitted_provider_keys().into_iter().map(|key| ProviderEntry {
+            model_preference: None, resolved_model:None, legacy_model:None, recommended_model:None,
             id: key.to_string(), model_provider_id: Some(key.to_string()), display_name: format!("{key} (unavailable)"),
             default_model: String::new(), has_model_catalog: false, model_list_refresh: "manual",
             credential_state: ProviderCredentialState::Legacy, credential_source: secrets::ProviderCredentialSource::None,
@@ -13358,6 +13380,8 @@ async fn refresh_provider_models(
 #[derive(Debug, Deserialize, Default)]
 struct SwitchProviderRequest {
     #[serde(default)]
+    model_preference: Option<codewhale_account_cli::settings_sync::PortablePreference>,
+    #[serde(default)]
     model: Option<String>,
     /// Exact configured provider id for the target route.
     ///
@@ -13506,6 +13530,16 @@ async fn switch_provider(
     let task_state = state.clone();
     let task_identity = provider_identity.clone();
     let task_model = model_override.clone();
+    let choice = req
+        .model_preference
+        .map(codewhale_engine::model_preference::ModelPreference::from);
+    if let (Some(choice), Some(model)) = (&choice, &task_model)
+        && !matches!(choice,codewhale_engine::model_preference::ModelPreference::Pinned(id) if id==model)
+    {
+        return Err(ApiError::bad_request(
+            "A model override must match the pinned preference.",
+        ));
+    }
     let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
@@ -13517,12 +13551,16 @@ async fn switch_provider(
         tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
             let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-            let (config_toml, undo) = codewhale_engine::route_preferences::persist_provider_selection(
-                state.config_path.as_deref(),
-                &task_identity,
-                task_model.as_deref(),
-            )
-            .map_err(|e| ApiError::internal(format!("Failed to persist provider selection: {e}")))?;
+            let (config_toml, undo) = if let Some(choice)=choice {
+                let current=state.config.read().clone();
+                codewhale_engine::model_preference::resolve_preference(&current,&task_identity,&choice).map_err(ApiError::bad_request)?;
+                let path=codewhale_runtime::config_persistence::config_toml_path(state.config_path.as_deref()).map_err(|e|ApiError::internal(e.to_string()))?;
+                codewhale_engine::model_preference::persist(&path,&task_identity,&choice).map(|undo|(path,undo))
+            } else {
+                codewhale_engine::route_preferences::persist_provider_selection(
+                    state.config_path.as_deref(), &task_identity, task_model.as_deref(),
+                )
+            }.map_err(|e| ApiError::internal(format!("Failed to persist provider selection: {e}")))?;
 
             // Reload config from disk and sync to active engines. This matches
             // `POST /v1/config/reload` exactly: load → validate thread routes →

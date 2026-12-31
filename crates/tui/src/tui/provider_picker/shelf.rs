@@ -142,13 +142,14 @@ impl ProviderPickerView {
                     .tr(MessageId::ProviderShowEveryCount)
                     .replace("{more}", &count.to_string());
                 (
-                    "Tab",
+                    "Tab".to_owned(),
                     format!("{} · {more}", self.tr(MessageId::ProviderShowEvery)),
                 )
             }
-            Some(list_view::LastRow::ConnectAnother) => {
-                ("A", self.tr(MessageId::ProviderConnectAnother).into_owned())
-            }
+            Some(list_view::LastRow::ConnectAnother) => (
+                crate::tui::shell_key_routing::display_chord("Alt+A").into_owned(),
+                self.tr(MessageId::ProviderConnectAnother).into_owned(),
+            ),
             None => return,
         };
         window.choices(SetupChoices {

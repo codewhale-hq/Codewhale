@@ -263,6 +263,7 @@ async fn save_another_key_and_fail_to_switch(
 ) {
     let identity = picker_provider_identity(config, ProviderKind::Zai, None).expect("Z.ai");
     let switched = apply_provider_picker_setup_confirmed(
+        true,
         app,
         engine,
         config,

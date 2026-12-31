@@ -2669,6 +2669,10 @@ pub struct ProviderConfig {
     #[serde(alias = "baseUrl")]
     pub base_url: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_policy: Option<codewhale_config::ModelPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
     #[serde(
         default,
         alias = "contextWindow",
@@ -2754,6 +2758,23 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    fn validate_model_policy(&self, name: &str) -> Result<()> {
+        use codewhale_config::ModelPolicy;
+        let present = |v: &String| !v.trim().is_empty() && !v.chars().any(char::is_control);
+        match self.model_policy {
+            Some(ModelPolicy::Pinned) => anyhow::ensure!(
+                self.model.as_ref().is_some_and(present),
+                "{name}.model is required for pinned selection"
+            ),
+            Some(ModelPolicy::LatestFamily) => anyhow::ensure!(
+                self.model_family.as_ref().is_some_and(present),
+                "{name}.model_family is required for latest_family selection"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// True when this entry selects the OpenAI-compatible custom wire protocol.
     ///
     /// `kind` is matched case-insensitively against `openai-compatible` (and the
@@ -3036,11 +3057,13 @@ impl ProvidersConfig {
             ("providers.xai", &self.xai),
         ];
         for (name, config) in builtins {
+            config.validate_model_policy(name)?;
             validate_provider_context_window(name, config.context_window)?;
             validate_model_context_windows(name, config.model_context_windows.as_ref())?;
         }
         for (name, config) in &self.custom {
             let name = format!("providers.{name}");
+            config.validate_model_policy(&name)?;
             validate_provider_context_window(&name, config.context_window)?;
             validate_model_context_windows(&name, config.model_context_windows.as_ref())?;
         }
@@ -10527,7 +10550,23 @@ fn merge_provider_config(base: ProviderConfig, override_cfg: ProviderConfig) -> 
         vendor: override_cfg.vendor.or(base.vendor),
         api_key: override_cfg.api_key.or(base.api_key),
         base_url: override_cfg.base_url.or(base.base_url),
-        model: override_cfg.model.or(base.model),
+        model_policy: override_cfg.model_policy.or_else(|| {
+            override_cfg
+                .model
+                .is_none()
+                .then_some(base.model_policy)
+                .flatten()
+        }),
+        model_family: if override_cfg.model_policy.is_some() || override_cfg.model.is_some() {
+            override_cfg.model_family
+        } else {
+            base.model_family
+        },
+        model: if override_cfg.model_policy.is_some() {
+            override_cfg.model
+        } else {
+            override_cfg.model.or(base.model)
+        },
         context_window: override_cfg.context_window.or(base.context_window),
         model_context_windows: override_cfg
             .model_context_windows

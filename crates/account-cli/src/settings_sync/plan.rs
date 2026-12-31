@@ -108,6 +108,18 @@ impl Plan {
                 }
             }
         }
+        if let Some(choices) = &self.to_account.model_preferences {
+            let mut combined = remote.model_preferences.clone().unwrap_or_default();
+            combined.extend(choices.clone());
+            if document
+                .default_model
+                .as_ref()
+                .is_some_and(|old| combined.contains_key(&old.provider))
+            {
+                document.default_model = None;
+            }
+            document.model_preferences = Some(combined);
+        }
         document
     }
 

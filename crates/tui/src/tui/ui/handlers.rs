@@ -3576,6 +3576,7 @@ pub(crate) async fn handle_view_events(
             }
             ViewEvent::ProviderPickerKeyPageRequested { url } => open_key_page(app, &url),
             ViewEvent::ProviderPickerSetupConfirmed {
+                pin_model,
                 identity,
                 api_key,
                 model,
@@ -3587,6 +3588,7 @@ pub(crate) async fn handle_view_events(
                     .map_err(anyhow::Error::msg)?;
                 let provider = identity.provider;
                 let completed = apply_provider_picker_setup_confirmed(
+                    pin_model,
                     app,
                     engine_handle,
                     config,

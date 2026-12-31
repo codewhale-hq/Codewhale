@@ -98,6 +98,10 @@ pub struct ProviderConfigToml {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_policy: Option<ModelPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -181,6 +185,8 @@ impl ProviderConfigToml {
             && self.vendor.is_none()
             && blank(self.base_url.as_ref())
             && blank(self.model.as_ref())
+            && self.model_policy.is_none()
+            && self.model_family.is_none()
             && self.context_window.is_none()
             && self.model_context_windows.is_empty()
             && blank(self.mode.as_ref())
@@ -696,4 +702,12 @@ where
     let value = String::deserialize(deserializer)?;
     let strict = serde::de::value::StringDeserializer::<D::Error>::new(value);
     Ok(ProviderKind::deserialize(strict).unwrap_or(ProviderKind::Custom))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelPolicy {
+    Recommended,
+    LatestFamily,
+    Pinned,
 }

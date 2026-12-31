@@ -253,6 +253,7 @@ pub struct ProviderPickerView {
     setup_screen: setup_screens::SetupScreen,
     key_page_hitbox: RefCell<Option<Rect>>,
     model_pick_connection_checked: bool,
+    suggested_model: Option<String>,
     /// An error surfaced after a failed key verification, shown inline
     /// in the key-entry stage. Cleared when the user edits the input.
     key_entry_error: Option<String>,
@@ -2204,6 +2205,7 @@ impl ProviderPickerView {
             setup_screen: setup_screens::SetupScreen::default(),
             key_page_hitbox: RefCell::new(None),
             model_pick_connection_checked: false,
+            suggested_model: None,
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
@@ -2927,6 +2929,7 @@ impl ProviderPickerView {
             })
             .unwrap_or(0);
         self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
+        self.suggested_model.clone_from(&self.selected_model);
     }
 
     pub(crate) fn has_model_choices(&self) -> bool {
@@ -3001,6 +3004,7 @@ impl ProviderPickerView {
             select_preferred_model_option(&models, preferred.trim(), preferred_wire.trim());
         self.model_options = models;
         self.model_selected_idx = selected.min(self.model_options.len().saturating_sub(1));
+        self.suggested_model.clone_from(&selected_model);
         self.selected_model = selected_model;
     }
 
@@ -3041,6 +3045,7 @@ impl ProviderPickerView {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())?;
         Some(ViewEvent::ProviderPickerSetupConfirmed {
+            pin_model: self.suggested_model.as_deref() != Some(model),
             identity: self.selected_identity()?,
             api_key: api_key.to_string(),
             model: model.to_string(),
@@ -3585,10 +3590,6 @@ impl ProviderPickerView {
 
 impl ProviderPickerView {
     fn picker_key(&mut self, key: KeyEvent) -> ViewAction {
-        self.picker_key_from(key, false)
-    }
-
-    fn picker_key_from(&mut self, key: KeyEvent, from_menu: bool) -> ViewAction {
         self.last_choice_mouse_selected = None;
         self.hovered_choice = None;
         if let Some(action) = self.connection_check_key(key) {
@@ -3602,30 +3603,19 @@ impl ProviderPickerView {
         }
         let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let shortcut = !self.onboarding_mode
-            && (from_menu || (!self.search_mode && self.query.is_empty()))
-            && bare
-            && matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase() || key.modifiers == KeyModifiers::SHIFT);
-        if self.stage == Stage::List
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-        {
-            match key.code {
-                KeyCode::Char('/') if !self.search_mode && self.query.is_empty() => {
-                    self.search_mode = true;
-                    return ViewAction::None;
-                }
-                KeyCode::Char(ch) if self.search_mode && !from_menu => {
-                    let mut query = self.query.clone();
-                    query.push(ch);
-                    self.update_query(query);
-                    return ViewAction::None;
-                }
-                _ => {}
-            }
-        }
+            && (key.modifiers == KeyModifiers::ALT
+                || (!self.search_mode
+                    && self.query.is_empty()
+                    && bare
+                    && matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase() || key.modifiers == KeyModifiers::SHIFT)));
         match self.stage {
             Stage::List => match key.code {
                 _ if crate::tui::shell_key_routing::is_tool_details_shortcut(&key) => {
                     self.open_provider_details()
+                }
+                KeyCode::Char('/') if bare && !self.search_mode && self.query.is_empty() => {
+                    self.search_mode = true;
+                    ViewAction::None
                 }
                 KeyCode::Esc if self.search_mode || !self.query.is_empty() => {
                     self.search_mode = false;
@@ -9287,7 +9277,12 @@ api_key = "fixture-moonshot-key"
         assert!(rendered.contains("Enter"), "rendered: {rendered}");
         assert!(rendered.contains("Enter models"), "{rendered}");
         assert!(rendered.contains("Ctrl+U use"), "{rendered}");
-        assert!(rendered.contains("R change key"), "{rendered}");
+        assert!(
+            rendered.contains(
+                crate::tui::shell_key_routing::display_chord("Alt+R change key").as_ref()
+            ),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -10670,14 +10665,16 @@ api_key = "fixture-moonshot-key"
         render_text(&picker, 80, 24);
         picker.handle_key(key(KeyCode::Char('?')));
         let screen = render_text(&picker, 80, 24);
-        for shown in ["Alt+V", "Ctrl+T", "M ", "R ", "A ", "L ", "C "] {
+        for shown in [
+            "Alt+V", "Ctrl+T", "Alt+M", "Alt+R", "Alt+A", "Alt+L", "Alt+C",
+        ] {
             let shown = crate::tui::shell_key_routing::display_chord(shown);
             assert!(screen.contains(shown.as_ref()), "{shown}: {screen}");
         }
         let models = picker
             .list_key_rows()
             .iter()
-            .position(|row| row.key.code == KeyCode::Char('M'))
+            .position(|row| row.key.code == KeyCode::Char('m'))
             .unwrap();
         let hit = picker.list_screen.hit_for_key(models).expect("models key");
         picker.handle_mouse(MouseEvent {
@@ -10856,6 +10853,7 @@ api_key = "fixture-moonshot-key"
             "local",
             "codex",
             "xai",
+            "xAI",
             "replicate",
             "individual",
         ] {

@@ -531,7 +531,10 @@ pub fn persist_provider_model_key(
             &doc.to_string(),
             moved,
         )?;
-        set_verified_provider_model_document(doc, &config, identity, value)
+        set_verified_provider_model_document(doc, &config, identity, value)?;
+        let key = identity.config_table_key()?;
+        unset_document_value(doc, &["providers", key, "model_family"])?;
+        set_document_value(doc, &["providers", key, "model_policy"], "pinned")
     })?;
     Ok(path)
 }
