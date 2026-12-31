@@ -3214,6 +3214,19 @@ impl CodewhaleClient {
         &self.base_url
     }
 
+    pub(crate) fn image_account_scope(&self) -> Option<String> {
+        if let Some(scope) = self.resume_account_scope.as_ref() {
+            return Some(scope.clone());
+        }
+        if self.claude_org.is_some() || self.plugin_provider.is_some() {
+            return None;
+        }
+        Some(format!(
+            "key:{}",
+            codewhale_runtime::hashing::sha256_hex(&self.api_key)
+        ))
+    }
+
     /// Prepare — but do not send — the exact outbound request for `request`.
     ///
     /// This is *the* outbound seam (#1004). Production dispatch
@@ -3244,6 +3257,7 @@ impl CodewhaleClient {
             self.api_provider.as_str(),
             &self.base_url,
             &request.model,
+            self.image_account_scope().as_deref(),
         );
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;

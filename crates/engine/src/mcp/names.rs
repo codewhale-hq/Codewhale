@@ -87,9 +87,224 @@ pub fn qualified_plugin_server_name(plugin_name: &str, server_name: &str) -> Str
     format!("plugin-{}-{plugin_name}-{server_name}", plugin_name.len())
 }
 
+pub(crate) fn instruction_summary(text: &str) -> Option<&str> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    if first != "---" {
+        return Some(first);
+    }
+    for line in lines.by_ref() {
+        if line == "---" {
+            break;
+        }
+        if let Some(summary) = line
+            .strip_prefix("description:")
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(summary);
+        }
+    }
+    lines.find(|line| !line.starts_with('#') && *line != "---")
+}
+
+pub fn model_server_label(server: &str) -> std::borrow::Cow<'_, str> {
+    match split_qualified_plugin_server_name(server) {
+        Some((super::COMPUTER_USE_PLUGIN_NAME, "computer")) => "Computer Use".into(),
+        Some((plugin, name)) => format!("{plugin}/{name}").into(),
+        None => server.into(),
+    }
+}
+
+pub(crate) fn computer_use_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| {
+        let server = qualified_plugin_server_name(super::COMPUTER_USE_PLUGIN_NAME, "computer");
+        super::McpPool::mcp_model_tool_name(&server, "")
+    })
+}
+
+fn valid_operation(op: &&str) -> bool {
+    !op.is_empty() && op.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+pub fn computer_use_operation(name: &str) -> Option<&str> {
+    name.strip_prefix(computer_use_prefix())
+        .filter(valid_operation)
+}
+
+const COMPUTER_USE_WIRE: &str = "computer_use-";
+
+pub(crate) fn provider_alias(name: &str) -> Option<String> {
+    computer_use_operation(name).map(|op| format!("{COMPUTER_USE_WIRE}{op}"))
+}
+
+pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
+    name.strip_prefix(COMPUTER_USE_WIRE)
+        .filter(valid_operation)
+        .map(|op| format!("{}{op}", computer_use_prefix()))
+}
+
+/// A double hyphen in a program is literal. A provider uses it to encode
+/// one hyphen. Pick the same server before and after its tools are loaded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SearchNames {
+    Provider,
+    Program,
+}
+
+pub(crate) fn exact_mcp_query(surface: SearchNames, query: &str, regex: bool) -> Option<String> {
+    let term = query.trim();
+    if !term.contains('-') {
+        return None;
+    }
+    let name = if regex {
+        term.strip_prefix('^')?
+            .strip_suffix('$')?
+            .replace(r"\-", "-")
+    } else {
+        term.to_owned()
+    };
+    // At least one byte on each side of a possible separator. A server
+    // prefix on its own is a keyword search. Names can begin with '_'.
+    let (_, operation) = name.strip_prefix("mcp_")?.get(1..)?.split_once('_')?;
+    if operation.is_empty() || !valid_wire_name(&name) {
+        return None;
+    }
+    if surface == SearchNames::Program {
+        return Some(name);
+    }
+    let canonical = crate::client::wire::from_api_tool_name(&name);
+    (canonical != name
+        && crate::client::wire::to_api_tool_name(&canonical).eq_ignore_ascii_case(&name))
+    .then_some(canonical)
+}
+
+fn valid_wire_name(name: &str) -> bool {
+    name.bytes()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+}
+
+pub(crate) fn computer_use_query(query: &str) -> bool {
+    matches!(
+        query.trim().to_ascii_lowercase().as_str(),
+        "cu" | "computer use" | "computer_use" | "computer-use"
+    )
+}
+
+pub(crate) fn computer_use_search(query: &str, regex: bool) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if !regex {
+        return computer_use_query(&query) || resolve_provider_alias(&query).is_some();
+    }
+    query
+        .strip_prefix('^')
+        .and_then(|q| q.strip_suffix('$'))
+        .and_then(|name| resolve_provider_alias(&name.replace(r"\-", "-")))
+        .is_some()
+}
+
+pub(crate) fn computer_use_rank(op: &str) -> usize {
+    let preferred = [
+        "request_access",
+        "list_apps",
+        "get_app_state",
+        "browser",
+        "click",
+    ];
+    preferred
+        .iter()
+        .position(|name| *name == op)
+        .unwrap_or(preferred.len())
+}
+
+pub(crate) fn program_alias_conflicts<'a>(
+    op: &str,
+    mut names: impl Iterator<Item = &'a str>,
+) -> bool {
+    let alternatives = [
+        format!("mcp_computer_use_{op}"),
+        format!("computer_use_{op}"),
+        format!("computer_use.{op}"),
+    ];
+    names.any(|name| {
+        alternatives
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(name))
+    })
+}
+
+pub(crate) fn program_name_in<'a, 'b>(
+    name: &'a str,
+    names: impl Iterator<Item = &'b str>,
+) -> std::borrow::Cow<'a, str> {
+    if computer_use_operation(name).is_some_and(|op| program_alias_conflicts(op, names)) {
+        return name.into();
+    }
+    program_name(name)
+}
+
+pub(crate) fn program_name(name: &str) -> std::borrow::Cow<'_, str> {
+    match computer_use_operation(name) {
+        Some(op) => format!("computer_use.{op}").into(),
+        None => name.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{qualified_plugin_server_name, split_qualified_plugin_server_name};
+
+    #[tokio::test]
+    async fn computer_use_batch_instructions_use_the_offered_program_name() {
+        use crate::mcp::{McpBackend, McpConfig, McpPool};
+        let server = qualified_plugin_server_name("computer-use", "computer");
+        let mut pool = McpPool::new(McpConfig::default()).with_backend(McpBackend::Rust);
+        pool.insert_test_connection(&server, &["run_actions", "click"], None);
+        pool.connections.get_mut(&server).unwrap().tools[0].input_schema = serde_json::json!({
+            "required":["steps"],"properties":{"steps":{"type":"array","maxItems":5,
+                "items":{"required":["tool"],"properties":{"tool":{"type":"string","enum":["click"]},
+                    "arguments":{"type":"object"}}}}}
+        });
+        let name = McpPool::mcp_model_tool_name(&server, "run_actions");
+        assert!(!pool.resolved_tool_servers().contains_key(&name));
+        let routes = McpPool::resolve_tool_server_map(
+            ["run_actions", "click"]
+                .into_iter()
+                .map(|op| (server.as_str(), op)),
+        );
+        let (instructions, members) =
+            pool.model_server_instructions_for(|_| true, Some(&name), &routes);
+        assert_eq!(members, ["click"]);
+        assert!(
+            instructions[0]
+                .1
+                .contains(r#"batch={tool:"computer_use.run_actions""#)
+        );
+        assert!(!instructions[0].1.contains(&name));
+    }
+
+    #[test]
+    fn computer_use_labels_and_descriptions_are_readable_without_changing_routing() {
+        let server = qualified_plugin_server_name("computer-use", "computer");
+        let label = super::model_server_label(&server);
+        assert_eq!(label, "Computer Use");
+        assert_eq!(super::model_server_label("manual"), "manual");
+        assert_eq!(
+            super::instruction_summary(
+                "---\nname: computer-use\ndescription: Control apps.\n---\n# Computer Use"
+            ),
+            Some("Control apps.")
+        );
+        assert_eq!(
+            super::instruction_summary("First line\nsecond line"),
+            Some("First line")
+        );
+        assert_eq!(
+            super::computer_use_operation("mcp_computer_use_request_access"),
+            None
+        );
+    }
 
     /// The wire key round-trips even when both halves contain `-`, which is
     /// what the length prefix is for. The Extensions panel relies on this to

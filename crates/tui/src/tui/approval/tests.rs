@@ -3832,3 +3832,27 @@ fn a_letter_never_allows_a_cloud_card_that_only_just_appeared() {
         })
     ));
 }
+
+#[test]
+fn computer_use_dock_keeps_approval_identity_and_shows_the_action() {
+    let tool = "mcp_plugin-12-computer-use-computer_consent";
+    let request = ApprovalRequest::new(
+        "status",
+        tool,
+        &format!("execute_tools program call: MCP tool '{tool}' may have side effects"),
+        &json!({"action":"status"}),
+        "keep-me",
+    );
+    let (_, subject, _) = request.docked_parts(Locale::En);
+    for label in [
+        subject,
+        request.receipt_subject(),
+        request.description_for_locale(Locale::En),
+    ] {
+        assert!(label.contains("Computer Use · consent"), "{label}");
+        assert!(!label.contains("plugin-12"), "{label}");
+    }
+    assert_eq!(request.tool_name, tool);
+    assert_eq!(request.approval_key, "keep-me");
+    assert_eq!(request.params, json!({"action":"status"}));
+}

@@ -6,11 +6,11 @@
   "models": [],
   "provider_defaults": {},
   "release": {
-    "latest": "0.10.5",
+    "latest": "0.10.6",
     "yanked": [],
     "min_supported": null,
     "notice": null,
-    "release_url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.5"
+    "release_url": "https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.6"
   },
   "announcements": [],
   "_meta": {

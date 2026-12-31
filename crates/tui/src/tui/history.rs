@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::TranscriptSpacing;
 use crate::tui::motion::MotionMode;
+use crate::tui::widgets::tool_card::tool_display_label;
 use codewhale_engine::runtime_handoff::is_turn_metadata_block;
 use codewhale_engine::tools::plan::PlanSnapshot;
 use codewhale_engine::tools::review::ReviewOutput;
@@ -2299,7 +2300,7 @@ impl McpToolCell {
         let mut lines = Vec::new();
         lines.push(render_tool_header_with_summary(
             "Tool",
-            Some(&self.tool),
+            Some(&tool_output::shown_name(&self.tool, mode)),
             None,
             self.status,
             None,
@@ -2483,7 +2484,7 @@ fn should_show_raw_tool_name(
         || name.starts_with("mcp_")
 }
 
-fn execute_tools_header_summary(output: &str) -> Option<String> {
+fn execute_tools_header_summary(output: &str, mode: RenderMode) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(output).ok()?;
     let calls = codewhale_engine::receipts::parse_nested_calls(&value);
     if calls.is_empty() {
@@ -2502,12 +2503,9 @@ fn execute_tools_header_summary(output: &str) -> Option<String> {
     }
     let tool_list = tool_counts
         .iter()
-        .map(|(name, count)| {
-            if *count > 1 {
-                format!("{name} x{count}")
-            } else {
-                (*name).to_string()
-            }
+        .map(|(name, count)| match *count {
+            1 => tool_output::shown_name(name, mode).into_owned(),
+            n => format!("{} x{n}", tool_output::shown_name(name, mode)),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -2550,6 +2548,7 @@ fn format_execute_tools_failure(output: &str) -> Option<String> {
                         return None;
                     }
                     let tool = call.get("tool").and_then(serde_json::Value::as_str)?;
+                    let tool = tool_display_label(tool);
                     let label = status.unwrap_or("failed");
                     let note = call
                         .get("note")
@@ -2576,15 +2575,15 @@ fn format_execute_tools_failure(output: &str) -> Option<String> {
 }
 
 impl GenericToolCell {
-    fn header_summary(&self) -> Option<String> {
+    fn header_summary(&self, mode: RenderMode) -> Option<String> {
         if self.name == "execute_tools"
             && let Some(output) = self.output.as_deref()
-            && let Some(summary) = execute_tools_header_summary(output)
+            && let Some(summary) = execute_tools_header_summary(output, mode)
         {
             return Some(format!("execute_tools · {summary}"));
         }
         crate::tui::widgets::tool_card::tool_header_summary_for_name(
-            &self.name,
+            &tool_output::shown_name(&self.name, mode),
             self.input_summary.as_deref(),
         )
     }
@@ -2674,7 +2673,7 @@ impl GenericToolCell {
             if should_collapse
                 || (self.spillover_path.is_some() && self.status != ToolStatus::Failed)
             {
-                let header_summary = self.header_summary();
+                let header_summary = self.header_summary(mode);
                 let mut collapsed = vec![render_tool_header_with_family_and_summary(
                     family,
                     header_summary.as_deref(),
@@ -2697,7 +2696,7 @@ impl GenericToolCell {
         // gives a `GenericToolCell` the right verb glyph (◐ delegate, ⋮⋮
         // fanout, etc.) instead of falling back to the neutral bullet.
         let family = crate::tui::widgets::tool_card::tool_family_for_name(&self.name);
-        let header_summary = self.header_summary();
+        let header_summary = self.header_summary(mode);
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),

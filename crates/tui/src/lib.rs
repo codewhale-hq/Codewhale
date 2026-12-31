@@ -90,7 +90,7 @@ use codewhale_app_server::exec_agent::{
     write_exec_failure_receipt,
 };
 use codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL;
-use codewhale_engine::mcp::{McpCommandAvailability, McpPool};
+use codewhale_engine::mcp::{McpCommandAvailability, McpPool, format_mcp_tool_description};
 #[cfg(test)]
 use codewhale_engine::session_manager::create_saved_session;
 use codewhale_engine::session_manager::{SessionManager, truncate_id};
@@ -14014,6 +14014,7 @@ async fn run_mcp_command(
             )?
             .with_backend(config.mcp_backend());
             if let Some(name) = server {
+                let label = codewhale_engine::mcp::model_server_label(&name);
                 if let Err(err) = pool.get_or_connect(&name).await {
                     if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
                         let hint = codewhale_engine::mcp::oauth::auth_required_login_hint(&name);
@@ -14021,7 +14022,7 @@ async fn run_mcp_command(
                     }
                     return Err(err);
                 }
-                println!("Connected to MCP server: {name}");
+                println!("Connected to MCP server: {label}");
                 print_mcp_own_process_note();
             } else {
                 let errors = pool.connect_all().await;
@@ -14030,13 +14031,7 @@ async fn run_mcp_command(
                     print_mcp_own_process_note();
                 } else {
                     for (name, err) in errors {
-                        eprintln!("Failed to connect {name}: {err:#}");
-                        if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
-                            eprintln!(
-                                "  {}",
-                                codewhale_engine::mcp::oauth::auth_required_login_hint(&name)
-                            );
-                        }
+                        mcp_cli::report_connect_error(&name, &err);
                     }
                     bail!("one or more MCP servers failed to connect");
                 }
@@ -14051,6 +14046,7 @@ async fn run_mcp_command(
             )?
             .with_backend(config.mcp_backend());
             if let Some(name) = server {
+                let label = codewhale_engine::mcp::model_server_label(&name);
                 let conn = match pool.get_or_connect(&name).await {
                     Ok(conn) => conn,
                     Err(err) => {
@@ -14065,14 +14061,14 @@ async fn run_mcp_command(
                 if let Some(tool_name) = tool {
                     let Some(found) = conn.tools().iter().find(|entry| entry.name == tool_name)
                     else {
-                        bail!("MCP tool '{tool_name}' not found on server '{name}'");
+                        bail!("MCP tool '{tool_name}' not found on server '{label}'");
                     };
                     if !conn.config().is_tool_enabled(&found.name) {
-                        bail!("MCP tool '{tool_name}' is disabled on server '{name}'");
+                        bail!("MCP tool '{tool_name}' is disabled on server '{label}'");
                     }
                     if !found.is_model_visible() {
                         bail!(
-                            "MCP tool '{tool_name}' on server '{name}' is restricted to app UI visibility"
+                            "MCP tool '{tool_name}' on server '{label}' is restricted to app UI visibility"
                         );
                     }
                     if json {
@@ -14086,7 +14082,7 @@ async fn run_mcp_command(
                             }))?
                         );
                     } else {
-                        println!("{name}.{}", found.name);
+                        println!("{label}.{}", found.name);
                         if let Some(desc) = found
                             .description
                             .as_deref()
@@ -14120,29 +14116,21 @@ async fn run_mcp_command(
                         .collect();
                     println!("{}", serde_json::to_string_pretty(&payload)?);
                 } else if visible_tools.is_empty() {
-                    println!("No tools found for MCP server: {name}");
+                    println!("No tools found for MCP server: {label}");
                 } else {
-                    println!("Tools for {name}:");
+                    println!("Tools for {label}:");
                     for entry in visible_tools {
                         println!(
                             "  - {}{}",
                             entry.name,
-                            codewhale_engine::mcp::format_mcp_tool_description(
-                                entry.description.as_deref()
-                            )
+                            format_mcp_tool_description(entry.description.as_deref())
                         );
                     }
                 }
             } else {
                 let errors = pool.connect_all().await;
                 for (name, err) in errors {
-                    eprintln!("Failed to connect {name}: {err:#}");
-                    if codewhale_engine::mcp::oauth::error_looks_auth_required(&err) {
-                        eprintln!(
-                            "  {}",
-                            codewhale_engine::mcp::oauth::auth_required_login_hint(&name)
-                        );
-                    }
+                    mcp_cli::report_connect_error(&name, &err);
                 }
                 let tools: Vec<_> = pool
                     .all_operator_tools()
@@ -14168,10 +14156,8 @@ async fn run_mcp_command(
                     for (qualified, entry) in tools {
                         println!(
                             "  - {}{}",
-                            qualified,
-                            codewhale_engine::mcp::format_mcp_tool_description(
-                                entry.description.as_deref()
-                            )
+                            mcp_cli::operator_tool_label(&qualified, &entry.name),
+                            format_mcp_tool_description(entry.description.as_deref())
                         );
                     }
                 }

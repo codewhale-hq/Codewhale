@@ -306,6 +306,35 @@ fn gemini_body_maps_tool_result_to_function_response_by_tool_use_name() {
 }
 
 #[test]
+fn gemini_body_keeps_tool_result_image_as_inline_data_part() {
+    let mut req = tool_loop_request();
+    let ContentBlock::ToolResult { content_blocks, .. } = &mut req.messages[2].content[0] else {
+        panic!("tool result");
+    };
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    *content_blocks = Some(vec![serde_json::json!({
+        "type": "image",
+        "mime_type": "image/png",
+        "data": image,
+    })]);
+    let body = build_generate_content_body(&req);
+    let parts = body["contents"][2]["parts"].as_array().expect("parts");
+    assert_eq!(
+        parts[0],
+        json!({
+            "functionResponse": {
+                "name": "read_file",
+                "response": { "content": "readme body" }
+            }
+        })
+    );
+    assert_eq!(
+        parts[1],
+        json!({ "inlineData": { "mimeType": "image/png", "data": image } })
+    );
+}
+
+#[test]
 fn gemini_body_maps_data_url_images_to_inline_data_and_merges_same_role_turns() {
     let body = build_generate_content_body(&request(vec![
         text(Role::User, "what is this"),

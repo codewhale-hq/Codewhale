@@ -10876,16 +10876,24 @@ impl Engine {
         record
     }
 
-    /// Record current MCP guidance and observations after the frozen prefix.
-    /// Both share one nonblocking pool capture, current turn ceiling and
-    /// authority check. Empty successful captures withdraw previous notes,
-    /// including after restore or scope removal. A failed capture (pool
-    /// contention, changed config sources or a task failure) emits nothing
-    /// and leaves prior notes and the catalog untouched.
+    #[cfg(test)]
     async fn record_mcp_runtime_context(
         &mut self,
         policy: &ToolSurfacePolicy,
         catalog: &mut [Tool],
+    ) {
+        self.record_mcp_runtime_context_with_pool(policy, catalog, None)
+            .await;
+    }
+
+    /// Capture guidance and connection status under the same lock that supplied
+    /// the request's schemas. Release it before writing to the session. A changed
+    /// configuration or failed capture leaves the previous guidance intact.
+    async fn record_mcp_runtime_context_with_pool(
+        &mut self,
+        policy: &ToolSurfacePolicy,
+        catalog: &mut [Tool],
+        snapshot: Option<tokio::sync::OwnedMutexGuard<McpPool>>,
     ) {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("mcp_context");
         let eligible = self.child_host.is_none()
@@ -10893,6 +10901,7 @@ impl Engine {
             && !self.is_acp_turn()
             && !self.api_config.runtime_chat_isolated
             && self.config.features.enabled(Feature::Mcp);
+        let snapshot = snapshot.filter(|_| eligible);
         let capture = match self.mcp_pool.as_ref().filter(|_| eligible).cloned() {
             Some(pool) => {
                 let visible: HashSet<String> = catalog
@@ -10916,9 +10925,7 @@ impl Engine {
                 let permitted = policy.mcp_discovery_filter();
                 let failed: HashSet<String> = self.mcp_connection_errors.keys().cloned().collect();
                 tokio::task::spawn_blocking(move || {
-                    let Ok(pool) = pool.try_lock() else {
-                        return None;
-                    };
+                    let pool = snapshot.or_else(|| pool.try_lock_owned().ok())?;
                     if !pool.config_sources_unchanged() {
                         return None;
                     }

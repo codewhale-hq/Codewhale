@@ -72,7 +72,7 @@ impl CommandGroup for PluginsCommands {
 pub(in crate::commands) const PLUGINS_INFO: CommandInfo = CommandInfo {
     name: "plugin",
     aliases: &["plugins", "extensions"],
-    usage: "/plugin [list|status|show|create|suggest|validate|export|install|import|update|uninstall|trust|enable|restage|disable|revoke|reload|doctor|tools|marketplace|dismissals]",
+    usage: "/plugin [list|status|show|create|suggest|validate|export|install|import|update|uninstall|trust|enable|restage|disable|revoke|reload|doctor|tools|marketplace|computer-use|dismissals]",
     description_key: "cmd_plugin_description",
 };
 
@@ -188,6 +188,15 @@ pub(super) fn plugins(
             dsh_import::USAGE,
             DOCTOR_USAGE
         )),
+        ["computer-use", verb] => {
+            use crate::tui::app::ComputerUseRequest;
+            CommandResult::action(AppAction::ComputerUse(match *verb {
+                "on" => ComputerUseRequest::On,
+                "off" => ComputerUseRequest::Off,
+                "update" => ComputerUseRequest::Update,
+                _ => return CommandResult::error("/plugin computer-use on|off|update"),
+            }))
+        }
         ["marketplace", rest @ ..] => marketplace::dispatch(presentation, plugin, rest),
         ["import", "kimi", rest @ ..] => {
             kimi_import::dispatch(presentation, plugin, rest, kimi_home)
@@ -797,7 +806,7 @@ fn export_bundle(
     }
 }
 
-fn review_bundle(
+pub(crate) fn review_bundle(
     presentation: &mut dyn CommandPresentationContext,
     plugin: &dyn CommandPluginContext,
     selector: &str,

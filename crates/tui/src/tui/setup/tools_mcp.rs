@@ -314,28 +314,29 @@ fn mcp_snapshot_inventory(
     let mut protocol_ready = 0usize;
     let mut needs_config = 0usize;
     let mut off = 0usize;
-    let mut names_ok: Vec<&str> = Vec::new();
-    let mut names_bad: Vec<&str> = Vec::new();
-    let mut names_off: Vec<&str> = Vec::new();
+    let mut names_ok = Vec::new();
+    let mut names_bad = Vec::new();
+    let mut names_off = Vec::new();
 
     for server in &snapshot.servers {
+        let label = codewhale_engine::mcp::model_server_label(&server.name);
         match classify_snapshot_server(server) {
             InventoryStatus::Healthy => {
                 protocol_ready += 1;
                 if names_ok.len() < 4 {
-                    names_ok.push(server.name.as_str());
+                    names_ok.push(label);
                 }
             }
             InventoryStatus::NeedsConfig => {
                 needs_config += 1;
                 if names_bad.len() < 4 {
-                    names_bad.push(server.name.as_str());
+                    names_bad.push(label);
                 }
             }
             InventoryStatus::Off => {
                 off += 1;
                 if names_off.len() < 4 {
-                    names_off.push(server.name.as_str());
+                    names_off.push(label);
                 }
             }
         }
@@ -402,28 +403,29 @@ fn mcp_config_inventory(global: &Path, project: &Path, cfg: &McpConfig) -> McpIn
     let mut configured = 0usize;
     let mut needs_config = 0usize;
     let mut off = 0usize;
-    let mut names_ok: Vec<&str> = Vec::new();
-    let mut names_bad: Vec<&str> = Vec::new();
-    let mut names_off: Vec<&str> = Vec::new();
+    let mut names_ok = Vec::new();
+    let mut names_bad = Vec::new();
+    let mut names_off = Vec::new();
 
     for (name, server) in &cfg.servers {
+        let label = codewhale_engine::mcp::model_server_label(name);
         match classify_config_server(server) {
             InventoryStatus::Healthy => {
                 configured += 1;
                 if names_ok.len() < 4 {
-                    names_ok.push(name.as_str());
+                    names_ok.push(label);
                 }
             }
             InventoryStatus::NeedsConfig => {
                 needs_config += 1;
                 if names_bad.len() < 4 {
-                    names_bad.push(name.as_str());
+                    names_bad.push(label);
                 }
             }
             InventoryStatus::Off => {
                 off += 1;
                 if names_off.len() < 4 {
-                    names_off.push(name.as_str());
+                    names_off.push(label);
                 }
             }
         }

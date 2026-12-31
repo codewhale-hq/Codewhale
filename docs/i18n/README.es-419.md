@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:85682fe7cee4 -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -38,6 +38,8 @@ curl -fsSL https://codewhale.net/install.sh | sh
 - **Ver conversaciones y agentes** — `F6` · `/view`
 - **Guardar el modelo del agente en su rol** — `/fleet workers` → `S`
 - **Consultar costos de compactación y errores de herramientas** — `codewhale stats`
+- **Activa o desactiva Computer Use** — `/plugin` → **Computer Use**
+- **Cambia de cuenta de ChatGPT** — `/connect openai-codex`
 
 [Notas de actualización y problemas conocidos](../../CHANGELOG.md#0106---2026-12-28) · `/change`
 
@@ -82,7 +84,7 @@ Lee la acción antes de aprobarla. Pulsa `d` para ver los detalles, `y` para per
 - **Proveedores y modelos locales.** Anthropic, OpenAI, DeepSeek (`deepseek-flash` / V4.1 Flash por defecto; [detalles](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, endpoints compatibles con OpenAI y tiempos de ejecución locales mediante Ollama, vLLM o SGLang. Configura las rutas de `/model auto` con `/router` y consulta la latencia y el costo con `/turn inspect`. Ver [Proveedores](../PROVIDERS.md).
 - **Recibos y reversión:** `/receipts` (o `codewhale receipts --last` al salir) registra archivos modificados, comandos, llamadas web/MCP, subagentes, aprobaciones y fallos. `/undo` comprueba los puntos de restauración y se niega a sobrescribir cambios posteriores. Elige el punto con `/undo select`. `/restore` puede sobrescribir cambios posteriores y requiere `/trust on` o Full Access. Ver [Recibos](../RECEIPTS.md).
 - **Subagentes, Fleets y flujos de trabajo:** Mantén objetivos de varios turnos con `/goal`, delega trabajo a [subagentes](../SUBAGENTS.md), coordina [Fleets](../FLEET.md) por rol y modelo o ejecuta [flujos de trabajo](../WORKFLOW_AUTHORING.md) versionados en el repositorio. Debes confirmar cada objetivo persistente que proponga un agente, incluso en Full Access.
-- **MCP, skills, hooks y plugins:** Conecta [servidores MCP](../MCP.md), [skills](../SKILLS.md), [plugins](../PLUGINS.md) y [hooks](../HOOKS.md) de ciclo de vida. CodeMode (`execute_tools`) está activo de forma predeterminada y agrupa llamadas con las reglas de aprobación habituales. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS y vista previa para Windows x64) sigue desactivado hasta que lo revises y lo habilites.
+- **MCP, skills, hooks y plugins:** Conecta [servidores MCP](../MCP.md), [skills](../SKILLS.md), [plugins](../PLUGINS.md) y [hooks](../HOOKS.md) de ciclo de vida. De forma predeterminada, `tool_search` carga los esquemas de las herramientas MCP diferidas para llamarlas directamente. Puedes agrupar llamadas con `execute_tools` bajo las mismas reglas de aprobación. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS y vista previa para Windows x64) sigue desactivado hasta que lo revises y lo habilites. Abre `/plugin` para instalar la versión estable más reciente, revisar los permisos y activarla o desactivarla. [Configuración y actualizaciones](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **Compatibilidad directa:** Lee `AGENTS.md` automáticamente. Activa `CLAUDE.md`, `.cursorrules` o `.github/copilot-instructions.md` con `project_instruction_imports` en [config.example.toml](../../config.example.toml). Importa la configuración y los servidores MCP de Claude Code con `/import-claude`, o instala plugins de Claude Code (skills, comandos, perfiles de agente, MCP) y plugins de DeepSeek Harness (DSH) con `/plugin install` ([detalles](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## Puntos de entrada

@@ -178,6 +178,8 @@ struct ToolGuidanceFacts {
     mode: AppMode,
     offered: Vec<String>,
     deferred: Vec<String>,
+    mcp_servers: std::collections::BTreeMap<String, String>,
+    text_only: bool,
     delegation_permitted: bool,
     goal_active: bool,
     root: bool,
@@ -251,6 +253,20 @@ pub(super) fn tool_guidance_message_for_surface(
     let facts = ToolGuidanceFacts {
         role: engine.guidance_role_label(),
         mode,
+        text_only: engine
+            .request_image_policy(
+                &engine.image_route_provider_key(),
+                &engine.session.model,
+                engine.active_route_capabilities.image_input,
+            )
+            .0
+            == codewhale_config::route::CapabilityState::Unsupported,
+        mcp_servers: engine
+            .mcp_pool
+            .as_ref()
+            .and_then(|pool| pool.try_lock().ok())
+            .map(|pool| pool.resolved_tool_servers())
+            .unwrap_or_default(),
         offered,
         deferred,
         delegation_permitted: engine.guidance_delegation_permitted(),
@@ -304,15 +320,70 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
     } else {
         lines.push(format!(
             "Offered tools (schemas in this request): {}.",
-            listed_names(facts.offered.iter().map(String::as_str))
+            listed_names(
+                facts
+                    .offered
+                    .iter()
+                    .map(|n| crate::client::wire::to_api_tool_name(n))
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(String::as_str)
+            )
         ));
     }
     let tool_search = offered_directly(facts, codewhale_tools::names::TOOL_SEARCH_NAME);
     let execute_tools = offered_directly(facts, "execute_tools");
+    let available = facts.offered.iter().chain(&facts.deferred);
+    let has_mcp = available
+        .clone()
+        .any(|name| crate::mcp::McpPool::is_mcp_tool(name));
+    let visible_names = || available.clone().map(String::as_str);
+    if has_mcp {
+        let servers: std::collections::BTreeSet<_> = available
+            .clone()
+            .filter_map(|name| facts.mcp_servers.get(name))
+            .map(|server| crate::mcp::model_server_label(server))
+            .collect();
+        if !servers.is_empty() {
+            lines.push(format!(
+                "Connected MCP servers in this catalog: {}.",
+                listed_names(servers.iter().map(|label| label.as_ref()))
+            ));
+        }
+        if facts.text_only {
+            lines.push("This model cannot see images. Use text, browser snapshots or accessibility data. If you need pixels, ask the user to select a vision model with /model and capture again. Do not guess coordinates or inspect private session files to recover images.".to_string());
+        }
+        lines.push("Check connected apps and plugins in the live tool catalog before looking for integrations in project files. Prefer the controlled browser for web tasks. Do not take over the foreground desktop unless requested.".to_string());
+        if tool_search {
+            lines.push("For deferred MCP tools, use `tool_search` with the server or action name, then call each loaded tool directly. Direct calls preserve images and structured content when supported. Use the exact function name from its schema. Use `execute_tools` when a program needs to loop over calls.".to_string());
+        } else if execute_tools {
+            lines.push("MCP tools are available through `execute_tools`. Discover with `return await tools.search('server action')`. Use `tools.load` for direct_only tools and call them directly next step. For an image, return a single complete result with `return await tools.call(name, args)`.".to_string());
+        }
+    }
     if !facts.deferred.is_empty() {
+        let names: Vec<_> = facts
+            .deferred
+            .iter()
+            .map(|name| {
+                if execute_tools {
+                    crate::mcp::names::program_name_in(name, visible_names())
+                } else if tool_search
+                    && let Some(server) = facts.mcp_servers.get(name)
+                    && let Some(op) =
+                        name.strip_prefix(&crate::mcp::McpPool::mcp_model_tool_name(server, ""))
+                {
+                    std::borrow::Cow::Owned(format!(
+                        "{} · {op}",
+                        crate::mcp::model_server_label(server)
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(name.as_str())
+                }
+            })
+            .collect();
         lines.push(format!(
             "Deferred tools (load on demand): {}.",
-            listed_names(facts.deferred.iter().map(String::as_str))
+            listed_names(names.iter().map(|name| name.as_ref()))
         ));
         let discovery = if tool_search {
             format!(
@@ -320,7 +391,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
                 codewhale_tools::names::TOOL_SEARCH_NAME
             )
         } else if execute_tools {
-            "Reach a deferred tool from `execute_tools` with `await tools.search(...)`, `tools.describe(...)`, or `tools.call(...)`, or call it by name with its expected fields.".to_string()
+            "Reach a deferred tool from `execute_tools` with `return await tools.search('action')`, `return await tools.describe([name])` or `return await tools.call(name, args)`. Python runs in a sandbox without subprocess, direct filesystem or network access.".to_string()
         } else {
             "Reach a deferred tool by calling it by name with its expected fields when a result or reminder names it.".to_string()
         };
@@ -417,7 +488,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
             lines.push("Fleet board: use `agent` actions `read_board`, `post_board`, and `wait_board` as your assignment describes; keep posts factual and short.".to_string());
         }
     }
-    lines.push("Use only the tools listed here and the live tool catalog; an operation not listed is unavailable in this session.".to_string());
+    lines.push("These lists can be shortened. Check the live catalog before saying a tool is unavailable. Use only operations permitted in this turn.".to_string());
     bound_tool_guidance(lines.join("\n"))
 }
 
@@ -494,6 +565,8 @@ mod tests {
             mode: AppMode::Agent,
             offered: offered.iter().map(|name| (*name).to_string()).collect(),
             deferred: deferred.iter().map(|name| (*name).to_string()).collect(),
+            mcp_servers: Default::default(),
+            text_only: false,
             delegation_permitted: false,
             goal_active: false,
             root: true,
@@ -608,6 +681,60 @@ mod tests {
         let body = render_tool_guidance(&facts(&["execute_tools", "read"], &["prune_context"]));
         assert!(body.contains("from `execute_tools`"), "{body}");
         assert!(body.contains("tools.search"), "{body}");
+    }
+
+    #[test]
+    fn mcp_guidance_prefers_direct_loaded_calls_and_points_code_mode_at_execute_tools() {
+        let direct =
+            render_tool_guidance(&facts(&["tool_search", "read"], &["mcp_example_get_state"]));
+        assert!(direct.contains("deferred MCP tools"), "{direct}");
+        assert!(
+            direct.contains("call each loaded tool directly"),
+            "{direct}"
+        );
+        assert!(direct.contains("images and structured content"), "{direct}");
+        assert!(
+            direct.contains("Use `execute_tools` when a program"),
+            "{direct}"
+        );
+        let code = render_tool_guidance(&facts(
+            &["execute_tools", "read"],
+            &["mcp_example_get_state"],
+        ));
+        assert!(code.contains("available through `execute_tools`"), "{code}");
+        assert!(code.contains("tools.load"), "{code}");
+        let no_mcp = render_tool_guidance(&facts(&["read"], &["load_skill"]));
+        assert!(!no_mcp.contains("MCP tools"), "{no_mcp}");
+    }
+
+    #[test]
+    fn connected_servers_are_visible_even_when_the_deferred_list_is_full() {
+        let mut catalog = facts(&["tool_search"], &[]);
+        for n in 0..32 {
+            catalog.deferred.push(format!("A_{n}"));
+        }
+        let server = crate::mcp::qualified_plugin_server_name("computer-use", "computer");
+        let name = crate::mcp::McpPool::mcp_model_tool_name(&server, "browser");
+        catalog.deferred.push(name.clone());
+        catalog.mcp_servers.insert(name, server);
+        catalog
+            .mcp_servers
+            .insert("mcp_blocked_read".into(), "blocked".into());
+        catalog.text_only = true;
+        let guide = render_tool_guidance(&catalog);
+        assert!(guide.contains("cannot see images"));
+        assert!(
+            guide.contains("Computer Use") && !guide.contains("blocked"),
+            "{guide}"
+        );
+        catalog.deferred.drain(..32);
+        let short = render_tool_guidance(&catalog);
+        assert!(
+            short.contains("Computer Use · browser") && !short.contains("mcp_plugin-12"),
+            "{short}"
+        );
+        catalog.deferred.clear();
+        assert!(!render_tool_guidance(&catalog).contains("Computer Use"));
     }
 
     #[test]

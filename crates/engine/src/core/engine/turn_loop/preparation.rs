@@ -28,14 +28,26 @@ impl Engine {
             None,
             Some(super::turn_heartbeat::PREPARING_PHASE_BOUND),
         );
-        self.refresh_boot_mcp_catalog(
+        let snapshot = self
+            .refresh_boot_mcp_catalog(
+                tool_policy,
+                &mut progress.tool_catalog,
+                &mut progress.active_tool_names,
+            )
+            .await;
+        self.record_mcp_runtime_context_with_pool(
             tool_policy,
             &mut progress.tool_catalog,
-            &mut progress.active_tool_names,
+            snapshot,
         )
         .await;
-        self.record_mcp_runtime_context(tool_policy, &mut progress.tool_catalog)
-            .await;
+        self.record_current_tool_guidance(
+            tool_policy,
+            &progress.tool_catalog,
+            &progress.active_tool_names,
+            progress.mode,
+        )
+        .await;
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
@@ -519,7 +531,9 @@ impl Engine {
                         || previous
                             .iter()
                             .zip(active_deferred_tools.iter())
-                            .any(|(left, right)| left != right)
+                            .any(|(left, right)| {
+                                *left != crate::client::wire::to_api_tool_name(right)
+                            })
                 }
             };
             if deferred_changed {
@@ -652,10 +666,8 @@ impl Engine {
                     ));
         }
         // Normalize images against the route this request is actually
-        // going to. Session history keeps the real image so that switching
-        // to a vision-capable model later makes it visible again; only the
-        // outbound copy is rewritten, and it is rewritten to text that says
-        // why rather than being dropped.
+        // going to. Only the outbound copy is rewritten. Tool images bound
+        // to an earlier route require a fresh capture after a switch.
         let fresh_images = crate::image_attach::images_since_last_user_prompt(&request.messages);
         let image_provider = self.image_route_provider_key();
         let (image_input, image_cap) = self.request_image_policy(

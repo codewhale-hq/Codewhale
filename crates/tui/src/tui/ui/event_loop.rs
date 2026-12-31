@@ -8518,13 +8518,31 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
+    run_chatgpt_pkce_login_from_tui_mode(
+        terminal,
+        app,
+        engine_handle,
+        config,
+        codewhale_runtime::oauth::ChatgptLoginMode::FreshAccount,
+    )
+    .await
+}
+
+pub(crate) async fn run_chatgpt_pkce_login_from_tui_mode(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    mode: codewhale_runtime::oauth::ChatgptLoginMode,
+) -> Result<bool> {
     if crate::tui::external_agent::refuse_while_agent_busy(app) {
         return Ok(false);
     }
     pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
-    let login_result = codewhale_runtime::oauth::login_with_config(
+    let login_result = codewhale_runtime::oauth::login_with_config_mode(
         codewhale_runtime::oauth::OAuthProvider::Chatgpt,
         config,
+        mode,
     )
     .await;
     resume_terminal(

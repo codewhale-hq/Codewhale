@@ -971,6 +971,7 @@ use std::process::{Command, Stdio};
 // moved verbatim, and are re-exported so every existing path still resolves.
 mod apply;
 mod approval_routing;
+mod computer_use;
 pub(crate) mod feedback_host;
 mod fleet_save_in_role;
 use approval_routing::*;

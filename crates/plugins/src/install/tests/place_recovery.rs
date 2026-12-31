@@ -156,3 +156,40 @@ fn marker_failure_retains_prior_and_current_publications_for_recovery() {
         b"old provenance"
     );
 }
+
+#[test]
+fn computer_use_update_preserves_concurrent_edits_or_removal() {
+    use crate::install::place::InstallMode;
+    use crate::install::stage::validate_staged;
+
+    for removed in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join("plugins");
+        let target = incumbent(&plugins);
+        let (_, expected) = validate_staged(&target).unwrap();
+        let staged = prepared_update(tmp.path(), &plugins);
+        if removed {
+            fs::remove_dir_all(&target).unwrap();
+        } else {
+            fs::write(target.join("data.txt"), b"edited").unwrap();
+        }
+        let result = finalize_install(
+            staged,
+            "path:/controlled/source",
+            None,
+            "",
+            &plugins,
+            InstallMode::ReplaceExact(expected),
+        );
+        assert!(result.is_err());
+        if removed {
+            assert!(!target.exists());
+        } else {
+            assert_eq!(fs::read(target.join("data.txt")).unwrap(), b"edited");
+            assert_eq!(
+                fs::read(target.join(INSTALLED_FROM_MARKER)).unwrap(),
+                b"old provenance"
+            );
+        }
+    }
+}

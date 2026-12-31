@@ -460,6 +460,9 @@ fn mcp_server_is_admitted(
     admitted_servers.contains(rendered_name)
         || admitted_servers.iter().any(|candidate| {
             crate::runtime_handoff::sanitize_mcp_server_name(candidate) == rendered_name
+                || crate::runtime_handoff::sanitize_mcp_server_name(
+                    &crate::mcp::names::model_server_label(candidate),
+                ) == rendered_name
         })
 }
 

@@ -40,12 +40,13 @@ the bundled host. The engine sends the request and writes the audio file.
 ## Default-active contract
 
 Current `main` starts new turns with fourteen eager native names plus one
-discovery tool: `execute_tools` in code mode (the default, including Plan where
-every nested call still passes Plan's read-only gates), or synthetic
-`tool_search` on a surface without an eager `execute_tools` (
-`code_mode = false`, read-only evidence children, child scopes that leave
-`execute_tools` out, and workers under an authority envelope). The engine
-decides this once per turn on the final, narrowed catalog.
+discovery tool: synthetic `tool_search` by default, which loads deferred MCP,
+plugin and native schemas so they can be called directly, or `execute_tools`
+when code mode is enabled (`code_mode = true`, including Plan where every
+nested call still passes Plan's read-only gates). Surfaces without an eager
+`execute_tools` include read-only evidence children, child scopes that leave
+it out, and workers under an authority envelope. The engine decides this once
+per turn on the final, narrowed catalog.
 
 1. `read`
 2. `write`
@@ -61,7 +62,7 @@ decides this once per turn on the final, narrowed catalog.
 12. `create_goal`
 13. `present`
 14. `load_skill`
-15. `execute_tools` (code mode) or `tool_search` (synthetic)
+15. `tool_search` (default) or `execute_tools` (code mode)
 
 The fourteen native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 `crates/engine/src/core/engine/tool_catalog.rs`. An authority boundary may
@@ -326,11 +327,9 @@ For a known sequence, prefer a tool’s own batch operation. Use `execute_tools`
 It runs a Python program that accesses tools through the `tools` object:
 `await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, the
 discovery calls `tools.list`, `tools.search` and `tools.describe`, and
-`tools.load`. It is the default way to compose several tool calls — MCP and
-plugin tools included — without round-tripping every intermediate result
-through the conversation. It is available in Plan mode too (every nested call
-still takes Plan's read-only gates) and hidden under a worker authority
-envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
+`tools.load`. A program can combine several calls and return just the
+selected results. Plan mode applies its read-only checks to each nested
+call. Workers under an authority envelope use `tool_search` for discovery.
 
 - **One gate.** In a session turn every nested call is sent back to the turn
   loop and planned exactly like a direct call: deny/allow lists, preparation
@@ -382,13 +381,21 @@ envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
   consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`). The
   refusal names `tools.load` for a deferred one.
 
-Code mode is on by default (`[features] code_mode = true`), which makes
-`execute_tools` eager from the first request and leaves `tool_search` off the
-wire; direct tools stay available either way, and a direct `tool_search` call
-from a resumed session still runs. Set `code_mode = false` (or run with
-`--disable code_mode`) to defer `execute_tools` and offer `tool_search`
-instead. The flag is session configuration, so the prompt prefix stays stable
-within a session.
+By default, `tool_search` loads deferred schemas for direct calls. Use the
+exact function name from the loaded schema. Direct calls preserve normal
+approvals, structured results and server state. Set `code_mode = true` under
+`[features]` to offer `execute_tools` in place of `tool_search` on the first
+request. The flag stays fixed for the session.
+
+For an image, prefer a direct call. Inside `execute_tools`, return the whole
+result of one call, for example `return await tools.call(name, args)`. Each
+image result carries a temporary `image_ref` identifying that call. A program
+can keep this field alongside selected text. Codewhale retains the four most
+recent image results for that program. Returning several distinct images or
+an expired reference produces an omission notice. Returning text alone sends
+only that text. A text-only model can still use browser snapshots or
+accessibility information. After changing the provider, model or signed-in
+account, take a fresh capture.
 
 In the root session, direct calls and Python programs can use
 `prune_context` to inspect older messages. Plan mode allows inspection only.

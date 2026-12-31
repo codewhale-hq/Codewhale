@@ -534,14 +534,15 @@ fn build_mcp_entries(
     }
 
     for server in &snapshot.servers {
+        let label = codewhale_engine::mcp::model_server_label(&server.name);
         if server.enabled
             && server.error.is_some()
             && codewhale_engine::mcp::is_safe_mcp_name(&server.name)
         {
             entries.push(CommandPaletteEntry {
                 section: PaletteSection::Action,
-                label: format!("recover:mcp:{}", server.name),
-                description: format!("Recovery: retry failed MCP server {}", server.name),
+                label: format!("recover:mcp:{label}"),
+                description: format!("Recovery: retry failed MCP server {label}"),
                 command: format!("/mcp retry {}", server.name),
                 action: CommandPaletteAction::ExecuteCommand {
                     command: format!("/mcp retry {}", server.name),
@@ -553,8 +554,8 @@ fn build_mcp_entries(
         } else if server.enabled && server.auth_required && !server.connected {
             entries.push(CommandPaletteEntry {
                 section: PaletteSection::Action,
-                label: format!("attention:mcp:{}", server.name),
-                description: format!("Attention: sign in to MCP server {}", server.name),
+                label: format!("attention:mcp:{label}"),
+                description: format!("Attention: sign in to MCP server {label}"),
                 command: format!("/mcp login {}", server.name),
                 action: CommandPaletteAction::ExecuteCommand {
                     command: format!("/mcp login {}", server.name),
@@ -577,7 +578,7 @@ fn build_mcp_entries(
         };
         entries.push(CommandPaletteEntry {
             section: PaletteSection::Mcp,
-            label: format!("mcp:{}", server.name),
+            label: format!("mcp:{label}"),
             description: format!(
                 "{} {} [{}] tools={} resources={} prompts={}",
                 server.transport,
@@ -592,7 +593,7 @@ fn build_mcp_entries(
             ),
             command: format!("/mcp show {}", server.name),
             action: CommandPaletteAction::OpenTextPager {
-                title: format!("MCP Server: {}", server.name),
+                title: format!("MCP Server: {label}"),
                 content: format_mcp_server_details(snapshot, server),
             },
             show_on_empty_query: true,
@@ -601,22 +602,23 @@ fn build_mcp_entries(
         });
 
         for tool in &server.tools {
+            let name = crate::tui::widgets::tool_card::tool_display_label(&tool.model_name);
             entries.push(CommandPaletteEntry {
                 section: PaletteSection::Mcp,
-                label: format!("mcp:{}:tool:{}", server.name, tool.name),
+                label: format!("mcp:{}:tool:{}", label, tool.name),
                 description: format!(
                     "{}{}",
-                    tool.model_name,
+                    name,
                     tool.description
                         .as_ref()
                         .map_or(String::new(), |desc| format!(" - {desc}"))
                 ),
                 command: tool.model_name.clone(),
                 action: CommandPaletteAction::OpenTextPager {
-                    title: format!("MCP Tool: {}", tool.model_name),
+                    title: format!("MCP Tool: {name}"),
                     content: format!(
                         "Server: {}\nRuntime name: {}\nKind: tool\n\n{}",
-                        server.name,
+                        label,
                         tool.model_name,
                         tool.description.as_deref().unwrap_or("(no description)")
                     ),
@@ -630,7 +632,7 @@ fn build_mcp_entries(
             if !tool.model_name.trim().is_empty() {
                 entries.push(CommandPaletteEntry {
                     section: PaletteSection::Mcp,
-                    label: format!("mcp:{}:tool:{} > use", server.name, tool.name),
+                    label: format!("mcp:{}:tool:{} > use", label, tool.name),
                     description: format!(
                         "Insert {} into input — type args then send{}",
                         tool.model_name,
@@ -652,7 +654,7 @@ fn build_mcp_entries(
         for resource in &server.resources {
             entries.push(CommandPaletteEntry {
                 section: PaletteSection::Mcp,
-                label: format!("mcp:{}:resource:{}", server.name, resource.name),
+                label: format!("mcp:{}:resource:{}", label, resource.name),
                 description: resource
                     .description
                     .clone()
@@ -662,7 +664,7 @@ fn build_mcp_entries(
                     title: format!("MCP Resource: {}", resource.name),
                     content: format!(
                         "Server: {}\nResource: {}\nModel helper: list_mcp_resources / read_mcp_resource",
-                        server.name, resource.name
+                        label, resource.name
                     ),
                 },
                 show_on_empty_query: true,
@@ -674,7 +676,7 @@ fn build_mcp_entries(
         for prompt in &server.prompts {
             entries.push(CommandPaletteEntry {
                 section: PaletteSection::Mcp,
-                label: format!("mcp:{}:prompt:{}", server.name, prompt.name),
+                label: format!("mcp:{}:prompt:{}", label, prompt.name),
                 description: format!(
                     "{}{}",
                     prompt.model_name,
@@ -688,7 +690,7 @@ fn build_mcp_entries(
                     title: format!("MCP Prompt: {}", prompt.model_name),
                     content: format!(
                         "Server: {}\nRuntime name: {}\nKind: prompt",
-                        server.name, prompt.model_name
+                        label, prompt.model_name
                     ),
                 },
                 show_on_empty_query: true,
@@ -707,7 +709,10 @@ fn format_mcp_server_details(
 ) -> String {
     let mut lines = vec![
         format!("Config: {}", snapshot.config_path.display()),
-        format!("Server: {}", server.name),
+        format!(
+            "Server: {}",
+            codewhale_engine::mcp::model_server_label(&server.name)
+        ),
         format!("Enabled: {}", server.enabled),
         format!("Connected: {}", server.connected),
         format!("Transport: {}", server.transport),
@@ -726,7 +731,10 @@ fn format_mcp_server_details(
     lines.push(String::new());
     lines.push(format!("Tools ({})", server.tools.len()));
     for tool in &server.tools {
-        lines.push(format!("  - {}", tool.model_name));
+        lines.push(format!(
+            "  - {}",
+            crate::tui::widgets::tool_card::tool_display_label(&tool.model_name)
+        ));
     }
     lines.push(format!("Resources ({})", server.resources.len()));
     for resource in &server.resources {

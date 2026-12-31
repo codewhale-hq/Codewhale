@@ -1,5 +1,6 @@
 {
   "_20261225_affordances": "Provider-free receipt from December 25, 2026. Goal confirmation and session scratch guidance change base text by 44 bytes. The measured catalogs include filtered discovery, session coordination and guarded GitHub actions. Recheck on the final candidate.",
+  "_20261229_direct_discovery": "Computer Use and other MCP tools use direct discovery by default. tool_search replaces execute_tools on the active surface, saving 959 bytes in each mode. The full catalog preserves opt-in execution and adds tool_search, growing by 1127 bytes per mode.",
   "_agy_20261114_main_remeasure": "2026-11-14: record merged CW-8215 (059529678f5) schema growth on Act and Operate full catalogs (plan replan_if and send_later delay_seconds parameters: 87575 -> 87803 bytes, 21894 -> 21951 estimated tokens; +228 B / +57 estimated tokens) measured provider-free on current origin/main (9b567b2b25a + native_runtime Windows fix); tool identities, Plan surfaces, active surfaces, and prompt ceilings are unchanged. bytes/4 remains an estimate, not provider usage or billing.",
   "_claude_20261017_task_shell_wait": "2026-10-17: ecf50ab598 makes task_shell_wait eager on Act/Operate (DEFAULT_ACTIVE_NATIVE_TOOLS; Plan registers only the foreground shell, so its surfaces gain no tool). The bash description, timeout parameter and backgrounded-result texts now name task_shell_wait directly instead of via tool_search. Measured provider-free on macOS aarch64 from 72c1327be4: Act/Operate active 37822 -> 38870 B (+1048 = task_shell_wait schema plus the wording), 9456 -> 9718 estimated tokens, 14 -> 15 tools, name-set identity re-hashed; Act/Operate full 84503 -> 84582 (+79), Plan active 36292 -> 36370 (+78), Plan full 55282 -> 55360 (+78) from the wording alone. Removes the mid-session tool_search activation and change:tool_surface re-pin each background job used to cost (CW-7450). Re-lock from a Linux Lint run if CI reports drift. bytes/4 remains an estimate, not provider usage or billing.",
   "_claude_20261108_eager_agents_ask_options": "2026-11-08: 5ba1aa63bc (eager sub-agents and goals by default, clearer tool text) and 080554911c (ask the user with options when a choice is theirs) intentionally grow the base system prompt from 7231 to 9063 bytes and change every representative-stage identity; the shared tool-description edits are recorded in their commit messages. Measured provider-free on macOS aarch64 with the existing runtime-contract metric tests on source e59a119643. Hosted Linux Lint on e59a119643 reported only the base-stage identity change, so the numeric ceilings are unchanged in kind.",
@@ -111,15 +112,14 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 36613,
-          "identity_sha256": "38db033d9faaa26b955e399a567c1651a618eb6927dfebd623dfe7c19bc1ffe2",
-          "tokens_est": 9154,
+          "bytes": 35654,
+          "identity_sha256": "67da92b6c0baf13a24372923b54f2309b3e79bd4f5235cde24bd59ccf151bfe1",
+          "tokens_est": 8914,
           "tool_names": [
             "agent",
             "bash",
             "create_goal",
             "edit",
-            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -129,14 +129,15 @@
             "retrieve_tool_result",
             "task_shell_wait",
             "todo_write",
+            "tool_search",
             "write"
           ],
           "tools": 15
         },
         "full": {
-          "bytes": 88362,
-          "identity_sha256": "708dafbb276d4cd7649140791b37a016c1167dc90e76d5ffff52dd82af7e0484",
-          "tokens_est": 22091,
+          "bytes": 89489,
+          "identity_sha256": "bf8ca259bef91b6b7e94c327ff4319a7c6fd3f3d9e568f7fbc5e429a3b9b2fb3",
+          "tokens_est": 22373,
           "tool_names": [
             "Git",
             "Run",
@@ -180,6 +181,7 @@
             "terminal_send",
             "terminal_wait",
             "todo_write",
+            "tool_search",
             "tui_help",
             "update_goal",
             "validate_data",
@@ -187,20 +189,19 @@
             "workflow",
             "write"
           ],
-          "tools": 48
+          "tools": 49
         }
       },
       "operate": {
         "active": {
-          "bytes": 36613,
-          "identity_sha256": "38db033d9faaa26b955e399a567c1651a618eb6927dfebd623dfe7c19bc1ffe2",
-          "tokens_est": 9154,
+          "bytes": 35654,
+          "identity_sha256": "67da92b6c0baf13a24372923b54f2309b3e79bd4f5235cde24bd59ccf151bfe1",
+          "tokens_est": 8914,
           "tool_names": [
             "agent",
             "bash",
             "create_goal",
             "edit",
-            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -210,14 +211,15 @@
             "retrieve_tool_result",
             "task_shell_wait",
             "todo_write",
+            "tool_search",
             "write"
           ],
           "tools": 15
         },
         "full": {
-          "bytes": 88362,
-          "identity_sha256": "708dafbb276d4cd7649140791b37a016c1167dc90e76d5ffff52dd82af7e0484",
-          "tokens_est": 22091,
+          "bytes": 89489,
+          "identity_sha256": "bf8ca259bef91b6b7e94c327ff4319a7c6fd3f3d9e568f7fbc5e429a3b9b2fb3",
+          "tokens_est": 22373,
           "tool_names": [
             "Git",
             "Run",
@@ -261,6 +263,7 @@
             "terminal_send",
             "terminal_wait",
             "todo_write",
+            "tool_search",
             "tui_help",
             "update_goal",
             "validate_data",
@@ -268,19 +271,18 @@
             "workflow",
             "write"
           ],
-          "tools": 48
+          "tools": 49
         }
       },
       "plan": {
         "active": {
-          "bytes": 29012,
-          "identity_sha256": "49492065e7e3ed0fdf4edf8e0d8965846e25d72c949d86c6509a7357fdc3f5a5",
-          "tokens_est": 7253,
+          "bytes": 28053,
+          "identity_sha256": "852fe21dab6863420208251c059baf435e004fb21f7a512444c87a27e8eee587",
+          "tokens_est": 7014,
           "tool_names": [
             "agent",
             "create_goal",
             "edit",
-            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -288,14 +290,15 @@
             "present",
             "read",
             "todo_write",
+            "tool_search",
             "write"
           ],
           "tools": 12
         },
         "full": {
-          "bytes": 59538,
-          "identity_sha256": "75b94181df7eba6afa2c91dbc04fd4d1f29c9dce0a0c9a9de2a90cb26c6c85bd",
-          "tokens_est": 14885,
+          "bytes": 60665,
+          "identity_sha256": "cad104b36e85beffd92c5a7b0e26490fc7c50c3cc728fee020e9b46ffae67978",
+          "tokens_est": 15167,
           "tool_names": [
             "Git",
             "Web",
@@ -325,13 +328,14 @@
             "show_data",
             "tasks",
             "todo_write",
+            "tool_search",
             "update_goal",
             "validate_data",
             "web.run",
             "workflow",
             "write"
           ],
-          "tools": 33
+          "tools": 34
         }
       }
     },

@@ -34,6 +34,9 @@ codewhale auth status --provider deepseek`,
         {
           p: "In the terminal app, type `/connect` and choose a provider. Follow the prompt to sign in or save a key. Use `/model` to pick a model. In 0.10.6, search for `vibe` in the provider list or type `/connect mistral` to enter a Mistral API key or start a new session with the installed Vibe agent. Vibe handles its own sign-in.",
         },
+        {
+          p: "In 0.10.6, run `/connect openai-codex` to sign in with ChatGPT. If you’re already signed in, you can use the current account, switch accounts, reauthorize or sign out. Codewhale asks you to confirm before signing out.",
+        },
       ],
     },
     {

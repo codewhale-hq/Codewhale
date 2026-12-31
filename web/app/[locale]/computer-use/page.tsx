@@ -11,7 +11,7 @@ import { FACTS } from "@/lib/facts.generated";
 import { EnglishText, FallbackRegion } from "@/components/fallback-region";
 
 const BUNDLED_CU_CAVEAT_VERSION = "0.10.2";
-const WHATS_NEW_VERSION = "0.17.6";
+const WHATS_NEW_VERSION = "0.17.11";
 
 // Rendered per request rather than through ISR: the download state must be
 // right the moment a release is published, the page must never serve a
@@ -123,7 +123,7 @@ export default async function ComputerUsePage({ params }: { params: Promise<{ lo
             </ul>
             <div className="stack mt-4">
               <p className="section-scope">{t.whatsNewLimits}</p>
-              <a href={`${COMPUTER_USE_REPO}/blob/main/CHANGELOG.md`} className="section-link">
+              <a href={`${COMPUTER_USE_REPO}/releases/tag/v${release.version}`} className="section-link">
                 {t.notes}
                 <Icon name="arrow-right" className="icon icon-flip" />
               </a>
