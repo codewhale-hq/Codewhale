@@ -4501,7 +4501,7 @@ impl SessionManager {
                 )
             })?;
         let id = session.metadata.id.clone();
-        let exec_mode = session.metadata.mode.as_deref() == Some("exec");
+        let mut retention_mode = None;
         let result = self
             .with_session_write_admission(&id, || {
                 let base = self.validate_publication_admitted(&session, &receipt)?;
@@ -4510,6 +4510,16 @@ impl SessionManager {
                 let checkpoint_receipt = Self::publication_receipt(&session)?;
                 let metadata =
                     self.write_session_admitted(session, prune, preserve_lifecycle, &persisted)?;
+                let exec = metadata.mode.as_deref() == Some("exec");
+                let same_window = persisted.saved.as_ref().is_some_and(|prior| {
+                    !prior.archived
+                        && (prior.mode.as_deref() == Some("exec")) == exec
+                        && is_empty_auto_created_session(prior)
+                            == is_empty_auto_created_session(&metadata)
+                });
+                if !metadata.archived && !same_window {
+                    retention_mode = Some(exec);
+                }
                 Ok(SessionPublication {
                     path: self.validated_session_path(&id)?,
                     metadata,
@@ -4521,6 +4531,7 @@ impl SessionManager {
             .and_then(|result| result.ok_or_else(Self::retired_session_write_error));
         receipt.finish(&result);
         if result.is_ok()
+            && let Some(exec_mode) = retention_mode
             && let Err(error) = self.cleanup_old_sessions_for_mode(None, Some(exec_mode))
         {
             tracing::warn!(session_id = %id, %error, "session published but retention could not be inspected");
