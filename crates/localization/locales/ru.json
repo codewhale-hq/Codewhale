@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "Имя не может содержать «\\»",
   "WorktreeNameControlChars": "Имя не может содержать управляющие символы",
   "WorktreeNoneListed": "Рабочие деревья не найдены (это не git-репозиторий?)",
+  "WorktreeListStale": "Список рабочих деревьев может быть устаревшим: {error}",
   "WorktreeCreateFooter": "Enter — создать · Esc — назад",
   "WorktreeSetupTitle": "Проверка настройки рабочего дерева",
   "WorktreeSetupNote": "После одобрения эти команды и вызываемые ими скрипты будут выполняться в каждом новом рабочем дереве.",

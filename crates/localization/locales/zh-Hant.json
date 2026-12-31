@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "名稱不能包含 '\\'",
   "WorktreeNameControlChars": "名稱不能包含控制字元",
   "WorktreeNoneListed": "沒有列出工作樹（這不是 git 儲存庫？）",
+  "WorktreeListStale": "工作樹清單可能已過期：{error}",
   "WorktreeCreateFooter": "Enter 建立 · Esc 返回",
   "WorktreeSetupTitle": "檢查工作樹設定",
   "WorktreeSetupNote": "核准後，這些命令及其呼叫的指令碼會在每個新工作樹中執行。",

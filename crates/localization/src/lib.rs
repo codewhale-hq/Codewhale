@@ -2487,6 +2487,7 @@ pub enum MessageId {
     WorktreeNameBackslash,
     WorktreeNameControlChars,
     WorktreeNoneListed,
+    WorktreeListStale,
     WorktreeCreateFooter,
     WorktreeSetupTitle,
     WorktreeSetupNote,

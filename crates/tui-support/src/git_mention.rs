@@ -185,7 +185,9 @@ pub fn resolve_git_mention(kind: GitMentionKind, cwd: &Path) -> GitMentionPayloa
         Ok(text) => Ok(text),
         Err(GitReadError::NotRepository) => Err("not a git repository"),
         Err(GitReadError::Cancelled) => Err(GIT_COMMAND_TIMED_OUT),
-        Err(GitReadError::Corrupt(_)) => Err(GIT_COMMAND_FAILED),
+        Err(GitReadError::Corrupt(_) | GitReadError::Incomplete(_) | GitReadError::Refused(_)) => {
+            Err(GIT_COMMAND_FAILED)
+        }
         Err(GitReadError::Unsupported(_)) => {
             if !Git::available() {
                 return GitMentionPayload::unavailable(kind, "git not found on PATH");

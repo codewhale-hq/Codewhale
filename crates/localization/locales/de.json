@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "Der Name darf „\\“ nicht enthalten",
   "WorktreeNameControlChars": "Der Name darf keine Steuerzeichen enthalten",
   "WorktreeNoneListed": "Keine Worktrees aufgelistet (kein Git-Repository?)",
+  "WorktreeListStale": "Die Liste der Arbeitsbäume ist möglicherweise veraltet: {error}",
   "WorktreeCreateFooter": "Enter erstellen · Esc zurück",
   "WorktreeSetupTitle": "Worktree-Einrichtung prüfen",
   "WorktreeSetupNote": "Mit der Genehmigung laufen diese Befehle und alle von ihnen aufgerufenen Skripte in jedem neuen Worktree.",

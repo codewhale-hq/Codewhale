@@ -2389,6 +2389,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::WorktreeNameBackslash,
     MessageId::WorktreeNameControlChars,
     MessageId::WorktreeNoneListed,
+    MessageId::WorktreeListStale,
     MessageId::WorktreeCreateFooter,
     MessageId::WorktreeSetupTitle,
     MessageId::WorktreeSetupNote,

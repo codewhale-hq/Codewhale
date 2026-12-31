@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "名称不能包含 '\\'",
   "WorktreeNameControlChars": "名称不能包含控制字符",
   "WorktreeNoneListed": "没有列出工作树（这不是 git 仓库？）",
+  "WorktreeListStale": "工作树列表可能已过期：{error}",
   "WorktreeCreateFooter": "Enter 创建 · Esc 返回",
   "WorktreeSetupTitle": "检查工作树设置",
   "WorktreeSetupNote": "批准后，这些命令及其调用的脚本会在每个新工作树中运行。",

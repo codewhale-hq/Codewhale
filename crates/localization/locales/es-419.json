@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "El nombre no puede contener «\\»",
   "WorktreeNameControlChars": "El nombre no puede contener caracteres de control",
   "WorktreeNoneListed": "No hay worktrees (¿no es un repositorio git?)",
+  "WorktreeListStale": "La lista de árboles de trabajo puede estar desactualizada: {error}",
   "WorktreeCreateFooter": "Enter crear · Esc volver",
   "WorktreeSetupTitle": "Revisar la configuración del worktree",
   "WorktreeSetupNote": "Si la apruebas, estos comandos y los scripts que llamen se ejecutarán en cada worktree nuevo.",

@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "नाम में '\\' नहीं हो सकता",
   "WorktreeNameControlChars": "नाम में नियंत्रण वर्ण नहीं हो सकते",
   "WorktreeNoneListed": "कोई वर्कट्री सूचीबद्ध नहीं (क्या यह git रेपो नहीं है?)",
+  "WorktreeListStale": "वर्कट्री की सूची पुरानी हो सकती है: {error}",
   "WorktreeCreateFooter": "Enter बनाएँ · Esc वापस",
   "WorktreeSetupTitle": "वर्कट्री सेटअप की समीक्षा करें",
   "WorktreeSetupNote": "स्वीकृति देने पर ये कमांड और इनसे चलने वाली स्क्रिप्ट हर नई वर्कट्री में चलेंगी।",

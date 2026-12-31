@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "El nom no pot contenir «\\»",
   "WorktreeNameControlChars": "El nom no pot contenir caràcters de control",
   "WorktreeNoneListed": "No hi ha cap worktree (no és un dipòsit git?)",
+  "WorktreeListStale": "La llista d’arbres de treball pot estar desactualitzada: {error}",
   "WorktreeCreateFooter": "Enter crea · Esc enrere",
   "WorktreeSetupTitle": "Revisa la configuració del worktree",
   "WorktreeSetupNote": "Si ho aproveu, aquestes ordres i els scripts que cridin s'executaran a cada worktree nou.",

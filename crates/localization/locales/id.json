@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "Nama tidak boleh mengandung '\\'",
   "WorktreeNameControlChars": "Nama tidak boleh mengandung karakter kontrol",
   "WorktreeNoneListed": "Tidak ada worktree (bukan repo git?)",
+  "WorktreeListStale": "Daftar worktree mungkin sudah usang: {error}",
   "WorktreeCreateFooter": "Enter buat · Esc kembali",
   "WorktreeSetupTitle": "Tinjau penyiapan worktree",
   "WorktreeSetupNote": "Jika disetujui, perintah ini dan skrip yang dipanggilnya akan berjalan di setiap worktree baru.",

@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "이름에 '\\'를 포함할 수 없습니다",
   "WorktreeNameControlChars": "이름에 제어 문자를 포함할 수 없습니다",
   "WorktreeNoneListed": "나열된 워크트리가 없습니다(git 저장소가 아닐 수 있습니다)",
+  "WorktreeListStale": "워크트리 목록이 오래되었을 수 있습니다: {error}",
   "WorktreeCreateFooter": "Enter 생성 · Esc 뒤로",
   "WorktreeSetupTitle": "워크트리 설정 검토",
   "WorktreeSetupNote": "승인하면 이 명령과 여기서 호출하는 스크립트가 새 워크트리마다 실행됩니다.",

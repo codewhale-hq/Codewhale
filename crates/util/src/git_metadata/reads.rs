@@ -80,55 +80,60 @@ fn checked<T: Send + 'static>(
         .spawn(move || {
             let _slot = slot;
             let cancel = worker_cancel;
-            let result = (|| {
-                let workspace = workspace.canonicalize().map_err(|_| unsupported())?;
-                let root = workspace
-                    .ancestors()
-                    .find(|p| p.join(".git").try_exists().unwrap_or(true))
-                    .ok_or(GitReadError::NotRepository)?;
-                let (git, common) = validate_layout(root)?;
-                let mut permissions = gix::open::Permissions::isolated();
-                let env = gix::open::permissions::Environment::all();
-                permissions.env.home = env.home;
-                permissions.env.xdg_config_home = env.xdg_config_home;
-                if [
-                    "GIT_INDEX_FILE",
-                    "GIT_SHALLOW_FILE",
-                    "GIT_NAMESPACE",
-                    "GIT_WORK_TREE",
-                ]
-                .iter()
-                .any(|name| std::env::var_os(name).is_some())
-                {
-                    return Err(unsupported());
-                }
-                permissions.env.git_prefix = env.git_prefix;
-                permissions.config.git = true;
-                permissions.config.user = true;
-                permissions.config.system = true;
-                let repo = discover_with_permissions(&workspace, &cancel, permissions)?;
-                if repo
-                    .workdir()
-                    .and_then(|p| p.canonicalize().ok())
-                    .as_deref()
-                    != Some(root)
-                    || repo.git_dir().canonicalize().ok().as_ref() != Some(&git)
-                    || repo.common_dir().canonicalize().ok().as_ref() != Some(&common)
-                {
-                    return Err(unsupported());
-                }
-                let snapshot = repo.config_snapshot();
-                let config = snapshot.plumbing();
-                if ["include", "includeIf"]
+            let result =
+                (|| {
+                    let workspace = workspace.canonicalize().map_err(|_| unsupported())?;
+                    let root = workspace
+                        .ancestors()
+                        .find(|p| p.join(".git").try_exists().unwrap_or(true))
+                        .ok_or(GitReadError::NotRepository)?;
+                    let (git, common) = validate_layout(root)?;
+                    let mut permissions = gix::open::Permissions::isolated();
+                    let env = gix::open::permissions::Environment::all();
+                    permissions.env.home = env.home;
+                    permissions.env.xdg_config_home = env.xdg_config_home;
+                    if [
+                        "GIT_INDEX_FILE",
+                        "GIT_SHALLOW_FILE",
+                        "GIT_NAMESPACE",
+                        "GIT_WORK_TREE",
+                    ]
                     .iter()
-                    .any(|key| config.sections_by_name(key).is_some())
-                    || config.string("core.worktree").is_some()
-                {
-                    return Err(unsupported());
-                }
-                check_cancelled(&cancel)?;
-                read(&repo, &cancel, root.to_owned(), workspace)
-            })();
+                    .any(|name| std::env::var_os(name).is_some())
+                    {
+                        return Err(unsupported());
+                    }
+                    permissions.env.git_prefix = env.git_prefix;
+                    permissions.config.git = true;
+                    permissions.config.user = true;
+                    permissions.config.system = true;
+                    let repo = discover_with_permissions(&workspace, &cancel, permissions)
+                        .map_err(|err| match err {
+                            GitReadError::Refused(reason) => GitReadError::Unsupported(reason),
+                            other => other,
+                        })?;
+                    if repo
+                        .workdir()
+                        .and_then(|p| p.canonicalize().ok())
+                        .as_deref()
+                        != Some(root)
+                        || repo.git_dir().canonicalize().ok().as_ref() != Some(&git)
+                        || repo.common_dir().canonicalize().ok().as_ref() != Some(&common)
+                    {
+                        return Err(unsupported());
+                    }
+                    let snapshot = repo.config_snapshot();
+                    let config = snapshot.plumbing();
+                    if ["include", "includeIf"]
+                        .iter()
+                        .any(|key| config.sections_by_name(key).is_some())
+                        || config.string("core.worktree").is_some()
+                    {
+                        return Err(unsupported());
+                    }
+                    check_cancelled(&cancel)?;
+                    read(&repo, &cancel, root.to_owned(), workspace)
+                })();
             let _ = tx.send(result);
         })
         .map_err(|_| GitReadError::Unsupported("cannot start git reader".into()))?;

@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "名前に '\\' を含めることはできません",
   "WorktreeNameControlChars": "名前に制御文字を含めることはできません",
   "WorktreeNoneListed": "ワークツリーがありません（git リポジトリではない可能性があります）",
+  "WorktreeListStale": "ワークツリーの一覧が古い可能性があります：{error}",
   "WorktreeCreateFooter": "Enter 作成 · Esc 戻る",
   "WorktreeSetupTitle": "ワークツリーのセットアップを確認",
   "WorktreeSetupNote": "承認すると、これらのコマンドと、そこから呼び出されるスクリプトが新しいワークツリーごとに実行されます。",

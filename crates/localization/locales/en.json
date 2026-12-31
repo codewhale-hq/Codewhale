@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "Name cannot contain '\\'",
   "WorktreeNameControlChars": "Name cannot contain control characters",
   "WorktreeNoneListed": "No worktrees listed (not a git repo?)",
+  "WorktreeListStale": "Worktree list may be out of date: {error}",
   "WorktreeCreateFooter": "Enter create · Esc back",
   "WorktreeSetupTitle": "Review worktree setup",
   "WorktreeSetupNote": "Approving lets these commands, and any scripts they call, run in every new worktree.",

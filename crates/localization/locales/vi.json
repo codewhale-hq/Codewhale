@@ -3240,6 +3240,7 @@
   "WorktreeNameBackslash": "Tên không được chứa '\\'",
   "WorktreeNameControlChars": "Tên không được chứa ký tự điều khiển",
   "WorktreeNoneListed": "Không có worktree nào (không phải kho git?)",
+  "WorktreeListStale": "Danh sách cây làm việc có thể đã lỗi thời: {error}",
   "WorktreeCreateFooter": "Enter tạo · Esc quay lại",
   "WorktreeSetupTitle": "Xem lại thiết lập worktree",
   "WorktreeSetupNote": "Khi phê duyệt, các lệnh này và mọi script chúng gọi sẽ chạy trong mỗi worktree mới.",
