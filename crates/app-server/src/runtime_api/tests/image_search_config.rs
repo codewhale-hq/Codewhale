@@ -97,3 +97,40 @@ async fn get_config_tracks_image_routes_independently_without_disclosing_keys() 
     assert_eq!(fs::read_to_string(file)?, invalid);
     Ok(())
 }
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn changing_the_saved_web_route_drops_image_readiness_from_the_previous_key() -> Result<()> {
+    let _lock = lock_test_env();
+    let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("config.toml");
+    fs::write(
+        &file,
+        "[search]\nprovider = 'deepseek'\napi_key = 'fixture-old-web-key'\n",
+    )?;
+    let Some((addr, _, handle)) = spawn_test_server_with_config_path(file.clone()).await? else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let ready = |body: &Value| {
+        body["image_search_setup_catalog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "deepseek_search")
+            .unwrap()["ready"]
+            .as_bool()
+            .unwrap()
+    };
+    let before = get_config(&client, &addr).await;
+    assert!(ready(&before));
+    assert!(!before.to_string().contains("fixture-old-web-key"));
+    fs::write(&file, "[search]\nprovider = 'bing'\n")?;
+    let after = get_config(&client, &addr).await;
+    handle.abort();
+    assert_eq!(after["search_provider"], "bing");
+    assert!(!ready(&after));
+    assert!(!after.to_string().contains("fixture-old-web-key"));
+    Ok(())
+}

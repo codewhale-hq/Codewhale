@@ -4278,9 +4278,11 @@ with `[search] provider = "baidu_html"` (or select keyed Baidu, Metaso,
 Volcengine, or a trusted SearXNG endpoint). Codewhale does not guess geography
 from locale or model provider.
 
-Configured API providers are attempted first. Runtime failure or an empty
-result visibly degrades through DuckDuckGo and then Bing; the structured search
-receipt records every hop. When a Han-only query falls back from DuckDuckGo
+With a provider pin, Codewhale tries that provider first unless you explicitly
+enable native search. If consent and network policy allow, many providers can
+fall back to DuckDuckGo and then Bing on failure or when no results match.
+Both Exa options, Bing, Baidu HTML and private DuckDuckGo endpoints keep the
+query on the selected service. The search receipt records each attempt. When a Han-only query falls back from DuckDuckGo
 without `provider = "baidu_html"`, the note or error suggests opting in to
 `[search] provider = "baidu_html"` or configuring a keyed search provider.
 Missing configuration and network-policy denials fail closed without sending

@@ -612,7 +612,7 @@ fn doctor_reports_settings_permission_posture_when_approval_policy_unset() {
 }
 
 /// Doctor must distinguish a configured preference from current processor
-/// consent, and accurately report the default-off posture.
+/// consent, and accurately report the default and environment opt-outs.
 #[test]
 fn doctor_reports_resolved_telemetry_with_its_source() {
     let _guard = crate::test_support::lock_test_env();

@@ -142,9 +142,21 @@ fn model_search(app: &App, config: &Config) -> Option<&'static str> {
         .then(|| provider.provider().display_name())
 }
 
-fn route_name(locale: Locale, config: &Config, native: Option<&str>) -> String {
+fn route_name(
+    locale: Locale,
+    config: &Config,
+    native: Option<&str>,
+    third_party: SearchThirdParty,
+) -> String {
     if let Some(name) = native.filter(|_| config.search_native() != Some(false)) {
         format!("{} · {name}", tr(locale, MessageId::ConfigSectionModel))
+    } else if third_party == SearchThirdParty::Off
+        && !config
+            .search_setup_catalog()
+            .iter()
+            .any(|row| row.id == config.search_provider().as_str() && row.access == "self-hosted")
+    {
+        tr(locale, MessageId::ConfigValueOff).into_owned()
     } else {
         config.search_provider().display_name().to_owned()
     }
@@ -330,7 +342,12 @@ pub(crate) async fn apply(
                 format!(
                     "{} → {}",
                     app.tr(MessageId::SearchProviderAuto),
-                    route_name(app.ui_locale, &config, model_search(app, &config))
+                    route_name(
+                        app.ui_locale,
+                        &config,
+                        model_search(app, &config),
+                        config.search_third_party_resolution().value
+                    )
                 )
             };
             app.show_command_result(
@@ -385,7 +402,7 @@ impl SearchPicker {
             _ => resolved.source.as_str(),
         };
         let scope = tr(locale, MessageId::ConfigScopeSession);
-        let active_value = route_name(locale, config, native);
+        let active_value = route_name(locale, config, native, third_party);
         let active = tr(locale, MessageId::ConfigCommandSource)
             .replace("{value}", &active_value)
             .replace("{source}", if session { &scope } else { source });
@@ -1008,6 +1025,10 @@ mod tests {
         let _guard = crate::test_support::lock_test_env();
         let _exa = crate::test_support::EnvVarGuard::set("EXA_API_KEY", "fixture");
         let mut view = SearchPicker::new(&Config::default(), Locale::En, "", None);
+        assert_eq!(
+            route_name(Locale::En, &Config::default(), None, SearchThirdParty::Off),
+            tr(Locale::En, MessageId::ConfigValueOff)
+        );
         view.third_party = SearchThirdParty::On;
         let hint = |view: &SearchPicker, id: &str| {
             let row = view.rows.iter().find(|row| row.id == id).unwrap();
@@ -1073,11 +1094,24 @@ mod tests {
         );
         config.select_search_provider(Some(SearchProvider::Bing));
         assert_eq!(
-            route_name(Locale::En, &config, model_search(&app, &config)),
+            route_name(
+                Locale::En,
+                &config,
+                model_search(&app, &config),
+                SearchThirdParty::On
+            ),
             "Bing"
         );
         config.search.as_mut().unwrap().native = Some(true);
-        assert!(route_name(Locale::En, &config, model_search(&app, &config)).contains("Model"));
+        assert!(
+            route_name(
+                Locale::En,
+                &config,
+                model_search(&app, &config),
+                SearchThirdParty::On
+            )
+            .contains("Model")
+        );
         app.offline_mode = true;
         assert_eq!(model_search(&app, &config), None);
         app.offline_mode = false;

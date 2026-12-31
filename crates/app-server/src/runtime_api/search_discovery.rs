@@ -22,7 +22,20 @@ pub(super) struct SearchDiscovery {
 impl SearchDiscovery {
     pub(super) fn read(config: &Config, path: Option<&Path>) -> Self {
         let search_third_party = config.live_search_third_party_resolution(path);
-        let search_provider = config.live_search_provider_resolution(path);
+        let saved_choice = config_toml_path(path)
+            .ok()
+            .and_then(|path| read_persisted_search_choice(&path).ok());
+        let mut current;
+        let config = if !config.saved_search_provider_is_outranked()
+            && let Some(choice) = saved_choice
+        {
+            current = config.clone();
+            current.select_search_provider(choice.provider);
+            &current
+        } else {
+            config
+        };
+        let search_provider = config.search_provider_resolution();
         let image_search_setup_catalog = config.image_search_setup_catalog();
         let known = |id: &str| {
             image_search_setup_catalog
@@ -46,9 +59,7 @@ impl SearchDiscovery {
             .and_then(|id| known(id.as_deref().unwrap_or("duckduckgo_images")));
 
         Self {
-            saved_search_provider: config_toml_path(path)
-                .ok()
-                .and_then(|path| read_persisted_search_choice(&path).ok())
+            saved_search_provider: saved_choice
                 .and_then(|choice| choice.provider)
                 .map(|provider| provider.as_str().to_string()),
             search_setup_catalog: config.search_setup_catalog(),
