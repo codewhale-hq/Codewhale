@@ -542,7 +542,7 @@
     "std_fs": 17,
     "thread_sleep": 2
   },
-  "crates/snapshot/src/repo/maintenance.rs": {
+  "crates/snapshot/src/repo/reclaim.rs": {
     "std_fs": 2
   },
   "crates/snapshot/src/size.rs": {

@@ -24,12 +24,16 @@ impl SnapshotRepo {
         if reclaimed {
             let _ = std::fs::remove_file(self.git_dir.join(RECLAIM_PENDING_FILE));
         } else {
-            let _ = std::fs::write(self.git_dir.join(RECLAIM_PENDING_FILE), b"");
+            let _ = self.mark_reclaim_pending();
         }
     }
 
+    fn mark_reclaim_pending(&self) -> io::Result<()> {
+        std::fs::write(self.git_dir.join(RECLAIM_PENDING_FILE), b"")
+    }
+
     pub(super) fn defer_reclaim(&self) {
-        if let Err(err) = std::fs::write(self.git_dir.join(RECLAIM_PENDING_FILE), b"") {
+        if let Err(err) = self.mark_reclaim_pending() {
             tracing::debug!(target: "snapshot", "could not defer snapshot gc, running it now: {err}");
             self.reclaim_unreachable();
         }
