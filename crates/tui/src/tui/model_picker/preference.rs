@@ -137,7 +137,16 @@ impl ModelPickerView {
         } else {
             highlighted
         };
-        let family = family_for(&model);
+        let family = codewhale_engine::provider_lake::configured_catalog_offering_for_route(
+            &self.route_config,
+            identity.provider,
+            identity.key.as_str(),
+            &self.route_config.base_url_for_route(&identity),
+            &model,
+        )
+        .and_then(|offering| offering.family)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| family_for(&model));
         let options = vec![
             recommended,
             self.preview(&identity, ModelPreference::LatestFamily(family)),
@@ -170,7 +179,6 @@ impl ModelPickerView {
             || self.initial_external_agent_id.is_some()
             || self.editing_default
             || self.in_page()
-            || self.nothing_chosen
             || self.searching()
             || self.keys_selected.is_some()
             || self.focus != Pane::Model
@@ -183,31 +191,59 @@ impl ModelPickerView {
         let ModelPreference::Legacy(old) = self.saved_preferences.get(&identity) else {
             return false;
         };
-        let Some(row) = self
-            .model_rows
-            .iter()
-            .find(|row| row.admitted_identity.as_ref() == Some(&identity) && row.id == old)
-        else {
-            return false;
-        };
-        if !row.selectable
-            || self
-                .route_config
-                .verify_provider_identity(&identity)
-                .is_err()
+        if self
+            .route_config
+            .verify_provider_identity(&identity)
+            .is_err()
         {
             return false;
         }
-        let Some(missing) = row.not_listed.as_ref() else {
+        let row = self
+            .model_rows
+            .iter()
+            .find(|row| row.admitted_identity.as_ref() == Some(&identity) && row.id == old);
+        let missing = if identity.provider == ProviderKind::OpenaiCodex {
+            let roster = codex_model_cache::model_roster_for(&self.route_config);
+            if roster.freshness != CodexModelCacheFreshness::Fresh || roster.models.is_empty() {
+                return false;
+            }
+            roster.metadata_for(&old).is_none()
+        } else if let Some(row) = row {
+            row.not_listed.is_some()
+        } else {
+            use codewhale_engine::model_inventory::{InventoryEvidence, exact_route_inventory};
+            exact_route_inventory(
+                &self.route_config,
+                &identity,
+                &self.provider_health,
+                std::slice::from_ref(&old),
+            )
+            .is_ok_and(|inventory| {
+                inventory
+                    .models
+                    .iter()
+                    .any(|route| route.model == old && route.evidence == InventoryEvidence::Absent)
+            })
+        };
+        if !missing {
+            if !row.is_some_and(|row| row.selectable) {
+                return false;
+            }
             self.preference_choices(identity, old);
             return true;
-        };
+        }
+        let provider = model_connection_name(identity.provider, identity.key.as_str())
+            .or_else(|| {
+                row.and_then(|row| row.not_listed.as_ref())
+                    .map(|entry| entry.provider.as_str())
+            })
+            .unwrap_or(identity.key.as_str());
         let mut next = self.preview(&identity, ModelPreference::Recommended);
         let Some(model) = next.model.as_deref().filter(|id| *id != old.as_str()) else {
             return false;
         };
         let current = tr(self.locale, MessageId::ModelPreferenceMigration)
-            .replace("{provider}", &safe(&missing.provider))
+            .replace("{provider}", &safe(provider))
             .replace("{old}", &safe(&old))
             .replace("{model}", &safe(model));
         next.title = tr(self.locale, MessageId::ModelPreferenceUseRecommended).into_owned();
