@@ -103,7 +103,6 @@ fn words_keep_full_contrast_at_every_depth_in_every_theme() {
         app.input = "typedwords".into();
         for depth in DEPTHS {
             fill(&mut app, depth);
-            draw(&mut app, 100, 40);
             let buf = draw(&mut app, 100, 40);
             for said in ["askedfirst", "answeredfirst", "answeredlast", "typedwords"] {
                 for cell in word(&buf, said) {
@@ -357,8 +356,10 @@ fn the_vendored_bar_water_whale_and_table_stay_inside_any_room() {
                 }
                 let mut buf = Buffer::empty(screen);
                 look.begin(area, &mut buf);
-                Pier::new(&look, &pier, view)
-                    .finish(LightField::new(area, codewhale_ratatui::Surface::Open), &mut buf);
+                Pier::new(&look, &pier, view).finish(
+                    LightField::new(area, codewhale_ratatui::Surface::Open),
+                    &mut buf,
+                );
             }
         }
     }

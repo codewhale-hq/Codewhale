@@ -40,7 +40,11 @@ impl std::fmt::Display for PostId {
 
 enum Job {
     Append(String, FleetBoardPost),
-    Read(String, Option<PostId>, oneshot::Sender<io::Result<SavedPage>>),
+    Read(
+        String,
+        Option<PostId>,
+        oneshot::Sender<io::Result<SavedPage>>,
+    ),
 }
 
 fn journal(session: &str, create: bool) -> io::Result<codewhale_util::files::WorkspaceFile> {
@@ -51,14 +55,21 @@ fn append(session: &str, post: &FleetBoardPost, limit: u64) -> io::Result<()> {
     let file = journal(session, true)?;
     let mut line = serde_json::to_vec(post)?;
     line.push(b'\n');
+    let length = line.len() as u64;
+    if length > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "board post exceeds journal size",
+        ));
+    }
     let mut writer = file.open_update(true, true)?;
     let size = writer.metadata()?.len();
-    if size + line.len() as u64 <= limit {
+    if size <= limit - length {
         return writer.write_all(&line);
     }
     drop(writer);
     let text = read_all(&file.open_file()?)?;
-    let start = text.len() / 2;
+    let start = (text.len() / 2).max(text.len().saturating_sub((limit - length) as usize));
     let start = text[start..]
         .iter()
         .position(|byte| *byte == b'\n')
@@ -70,7 +81,12 @@ fn append(session: &str, post: &FleetBoardPost, limit: u64) -> io::Result<()> {
 
 fn read_all(mut file: &std::fs::File) -> io::Result<Vec<u8>> {
     let mut text = Vec::new();
-    file.read_to_end(&mut text)?;
+    let size = file.metadata()?.len();
+    if size > MAX_BYTES {
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(size - MAX_BYTES))?;
+    }
+    file.take(MAX_BYTES).read_to_end(&mut text)?;
     Ok(text)
 }
 
@@ -94,7 +110,7 @@ fn read(session: &str, before: Option<PostId>) -> io::Result<SavedPage> {
         posts
             .iter()
             .position(|post| PostId::of(post) == id)
-            .unwrap_or(0)
+            .unwrap_or_else(|| posts.partition_point(|post| post.created_at_ms < id.at))
     });
     let start = end.saturating_sub(PAGE_SIZE);
     posts.truncate(end);

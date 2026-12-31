@@ -209,14 +209,22 @@ impl ShoreView {
         };
         let context =
             super::ui::context_usage_snapshot(app).map(|(_, _, percent)| (percent / 100.0) as f32);
-        let another = self.reading_session.is_some() && self.reading_session != app.current_session_id;
+        let another =
+            self.reading_session.is_some() && self.reading_session != app.current_session_id;
         if another || app.virtual_cell_count() == 0 {
             self.readings.clear();
         }
         self.reading_session.clone_from(&app.current_session_id);
         // The transcript maps rendered rows to zero-based virtual cells.
         if let (Some(cell), Some(context)) = (app.virtual_cell_count().checked_sub(1), context) {
-            self.remember_context(cell, context);
+            self.remember_context(
+                cell,
+                context,
+                app.api_message_stamps
+                    .last()
+                    .copied()
+                    .unwrap_or_else(chrono::Utc::now),
+            );
         }
         let facts = PierFacts {
             open,
@@ -239,10 +247,9 @@ impl ShoreView {
         self.words = words.map(|line| line.clock(now, motion));
     }
 
-    fn remember_context(&mut self, cell: usize, depth: f32) {
+    fn remember_context(&mut self, cell: usize, depth: f32, at: chrono::DateTime<chrono::Utc>) {
         self.readings
             .truncate(self.readings.partition_point(|known| known.cell <= cell));
-        let at = chrono::Utc::now();
         if let Some(last) = self.readings.last_mut() {
             if (last.depth - depth).abs() < 0.004 {
                 return;

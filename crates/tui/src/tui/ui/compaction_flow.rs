@@ -54,16 +54,17 @@ pub(crate) fn set_explicit_compaction_status(
     }
 }
 
-const COMPACTION_PROGRESS: &str = "manual-compaction-progress";
+pub(super) const COMPACTION_PROGRESS: &str = "manual-compaction-progress";
 
-const QUEUED_NOTICE_MS: u64 = 24 * 60 * 60 * 1_000;
-
-fn show_compaction_progress(app: &mut App, message: String, lasts_ms: u64) {
+fn show_compaction_progress(app: &mut App, message: String, queued: bool) {
     app.retire_event_notices(COMPACTION_PROGRESS);
-    app.push_status_toast_record(
-        StatusToast::new(message, StatusToastLevel::Info, Some(lasts_ms))
-            .for_event(COMPACTION_PROGRESS),
-    );
+    let notice = if queued {
+        StatusToast::standing(message, StatusToastLevel::Info, COMPACTION_PROGRESS)
+    } else {
+        StatusToast::new(message, StatusToastLevel::Info, Some(5_000))
+            .for_event(COMPACTION_PROGRESS)
+    };
+    app.push_status_toast_record(notice);
 }
 
 /// Queue manual compaction without ever awaiting the bounded engine mailbox
@@ -111,18 +112,14 @@ pub(crate) fn try_queue_manual_compaction(
         Ok(()) => {
             app.manual_compaction_queued = true;
             app.manual_compaction_id = Some(request_id);
-            let id = if app.is_loading {
+            let queued = app.is_loading;
+            let id = if queued {
                 MessageId::ContextCompactionQueued
             } else {
                 MessageId::ContextManualCompacting
             };
             let text = app.tr(id).into_owned();
-            let lasts = if app.is_loading {
-                QUEUED_NOTICE_MS
-            } else {
-                5_000
-            };
-            show_compaction_progress(app, text, lasts);
+            show_compaction_progress(app, text, queued);
         }
         Err(error) => {
             let full = error
@@ -139,7 +136,7 @@ pub(crate) fn try_queue_manual_compaction(
                 app.manual_compaction_id = Some(request_id);
                 app.deferred_manual_compaction = Some(focus);
                 let text = app.tr(MessageId::ContextCompactionQueued).into_owned();
-                show_compaction_progress(app, text, QUEUED_NOTICE_MS);
+                show_compaction_progress(app, text, true);
             } else {
                 let text = app.tr(MessageId::ContextCompactionQueueClosed).into_owned();
                 add_compaction_receipt(app, &text);
@@ -181,6 +178,7 @@ pub(crate) fn flush_deferred_manual_compaction(
     };
     let focus = app.deferred_manual_compaction.clone().unwrap_or_default();
     let Some(request_id) = app.manual_compaction_id.clone() else {
+        app.retire_event_notices(COMPACTION_PROGRESS);
         app.deferred_manual_compaction = None;
         app.manual_compaction_queued = false;
         return;
@@ -236,7 +234,7 @@ pub(crate) fn apply_compaction_started(app: &mut App, id: String, auto: bool) {
     app.shore.compaction_started = true;
     if !auto {
         let text = app.tr(MessageId::ContextManualCompacting).into_owned();
-        show_compaction_progress(app, text, 5_000);
+        show_compaction_progress(app, text, false);
     }
     let trigger = if auto { "auto" } else { "manual" };
     if let Err(error) = super::observer_hooks::execute_pre_compact_observer_hook(
@@ -612,7 +610,7 @@ mod config_update_tests {
                     if !auto {
                         app.manual_compaction_queued = true;
                         app.manual_compaction_id = Some("pass".into());
-                        show_compaction_progress(&mut app, "queued".into(), QUEUED_NOTICE_MS);
+                        show_compaction_progress(&mut app, "queued".into(), true);
                     }
                     apply_compaction_started(&mut app, "pass".into(), auto);
                     assert_eq!(app.history.len(), said, "{case}");
@@ -672,7 +670,7 @@ mod config_update_tests {
             crate::tui::test_support::test_tui_options(dir.path()),
             &codewhale_runtime::config::Config::default(),
         );
-        show_compaction_progress(&mut app, "queued".into(), QUEUED_NOTICE_MS);
+        show_compaction_progress(&mut app, "queued".into(), true);
         app.prune_expired_status_toasts(Instant::now() + Duration::from_secs(600));
         assert!(app.status_toasts.iter().any(|toast| toast.text == "queued"));
         app.manual_compaction_queued = true;

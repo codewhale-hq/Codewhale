@@ -183,13 +183,13 @@ fn every_bundled_provider_and_maker_page_opens_and_goes_back_to_its_row() {
     let mut listed = std::collections::BTreeSet::new();
     picker.model_rows = codewhale_config::catalog::bundled_catalog_offerings()
         .iter()
-        .filter_map(|offering| {
-            let provider = ProviderKind::parse(&offering.provider)?;
+        .filter_map(|entry| {
+            let provider = ProviderKind::parse(&entry.provider)?;
             listed
-                .insert((offering.provider.clone(), offering.wire_model_id.clone()))
+                .insert((entry.provider.clone(), entry.wire_model_id.clone()))
                 .then(|| {
-                    let family = offering.family.as_deref().unwrap_or_default();
-                    offering(provider, &offering.wire_model_id, family, "")
+                    let family = entry.family.as_deref().unwrap_or_default();
+                    offering(provider, &entry.wire_model_id, family, "")
                 })
         })
         .collect();
@@ -220,6 +220,7 @@ fn every_bundled_provider_and_maker_page_opens_and_goes_back_to_its_row() {
             let shown = picker.visible_model_rows();
             assert!(shown.iter().all(|row| row_maker(row) == Some(*maker)));
             assert!(shown.iter().any(|row| row.id == *id));
+            drop(shown);
             key(&mut picker, KeyCode::Esc);
             assert!(!picker.in_page());
             assert_eq!(picker.resolved_model(), *id);

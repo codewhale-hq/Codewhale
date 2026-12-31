@@ -137,7 +137,6 @@ fn missions(
     }
     Ok(runs
         .into_iter()
-        .take(100)
         .map(|run| {
             let (summary, tasks) = crate::fleet_results::task_rows(&state, run, locale);
             Mission {
@@ -335,6 +334,9 @@ impl FleetMissionsView {
             let author = post.author.trim();
             if !author.is_empty() {
                 set.insert(format!("@{author}"));
+            }
+            for target in &post.mentions {
+                set.insert(format!("@{target}"));
             }
             if let Some(channel) = post.channel.as_deref().filter(|c| !c.is_empty()) {
                 set.insert(format!("#{channel}"));

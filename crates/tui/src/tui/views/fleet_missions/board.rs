@@ -52,7 +52,7 @@ impl FleetMissionsView {
     pub(super) fn load_latest(&mut self) {
         if !self.saved.opened {
             self.saved.opened = true;
-            self.request_saved(None);
+            self.request_saved(self.live_board.posts.front().map(PostId::of));
         }
     }
 
@@ -377,6 +377,27 @@ mod tests {
         assert!(view.saved.pending.is_none());
         assert!(screen(&view, 100, 24).contains("body 1 "));
         assert_eq!(view.board_posts().count(), 120);
+    }
+
+    #[tokio::test]
+    async fn saved_history_starts_immediately_before_the_live_window() {
+        let session = format!("board-overlap-{}", uuid::Uuid::new_v4());
+        let mut live = LiveFleetBoardState::default();
+        for seq in 1..=560 {
+            let item = post(seq, seq);
+            fleet_journal::save(&session, &item);
+            live.apply_post(item);
+        }
+        let mut view = view(live).with_saved_board(Some(session));
+        view.load_latest();
+        let page = view.saved.pending.take().unwrap().await.unwrap().unwrap();
+        view.add_saved(page);
+        assert!(view.board_posts().map(|item| item.seq).eq(11..=560));
+        view.load_earlier();
+        let page = view.saved.pending.take().unwrap().await.unwrap().unwrap();
+        view.add_saved(page);
+        assert!(!view.saved.earlier);
+        assert!(view.board_posts().map(|item| item.seq).eq(1..=560));
     }
 
     #[tokio::test]

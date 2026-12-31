@@ -1584,7 +1584,9 @@ fn build_list_lines(
             let over = text.width().saturating_sub(usize::from(width));
             if over > 0 {
                 let over = u16::try_from(over).unwrap_or(u16::MAX);
-                text = row(ROW_TITLE_WIDTH.saturating_sub(over).max(MIN_ROW_TITLE_WIDTH));
+                text = row(ROW_TITLE_WIDTH
+                    .saturating_sub(over)
+                    .max(MIN_ROW_TITLE_WIDTH));
             }
             let clipped = truncate(&text, width);
             let used = clipped.width();

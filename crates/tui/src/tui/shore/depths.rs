@@ -27,7 +27,9 @@ pub(crate) fn saved(app: &App, session: &str) -> Vec<SavedContextDepth> {
 pub(crate) fn restore(app: &mut App, saved: &[SavedContextDepth], message_ends: &[usize]) {
     let readings = placed(saved, &app.api_message_stamps, message_ends);
     app.shore.readings = readings;
-    app.shore.reading_session.clone_from(&app.current_session_id);
+    app.shore
+        .reading_session
+        .clone_from(&app.current_session_id);
 }
 
 fn placed(
@@ -39,17 +41,12 @@ fn placed(
     saved.sort_by_key(|depth| depth.at);
     let mut readings: Vec<Reading> = Vec::new();
     let mut start = 0;
-    for (index, (&stamp, &end)) in stamps.iter().zip(message_ends).enumerate() {
+    for (&stamp, &end) in stamps.iter().zip(message_ends) {
         let first = std::mem::replace(&mut start, end);
         if end == first {
             continue;
         }
-        let next = stamps.get(index + 1).copied();
-        let known = match next {
-            None => saved.len(),
-            Some(next) if next > stamp => saved.partition_point(|depth| depth.at < next),
-            Some(_) => saved.partition_point(|depth| depth.at <= stamp),
-        };
+        let known = saved.partition_point(|depth| depth.at <= stamp);
         let Some(depth) = known.checked_sub(1).map(|at| saved[at]) else {
             continue;
         };
@@ -89,16 +86,25 @@ mod tests {
     }
 
     #[test]
-    fn each_restored_message_gets_the_depth_known_before_the_next_one() {
-        let saved = [depth(12, 100), depth(25, 400), depth(27, 450), depth(45, 900)];
+    fn a_restored_branch_does_not_take_depth_from_a_later_turn() {
+        let saved = [
+            depth(10, 100),
+            depth(20, 400),
+            depth(20, 450),
+            depth(40, 900),
+        ];
         let stamps = [at(10), at(20), at(30), at(40)];
         let readings = placed(&saved, &stamps, &[1, 3, 4, 6]);
         assert_eq!(cells(&readings), [(0, 100), (1, 450), (4, 900)]);
+        assert_eq!(
+            cells(&placed(&saved, &stamps[..2], &[1, 3])),
+            [(0, 100), (1, 450)]
+        );
     }
 
     #[test]
     fn a_message_from_before_the_first_reading_stays_unknown() {
-        let saved = [depth(35, 800)];
+        let saved = [depth(30, 800)];
         let stamps = [at(10), at(20), at(30)];
         let readings = placed(&saved, &stamps, &[1, 2, 3]);
         assert_eq!(cells(&readings), [(2, 800)]);
@@ -107,9 +113,9 @@ mod tests {
 
     #[test]
     fn a_kept_message_after_a_checkpoint_shows_its_own_older_depth() {
-        let saved = [depth(12, 900), depth(55, 200)];
+        let saved = [depth(10, 900), depth(50, 200)];
         let stamps = [at(50), at(10), at(60)];
         let readings = placed(&saved, &stamps, &[1, 2, 3]);
-        assert_eq!(cells(&readings), [(0, 900), (2, 200)]);
+        assert_eq!(cells(&readings), [(0, 200), (1, 900), (2, 200)]);
     }
 }

@@ -5866,6 +5866,7 @@ impl App {
 
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
+            self.settled_compaction = None;
             self.view_stack.remove_owned_evidence_pagers();
             self.mcp_announced_problems.clear();
             self.session_write_receipt = None;

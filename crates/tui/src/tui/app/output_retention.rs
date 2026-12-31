@@ -3,6 +3,15 @@ use crate::tui::history::{HistoryCell, ToolCell};
 use crate::tui::widgets::tool_card::{ToolFamily, tool_family_for_name};
 use codewhale_app_server::exec_agent::summarize_tool_output;
 
+fn brief(output: &str) -> String {
+    let text = summarize_tool_output(output);
+    let first = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    first[..first.floor_char_boundary(first.len().min(384))].to_owned()
+}
+
 fn is_command(name: &str) -> bool {
     matches!(
         tool_family_for_name(name),
@@ -42,27 +51,22 @@ impl App {
         match tool {
             ToolCell::Exec(exec) if exec.waiting.is_none() => {
                 if let Some(output) = exec.output.take().or(exec.live_output.take()) {
-                    exec.output_summary
-                        .get_or_insert_with(|| summarize_tool_output(&output));
+                    exec.output_summary.get_or_insert_with(|| brief(&output));
                 }
             }
-            ToolCell::Generic(cell) if is_command(&cell.name) => {
-                cell.output = None;
-                cell.output_summary = None;
-            }
-            ToolCell::Generic(cell) if is_lookup(&cell.name) => {
+            ToolCell::Generic(cell) if is_command(&cell.name) || is_lookup(&cell.name) => {
                 if let Some(output) = cell.output.take() {
-                    cell.output_summary = Some(summarize_tool_output(&output));
+                    cell.output_summary = Some(brief(&output));
                 }
             }
             ToolCell::Mcp(cell) if !cell.is_image => {
                 if let Some(content) = cell.content.take() {
-                    cell.content = Some(summarize_tool_output(&content));
+                    cell.content = Some(brief(&content));
                 }
             }
             ToolCell::WebSearch(cell) => {
                 if let Some(summary) = cell.summary.take() {
-                    cell.summary = Some(summarize_tool_output(&summary));
+                    cell.summary = Some(brief(&summary));
                 }
             }
             _ => return,
@@ -138,9 +142,11 @@ mod tests {
         ];
         let split = released.len();
         app.extend_history(released.into_iter().chain(stays));
-        app.extend_history((0..App::COMMAND_OUTPUT_WINDOW).map(|index| HistoryCell::User {
-            content: format!("prompt {index}"),
-        }));
+        app.extend_history(
+            (0..App::COMMAND_OUTPUT_WINDOW).map(|index| HistoryCell::User {
+                content: format!("prompt {index}"),
+            }),
+        );
         for index in 0..split {
             assert!(kept(&app, index) < 400, "{index}: {}", kept(&app, index));
         }

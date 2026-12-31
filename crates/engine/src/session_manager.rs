@@ -2004,6 +2004,12 @@ pub const MAX_SAVED_TURN_OUTCOMES: usize = 64;
 /// Longest error text one saved outcome keeps, in `char`s.
 const MAX_SAVED_TURN_OUTCOME_ERROR_CHARS: usize = 4_000;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedContextDepth {
+    pub at: DateTime<Utc>,
+    pub permille: u16,
+}
+
 /// A turn that ended `Failed`, as the person saw it end.
 ///
 /// The transcript only holds messages, so before this record a failed turn
@@ -2011,12 +2017,6 @@ const MAX_SAVED_TURN_OUTCOME_ERROR_CHARS: usize = 4_000;
 /// export, and the app had no way to say why the turn stopped. The error is
 /// the text the live transcript showed, passed through the shared secret
 /// redactor before it is stored.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SavedContextDepth {
-    pub at: DateTime<Utc>,
-    pub permille: u16,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedTurnOutcome {
     pub status: crate::core::events::TurnOutcomeStatus,

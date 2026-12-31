@@ -451,15 +451,17 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         let restore_locale = app.ui_locale;
         let mut message_ends = Vec::with_capacity(session.messages.len());
         for message in &session.messages {
-            app.extend_history(crate::tui::history::history_cells_from_message_in_workspace(
-                message,
-                &session.messages,
-                &restore_workspace,
-                restore_locale,
-            ));
+            app.extend_history(
+                crate::tui::history::history_cells_from_message_in_workspace(
+                    message,
+                    &session.messages,
+                    &restore_workspace,
+                    restore_locale,
+                ),
+            );
             message_ends.push(app.history.len());
         }
-        crate::tui::shore::depths::restore(app, &session.context_depths, &message_ends);
+        crate::tui::shore::depths::restore(&mut app, &session.context_depths, &message_ends);
         app.scroll_to_bottom();
         Ok(SessionBranchOutcome {
             leaf_display,

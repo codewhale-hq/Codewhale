@@ -316,12 +316,18 @@ fn retained_output_bytes(app: &App) -> usize {
         .history
         .iter()
         .map(|cell| match cell {
-            HistoryCell::Tool(ToolCell::Exec(cell)) => [&cell.output, &cell.live_output]
+            HistoryCell::Tool(ToolCell::Exec(cell)) => {
+                [&cell.output, &cell.live_output, &cell.output_summary]
+                    .into_iter()
+                    .flatten()
+                    .map(String::len)
+                    .sum()
+            }
+            HistoryCell::Tool(ToolCell::Generic(cell)) => [&cell.output, &cell.output_summary]
                 .into_iter()
                 .flatten()
                 .map(String::len)
                 .sum(),
-            HistoryCell::Tool(ToolCell::Generic(cell)) => cell.output.as_ref().map_or(0, String::len),
             HistoryCell::Tool(ToolCell::Mcp(cell)) => cell.content.as_ref().map_or(0, String::len),
             _ => 0,
         })
@@ -338,14 +344,13 @@ fn retained_output_bytes(app: &App) -> usize {
 fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
     use crate::tui::app::ToolDetailRecord;
     use crate::tui::history::{McpToolCell, NoticeKind};
-    use crate::tui::ui::compaction_flow::{apply_compaction_completed, apply_compaction_started};
+    use crate::tui::ui::{apply_compaction_completed, apply_compaction_started};
 
     const OUTPUT: usize = 16 * 1024;
     const TURNS: usize = 200;
     let mut app = test_app();
     app.current_session_id = Some("long-session".into());
     let output = |kind: &str| format!("{kind} line\n").repeat(OUTPUT / (kind.len() + 6));
-    let mut recorded = 0;
     for turn in 0..TURNS {
         app.add_message(HistoryCell::User {
             content: format!("Prompt {turn} asks for exactly this"),
@@ -390,10 +395,10 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
             content: format!("Reply {turn} in full"),
             streaming: false,
         });
-        recorded += 5 * OUTPUT;
+        crate::tui::tool_routing::release_oldest_tool_detail_outputs(&mut app);
     }
     let before = retained_output_bytes(&app);
-    assert!(before > recorded, "{before} of {recorded}");
+    assert!(before > 8 * 1024 * 1024, "{before}");
 
     apply_compaction_started(&mut app, "room".into(), true);
     apply_compaction_completed(
@@ -428,6 +433,13 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         })
         .collect();
     assert_eq!(said.len(), TURNS * 2 + 5_002);
+    for turn in 0..TURNS {
+        assert_eq!(
+            said[turn * 2],
+            format!("Prompt {turn} asks for exactly this")
+        );
+        assert_eq!(said[turn * 2 + 1], format!("Reply {turn} in full"));
+    }
     let made_room = app.history.iter().filter(
         |cell| matches!(cell, HistoryCell::Notice(notice) if notice.kind == NoticeKind::MadeRoom),
     );
@@ -440,6 +452,11 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         buffer_text(&buf, area)
     };
     assert!(render(&mut app, 80, 24).contains("Last reply"));
+    println!(
+        "retained transcript rows at 80x24: {}",
+        app.viewport.last_transcript_total
+    );
+    assert!(app.viewport.last_transcript_total > 5_000);
     app.scroll_up(app.viewport.last_transcript_total);
     let start = render(&mut app, 80, 24);
     assert!(start.contains("Prompt 0 asks for exactly this"), "{start}");

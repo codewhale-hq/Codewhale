@@ -495,7 +495,7 @@ fn evicted_scrollback_does_not_borrow_a_later_depth() {
         .expect("first message line");
     for cell in 0..=MAX_WATER_READINGS {
         let depth = if cell % 2 == 0 { 0.25 } else { 0.75 };
-        app.shore.remember_context(cell, depth);
+        app.shore.remember_context(cell, depth, chrono::Utc::now());
     }
     assert_eq!(app.shore.readings.len(), MAX_WATER_READINGS);
     assert_eq!(app.shore.readings[0].cell, 1);
@@ -564,4 +564,44 @@ fn the_first_screen_settles_when_nobody_types() {
     assert!(launch_light_drifts(&app, false, Duration::ZERO));
     assert!(!launch_light_drifts(&app, true, Duration::ZERO));
     assert!(!launch_light_drifts(&app, false, grace));
+}
+
+#[test]
+fn journal_depths_survive_saving_and_resuming_a_conversation() {
+    use crate::tui::ui::{apply_loaded_session, build_session_snapshot};
+    use codewhale_engine::session_manager::SessionManager;
+    use codewhale_models::{ContentBlock, Message, Role};
+    use codewhale_runtime::config::Config;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
+    let mut live = app();
+    for (index, (role, text, depth)) in [
+        (Role::User, "the question", 0.1),
+        (Role::Assistant, "the answer", 0.8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        live.push_api_message(Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.to_owned(),
+                cache_control: None,
+            }],
+        });
+        let at = chrono::DateTime::from_timestamp(1_700_000_000 + index as i64, 0).unwrap();
+        live.api_message_stamps[index] = at;
+        live.shore.remember_context(index, depth, at);
+    }
+    let snapshot = build_session_snapshot(&mut live, &manager).unwrap();
+    manager.save_session(&snapshot).unwrap();
+    let loaded = manager.load_session(&snapshot.metadata.id).unwrap();
+    assert_eq!(loaded.context_depths, snapshot.context_depths);
+    let mut resumed = app();
+    apply_loaded_session(&mut resumed, &mut Config::default(), &loaded).unwrap();
+    assert_eq!(resumed.shore.readings.len(), 2);
+    assert_eq!(resumed.shore.readings[0].depth, 0.1);
+    assert_eq!(resumed.shore.readings[1].depth, 0.8);
+    assert!(depths::saved(&resumed, "unrelated").is_empty());
 }
