@@ -222,7 +222,13 @@ fn selected_route_rejects_rebound_provider_after_restart_without_changing_queue(
     let _catalog = crate::provider_lake::lock_live_snapshot();
     let tmp = TempDir::new()?;
     let root = tmp.path();
-    let manager = test_manager(root)?.with_route_config(config_with_inventory());
+    let config = config_with_inventory();
+    let identity = config
+        .resolve_provider_pin_identity("secondary")
+        .map_err(anyhow::Error::msg)?;
+    let (expected, _) = crate::provider_catalog_live::inventory_scope(&config, &identity)
+        .map_err(anyhow::Error::msg)?;
+    let manager = test_manager(root)?.with_route_config(config);
     add_fleet_model(root, "secondary", "same-model", &[])?;
     let key = worker_runtime::selected_route::BINDING_KEY;
     let mut forged = document("secondary", "same-model");
@@ -234,7 +240,7 @@ fn selected_route_rejects_rebound_provider_after_restart_without_changing_queue(
     let queued = manager.create_queued_run(document("secondary", "same-model"), 1)?;
     let original =
         manager.rebuild_state()?.runs[&queued.run_id.0].task_specs[0].metadata[key].clone();
-    assert_eq!(original.as_str().unwrap().len(), 64);
+    assert_eq!(original.as_str(), Some(expected.as_str()));
     drop(manager);
 
     let changed = config_with_inventory_at("http://127.0.0.1:18092/v1");
