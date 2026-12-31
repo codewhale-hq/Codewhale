@@ -10,51 +10,55 @@ pub fn estimate_tokens_for_message(message: &Message, include_thinking: bool) ->
     message
         .content
         .iter()
-        .map(|c| match c {
-            ContentBlock::Text { text, .. } => estimate_message_text_tokens(text),
-            // Replay-capable routes retain reasoning even on text-only
-            // assistant messages and across later user turns.
-            ContentBlock::Thinking { thinking, .. } if include_thinking => {
-                estimate_message_text_tokens(thinking)
-            }
-            ContentBlock::Thinking { .. } => 0,
-            ContentBlock::ToolUse { input, .. } => estimate_json_tokens(input).unwrap_or(100),
-            ContentBlock::ToolResult {
-                content,
-                content_blocks,
-                ..
-            } => estimate_tool_result_tokens(content, content_blocks.as_deref()),
-            // An inline image is real input the model pays for; estimating it
-            // at 0 undercounts the budget and risks overflow in image-heavy
-            // sessions. Use a conservative flat per-image estimate (vision
-            // tiles are typically ~1k tokens); erring high compacts slightly
-            // early rather than overflowing.
-            ContentBlock::ImageUrl { .. } => IMAGE_TOKEN_ESTIMATE,
-            ContentBlock::ServerToolUse { input, .. } => {
-                estimate_json_tokens(input).unwrap_or_default()
-            }
-            ContentBlock::ToolSearchToolResult { content, .. }
-            | ContentBlock::CodeExecutionToolResult { content, .. }
-            | ContentBlock::WebSearchToolResult { content, .. }
-            | ContentBlock::WebFetchToolResult { content, .. } => {
-                estimate_json_tokens(content).unwrap_or_default()
-            }
-            ContentBlock::WebSearchCall {
-                sources,
-                page,
-                action,
-                ..
-            } => {
-                sources.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
-                    + page.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
-                    + action.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
-            }
-            ContentBlock::ServerToolCalls { steps } => {
-                steps.iter().filter_map(estimate_json_tokens).sum()
-            }
-            ContentBlock::File { file_id } => estimate_message_text_tokens(file_id),
-        })
-        .sum::<usize>()
+        .map(|c| estimate_block_tokens(c, include_thinking))
+        .sum()
+}
+
+fn estimate_block_tokens(c: &ContentBlock, include_thinking: bool) -> usize {
+    match c {
+        ContentBlock::Text { text, .. } => estimate_message_text_tokens(text),
+        // Replay-capable routes retain reasoning even on text-only
+        // assistant messages and across later user turns.
+        ContentBlock::Thinking { thinking, .. } if include_thinking => {
+            estimate_message_text_tokens(thinking)
+        }
+        ContentBlock::Thinking { .. } => 0,
+        ContentBlock::ToolUse { input, .. } => estimate_json_tokens(input).unwrap_or(100),
+        ContentBlock::ToolResult {
+            content,
+            content_blocks,
+            ..
+        } => estimate_tool_result_tokens(content, content_blocks.as_deref()),
+        // An inline image is real input the model pays for; estimating it
+        // at 0 undercounts the budget and risks overflow in image-heavy
+        // sessions. Use a conservative flat per-image estimate (vision
+        // tiles are typically ~1k tokens); erring high compacts slightly
+        // early rather than overflowing.
+        ContentBlock::ImageUrl { .. } => IMAGE_TOKEN_ESTIMATE,
+        ContentBlock::ServerToolUse { input, .. } => {
+            estimate_json_tokens(input).unwrap_or_default()
+        }
+        ContentBlock::ToolSearchToolResult { content, .. }
+        | ContentBlock::CodeExecutionToolResult { content, .. }
+        | ContentBlock::WebSearchToolResult { content, .. }
+        | ContentBlock::WebFetchToolResult { content, .. } => {
+            estimate_json_tokens(content).unwrap_or_default()
+        }
+        ContentBlock::WebSearchCall {
+            sources,
+            page,
+            action,
+            ..
+        } => {
+            sources.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
+                + page.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
+                + action.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
+        }
+        ContentBlock::ServerToolCalls { steps } => {
+            steps.iter().filter_map(estimate_json_tokens).sum()
+        }
+        ContentBlock::File { file_id } => estimate_message_text_tokens(file_id),
+    }
 }
 
 pub fn estimate_tool_result_tokens(content: &str, blocks: Option<&[serde_json::Value]>) -> usize {
@@ -202,6 +206,58 @@ pub fn estimate_input_tokens_for_pressure(
         .saturating_add(framing_overhead)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RequestTokenEstimate {
+    pub system: usize,
+    pub tool_schemas: usize,
+    pub history: usize,
+    pub tool_results: usize,
+    pub reasoning: usize,
+    pub framing: usize,
+}
+
+impl RequestTokenEstimate {
+    pub fn total(self) -> usize {
+        self.system
+            .saturating_add(self.tool_schemas)
+            .saturating_add(self.history)
+            .saturating_add(self.tool_results)
+            .saturating_add(self.reasoning)
+            .saturating_add(self.framing)
+    }
+}
+
+#[must_use]
+pub fn estimate_request_components(
+    messages: &[impl AsRef<Message>],
+    system: Option<&SystemPrompt>,
+    tools: Option<&[Tool]>,
+) -> RequestTokenEstimate {
+    let mut estimate = RequestTokenEstimate {
+        system: estimate_system_tokens_conservative(system),
+        tool_schemas: with_tool_tokens(0, tools),
+        history: 0,
+        tool_results: 0,
+        reasoning: 0,
+        framing: messages.len().saturating_mul(12).saturating_add(48),
+    };
+    for message in messages {
+        for block in &message.as_ref().content {
+            let bucket = match block {
+                ContentBlock::Thinking { .. } => &mut estimate.reasoning,
+                ContentBlock::ToolResult { .. }
+                | ContentBlock::ToolSearchToolResult { .. }
+                | ContentBlock::CodeExecutionToolResult { .. }
+                | ContentBlock::WebSearchToolResult { .. }
+                | ContentBlock::WebFetchToolResult { .. } => &mut estimate.tool_results,
+                _ => &mut estimate.history,
+            };
+            *bucket = bucket.saturating_add(estimate_block_tokens(block, true));
+        }
+    }
+    estimate
+}
+
 #[must_use]
 pub fn estimate_request_input_tokens(
     messages: &[impl AsRef<Message>],
@@ -222,4 +278,40 @@ pub fn calibrate_token_estimate(estimate: usize, ratio: (usize, usize)) -> usize
     }
     usize::try_from((estimate as u128 * reported as u128).div_ceil(estimated as u128))
         .unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_components_partition_request_without_changing_route_budget() {
+        let messages: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"role":"assistant", "content":[
+                {"type":"text","text":"abcd"},
+                {"type":"thinking","thinking":"abcdef"},
+                {"type":"tool_use","id":"call","name":"read","input":{}}
+            ]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"call","content":"read results"}
+            ]}
+        ]))
+        .expect("request messages");
+        let system = SystemPrompt::Text("abcde".into());
+        let estimate = estimate_request_components(&messages, Some(&system), Some(&[]));
+        assert_eq!(estimate.system, 2);
+        assert_eq!(estimate.history, 2);
+        assert_eq!(estimate.tool_results, 3);
+        assert_eq!(estimate.reasoning, 2);
+        assert_eq!(estimate.tool_schemas, 1);
+        assert_eq!(estimate.framing, 72);
+        assert_eq!(
+            estimate.total(),
+            estimate_request_input_tokens(&messages, Some(&system), Some(&[]))
+        );
+        assert_eq!(
+            estimate_request_components(&messages, None, None).tool_schemas,
+            0
+        );
+    }
 }

@@ -699,13 +699,13 @@ impl Engine {
                 codewhale_models::image_window::cap_request_images(&mut request.messages, cap);
             self.note_request_image_window(image_provider, window).await;
         }
-        let request_input = crate::compaction::estimate_request_input_tokens(
+        let components = codewhale_core::token_estimate::estimate_request_components(
             &request.messages,
             request.system.as_ref(),
             request.tools.as_deref(),
         );
         let request_input = turn
-            .calibrated_input_tokens(request_input)
+            .calibrated_input_tokens(components.total())
             .max(estimated_input);
         let input_ceiling = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
@@ -771,7 +771,8 @@ impl Engine {
                 turn.step,
                 request.tools.as_deref(),
                 inspection_surface,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(tool_request_snapshot.clone());
         turn.stop_diagnostics.route_context_window_tokens = self
             .active_route_limits
@@ -983,14 +984,13 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
-        let rendered_round = u64::try_from(turn.calibrated_input_tokens(
-            crate::compaction::estimate_request_input_tokens(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                None,
-            ),
-        ))
-        .unwrap_or(u64::MAX);
+        let components = codewhale_core::token_estimate::estimate_request_components(
+            &self.session.messages,
+            self.session.system_prompt.as_ref(),
+            None,
+        );
+        let rendered_round =
+            u64::try_from(turn.calibrated_input_tokens(components.total())).unwrap_or(u64::MAX);
         let estimated = turn
             .live_input_tokens_for_compaction(
                 &self.session.messages,
@@ -1057,7 +1057,8 @@ impl Engine {
                 turn.step,
                 None,
                 inspection_surface,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(snapshot.clone());
         turn.stop_diagnostics.last_prepared_output_limit_tokens = Some(request.max_tokens);
         self.session.last_request_tools.clone_from(&request.tools);
