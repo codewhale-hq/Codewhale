@@ -1180,7 +1180,10 @@ fn holds_only_artifacts(dir: &Path) -> bool {
         return false;
     };
     let mut any = false;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
         any = true;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -1200,10 +1203,8 @@ fn newest_mtime(path: &Path) -> Option<SystemTime> {
     let metadata = fs::symlink_metadata(path).ok()?;
     let mut newest = metadata.modified().ok()?;
     if metadata.is_dir() {
-        for entry in fs::read_dir(path).ok()?.flatten() {
-            if let Some(child) = newest_mtime(&entry.path()) {
-                newest = newest.max(child);
-            }
+        for entry in fs::read_dir(path).ok()? {
+            newest = newest.max(newest_mtime(&entry.ok()?.path())?);
         }
     }
     Some(newest)
