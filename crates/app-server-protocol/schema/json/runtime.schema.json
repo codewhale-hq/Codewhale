@@ -448,6 +448,10 @@
           "type": "boolean",
           "default": false
         },
+        "fleet_selected_models": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_fleet_members": {
           "type": "boolean",
           "default": false
@@ -610,6 +614,7 @@
         "fleet_worker_provider_pins",
         "fleet_mission_board",
         "fleet_worker_model_pool",
+        "fleet_selected_models",
         "thread_fleet_members",
         "thread_fleet_member_durable_operations_v1",
         "fleet_run_start",

@@ -135,6 +135,7 @@ pub use self::external_agents::{
 };
 mod desktop_connectors;
 mod fleet;
+mod fleet_models;
 mod git;
 mod jobs;
 pub mod listener;
@@ -3172,6 +3173,12 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
             "/v1/agent-runs/{run_id}/followup",
             post(follow_up_agent_run),
         )
+        .route(
+            "/v1/fleet/selected/models",
+            get(fleet_models::read)
+                .put(fleet_models::update)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/v1/fleet/profiles", get(list_fleet_profiles))
         .route(
             "/v1/fleet/profiles/{id}/document",
@@ -3821,7 +3828,7 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/providers/{id}/models", get(list_provider_models))
         .route(
             "/v1/providers/{id}/worker-model-pool",
-            get(read_worker_model_pool).put(update_worker_model_pool),
+            get(fleet_models::read_worker_model_pool).put(fleet_models::update_worker_model_pool),
         )
         .route(
             "/v1/providers/{id}/models/refresh",
@@ -13239,66 +13246,6 @@ fn provider_models_identity(
         .verify_provider_identity(&identity)
         .map_err(ApiError::bad_request)?;
     Ok(identity)
-}
-
-async fn read_worker_model_pool(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-) -> Result<Json<Option<codewhale_engine::worker_model_pool::WorkerPoolView>>, ApiError> {
-    let config = state.config.read().clone();
-    #[cfg(any(test, feature = "test-support"))]
-    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let identity = config
-            .resolve_provider_pin_identity(&id)
-            .map_err(ApiError::bad_request)?;
-        codewhale_engine::worker_model_pool::read(&config, &identity)
-            .map(Json)
-            .map_err(|error| ApiError::internal(error.to_string()))
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
-}
-
-async fn update_worker_model_pool(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-    Json(request): Json<codewhale_engine::worker_model_pool::SetWorkerPool>,
-) -> Result<Json<codewhale_engine::worker_model_pool::WorkerPoolView>, ApiError> {
-    let _switch = state.provider_switches.lock().await;
-    let config = state.config.read().clone();
-    let health = state.runtime_threads.provider_readiness_snapshot();
-    #[cfg(any(test, feature = "test-support"))]
-    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let identity = config
-            .resolve_provider_pin_identity(&id)
-            .map_err(ApiError::bad_request)?;
-        codewhale_engine::worker_model_pool::update(&config, &identity, request, &health)
-            .map(Json)
-            .map_err(|error| {
-                use codewhale_engine::worker_model_pool::WorkerPoolConflict;
-                let response = ApiError::conflict(error.to_string());
-                match error.downcast_ref::<WorkerPoolConflict>() {
-                    Some(WorkerPoolConflict::Revision) => {
-                        response.with_code("worker_pool_revision_conflict")
-                    }
-                    Some(WorkerPoolConflict::Binding) => {
-                        response.with_code("provider_binding_changed")
-                    }
-                    Some(WorkerPoolConflict::Inventory) => {
-                        response.with_code("provider_inventory_changed")
-                    }
-                    None => response,
-                }
-            })
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
 }
 
 async fn list_provider_models(

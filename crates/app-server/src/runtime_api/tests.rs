@@ -5,8 +5,7 @@ use codewhale_engine::core::ops::{Op, TurnSpec};
 use codewhale_engine::runtime_threads::RuntimeEventRecord;
 use codewhale_engine::runtime_threads::manager::install_mock_engine;
 use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
-use codewhale_models::Role;
-use codewhale_models::Usage;
+use codewhale_models::{Role, Usage};
 use futures_util::StreamExt;
 use std::fs;
 use std::path::Path;
@@ -28,6 +27,7 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_mail;
+mod fleet_selected_models;
 mod fleet_stream;
 mod fleet_worker_expectation;
 mod goal_token_budget;

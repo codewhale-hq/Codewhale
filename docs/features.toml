@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow live mentions, page through saved mail, match review replies to their requests and save model routes."
+summary = "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"

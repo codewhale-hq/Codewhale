@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3096ea40f0f67242a387b6ac7cf640400ebbc9a3d7bf93336492a9332ebdccf5"
+    "sha256": "b7e260894e7be53cc500725d46920d6eabac0a929a60cd0e20683d1f963a646c"
   },
   "features": [
     {
@@ -608,7 +608,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow live mentions, page through saved mail, match review replies to their requests and save model routes.",
+      "summary": "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
