@@ -523,10 +523,8 @@ fn document_id(path: &Path) -> Option<String> {
     codewhale_runtime::artifacts::is_valid_session_id(id).then(|| id.to_string())
 }
 
-/// Keep only the names that could matter to this pass. Each bounded document
-/// is dropped before the next one is read, even for legacy non-UUID names.
-/// A store-only lookup (None) needs just metadata. A full repair still checks
-/// every file for read and size errors even if there are no artifact candidates.
+/// Store bindings and ids of every readable document and checkpoint. With
+/// artifact candidates, also check each bounded document for references to them.
 fn collect_document_references(
     sessions_dir: &Path,
     artifacts: Option<&[(String, PathBuf)]>,
@@ -536,8 +534,6 @@ fn collect_document_references(
     let mentions = if candidates.is_empty() {
         None
     } else {
-        // Match overlapping names, including the original and lowercase
-        // spellings of legacy ids. UUID references accept mixed case.
         let patterns = candidates.iter().map(|(id, _)| {
             let literal = regex::escape(id);
             if id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() {
@@ -552,8 +548,11 @@ fn collect_document_references(
         {
             Ok(set) => Some(set),
             Err(error) => {
-                references.failed(sessions_dir, error);
-                return references;
+                tracing::warn!(%error, "skipping artifact cleanup because the reference matcher could not be built");
+                references
+                    .mentioned
+                    .extend(candidates.iter().map(|(id, _)| id.clone()));
+                None
             }
         }
     };
@@ -668,7 +667,9 @@ impl Run<'_> {
             }
             self.repair_store(store, &references);
         }
-        self.repair_artifact_dirs(&references, artifacts);
+        if self.summary.sessions_recovered == 0 {
+            self.repair_artifact_dirs(&references, artifacts);
+        }
         if let Some(dir) = &self.set_aside.run_dir {
             self.summary.set_aside_path = Some(dir.clone());
         }
@@ -1048,8 +1049,6 @@ impl Run<'_> {
         Ok(session)
     }
 
-    /// Snapshot possible R6 targets before reading references. A directory
-    /// that first becomes eligible during repair waits for the next pass.
     fn artifact_candidates(&self) -> Vec<(String, PathBuf)> {
         let Ok(entries) = fs::read_dir(&self.sessions_dir) else {
             return Vec::new();
