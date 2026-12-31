@@ -49,13 +49,18 @@ pub(crate) fn bind_queue(tasks: &mut [FleetTaskSpec], config: Option<&Config>) -
         let identity = config
             .resolve_provider_pin_identity(provider)
             .map_err(anyhow::Error::msg)?;
+        let validate = || -> Result<()> {
+            let (current, _) = crate::provider_catalog_live::inventory_scope(config, &identity)
+                .map_err(anyhow::Error::msg)?;
+            ensure!(
+                binding["preview"].as_str() == Some(current.as_str()),
+                "Fleet provider binding changed before queueing"
+            );
+            Ok(())
+        };
+        validate()?;
         let durable = crate::worker_model_pool::queued_connection(config, &identity, true)?;
-        let (current, _) = crate::provider_catalog_live::inventory_scope(config, &identity)
-            .map_err(anyhow::Error::msg)?;
-        ensure!(
-            binding["preview"].as_str() == Some(&current),
-            "Fleet provider binding changed before queueing"
-        );
+        validate()?;
         *binding = durable.into();
     }
     Ok(())
@@ -153,6 +158,11 @@ pub(crate) fn check(
         "Fleet task {}: {provider}/{model} lacks current chat or readiness evidence ({}). Check the connection and refresh the model inventory.",
         task.id,
         row.readiness.label()
+    );
+    ensure!(
+        crate::worker_model_pool::can_bind_queue(config, &identity),
+        "Fleet task {}: cannot verify {provider} across restarts. Choose a provider with a verifiable account or API key.",
+        task.id
     );
     Ok(Some(route))
 }

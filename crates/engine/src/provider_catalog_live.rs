@@ -88,6 +88,13 @@ pub fn inventory_scope(
     config: &Config,
     identity: &codewhale_runtime::config::ProviderIdentity,
 ) -> Result<(String, u64), String> {
+    connection_scope(config, identity).map(|(binding, generation, _)| (binding, generation))
+}
+
+pub(crate) fn connection_scope(
+    config: &Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+) -> Result<(String, u64, bool), String> {
     config.verify_provider_identity(identity)?;
     ensure_cache_loaded().map_err(|error| error.to_string())?;
     let observation = crate::provider_readiness::inventory_observation_for_route(config, identity);
@@ -174,7 +181,13 @@ pub fn inventory_scope(
         fence.durable_catalog = durable_catalog;
         fence.generation = fence.generation.saturating_add(1);
     }
-    Ok((fence.binding.clone(), fence.generation))
+    let account_bound = fence.account.is_some()
+        && global_headers.is_empty()
+        && provider_headers.is_empty()
+        && config
+            .provider_config_for(identity)
+            .is_none_or(|provider| provider.path_suffix.is_none());
+    Ok((fence.binding.clone(), fence.generation, account_bound))
 }
 
 pub(crate) fn current_catalog_binding(

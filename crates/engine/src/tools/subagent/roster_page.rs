@@ -54,8 +54,10 @@ fn apply_inventory(
         if image != CapabilityState::Unknown {
             route["image_input"] = json!(image);
         }
-        entry["inventory_eligible"] =
-            json!(crate::worker_model_pool::eligible(row, inventory, false));
+        entry["inventory_eligible"] = json!(
+            crate::worker_model_pool::eligible(row, inventory, false)
+                && crate::worker_model_pool::can_bind_queue(config, &identity)
+        );
     }
 }
 
