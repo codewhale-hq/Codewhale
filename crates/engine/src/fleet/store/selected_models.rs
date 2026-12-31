@@ -136,113 +136,124 @@ pub fn update(
 ) -> Result<View> {
     let selected = resolve_selected_fleet(workspace)?.ok_or(ChangeError::NoSelection)?;
     let (root, _) = ensure_fleets_dir(selected.scope, workspace)?;
-    let apply = || -> Result<View> {
-        with_fleet_write_lock(&root, &selected.path, || {
-            let Snapshot {
-                selected: current,
-                mut fleet,
-                view,
-            } = snapshot(workspace)?.ok_or(ChangeError::Revision)?;
-            let (expected, provider, model, add) = match change {
-                Change::Add {
-                    expected_revision,
-                    provider,
-                    model,
-                    selection,
-                } => (expected_revision, provider, model, Some(selection)),
-                Change::Remove {
-                    expected_revision,
-                    provider,
-                    model,
-                } => (expected_revision, provider, model, None),
-            };
-            ensure!(
-                current == selected && view.revision == expected,
-                ChangeError::Revision
-            );
-            for field in [&provider, &model] {
-                ensure!(
-                    !field.is_empty()
-                        && field.trim() == field
-                        && field.chars().count() <= MAX_ROUTE_FIELD_CHARS
-                        && !field.chars().any(char::is_control),
-                    ChangeError::Invalid
-                );
-            }
-            let existing = view.models.iter().find(|row| {
-                super::provider_ids_match(&row.provider, &provider) && row.model == model
-            });
-            if let Some(selection) = add {
-                let identity = config
-                    .resolve_provider_pin_identity(&provider)
-                    .map_err(|_| ChangeError::Binding)?;
-                ensure!(
-                    super::provider_ids_match(identity.key.as_str(), &provider),
-                    ChangeError::Binding
-                );
-                ensure!(
-                    codewhale_runtime::catalog_cache::valid_catalog_model_id(&model),
-                    ChangeError::Invalid
-                );
-                let inventory = exact_route_inventory(config, &identity, health, &[])
-                    .map_err(|_| ChangeError::Inventory)?;
-                ensure!(
-                    inventory.binding_id == selection.binding_id,
-                    ChangeError::Binding
-                );
-                ensure!(
-                    inventory.models.iter().any(|row| row.selection == selection
-                        && row.model == model
-                        && crate::worker_model_pool::eligible(row, &inventory, false))
-                        && inventory.is_current(config, &identity),
-                    ChangeError::Inventory
-                );
-                if existing.is_some() {
-                    return Ok(view);
-                }
-                let mut base = slugify(&model);
-                base.truncate(28);
-                let id = unique_member_id(&fleet, &base, &base);
-                fleet.members.push(FleetMember {
-                    id,
-                    display_name: None,
-                    shortlist: true,
-                    role: String::new(),
-                    model: Some(model),
-                    provider: Some(provider),
-                    reasoning: None,
-                    instructions: None,
-                    requires: Vec::new(),
-                });
-            } else {
-                ensure!(
-                    existing.ok_or(ChangeError::Invalid)?.removable,
-                    ChangeError::Protected
-                );
-                fleet
-                    .members
-                    .retain(|member| !member.shortlist || !member_pins(member, &provider, &model));
-            }
-            ensure!(
-                snapshot(workspace)?.is_some_and(|latest| latest.view.revision == expected),
-                ChangeError::Revision
-            );
-            save_fleet_body(&fleet, selected.scope, &root, &selected.path)?;
-            let saved = snapshot(workspace)?.ok_or(ChangeError::Revision)?;
-            ensure!(saved.selected == selected, ChangeError::Revision);
-            Ok(saved.view)
-        })
-    };
     let folder = workspace_fleets_dir(workspace);
-    if selected.scope == FleetScope::Personal
+    let folder_override = selected.scope == FleetScope::Personal
         && workspace_fleet_files_allowed(workspace)
-        && folder.is_dir()
-        && folder.canonicalize()? != root.canonicalize()?
-    {
+        && read_selection_result(&folder)?.is_some();
+    let apply = || -> Result<View> {
+        if selected.scope == FleetScope::Personal {
+            ensure!(
+                folder_override
+                    == (workspace_fleet_files_allowed(workspace)
+                        && read_selection_result(&folder)?.is_some()),
+                ChangeError::Revision
+            );
+        }
+        let Snapshot {
+            selected: current,
+            mut fleet,
+            view,
+        } = snapshot(workspace)?.ok_or(ChangeError::Revision)?;
+        let (expected, provider, model, add) = match change {
+            Change::Add {
+                expected_revision,
+                provider,
+                model,
+                selection,
+            } => (expected_revision, provider, model, Some(selection)),
+            Change::Remove {
+                expected_revision,
+                provider,
+                model,
+            } => (expected_revision, provider, model, None),
+        };
+        ensure!(
+            current == selected && view.revision == expected,
+            ChangeError::Revision
+        );
+        for field in [&provider, &model] {
+            ensure!(
+                !field.is_empty()
+                    && field.trim() == field
+                    && field.chars().count() <= MAX_ROUTE_FIELD_CHARS
+                    && !field.chars().any(char::is_control),
+                ChangeError::Invalid
+            );
+        }
+        let existing = view
+            .models
+            .iter()
+            .find(|row| super::provider_ids_match(&row.provider, &provider) && row.model == model);
+        if let Some(selection) = add {
+            let identity = config
+                .resolve_provider_pin_identity(&provider)
+                .map_err(|_| ChangeError::Binding)?;
+            ensure!(
+                super::provider_ids_match(identity.key.as_str(), &provider),
+                ChangeError::Binding
+            );
+            ensure!(
+                codewhale_runtime::catalog_cache::valid_catalog_model_id(&model),
+                ChangeError::Invalid
+            );
+            let inventory = exact_route_inventory(config, &identity, health, &[])
+                .map_err(|_| ChangeError::Inventory)?;
+            ensure!(
+                inventory.binding_id == selection.binding_id,
+                ChangeError::Binding
+            );
+            ensure!(
+                inventory.models.iter().any(|row| row.selection == selection
+                    && row.model == model
+                    && crate::worker_model_pool::eligible(row, &inventory, false))
+                    && inventory.is_current(config, &identity),
+                ChangeError::Inventory
+            );
+            if existing.is_some() {
+                return Ok(view);
+            }
+            let mut base = slugify(&model);
+            base.truncate(28);
+            let id = unique_member_id(&fleet, &base, &base);
+            fleet.members.push(FleetMember {
+                id,
+                display_name: None,
+                shortlist: true,
+                role: String::new(),
+                model: Some(model),
+                provider: Some(provider),
+                reasoning: None,
+                instructions: None,
+                requires: Vec::new(),
+            });
+        } else {
+            ensure!(
+                existing.ok_or(ChangeError::Invalid)?.removable,
+                ChangeError::Protected
+            );
+            fleet
+                .members
+                .retain(|member| !member.shortlist || !member_pins(member, &provider, &model));
+        }
+        ensure!(
+            snapshot(workspace)?.is_some_and(|latest| latest.view.revision == expected),
+            ChangeError::Revision
+        );
+        save_fleet_body(&fleet, selected.scope, &root, &selected.path)?;
+        let saved = snapshot(workspace)?.ok_or(ChangeError::Revision)?;
+        ensure!(saved.selected == selected, ChangeError::Revision);
+        Ok(saved.view)
+    };
+    if folder_override {
         let (folder_root, _) = ensure_fleets_dir(FleetScope::Workspace, workspace)?;
-        return with_fleet_write_lock(&folder_root, &folder.join(SELECTED_FILE), apply);
+        return with_fleet_write_lock(
+            &folder_root,
+            &folder.join(SELECTED_FILE),
+            Some(&root),
+            apply,
+        );
     }
-    apply()
+    with_fleet_write_lock(&root, &selected.path, None, apply)
 }
 
 #[cfg(test)]
@@ -344,6 +355,62 @@ mod tests {
         stale();
         assert_eq!(read_store_file(&personal).unwrap(), original);
         assert_eq!(read_store_file(&scoped).unwrap(), original);
+    }
+
+    #[test]
+    fn first_folder_selection_and_personal_edits_share_the_personal_lock() {
+        use crate::fleet::store::{
+            open_fleet_lock, personal_fleets_dir, with_selection_write_lock,
+        };
+        let _home = crate::test_support::SealedHome::new();
+        let ws = tempfile::tempdir().unwrap();
+        let ws = ws.path();
+        crate::test_support::trust_workspace(ws);
+        let fleet = fixture();
+        save_fleet(&fleet, FleetScope::Personal, ws).unwrap();
+        set_selected(&fleet.name, FleetScope::Personal, ws).unwrap();
+        let original = read(ws).unwrap().unwrap();
+        let current = apply(ws, remove(&original, "third", "same")).unwrap();
+        assert!(!workspace_fleets_dir(ws).exists());
+
+        let personal = personal_fleets_dir().unwrap();
+        let (root, folder) = ensure_fleets_dir(FleetScope::Workspace, ws).unwrap();
+        let selected = folder.join(SELECTED_FILE);
+        assert!(!selected.exists());
+        let mut contender = fd_lock::RwLock::new(
+            open_fleet_lock(&personal, &personal.join(SELECTED_FILE)).unwrap(),
+        );
+        with_selection_write_lock(FleetScope::Workspace,&root,&selected,||{
+            assert!(matches!(contender.try_write(),Err(error) if error.kind()==std::io::ErrorKind::WouldBlock));
+            Ok(())
+        }).unwrap();
+        assert!(contender.try_write().is_ok());
+        set_selected(&fleet.name, FleetScope::Workspace, ws).unwrap();
+        assert_eq!(
+            apply(ws, remove(&current, "third", "Same"))
+                .unwrap_err()
+                .downcast_ref::<ChangeError>(),
+            Some(&ChangeError::Revision)
+        );
+        assert_eq!(
+            read(ws).unwrap().unwrap().models.len(),
+            current.models.len()
+        );
+    }
+
+    #[test]
+    fn folder_and_personal_locks_can_reference_the_same_directory() {
+        use crate::fleet::store::{personal_fleets_dir, with_selection_write_lock};
+        let _home = crate::test_support::SealedHome::new();
+        let personal = personal_fleets_dir().unwrap();
+        std::fs::create_dir_all(&personal).unwrap();
+        with_selection_write_lock(
+            FleetScope::Workspace,
+            &personal,
+            &personal.join(SELECTED_FILE),
+            || Ok(()),
+        )
+        .unwrap();
     }
 
     #[test]

@@ -949,7 +949,7 @@ pub fn save_fleet_checked(
     fleet.validate()?;
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
     let path = dir.join(format!("{}.toml", fleet.file_slug()));
-    with_fleet_write_lock(&root, &path, || {
+    with_fleet_write_lock(&root, &path, None, || {
         if let Some(expected) = expected_source {
             let current = read_store_file(&path).unwrap_or_default();
             if current != expected {
@@ -1025,7 +1025,7 @@ pub fn delete_fleet(
         return Err(FleetStoreError::NotFound(name.to_string()));
     }
     let (root, _) = ensure_fleets_dir(scope, workspace)?;
-    with_fleet_write_lock(&root, &path, || {
+    with_fleet_write_lock(&root, &path, None, || {
         fs::remove_file(&path).map_err(|e| FleetStoreError::Io {
             path: path.display().to_string(),
             message: e.to_string(),
@@ -1170,7 +1170,7 @@ pub fn set_selected(
     }
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
     let selected = dir.join(SELECTED_FILE);
-    with_fleet_write_lock(&root, &selected, || {
+    with_selection_write_lock(scope, &root, &selected, || {
         let name = name.trim();
         let exists_in_scope = |target: FleetScope| {
             let target_dir = match target {
@@ -1209,11 +1209,20 @@ fn clear_selection_if_matching(scope: FleetScope, workspace: &Path, name: &str) 
     }
 }
 
-fn with_fleet_write_lock<T, E: From<FleetStoreError>>(
+fn with_selection_write_lock<T>(
+    scope: FleetScope,
     root: &Path,
-    path: &Path,
-    write: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E> {
+    selected: &Path,
+    write: impl FnOnce() -> Result<T, FleetStoreError>,
+) -> Result<T, FleetStoreError> {
+    let personal = (scope == FleetScope::Workspace)
+        .then(personal_fleets_dir)
+        .and_then(Result::ok)
+        .filter(|dir| dir.is_dir());
+    with_fleet_write_lock(root, selected, personal.as_deref(), write)
+}
+
+fn open_fleet_lock(root: &Path, path: &Path) -> Result<fs::File, FleetStoreError> {
     let relative = path.strip_prefix(root).map_err(|_| FleetStoreError::Io {
         path: path.display().to_string(),
         message: "a workspace Fleet file must stay within the workspace".to_string(),
@@ -1224,18 +1233,42 @@ fn with_fleet_write_lock<T, E: From<FleetStoreError>>(
             message: e.to_string(),
         }
     })?;
-    let lock = file
-        .sibling(".fleet-write.lock")
+    file.sibling(".fleet-write.lock")
         .and_then(|entry| entry.open_update(true, false))
         .map_err(|e| FleetStoreError::Io {
             path: path.display().to_string(),
             message: e.to_string(),
-        })?;
-    let mut rwlock = fd_lock::RwLock::new(lock);
-    let _guard = rwlock.write().map_err(|e| FleetStoreError::Io {
+        })
+}
+
+fn with_fleet_write_lock<T, E: From<FleetStoreError>>(
+    root: &Path,
+    path: &Path,
+    personal_after_workspace: Option<&Path>,
+    write: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let io_error = |e: std::io::Error| FleetStoreError::Io {
         path: path.display().to_string(),
         message: e.to_string(),
-    })?;
+    };
+    let lock = open_fleet_lock(root, path)?;
+    let mut personal = if let Some(dir) = personal_after_workspace {
+        let other = open_fleet_lock(dir, &dir.join(SELECTED_FILE))?;
+        if codewhale_util::files::same_file(&lock, &other).map_err(io_error)? {
+            None
+        } else {
+            Some(fd_lock::RwLock::new(other))
+        }
+    } else {
+        None
+    };
+    let mut rwlock = fd_lock::RwLock::new(lock);
+    let _guard = rwlock.write().map_err(io_error)?;
+    let _personal = personal
+        .as_mut()
+        .map(|lock| lock.write())
+        .transpose()
+        .map_err(io_error)?;
     write()
 }
 
