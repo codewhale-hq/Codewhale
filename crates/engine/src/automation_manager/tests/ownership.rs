@@ -1055,6 +1055,66 @@ async fn settlement_after_the_other_runtime_exits_restores_schedule_and_delete()
     Ok(())
 }
 
+fn bound_task_fixture(fixture: &TwoRuntimes, status: TaskStatus) -> Result<serde_json::Value> {
+    let dispatch = fixture.run.dispatch.as_ref().context("dispatch")?;
+    Ok(serde_json::json!({
+        "schema_version": 1,
+        "id": fixture.run.task_id,
+        "prompt": dispatch.request.prompt,
+        "model": "fixture",
+        "workspace": fixture.root.path(),
+        "mode": "agent",
+        "allow_shell": false,
+        "trust_mode": false,
+        "auto_approve": false,
+        "tool_calls": [],
+        "timeline": [],
+        "status": status,
+        "created_at": Utc::now(),
+        "execution_scope": dispatch.execution_scope,
+    }))
+}
+
+#[tokio::test]
+async fn settlement_refuses_a_queued_task_that_can_resume_after_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let receipts = root.path().join("ran");
+    let store = root.path().join("tasks-a");
+    let owner = fixture_tasks(&store, &receipts).await?;
+    let fixture = run_owned_by_another_runtime(root, &owner)?;
+    owner.shutdown_and_wait().await?;
+    drop(owner);
+
+    let task_id = fixture.run.task_id.as_deref().context("bound task")?;
+    let task_path = store.join("tasks").join(format!("{task_id}.json"));
+    let task = bound_task_fixture(&fixture, TaskStatus::Queued)?;
+    fs::write(&task_path, serde_json::to_vec(&task)?)?;
+    let before = fs::read(&fixture.run_path)?;
+    let (id, run_id) = (&fixture.automation.id, &fixture.run.id);
+    for result in [
+        fixture.adopter.settle_owner_lost_run(id, run_id, None),
+        fixture.adopter.settle_confirmed_lost_run(id, run_id, None),
+    ] {
+        let error = result.expect_err("queued work is still executable");
+        assert!(error.to_string().contains("still queued"), "{error}");
+        assert!(!error.is::<RunOwnerUnverified>());
+        assert_eq!(fs::read(&fixture.run_path)?, before);
+    }
+    assert!(fixture.adopter.delete_automation(id).is_err());
+
+    let restarted = fixture_tasks(&store, &receipts).await?;
+    let finished = crate::task_manager::wait_for_terminal_state(
+        &restarted,
+        task_id,
+        std::time::Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(finished.status, TaskStatus::Completed);
+    assert_eq!(fixture_executions(&receipts), vec![task_id.to_owned()]);
+    restarted.shutdown_and_wait().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1085,23 +1145,8 @@ async fn settlement_refuses_when_the_owner_cannot_be_determined() -> Result<()> 
     let task_id = fixture.run.task_id.clone().context("bound task")?;
     let dispatch = fixture.run.dispatch.clone().context("dispatch")?;
     let scope = dispatch.execution_scope.clone().context("scope")?;
-    let mut task = serde_json::json!({
-        "schema_version": 1,
-        "id": task_id,
-        "prompt": dispatch.request.prompt,
-        "model": "fixture",
-        "workspace": fixture.root.path(),
-        "mode": "agent",
-        "allow_shell": false,
-        "trust_mode": false,
-        "auto_approve": false,
-        "tool_calls": [],
-        "timeline": [],
-        "status": "running",
-        "created_at": Utc::now(),
-        "execution_scope": scope,
-        "execution_generation": "0".repeat(32),
-    });
+    let mut task = bound_task_fixture(&fixture, TaskStatus::Running)?;
+    task["execution_generation"] = "0".repeat(32).into();
     let task_path = store.join("tasks").join(format!("{task_id}.json"));
     fs::write(&task_path, serde_json::to_vec(&task)?)?;
     refuse("running task")?;
