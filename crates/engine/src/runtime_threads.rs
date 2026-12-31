@@ -1938,6 +1938,8 @@ struct TurnIndex {
     /// therefore have been missed by it. Drained into `by_thread` when it is
     /// published.
     pending: Vec<(String, TurnIndexEntry)>,
+    removed_during_scan: HashSet<String>,
+    revision: u64,
 }
 
 /// The turn index as it is kept between processes: turn id -> owning thread.
@@ -3666,14 +3668,16 @@ impl RuntimeThreadStore {
     }
 
     fn remove_turn(&self, turn_id: &str) -> Result<()> {
+        let _mutation = self.turn_mutation.lock();
         let path = self.turn_path(turn_id)?;
         // An id that disappears can come back under another thread, and the
         // cached index would still name the one it left.
         if self.persist_caches && path.exists() {
             self.drop_persisted_turn_index();
         }
+        remove_file_if_exists(&path)?;
         self.forget_turn_in_index(turn_id);
-        remove_file_if_exists(&path)
+        Ok(())
     }
 
     fn remove_thread(&self, thread_id: &str) -> Result<()> {
