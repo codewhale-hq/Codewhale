@@ -102,3 +102,60 @@ fn an_available_legacy_model_can_be_kept_without_pinning_the_session_override() 
     }) if id == "deepseek-v4-pro")
     );
 }
+
+#[test]
+fn fresh_chatgpt_roster_replaces_missing_terra_even_when_old_row_is_locked_or_absent() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let mut config = Config::default();
+    codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+    let provider = ProviderKind::OpenaiCodex;
+    let identity = config.builtin_provider_identity(provider).unwrap();
+    config.scope_to_provider_identity(&identity).unwrap();
+    let old = "gpt-5.6-terra";
+    let next = "gpt-6.3-astra";
+    config
+        .set_provider_model_override(&identity, Some(old.into()))
+        .unwrap();
+    let mut picker = test_picker();
+    picker.route_config = config.clone();
+    picker.initial_provider = provider;
+    picker.initial_provider_identity = identity.key.to_string();
+    picker.initial_identity = Some(identity.clone());
+    picker.initial_model = old.into();
+    picker.saved_preferences.by_provider.insert(
+        identity.key.to_string(),
+        ModelPreference::Legacy(old.into()),
+    );
+    picker.model_rows.clear();
+    assert!(!picker.offer_migration());
+    codewhale_runtime::codex_model_roster::install_test_chatgpt_roster(&config, &[next]).unwrap();
+    for locked in [false, true] {
+        if locked {
+            let mut row = model_row(provider, true);
+            row.admitted_identity = Some(identity.clone());
+            row.id = old.into();
+            row.selectable = false;
+            picker.model_rows.push(row);
+        }
+        assert!(picker.offer_migration());
+        let screen = render_text(&picker, 120, 32);
+        for words in [
+            old,
+            "ChatGPT",
+            next,
+            "Use recommended",
+            "Choose another model",
+        ] {
+            assert!(screen.contains(words), "{screen}");
+        }
+        let action = picker.handle_key(plain(KeyCode::Enter));
+        assert!(
+            matches!(action, ViewAction::EmitAndClose(ViewEvent::ModelPreferenceSelected {
+            choice: ModelPreference::Recommended, resolved, ..
+        }) if resolved == next)
+        );
+        picker.handle_key(plain(KeyCode::Esc));
+    }
+}
