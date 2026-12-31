@@ -822,8 +822,14 @@ impl<'a> Bar<'a> {
     /// 1. drop plain, non-strong text facts by lowest `keep`;
     /// 2. shed quiet readings, then shorten strong and open labels to retain controls;
     /// 3. drop remaining facts by lowest `keep` (keeping the open fact longest).
-    fn fitted(&self, room: usize) -> Vec<FittedFact> {
-        let gap: usize = if self.has_dock_marks() { 2 } else { 3 };
+    fn fitted(&self, room: usize, compact_strip: bool) -> Vec<FittedFact> {
+        let gap: usize = if compact_strip {
+            1
+        } else if self.has_dock_marks() {
+            2
+        } else {
+            3
+        };
         let mut items: Vec<_> = (0..self.facts.len())
             .filter(|&i| self.fact_visible(i))
             .map(|index| {
@@ -868,7 +874,7 @@ impl<'a> Bar<'a> {
         }
 
         let mut excess = total_width(&items).saturating_sub(room);
-        if excess > 0 {
+        if excess > 0 && !compact_strip {
             let shrinkable = |item: &FittedFact| {
                 let fact = &self.facts[item.index];
                 if !item.open && !fact.strong {
@@ -899,10 +905,18 @@ impl<'a> Bar<'a> {
             }
         }
 
+        if compact_strip {
+            for item in &mut items {
+                if self.facts[item.index].strong && room >= 7 {
+                    item.width = item.width.min(room);
+                }
+            }
+        }
+
         while total_width(&items) > room {
             let least = items.iter().enumerate().min_by_key(|(_, item)| {
                 let fact = &self.facts[item.index];
-                (item.open, fact.has_mark(), fact.keep)
+                (item.open, fact.strong, fact.has_mark(), fact.keep)
             });
             let Some((at, _)) = least else { break };
             items.remove(at);
@@ -940,6 +954,8 @@ impl<'a> Bar<'a> {
         } else {
             line.x + 3
         };
+        let compact_strip = line.width < 80 && self.open_fact.is_none() && self.keys.is_none();
+        let tab_gap = if compact_strip { 1 } else { 2 };
         let mut end = line.right().saturating_sub(1);
         if self.keys.is_some() {
             let width = self
@@ -960,9 +976,9 @@ impl<'a> Bar<'a> {
             // space back to the tab labels once the facts have been fitted.
             let mut room = end.saturating_sub(start);
             if !self.tabs.is_empty() {
-                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + 2);
+                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + tab_gap);
             }
-            let facts = self.fitted(usize::from(room));
+            let facts = self.fitted(usize::from(room), compact_strip);
             let wide = facts.last().map_or(0, |f| f.start + f.width);
             end -= wide as u16;
             for item in facts {
@@ -974,7 +990,7 @@ impl<'a> Bar<'a> {
                 });
             }
         }
-        self.plan_tabs(&mut plan, start, end.saturating_sub(2), at);
+        self.plan_tabs(&mut plan, start, end.saturating_sub(tab_gap), at);
         plan
     }
 
@@ -991,6 +1007,10 @@ impl<'a> Bar<'a> {
         };
         let mut left = room - Self::TAB_CONTROLS;
         let current = self.selected.filter(|i| *i < self.tabs.len());
+        if current.is_some() && self.tabs.len() > 1 && left < Self::TAB_MIN + 17 {
+            let overflow_width = (self.tabs.len() - 1).ilog10() as u16 + 2;
+            left = left.saturating_sub(overflow_width).max(Self::TAB_MIN);
+        }
         let mine = current.map_or(0, |i| {
             full(&self.tabs[i]).min(left.saturating_sub(4).clamp(18.min(left), 40))
         });

@@ -75,7 +75,7 @@ fn disconnected_dock_uses_the_space_between_tabs_and_chevron() {
             .strong()
             .keep(9),
     ];
-    for width in [40, 80, 120] {
+    for width in [40, 59, 60, 61, 79, 80, 120] {
         let frame = Rect::new(4, 2, width, 24);
         let bar = Bar::new(&tabs, &facts).selected(Some(0));
         let mut buf = Buffer::empty(frame);
@@ -101,7 +101,7 @@ fn disconnected_dock_uses_the_space_between_tabs_and_chevron() {
         check(BarTarget::MoreTabs);
         check(BarTarget::Chevron);
         check(BarTarget::Fact(7));
-        if width >= 80 {
+        if width >= 60 {
             check(BarTarget::NewTab);
             for i in 0..7 {
                 check(BarTarget::Fact(i));
