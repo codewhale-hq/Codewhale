@@ -2535,7 +2535,7 @@ pub(crate) async fn run_event_loop(
                 Some(VERSION_HINT_TOAST_TTL_MS),
             );
             app.add_message(HistoryCell::System {
-                content: notice.notice_block(install),
+                content: notice.notice_block(install, app.ui_locale),
             });
         }
 

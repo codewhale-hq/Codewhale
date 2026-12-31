@@ -1560,7 +1560,11 @@ impl UpdateNotice {
     /// `codewhale update`, plus an explicit warning: self-updating a binary
     /// Homebrew or npm owns leaves the manager's metadata lying about what is
     /// on disk, and the next upgrade silently reverts the user.
-    fn notice_block(&self, install: InstallMethod) -> String {
+    fn notice_block(
+        &self,
+        install: InstallMethod,
+        locale: codewhale_localization::Locale,
+    ) -> String {
         let action = if self.staged == Some(true) {
             "It is downloaded and verified, and starts the next time you open Codewhale. Turn this off with `codewhale config set update.mode notify`."
                 .to_string()
@@ -1588,11 +1592,14 @@ impl UpdateNotice {
             .unwrap_or_default();
         format!(
             "Update available: v{current} -> v{latest}\n\
-             Release notes: {notes}\n\
+             {notes}\n\
              {action}{failure}",
             current = self.current,
             latest = self.latest,
-            notes = codewhale_release::autoupdate::changelog_url(&self.latest),
+            notes = tr(locale, MessageId::UpdateWhatsNewNotes).replace(
+                "{url}",
+                &crate::whats_new::release_notes_url(locale, Some(&self.latest)),
+            ),
         )
     }
 }
