@@ -212,6 +212,7 @@ impl Computer {
             view: Mutex::new(ComputerView {
                 settings: SyncedSettings {
                     theme: Some("underwater".into()),
+                    model_preferences: None,
                     language: None,
                     default_model: Some(model("deepseek", "deepseek-v4-pro")),
                     pinned_models: Some(Vec::new()),

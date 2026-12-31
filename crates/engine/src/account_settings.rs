@@ -214,6 +214,39 @@ impl ComputerSettings for ThisComputer {
                 .push((SyncedField::DefaultModel, HeldBack::CustomProvider)),
         }
 
+        for identity in config.provider_identities() {
+            if !config
+                .provider_config_for(&identity)
+                .is_some_and(|e| e.model_policy.is_some())
+            {
+                continue;
+            }
+            let Some(choice) = crate::model_preference::preference(&config, &identity).portable()
+            else {
+                continue;
+            };
+            let provider = identity.key.to_string();
+            if view.provider.as_ref() == Some(&provider) {
+                view.settings.default_model = None;
+            }
+            if model_problem(
+                &config,
+                &SyncedModel {
+                    provider: provider.clone(),
+                    model: choice.value().to_owned(),
+                },
+            )
+            .is_none()
+            {
+                view.settings
+                    .model_preferences
+                    .get_or_insert_with(Default::default)
+                    .insert(provider, choice);
+            } else {
+                view.held_back
+                    .push((SyncedField::ModelPreferences, HeldBack::CustomProvider));
+            }
+        }
         let mut pins = Vec::new();
         for pin in settings.pinned_models.iter().map(synced) {
             match model_problem(&config, &pin) {
@@ -256,7 +289,31 @@ impl ComputerSettings for ThisComputer {
                     .push((SyncedField::Language, HeldBack::UnknownLanguage)),
             }
         }
-        if let Some(entry) = account.default_model.as_ref() {
+        if let Some(choices) = &account.model_preferences {
+            for (provider, choice) in choices {
+                let check = SyncedModel {
+                    provider: provider.clone(),
+                    model: choice.value().to_owned(),
+                };
+                if let Some(problem) = model_problem(&config, &check) {
+                    usable
+                        .held_back
+                        .push((SyncedField::ModelPreferences, problem));
+                } else {
+                    usable
+                        .settings
+                        .model_preferences
+                        .get_or_insert_with(Default::default)
+                        .insert(provider.clone(), choice.clone());
+                }
+            }
+        }
+        if let Some(entry) = account.default_model.as_ref().filter(|entry| {
+            !account
+                .model_preferences
+                .as_ref()
+                .is_some_and(|choices| choices.contains_key(&entry.provider))
+        }) {
             match model_problem(&config, entry) {
                 None => usable.settings.default_model = Some(entry.clone()),
                 Some(problem) => usable.held_back.push((SyncedField::DefaultModel, problem)),
@@ -320,6 +377,35 @@ impl ComputerSettings for ThisComputer {
             }
             Ok(changed.then_some(()))
         })?;
+        if let Some(choices) = &changes.model_preferences {
+            codewhale_config::mutate_config_document_undoable_with_migration(
+                &self.config_path,
+                |doc, moved| {
+                    let saved =
+                        codewhale_runtime::config::parse_config_after_locked_migration_diagnosed(
+                            "Could not read settings",
+                            &doc.to_string(),
+                            moved,
+                        )?;
+                    for (provider, choice) in choices {
+                        let check = SyncedModel {
+                            provider: provider.clone(),
+                            model: choice.value().to_owned(),
+                        };
+                        ensure!(
+                            model_problem(&saved, &check).is_none()
+                                && model_problem(&config, &check).is_none(),
+                            "Cannot apply this provider preference."
+                        );
+                        let route = saved
+                            .resolve_provider_selection_identity(provider)
+                            .map_err(anyhow::Error::msg)?;
+                        crate::model_preference::write_choice(doc, &route, &choice.clone().into())?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
         if let Some((identity, model)) = identity {
             route_preferences::persist_provider_selection(
                 Some(&self.config_path),

@@ -78,6 +78,7 @@ impl Session {
     async fn confirm_mistral_key(&mut self, context_window: Option<u32>) -> bool {
         let identity = self.config.test_identity_for_kind(ProviderKind::Mistral);
         Box::pin(apply_provider_picker_setup_confirmed(
+            true,
             &mut self.app,
             &mut self.engine.handle,
             &mut self.config,

@@ -69,9 +69,31 @@ pub struct SyncedModel {
     pub model: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PortablePreference {
+    Recommended,
+    LatestFamily { model_family: String },
+    Pinned { model: String },
+}
+
+impl PortablePreference {
+    pub fn value(&self) -> &str {
+        match self {
+            Self::Recommended => "recommended",
+            Self::LatestFamily { model_family } => model_family,
+            Self::Pinned { model } => model,
+        }
+    }
+}
+
+pub type ModelPreferences = std::collections::BTreeMap<String, PortablePreference>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncedSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_preferences: Option<ModelPreferences>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,14 +111,16 @@ pub enum SyncedField {
     Language,
     DefaultModel,
     PinnedModels,
+    ModelPreferences,
 }
 
 impl SyncedField {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Theme,
         Self::Language,
         Self::DefaultModel,
         Self::PinnedModels,
+        Self::ModelPreferences,
     ];
 
     const fn label(self) -> &'static str {
@@ -104,6 +128,7 @@ impl SyncedField {
             Self::Theme => "theme",
             Self::Language => "language",
             Self::DefaultModel => "default model",
+            Self::ModelPreferences => "model preferences",
             Self::PinnedModels => "pinned models",
         }
     }
@@ -116,6 +141,7 @@ impl SyncedSettings {
             SyncedField::Language => self.language.is_some(),
             SyncedField::DefaultModel => self.default_model.is_some(),
             SyncedField::PinnedModels => self.pinned_models.is_some(),
+            SyncedField::ModelPreferences => self.model_preferences.is_some(),
         }
     }
 
@@ -125,6 +151,7 @@ impl SyncedSettings {
             SyncedField::Language => self.language == other.language,
             SyncedField::DefaultModel => self.default_model == other.default_model,
             SyncedField::PinnedModels => self.pinned_models == other.pinned_models,
+            SyncedField::ModelPreferences => self.model_preferences == other.model_preferences,
         }
     }
 
@@ -134,6 +161,9 @@ impl SyncedSettings {
             SyncedField::Language => self.language.clone_from(&other.language),
             SyncedField::DefaultModel => self.default_model.clone_from(&other.default_model),
             SyncedField::PinnedModels => self.pinned_models.clone_from(&other.pinned_models),
+            SyncedField::ModelPreferences => {
+                self.model_preferences.clone_from(&other.model_preferences)
+            }
         }
     }
 
@@ -157,6 +187,25 @@ impl SyncedSettings {
             SyncedField::Theme => self.theme.as_deref().map(printable),
             SyncedField::Language => self.language.as_deref().map(printable),
             SyncedField::DefaultModel => self.default_model.as_ref().map(model),
+            SyncedField::ModelPreferences => self.model_preferences.as_ref().map(|choices| {
+                choices
+                    .iter()
+                    .map(|(provider, choice)| {
+                        format!(
+                            "{} {}",
+                            printable(provider),
+                            match choice {
+                                PortablePreference::Recommended => "recommended".to_owned(),
+                                PortablePreference::Pinned { model } =>
+                                    format!("pinned {}", printable(model)),
+                                PortablePreference::LatestFamily { model_family } =>
+                                    format!("latest {}", printable(model_family)),
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
             SyncedField::PinnedModels => self.pinned_models.as_ref().and_then(|pins| {
                 (!pins.is_empty()).then(|| pins.iter().map(model).collect::<Vec<_>>().join(", "))
             }),

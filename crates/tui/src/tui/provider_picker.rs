@@ -253,6 +253,7 @@ pub struct ProviderPickerView {
     setup_screen: setup_screens::SetupScreen,
     key_page_hitbox: RefCell<Option<Rect>>,
     model_pick_connection_checked: bool,
+    suggested_model: Option<String>,
     /// An error surfaced after a failed key verification, shown inline
     /// in the key-entry stage. Cleared when the user edits the input.
     key_entry_error: Option<String>,
@@ -2204,6 +2205,7 @@ impl ProviderPickerView {
             setup_screen: setup_screens::SetupScreen::default(),
             key_page_hitbox: RefCell::new(None),
             model_pick_connection_checked: false,
+            suggested_model: None,
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
@@ -2927,6 +2929,7 @@ impl ProviderPickerView {
             })
             .unwrap_or(0);
         self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
+        self.suggested_model.clone_from(&self.selected_model);
     }
 
     pub(crate) fn has_model_choices(&self) -> bool {
@@ -3001,6 +3004,7 @@ impl ProviderPickerView {
             select_preferred_model_option(&models, preferred.trim(), preferred_wire.trim());
         self.model_options = models;
         self.model_selected_idx = selected.min(self.model_options.len().saturating_sub(1));
+        self.suggested_model.clone_from(&selected_model);
         self.selected_model = selected_model;
     }
 
@@ -3041,6 +3045,7 @@ impl ProviderPickerView {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())?;
         Some(ViewEvent::ProviderPickerSetupConfirmed {
+            pin_model: self.suggested_model.as_deref() != Some(model),
             identity: self.selected_identity()?,
             api_key: api_key.to_string(),
             model: model.to_string(),

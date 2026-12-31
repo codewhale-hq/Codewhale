@@ -166,6 +166,7 @@ fn reading_shares_only_the_four_settings() {
         view.settings,
         SyncedSettings {
             theme: Some("claude".into()),
+            model_preferences: None,
             language: Some("fr".into()),
             default_model: Some(model("zai", "GLM-5.2")),
             pinned_models: Some(vec![model("zai", "GLM-5.2")]),
@@ -296,6 +297,7 @@ fn applying_changes_the_four_settings_and_keeps_everything_else() {
     computer
         .apply(&SyncedSettings {
             theme: Some("dark".into()),
+            model_preferences: None,
             language: Some("ja".into()),
             default_model: Some(model("zai", "GLM-5.1")),
             pinned_models: Some(vec![

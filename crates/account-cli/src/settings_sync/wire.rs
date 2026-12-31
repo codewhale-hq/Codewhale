@@ -144,7 +144,14 @@ pub(super) fn document_body(settings: &SyncedSettings) -> Result<Vec<u8>> {
 }
 
 fn well_formed(settings: &SyncedSettings) -> bool {
-    settings.theme.as_deref().is_none_or(is_plain_name)
+    settings.model_preferences.as_ref().is_none_or(|choices| {
+        choices.iter().all(|(provider, choice)| {
+            is_plain_model(&SyncedModel {
+                provider: provider.clone(),
+                model: choice.value().to_owned(),
+            })
+        })
+    }) && settings.theme.as_deref().is_none_or(is_plain_name)
         && settings.language.as_deref().is_none_or(is_plain_name)
         && settings.default_model.as_ref().is_none_or(is_plain_model)
         && settings

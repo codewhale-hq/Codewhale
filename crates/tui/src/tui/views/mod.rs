@@ -1337,9 +1337,9 @@ pub enum ViewEvent {
         url: String,
     },
     /// Emitted by the `/provider` guided setup confirm stage after the user
-    /// accepted provider + model. The handler persists the key (and model)
-    /// via the comment-preserving config path, then performs the switch.
+    /// accepted the route. Only a deliberate model change creates a pin.
     ProviderPickerSetupConfirmed {
+        pin_model: bool,
         identity: codewhale_runtime::config::ProviderIdentity,
         api_key: String,
         model: String,

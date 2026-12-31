@@ -4245,6 +4245,7 @@ pub(super) fn sanitize_probe_status(reason: &str, api_key: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_provider_picker_setup_confirmed(
+    pin_model: bool,
     app: &mut App,
     engine_handle: &mut EngineHandle,
     config: &mut Config,
@@ -4313,9 +4314,6 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
         }
     }
 
-    // Persist key first via the existing comment-preserving path, then pin the
-    // chosen default model on the same document when the provider uses a
-    // `[providers.<name>]` table.
     let save_confirmation;
     match save_api_key_for_identity(&identity, config, &api_key) {
         Ok(saved) => {
@@ -4324,7 +4322,9 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
             // scope it is visible from — credential writes are rescoped to the
             // user-global config, so the key is available in every folder.
             let destination = saved.describe();
-            if let Err(err) = save_provider_model_for_identity(&identity, config, &model) {
+            if pin_model
+                && let Err(err) = save_provider_model_for_identity(&identity, config, &model)
+            {
                 let note = format!(
                     "Saved {} API key to {destination} (available in all folders), but failed to pin model `{model}`: {err}",
                     provider.as_str(),
@@ -4338,7 +4338,7 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
                     save_provider_context_window_for_identity(&identity, config, context_window)
                 {
                     let note = format!(
-                        "Saved {} API key and model to {destination} (available in all folders), but failed to save context window: {err}",
+                        "Saved {} API key to {destination} (available in all folders), but failed to save context window: {err}",
                         provider.as_str(),
                     );
                     app.add_message(HistoryCell::System {
@@ -4365,7 +4365,13 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
 
     if let Err(reason) = config
         .scope_to_provider_identity(&identity)
-        .and_then(|()| mirror_saved_model_in_config(config, &identity, model.clone()))
+        .and_then(|()| {
+            if pin_model {
+                mirror_saved_model_in_config(config, &identity, model.clone())
+            } else {
+                Ok(())
+            }
+        })
         .and_then(|()| {
             context_window.map_or(Ok(()), |window| {
                 mirror_saved_context_window_in_config(config, &identity, window)

@@ -12109,6 +12109,7 @@ async fn xai_api_key_confirmation_saves_only_the_selected_xai_slot() {
         picker_provider_identity(&config, ProviderKind::Xai, None).expect("xAI identity");
 
     let switched = apply_provider_picker_setup_confirmed(
+        true,
         &mut app,
         &mut engine.handle,
         &mut config,
@@ -12175,6 +12176,7 @@ fn setup_confirm_toast_says_the_key_is_stored_on_this_computer() {
                             .expect("OpenRouter identity");
 
                     let switched = apply_provider_picker_setup_confirmed(
+                        true,
                         &mut app,
                         &mut engine.handle,
                         &mut config,

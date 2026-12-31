@@ -254,7 +254,7 @@ fn project_root_key<'a>(path: &Path, key: &'a str) -> Option<&'a str> {
     .then_some(key)
 }
 
-pub(crate) fn saved_config(store: &codewhale_config::ConfigStore) -> Result<Config> {
+pub fn saved_config(store: &codewhale_config::ConfigStore) -> Result<Config> {
     let rendered;
     let body = if let Some(original) = store.original_body() {
         original
@@ -334,7 +334,17 @@ pub fn selected_route(path: &Path) -> Result<(String, String, codewhale_config::
     } else {
         codewhale_config::ModelSource::ProviderDefault
     };
-    Ok((provider, config.default_model(), source))
+    let model = if config
+        .provider_config_for(&identity)
+        .is_some_and(|e| e.model_policy.is_some())
+    {
+        crate::route_runtime::resolve_runtime_route_for_identity(&config, &identity, None)
+            .map_err(anyhow::Error::msg)?
+            .model
+    } else {
+        config.default_model()
+    };
+    Ok((provider, model, source))
 }
 
 pub fn list_models(
@@ -497,6 +507,12 @@ pub fn unset(path: &Path, key: &str) -> Result<()> {
         let config = parse_config(&doc.to_string())?;
         let identity = model_identity(&config, key)?;
         persistence::unset_document_value(doc, &model_slot(&identity)?)?;
+        for field in ["model_family", "model_policy"] {
+            persistence::unset_document_value(
+                doc,
+                &["providers", identity.config_table_key()?, field],
+            )?;
+        }
         // Clear relevant legacy fallbacks as well, or deleting the canonical
         // leaf would restore an older choice on reload. Root fields belong to
         // the active route, with DeepSeek's historical default as an exception.
@@ -543,7 +559,14 @@ pub fn set_provider_model_document(
         &doc.to_string(),
     )?;
     codewhale_plugins::providers::apply_startup_providers(&mut config)?;
-    persistence::set_verified_provider_model_document(doc, &config, identity, model)
+    config
+        .verify_provider_identity(identity)
+        .map_err(anyhow::Error::msg)?;
+    crate::model_preference::write_choice(
+        doc,
+        identity,
+        &crate::model_preference::ModelPreference::Pinned(model.to_owned()),
+    )
 }
 
 /// One persistent owner and atomic write for an explicitly saved route.
@@ -571,7 +594,11 @@ pub fn persist_provider_selection(
                 .verify_provider_identity(identity)
                 .map_err(anyhow::Error::msg)?;
             if let Some(model) = model {
-                persistence::set_verified_provider_model_document(doc, &config, identity, model)?;
+                crate::model_preference::write_choice(
+                    doc,
+                    identity,
+                    &crate::model_preference::ModelPreference::Pinned(model.to_owned()),
+                )?;
             }
             persistence::set_document_value(
                 doc,

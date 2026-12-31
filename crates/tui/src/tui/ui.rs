@@ -2302,6 +2302,7 @@ mod provider_key_validation_tests {
             .expect("StepFun identity");
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
@@ -2398,6 +2399,7 @@ auth_mode = "kimi_oauth"
         );
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
@@ -2460,6 +2462,7 @@ api_key = "fixture-other-provider-key"
             .expect("OpenRouter identity");
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
@@ -2632,6 +2635,7 @@ model = "model-b"
             .expect("custom B identity");
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
