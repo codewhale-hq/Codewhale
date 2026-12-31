@@ -545,7 +545,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "Schedule a message with send_later or /v1/triggers. Use /automation settle if a blocking run lost its runtime."
+summary = "Schedule a message with send_later. Page through reminders at /v1/triggers with the same thread and status filters."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -759,7 +759,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Runtime clients can verify a Fleet assignment or a plugin installation before submitting a change."
+summary = "Browse sessions and delayed triggers with continuation headers. Existing clients keep the same response shapes."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -768,7 +768,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Check where replayed watch events came from. Starting a watch turn requires the dedicated endpoint and master token."
+summary = "Inspect the origin of replayed watch events. Use the dedicated endpoint and master token to start a watch turn."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 interface languages show upgrade summaries and explain when a draft could not be saved."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
