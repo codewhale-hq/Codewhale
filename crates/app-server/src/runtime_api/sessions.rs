@@ -1777,7 +1777,6 @@ fn image_evidence_summary(
 #[cfg(test)]
 mod tool_media_artifact_tests {
     use super::*;
-    use base64::Engine as _;
     use codewhale_engine::tools::large_output_router::{
         EvidenceArtifact, EvidenceRetentionState, evidence_metadata_relative_path, unix_millis_now,
     };

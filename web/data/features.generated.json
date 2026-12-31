@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "61fc5c3fb756cb8d072d2cdc6189b79f1961887ec9af770ca34b1cdaddc67db3"
+    "sha256": "e4fca6cf8c3a799f23929c4d9e10e9cf1592526241136306b0085114ecf56e51"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Use the agent roster to check each role’s provider, model and limits. Workers keep their own context budgets.",
+      "summary": "Use the agent roster to check each role’s provider, model and limits. Workers keep their own context budgets and verify up to 32 distinct deliverables.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -608,7 +608,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow live mentions, page through saved mail, match review replies to their requests and save model routes.",
+      "summary": "Follow live mentions, page through saved mail and task review lists, match review replies to their requests and save model routes.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

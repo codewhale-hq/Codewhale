@@ -3410,3 +3410,18 @@ async fn write_file_refuses_symlinks_to_git_hooks_and_strict_trust_escape() {
     );
     assert!(!outside_dir.path().join("created.txt").exists());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn list_dir_rejects_ambiguous_invalid_names_before_pagination() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempdir().unwrap();
+    let ctx = ToolContext::new(tmp.path());
+    fs::create_dir(tmp.path().join("bad-�")).unwrap();
+    fs::write(
+        tmp.path().join(std::ffi::OsStr::from_bytes(b"bad-\xff")),
+        "",
+    )
+    .unwrap();
+    assert!(ListDirTool.execute(json!({}), &ctx).await.is_err());
+}

@@ -374,7 +374,9 @@ pub fn visit_dir_from_fd(
             false
         };
         visit(ConfinedDirEntry {
-            name: String::from_utf8_lossy(name_bytes).into_owned(),
+            name: std::str::from_utf8(name_bytes)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
+                .to_owned(),
             is_dir,
         })?;
     }
@@ -1018,7 +1020,12 @@ pub fn visit_confined_dir(
                 .ok()
                 .is_some_and(|meta| crate::path_identity::metadata_is_link_or_reparse(&meta));
         visit(ConfinedDirEntry {
-            name: entry.file_name().to_string_lossy().to_string(),
+            name: entry.file_name().into_string().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Directory entry is not valid UTF-8",
+                )
+            })?,
             is_dir: file_type.is_dir() && !is_reparse,
         })?;
     }

@@ -193,7 +193,15 @@ fn load_stash_from(path: &Path) -> io::Result<Vec<StashedDraft>> {
     read_valid_drafts(path).map_err(io::Error::other)
 }
 
-fn stash_lock(path: &Path) -> io::Result<fs::File> {
+struct StashLock(fs::File);
+
+impl Drop for StashLock {
+    fn drop(&mut self) {
+        codewhale_util::lock::unlock(&self.0);
+    }
+}
+
+fn stash_lock(path: &Path) -> io::Result<StashLock> {
     let lock = fs::OpenOptions::new()
         .create(true)
         .read(true)
@@ -201,7 +209,7 @@ fn stash_lock(path: &Path) -> io::Result<fs::File> {
         .truncate(false)
         .open(path.with_extension("lock"))?;
     codewhale_util::lock::try_lock_exclusive(&lock)?;
-    Ok(lock)
+    Ok(StashLock(lock))
 }
 
 fn stash_exists(path: &Path) -> io::Result<bool> {
@@ -237,11 +245,18 @@ enum PushOutcome {
     Saved,
 }
 
+fn stash_text(app: &App) -> &str {
+    app.oversized_paste_full_text
+        .as_deref()
+        .unwrap_or(&app.input)
+}
+
 pub(crate) async fn stash_input(app: &mut App) {
-    if app.input.trim().is_empty() {
+    let text = stash_text(app);
+    if text.trim().is_empty() {
         return;
     }
-    let text = app.input.clone();
+    let text = text.to_owned();
     let result = tokio::task::spawn_blocking(move || {
         let path = default_stash_path()?;
         push_stash_to(&path, &text)
@@ -537,6 +552,21 @@ this is not json
             assert!(pop_stash_from(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn stash_preserves_full_paste_through_a_failed_save_and_retry() {
+        let (tmp, path) = temp_stash_path();
+        let mut app = test_app(tmp.path());
+        let full = "secretariat".repeat(1000);
+        app.input = "truncated preview".into();
+        app.oversized_paste_full_text = Some(full.clone());
+        finish_stash(&mut app, Err(io::Error::other("write refused")));
+        assert_eq!(app.input, "truncated preview");
+        let result = push_stash_to(&path, stash_text(&app));
+        finish_stash(&mut app, result);
+        assert!(app.input.is_empty());
+        assert_eq!(pop_stash_from(&path).unwrap().unwrap().0.text, full);
     }
 
     #[test]

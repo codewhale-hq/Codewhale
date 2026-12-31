@@ -457,6 +457,7 @@ fn search_files(
             }
             read_allowed(&walk_credential_paths, entry.path())
         });
+    let invalid_path = AtomicBool::new(false);
     let match_path = |path: &Path| -> Option<FileSearchMatch> {
         let rel_path = path
             .strip_prefix(base_path)
@@ -484,7 +485,9 @@ fn search_files(
             })
             .unwrap_or(path)
             .to_string_lossy()
-            .replace('\\', "/");
+            .into_owned();
+        #[cfg(windows)]
+        let shown_path = shown_path.replace('\\', "/");
         Some(FileSearchMatch {
             path: shown_path,
             score,
@@ -500,6 +503,7 @@ fn search_files(
             let ranked = &ranked;
             let total_matches = &total_matches;
             let deadline_hit = &deadline_hit;
+            let invalid_path = &invalid_path;
             let deeper = &deeper;
             Box::new(move |entry| {
                 if cancel_token.is_some_and(CancellationToken::is_cancelled) {
@@ -524,6 +528,10 @@ fn search_files(
                 if let Some(found) = match_path(entry.path())
                     && read_allowed(credential_paths, entry.path())
                 {
+                    if entry.path().to_str().is_none() {
+                        invalid_path.store(true, AtomicOrdering::Relaxed);
+                        return WalkState::Quit;
+                    }
                     total_matches.fetch_add(1, AtomicOrdering::Relaxed);
                     let mut results = ranked.lock().unwrap_or_else(PoisonError::into_inner);
                     if results.1.accept(!found.score.to_bits(), &found.path, false) {
@@ -545,6 +553,11 @@ fn search_files(
                    stopped: bool,
                    page: Page|
      -> Result<FileSearchOutcome, ToolError> {
+        if invalid_path.load(AtomicOrdering::Relaxed) {
+            return Err(ToolError::execution_failed(
+                "A matching path is not valid UTF-8 and cannot be paged safely.",
+            ));
+        }
         if stopped && page.resumed() {
             return Err(ToolError::execution_failed(
                 "Search timed out before the cursor could be verified. Retry this page or start a narrower search.",
@@ -1185,6 +1198,42 @@ mod tests {
             body["note"]
                 .as_str()
                 .is_some_and(|note| note.contains("Narrow `path`"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_search_pages_distinguish_literal_backslashes() {
+        let tmp = tempdir().unwrap();
+        let ctx = ToolContext::new(tmp.path());
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+        for name in ["a/b.rs", r"a\b.rs"] {
+            std::fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let run = |input| async {
+            let result = FileSearchTool.execute(input, &ctx).await.unwrap();
+            serde_json::from_str::<Value>(&result.content).unwrap()
+        };
+        let first = run(json!({"query":"a/b.rs","limit":1})).await;
+        let last = run(json!({"query":"a/b.rs","limit":1,"cursor":first["next_cursor"]})).await;
+        assert_eq!(first["files"], json!(["a/b.rs"]));
+        assert_eq!(last["files"], json!([r"a\b.rs"]));
+        assert_eq!(last["truncated"], false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn file_search_pages_refuse_invalid_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempdir().unwrap();
+        let ctx = ToolContext::new(tmp.path());
+        let name = std::ffi::OsStr::from_bytes(b"bad-\xff.rs");
+        std::fs::write(tmp.path().join(name), "").unwrap();
+        assert!(
+            FileSearchTool
+                .execute(json!({"query":"bad-"}), &ctx)
+                .await
+                .is_err()
         );
     }
 

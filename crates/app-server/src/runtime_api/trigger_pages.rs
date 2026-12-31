@@ -1,5 +1,4 @@
 use super::*;
-use base64::Engine as _;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct TriggerListQuery {

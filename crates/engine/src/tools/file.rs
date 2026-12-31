@@ -5665,7 +5665,10 @@ fn list_outside_dir_entries(
                 codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
             });
         visit(codewhale_util::files::ConfinedDirEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
+            name: entry
+                .file_name()
+                .into_string()
+                .map_err(|_| ToolError::execution_failed("Directory entry is not valid UTF-8"))?,
             is_dir: file_type.is_dir() && !is_reparse,
         })
         .map_err(|e| map_list_dir_open_error(e, &plan.display_path))?;
