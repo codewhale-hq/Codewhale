@@ -236,7 +236,8 @@ endpoint contract; it is not consumed to migrate an execution endpoint.
 
 ## Signed provider registry (retired)
 
-The signed provider registry (`codewhale.registry.v1`) was removed in #8008.
+The Engine stopped using the signed provider registry (`codewhale.registry.v1`)
+in 0.10.6 (#8008).
 No Engine code downloads, verifies or applies it, and the registry cache reader
 and `CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` are gone. A leftover
 `$CODEWHALE_HOME/facts/registry-cache.json` is ignored with no reads and no
@@ -245,6 +246,22 @@ writes. Saved `[cloud_facts]` configuration keeps parsing, but
 `https://codewhale.net/api/facts/v1/registry` URL are rejected before any
 fetch instead of silently falling back to `stable`. The public model list has
 no authority to add a provider, endpoint, sign-in method or route owner.
+
+### Transition for earlier clients
+
+Before retiring the website relay or applying the
+[retirement migration](../web/supabase/migrations/20261231000115_retire_provider_registry.sql),
+the release owner must make a newer, empty signed registry available to
+clients that still use the channel. Use the existing publisher and relay
+for this step. Keep that response available while those clients are supported.
+A missing response does not clear previously cached entries in 0.10.5.
+Verify the transition with a 0.10.5 installation that has a populated cache.
+Signing, publication and rollout are separate operations.
+
+The migration makes the old channel private and freezes its version counter.
+It retains earlier releases for operator inspection. The website rejects
+`registry` requests before consulting storage. The `stable` channel continues
+to use its existing verification and rollback checks.
 
 ## Website transport
 

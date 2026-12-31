@@ -33,20 +33,12 @@ export const ENVELOPE_VERSION = 1;
 export const SCHEMA_VERSION = 1;
 export const MAX_PAYLOAD_BYTES = 512 * 1024;
 export const MAX_ENVELOPE_BYTES = 768 * 1024;
-export const REGISTRY_CHANNEL = "registry";
-export const REGISTRY_SCHEMA = "codewhale.registry.v1";
-export const MAX_REGISTRY_PAYLOAD_BYTES = 8 * 1024 * 1024;
-export const MAX_REGISTRY_ENVELOPE_BYTES = Math.floor(MAX_REGISTRY_PAYLOAD_BYTES / 3) * 4 + 64 * 1024;
 const KEY_ID_RE = /^cwf-[a-z0-9-]{1,32}$/;
 const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const CI_MARKERS = ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "JENKINS_URL", "TF_BUILD"];
 
-export function maxPayloadBytesFor(channel) {
-  return channel === REGISTRY_CHANNEL ? MAX_REGISTRY_PAYLOAD_BYTES : MAX_PAYLOAD_BYTES;
-}
-
-export function maxEnvelopeBytesFor(channel) {
-  return channel === REGISTRY_CHANNEL ? MAX_REGISTRY_ENVELOPE_BYTES : MAX_ENVELOPE_BYTES;
+function isValidChannel(channel) {
+  return typeof channel === "string" && channel !== "registry" && CHANNEL_RE.test(channel);
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -119,7 +111,7 @@ export function verifyEnvelope(envelope, publicKeyB64) {
   if (typeof envelope.key_id !== "string" || !KEY_ID_RE.test(envelope.key_id)) errors.push("bad key_id");
   if (envelope.schema_version !== SCHEMA_VERSION) errors.push("unsupported schema version");
   if (!Number.isSafeInteger(envelope.facts_version) || envelope.facts_version <= 0) errors.push("facts_version must be a positive safe integer");
-  if (typeof envelope.channel !== "string" || !CHANNEL_RE.test(envelope.channel)) errors.push("bad channel");
+  if (!isValidChannel(envelope.channel)) errors.push("bad channel");
   if (typeof envelope.applies_to !== "string" || envelope.applies_to.length > 200 || !VERSION_REQ_RE.test(envelope.applies_to)) errors.push("bad applies_to");
   if (utcTime(envelope.published_at) === null || (envelope.not_after != null && utcTime(envelope.not_after) === null)) errors.push("bad timestamp");
   if (typeof envelope.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(envelope.sha256)) errors.push("bad sha256");
@@ -132,7 +124,7 @@ export function verifyEnvelope(envelope, publicKeyB64) {
   if (errors.length) return { ok: false, errors };
   let payloadBytes, sig, key;
   try {
-    payloadBytes = strictBase64(envelope.payload_b64, maxPayloadBytesFor(envelope.channel));
+    payloadBytes = strictBase64(envelope.payload_b64, MAX_PAYLOAD_BYTES);
     sig = strictBase64(envelope.sig_b64, 64);
     if (sig.length !== 64) throw new Error("bad signature size");
     key = publicKeyObjectFromRaw(publicKeyB64);
@@ -143,15 +135,6 @@ export function verifyEnvelope(envelope, publicKeyB64) {
   let payload;
   try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes)); }
   catch { return { ok: false, errors: ["payload is not UTF-8 JSON"] }; }
-  if (envelope.channel === REGISTRY_CHANNEL) {
-    errors.push(...validateRegistrySource(payload));
-    if (envelope.facts_version !== payload?.revision) errors.push("outer facts_version differs from signed revision");
-    if (envelope.published_at !== payload?.generated_at) errors.push("outer published_at differs from signed generated_at");
-    if (envelope.applies_to !== (payload?.applies_to ?? "*")) errors.push("outer applies_to differs from signed payload");
-    if ((envelope.not_after ?? null) !== (payload?.not_after ?? null)) errors.push("outer not_after differs from signed payload");
-    if (payload?.not_after != null && utcTime(payload.not_after) <= utcTime(payload.generated_at)) errors.push("not_after must follow generated_at");
-    return errors.length ? { ok: false, errors } : { ok: true, errors: [], payload, sha256: sha };
-  }
   errors.push(...validateSource(payload));
   for (const field of ["channel", "facts_version", "applies_to", "schema_version", "published_at"]) {
     if (envelope[field] !== payload?.[field]) errors.push(`outer ${field} differs from signed payload`);
@@ -192,7 +175,7 @@ export function validateSource(source) {
   if (source.schema_version !== undefined && source.schema_version !== SCHEMA_VERSION) {
     errors.push(`schema_version must be ${SCHEMA_VERSION}`);
   }
-  if (source.channel !== undefined && !CHANNEL_RE.test(String(source.channel))) errors.push("channel slug invalid");
+  if (source.channel !== undefined && !isValidChannel(source.channel)) errors.push("channel slug invalid");
   if (source.facts_version !== undefined && !(Number.isSafeInteger(source.facts_version) && source.facts_version > 0)) {
     errors.push("facts_version must be a positive integer");
   }
@@ -290,69 +273,8 @@ export function validateSource(source) {
   return errors;
 }
 
-export function canonicalUtcTimestamp(value) {
-  const time = utcTime(value);
-  if (time === null) return null;
-  return new Date(time).toISOString().replace(/\.000Z$/, "Z");
-}
-
-export function validateRegistrySource(source) {
-  const errors = [];
-  if (!isPlainObject(source)) return ["registry source must be an object"];
-  if (source.schema !== REGISTRY_SCHEMA) errors.push(`schema must be ${REGISTRY_SCHEMA}`);
-  if (!Number.isSafeInteger(source.revision) || source.revision <= 0) errors.push("revision must be a positive integer");
-  if (typeof source.content_hash !== "string" || !/^sha256:[a-f0-9]{64}$/.test(source.content_hash)) {
-    errors.push("content_hash must be sha256:<64 hex>");
-  }
-  const canonicalGenerated = canonicalUtcTimestamp(source.generated_at);
-  if (canonicalGenerated === null || source.generated_at !== canonicalGenerated) {
-    errors.push("generated_at must be a canonical UTC timestamp");
-  }
-  if (source.not_after !== undefined && source.not_after !== null) {
-    const canonicalNotAfter = canonicalUtcTimestamp(source.not_after);
-    if (canonicalNotAfter === null || source.not_after !== canonicalNotAfter) {
-      errors.push("not_after must be a canonical UTC timestamp");
-    }
-  }
-  if (!Array.isArray(source.providers)) errors.push("providers must be an array");
-  if (!Array.isArray(source.models)) errors.push("models must be an array");
-  if (!Array.isArray(source.offerings)) errors.push("offerings must be an array");
-  if (!isPlainObject(source.dialects)) errors.push("dialects must be an object");
-  optVersionReq(errors, "root", source);
-  return errors;
-}
-
-export function buildRegistryPayload(source, { factsVersion, publishedAt, notAfter, appliesTo } = {}) {
-  if (!isPlainObject(source)) throw new Error("registry source must be an object");
-  const revision = factsVersion ?? source.revision;
-  const generatedAt = canonicalUtcTimestamp(publishedAt ?? source.generated_at);
-  if (!generatedAt) throw new Error("generated_at must be a valid UTC timestamp");
-  const payload = {
-    ...source,
-    schema: REGISTRY_SCHEMA,
-    revision,
-    generated_at: generatedAt,
-  };
-  const resolvedAppliesTo = appliesTo ?? source.applies_to;
-  if (resolvedAppliesTo !== undefined) payload.applies_to = String(resolvedAppliesTo).trim();
-  const resolvedNotAfter = notAfter === undefined ? source.not_after : notAfter;
-  if (resolvedNotAfter != null) {
-    const canonicalExpiry = canonicalUtcTimestamp(resolvedNotAfter);
-    if (!canonicalExpiry) throw new Error("not_after must be a valid UTC timestamp");
-    payload.not_after = canonicalExpiry;
-  } else {
-    delete payload.not_after;
-  }
-  const errors = validateRegistrySource(payload);
-  if (errors.length) throw new Error(`registry invalid:\n  - ${errors.join("\n  - ")}`);
-  return payload;
-}
-
 /** Build the signed payload object (no signing) from a source file. */
 export function buildPayload(source, { channel, factsVersion, publishedAt }) {
-  if (channel === REGISTRY_CHANNEL) {
-    return buildRegistryPayload(source, { factsVersion, publishedAt });
-  }
   const errors = validateSource(source);
   if (errors.length) throw new Error(`source invalid:\n  - ${errors.join("\n  - ")}`);
   const payload = {
@@ -368,7 +290,7 @@ export function buildPayload(source, { channel, factsVersion, publishedAt }) {
   };
   if (source.not_after) payload.not_after = source.not_after;
   const payloadErrors = validateSource(payload);
-  if (payloadErrors.length || utcTime(publishedAt) === null || !Number.isSafeInteger(factsVersion) || factsVersion <= 0 || !CHANNEL_RE.test(channel)) {
+  if (payloadErrors.length || utcTime(publishedAt) === null || !Number.isSafeInteger(factsVersion) || factsVersion <= 0 || !isValidChannel(channel)) {
     throw new Error("invalid signed payload metadata");
   }
   return payload;
@@ -376,22 +298,21 @@ export function buildPayload(source, { channel, factsVersion, publishedAt }) {
 
 export function buildEnvelope({ privateKey, keyId, payload }) {
   if (!KEY_ID_RE.test(keyId)) throw new Error(`key_id must match ${KEY_ID_RE}`);
-  const isRegistry = payload?.schema === REGISTRY_SCHEMA;
-  const channel = isRegistry ? REGISTRY_CHANNEL : payload.channel;
-  const maxPayload = maxPayloadBytesFor(channel);
+  const channel = payload.channel;
+  if (!isValidChannel(channel)) throw new Error("bad channel slug");
   const payloadBytes = Buffer.from(canonicalize(payload), "utf8");
-  if (payloadBytes.length > maxPayload) throw new Error(`payload exceeds ${maxPayload} bytes`);
+  if (payloadBytes.length > MAX_PAYLOAD_BYTES) throw new Error(`payload exceeds ${MAX_PAYLOAD_BYTES} bytes`);
   const sig = signPayload(privateKey, keyId, payloadBytes);
   const sha256 = createHash("sha256").update(payloadBytes).digest("hex");
   const envelope = {
     envelope: ENVELOPE_VERSION,
     channel,
-    facts_version: isRegistry ? payload.revision : payload.facts_version,
-    schema_version: isRegistry ? SCHEMA_VERSION : payload.schema_version,
+    facts_version: payload.facts_version,
+    schema_version: payload.schema_version,
     key_id: keyId,
     alg: "ed25519",
-    applies_to: isRegistry ? (typeof payload.applies_to === "string" ? payload.applies_to : "*") : payload.applies_to,
-    published_at: isRegistry ? payload.generated_at : payload.published_at,
+    applies_to: payload.applies_to,
+    published_at: payload.published_at,
     payload_b64: payloadBytes.toString("base64"),
     sig_b64: sig.toString("base64"),
     sigs: [],
@@ -540,107 +461,16 @@ export function automationScopeViolation(facts, channel) {
   return null;
 }
 
-const REGISTRY_PROVIDER_TRUST_FIELDS = [
-  "origin", "kind", "base_url", "base_url_config_key", "env_vars", "api_key_env",
-  "secret_store_slot", "config_key", "wire", "wire_policy", "auth", "aliases",
-  "selector_aliases", "subagent_aliases", "credential_help", "credential_url",
-  "docs_url", "discovery", "catalog_id", "catalog_source_id", "tui_wire_tag",
-  "table_field", "web",
-];
-
-function sortKeysDeep(value) {
-  if (Array.isArray(value)) return value.map(sortKeysDeep);
-  if (!isPlainObject(value)) return value;
-  const out = {};
-  for (const key of Object.keys(value).sort()) {
-    if (value[key] !== undefined) out[key] = sortKeysDeep(value[key]);
-  }
-  return out;
-}
-
-function projectProviderTrust(row) {
-  const synthesized = row.origin === "descriptor" ? { ...row } : row;
-  if (row.origin === "descriptor") {
-    if (synthesized.wire_policy === undefined) {
-      synthesized.wire_policy = typeof synthesized.wire === "string" && synthesized.wire ? synthesized.wire : "openai-compatible";
-    }
-    if (synthesized.auth === undefined) {
-      const env = typeof synthesized.api_key_env === "string" && synthesized.api_key_env
-        ? synthesized.api_key_env
-        : `${String(synthesized.id).toUpperCase().replace(/-/g, "_")}_API_KEY`;
-      synthesized.auth = { secret_slot: synthesized.id, env_vars: [env] };
-    }
-  }
-  const out = {};
-  for (const field of REGISTRY_PROVIDER_TRUST_FIELDS) {
-    if (synthesized[field] !== undefined) out[field] = synthesized[field];
-  }
-  return sortKeysDeep(out);
-}
-
-export function deriveBundledRegistryTrust(descriptors) {
-  const providers = {};
-  for (const row of descriptors.providers || []) providers[row.id] = projectProviderTrust({ ...row, origin: "builtin" });
-  for (const row of descriptors.descriptors || []) providers[row.id] = projectProviderTrust({ ...row, origin: "descriptor" });
-  const compat = {};
-  for (const [key, value] of Object.entries(descriptors)) {
-    if (key !== "providers" && key !== "descriptors") compat[key] = value;
-  }
-  return sortKeysDeep({ providers, providerDescriptorsCompat: compat });
-}
-
-let cachedBundledRegistryTrust = null;
-function loadBundledRegistryTrust() {
-  if (!cachedBundledRegistryTrust) {
-    cachedBundledRegistryTrust = readJson(resolve(WEB_ROOT, "lib/cloud-facts/bundled-providers.json"), 512 * 1024);
-  }
-  return cachedBundledRegistryTrust;
-}
-
-export function registryAutomationScopeViolation(facts, bundledTrust = loadBundledRegistryTrust()) {
-  const published = utcTime(facts.generated_at);
-  const expires = facts.not_after == null ? null : utcTime(facts.not_after);
-  if (published === null || (facts.not_after != null && expires === null)) return "timestamp is not valid UTC";
-  if (expires === null) return "no not_after";
-  if (expires <= published || expires - published > AUTOMATION_MAX_VALIDITY_MS) return "validity outside the automation limit";
-  if (!Array.isArray(facts.providers)) return "providers is not a list";
-  const bundledProviders = bundledTrust?.providers ?? {};
-  const bundledIds = Object.keys(bundledProviders);
-  const seen = new Set();
-  for (const provider of facts.providers) {
-    if (!isPlainObject(provider) || typeof provider.id !== "string" || !provider.id) return "malformed provider entry";
-    if (seen.has(provider.id)) return `${provider.id}: duplicate provider`;
-    seen.add(provider.id);
-    if (provider.origin !== "builtin" && provider.origin !== "descriptor") return `${provider.id}: unsupported provider origin`;
-    if (provider.admission !== undefined) return `${provider.id}: admitted provider requires a founder signature`;
-    if (!(provider.id in bundledProviders)) return `${provider.id}: unbundled provider requires a founder signature`;
-    if (canonicalize(projectProviderTrust(provider)) !== canonicalize(bundledProviders[provider.id])) {
-      return `${provider.id}: provider trust fields require a founder signature`;
-    }
-  }
-  if (seen.size !== bundledIds.length) return "missing bundled provider requires a founder signature";
-  if (isPlainObject(facts.engine_compat) && facts.engine_compat.provider_descriptors !== undefined) {
-    if (canonicalize(facts.engine_compat.provider_descriptors) !== canonicalize(bundledTrust?.providerDescriptorsCompat ?? {})) {
-      return "engine_compat.provider_descriptors requires a founder signature";
-    }
-  }
-  return null;
-}
-
 export function activePublishingKey(envelope, keys, now = Date.now()) {
   const key = validateTrustedKeys(keys).find((key) => key.keyId === envelope.key_id && key.status === "active");
   if (!key) throw new Error("primary signing key is not pinned and active; refusing publication");
   const check = verifyEnvelope(envelope, key.publicKey);
   if (!check.ok) throw new Error(`envelope does not verify: ${check.errors.join("; ")}`);
   if (key.role !== "founder") {
-    const violation = envelope.channel === REGISTRY_CHANNEL
-      ? registryAutomationScopeViolation(check.payload)
-      : automationScopeViolation(check.payload, envelope.channel);
+    const violation = automationScopeViolation(check.payload, envelope.channel);
     if (violation !== null) throw new Error(`payload is outside the automation key's scope: ${violation}`);
   }
-  const publishedTime = envelope.channel === REGISTRY_CHANNEL
-    ? utcTime(check.payload.generated_at)
-    : utcTime(check.payload.published_at);
+  const publishedTime = utcTime(check.payload.published_at);
   if (!Number.isFinite(now) || publishedTime > now + 300_000 ||
       (check.payload.not_after != null && utcTime(check.payload.not_after) <= now)) throw new Error("publication timestamp is future or expired");
   return { key, check };
@@ -711,6 +541,7 @@ async function postgrest(path, { method = "GET", body, prefer } = {}) {
  * stay an error. `request` is postgrest() or a test double.
  */
 export async function publishRelease(request, envelope, row, publicKey) {
+  if (!isValidChannel(envelope.channel)) throw new Error("bad channel slug");
   const channels = await request(`facts_channel?scope=eq.global&slug=eq.${encodeURIComponent(envelope.channel)}&select=id`);
   if (channels?.length !== 1) throw new Error(`channel ${envelope.channel} does not exist`);
   const channelId = channels[0].id;
@@ -739,6 +570,7 @@ export async function publishRelease(request, envelope, row, publicKey) {
  * channel now serves nothing (revoking an older version changes no delivery).
  */
 export async function revokeRelease(request, { channel, version, reason, at }) {
+  if (!isValidChannel(channel)) throw new Error("bad channel slug");
   const channels = await request(`facts_channel?scope=eq.global&slug=eq.${encodeURIComponent(channel)}&select=id,max_facts_version`);
   if (channels?.length !== 1) throw new Error(`channel ${channel} does not exist`);
   const head = Number(channels[0].max_facts_version) === version;
@@ -780,8 +612,8 @@ export async function readBoundedResponse(response, maxBytes = MAX_ENVELOPE_BYTE
   return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
 }
 
-function readJson(path, maxBytes = MAX_REGISTRY_ENVELOPE_BYTES) {
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readBoundedFile(path, maxBytes)));
+function readJson(path) {
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readBoundedFile(path)));
 }
 
 function nowIso() {
@@ -821,17 +653,14 @@ async function main(argv) {
     refuseUnderCi();
     const sourcePath = resolve(String(flags.source ?? resolve(REPO_ROOT, "docs/cloud-facts/stable.json")));
     const source = readJson(sourcePath);
-    const defaultChannel = source?.schema === REGISTRY_SCHEMA ? REGISTRY_CHANNEL : (source.channel ?? "stable");
-    const channel = String(flags.channel ?? defaultChannel);
-    if (!CHANNEL_RE.test(channel)) throw new Error("bad channel slug");
-    const factsVersion = Number(flags["facts-version"] ?? (channel === REGISTRY_CHANNEL ? source.revision : source.facts_version));
+    const channel = String(flags.channel ?? source.channel ?? "stable");
+    if (!isValidChannel(channel)) throw new Error("bad channel slug");
+    const factsVersion = Number(flags["facts-version"] ?? source.facts_version);
     if (!Number.isSafeInteger(factsVersion) || factsVersion <= 0) throw new Error("--facts-version (or source.facts_version) must be a positive integer");
     const keyId = String(flags["key-id"] ?? "");
+    const publishedAt = String(flags["published-at"] ?? nowIso());
+    const payload = buildPayload(source, { channel, factsVersion, publishedAt });
     const privateKey = loadPrivateKeyFromEnv();
-    const publishedAt = String(flags["published-at"] ?? (channel === REGISTRY_CHANNEL && source.generated_at ? canonicalUtcTimestamp(source.generated_at) : nowIso()));
-    const payload = channel === REGISTRY_CHANNEL
-      ? buildRegistryPayload(source, { factsVersion, publishedAt, notAfter: flags["not-after"] })
-      : buildPayload(source, { channel, factsVersion, publishedAt });
     const envelope = buildEnvelope({ privateKey, keyId, payload });
     const text = `${JSON.stringify(envelope, null, 2)}\n`;
     if (flags.out) {
@@ -851,9 +680,7 @@ async function main(argv) {
     }
     const result = verifyEnvelope(envelope, String(pub));
     if (result.ok && trusted && trusted.role !== "founder") {
-      const violation = envelope.channel === REGISTRY_CHANNEL
-        ? registryAutomationScopeViolation(result.payload)
-        : automationScopeViolation(result.payload, envelope.channel);
+      const violation = automationScopeViolation(result.payload, envelope.channel);
       if (violation !== null) {
         result.ok = false;
         result.errors = [`payload is outside the automation key's scope: ${violation}`];
@@ -900,7 +727,7 @@ async function main(argv) {
     const channel = String(flags.channel ?? "");
     const version = Number(flags.version);
     const reason = String(flags.reason ?? "");
-    if (!CHANNEL_RE.test(channel) || !Number.isSafeInteger(version) || version <= 0 || !reason) throw new Error("--channel, --version and --reason are required");
+    if (!isValidChannel(channel) || !Number.isSafeInteger(version) || version <= 0 || !reason) throw new Error("--channel, --version and --reason are required");
     if (flags["dry-run"]) {
       console.log(JSON.stringify({ dry_run: true, channel, facts_version: version, status: "revoked", revoke_reason: reason }, null, 2));
       return 0;
