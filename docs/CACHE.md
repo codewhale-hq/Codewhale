@@ -103,9 +103,13 @@ admitted:
   markers beyond four are dropped from the earliest in render order.
 - On OpenRouter's exact `openrouter.ai` host, `anthropic/` models mark the
   system message and the last two user or tool boundaries. The markers are
-  applied last, after every other body transform.
+  applied last, after every other body transform. Existing markers on tools
+  count toward the same four-marker limit.
+- Both routes require HTTPS on port 443 with no credentials in the URL.
+  Marking an existing boundary preserves its cache lifetime.
 - Other providers, custom OpenRouter hosts and custom Messages servers receive
-  no added markers, so their payload bytes stay unchanged.
+  no additional markers. Custom Messages servers retain their existing tool
+  and history markers and the system-block fallback when tools are absent.
 
 `prompt_cache_key` is not sent: no authorized live measurement shows more
 cached tokens, so its benefit is unknown. Live cache-read measurement for the

@@ -1,17 +1,14 @@
 use serde_json::{Value, json};
 
+#[cfg(test)]
 use crate::client::wire::MAX_CACHE_BREAKPOINTS;
+use crate::client::wire::{cache_route_url, cap_cache_breakpoints, mark_cache_boundary};
 
 fn is_exact_openrouter_host(base_url: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.port_or_known_default() == Some(443)
-        && url.host_str().is_some_and(|host| {
-            host.trim_end_matches('.')
-                .eq_ignore_ascii_case("openrouter.ai")
-        })
+    cache_route_url(base_url).is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|host| host.trim_end_matches('.') == "openrouter.ai")
+    })
 }
 
 pub(super) fn openrouter_anthropic_cache_route(base_url: &str, model: &str) -> bool {
@@ -39,41 +36,8 @@ fn mark_message_last_block(message: &mut Value) -> bool {
             );
             true
         }
-        Some(Value::Array(blocks)) => {
-            let Some(last) = blocks.last_mut().and_then(Value::as_object_mut) else {
-                return false;
-            };
-            last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
-            true
-        }
+        Some(Value::Array(blocks)) => blocks.last_mut().is_some_and(mark_cache_boundary),
         _ => false,
-    }
-}
-
-fn cap_message_cache_markers(messages: &mut [Value]) {
-    let mut marked = Vec::new();
-    for (message_index, message) in messages.iter().enumerate() {
-        if let Some(blocks) = message.get("content").and_then(Value::as_array) {
-            for (block_index, block) in blocks.iter().enumerate() {
-                if block.get("cache_control").is_some() {
-                    marked.push((message_index, block_index));
-                }
-            }
-        }
-    }
-    if marked.len() > MAX_CACHE_BREAKPOINTS {
-        let excess = marked.len() - MAX_CACHE_BREAKPOINTS;
-        for (message_index, block_index) in marked.into_iter().take(excess) {
-            if let Some(block) = messages
-                .get_mut(message_index)
-                .and_then(|message| message.get_mut("content"))
-                .and_then(Value::as_array_mut)
-                .and_then(|blocks| blocks.get_mut(block_index))
-                .and_then(Value::as_object_mut)
-            {
-                block.remove("cache_control");
-            }
-        }
     }
 }
 
@@ -100,7 +64,7 @@ pub(super) fn apply_openrouter_cache_markers(body: &mut Value, base_url: &str, m
             boundaries += 1;
         }
     }
-    cap_message_cache_markers(messages);
+    cap_cache_breakpoints(body);
 }
 
 #[cfg(test)]
@@ -207,6 +171,43 @@ mod tests {
                     .then_some(index)
             })
             .collect()
+    }
+
+    #[test]
+    fn openrouter_markers_keep_caller_metadata_and_share_capacity_with_tools() {
+        let marker = json!({"type":"ephemeral","ttl":"1h"});
+        let mut body = json!({
+            "tools":[{"name":"eager","cache_control":marker},{"name":"deferred","cache_control":marker}],
+            "messages":[
+                {"role":"system","content":[{"type":"text","text":"shared","cache_control":marker}]},
+                {"role":"user","content":"first"},
+                {"role":"assistant","content":"answer"},
+                {"role":"user","content":"next"}
+            ]
+        });
+        for endpoint in [
+            "https://user@openrouter.ai/v1",
+            "http://openrouter.ai/v1",
+            "https://openrouter.ai:8443/v1",
+        ] {
+            let mut custom = body.clone();
+            apply_openrouter_cache_markers(&mut custom, endpoint, "anthropic/claude-sonnet-4-6");
+            assert_eq!(custom, body, "{endpoint}");
+        }
+        apply_openrouter_cache_markers(
+            &mut body,
+            "HTTPS://OPENROUTER.AI:443/api/v1",
+            "anthropic/claude-sonnet-4-6",
+        );
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"], marker);
+        assert_eq!(body["messages"][0]["content"][0]["cache_control"], marker);
+        for i in [1, 3] {
+            assert_eq!(
+                body["messages"][i]["content"][0]["cache_control"]["type"],
+                "ephemeral"
+            );
+        }
     }
 
     #[test]
