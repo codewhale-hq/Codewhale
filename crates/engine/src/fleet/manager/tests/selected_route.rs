@@ -200,12 +200,18 @@ printf '%s\n' '{{"type":"done"}}'
         let artifact = receipt
             .artifacts
             .iter()
-            .find(|item| item.kind == FleetArtifactKind::Receipt)
-            .unwrap();
-        let evidence: Value =
-            serde_json::from_slice(&std::fs::read(tmp.path().join(&artifact.path))?)?;
-        assert_eq!(evidence["resolved_route"]["provider_exact_id"], reported);
-        assert_eq!(evidence["resolved_route"]["wire_model_id"], "same-model");
+            .rfind(|item| item.kind == FleetArtifactKind::Receipt)
+            .context("missing verifier evidence")?;
+        let (bytes, size) =
+            crate::fleet::artifacts::read_verified(tmp.path(), artifact, 1024 * 1024)?;
+        assert_eq!(bytes.len() as u64, size);
+        let evidence: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(
+            evidence.get("resolved_route"),
+            Some(&serde_json::to_value(route)?),
+            "verifier artifact {:?}: {evidence}",
+            artifact.path
+        );
     }
     Ok(())
 }
