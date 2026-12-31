@@ -4385,14 +4385,32 @@ answer, or rendering the consent card.
   search was already set up with a pinned provider, `CODEWHALE_SEARCH_PROVIDER`,
   a Tavily key, `[search] api_key` or `FIRECRAWL_API_KEY`, which reads as `on`)
   or `default` (unset, reads as `ask`).
-- `search_providers[]`: `{ id, label, keyless }` choices, starting with
-  `{ "id": "any" }`, then the keyless services, then keyed services whose key is
-  present now.
+- `saved_search_provider` holds the saved web pin or `null`. `search_provider`
+  and `search_provider_source` describe the resolved external web service
+  and how it was selected. A model-native search may run first.
+- `search_providers[]` lists selectable web options as `{ id, label, keyless }`,
+  starting with `any`. `search_setup_catalog[]` also includes services that
+  need setup.
+- `saved_image_search_provider` holds the recognized `[search] image_provider`
+  pin or `null`. `image_search_provider` gives the effective image route,
+  including higher-priority settings. An unset route uses `duckduckgo_images`.
+  An unrecognized or unreadable route returns `null`. A web pin by itself
+  never selects the paid `deepseek_search` image route.
+- `image_search_setup_catalog[]` reports the independent image choices.
+  Both setup catalogs provide `id`, `label`, `aliases`, `capabilities`, `access`,
+  `ready`, `reason`, `setup_url`, `source` and `editable`. They omit credentials.
+  A ready entry describes local setup only. The tool still checks network
+  policy and image approval. Older servers may omit the image fields.
+  These fields are read-only. Choose an image route in `/search-provider`.
 
-`POST /v1/config` with key `search_third_party` accepts `ask`, `on` or `off`;
-`ask` removes the key. Any other value is `400`. Running threads read the key
+`POST /v1/config` with key `search_third_party` accepts `ask`, `on`, `off`
+or `reset`. Saving `ask` keeps an explicit prompt preference. Only `reset`
+removes the key. Any other value is `400`. Running threads read the key
 again before each web search, so the response has `requires_reload: false`.
 Key `search_provider` with value `any` removes the `[search] provider` pin.
+Use `"pin": true` with `"persist": true` to pin a provider that already
+matches the automatic selection. A passive round trip preserves automatic
+selection. Higher-priority settings still apply.
 Running threads also use a newly saved provider from their next web search, and
 `GET /v1/config` reports it without a reload.
 
