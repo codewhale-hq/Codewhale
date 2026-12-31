@@ -1966,6 +1966,7 @@ impl RuntimeThreadStore {
     pub fn open(root: PathBuf) -> Result<Self> {
         let root = checked_runtime_store_root(root)?;
         ensure_runtime_store_dir(&root)?;
+        let root = checked_existing_runtime_store_dir(&root)?;
         let threads_dir = root.join("threads");
         let turns_dir = root.join("turns");
         let items_dir = root.join("items");

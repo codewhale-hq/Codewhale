@@ -567,3 +567,18 @@ fn simultaneous_store_handles_track_new_moved_and_removed_turns() -> Result<()> 
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn first_store_open_through_an_aliased_parent_shares_the_turn_index() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let physical = dir.path().join("physical");
+    std::fs::create_dir(&physical)?;
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&physical, &alias)?;
+    let first = RuntimeThreadStore::open(alias.join("new"))?;
+    let second = RuntimeThreadStore::open(physical.join("new"))?;
+    assert!(Arc::ptr_eq(&first.turn_index, &second.turn_index));
+    assert!(Arc::ptr_eq(&first.turn_mutation, &second.turn_mutation));
+    Ok(())
+}
