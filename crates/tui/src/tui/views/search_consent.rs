@@ -39,6 +39,7 @@ pub struct SearchConsentRequest {
     pub providers: Vec<SearchProviderOption>,
     pub selected: usize,
     pub image_provider: Option<String>,
+    images_only: bool,
 }
 
 impl SearchConsentRequest {
@@ -74,6 +75,17 @@ impl SearchConsentRequest {
             tool_id: tool_id.to_string(),
             tool_name: tool_name.to_string(),
             approval_key: approval_key.to_string(),
+            images_only: marker
+                .get("images_only")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    input
+                        .get("search_query")
+                        .and_then(Value::as_array)
+                        .is_none_or(Vec::is_empty)
+                        && providers.len() == 1
+                        && providers[0].id == SEARCH_PROVIDER_ANY
+                }),
             providers,
             selected,
             image_provider: marker
@@ -174,20 +186,33 @@ impl SearchConsentView {
     }
 
     fn image_only(&self) -> bool {
-        self.request.image_provider.is_some()
-            && self.request.providers.len() == 1
-            && self.request.providers[0].id == SEARCH_PROVIDER_ANY
+        self.request.image_provider.is_some() && self.request.images_only
+    }
+
+    fn image_label(&self) -> String {
+        if self.request.image_provider.as_deref() == Some("deepseek_search") {
+            tr(self.locale, MessageId::ImageConsentPaid).into_owned()
+        } else {
+            "DuckDuckGo Images".to_owned()
+        }
+    }
+
+    fn deny_label(&self) -> MessageId {
+        if self.image_only() {
+            MessageId::ImageConsentSkip
+        } else {
+            MessageId::SearchConsentDeny
+        }
     }
 
     fn body(&self) -> String {
+        if self.image_only() {
+            return tr(self.locale, MessageId::ImageConsentScope).into_owned();
+        }
         let mut body = tr(self.locale, MessageId::SearchConsentBody).into_owned();
-        if let Some(id) = self.request.image_provider.as_deref() {
+        if self.request.image_provider.is_some() {
             body.push_str(" · ");
-            body.push_str(if id == "deepseek_search" {
-                "DeepSeek Search ($)"
-            } else {
-                "DuckDuckGo Images"
-            });
+            body.push_str(&self.image_label());
         }
         body.push(' ');
         body.push_str(&tr(self.locale, MessageId::SearchConsentScope));
@@ -214,7 +239,7 @@ impl SearchConsentView {
 
     fn provider_label(&self, option: &SearchProviderOption) -> String {
         if self.image_only() {
-            return option.label.clone();
+            return self.image_label();
         }
         if let Some(first) = self.automatic.as_ref() {
             let recipient = if option.id == SEARCH_PROVIDER_ANY {
@@ -292,9 +317,12 @@ impl SearchConsentView {
         let mut hints = vec![
             ActionHint::new("↑/↓", tr(self.locale, MessageId::SearchConsentProviderHint)),
             ActionHint::new("Enter", tr(self.locale, MessageId::SearchConsentEnable)),
-            ActionHint::new("n", tr(self.locale, MessageId::SearchConsentDeny)),
+            ActionHint::new("n", tr(self.locale, self.deny_label())),
             ActionHint::new("Esc", tr(self.locale, MessageId::ApprovalOptionAbortTurn)),
         ];
+        if self.request.providers.len() == 1 {
+            hints.remove(0);
+        }
         if self.picker.is_some() {
             hints.insert(
                 1,
@@ -333,7 +361,7 @@ impl SearchConsentView {
     }
 
     fn choice_spans(&self, width: u16) -> (Line<'static>, Vec<(Choice, u16, u16)>) {
-        let deny = format!(" {} ", tr(self.locale, MessageId::SearchConsentDeny));
+        let deny = format!(" {} ", tr(self.locale, self.deny_label()));
         let enable = format!(" {} ", tr(self.locale, MessageId::SearchConsentEnable));
         let deny_width = u16::try_from(UnicodeWidthStr::width(deny.as_str())).unwrap_or(0);
         let enable_width = u16::try_from(UnicodeWidthStr::width(enable.as_str())).unwrap_or(0);
@@ -554,7 +582,14 @@ impl ModalView for SearchConsentView {
             card,
             card,
             buf,
-            SurfaceFrame::new(tr(self.locale, MessageId::SearchConsentTitle)),
+            SurfaceFrame::new(tr(
+                self.locale,
+                if self.image_only() {
+                    MessageId::ImageConsentTitle
+                } else {
+                    MessageId::SearchConsentTitle
+                },
+            )),
         );
         let content = render_modal_footer(inner, buf, &self.hints());
         let muted = Style::default().fg(palette::TEXT_MUTED);
@@ -964,6 +999,35 @@ mod tests {
     }
 
     #[test]
+    fn mixed_query_with_fixed_provider_retains_text_consent() {
+        let mut input = marker_input("any");
+        input["third_party_search"]["image_provider"] = json!("deepseek_search");
+        input["third_party_search"]["providers"] =
+            json!([{"id":"any","label":"Bing","keyless":true}]);
+        input["search_query"] = json!([{"q":"rust"}]);
+        for explicit in [false, true] {
+            if explicit {
+                input["third_party_search"]["images_only"] = json!(false);
+            }
+            let request = SearchConsentRequest::from_approval(
+                "search-consent:call-1",
+                "web.run",
+                "search-consent:call-1",
+                &input,
+            )
+            .unwrap();
+            let consent = SearchConsentView::new(request, Locale::En)
+                .with_search_config(&codewhale_runtime::config::Config::default());
+            let text = rendered_text(&consent, 110, 26);
+            assert!(
+                text.contains("Bing") && text.contains("DeepSeek Search"),
+                "{text}"
+            );
+            assert!(consent.body().contains("future searches"), "{text}");
+        }
+    }
+
+    #[test]
     fn image_consent_names_the_recipient_without_pinning_text() {
         let mut input = marker_input("any");
         input["third_party_search"]["image_provider"] = json!("deepseek_search");
@@ -985,6 +1049,9 @@ mod tests {
             assert!(body.contains("DeepSeek Search"), "{body}");
             if image_only {
                 assert!(body.contains("paid images"));
+                assert!(body.contains("this conversation only"));
+                assert!(body.contains("Skip images"));
+                assert!(!body.contains("future searches"));
                 assert!(consent.picker.is_none());
                 assert!(consent.request.chosen_provider().is_none());
             }
