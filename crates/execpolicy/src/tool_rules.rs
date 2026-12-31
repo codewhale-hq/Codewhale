@@ -21,6 +21,7 @@ fn requires_raw_shell(name: &str) -> bool {
             | "automation_update"
             | "automation_resume"
             | "automation_adopt"
+            | "automation_settle"
             | "automation_run"
             | "terminal_run"
             | "terminal_send"
