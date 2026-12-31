@@ -195,14 +195,13 @@ pub(crate) async fn complete_provider_choice(
         return;
     }
     let identity = app.admitted_provider_identity().cloned();
+    let selected = app.config_path.clone();
     #[cfg(test)]
     let ticket = crate::test_support::env_scope_ticket();
     let saved = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         #[cfg(test)]
         let _membership = crate::test_support::join_env_scope(ticket);
-        let path = codewhale_runtime::config::home_config_path().ok_or_else(|| {
-            anyhow::anyhow!("Cannot resolve the user-global model configuration.")
-        })?;
+        let path = codewhale_engine::model_preference::preference_path(selected.as_deref())?;
         codewhale_engine::model_preference::persist_recommended_if_unset(
             &path,
             &identity.map_err(anyhow::Error::msg)?,

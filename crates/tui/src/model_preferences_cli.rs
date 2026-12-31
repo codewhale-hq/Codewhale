@@ -10,9 +10,8 @@ pub(super) fn run(config: &Config, args: ModelsArgs) -> Result<()> {
         None => config.active_provider_identity(),
     }
     .map_err(anyhow::Error::msg)?;
-    let path = codewhale_runtime::config_persistence::config_toml_path(
-        config.loaded_config_path.as_deref(),
-    )?;
+    let path =
+        codewhale_engine::model_preference::preference_path(config.loaded_config_path.as_deref())?;
     let action = args.preference.as_deref();
     let mut choice = match (action, args.family, args.pin) {
         (Some("show"), None, None) => {

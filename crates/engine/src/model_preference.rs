@@ -61,6 +61,15 @@ pub fn try_launch_model(config: &Config) -> Result<String, String> {
     Ok(config.default_model())
 }
 
+pub fn preference_path(selected: Option<&std::path::Path>) -> anyhow::Result<std::path::PathBuf> {
+    let path = persistence::config_toml_path(selected)?;
+    if codewhale_config::config_path_is_workspace_scoped(&path) {
+        return codewhale_runtime::config::home_config_path()
+            .ok_or_else(|| anyhow::anyhow!("Cannot resolve the user configuration."));
+    }
+    Ok(path)
+}
+
 pub fn new_session_route(
     config: &Config,
     identity: &ProviderIdentity,
@@ -68,9 +77,8 @@ pub fn new_session_route(
     if config.environment_model_applied || config.project_model.is_some() {
         return Ok(None);
     }
-    let Some(path) = codewhale_runtime::config::home_config_path() else {
-        return Ok(None);
-    };
+    let path =
+        preference_path(config.loaded_config_path.as_deref()).map_err(|error| error.to_string())?;
     let saved = codewhale_config::ConfigStore::load(Some(path))
         .and_then(|store| crate::route_preferences::saved_config(&store))
         .map_err(|e| e.to_string())?;
@@ -225,8 +233,8 @@ pub fn save_preference(
     identity: &ProviderIdentity,
     choice: ModelPreference,
 ) -> Result<(), String> {
-    let path = codewhale_runtime::config::home_config_path()
-        .ok_or("Cannot resolve the user configuration.")?;
+    let path =
+        preference_path(config.loaded_config_path.as_deref()).map_err(|error| error.to_string())?;
     let next = with_preference(config, identity, &choice)?;
     persist(&path, identity, &choice).map_err(|e| e.to_string())?;
     *config = next;
@@ -363,6 +371,53 @@ impl ModelPreference {
 mod tests {
     use super::*;
     use crate::test_support::SealedHome;
+
+    #[test]
+    fn selected_document_owns_model_saves_and_new_sessions() {
+        let home = SealedHome::new();
+        let global = home.codewhale_home().join("config.toml");
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel_policy = 'pinned'\nmodel = 'deepseek-flash'\n";
+        std::fs::write(&global, body).unwrap();
+        let selected = home.codewhale_home().join("alternate.toml");
+        let mut config =
+            codewhale_runtime::config::parse_config_base("provider = 'deepseek'").unwrap();
+        config.loaded_config_path = Some(selected.clone());
+        let identity = config
+            .builtin_provider_identity(ProviderKind::Deepseek)
+            .unwrap();
+        let pin = ModelPreference::Pinned("deepseek-v4-pro".into());
+        save_preference(&mut config, &identity, pin.clone()).unwrap();
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), body);
+        let store = codewhale_config::ConfigStore::load(Some(selected)).unwrap();
+        let saved = crate::route_preferences::saved_config(&store).unwrap();
+        assert_eq!(preference(&saved, &identity), pin);
+        assert_eq!(try_launch_model(&saved).unwrap(), "deepseek-v4-pro");
+        assert_eq!(
+            new_session_route(&config, &identity)
+                .unwrap()
+                .unwrap()
+                .model,
+            "deepseek-v4-pro"
+        );
+        config.project_model = Some("deepseek-flash".into());
+        assert!(new_session_route(&config, &identity).unwrap().is_none());
+        config.project_model = None;
+        config.environment_model_applied = true;
+        assert!(new_session_route(&config, &identity).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_workspace_config_cannot_become_the_startup_model_document() {
+        let home = SealedHome::new();
+        let repo = home.codewhale_home().join("project");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let project = repo.join(".codewhale/config.toml");
+        assert_eq!(
+            preference_path(Some(&project)).unwrap(),
+            home.codewhale_home().join("config.toml")
+        );
+        assert!(!project.exists());
+    }
 
     #[test]
     fn recommended_tracks_the_account_and_only_new_sessions_follow_it() {

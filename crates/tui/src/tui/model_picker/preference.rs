@@ -19,7 +19,9 @@ impl Saved {
         rows: &[ModelPickerRow],
         active: Option<&ProviderIdentity>,
     ) -> Self {
-        let Some(path) = codewhale_runtime::config::home_config_path() else {
+        let Ok(path) = codewhale_engine::model_preference::preference_path(
+            runtime.loaded_config_path.as_deref(),
+        ) else {
             return Self::default();
         };
         let stored = codewhale_config::ConfigStore::load(Some(path))
@@ -411,5 +413,29 @@ impl ModelPickerView {
             resolved,
             route_selection: option.route_selection.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_reads_the_selected_model_document() {
+        let home = crate::test_support::SealedHome::new();
+        let path = home.codewhale_home().join("alternate.toml");
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel_policy = 'pinned'\nmodel = 'deepseek-v4-pro'\n";
+        std::fs::write(&path, body).unwrap();
+        let mut config =
+            codewhale_runtime::config::parse_config_base("provider = 'deepseek'").unwrap();
+        config.loaded_config_path = Some(path);
+        let identity = config
+            .builtin_provider_identity(ProviderKind::Deepseek)
+            .unwrap();
+        let saved = Saved::load(&config, &[], Some(&identity));
+        assert_eq!(
+            saved.get(&identity),
+            ModelPreference::Pinned("deepseek-v4-pro".into())
+        );
     }
 }
