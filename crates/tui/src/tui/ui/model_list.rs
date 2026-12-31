@@ -8,6 +8,7 @@ pub(crate) struct ModelListWatch {
     picker_revision: Option<(u64, u64)>,
     refresh: Option<oneshot::Receiver<ModelListRefresh>>,
     report_in_transcript: bool,
+    migration_offered: std::collections::HashSet<String>,
 }
 
 impl ModelListWatch {
@@ -146,14 +147,97 @@ pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
         .top_model_picker()
         .is_some_and(|picker| picker.show_list_check(checking));
     let revision = codewhale_engine::provider_lake::catalog_revision();
-    match app.model_list.picker_revision.replace(revision) {
+    let changed = match app.model_list.picker_revision.replace(revision) {
         None => {
             models_dev_live::spawn_picker_refresh(config.catalog_auto_refresh_enabled());
             codewhale_engine::client::CodewhaleClient::spawn_local_provider_catalog_refresh(config);
             check_changed
         }
-        Some(previous) if previous == revision => check_changed,
+        Some(previous) if previous == revision => return check_changed,
         Some(_) => refresh_open_model_picker(app, config, None),
+    };
+    if !app
+        .model_list
+        .migration_offered
+        .contains(app.provider_identity_for_persistence())
+        && app
+            .view_stack
+            .top_model_picker()
+            .is_some_and(|picker| picker.offer_migration())
+    {
+        let provider = app.provider_identity_for_persistence().to_owned();
+        app.model_list.migration_offered.insert(provider);
+        return true;
+    }
+    changed
+}
+
+pub(super) async fn save_default(
+    app: &mut App,
+    config: &Config,
+    identity: codewhale_runtime::config::ProviderIdentity,
+    choice: codewhale_engine::model_preference::ModelPreference,
+    resolved: String,
+    route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+) {
+    use codewhale_engine::model_preference::{
+        ModelPreference, resolve_preference, save_preference,
+    };
+    use codewhale_localization::MessageId;
+    use codewhale_runtime::safe_label::sanitize_persisted_route_label as safe;
+    if matches!(&choice, ModelPreference::Pinned(model) if config.project_model.as_ref() == Some(model))
+    {
+        app.finish_route_step(
+            app.tr(MessageId::ProjectModelNotSavedAsDefault)
+                .replace("{model}", &safe(&resolved)),
+            StatusToastLevel::Warning,
+        );
+        return;
+    }
+    let mut next = config.clone();
+    let shown = safe(&resolved);
+    let unavailable = app.tr(MessageId::ModelPreferenceUnavailable).into_owned();
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    let saved = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        if let Some(selection) = route_selection {
+            codewhale_engine::model_inventory::resolve_inventory_selection(
+                &next, &identity, &resolved, &selection,
+            )?;
+        }
+        if resolve_preference(&next, &identity, &choice)? != resolved {
+            return Err(unavailable);
+        }
+        save_preference(&mut next, &identity, choice)
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|value| value);
+    match saved {
+        Ok(()) => {
+            app.pending_route_save = None;
+            let mut message = app
+                .tr(MessageId::ModelPreferenceSaved)
+                .replace("{model}", &shown);
+            let level = if let Some(model) = config.project_model.as_deref() {
+                message.push_str(" · ");
+                message.push_str(
+                    &app.tr(MessageId::ProjectConfigStillPinsModel)
+                        .replace("{model}", &safe(model)),
+                );
+                StatusToastLevel::Warning
+            } else {
+                StatusToastLevel::Success
+            };
+            app.finish_route_step(message, level);
+        }
+        Err(error) => app.finish_route_step(
+            app.tr(MessageId::RouteSaveFailed)
+                .replace("{error}", &error),
+            StatusToastLevel::Error,
+        ),
     }
 }
 

@@ -3348,6 +3348,22 @@ pub(crate) async fn handle_view_events(
                 app.insert_str(&insertion);
                 app.show_input_hint(format!("Attached @{path}"));
             }
+            ViewEvent::ModelPreferenceSelected {
+                route_selection,
+                identity,
+                choice,
+                resolved,
+            } => {
+                Box::pin(model_list::save_default(
+                    app,
+                    config,
+                    identity,
+                    choice,
+                    resolved,
+                    route_selection,
+                ))
+                .await;
+            }
             ViewEvent::ModelPickerApplied {
                 route_selection,
                 model,

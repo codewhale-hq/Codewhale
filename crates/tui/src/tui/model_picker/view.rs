@@ -323,7 +323,9 @@ impl ModelPickerView {
     }
 
     fn shown_window(&self, area: Rect) -> (SetupWindow, Vec<KeyEvent>) {
-        if let Some(selected) = self.keys_selected {
+        if let Some(window) = self.preference_window(area) {
+            window
+        } else if let Some(selected) = self.keys_selected {
             key_menu_window(
                 self.locale,
                 self.resolved_name(),
@@ -360,7 +362,7 @@ impl ModelPickerView {
             .into_iter()
             .filter_map(|(rect, index)| keys.get(index).map(|key| (rect, *key)))
             .collect();
-        if self.keys_selected.is_some() {
+        if self.keys_selected.is_some() || self.preference_dialog.is_some() {
             kept.keys = hits.rows;
             return;
         }
@@ -442,6 +444,10 @@ impl ModelPickerView {
                 self.last_mouse_selected = None;
                 self.hovered_row = None;
                 self.hovered_key = None;
+                if self.preference_dialog.is_some() {
+                    let code = if up { KeyCode::Up } else { KeyCode::Down };
+                    return self.preference_key(plain_key(code));
+                }
                 if let Some(selected) = self.keys_selected {
                     let code = if up { KeyCode::Up } else { KeyCode::Down };
                     return self.keys_view_key(selected, plain_key(code));
@@ -468,7 +474,7 @@ impl ModelPickerView {
         row: Option<(Pane, usize)>,
         key_row: Option<usize>,
     ) -> ViewAction {
-        if self.door_click(position) {
+        if self.preference_dialog.is_none() && self.door_click(position) {
             return ViewAction::None;
         }
         let hits = self.hits.get_mut();
@@ -477,10 +483,16 @@ impl ModelPickerView {
         let tab = at(&hits.tabs, position);
         let header = at(&hits.headers, position);
         if let Some(index) = key_row {
+            if self.preference_dialog.is_some() {
+                return self.preference_click(index);
+            }
             return self.run_key_row(index);
         }
         if let Some(key) = at(&actions, position) {
             return <Self as crate::tui::views::ModalView>::handle_key(self, key);
+        }
+        if self.preference_dialog.is_some() {
+            return ViewAction::None;
         }
         hits.doors.state.column = None;
         if let Some(view) = tab {

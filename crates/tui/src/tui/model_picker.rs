@@ -48,6 +48,7 @@ mod context;
 mod current_route;
 mod keys;
 mod navigation;
+mod preference;
 mod re_resolve;
 mod rows;
 mod view;
@@ -270,7 +271,10 @@ pub struct ModelPickerView {
     pinned_models: Vec<PinnedModel>,
     personal_pins: Vec<PinnedModel>,
     startup_route: Option<(String, String)>,
+    saved_preferences: preference::Saved,
     hits: RefCell<PickerHits>,
+    preference_dialog: Option<preference::Dialog>,
+    editing_default: bool,
     keys_selected: Option<usize>,
     hovered_key: Option<usize>,
     resting_lines: std::cell::Cell<u16>,
@@ -710,6 +714,8 @@ impl ModelPickerView {
                 )
             });
 
+        let saved_preferences =
+            preference::Saved::load(config, &model_rows, app.admitted_provider_identity().ok());
         let mut view = Self {
             initial_model,
             previous_model,
@@ -746,16 +752,11 @@ impl ModelPickerView {
             locale: app.ui_locale,
             pinned_models: pins,
             personal_pins: app.pinned_models.clone(),
-            startup_route: codewhale_runtime::config::home_config_path().and_then(|path| {
-                match codewhale_engine::route_preferences::selected_route(&path) {
-                    Ok((provider, model, _)) => Some((provider, model)),
-                    Err(error) => {
-                        tracing::debug!(%error, "could not read the saved model picker startup route");
-                        None
-                    }
-                }
-            }),
+            startup_route: saved_preferences.startup.clone(),
+            saved_preferences,
             hits: RefCell::default(),
+            preference_dialog: None,
+            editing_default: false,
             keys_selected: None,
             hovered_key: None,
             resting_lines: std::cell::Cell::default(),
@@ -1668,6 +1669,9 @@ impl ModelPickerView {
     /// Footer label for Enter: apply to the session, or assign to a Fleet row.
     fn apply_action_id(&self) -> MessageId {
         match self.purpose {
+            ModelPickerPurpose::Session if self.editing_default => {
+                MessageId::PickerActionSetStartupDefault
+            }
             ModelPickerPurpose::Session => MessageId::PickerActionUse,
             ModelPickerPurpose::FleetRoute { .. }
             | ModelPickerPurpose::FleetProfileRoute { .. } => MessageId::PickerActionAssignRoute,
@@ -4050,10 +4054,16 @@ impl ModelPickerView {
         if self.resolved_context_override_change().is_err() {
             return ViewAction::None;
         }
+        if self.purpose == ModelPickerPurpose::Session {
+            return self.open_preference();
+        }
         ViewAction::EmitAndClose(self.build_apply_event(true))
     }
 
     fn apply_selection(&mut self) -> ViewAction {
+        if self.editing_default {
+            return self.set_highlighted_startup();
+        }
         if self.resolved_context_override_change().is_err() {
             return ViewAction::None;
         }
@@ -4097,6 +4107,9 @@ impl ModalView for ModelPickerView {
         self.hovered_row = None;
         self.hovered_key = None;
         self.notice = None;
+        if self.preference_dialog.is_some() {
+            return self.preference_key(key);
+        }
         if let Some(selected) = self.keys_selected {
             return self.keys_view_key(selected, key);
         }
@@ -4159,6 +4172,11 @@ impl ModalView for ModelPickerView {
                 self.update_query(String::new());
                 ViewAction::None
             }
+            KeyCode::Esc if self.editing_default => {
+                self.editing_default = false;
+                self.clear_pages();
+                ViewAction::Redraw
+            }
             KeyCode::Esc if self.in_page() => {
                 self.back_page();
                 ViewAction::None
@@ -4188,7 +4206,9 @@ impl ModalView for ModelPickerView {
             KeyCode::Enter => self.apply_selection(),
             KeyCode::Char(ch)
                 if ch.eq_ignore_ascii_case(&'d')
-                    && ((key.modifiers == KeyModifiers::SHIFT && !self.searching())
+                    && (((key.modifiers == KeyModifiers::SHIFT
+                        || (ch == 'D' && key.modifiers.is_empty()))
+                        && !self.searching())
                         || (key.modifiers == KeyModifiers::ALT
                             && self.purpose == ModelPickerPurpose::Session
                             && self
@@ -4286,6 +4306,9 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
+        if self.preference_dialog.is_some() {
+            return true;
+        }
         self.hits.get_mut().forget_actions();
         self.keys_selected = None;
         if self.editing_custom_context() {
@@ -4971,7 +4994,10 @@ mod tests {
             pinned_models: Vec::new(),
             personal_pins: Vec::new(),
             startup_route: None,
+            saved_preferences: preference::Saved::default(),
             hits: RefCell::default(),
+            preference_dialog: None,
+            editing_default: false,
             keys_selected: None,
             hovered_key: None,
             resting_lines: std::cell::Cell::new(0),

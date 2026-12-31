@@ -1195,13 +1195,9 @@ pub enum ViewEvent {
         session_id: String,
         title: String,
     },
-    /// Emitted by the `/model` picker on Enter or Shift+D. Carries both the
+    /// Emitted by the `/model` picker on Enter. Carries both the
     /// chosen model id and reasoning effort tier so the UI handler can update
     /// App state and forward `Op::SetModel` to the running engine.
-    /// `save_as_startup_default` is true only for the explicit Shift+D action;
-    /// ordinary Enter remains a session-local route change. `previous_*`
-    /// fields let the handler skip work when nothing changed and craft a clear
-    /// status message.
     ModelPickerApplied {
         route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
         model: String,
@@ -1211,6 +1207,12 @@ pub enum ViewEvent {
         previous_effort: codewhale_engine::reasoning_preference::ReasoningEffort,
         context_window_override: Option<Option<u32>>,
         save_as_startup_default: bool,
+    },
+    ModelPreferenceSelected {
+        route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+        identity: codewhale_runtime::config::ProviderIdentity,
+        choice: codewhale_engine::model_preference::ModelPreference,
+        resolved: String,
     },
     ExternalAgentSelected {
         agent_id: String,
