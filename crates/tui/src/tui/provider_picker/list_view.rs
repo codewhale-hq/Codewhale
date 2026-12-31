@@ -94,6 +94,10 @@ fn plain_key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
+fn alt_key(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT)
+}
+
 pub(super) fn at<T: Copy>(hits: &RefCell<Vec<(Rect, T)>>, position: Position) -> Option<T> {
     hits.borrow()
         .iter()
@@ -218,27 +222,19 @@ impl ProviderPickerView {
             && self.selected_identity().is_some()
             && self.list_enter_words() != Some(MessageId::PickerActionModels)
         {
-            push(
-                "Alt+M",
-                MessageId::PickerActionModels,
-                KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT),
-            );
+            push("Alt+M", MessageId::PickerActionModels, alt_key('m'));
         }
         if on_provider {
             if self.chatgpt_signed_in() {
                 push(
                     "Alt+R",
                     MessageId::ProviderActionSwitchAccount,
-                    KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT),
+                    alt_key('r'),
                 );
             } else if self.selected_provider() != ProviderKind::OpenaiCodex
                 && self.rows[self.selected_idx].credential_state == CredentialState::Saved
             {
-                push(
-                    "Alt+R",
-                    MessageId::ProviderActionChangeKey,
-                    KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT),
-                );
+                push("Alt+R", MessageId::ProviderActionChangeKey, alt_key('r'));
             }
         }
         if on_provider || !self.searching() {
