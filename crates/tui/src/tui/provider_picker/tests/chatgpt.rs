@@ -330,19 +330,43 @@ fn advertised_provider_letters_dispatch_in_filtered_and_unfiltered_lists() {
                 };
                 let mut seen = String::new();
                 for row in fresh().list_key_rows() {
-                    let KeyCode::Char(ch) = row.key.code else {
-                        continue;
-                    };
-                    if row.key.modifiers != KeyModifiers::ALT || ch == 'v' {
-                        continue;
-                    }
-                    let ch = ch.to_ascii_uppercase();
-                    seen.push(ch);
                     let mut picker = fresh();
                     let old = picker.view;
+                    let expanded = picker.show_all_providers;
                     let action = picker.handle_key(row.key);
+                    let ch = match (row.key.modifiers, row.key.code) {
+                        (KeyModifiers::ALT, KeyCode::Char(c)) => c.to_ascii_uppercase(),
+                        (KeyModifiers::CONTROL, KeyCode::Char('t')) => {
+                            assert!(
+                                matches!(action, ViewAction::Emit(ViewEvent::ProviderPickerTestConnection { identity }) if identity.provider == provider)
+                            );
+                            assert_eq!(picker.query, query);
+                            continue;
+                        }
+                        (KeyModifiers::CONTROL, KeyCode::Char('u')) => {
+                            assert!(
+                                matches!(action, ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity }) if identity.provider == provider)
+                            );
+                            assert_eq!(picker.query, query);
+                            continue;
+                        }
+                        (KeyModifiers::NONE, KeyCode::Char('/')) => {
+                            assert!(picker.search_mode && picker.query.is_empty());
+                            continue;
+                        }
+                        (KeyModifiers::NONE, KeyCode::Tab) => {
+                            assert_ne!(picker.show_all_providers, expanded);
+                            continue;
+                        }
+                        _ => panic!("unchecked provider shortcut {:?}", row.key),
+                    };
+                    seen.push(ch);
                     assert!(picker.query == query || ch == 'L');
                     match ch {
+                        'V' => assert!(matches!(
+                            action,
+                            ViewAction::Emit(ViewEvent::OpenTextPager { .. })
+                        )),
                         'M' => assert!(
                             matches!(action, ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels {identity}) if identity.provider == provider)
                         ),
@@ -368,7 +392,7 @@ fn advertised_provider_letters_dispatch_in_filtered_and_unfiltered_lists() {
                         _ => panic!("unverified shortcut {ch}"),
                     }
                 }
-                for ch in "MRALCID"
+                for ch in "VMRALCID"
                     .chars()
                     .chain("EX".chars().filter(|_| provider == ProviderKind::Xai))
                 {
