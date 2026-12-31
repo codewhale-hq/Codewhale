@@ -6542,12 +6542,16 @@ async fn pin_consent_search_provider(
         }
     }
     let normalized = provider.trim().to_ascii_lowercase();
-    if normalized == SEARCH_PROVIDER_ANY
-        && !state
-            .runtime_threads
-            .search_consent_allows_selection(approval_id)
+    if !state
+        .runtime_threads
+        .search_consent_allows_selection(approval_id, &normalized)
     {
-        return Ok(None);
+        if normalized == SEARCH_PROVIDER_ANY {
+            return Ok(None);
+        }
+        return Err(invalid(
+            "This provider was not offered on the pending search card.".into(),
+        ));
     }
     if state.config.read().saved_search_provider_is_outranked() {
         return Err(invalid(
@@ -6559,7 +6563,7 @@ async fn pin_consent_search_provider(
         .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()));
     if normalized != SEARCH_PROVIDER_ANY && provider.is_none() {
         return Err(invalid(format!(
-            "unknown search_provider '{provider}'; expected one of {}",
+            "unknown search_provider '{normalized}'; expected one of {}",
             offered
                 .iter()
                 .map(|option| option.id.as_str())

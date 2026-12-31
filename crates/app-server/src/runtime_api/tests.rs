@@ -14610,7 +14610,7 @@ async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() ->
         "third_party_search": {
             "version": 1,
             "selected": "any",
-            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+            "providers": [{"id": "any", "label": "Any", "keyless": true}, {"id":"bing","label":"Bing","keyless":true}]
         }
     });
 
@@ -14682,7 +14682,7 @@ async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() ->
     .await?;
     assert_eq!(resp.status(), StatusCode::OK);
     tokio::time::timeout(ci_scaled(Duration::from_secs(1)), any_rx).await??;
-    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+    assert!(!fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
 
     let (deny_id, deny_rx) = runtime_threads.register_pending_search_consent_approval_for_test(
         "test-thread",
@@ -14805,7 +14805,7 @@ async fn a_consent_answer_dropped_after_its_pin_still_settles() -> Result<()> {
         .runtime_threads
         .register_pending_search_consent_approval_for_test(
             "test-thread",
-            json!({"action": "search", "query": "rust"}),
+            json!({"action": "search", "query": "rust", "third_party_search":{"providers":[{"id":"any"},{"id":"bing"}]}}),
             false,
         );
 

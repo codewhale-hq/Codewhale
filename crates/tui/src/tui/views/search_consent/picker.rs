@@ -299,11 +299,7 @@ impl SearchPicker {
             );
         let pending = request.map(|r| r.providers.iter().map(|option| option.id.clone()).collect());
         let mut automatic = config.clone();
-        let first = if request.is_some() {
-            config.search_provider()
-        } else {
-            automatic.select_search_provider(None)
-        };
+        let first = automatic.select_search_provider(None);
         if let Some(mut row) = automatic
             .search_setup_catalog()
             .into_iter()

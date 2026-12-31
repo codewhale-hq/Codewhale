@@ -40,7 +40,13 @@ impl Provider {
 
     fn authorize(self, context: &ToolContext) -> Result<(), ToolError> {
         if !web::fetch::network_authorized(context)
-            || !context.third_party_search.get().allows_third_party()
+            || context.third_party_search.get() == web::consent::ThirdPartySearch::Declined
+            || (!context.third_party_search.get().allows_third_party()
+                && context
+                    .third_party_search
+                    .session()
+                    .approved_images
+                    .is_none())
         {
             return Err(ToolError::permission_denied(
                 "Image search requires network access and third-party search permission.",

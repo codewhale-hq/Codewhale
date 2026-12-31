@@ -1309,3 +1309,43 @@ async fn existing_text_consent_does_not_approve_paid_image_queries() {
     session.save("image_provider", "duckduckgo_images");
     assert!(session.engine.consent_due_for(&input));
 }
+
+#[tokio::test]
+async fn declining_while_a_card_is_open_preserves_the_newer_choice() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(dir.path(), "[search]\nthird_party = 'ask'\n");
+    session.save("third_party", "off");
+    session
+        .engine
+        .record_search_consent(SearchThirdParty::On)
+        .await;
+    assert_eq!(
+        read_persisted_search_choice(&session.config_path)
+            .unwrap()
+            .third_party,
+        Some(SearchThirdParty::Off)
+    );
+    assert_eq!(
+        session.engine.third_party_search.get(),
+        ThirdPartySearch::Declined
+    );
+}
+
+#[tokio::test]
+async fn an_image_grant_leaves_text_undecided_and_ends_with_the_conversation() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(dir.path(), "[search]\nthird_party = 'ask'\n");
+    let input = json!({"image_query":[{"q":"blue"}]});
+    session
+        .engine
+        .third_party_search
+        .update_session(|s| s.approved_images = Some(SearchProvider::DuckDuckGo));
+    assert!(!session.engine.consent_due_for(&input));
+    assert!(session.engine.search_consent_pending());
+    session.engine.reset_conversation_search();
+    assert!(session.engine.consent_due_for(&input));
+}

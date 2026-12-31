@@ -209,7 +209,8 @@ impl Engine {
     }
 
     pub(super) fn consent_due_for(&self, input: &Value) -> bool {
-        if self.search_consent_pending() {
+        let ask = self.search_consent_pending();
+        if ask && !consent::searches_only_images(input) {
             return true;
         }
         if !consent::has_image_query(input) || !self.search_consent_can_prompt() {
@@ -220,8 +221,8 @@ impl Engine {
             Some("deepseek_search") => SearchProvider::DeepSeek,
             _ => SearchProvider::DuckDuckGo,
         };
-        self.search_third_party_choice(&session, self.applicable_search_choice())
-            == SearchThirdParty::On
+        (ask || self.search_third_party_choice(&session, self.applicable_search_choice())
+            == SearchThirdParty::On)
             && session.approved_images != Some(recipient)
     }
 
@@ -272,7 +273,6 @@ impl Engine {
             options = self.api_config.search_provider_options();
         }
         let automatic = if self.search_provider_is_fixed() {
-            options.retain(|option| option.id == SEARCH_PROVIDER_ANY);
             active
         } else {
             self.api_config.clone().select_search_provider(None)
@@ -281,6 +281,9 @@ impl Engine {
             .iter()
             .find(|row| row.id == automatic.as_str())
             .map_or_else(|| automatic.is_keyless(), |row| row.keyless);
+        if self.search_provider_is_fixed() {
+            options.retain(|option| option.id == SEARCH_PROVIDER_ANY);
+        }
         if let Some(any) = options.iter_mut().find(|row| row.id == SEARCH_PROVIDER_ANY) {
             any.label = automatic.display_name().to_owned();
             any.keyless = keyless;
@@ -313,14 +316,14 @@ impl Engine {
                     }],
                     SEARCH_PROVIDER_ANY,
                 );
-                description = consent::consent_description(if paid {
-                    SearchProvider::DeepSeek
-                } else {
-                    SearchProvider::DuckDuckGo
-                });
+                description = format!(
+                    "Send image queries to {label} in this conversation? This does not enable text search."
+                );
+            } else {
+                description.push_str(&format!(" Image queries go to {label}."));
             }
+            marker["images_only"] = json!(consent::searches_only_images(input));
             marker["image_provider"] = json!(provider);
-            description.push_str(&format!(" Image queries go to {label}."));
         }
         let id = consent::consent_approval_id(tool_id);
         SearchConsentCard {
@@ -341,6 +344,16 @@ impl Engine {
         description_prefix: &str,
         withdraw: Option<&tokio_util::sync::CancellationToken>,
     ) -> SearchConsentStep {
+        let mut cleaned;
+        let input = if tool_name != "web.run" && consent::has_image_query(input) {
+            cleaned = input.clone();
+            if let Some(object) = cleaned.as_object_mut() {
+                object.remove("image_query");
+            }
+            &cleaned
+        } else {
+            input
+        };
         let card = self.search_consent_card(tool_id, input);
         let image_route = card
             .input
@@ -395,7 +408,9 @@ impl Engine {
                     .refreshed_third_party_search()
                     .chosen()
                     .map_or(self.config.search_provider, |route| route.provider);
-                if !consent::searches_only_images(input) && current != expected {
+                if self.third_party_search.get() == ThirdPartySearch::Declined
+                    || (!consent::searches_only_images(input) && current != expected)
+                {
                     (
                         "route_changed",
                         SearchConsentStep::Answered(Err(ToolError::permission_denied(
@@ -403,13 +418,16 @@ impl Engine {
                         ))),
                     )
                 } else {
-                    self.record_search_consent(SearchThirdParty::On).await;
-                    if !consent::searches_only_images(input)
-                        && self
-                            .third_party_search
-                            .chosen()
-                            .map_or(self.config.search_provider, |route| route.provider)
-                            != expected
+                    if !consent::searches_only_images(input) {
+                        self.record_search_consent(SearchThirdParty::On).await;
+                    }
+                    if self.third_party_search.get() == ThirdPartySearch::Declined
+                        || !consent::searches_only_images(input)
+                            && self
+                                .third_party_search
+                                .chosen()
+                                .map_or(self.config.search_provider, |route| route.provider)
+                                != expected
                     {
                         (
                             "route_changed",
@@ -432,12 +450,15 @@ impl Engine {
                 }
             }
             Ok(ApprovalResult::Denied(ApprovalDecider::User)) => {
-                if !consent::searches_only_images(input) || self.search_consent_pending() {
+                let message = if consent::searches_only_images(input) {
+                    "Image search declined. Continue without images."
+                } else {
                     self.record_search_consent(SearchThirdParty::Off).await;
-                }
+                    consent::DECLINED_MESSAGE
+                };
                 (
                     "denied",
-                    SearchConsentStep::Answered(Ok(ToolResult::success(consent::DECLINED_MESSAGE))),
+                    SearchConsentStep::Answered(Ok(ToolResult::success(message))),
                 )
             }
             Ok(
@@ -497,21 +518,38 @@ impl Engine {
                         false,
                     );
                 }
-                let written = codewhale_runtime::config_persistence::persist_table_string_key(
-                    Some(&path),
-                    "search",
-                    "third_party",
-                    value.as_str(),
-                )
-                .map(|_| ());
-                (written, choice)
+                let mut refused = false;
+                let written =
+                    codewhale_runtime::config_persistence::mutate_config_document(&path, |doc| {
+                        if value == SearchThirdParty::On
+                            && doc
+                                .get("search")
+                                .and_then(|s| s.get("third_party"))
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| s.eq_ignore_ascii_case("off"))
+                        {
+                            refused = true;
+                            return Ok(());
+                        }
+                        codewhale_runtime::config_persistence::set_document_value(
+                            doc,
+                            &["search", "third_party"],
+                            value.as_str(),
+                        )
+                    });
+                (written, choice, refused)
             })
             .await
             .ok(),
             None => None,
         };
         let (saved, pinned) = match persisted {
-            Some((written, choice)) => (written, choice.and_then(|choice| choice.provider)),
+            Some((_, _, true)) => {
+                self.config.search_third_party = Some(SearchThirdParty::Off);
+                self.third_party_search.set(ThirdPartySearch::Declined);
+                return;
+            }
+            Some((written, choice, false)) => (written, choice.and_then(|choice| choice.provider)),
             None if self.api_config.loaded_config_path.is_some() => {
                 (Err(anyhow::anyhow!("the save task did not finish")), None)
             }
@@ -542,6 +580,23 @@ impl Engine {
             },
             ..now
         });
+    }
+
+    pub(super) fn reset_conversation_search(&mut self) {
+        let temporary = self
+            .third_party_search
+            .session()
+            .pinned
+            .is_some_and(|pin| pin.session_only);
+        self.third_party_search = ThirdPartySearchPermit::default();
+        if temporary {
+            let provider = self.applicable_search_choice().map_or_else(
+                || self.api_config.search.as_ref().and_then(|s| s.provider),
+                |choice| choice.provider,
+            );
+            self.select_search_provider(provider, false);
+        }
+        self.refreshed_third_party_search();
     }
 
     pub(super) fn apply_search_choice(&self, mut context: ToolContext) -> ToolContext {

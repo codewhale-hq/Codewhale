@@ -19,7 +19,10 @@ fn transport<'a>(
     transport::Transport {
         context: ctx,
         provider,
-        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        client: codewhale_release::tls::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap(),
         endpoint: Some(url),
     }
 }

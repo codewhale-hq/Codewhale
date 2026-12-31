@@ -5363,7 +5363,7 @@ impl RuntimeThreadManager {
         self.pending_approvals.lock().remove(approval_id);
     }
 
-    pub fn search_consent_allows_selection(&self, id: &str) -> bool {
+    pub fn search_consent_allows_selection(&self, id: &str, selection: &str) -> bool {
         self.pending_approvals.lock().get(id).is_some_and(|entry| {
             entry
                 .request
@@ -5371,7 +5371,7 @@ impl RuntimeThreadManager {
                 .as_ref()
                 .and_then(|value| value.pointer("/third_party_search/providers"))
                 .and_then(Value::as_array)
-                .is_some_and(|rows| rows.len() > 1)
+                .is_some_and(|rows| rows.len() > 1 && rows.iter().any(|row| row["id"] == selection))
         })
     }
 

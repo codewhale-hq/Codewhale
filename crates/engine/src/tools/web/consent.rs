@@ -221,6 +221,14 @@ pub fn planned_search_refusal(
     if !is_web_search_call(tool_name, input) {
         return None;
     }
+    let permit = &context.third_party_search;
+    if tool_name == "web.run"
+        && searches_only_images(input)
+        && permit.session().approved_images.is_some()
+        && permit.get() != ThirdPartySearch::Declined
+    {
+        return None;
+    }
     let chosen = with_chosen_search(context);
     let context = chosen.as_ref().unwrap_or(context);
     search_refusal(context).or_else(|| {

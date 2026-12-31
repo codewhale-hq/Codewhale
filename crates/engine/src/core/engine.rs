@@ -5250,6 +5250,9 @@ impl Engine {
                                 self.config.compaction = compaction;
                             }
                             let _ = self.install_synced_session_id(next_session_id);
+                            if closed_session_id.is_some() {
+                                self.reset_conversation_search();
+                            }
                             self.restore_session_history(
                                 messages,
                                 system_prompt,
