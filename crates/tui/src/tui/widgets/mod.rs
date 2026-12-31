@@ -7216,9 +7216,7 @@ mod tests {
     }
 
     fn render_composer(app: &App, width: u16, height: u16) -> String {
-        let slash_menu_entries = Vec::<SlashMenuEntry>::new();
-        let mention_menu_entries = Vec::<String>::new();
-        let widget = ComposerWidget::new(app, height, &slash_menu_entries, &mention_menu_entries);
+        let widget = ComposerWidget::new(app, height, &[], &[]);
         let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
         widget.render(area, &mut buf);
@@ -7401,6 +7399,7 @@ mod tests {
     fn composer_only_names_history_search_in_search_mode() {
         use codewhale_localization::MessageId;
         let mut app = create_test_app();
+        app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         app.composer_border = true;
         app.composer_density = ComposerDensity::Comfortable;
         let title = app.tr(MessageId::HistorySearchTitle);
@@ -7445,6 +7444,7 @@ mod tests {
     #[test]
     fn enclosed_composer_paints_the_shared_send_hitbox() {
         let mut app = create_test_app();
+        app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         app.composer_border = true;
         app.input = "ship it".to_string();
         app.cursor_position = app.input.chars().count();

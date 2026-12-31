@@ -740,6 +740,7 @@ mod tests {
     #[test]
     fn tiny_top_bar_keeps_the_offline_queue_count_with_the_composer() {
         let mut app = app();
+        app.sandbox_backend = Some(codewhale_sandbox::SandboxType::None);
         app.offline_mode = true;
         app.queue_message(crate::tui::app::QueuedMessage::new(
             "fix the failing test".into(),
