@@ -1576,17 +1576,23 @@ fn build_list_lines(
             } else {
                 prefix.clone()
             };
-            let row = |title| {
-                let line = format_session_line(session, is_current, locale, title);
+            let row = |title, compact| {
+                let line = format_session_line(session, is_current, locale, title, compact);
                 format!("{lead}{line}")
             };
-            let mut text = row(ROW_TITLE_WIDTH);
+            let mut text = row(ROW_TITLE_WIDTH, false);
+            if text.width() > usize::from(width) {
+                text = row(ROW_TITLE_WIDTH, true);
+            }
             let over = text.width().saturating_sub(usize::from(width));
             if over > 0 {
                 let over = u16::try_from(over).unwrap_or(u16::MAX);
-                text = row(ROW_TITLE_WIDTH
-                    .saturating_sub(over)
-                    .max(MIN_ROW_TITLE_WIDTH));
+                text = row(
+                    ROW_TITLE_WIDTH
+                        .saturating_sub(over)
+                        .max(MIN_ROW_TITLE_WIDTH),
+                    true,
+                );
             }
             let clipped = truncate(&text, width);
             let used = clipped.width();
@@ -1777,7 +1783,7 @@ pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
 }
 
 const ROW_TITLE_WIDTH: u16 = 32;
-const MIN_ROW_TITLE_WIDTH: u16 = 12;
+const MIN_ROW_TITLE_WIDTH: u16 = 18;
 
 fn session_mode(session: &SessionMetadata, locale: Locale) -> String {
     session
@@ -1792,15 +1798,21 @@ fn format_session_line(
     is_current: bool,
     locale: Locale,
     title_width: u16,
+    compact: bool,
 ) -> String {
-    let sep = if crate::tui::color_compat::ascii_safe_enabled() {
+    let sep = if compact {
+        " "
+    } else if crate::tui::color_compat::ascii_safe_enabled() {
         " | "
     } else {
         " · "
     };
     let age = format_relative_time(&session.updated_at, locale);
-    let updated =
-        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age);
+    let updated = if compact {
+        age
+    } else {
+        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age)
+    };
     let raw_title = extract_title(&session.title);
     let title = if raw_title == "Session" {
         truncate(
@@ -1830,7 +1842,7 @@ fn format_session_line(
         tail.push_str(sep);
         tail.push_str(&session.model);
     }
-    if let Some(workspace) = session_workspace_label(session) {
+    if !compact && let Some(workspace) = session_workspace_label(session) {
         tail.push_str(sep);
         tail.push_str(workspace);
     }
@@ -3055,6 +3067,9 @@ mod tests {
             .first()
             .expect("selected row should have a span");
 
+        for fact in ["3 msgs", "agent", "deepseek-v4-pro"] {
+            assert!(span.content.contains(fact), "{fact}: {}", span.content);
+        }
         assert_eq!(span.style.fg, Some(palette::SELECTION_TEXT));
         assert_eq!(span.style.bg, Some(palette::SELECTION_BG));
         assert_ne!(span.style.bg, Some(palette::WHALE_ACTION));
