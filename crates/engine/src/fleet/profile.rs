@@ -1644,21 +1644,36 @@ impl FleetProfileDraft {
                 "model must be a visible model id without whitespace or secrets".to_string(),
             );
         }
-        let display_name = parsed
-            .display_name
-            .as_deref()
-            .map(|text| sanitize_profile_prose(text, MAX_PROFILE_DISPLAY_NAME_LEN))
-            .and_then(|text| trimmed_non_empty(&text).map(str::to_string));
-        let description = parsed
-            .description
-            .as_deref()
-            .map(|text| sanitize_profile_prose(text, MAX_PROFILE_DESCRIPTION_LEN))
-            .and_then(|text| trimmed_non_empty(&text).map(str::to_string));
-        let instructions = parsed
-            .instructions
-            .as_deref()
-            .map(|text| sanitize_profile_prose(text, MAX_PROFILE_INSTRUCTIONS_LEN))
-            .and_then(|text| trimmed_non_empty(&text).map(str::to_string));
+        let prose = [
+            (
+                "display_name",
+                parsed.display_name,
+                MAX_PROFILE_DISPLAY_NAME_LEN,
+            ),
+            (
+                "description",
+                parsed.description,
+                MAX_PROFILE_DESCRIPTION_LEN,
+            ),
+            (
+                "instructions",
+                parsed.instructions,
+                MAX_PROFILE_INSTRUCTIONS_LEN,
+            ),
+        ];
+        let mut fields = [None, None, None];
+        for ((name, value, limit), field) in prose.into_iter().zip(&mut fields) {
+            if let Some(value) = value {
+                let text = sanitize_profile_prose(&value, limit + 1);
+                if text.chars().count() > limit {
+                    return UntrustedProfileParse::Invalid(format!(
+                        "shorten {name} to at most {limit} characters and try again"
+                    ));
+                }
+                *field = trimmed_non_empty(&text).map(str::to_owned);
+            }
+        }
+        let [display_name, description, instructions] = fields;
 
         let draft = FleetProfileDraft {
             id,
@@ -1816,9 +1831,7 @@ mod tests {
 
     #[test]
     fn draft_gate_bounds_and_sanitizes() {
-        let huge = "x".repeat(MAX_PROFILE_INSTRUCTIONS_LEN + 500);
-        // \u0007 (BEL) inside the description must be stripped by the
-        // prose sanitizer; the oversized instructions must be bounded.
+        let huge = "答".repeat(MAX_PROFILE_INSTRUCTIONS_LEN);
         let raw = format!(
             "{{\"id\":\"  Weird ID!!  \",\"role_hint\":\"Code Reviewer\",\"description\":\"has\\u0007control\",\"instructions\":\"{huge}\"}}"
         );
@@ -1833,6 +1846,39 @@ mod tests {
             draft.instructions.as_deref().unwrap().chars().count(),
             MAX_PROFILE_INSTRUCTIONS_LEN
         );
+    }
+
+    #[test]
+    fn draft_gate_requires_revision_instead_of_losing_the_last_instruction() {
+        for (field, limit) in [
+            ("display_name", MAX_PROFILE_DISPLAY_NAME_LEN),
+            ("description", MAX_PROFILE_DESCRIPTION_LEN),
+            ("instructions", MAX_PROFILE_INSTRUCTIONS_LEN),
+        ] {
+            let mut value =
+                serde_json::json!({"id":"writer", "role_hint":"writer","description":"Write"});
+            value[field] = serde_json::json!(format!("{}終", "海".repeat(limit)));
+            let UntrustedProfileParse::Invalid(message) =
+                FleetProfileDraft::from_untrusted_json(&value.to_string())
+            else {
+                panic!("accepted oversized {field}");
+            };
+            assert!(message.contains(field) && message.contains(&limit.to_string()));
+            let revised = format!("{}終", "海".repeat(limit - 1));
+            value[field] = serde_json::json!(revised);
+            let UntrustedProfileParse::Drafted(draft) =
+                FleetProfileDraft::from_untrusted_json(&value.to_string())
+            else {
+                panic!("rejected revised {field}");
+            };
+            let rendered: toml::Value = toml::from_str(&draft.render_toml()).unwrap();
+            let text = if field == "instructions" {
+                &rendered[field]["text"]
+            } else {
+                &rendered[field]
+            };
+            assert_eq!(text.as_str(), Some(revised.as_str()));
+        }
     }
 
     #[test]
