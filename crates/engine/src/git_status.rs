@@ -2382,11 +2382,17 @@ locked
         );
     }
     fn git_fixture_root(dir: &tempfile::TempDir) -> PathBuf {
-        if cfg!(windows) {
-            std::path::absolute(dir.path()).expect("absolute tempdir")
-        } else {
-            dir.path().canonicalize().expect("canonical tempdir")
+        let root = dir.path().canonicalize().expect("canonical tempdir");
+        #[cfg(windows)]
+        if let Some(path) = root.to_str() {
+            if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{share}"));
+            }
+            if let Some(drive) = path.strip_prefix(r"\\?\") {
+                return PathBuf::from(drive);
+            }
         }
+        root
     }
 
     fn worktree_fixture() -> (tempfile::TempDir, PathBuf) {
@@ -2697,8 +2703,9 @@ locked
             Some("worktree list read timed out after 50ms")
         );
 
+        let claimed_root = stalled.root.as_deref().expect("probed repository root");
         for _ in 0..5 {
-            let refused = bounded_worktree_read(&main, budget, |_, _| {
+            let refused = bounded_worktree_read(claimed_root, budget, |_, _| {
                 panic!("a second worker started behind a stalled one")
             });
             assert_eq!(
@@ -2712,7 +2719,11 @@ locked
         release.send(()).expect("release the stalled read");
         assert!(finish.recv().expect("late read finished"), "not cancelled");
         let deadline = Instant::now() + Duration::from_secs(30);
-        while worktree_reads().lock().expect("reads").contains(&main) {
+        while worktree_reads()
+            .lock()
+            .expect("reads")
+            .contains(claimed_root)
+        {
             assert!(Instant::now() < deadline, "the slot was never released");
             std::thread::sleep(Duration::from_millis(5));
         }
