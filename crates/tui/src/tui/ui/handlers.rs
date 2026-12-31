@@ -1891,6 +1891,22 @@ async fn run_selected_command(
     Ok(false)
 }
 
+async fn handle_launch_resume_confirmed(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    config: &mut Config,
+    engine_handle: &mut EngineHandle,
+    session_id: &str,
+) -> Result<bool> {
+    // Apply the accepted choice now, for keyboard and mouse alike.
+    // Parking it in pending_launch_action left keyboard confirmation
+    // waiting for an unrelated mouse event to drain that queue.
+    let result = resume_launch_session(app, session_id);
+    let quit = apply_command_result(terminal, app, engine_handle, config, result).await?;
+    app.needs_redraw = true;
+    Ok(quit)
+}
+
 pub(crate) async fn handle_view_events(
     terminal: &mut AppTerminal,
     app: &mut App,
@@ -3740,15 +3756,12 @@ pub(crate) async fn handle_view_events(
                     update_backtrack_overlay_selection(app, idx);
                 }
             }
-            // Apply the accepted choice now, for keyboard and mouse alike.
-            // Parking it in pending_launch_action left keyboard confirmation
-            // waiting for an unrelated mouse event to drain that queue.
             ViewEvent::LaunchResumeConfirmed { session_id } => {
-                let result = resume_launch_session(app, &session_id);
-                if apply_command_result(terminal, app, engine_handle, config, result).await? {
+                if handle_launch_resume_confirmed(terminal, app, config, engine_handle, &session_id)
+                    .await?
+                {
                     return Ok(true);
                 }
-                app.needs_redraw = true;
             }
             ViewEvent::AccountSyncAnswered(yes) => account_sync::answer(app, config, yes),
             ViewEvent::BacktrackConfirm => {
@@ -3874,9 +3887,9 @@ pub(super) fn apply_status_toast_event(app: &mut App, message: String, level: St
 }
 
 /// Keep the very large modal-event dispatcher out of the already-large TUI
-/// loop future. Config previews take a dedicated small path: polling the full
-/// dispatcher on top of the event loop exceeds the macOS main-thread stack in
-/// debug builds before a theme preview can reach its next frame.
+/// loop future. Config previews and launch resume take a dedicated small path:
+/// nesting the full dispatcher and command handler on the event loop can
+/// overflow the main-thread stack in debug builds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_view_events_boxed<'a>(
     terminal: &'a mut AppTerminal,
@@ -3888,6 +3901,19 @@ pub(crate) fn handle_view_events_boxed<'a>(
     Box::pin(async move {
         for event in events {
             match event {
+                ViewEvent::LaunchResumeConfirmed { session_id } => {
+                    if handle_launch_resume_confirmed(
+                        terminal,
+                        app,
+                        config,
+                        engine_handle,
+                        &session_id,
+                    )
+                    .await?
+                    {
+                        return Ok(true);
+                    }
+                }
                 ViewEvent::ConfigUpdated {
                     key,
                     value,
