@@ -1,6 +1,7 @@
 ---
 section: Changed
 issues: #5618
+credit: @LmeSzinc
 ---
 Codewhale reads branch status, upstream counts, and recent commits directly from
 supported repositories. The `@git` and `@diff` mentions can also show status and
