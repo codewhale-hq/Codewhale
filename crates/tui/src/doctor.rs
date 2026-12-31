@@ -31,15 +31,15 @@ mod doctor_legacy_state_tests;
 #[path = "doctor/live_probe_tests.rs"]
 mod doctor_live_probe_tests;
 #[cfg(test)]
-mod mcp_tests;
-#[cfg(test)]
-mod secret_scan_tests;
-#[cfg(test)]
 #[path = "doctor/setup_state_tests.rs"]
 mod doctor_setup_state_tests;
 #[cfg(test)]
 #[path = "doctor/verdict_tests.rs"]
 mod doctor_verdict_tests;
+#[cfg(test)]
+mod mcp_tests;
+#[cfg(test)]
+mod secret_scan_tests;
 
 /// Canonical user-scoped paths reported by both human and JSON doctor output.
 ///
