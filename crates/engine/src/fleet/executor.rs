@@ -1449,6 +1449,7 @@ mod tests {
             objective: Some("prove it runs".to_string()),
             instructions: instructions.to_string(),
             worker: Some(FleetTaskWorkerProfile {
+                route_version: None,
                 provider: None,
                 agent_profile: None,
                 expected_revision: None,
@@ -2857,6 +2858,7 @@ mod tests {
         let spec = launch_spec(&t, tmp.path());
         let exec_config = FleetExecConfig::default();
         let runtime = crate::fleet::worker_runtime::resolve_fleet_worker_runtime(
+            tmp.path(),
             &t,
             &worker,
             spec.clone(),

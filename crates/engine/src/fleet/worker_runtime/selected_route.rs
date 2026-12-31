@@ -1,0 +1,93 @@
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use super::{
+    AgentProfile, Config, FleetResolvedRoute, FleetTaskSpec, FleetTaskWorkerProfile,
+    resolve_fleet_route_with_config, resolve_task_agent_profile, validate_selected_member_model,
+};
+use crate::fleet::{members::fleet_models, store::provider_ids_match};
+use crate::provider_readiness::ProviderReadinessSnapshot;
+
+pub(crate) fn matches(worker: &FleetTaskWorkerProfile, route: &FleetResolvedRoute) -> bool {
+    worker.route_version == Some(1)
+        && route.external_agent.is_none()
+        && worker.provider.as_deref().is_some_and(|id| {
+            route.provider_exact_id.as_deref().map_or_else(
+                || provider_ids_match(id, &route.provider_id),
+                |exact| id == exact,
+            )
+        })
+        && worker.model.as_deref() == Some(route.wire_model_id.as_str())
+}
+
+pub(crate) fn check(
+    workspace: &Path,
+    task: &FleetTaskSpec,
+    profiles: &[AgentProfile],
+    config: Option<&Config>,
+    health: &ProviderReadinessSnapshot,
+) -> Result<Option<FleetResolvedRoute>> {
+    let Some(worker) = task
+        .worker
+        .as_ref()
+        .filter(|worker| worker.route_version.is_some())
+    else {
+        return Ok(None);
+    };
+    let (Some(1), Some(provider), Some(model)) = (
+        worker.route_version,
+        worker.provider.as_deref(),
+        worker.model.as_deref(),
+    ) else {
+        bail!(
+            "Fleet task {} requires route_version = 1 with provider and model",
+            task.id
+        );
+    };
+    let config = config
+        .context("Attach the current provider configuration to check the selected Fleet route")?;
+    if let Some(profile) = resolve_task_agent_profile(task, profiles)? {
+        validate_selected_member_model(task, &profile)?;
+    }
+    ensure!(
+        fleet_models(workspace)?
+            .iter()
+            .any(|row| row.matches(provider, model)),
+        "Fleet task {}: {provider}/{model} is not in the selected Fleet. Select a current route or add it to this Fleet.",
+        task.id
+    );
+    let identity = config
+        .resolve_provider_pin_identity(provider)
+        .map_err(anyhow::Error::msg)?;
+    let route = resolve_fleet_route_with_config(task, profiles, None, Some(config))
+        .with_context(|| format!("Fleet task {}: cannot resolve {provider}/{model}. Refresh the provider and select a current route.", task.id))?;
+    ensure!(
+        matches(worker, &route),
+        "Fleet task {}: {provider}/{model} resolved to a different route. Select the exact provider and wire model.",
+        task.id
+    );
+    let inventory = crate::model_inventory::exact_route_inventory(config, &identity, health, &[])
+        .map_err(anyhow::Error::msg)?;
+    let row = inventory.models.iter().find(|row| row.model == model)
+        .with_context(|| format!("Fleet task {}: {provider}/{model} is missing from the current inventory. Refresh the provider or choose another model.", task.id))?;
+    match row.tools_supported {
+        Some(true) => {}
+        Some(false) => bail!(
+            "Fleet task {}: {provider}/{model} does not support tools. Select a tool-capable chat model.",
+            task.id
+        ),
+        None => bail!(
+            "Fleet task {}: tool support for {provider}/{model} is unknown. Refresh the provider or select a known tool-capable model.",
+            task.id
+        ),
+    }
+    ensure!(
+        crate::worker_model_pool::eligible(row, &inventory, false)
+            && inventory.is_current(config, &identity),
+        "Fleet task {}: {provider}/{model} lacks current chat or readiness evidence ({}). Check the connection and refresh the model inventory.",
+        task.id,
+        row.readiness.label()
+    );
+    Ok(Some(route))
+}

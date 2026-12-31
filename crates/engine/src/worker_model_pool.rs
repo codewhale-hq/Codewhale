@@ -156,7 +156,11 @@ pub fn read(config: &Config, identity: &ProviderIdentity) -> Result<Option<Worke
         .map(|stored| files.view(config, identity, stored)))
 }
 
-fn eligible(row: &ExactRouteModel, inventory: &ExactRouteInventory, verified_chat: bool) -> bool {
+pub(crate) fn eligible(
+    row: &ExactRouteModel,
+    inventory: &ExactRouteInventory,
+    verified_chat: bool,
+) -> bool {
     let evidence = (matches!(inventory.status, CatalogStatus::Fresh)
         && row.evidence == InventoryEvidence::Advertised)
         || (!inventory.discovery_supported

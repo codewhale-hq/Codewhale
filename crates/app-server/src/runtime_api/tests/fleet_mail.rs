@@ -47,6 +47,7 @@ async fn fleet_receipt_api_list_and_get_round_trip_agent_mail() -> Result<()> {
         objective: Some("Test receipt API".to_string()),
         instructions: "run tests".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
+            route_version: None,
             provider: None,
             agent_profile: None,
             expected_revision: None,

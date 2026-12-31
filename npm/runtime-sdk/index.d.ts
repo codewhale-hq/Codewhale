@@ -109,6 +109,8 @@ export interface FleetTaskSpec {
 }
 
 export interface FleetTaskWorkerProfile {
+  route_version?: 1 | null;
+  provider?: string | null;
   agent_profile?: string | null;
   role?: string | null;
   loadout?: string | null;

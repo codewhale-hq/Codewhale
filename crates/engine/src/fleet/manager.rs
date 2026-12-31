@@ -141,7 +141,14 @@ fn validate_run_document_with(
 ) -> Result<Vec<String>> {
     validate_run_placement(doc)?;
     let roster = prepare_run_members(workspace, fleet_config, route_config, doc)?;
-    validate_run_routes(doc, roster.members(), session_model, route_config)
+    validate_run_routes(
+        workspace,
+        &Default::default(),
+        doc,
+        roster.members(),
+        session_model,
+        route_config,
+    )
 }
 
 fn validate_run_placement(doc: &FleetTaskSpecDocument) -> Result<()> {
@@ -166,11 +173,16 @@ fn validate_run_placement(doc: &FleetTaskSpecDocument) -> Result<()> {
 }
 
 fn validate_run_routes(
+    workspace: &Path,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
     doc: &FleetTaskSpecDocument,
     profiles: &[super::profile::AgentProfile],
     session_model: Option<&str>,
     route_config: Option<&Config>,
 ) -> Result<Vec<String>> {
+    for task in &doc.tasks {
+        worker_runtime::selected_route::check(workspace, task, profiles, route_config, health)?;
+    }
     worker_runtime::validate_fleet_task_routes(&doc.tasks, profiles, session_model, route_config)?;
     Ok(doc
         .tasks
@@ -639,6 +651,8 @@ impl FleetManager {
     ) -> Result<FleetSpecCheck> {
         let session_model = normalize_session_model(config.default_model());
         let warnings = validate_run_routes(
+            &prepared.workspace,
+            &Default::default(),
             &prepared.document,
             prepared.roster.members(),
             session_model.as_deref(),
@@ -660,6 +674,8 @@ impl FleetManager {
             "Prepared Fleet belongs to another workspace"
         );
         let warnings = validate_run_routes(
+            &self.workspace,
+            &self.route_health.lock().clone(),
             &prepared.document,
             prepared.roster.members(),
             self.session_model(),
@@ -734,6 +750,8 @@ impl FleetManager {
             &mut doc,
         )?;
         let warnings = validate_run_routes(
+            &self.workspace,
+            &self.route_health.lock().clone(),
             &doc,
             roster.members(),
             self.session_model(),
@@ -961,6 +979,15 @@ impl FleetManager {
             FleetRunStatus::Completed | FleetRunStatus::Failed | FleetRunStatus::Cancelled
         ) {
             bail!("Fleet run {} is already terminal ({lifecycle:?})", run_id.0);
+        }
+        for task in &run.task_specs {
+            if state
+                .tasks
+                .get(&task_key(&run.id.0, &task.id))
+                .is_some_and(|task| task.status == FleetTaskLedgerStatus::Enqueued)
+            {
+                self.recheck_selected_route(task)?;
+            }
         }
         if run.target == Some(FleetRuntimeTarget::ThisComputer) && run.workflow.is_some() {
             let roster = self.agent_roster();
@@ -1312,6 +1339,7 @@ impl FleetManager {
         let report = scheduler.resume_run_with_restart_callback(
             run_id,
             |state, task, task_spec, worker_id| {
+                self.recheck_selected_route(task_spec)?;
                 if let Some(guard) = coordination_guard.as_mut() {
                     self.prepare_registered_restart_generation(
                         guard, state, task, task_spec, worker_id,
@@ -1759,6 +1787,9 @@ impl FleetManager {
         else {
             bail!("Fleet worker '{worker_id}' has no Fleet task to revive");
         };
+        if let Some(spec) = task_spec_for_state(&state, task) {
+            self.recheck_selected_route(&spec)?;
+        }
         self.ledger
             .revive_worker_lease(
                 &task.entry.run_id,
@@ -1982,8 +2013,15 @@ impl FleetManager {
         let worker_workspace = resolve_task_cwd(&self.workspace, task_spec)?;
         validate_task_cwd_for_host(&self.workspace, &worker_spec.host, &worker_workspace)?;
         let roster = self.agent_roster();
+        let health = self.route_health.lock().clone();
+        worker_runtime::selected_route::check(
+            &self.workspace,
+            task_spec,
+            roster.members(),
+            self.route_config.as_ref(),
+            &health,
+        )?;
         if let Some(config) = self.route_config.as_ref() {
-            let health = self.route_health.lock().clone();
             let _admitted = worker_runtime::require_worker_pool_for_task(
                 task_spec,
                 roster.members(),
@@ -2213,6 +2251,7 @@ impl FleetManager {
                 };
                 let health = self.route_health.lock().clone();
                 let runtime = worker_runtime::resolve_fleet_worker_runtime(
+                    &self.workspace,
                     &task_spec,
                     &worker_spec,
                     launch_spec,
@@ -3441,6 +3480,7 @@ fn safe_path_segment(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod selected_route;
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
@@ -3677,18 +3717,11 @@ mod tests {
             objective: Some(format!("Complete {id}")),
             instructions: format!("do {id}"),
             worker: Some(FleetTaskWorkerProfile {
-                provider: None,
-                agent_profile: None,
-                expected_revision: None,
                 role: Some("reviewer".to_string()),
-                loadout: None,
-                model_class: None,
-                model: None,
-                external_agent: None,
-                external_agent_transport: None,
                 tool_profile: Some("read-only".to_string()),
                 tools: Vec::new(),
                 capabilities: Vec::new(),
+                ..Default::default()
             }),
             workspace: None,
             input_files: Vec::new(),
@@ -3836,18 +3869,11 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut nested = task("nested");
         nested.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
-            agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
-            loadout: None,
-            model_class: None,
-            model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: Vec::new(),
             capabilities: Vec::new(),
+            ..Default::default()
         });
         nested.workspace = Some(FleetWorkspaceRequirements {
             placement: None,
@@ -3913,18 +3939,11 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut spec = task("read-only");
         spec.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
-            agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
-            loadout: None,
-            model_class: None,
-            model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: Vec::new(),
             capabilities: Vec::new(),
+            ..Default::default()
         });
         manager.ledger.fail_next_start_append_after_callback();
 
@@ -4184,18 +4203,11 @@ mod tests {
         let write_task = |id: &str| {
             let mut task = task(id);
             task.worker = Some(FleetTaskWorkerProfile {
-                provider: None,
-                agent_profile: None,
-                expected_revision: None,
                 role: Some("builder".to_string()),
-                loadout: None,
-                model_class: None,
-                model: None,
-                external_agent: None,
-                external_agent_transport: None,
                 tool_profile: Some("explicit".to_string()),
                 tools: vec!["apply_patch".to_string()],
                 capabilities: Vec::new(),
+                ..Default::default()
             });
             task.workspace = Some(FleetWorkspaceRequirements {
                 placement: None,
@@ -4248,18 +4260,11 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut spec = task("task-a");
         spec.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
-            agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
-            loadout: None,
-            model_class: None,
-            model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: Vec::new(),
             capabilities: Vec::new(),
+            ..Default::default()
         });
         let report = manager
             .create_run(
@@ -4301,18 +4306,11 @@ mod tests {
     fn read_only_launch_spec(workspace: &Path, task_id: &str, attempt: u32) -> AgentWorkerSpec {
         let mut spec = task(task_id);
         spec.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
-            agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
-            loadout: None,
-            model_class: None,
-            model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: Vec::new(),
             capabilities: Vec::new(),
+            ..Default::default()
         });
         bind_fleet_launch_attempt(
             worker_runtime::fleet_task_to_worker_spec_with_profiles(
@@ -4514,18 +4512,11 @@ mod tests {
     fn role_task_with_retry(id: &str, role: &str, max_attempts: u32) -> FleetTaskSpec {
         let mut spec = task(id);
         spec.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
-            agent_profile: None,
-            expected_revision: None,
             role: Some(role.to_string()),
-            loadout: None,
-            model: None,
-            model_class: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: None,
             tools: Vec::new(),
             capabilities: Vec::new(),
+            ..Default::default()
         });
         spec.retry_policy = Some(FleetRetryPolicy {
             max_attempts,
@@ -4895,18 +4886,12 @@ mod tests {
         let manager = test_manager(tmp.path()).unwrap();
         let mut task = task("task-a");
         task.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
             role: None,
             agent_profile: Some("missing".to_string()),
-            expected_revision: None,
-            loadout: None,
-            model_class: None,
-            model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: None,
             tools: Vec::new(),
             capabilities: Vec::new(),
+            ..Default::default()
         });
         let doc = FleetTaskSpecDocument {
             name: Some("profile guard".to_string()),
@@ -4944,18 +4929,12 @@ mod tests {
         for (profile, role) in [(Some("scout"), None), (None, Some("explore"))] {
             let mut task = task("task-a");
             task.worker = Some(FleetTaskWorkerProfile {
-                provider: None,
                 agent_profile: profile.map(str::to_string),
-                expected_revision: None,
                 role: role.map(str::to_string),
-                loadout: None,
-                model_class: None,
-                model: None,
-                external_agent: None,
-                external_agent_transport: None,
                 tool_profile: None,
                 tools: Vec::new(),
                 capabilities: Vec::new(),
+                ..Default::default()
             });
             let doc = FleetTaskSpecDocument {
                 name: None,
@@ -6283,18 +6262,11 @@ esac
             task.objective = Some(format!("{role} smoke task {id}"));
             task.instructions = format!("run deterministic fleet smoke lane {marker}");
             task.worker = Some(FleetTaskWorkerProfile {
-                provider: None,
                 role: Some(role.to_string()),
-                agent_profile: None,
-                expected_revision: None,
-                loadout: None,
-                model_class: None,
-                model: None,
-                external_agent: None,
-                external_agent_transport: None,
                 tool_profile: Some("explicit".to_string()),
                 tools: tools.into_iter().map(str::to_string).collect(),
                 capabilities: vec!["local-smoke".to_string()],
+                ..Default::default()
             });
             if role == "builder" {
                 task.workspace = Some(FleetWorkspaceRequirements {
@@ -6613,18 +6585,11 @@ esac
         let mut contextual = task("task-a");
         contextual.objective = Some("Review the release ledger".to_string());
         contextual.worker = Some(FleetTaskWorkerProfile {
-            provider: None,
-            agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
-            loadout: None,
-            model_class: None,
-            model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: vec!["git".to_string()],
             capabilities: vec!["rust".to_string()],
+            ..Default::default()
         });
         let path = task_spec_file(&tmp, vec![contextual]);
         let report = manager.create_run_from_task_spec_path(&path, 1).unwrap();
@@ -6685,18 +6650,11 @@ esac
                 objective: Some("cargo check".to_string()),
                 instructions: "run cargo check and report result".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
-                    provider: None,
-                    agent_profile: None,
-                    expected_revision: None,
                     role: Some("release-checker".to_string()),
-                    loadout: None,
-                    model_class: None,
-                    model: None,
-                    external_agent: None,
-                    external_agent_transport: None,
                     tool_profile: Some("read-only".to_string()),
                     tools: vec!["cargo".to_string()],
                     capabilities: vec!["rust".to_string()],
+                    ..Default::default()
                 }),
                 workspace: Some(FleetWorkspaceRequirements {
                     placement: None,
@@ -6729,18 +6687,11 @@ esac
                 objective: Some("review source".to_string()),
                 instructions: "read src/lib.rs and report findings".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
-                    provider: None,
-                    agent_profile: None,
-                    expected_revision: None,
                     role: Some("reviewer".to_string()),
-                    loadout: None,
-                    model_class: None,
-                    model: None,
-                    external_agent: None,
-                    external_agent_transport: None,
                     tool_profile: Some("read-only".to_string()),
                     tools: vec!["cargo".to_string()],
                     capabilities: vec!["rust".to_string()],
+                    ..Default::default()
                 }),
                 workspace: Some(FleetWorkspaceRequirements {
                     placement: None,

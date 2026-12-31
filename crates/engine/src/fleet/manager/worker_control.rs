@@ -33,6 +33,28 @@ impl FleetWorkerExpectation {
 }
 
 impl FleetManager {
+    pub(super) fn recheck_selected_route(&self, task: &FleetTaskSpec) -> Result<()> {
+        if !task
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.route_version.is_some())
+        {
+            return Ok(());
+        }
+        let health = self.route_health.lock().clone();
+        if let Some(route) = worker_runtime::selected_route::check(
+            &self.workspace,
+            task,
+            self.agent_roster().members(),
+            self.route_config.as_ref(),
+            &health,
+        )? && let Some(config) = self.route_config.as_ref()
+        {
+            worker_runtime::require_worker_pool_for_resolved(config, &route, &health)?;
+        }
+        Ok(())
+    }
+
     pub fn interrupt_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
         self.interrupt_worker_expecting(worker_id, &FleetWorkerExpectation::default())
     }
@@ -82,6 +104,9 @@ impl FleetManager {
             bail!("worker {worker_id} has no Fleet task to restart");
         };
         expected.check(worker_id, task)?;
+        if let Some(spec) = task_spec_for_state(&state, task) {
+            self.recheck_selected_route(&spec)?;
+        }
         let run = state
             .runs
             .get(&task.entry.run_id.0)
