@@ -12,6 +12,7 @@
 //! - `FleetWorkerInspection` reads both ledger state and sub-agent worker records
 
 mod route_error;
+pub(crate) mod selected_route;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -253,6 +254,9 @@ pub(super) fn freeze_fleet_task_members_for_config(
                 }
                 None => None,
             }
+        } else if worker.route_version == Some(1) {
+            task.worker.as_mut().expect("worker checked above").role = Some("read-only".into());
+            None
         } else if require_exact_member {
             bail!(
                 "Fleet task {} must name one member from the explicitly selected Fleet",
@@ -343,7 +347,8 @@ pub(super) fn worker_inventory_for_tasks(
         let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
             .map_err(anyhow::Error::msg)?;
         if !identities.contains(&identity)
-            && (identity.provider == ProviderKind::OpencodeGo
+            && (worker.is_some_and(|worker| worker.route_version.is_some())
+                || identity.provider == ProviderKind::OpencodeGo
                 || crate::worker_model_pool::requires_inventory(config, &identity)?)
         {
             identities.push(identity);
@@ -562,6 +567,7 @@ impl ResolvedFleetWorkerRuntime {
 
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_fleet_worker_runtime(
+    owner_workspace: &std::path::Path,
     task_spec: &FleetTaskSpec,
     worker_spec: &FleetWorkerSpec,
     launch_spec: AgentWorkerSpec,
@@ -572,6 +578,13 @@ pub fn resolve_fleet_worker_runtime(
     route_config: Option<&Config>,
     route_health: &crate::provider_readiness::ProviderReadinessSnapshot,
 ) -> Result<ResolvedFleetWorkerRuntime> {
+    let selected = selected_route::check(
+        owner_workspace,
+        task_spec,
+        agent_profiles,
+        route_config,
+        route_health,
+    )?;
     let admitted = if let Some(config) = route_config {
         require_worker_pool_for_task_with_admission(
             task_spec,
@@ -585,7 +598,7 @@ pub fn resolve_fleet_worker_runtime(
     };
     let (admitted_route, pool) = match admitted {
         Some((route, admission)) => (Some(route), Some(admission)),
-        None => (None, None),
+        None => (selected, None),
     };
     let (worker_model, worker_provider) = admitted_route.as_ref().map_or_else(
         || fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default()),
@@ -2381,18 +2394,15 @@ mod tests {
         tools: Vec<&str>,
     ) -> FleetTaskWorkerProfile {
         FleetTaskWorkerProfile {
-            provider: None,
             agent_profile: agent_profile.map(str::to_string),
-            expected_revision: None,
             role: role.map(str::to_string),
             loadout: loadout.map(str::to_string),
             model_class: model_class.map(str::to_string),
             model: model.map(str::to_string),
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: None,
             tools: tools.into_iter().map(str::to_string).collect(),
             capabilities: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -3061,18 +3071,15 @@ mod tests {
     #[test]
     fn fleet_tool_profile_empty_uses_inherited() {
         let profile = FleetTaskWorkerProfile {
-            provider: None,
             agent_profile: None,
-            expected_revision: None,
             role: None,
             loadout: None,
             model_class: None,
             model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: None,
             tools: vec![],
             capabilities: vec![],
+            ..Default::default()
         };
         assert_eq!(
             fleet_tool_profile(Some(&profile)),
@@ -3083,18 +3090,15 @@ mod tests {
     #[test]
     fn fleet_tool_profile_explicit_passes_tools() {
         let profile = FleetTaskWorkerProfile {
-            provider: None,
             agent_profile: None,
-            expected_revision: None,
             role: None,
             loadout: None,
             model_class: None,
             model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: None,
             tools: vec!["cargo".to_string(), "git".to_string()],
             capabilities: vec![],
+            ..Default::default()
         };
         assert_eq!(
             fleet_tool_profile(Some(&profile)),
@@ -5229,18 +5233,15 @@ mod tests {
             objective: None,
             instructions: "Do the task.".to_string(),
             worker: Some(FleetTaskWorkerProfile {
-                provider: None,
                 agent_profile: None,
-                expected_revision: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
                 model_class: None,
                 model: None,
-                external_agent: None,
-                external_agent_transport: None,
                 tool_profile: Some("read-only".to_string()),
                 tools: Vec::new(),
                 capabilities: Vec::new(),
+                ..Default::default()
             }),
             workspace: None,
             input_files: vec![],
@@ -5352,21 +5353,18 @@ mod tests {
                 objective: Some(format!("{role} objective")),
                 instructions: "Complete the assigned fanout lane.".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
-                    provider: None,
                     agent_profile: None,
-                    expected_revision: None,
                     role: Some(role.to_string()),
                     loadout: None,
                     model_class: None,
                     model: None,
-                    external_agent: None,
-                    external_agent_transport: None,
                     tool_profile: None,
                     tools: match &expected_tools {
                         AgentWorkerToolProfile::Explicit(tools) => tools.clone(),
                         AgentWorkerToolProfile::Inherited => Vec::new(),
                     },
                     capabilities: vec![],
+                    ..Default::default()
                 }),
                 workspace: matches!(&expected_type, FleetRole::Builder).then(|| {
                     FleetWorkspaceRequirements {
@@ -5782,6 +5780,7 @@ mod tests {
         )
         .unwrap();
         let runtime = resolve_fleet_worker_runtime(
+            tmp.path(),
             &task,
             &local_worker,
             launch_spec.clone(),
@@ -5807,6 +5806,7 @@ mod tests {
             codewhale_binary: "codewhale".to_string(),
         };
         let ssh_runtime = resolve_fleet_worker_runtime(
+            tmp.path(),
             &task,
             &ssh_worker,
             launch_spec,

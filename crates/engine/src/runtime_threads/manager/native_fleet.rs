@@ -222,6 +222,7 @@ impl NativeAssignment {
             lease.entry.attempts.max(1),
         );
         let runtime = resolve_fleet_worker_runtime(
+            workspace,
             task_spec,
             &worker_spec,
             launch_spec,
