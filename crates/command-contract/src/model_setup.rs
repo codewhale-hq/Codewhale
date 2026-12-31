@@ -53,6 +53,7 @@ pub enum ModelAction<'a> {
 }
 
 pub enum ProviderAction<'a> {
+    SearchPicker(Option<&'a str>),
     OpenPicker,
     Setup(Option<&'a str>),
     Switch {

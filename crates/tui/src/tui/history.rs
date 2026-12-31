@@ -2456,6 +2456,12 @@ impl WebSearchCell {
                 width,
             ));
         }
+        if self.status == ToolStatus::Failed || self.degraded.is_some() {
+            lines.push(Line::from(Span::styled(
+                "/search-provider",
+                tool_value_style(),
+            )));
+        }
         if let Some(degraded) = self.degraded.as_ref() {
             lines.extend(render_compact_kv(
                 "degraded",

@@ -2080,6 +2080,14 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 
 ## 网页搜索提供商
 
+输入 `/search-provider` 查看正在使用的服务和已保存的选择。输入名称、别名或功能（如 `ddg`、`image` 或 `fetch`）筛选，用方向键和回车键或点击查看详情，按 Esc 返回。在授权卡片中选择**更改**不会发送待处理的查询。返回卡片后选择**启用**才会继续。
+
+**仅本会话使用**从本会话的下次搜索起生效。选择**保存为默认值**后，其他没有覆盖设置的会话也会从下次搜索起使用该服务。在**自动**中选择**恢复自动选择**或运行 `/config search.provider any --save` 可取消固定。省略 `--save` 仅对本会话生效。选择服务不会自动授权。配置档案、管理策略或环境变量可能会限制修改。
+
+Exa 的托管 MCP 服务（`exa`）无需密钥，额度有限，不会自动切换到付费 API（`exa-api`，使用 `EXA_API_KEY`）。请为每项服务使用专用密钥。测试连接前会请求确认，仅发送一次 **Codewhale documentation**，不会改用其他服务或更改当前选择。付费服务可能会收费。
+
+在 DuckDuckGo 或 DeepSeek 的详情中选择**用于图片搜索**可以独立设置图片搜索服务。`[search] image_provider` 默认为无需密钥的 `"duckduckgo_images"`。`"deepseek_search"` 是付费服务，需要 `DEEPSEEK_API_KEY` 或属于 DeepSeek 的搜索密钥。仅将 DeepSeek 用于文本搜索不会启用付费图片搜索。
+
 `web_search` 默认使用无 key 的 Firecrawl。运行时失败或耗尽无 key 配额会通过 DuckDuckGo 和 Bing 可见地降级。默认不会请求百度 HTML 搜索结果页；中国部署可以通过 `[search] provider = "baidu_html"` 显式启用无 key 的百度 HTML 搜索（或显式选择需要 API 密钥的百度、秘塔、火山引擎或受信任的 SearXNG 端点）。Codewhale 不从区域设置或模型提供商猜测地理位置。
 
 配置的 API 提供商先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级；结构化搜索回执记录每一步。纯汉字查询在未启用 `provider = "baidu_html"` 而从 DuckDuckGo 降级时，回执备注或错误信息会提示可以启用 `[search] provider = "baidu_html"` 或配置需要 API 密钥的搜索提供商。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个提供商。
@@ -2090,7 +2098,7 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 - `"on"`：第三方搜索直接执行，不再询问。
 - `"off"`：不联系任何第三方搜索服务；提供商原生搜索和自托管的 `base_url` 仍然可用。
 
-未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off` 修改；`ask` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
+未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off|reset` 修改。即使已固定提供商，`ask` 也会保存询问设置。只有 `reset` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
 
 **提供商原生搜索。** 当路由的提供商提供自带的网页搜索工具（OpenAI、xAI、Anthropic、DeepSeek、Kimi 等）时，该搜索可以排在已配置提供商之前。它是在当前路由上的一次独立模型调用。`[search] native` 决定顺序：
 

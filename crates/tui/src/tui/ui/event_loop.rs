@@ -10140,6 +10140,7 @@ pub(super) async fn handle_approval_required_event(
                         request,
                         app.ui_locale,
                     )
+                    .with_search_config(config)
                     .with_timeout(config.approval_timeout()),
                 );
             } else {

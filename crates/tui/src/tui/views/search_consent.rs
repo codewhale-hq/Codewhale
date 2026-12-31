@@ -1,3 +1,5 @@
+pub mod picker;
+
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,7 @@ pub struct SearchConsentRequest {
     pub approval_key: String,
     pub providers: Vec<SearchProviderOption>,
     pub selected: usize,
+    pub image_provider: Option<String>,
 }
 
 impl SearchConsentRequest {
@@ -73,6 +76,11 @@ impl SearchConsentRequest {
             approval_key: approval_key.to_string(),
             providers,
             selected,
+            image_provider: marker
+                .get("image_provider")
+                .and_then(Value::as_str)
+                .filter(|id| matches!(*id, "duckduckgo_images" | "deepseek_search"))
+                .map(str::to_owned),
         })
     }
 
@@ -87,11 +95,15 @@ impl SearchConsentRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
+    Change,
     Deny,
     Enable,
 }
 
 pub struct SearchConsentView {
+    picker: Option<picker::SearchPicker>,
+    changing: bool,
+    automatic: Option<String>,
     request: SearchConsentRequest,
     locale: Locale,
     timeout: Option<Duration>,
@@ -106,6 +118,9 @@ impl SearchConsentView {
     #[must_use]
     pub fn new(request: SearchConsentRequest, locale: Locale) -> Self {
         Self {
+            picker: None,
+            changing: false,
+            automatic: None,
             request,
             locale,
             timeout: None,
@@ -123,7 +138,89 @@ impl SearchConsentView {
         self
     }
 
+    #[must_use]
+    pub fn with_search_config(mut self, config: &codewhale_runtime::config::Config) -> Self {
+        if !self.image_only() {
+            self.automatic = Some(config.search_provider().display_name().to_owned());
+            if !config.saved_search_provider_is_outranked() {
+                self.picker = Some(picker::SearchPicker::new(
+                    config,
+                    self.locale,
+                    "",
+                    Some(&self.request),
+                ));
+            } else {
+                let current = config.search_provider().as_str();
+                self.request
+                    .providers
+                    .retain(|row| row.id == current || row.id == SEARCH_PROVIDER_ANY);
+                self.request.selected = 0;
+            }
+        }
+        self
+    }
+
+    fn image_only(&self) -> bool {
+        self.request.image_provider.is_some()
+            && self.request.providers.len() == 1
+            && self.request.providers[0].id == SEARCH_PROVIDER_ANY
+    }
+
+    fn body(&self) -> String {
+        let mut body = tr(self.locale, MessageId::SearchConsentBody).into_owned();
+        if let Some(id) = self.request.image_provider.as_deref() {
+            body.push_str(" · ");
+            body.push_str(if id == "deepseek_search" {
+                "DeepSeek Search ($)"
+            } else {
+                "DuckDuckGo Images"
+            });
+        }
+        body.push(' ');
+        body.push_str(&tr(self.locale, MessageId::SearchConsentScope));
+        body
+    }
+
+    fn picker_action(&mut self, action: ViewAction) -> ViewAction {
+        match action {
+            ViewAction::Close => {}
+            ViewAction::EmitAndClose(ViewEvent::SearchProvider(picker::Action::Pick(id))) => {
+                if let Some(index) = self.request.providers.iter().position(|row| row.id == id) {
+                    self.request.selected = index;
+                }
+            }
+            other => return other,
+        }
+        self.changing = false;
+        self.answerable_since = Some(Instant::now());
+        self.last_key_at = self.answerable_since;
+        self.choice_hitboxes.get_mut().clear();
+        self.provider_hitboxes.get_mut().clear();
+        ViewAction::Redraw
+    }
+
     fn provider_label(&self, option: &SearchProviderOption) -> String {
+        if self.image_only() {
+            return option.label.clone();
+        }
+        if let Some(first) = self.automatic.as_ref() {
+            let recipient = if option.id == SEARCH_PROVIDER_ANY {
+                format!(
+                    "{} → {first}",
+                    tr(self.locale, MessageId::SearchConsentProviderAny)
+                )
+            } else {
+                option.label.clone()
+            };
+            return format!(
+                "{} · {}",
+                recipient,
+                picker::label(
+                    self.locale,
+                    if option.keyless { "keyless" } else { "keyed" }
+                )
+            );
+        }
         if option.id == SEARCH_PROVIDER_ANY {
             tr(self.locale, MessageId::SearchConsentProviderAny).into_owned()
         } else {
@@ -156,8 +253,15 @@ impl SearchConsentView {
         })
     }
 
-    fn commit(&self, choice: Choice) -> ViewAction {
+    fn commit(&mut self, choice: Choice) -> ViewAction {
         match choice {
+            Choice::Change => {
+                if let Some(picker) = &mut self.picker {
+                    picker.restart(&self.request.providers[self.request.selected].id);
+                    self.changing = true;
+                }
+                ViewAction::Redraw
+            }
             Choice::Deny => self.decide(ReviewDecision::Denied, false),
             Choice::Enable => ViewAction::EmitAndClose(ViewEvent::SearchConsentEnabled {
                 request: self.request.clone(),
@@ -172,12 +276,19 @@ impl SearchConsentView {
     }
 
     fn hints(&self) -> Vec<ActionHint> {
-        vec![
+        let mut hints = vec![
             ActionHint::new("↑/↓", tr(self.locale, MessageId::SearchConsentProviderHint)),
             ActionHint::new("Enter", tr(self.locale, MessageId::SearchConsentEnable)),
             ActionHint::new("n", tr(self.locale, MessageId::SearchConsentDeny)),
             ActionHint::new("Esc", tr(self.locale, MessageId::ApprovalOptionAbortTurn)),
-        ]
+        ];
+        if self.picker.is_some() {
+            hints.insert(
+                1,
+                ActionHint::new("c", tr(self.locale, MessageId::SearchProviderChange)),
+            );
+        }
+        hints
     }
 
     fn content_width(width: u16) -> u16 {
@@ -190,7 +301,7 @@ impl SearchConsentView {
 
     fn card_height(&self, width: u16) -> u16 {
         let inner = Self::content_width(width);
-        let body = wrap_text(&tr(self.locale, MessageId::SearchConsentBody), inner).len();
+        let body = wrap_text(&self.body(), inner).len();
         let footer = action_footer_lines(&self.hints(), inner).len();
         let rows = 2 + body + 1 + self.visible_providers() + 1 + 1 + footer;
         u16::try_from(rows).unwrap_or(u16::MAX)
@@ -214,7 +325,13 @@ impl SearchConsentView {
         let deny_width = u16::try_from(UnicodeWidthStr::width(deny.as_str())).unwrap_or(0);
         let enable_width = u16::try_from(UnicodeWidthStr::width(enable.as_str())).unwrap_or(0);
         let gap = 2u16;
-        let total = deny_width + gap + enable_width;
+        let change = if self.picker.is_some() {
+            format!(" {}   ", tr(self.locale, MessageId::SearchProviderChange))
+        } else {
+            String::new()
+        };
+        let change_width = u16::try_from(change.width()).unwrap_or_default();
+        let total = change_width + deny_width + gap + enable_width;
         let lead = width.saturating_sub(total);
         let deny_style = Style::default()
             .fg(palette::TEXT_PRIMARY)
@@ -224,14 +341,22 @@ impl SearchConsentView {
             .add_modifier(Modifier::REVERSED | Modifier::BOLD);
         let line = Line::from(vec![
             Span::raw(" ".repeat(usize::from(lead))),
+            Span::styled(change, deny_style),
             Span::styled(deny, deny_style),
             Span::raw(" ".repeat(usize::from(gap))),
             Span::styled(enable, enable_style),
         ]);
-        let spans = vec![
-            (Choice::Deny, lead, deny_width),
-            (Choice::Enable, lead + deny_width + gap, enable_width),
+        let mut spans = vec![
+            (Choice::Deny, lead + change_width, deny_width),
+            (
+                Choice::Enable,
+                lead + change_width + deny_width + gap,
+                enable_width,
+            ),
         ];
+        if change_width > 0 {
+            spans.push((Choice::Change, lead, change_width - gap));
+        }
         (line, spans)
     }
 }
@@ -274,6 +399,9 @@ impl ModalView for SearchConsentView {
 
     fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
+        if let Some(view) = &mut self.picker {
+            view.set_locale(locale);
+        }
     }
 
     fn approval_request_id(&self) -> Option<&str> {
@@ -284,7 +412,32 @@ impl ModalView for SearchConsentView {
         self
     }
 
+    fn input_context_id(&self) -> usize {
+        if self.changing {
+            self.picker
+                .as_ref()
+                .map_or(1, |picker| 1 + picker.input_context_id())
+        } else {
+            0
+        }
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.changing
+            && let Some(view) = &mut self.picker
+        {
+            view.handle_paste(text);
+        }
+        true
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if self.changing
+            && let Some(view) = &mut self.picker
+        {
+            let action = view.handle_key(key);
+            return self.picker_action(action);
+        }
         if key.kind != KeyEventKind::Press
             || !key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
         {
@@ -315,6 +468,7 @@ impl ModalView for SearchConsentView {
         }
         self.answerable_since.get_or_insert(now);
         match key.code {
+            KeyCode::Char('c' | 'C') if self.picker.is_some() => self.commit(Choice::Change),
             KeyCode::Up | KeyCode::Char('k') => {
                 self.move_selection(false);
                 ViewAction::None
@@ -329,6 +483,12 @@ impl ModalView for SearchConsentView {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
+        if self.changing
+            && let Some(view) = &mut self.picker
+        {
+            let action = view.handle_mouse(mouse);
+            return self.picker_action(action);
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.move_selection(false);
@@ -347,7 +507,7 @@ impl ModalView for SearchConsentView {
                     .find_map(|(choice, rect)| rect.contains(pos).then_some(*choice));
                 if let Some(choice) = choice {
                     let previous_key = self.last_key_at;
-                    if self.armed(Instant::now(), previous_key) {
+                    if choice == Choice::Change || self.armed(Instant::now(), previous_key) {
                         return self.commit(choice);
                     }
                     return ViewAction::None;
@@ -367,6 +527,12 @@ impl ModalView for SearchConsentView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        if self.changing
+            && let Some(view) = &self.picker
+        {
+            view.render(area, buf);
+            return;
+        }
         let card = self.occupied_region(area);
         if card.width < 8 || card.height < 3 {
             return;
@@ -380,13 +546,10 @@ impl ModalView for SearchConsentView {
         let content = render_modal_footer(inner, buf, &self.hints());
         let muted = Style::default().fg(palette::TEXT_MUTED);
         let primary = Style::default().fg(palette::TEXT_PRIMARY);
-        let mut lines: Vec<Line<'static>> = wrap_text(
-            &tr(self.locale, MessageId::SearchConsentBody),
-            content.width,
-        )
-        .into_iter()
-        .map(|line| Line::from(Span::styled(line, primary)))
-        .collect();
+        let mut lines: Vec<Line<'static>> = wrap_text(&self.body(), content.width)
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, primary)))
+            .collect();
         lines.push(Line::default());
         let provider_top = lines.len();
         let (start, end) = self.provider_window();
@@ -442,6 +605,9 @@ impl ModalView for SearchConsentView {
     }
 
     fn occupied_region(&self, area: Rect) -> Rect {
+        if self.changing {
+            return area;
+        }
         let height = self.card_height(area.width).min(area.height);
         Rect::new(
             area.x,
@@ -736,6 +902,80 @@ mod tests {
             press(&mut consent, KeyCode::Char('n')),
             ViewAction::None
         ));
+    }
+
+    #[test]
+    fn change_keeps_the_pending_call_and_rearms_enable() {
+        let _guard = crate::test_support::lock_test_env();
+        let _provider = crate::test_support::EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+        let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+        let mut consent =
+            view("any").with_search_config(&codewhale_runtime::config::Config::default());
+        assert!(matches!(
+            click(&mut consent, Choice::Change),
+            ViewAction::Redraw
+        ));
+        assert!(consent.changing);
+        assert!(matches!(
+            press(&mut consent, KeyCode::Esc),
+            ViewAction::Redraw
+        ));
+        assert!(!consent.changing);
+        assert_eq!(consent.request.chosen_provider(), None);
+        assert!(matches!(
+            press(&mut consent, KeyCode::Char('c')),
+            ViewAction::Redraw
+        ));
+        assert!(consent.handle_paste("ddg"));
+        for _ in 0..2 {
+            assert!(matches!(
+                press(&mut consent, KeyCode::Enter),
+                ViewAction::Redraw
+            ));
+        }
+        assert!(!consent.changing);
+        assert_eq!(consent.request.chosen_provider(), Some("duckduckgo"));
+        assert!(matches!(
+            press(&mut consent, KeyCode::Enter),
+            ViewAction::Emit(ViewEvent::StatusToast { .. })
+        ));
+        consent.on_became_top(settled_at());
+        consent.last_key_at = None;
+        match press(&mut consent, KeyCode::Enter) {
+            ViewAction::EmitAndClose(ViewEvent::SearchConsentEnabled { request }) => {
+                assert_eq!(request.tool_id, "search-consent:call-1");
+                assert_eq!(request.chosen_provider(), Some("duckduckgo"));
+            }
+            _ => panic!("expected the original consent request"),
+        }
+    }
+
+    #[test]
+    fn image_consent_names_the_recipient_without_pinning_text() {
+        let mut input = marker_input("any");
+        input["third_party_search"]["image_provider"] = json!("deepseek_search");
+        for image_only in [false, true] {
+            if image_only {
+                input["third_party_search"]["providers"] =
+                    json!([{"id":"any","label":"DeepSeek Search (paid images)","keyless":false}]);
+            }
+            let request = SearchConsentRequest::from_approval(
+                "search-consent:call-1",
+                "web.run",
+                "search-consent:call-1",
+                &input,
+            )
+            .unwrap();
+            let consent = SearchConsentView::new(request, Locale::En)
+                .with_search_config(&codewhale_runtime::config::Config::default());
+            let body = rendered_text(&consent, 110, 26);
+            assert!(body.contains("DeepSeek Search"), "{body}");
+            if image_only {
+                assert!(body.contains("paid images"));
+                assert!(consent.picker.is_none());
+                assert!(consent.request.chosen_provider().is_none());
+            }
+        }
     }
 
     #[test]

@@ -161,6 +161,7 @@ async fn search_probe_counts_any_http_response_as_transport_only() {
         .await;
     let config = {
         let __cw_config_init_1_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::DuckDuckGo),
             base_url: Some(server.uri()),
             api_key: None,
@@ -219,6 +220,7 @@ async fn search_probe_does_not_follow_redirects() {
         .await;
     let config = {
         let __cw_config_init_2_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::Searxng),
             base_url: Some(server.uri()),
             api_key: None,
@@ -249,6 +251,7 @@ async fn search_probe_does_not_follow_redirects() {
 async fn search_probe_respects_network_policy_without_contacting_the_authority() {
     let config = {
         let __cw_config_init_3_0 = Some(codewhale_runtime::config::SearchConfig {
+            image_provider: None,
             provider: Some(codewhale_runtime::config::SearchProvider::Searxng),
             base_url: Some("https://search.example/private?token=secret".to_string()),
             api_key: None,

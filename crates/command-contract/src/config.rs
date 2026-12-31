@@ -430,6 +430,8 @@ pub struct CommandSubagentRuntimeConfig {
 /// Search provider carried by `ConfigAction::SearchProviderChanged`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandSearchProvider {
+    Exa,
+    ExaApi,
     Bing,
     DuckDuckGo,
     Firecrawl,

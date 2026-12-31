@@ -129,6 +129,16 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/web_search.rs"
 
 [[feature]]
+id = "search-provider"
+name = "Search provider setup"
+summary = "Use /search-provider to compare and test web search providers and choose a separate image search service."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#web-search-provider"
+owner = "crates/tui/src/tui/views/search_consent/picker.rs"
+
+[[feature]]
 id = "web-search-consent"
 name = "Third-party web search consent"
 summary = "The search prompt lets you choose which provider receives your queries or turn off third-party search."
