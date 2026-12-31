@@ -1852,11 +1852,6 @@ async fn mutate_in_owner(
     let (session, _source_lease, _target_lease) = history_owner_work(move || {
         let mut session = session;
         let manager = SessionManager::new(dir)?;
-        let manager = if is_resume && source_id.as_ref() == Some(&target_id) {
-            manager.for_resume()
-        } else {
-            manager
-        };
         let source_lease = source_id
             .as_ref()
             .filter(|id| **id != target_id)

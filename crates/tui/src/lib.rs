@@ -10123,7 +10123,7 @@ fn resolve_continue_session_id(launch_workspace: &Path, interactive: bool) -> Op
 }
 
 fn recover_interrupted_checkpoint_for_resume(launch_workspace: &Path) -> Option<String> {
-    let manager = session_manager::SessionManager::default_location().ok()?;
+    let manager = SessionManager::default_location().ok()?.for_resume();
     let candidates = load_recent_checkpoints(&manager);
     if candidates.is_empty() {
         return None;
