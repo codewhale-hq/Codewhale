@@ -78,10 +78,26 @@ pub(super) fn build_relevance(app: &App) -> FilePickerRelevance {
 
 /// Paths git reports as staged/unstaged/untracked.
 ///
-/// Blocking: spawns `git status` and waits. The picker runs this on a blocking
+/// Blocking: reads the index and working directory. The picker runs this on a blocking
 /// task rather than the event loop (#3905), so it lives here but is called
 /// from `file_picker.rs`.
 pub(super) fn modified_workspace_paths(workspace: &Path) -> Vec<String> {
+    use codewhale_util::git_metadata::{self, GitReadError};
+    match git_metadata::read_status(workspace, std::time::Duration::from_secs(10)) {
+        Ok(status) => {
+            return status
+                .entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let full = status.root.join(entry.path);
+                    let relative = full.strip_prefix(&status.workspace).ok()?;
+                    workspace_file_candidate(relative.to_str()?, workspace)
+                })
+                .collect();
+        }
+        Err(GitReadError::Unsupported(_)) => {}
+        Err(_) => return Vec::new(),
+    }
     let Ok(mut cmd) = Git::status_command(workspace) else {
         return Vec::new();
     };

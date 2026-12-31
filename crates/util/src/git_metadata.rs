@@ -62,6 +62,12 @@ pub enum GitReadError {
 
 pub fn read_head(workspace: &Path, cancel: &AtomicBool) -> Result<GitHead, GitReadError> {
     check_cancelled(cancel)?;
+    let repository = discover(workspace, cancel)?;
+    repository_head(&repository, cancel)
+}
+
+fn discover(workspace: &Path, cancel: &AtomicBool) -> Result<gix::Repository, GitReadError> {
+    check_cancelled(cancel)?;
     precheck_metadata_sizes(workspace)?;
     let options = gix::open::Options::isolated()
         .bail_if_untrusted(true)
@@ -86,6 +92,13 @@ pub fn read_head(workspace: &Path, cancel: &AtomicBool) -> Result<GitHead, GitRe
         return Err(GitReadError::NotRepository);
     }
     check_cancelled(cancel)?;
+    Ok(repository)
+}
+
+fn repository_head(
+    repository: &gix::Repository,
+    cancel: &AtomicBool,
+) -> Result<GitHead, GitReadError> {
     let head = repository
         .head()
         .map_err(|error| GitReadError::Corrupt(error.to_string()))?;
@@ -141,3 +154,10 @@ fn precheck_metadata_sizes(workspace: &Path) -> Result<(), GitReadError> {
     }
     Ok(())
 }
+
+pub mod layout;
+mod reads;
+pub use reads::*;
+mod diff;
+mod status;
+mod tracking;

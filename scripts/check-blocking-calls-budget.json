@@ -120,8 +120,7 @@
     "std_fs": 2
   },
   "crates/dependencies/src/git_work_tree.rs": {
-    "path_canonicalize": 11,
-    "std_fs": 3
+    "path_canonicalize": 7
   },
   "crates/dependencies/src/lib.rs": {
     "std_fs": 6
@@ -674,6 +673,10 @@
   },
   "crates/util/src/git_metadata.rs": {
     "std_fs": 2
+  },
+  "crates/util/src/git_metadata/layout.rs": {
+    "path_canonicalize": 4,
+    "std_fs": 3
   },
   "crates/util/src/utils.rs": {
     "std_fs": 7
