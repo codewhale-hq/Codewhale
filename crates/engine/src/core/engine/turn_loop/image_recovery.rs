@@ -76,8 +76,12 @@ impl Batch {
                 options.push(json!({"label":DEEP,"description":"Send outstanding queries to the paid DeepSeek Search API. Requires a search key. Keep the saved route."}));
             }
         }
-        if self.queries.iter().all(|q| q.get("locale").is_none()) {
-            options.push(json!({"label":PAGES,"description":"Search for pages through normal web permissions. Provider fees may apply."}));
+        if self
+            .queries
+            .first()
+            .is_some_and(|q| q.get("locale").is_none())
+        {
+            options.push(json!({"label":PAGES,"description":"Search pages for the first outstanding query only. Keep the others unsent. Provider fees may apply."}));
         }
         options.truncate(limit);
         let provider = if self.provider == "deepseek_search" {
@@ -94,7 +98,7 @@ impl Batch {
 
     fn input(&self, choice: &str, original: &Value) -> Value {
         let mut next = if choice == PAGES {
-            json!({"search_query":self.queries})
+            json!({"search_query":[self.queries[0]]})
         } else {
             json!({"image_query":self.queries})
         };
@@ -108,7 +112,10 @@ impl Batch {
 fn merge(output: &mut Value, next: &Value, batch: &Batch, choice: &str) -> Option<bool> {
     if choice == PAGES {
         let pages = next["search_query"].as_array()?;
-        if pages.len() != batch.indices.len() {
+        if pages.len() != 1
+            || pages[0]["query"].as_str()
+                != batch.queries.first()?.get("q")?.as_str().map(str::trim)
+        {
             return None;
         }
         let mut combined = output["search_query"]
@@ -117,8 +124,9 @@ fn merge(output: &mut Value, next: &Value, batch: &Batch, choice: &str) -> Optio
             .unwrap_or_default();
         combined.extend_from_slice(pages);
         output["search_query"] = Value::Array(combined);
-        output["image_recovery"]["action"] =
-            json!("The person chose pages instead. Do not retry images.");
+        output["image_recovery"]["action"] = json!(
+            "The person chose pages for the first outstanding query only. Do not repeat searches."
+        );
         return Some(false);
     }
     let replacements = next["image_query"].as_array()?;
@@ -473,8 +481,9 @@ mod tests {
         let batch = Batch::read(&input, &output).unwrap();
         let next = batch.input(PAGES, &input);
         assert_eq!(next["search_query"][0]["domains"], json!(["shop.example"]));
+        assert_eq!(next["search_query"].as_array().unwrap().len(), 1);
         assert!(next.get("image_query").is_none() && next.get("open").is_none());
-        let response = json!({"search_query":[{"query":"failed"},{"query":"unsent"}]});
+        let response = json!({"search_query":[{"query":"failed"}]});
         assert_eq!(merge(&mut output, &response, &batch, PAGES), Some(false));
         assert_eq!(output["image_query"][1]["status"], "failed");
         assert_eq!(output["search_query"], response["search_query"]);

@@ -877,6 +877,11 @@ impl WebRunOutput {
             let compact=json!({"image_query":images::compact(batch),"image_recovery":self.image_recovery,"full_result_artifact":path,"action":"Use retrieve_tool_result for complete results and source references."}).to_string();
             if compact.chars().count() <= super::web::overflow::inline_char_budget(context) {
                 result.content = compact;
+            } else if let Some(recovery) = self.image_recovery.as_mut() {
+                recovery["action"] = json!(
+                    "Retrieve the full batch before any further requests. Do not retry automatically."
+                );
+                recovery["failure"]["retryable"] = json!(false);
             }
         }
         if let Some(recovery) = self.image_recovery {
