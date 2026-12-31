@@ -468,7 +468,7 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
         },
         "search" | "search.provider" | "search_provider" => match load_command_config(app) {
-            Ok(config) => Some(search_provider_display(&config, app.ui_locale)),
+            Ok(config) => Some(search_provider_display(&config, app)),
             Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
         },
         "search.third_party" | "search_third_party" => match load_command_config(app) {
@@ -842,7 +842,7 @@ pub(crate) fn config_editability_audit(
         ),
         (
             "search.provider",
-            search_provider_display(&config, app.ui_locale),
+            search_provider_display(&config, app),
             "runtime+persisted",
             "/config search.provider <name> --save",
             codewhale_command_contract::config::ConfigMessage::keyed(
@@ -5074,6 +5074,32 @@ api_key = "tvly-autodetected"
         assert_eq!(
             loaded.notifications_config().method,
             NotificationMethod::Osc9
+        );
+    }
+
+    #[test]
+    fn search_provider_status_distinguishes_a_session_override_and_a_later_save() {
+        let root = tempfile::tempdir().unwrap();
+        let _guard = EnvGuard::new(root.path());
+        let path = root.path().join("config.toml");
+        fs::write(&path, "[search]\nprovider = 'bing'\n").unwrap();
+        let mut app = create_test_app();
+        app.config_path = Some(path);
+        let mut config = load_command_config(&app).unwrap();
+        app.select_search_provider(&mut config, Some(SearchProvider::Exa), true);
+        let status = config_command(&mut app, Some("search.provider"))
+            .message
+            .unwrap();
+        assert!(
+            status.contains("exa") && status.contains("SESSION") && status.contains("bing"),
+            "{status}"
+        );
+        app.select_search_provider(&mut config, Some(SearchProvider::DuckDuckGo), false);
+        assert!(app.search_override(&config).is_none());
+        app.set_current_session_id(Some("next".into()));
+        assert_eq!(
+            app.search_config(&config).search_provider(),
+            SearchProvider::DuckDuckGo
         );
     }
 

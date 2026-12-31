@@ -82,23 +82,31 @@ pub(super) fn label(locale: Locale, access: &str) -> String {
 
 pub(crate) async fn open(app: &mut App, config: &Config, filter: &str) {
     let path = app.config_path.clone();
-    let current = config.clone();
+    let session = app.search_override(config);
+    let mut current = config.clone();
     #[cfg(test)]
     let ticket = crate::test_support::env_scope_ticket();
-    let Ok((saved, image, off)) = tokio::task::spawn_blocking(move || {
+    let Ok((current, saved, image, off)) = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         let _membership = crate::test_support::join_env_scope(ticket);
         let saved = persistence::config_toml_path(path.as_deref())
             .ok()
-            .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok())
-            .and_then(|choice| choice.provider);
+            .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok());
+        let image = current.live_image_search_provider();
+        let off = current
+            .live_search_third_party_resolution(path.as_deref())
+            .value
+            == SearchThirdParty::Off;
+        if !current.saved_search_provider_is_outranked()
+            && let Some(provider) = session.or_else(|| saved.map(|choice| choice.provider))
+        {
+            current.select_search_provider(provider);
+        }
         (
-            saved,
-            current.live_image_search_provider(),
-            current
-                .live_search_third_party_resolution(path.as_deref())
-                .value
-                == SearchThirdParty::Off,
+            current,
+            saved.and_then(|choice| choice.provider),
+            image,
+            off,
         )
     })
     .await
@@ -109,7 +117,13 @@ pub(crate) async fn open(app: &mut App, config: &Config, filter: &str) {
         );
         return;
     };
-    let mut view = SearchPicker::new(config, app.ui_locale, filter, None);
+    let mut view = SearchPicker::new(&current, app.ui_locale, filter, None);
+    if session.is_some() {
+        view.active = app
+            .tr(MessageId::ConfigCommandSource)
+            .replace("{value}", current.search_provider().display_name())
+            .replace("{source}", &app.tr(MessageId::ConfigScopeSession));
+    }
     view.image = image.unwrap_or_else(|| "duckduckgo_images".into());
     view.active.push_str(&format!(
         " · {} {}",
@@ -117,7 +131,7 @@ pub(crate) async fn open(app: &mut App, config: &Config, filter: &str) {
         saved.map_or("any", SearchProvider::as_str)
     ));
     if !off {
-        view.test_config = Some(Box::new(config.clone()));
+        view.test_config = Some(Box::new(current));
     }
     app.view_stack.push(view);
 }
@@ -225,7 +239,7 @@ pub(crate) async fn apply(
                     return;
                 }
             }
-            let effective = config.select_search_provider(provider);
+            let effective = app.select_search_provider(config, provider, session_only);
             engine.send_reserved_op(
                 permit,
                 Op::SelectSearchProvider {
@@ -831,6 +845,58 @@ mod tests {
 
     fn enter(view: &mut SearchPicker) -> ViewAction {
         view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+    }
+
+    #[tokio::test]
+    async fn a_temporary_provider_survives_same_session_refresh_but_never_overwrites_the_saved_key()
+    {
+        let home = crate::test_support::SealedHome::new();
+        let _provider = crate::test_support::EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
+        let _legacy = crate::test_support::EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
+        let path = home.codewhale_home().join("config.toml");
+        let body = "[search]\nprovider = 'tavily'\napi_key = 'tvly-fixture'\n";
+        std::fs::write(&path, body).unwrap();
+        let mut config = codewhale_runtime::config::parse_config_base(body).unwrap();
+        config.loaded_config_path = Some(path.clone());
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(home.codewhale_home()),
+            &config,
+        );
+        app.config_path = Some(path.clone());
+        app.ui_locale = Locale::En;
+        app.set_current_session_id(Some("original".into()));
+        app.select_search_provider(&mut config, Some(SearchProvider::Exa), true);
+        app.set_current_session_id(Some("original".into()));
+        let active = crate::tui::ui::build_engine_config(&app, &config);
+        assert_eq!(active.search_provider, SearchProvider::Exa);
+        assert!(active.search_api_key.is_none());
+        assert!(!active.search_consent_implied);
+        assert_eq!(config.active_search_key(), Some("tvly-fixture"));
+        open(&mut app, &config, "").await;
+        let mut modal = app.view_stack.pop().unwrap();
+        let picker = modal.as_any_mut().downcast_mut::<SearchPicker>().unwrap();
+        assert_eq!(picker.chosen, "exa");
+        assert!(picker.active.contains("SESSION"));
+        assert!(picker.active.contains("tavily"));
+        config.search.as_mut().unwrap().image_provider = Some("deepseek_search".into());
+        app.set_current_session_id(Some("new".into()));
+        let active = crate::tui::ui::build_engine_config(&app, &config);
+        assert_eq!(active.search_provider, SearchProvider::Tavily);
+        assert_eq!(active.search_api_key.as_deref(), Some("tvly-fixture"));
+        assert_eq!(
+            config.search.as_ref().unwrap().image_provider.as_deref(),
+            Some("deepseek_search")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        app.select_search_provider(&mut config, None, true);
+        assert_eq!(app.search_override(&config), Some(None));
+        std::fs::write(&path, "[search]\nprovider = 'bing'\n").unwrap();
+        app.set_current_session_id(Some("resumed".into()));
+        open(&mut app, &config, "").await;
+        let mut modal = app.view_stack.pop().unwrap();
+        let picker = modal.as_any_mut().downcast_mut::<SearchPicker>().unwrap();
+        assert_eq!(picker.chosen, "bing");
+        assert!(!picker.active.contains("SESSION"));
     }
 
     #[test]

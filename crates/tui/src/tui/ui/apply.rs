@@ -2731,7 +2731,7 @@ async fn apply_command_result_inner(
                 // channel cannot desync the engine from it.
                 match engine_handle.tx_op.clone().try_reserve_owned() {
                     Ok(permit) => {
-                        config.select_search_provider(provider);
+                        app.select_search_provider(config, provider, session_only);
                         engine_handle.send_reserved_op(
                             permit,
                             Op::SelectSearchProvider {
