@@ -1099,6 +1099,7 @@ pub async fn run_tui(
     permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
     launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
     launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
+    startup_cleanup: crate::startup_cleanup::StartupCleanup,
 ) -> Result<()> {
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
@@ -1595,6 +1596,7 @@ pub async fn run_tui(
         translation_client,
         pending_telemetry_notice,
         dispatch_completion_rx,
+        startup_cleanup,
     ))
     .await;
     crate::tui::app::fleet_journal::flush().await;
@@ -2195,6 +2197,7 @@ pub(crate) async fn run_event_loop(
         codewhale_engine::telemetry_notice::PendingTelemetryNotice,
     >,
     mut dispatch_completion_rx: tokio::sync::mpsc::Receiver<crate::tui::app::DispatchApplyFn>,
+    mut startup_cleanup: crate::startup_cleanup::StartupCleanup,
 ) -> Result<()> {
     // Track streaming state
     let mut signal_checkpoint = persistence_actor::register_signal_checkpoint();
@@ -6060,7 +6063,12 @@ pub(crate) async fn run_event_loop(
             app.force_next_full_repaint = false;
         }
         if app.needs_redraw && draw_wait.is_none() && !defer_terminal_draw {
-            draw_app_frame_inner(terminal, app, config, terminal_repaint)?;
+            startup_cleanup.after_draw(draw_app_frame_inner(
+                terminal,
+                app,
+                config,
+                terminal_repaint,
+            ))?;
             terminal_repaint = FrameRepaint::Diff;
             frame_rate_limiter.mark_emitted(Instant::now());
             app.needs_redraw = false;
@@ -6279,7 +6287,12 @@ pub(crate) async fn run_event_loop(
                     app.needs_redraw = true;
                     continue;
                 }
-                draw_app_frame_inner(terminal, app, config, FrameRepaint::Clear)?;
+                startup_cleanup.after_draw(draw_app_frame_inner(
+                    terminal,
+                    app,
+                    config,
+                    FrameRepaint::Clear,
+                ))?;
                 app.needs_redraw = false;
                 continue;
             }

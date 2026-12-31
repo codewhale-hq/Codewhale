@@ -67,6 +67,7 @@ mod session_choice;
 mod doctor_loader_tests;
 #[cfg(test)]
 mod session_control_acceptance;
+mod startup_cleanup;
 mod terminating_signals;
 #[cfg(test)]
 mod test_support;
@@ -10863,7 +10864,7 @@ async fn run_interactive_prepared(
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk
     // hygiene. On a large ~/.codewhale they were the dominant startup cost
     // (a git object walk plus thousands of stat/read calls), so they run on
-    // a blocking worker while the TUI brings up its first frame (#3757).
+    // a blocking worker after the first frame reaches the terminal (#3757).
     // All three were already documented as non-fatal.
     let snapshots = config.snapshots_config();
     let janitor_snapshots_enabled = snapshots.enabled;
@@ -10875,7 +10876,7 @@ async fn run_interactive_prepared(
     // clean launch. When we do run it, exclude the explicit resume id too.
     let janitor_resume_id = resume_session_id.clone();
     let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
-    tokio::task::spawn_blocking(move || {
+    let startup_cleanup = startup_cleanup::StartupCleanup::new(move || {
         if janitor_snapshots_enabled {
             session_manager::prune_workspace_snapshots(&janitor_workspace, janitor_max_age);
         }
@@ -11002,6 +11003,7 @@ async fn run_interactive_prepared(
         cli.permission_mode,
         launch_external_agent,
         cloud,
+        startup_cleanup,
     ))
     .await
 }
