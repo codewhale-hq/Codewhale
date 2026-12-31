@@ -666,6 +666,27 @@ assert.match(
   /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{SHA\}"/,
 );
 assert.match(release, /^  resolve:\n(?:.*\n)*?      actions: read\n/m, "resolve needs actions: read for the RC receipt");
+const parityReceipt = namedStep(parity[1], "Look for a green full CI run of this exact commit");
+assert.match(parityReceipt, /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
+const parityReused = ["Format check", "Clippy", "Build headroom", "Build canonical executable for acceptance tests", "Workspace tests", "Workspace doctests"];
+for (const [, name] of parity[1].matchAll(/^      - name: (.+)$/gm)) {
+  const guarded = /^        if: steps\.receipt\.outputs\.verified != 'true'$/m.test(namedStep(parity[1], name));
+  assert.equal(guarded, parityReused.includes(name), `release parity: ${name} must ${parityReused.includes(name) ? "yield to a full CI receipt" : "always run"}`);
+}
+const parityReceiptScript = parityReceipt.split("        run: |\n")[1].replace(/^ {10}/gm, "");
+for (const [exit, expected] of [[0, "verified=true\n"], [1, "verified=false\n"]]) {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cw-parity-receipt-"));
+  fs.mkdirSync(path.join(dir, "scripts/release"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "scripts/release/require-full-ci-receipt.sh"), `echo receipt\nexit ${exit}\n`);
+  execFileSync("bash", ["-c", parityReceiptScript], {
+    cwd: dir,
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "a", GITHUB_OUTPUT: path.join(dir, "out"), GITHUB_STEP_SUMMARY: path.join(dir, "summary") },
+  });
+  assert.equal(fs.readFileSync(path.join(dir, "out"), "utf8"), expected);
+}
+for (const [name, source] of [["release.yml", release], ["release-candidate.yml", candidate]]) {
+  assert.match(jobBlock(source, "parity"), /^    permissions:\n      contents: read\n      actions: read$/m, `${name}: parity reads the full CI receipt`);
+}
 assert.doesNotMatch(
   parity[1],
   /ref: \$\{\{ needs\.resolve\.outputs\.sha \}\}/,
@@ -1298,6 +1319,18 @@ assert.match(verifyWindows, /cp "\$bin_dir\/codewhale\.exe" "\$bin_dir\/codew\.e
 assert.match(verifyWindows, /check-windows-imports\.py --expected-machine \$env:PLATFORM/);
 assert.match(verifyWindows, /windows-terminal-clipboard\.mjs/);
 assert.deepEqual([...packagePreflight.matchAll(/^ +path: (.+)$/gm)].map((match) => match[1]), [
+const candidateConcurrency = candidate.match(/^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$/m);
+const candidateRun = (ref, sha) => {
+  const context = { github: { ref, sha }, startsWith: (value, prefix) => value.startsWith(prefix) };
+  const value = (raw) => raw.replace(/\$\{\{ (.+?) \}\}/g, (_, expression) => vm.runInNewContext(expression, context));
+  return [value(candidateConcurrency[1]), value(candidateConcurrency[2])];
+};
+assert.equal(candidateRun("refs/heads/ci/x", "a")[0], candidateRun("refs/heads/ci/x", "b")[0], "a newer candidate on a ci/ branch replaces the older one");
+assert.equal(candidateRun("refs/heads/ci/x", "a")[1], "true");
+for (const ref of ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/release/1"]) {
+  assert.notEqual(candidateRun(ref, "a")[0], candidateRun(ref, "b")[0], `${ref} candidates are keyed by SHA`);
+  assert.equal(candidateRun(ref, "a")[1], "false", `${ref} candidates are never cancelled`);
+}
   "${{ runner.temp }}/package-preflight/verification.log",
   "${{ runner.temp }}/windows-imports-${{ matrix.platform }}/",
   "${{ runner.temp }}/windows-clipboard/",
