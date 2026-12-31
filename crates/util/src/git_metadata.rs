@@ -56,6 +56,10 @@ pub enum GitReadError {
     Unsupported(String),
     #[error("corrupt git repository: {0}")]
     Corrupt(String),
+    #[error("incomplete git read: {0}")]
+    Incomplete(String),
+    #[error("git read refused: {0}")]
+    Refused(String),
     #[error("git read cancelled")]
     Cancelled,
 }
@@ -103,13 +107,22 @@ pub fn read_worktrees(
         check_cancelled(cancel)?;
         let worktree = match worktree {
             Ok(worktree) => worktree,
-            Err(_) if index > 0 => continue,
+            Err(error) if index > 0 => {
+                return Err(GitReadError::Incomplete(format!(
+                    "a linked worktree could not be opened: {error}"
+                )));
+            }
             Err(error) => return Err(GitReadError::Corrupt(error.to_string())),
         };
         let (path, bare) = match worktree.workdir() {
             Some(path) => (path, false),
             None if index == 0 => (worktree.git_dir(), true),
-            None => continue,
+            None => {
+                return Err(GitReadError::Incomplete(format!(
+                    "linked worktree {} has no readable checkout path",
+                    worktree.git_dir().display()
+                )));
+            }
         };
         let path = gix::path::normalize(path.into(), Path::new(""))
             .map_or_else(|| path.to_path_buf(), std::borrow::Cow::into_owned);
@@ -204,7 +217,7 @@ fn precheck_metadata_sizes(workspace: &Path) -> Result<(), GitReadError> {
         };
         if metadata.is_file() {
             if metadata.len() > MAX_GITDIR_POINTER_BYTES {
-                return Err(GitReadError::Unsupported(
+                return Err(GitReadError::Refused(
                     ".git pointer file is too large".to_string(),
                 ));
             }
@@ -213,7 +226,7 @@ fn precheck_metadata_sizes(workspace: &Path) -> Result<(), GitReadError> {
                 if let Ok(metadata) = std::fs::metadata(marker.join(name))
                     && (!metadata.is_file() || metadata.len() > MAX_HEAD_OR_CONFIG_BYTES)
                 {
-                    return Err(GitReadError::Unsupported(format!(
+                    return Err(GitReadError::Refused(format!(
                         ".git/{name} is not a regular file within the size bound"
                     )));
                 }

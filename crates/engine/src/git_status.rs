@@ -20,9 +20,14 @@
 //!
 //! The worktree list is read in process through `gix`
 //! ([`codewhale_util::git_metadata::read_worktrees`]): it starts no `git`
-//! and takes no lock. When gix refuses the repository, for example one
-//! trusted only through `safe.directory`, it falls back to
-//! `git worktree list --porcelain`.
+//! and takes no lock. It runs on a worker thread under the same timeout, one
+//! per repository, and is cancelled when the timeout passes. When gix cannot
+//! read the whole list, for example in a repository trusted only through
+//! `safe.directory` or with a linked worktree it cannot open, the probe falls
+//! back to `git worktree list --porcelain`. A read that timed out or was
+//! refused by the metadata size bounds does not fall back. A list that could
+//! not be read is reported in [`GitStatusSnapshot::worktrees_error`], next to
+//! the last list read for that repository.
 //!
 //! The same status call and parser back the composer's "branch | status"
 //! badge ([`context_line`]) and the engine's per-turn git line
@@ -33,11 +38,11 @@
 //! `widgets/mod.rs` / `ui.rs` stay projection-only.
 
 use codewhale_dependencies::{ExternalTool, Git, run_bounded_git_with_timeout};
-use codewhale_util::git_metadata::GitReadError;
-use std::collections::HashMap;
+use codewhale_util::git_metadata::{GitReadError, GitWorktree};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 /// Snapshot of repository status for chrome / worktree manager.
@@ -70,6 +75,7 @@ pub struct GitStatusSnapshot {
     /// This checkout is a linked worktree, not the main one.
     pub is_linked_worktree: bool,
     pub worktrees: Vec<WorktreeEntry>,
+    pub worktrees_error: Option<String>,
     pub fetched_at: Option<Instant>,
     pub error: Option<String>,
     /// The workspace this snapshot was probed *from*, which is not the same
@@ -777,8 +783,9 @@ fn coalesced_refresh(
 }
 
 fn probe_and_store_locked(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
-    let snap = probe_status_locked(workspace, fresh_status);
+    let mut snap = probe_status_locked(workspace, fresh_status);
     if let Ok(mut guard) = cache().lock() {
+        keep_last_worktrees(&mut snap, &guard);
         *guard = snap.clone();
     }
     snap
@@ -794,12 +801,16 @@ pub fn probe_status(workspace: &Path) -> GitStatusSnapshot {
 }
 
 fn probe_status_locked(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
-    let mut snap = probe_status_inner(workspace, fresh_status);
+    let mut snap = probe_status_inner(workspace, fresh_status, read_worktrees);
     snap.fetched_at = Some(Instant::now());
     snap
 }
 
-fn probe_status_inner(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot {
+fn probe_status_inner(
+    workspace: &Path,
+    fresh_status: bool,
+    list_worktrees: impl FnOnce(&Path) -> Result<Vec<WorktreeEntry>, String>,
+) -> GitStatusSnapshot {
     let mut snap = GitStatusSnapshot {
         probed_workspace: Some(workspace.to_path_buf()),
         ..GitStatusSnapshot::default()
@@ -855,7 +866,13 @@ fn probe_status_inner(workspace: &Path, fresh_status: bool) -> GitStatusSnapshot
         snap.recent_commits = parse_recent_commits(&log);
     }
 
-    snap.worktrees = read_worktrees(&root);
+    match list_worktrees(&root) {
+        Ok(worktrees) => snap.worktrees = worktrees,
+        Err(error) => {
+            tracing::warn!(%error, "worktree list read failed");
+            snap.worktrees_error = Some(error);
+        }
+    }
 
     snap
 }
@@ -885,6 +902,7 @@ fn apply_porcelain(snap: &mut GitStatusSnapshot, status: PorcelainStatus) {
 fn can_probe_status_only(prev: &GitStatusSnapshot, workspace: &Path) -> bool {
     prev.probed_workspace.as_deref() == Some(workspace)
         && prev.error.is_none()
+        && prev.worktrees_error.is_none()
         && prev.root.is_some()
 }
 
@@ -910,20 +928,83 @@ fn probe_status_only(prev: &GitStatusSnapshot) -> GitStatusSnapshot {
     snap
 }
 
-fn read_worktrees(root: &Path) -> Vec<WorktreeEntry> {
-    let cancel = AtomicBool::new(false);
-    worktrees_from_read(
-        codewhale_util::git_metadata::read_worktrees(root, &cancel),
+type WorktreeRead = Result<Vec<GitWorktree>, GitReadError>;
+
+static WORKTREE_READS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn worktree_reads() -> &'static Mutex<HashSet<PathBuf>> {
+    WORKTREE_READS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct WorktreeReadSlot(PathBuf);
+
+impl WorktreeReadSlot {
+    fn claim(root: &Path) -> Option<Self> {
+        worktree_reads()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(root.to_path_buf())
+            .then(|| Self(root.to_path_buf()))
+    }
+}
+
+impl Drop for WorktreeReadSlot {
+    fn drop(&mut self) {
+        worktree_reads()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+fn read_worktrees(root: &Path) -> Result<Vec<WorktreeEntry>, String> {
+    let read = bounded_worktree_read(
         root,
-    )
+        GIT_READ_TIMEOUT,
+        codewhale_util::git_metadata::read_worktrees,
+    )?;
+    worktrees_from_read(read, || {
+        git_output(root, &["worktree", "list", "--porcelain"])
+    })
+}
+
+fn bounded_worktree_read(
+    root: &Path,
+    budget: Duration,
+    read: impl FnOnce(&Path, &AtomicBool) -> WorktreeRead + Send + 'static,
+) -> Result<WorktreeRead, String> {
+    let slot = WorktreeReadSlot::claim(root)
+        .ok_or("an earlier worktree list read has not finished yet")?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_root = root.to_path_buf();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("worktree-list-read".to_string())
+        .spawn(move || {
+            let slot = slot;
+            let result = read(&worker_root, &worker_cancel);
+            drop(slot);
+            let _ = sender.send(result);
+        })
+        .map_err(|error| format!("worktree list read could not start: {error}"))?;
+    receiver.recv_timeout(budget).map_err(|error| {
+        cancel.store(true, Ordering::Relaxed);
+        match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                format!("worktree list read timed out after {budget:?}")
+            }
+            mpsc::RecvTimeoutError::Disconnected => "worktree list read aborted".to_string(),
+        }
+    })
 }
 
 fn worktrees_from_read(
-    read: Result<Vec<codewhale_util::git_metadata::GitWorktree>, GitReadError>,
-    root: &Path,
-) -> Vec<WorktreeEntry> {
+    read: WorktreeRead,
+    git_list: impl FnOnce() -> Result<String, String>,
+) -> Result<Vec<WorktreeEntry>, String> {
     match read {
-        Ok(worktrees) => worktrees
+        Ok(worktrees) => Ok(worktrees
             .into_iter()
             .map(|worktree| WorktreeEntry {
                 path: worktree.path,
@@ -931,15 +1012,17 @@ fn worktrees_from_read(
                 bare: worktree.bare,
                 locked: worktree.locked,
             })
-            .collect(),
-        Err(GitReadError::NotRepository) => Vec::new(),
-        Err(GitReadError::Unsupported(_)) => git_output(root, &["worktree", "list", "--porcelain"])
+            .collect()),
+        Err(error @ (GitReadError::Cancelled | GitReadError::Refused(_))) => Err(error.to_string()),
+        Err(error) => git_list()
             .map(|list| parse_worktree_list(&list))
-            .unwrap_or_default(),
-        Err(error) => {
-            tracing::warn!(%error, "worktree list read failed");
-            Vec::new()
-        }
+            .map_err(|git| format!("{error}; git worktree list failed: {}", git.trim())),
+    }
+}
+
+fn keep_last_worktrees(snap: &mut GitStatusSnapshot, last: &GitStatusSnapshot) {
+    if snap.worktrees_error.is_some() && snap.root.is_some() && snap.root == last.root {
+        snap.worktrees.clone_from(&last.worktrees);
     }
 }
 
@@ -2238,9 +2321,9 @@ locked
         assert_eq!(expected.len(), 4, "{expected:?}");
         assert!(expected.iter().any(|entry| entry.locked));
         assert!(expected.iter().any(|entry| entry.branch.is_none()));
-        assert_eq!(read_worktrees(&main), expected);
+        assert_eq!(read_worktrees(&main), Ok(expected));
         let linked = dir.path().canonicalize().expect("canonical").join("linked");
-        assert_eq!(read_worktrees(&linked), git_worktree_list(&linked));
+        assert_eq!(read_worktrees(&linked), Ok(git_worktree_list(&linked)));
     }
 
     #[test]
@@ -2269,7 +2352,7 @@ locked
         git(&main, &["worktree", "move", &first, &moved]);
         let expected = git_worktree_list(&main);
         assert_eq!(expected.len(), 6, "{expected:?}");
-        assert_eq!(read_worktrees(&main), expected);
+        assert_eq!(read_worktrees(&main), Ok(expected));
     }
 
     #[test]
@@ -2292,7 +2375,7 @@ locked
         let checkout = base.join("checkout");
         let expected = git_worktree_list(&checkout);
         assert!(expected[0].bare, "{expected:?}");
-        assert_eq!(read_worktrees(&checkout), expected);
+        assert_eq!(read_worktrees(&checkout), Ok(expected));
     }
 
     #[cfg(unix)]
@@ -2301,7 +2384,10 @@ locked
         use std::os::unix::fs::PermissionsExt;
         const PROBE: &str = "CODEWHALE_TEST_WORKTREE_SPAWN_PROBE";
         if let Some(main) = std::env::var_os(PROBE) {
-            assert_eq!(read_worktrees(Path::new(&main)).len(), 4);
+            assert_eq!(
+                read_worktrees(Path::new(&main)).expect("worktrees").len(),
+                4
+            );
             let control = std::process::Command::new("git")
                 .arg("--version")
                 .output()
@@ -2356,34 +2442,193 @@ locked
         );
     }
 
+    fn real_git_list(workspace: &Path) -> Result<String, String> {
+        git_output(workspace, &["worktree", "list", "--porcelain"])
+    }
+
     #[test]
-    fn a_refused_gix_read_falls_back_to_git_worktree_list() {
+    fn a_failed_gix_read_falls_back_to_git_worktree_list() {
         let (_dir, main) = worktree_fixture();
         let expected = git_worktree_list(&main);
         assert_eq!(expected.len(), 4, "{expected:?}");
-        assert_eq!(
-            worktrees_from_read(
-                Err(GitReadError::Unsupported("untrusted".to_string())),
-                &main
-            ),
-            expected
-        );
+        for error in [
+            GitReadError::Unsupported("untrusted".to_string()),
+            GitReadError::Corrupt("bad".to_string()),
+            GitReadError::Incomplete("one entry".to_string()),
+            GitReadError::NotRepository,
+        ] {
+            assert_eq!(
+                worktrees_from_read(Err(error), || real_git_list(&main)),
+                Ok(expected.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn cancelled_and_refused_worktree_reads_never_reach_git() {
+        for error in [
+            GitReadError::Cancelled,
+            GitReadError::Refused("too large".to_string()),
+        ] {
+            let message = error.to_string();
+            assert_eq!(
+                worktrees_from_read(Err(error), || panic!("terminal errors must not start git")),
+                Err(message)
+            );
+        }
+
+        let (_dir, main) = worktree_fixture();
+        let config = main.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).expect("config");
+        text.push_str(&"# padding\n".repeat(120_000));
+        std::fs::write(&config, text).expect("oversized config");
+        let read = codewhale_util::git_metadata::read_worktrees(&main, &AtomicBool::new(false));
+        assert!(matches!(read, Err(GitReadError::Refused(_))), "{read:?}");
+        let cancelled = codewhale_util::git_metadata::read_worktrees(&main, &AtomicBool::new(true));
         assert!(
-            worktrees_from_read(Err(GitReadError::Corrupt("bad".to_string())), &main).is_empty()
+            matches!(cancelled, Err(GitReadError::Cancelled)),
+            "{cancelled:?}"
         );
-        assert!(worktrees_from_read(Err(GitReadError::NotRepository), &main).is_empty());
+    }
+
+    #[test]
+    fn a_linked_worktree_that_fails_to_open_is_not_dropped() {
+        let (_dir, main) = worktree_fixture();
+        let expected = git_worktree_list(&main);
+        git(&main, &["config", "extensions.worktreeConfig", "true"]);
+        std::fs::write(
+            main.join(".git/worktrees/linked/config.worktree"),
+            "[broken\n",
+        )
+        .expect("break the linked config");
+        let read = codewhale_util::git_metadata::read_worktrees(&main, &AtomicBool::new(false));
+        assert!(matches!(read, Err(GitReadError::Incomplete(_))), "{read:?}");
+        assert_eq!(read_worktrees(&main), Ok(expected));
+
+        let error = worktrees_from_read(read, || Err("git timed out\n".to_string()))
+            .expect_err("both reads failed");
+        assert!(error.contains("incomplete git read"), "{error}");
+        assert!(
+            error.ends_with("git worktree list failed: git timed out"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_top_level_worktree_read_failure_falls_back_to_git() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let main = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        git(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join("a.txt"), "a\n").expect("write");
+        git(&main, &["add", "-A"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        std::fs::write(main.join(".git/worktrees"), "not a directory\n").expect("worktrees file");
+        let read = codewhale_util::git_metadata::read_worktrees(&main, &AtomicBool::new(false));
+        assert!(matches!(read, Err(GitReadError::Corrupt(_))), "{read:?}");
+        let listed = read_worktrees(&main).expect("git fallback");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed, git_worktree_list(&main));
+    }
+
+    #[test]
+    fn a_failed_fallback_reports_the_error_and_keeps_the_last_list() {
+        let (_dir, main) = worktree_fixture();
+        let last = probe_status_inner(&main, false, read_worktrees);
+        assert_eq!(last.worktrees.len(), 4);
+        assert_eq!(last.worktrees_error, None);
+
+        let mut failed = probe_status_inner(&main, false, |_| {
+            worktrees_from_read(Err(GitReadError::Corrupt("bad".to_string())), || {
+                Err("git gone".to_string())
+            })
+        });
+        assert_eq!(failed.error, None);
+        assert_eq!(failed.branch.as_deref(), Some("main"));
+        assert!(failed.worktrees.is_empty());
+        assert_eq!(
+            failed.worktrees_error.as_deref(),
+            Some("corrupt git repository: bad; git worktree list failed: git gone")
+        );
+        assert!(!can_probe_status_only(&failed, &main));
+
+        keep_last_worktrees(&mut failed, &GitStatusSnapshot::default());
+        assert!(
+            failed.worktrees.is_empty(),
+            "no list from another repository"
+        );
+        keep_last_worktrees(&mut failed, &last);
+        assert_eq!(failed.worktrees, last.worktrees);
+        assert!(failed.worktrees_error.is_some());
+
+        let mut recovered = probe_status_inner(&main, false, |_| Ok(Vec::new()));
+        keep_last_worktrees(&mut recovered, &last);
+        assert!(
+            recovered.worktrees.is_empty(),
+            "a real empty list stays empty"
+        );
+    }
+
+    #[test]
+    fn a_stalled_worktree_read_is_cancelled_and_its_late_result_discarded() {
+        let (_dir, main) = worktree_fixture();
+        let budget = Duration::from_millis(50);
+        let (release, released) = mpsc::channel::<()>();
+        let (finished, finish) = mpsc::channel();
+        let stalled = probe_status_inner(&main, false, |root| {
+            let read = bounded_worktree_read(root, budget, move |_, cancel| {
+                released.recv().expect("release");
+                finished
+                    .send(cancel.load(Ordering::Relaxed))
+                    .expect("report cancellation");
+                Ok(vec![GitWorktree {
+                    path: PathBuf::from("/late"),
+                    branch: None,
+                    bare: false,
+                    locked: false,
+                }])
+            })?;
+            worktrees_from_read(read, || panic!("a timed out read must not start git"))
+        });
+        assert_eq!(stalled.error, None);
+        assert_eq!(stalled.branch.as_deref(), Some("main"));
+        assert!(stalled.worktrees.is_empty());
+        assert_eq!(
+            stalled.worktrees_error.as_deref(),
+            Some("worktree list read timed out after 50ms")
+        );
+
+        for _ in 0..5 {
+            let refused = bounded_worktree_read(&main, budget, |_, _| {
+                panic!("a second worker started behind a stalled one")
+            });
+            assert_eq!(
+                refused.expect_err("the stalled read still holds the slot"),
+                "an earlier worktree list read has not finished yet"
+            );
+        }
+        let (_other_dir, other) = worktree_fixture();
+        assert_eq!(read_worktrees(&other).expect("another repository").len(), 4);
+
+        release.send(()).expect("release the stalled read");
+        assert!(finish.recv().expect("late read finished"), "not cancelled");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while worktree_reads().lock().expect("reads").contains(&main) {
+            assert!(Instant::now() < deadline, "the slot was never released");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(read_worktrees(&main), Ok(git_worktree_list(&main)));
     }
 
     #[test]
     fn an_unreadable_linked_head_keeps_the_rest_of_the_list() {
         let (_dir, main) = worktree_fixture();
-        let before = read_worktrees(&main);
+        let before = read_worktrees(&main).expect("before");
         let linked = before
             .iter()
             .position(|entry| entry.branch.as_deref() == Some("feat"))
             .expect("linked feat entry");
         std::fs::write(main.join(".git/worktrees/linked/HEAD"), "garbage\n").expect("break HEAD");
-        let after = read_worktrees(&main);
+        let after = read_worktrees(&main).expect("after");
         assert_eq!(after.len(), before.len(), "{after:?}");
         assert_eq!(after[linked].path, before[linked].path);
         assert_eq!(after[linked].branch, None);
@@ -2411,7 +2656,7 @@ locked
         tree(&git_dir, &mut before);
         before.sort();
 
-        assert_eq!(read_worktrees(&main).len(), 4);
+        assert_eq!(read_worktrees(&main).expect("worktrees").len(), 4);
 
         let mut after = Vec::new();
         tree(&git_dir, &mut after);

@@ -1002,11 +1002,22 @@ impl WorktreeManagerView {
         )));
         lines.push(Line::from(""));
 
-        if self.entries().is_empty() {
+        if let Some(error) = self.last_snapshot.worktrees_error.as_deref() {
             lines.push(Line::from(Span::styled(
-                tr(self.locale, MessageId::WorktreeNoneListed),
-                Style::default().fg(palette::TEXT_MUTED),
+                truncate_line_to_width(
+                    &format!("Worktree list may be out of date: {error}"),
+                    usize::from(area.width),
+                ),
+                Style::default().fg(palette::STATUS_WARNING),
             )));
+        }
+        if self.entries().is_empty() {
+            if self.last_snapshot.worktrees_error.is_none() {
+                lines.push(Line::from(Span::styled(
+                    tr(self.locale, MessageId::WorktreeNoneListed),
+                    Style::default().fg(palette::TEXT_MUTED),
+                )));
+            }
         } else {
             let entries = self.entries();
             let header_lines = lines.len();
@@ -1336,6 +1347,23 @@ mod tests {
 
         view.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         assert_eq!(view.mode, Mode::Create);
+    }
+
+    #[test]
+    fn render_reports_an_unreadable_worktree_list_instead_of_an_empty_one() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        view.last_snapshot.worktrees = Vec::new();
+        view.last_snapshot.worktrees_error = Some("timed out".to_string());
+        let area = Rect::new(0, 0, 90, 24);
+        let mut buf = Buffer::empty(area);
+        view.render_list(area, &mut buf);
+        let text = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("Worktree list may be out of date: timed out"));
+        assert!(!text.contains(tr(Locale::En, MessageId::WorktreeNoneListed).as_ref()));
     }
 
     #[test]

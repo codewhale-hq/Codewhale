@@ -487,6 +487,12 @@ fn git_state_rows(snap: &codewhale_engine::git_status::GitStatusSnapshot) -> Vec
             });
         }
     }
+    if let Some(error) = snap.worktrees_error.as_deref() {
+        out.push(note_row(
+            "git:worktrees:error",
+            &format!("Worktree list may be out of date: {error}"),
+        ));
+    }
     if !snap.recent_commits.is_empty() {
         out.push(heading("git:commits", "Recent commits".to_string()));
         for commit in &snap.recent_commits {
@@ -725,6 +731,14 @@ mod tests {
             "{}",
             rows[3].detail
         );
+
+        let unread = GitStatusSnapshot {
+            worktrees_error: Some("timed out".to_string()),
+            ..snap.clone()
+        };
+        let rows = git_rows_for(&unread, workspace);
+        assert_eq!(rows[3].label, "agent-a");
+        assert_eq!(rows[4].label, "Worktree list may be out of date: timed out");
 
         let no_upstream = GitStatusSnapshot {
             has_upstream: false,
