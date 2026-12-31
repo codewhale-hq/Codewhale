@@ -13,8 +13,7 @@
 //! {"ts":"2026-05-04T01:23:45Z","text":"draft here"}
 //! ```
 //!
-//! Self-healing parser: malformed lines are skipped silently so a
-//! single bad write doesn't corrupt the rest of the stash. The
+//! Listing skips malformed lines. Push and pop refuse to rewrite them. The
 //! parser doesn't require any specific field order; only `text` is
 //! mandatory.
 //!
@@ -30,6 +29,8 @@ use std::io;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use crate::tui::app::{App, StatusToastLevel};
+use codewhale_localization::{MessageId, tr};
 use serde::{Deserialize, Serialize};
 
 const STASH_FILE_NAME: &str = "composer_stash.jsonl";
@@ -53,8 +54,7 @@ pub(crate) struct DiagnosticStashReport {
 }
 
 /// Hard cap so a runaway script can't fill the user's home with
-/// parked drafts. Older entries are pruned at push time when the
-/// stash exceeds this count.
+/// parked drafts. A full stash rejects new drafts.
 pub const MAX_STASH_ENTRIES: usize = 200;
 
 /// One parked draft. Fields are `#[serde(default)]` so legacy /
@@ -203,42 +203,106 @@ fn load_stash_from(path: &Path) -> Vec<StashedDraft> {
         .collect()
 }
 
-/// Push a new draft onto the stash. Empty / whitespace-only text
-/// is silently dropped so a stray stash shortcut on an empty composer
-/// doesn't pollute the file. Failures are logged but never
-/// propagated — stash is a UX nicety, not a correctness concern.
-pub fn push_stash(text: &str) {
-    let Some(path) = default_stash_path() else {
-        return;
-    };
-    push_stash_to(&path, text);
+fn stash_lock(path: &Path) -> io::Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path.with_extension("lock"))?;
+    codewhale_util::lock::try_lock_exclusive(&lock)?;
+    Ok(lock)
 }
 
-fn push_stash_to(path: &Path, text: &str) {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return;
+fn read_for_update(path: &Path) -> io::Result<Vec<StashedDraft>> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid stash file",
+            ));
+        }
+        Ok(_) => {}
     }
-    if let Some(parent) = path.parent()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        tracing::warn!(
-            "Failed to create composer stash dir {}: {err}",
-            parent.display()
-        );
-        return;
+    let mut entries = Vec::new();
+    for line in BufReader::new(fs::File::open(path)?).lines() {
+        let line = line?;
+        if !line.trim().is_empty() {
+            entries.push(serde_json::from_str(&line)?);
+        }
     }
+    Ok(entries)
+}
 
-    let mut entries = load_stash_from(path);
+#[derive(Debug, PartialEq, Eq)]
+enum PushOutcome {
+    Empty,
+    Full,
+    Saved,
+}
+
+pub(crate) async fn stash_input(app: &mut App) {
+    if app.input.trim().is_empty() {
+        return;
+    }
+    let text = app.input.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let path =
+            default_stash_path().ok_or_else(|| io::Error::other("stash path unavailable"))?;
+        push_stash_to(&path, &text)
+    })
+    .await
+    .map_err(io::Error::other)
+    .and_then(|result| result);
+    finish_stash(app, result);
+}
+
+fn finish_stash(app: &mut App, result: io::Result<PushOutcome>) {
+    let (message, level, ttl) = match result {
+        Ok(PushOutcome::Empty) => return,
+        Ok(PushOutcome::Saved) => {
+            if app.queued_draft.is_some() {
+                let _ = app.cancel_queued_draft_edit();
+            } else {
+                app.clear_input_recoverable();
+            }
+            (MessageId::ComposerStashSaved, StatusToastLevel::Info, 3000)
+        }
+        Ok(PushOutcome::Full) => (
+            MessageId::ComposerStashFull,
+            StatusToastLevel::Warning,
+            8000,
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "could not persist composer stash");
+            (
+                MessageId::ComposerStashFailed,
+                StatusToastLevel::Error,
+                8000,
+            )
+        }
+    };
+    app.push_status_toast(tr(app.ui_locale, message), level, Some(ttl));
+}
+
+fn push_stash_to(path: &Path, text: &str) -> io::Result<PushOutcome> {
+    if text.trim().is_empty() {
+        return Ok(PushOutcome::Empty);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _lock = stash_lock(path)?;
+    let mut entries = read_for_update(path)?;
+    if entries.len() >= MAX_STASH_ENTRIES {
+        return Ok(PushOutcome::Full);
+    }
     entries.push(StashedDraft {
         ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         text: text.to_string(),
     });
-    if entries.len() > MAX_STASH_ENTRIES {
-        let excess = entries.len() - MAX_STASH_ENTRIES;
-        entries.drain(0..excess);
-    }
-    write_stash_to(path, &entries);
+    write_stash_to(path, &entries)?;
+    Ok(PushOutcome::Saved)
 }
 
 /// Remove and return the most recently pushed draft, if any.
@@ -260,10 +324,13 @@ pub fn clear_stash() -> io::Result<usize> {
 }
 
 fn clear_stash_at(path: &Path) -> io::Result<usize> {
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(0);
     }
-    let count = load_stash_from(path).len();
+    let _lock = stash_lock(path)?;
+    let count = load_stash_for_diagnostic(path)
+        .map_err(io::Error::other)?
+        .len();
     // Clear means the file is empty afterwards, not that no *valid* draft was
     // found: malformed-only lines are still stashed text on disk (U01-m3).
     if count == 0 && fs::metadata(path)?.len() == 0 {
@@ -274,35 +341,20 @@ fn clear_stash_at(path: &Path) -> io::Result<usize> {
 }
 
 fn pop_stash_from(path: &Path) -> Option<StashedDraft> {
-    let mut entries = load_stash_from(path);
+    let _lock = stash_lock(path).ok()?;
+    let mut entries = read_for_update(path).ok()?;
     let popped = entries.pop()?;
-    write_stash_to(path, &entries);
+    write_stash_to(path, &entries).ok()?;
     Some(popped)
 }
 
-fn write_stash_to(path: &Path, entries: &[StashedDraft]) {
-    let mut payload = String::new();
+fn write_stash_to(path: &Path, entries: &[StashedDraft]) -> io::Result<()> {
+    let mut payload = Vec::new();
     for entry in entries {
-        match serde_json::to_string(entry) {
-            Ok(line) => {
-                payload.push_str(&line);
-                payload.push('\n');
-            }
-            Err(err) => {
-                // A draft that round-trips through serde shouldn't
-                // fail to serialize, but belt-and-suspenders so a
-                // weird codepoint in `text` doesn't blow the file
-                // away mid-write.
-                tracing::warn!("Skipping stash entry due to serialize failure: {err}");
-            }
-        }
+        serde_json::to_writer(&mut payload, entry)?;
+        payload.push(b'\n');
     }
-    if let Err(err) = codewhale_util::utils::write_atomic(path, payload.as_bytes()) {
-        tracing::warn!(
-            "Failed to persist composer stash at {}: {err}",
-            path.display()
-        );
-    }
+    codewhale_util::utils::write_atomic(path, &payload)
 }
 
 #[cfg(test)]
@@ -319,8 +371,8 @@ mod tests {
     #[test]
     fn push_and_load_round_trip() {
         let (_tmp, path) = temp_stash_path();
-        push_stash_to(&path, "first draft");
-        push_stash_to(&path, "second draft");
+        push_stash_to(&path, "first draft").unwrap();
+        push_stash_to(&path, "second draft").unwrap();
         let entries = load_stash_from(&path);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].text, "first draft");
@@ -331,8 +383,8 @@ mod tests {
     #[test]
     fn pop_returns_lifo_and_rewrites_file() {
         let (_tmp, path) = temp_stash_path();
-        push_stash_to(&path, "first");
-        push_stash_to(&path, "second");
+        push_stash_to(&path, "first").unwrap();
+        push_stash_to(&path, "second").unwrap();
         let popped = pop_stash_from(&path).expect("non-empty stash");
         assert_eq!(popped.text, "second");
         let remaining = load_stash_from(&path);
@@ -349,8 +401,8 @@ mod tests {
     #[test]
     fn empty_text_is_dropped() {
         let (_tmp, path) = temp_stash_path();
-        push_stash_to(&path, "");
-        push_stash_to(&path, "   \n  ");
+        push_stash_to(&path, "").unwrap();
+        push_stash_to(&path, "   \n  ").unwrap();
         assert!(load_stash_from(&path).is_empty());
     }
 
@@ -358,7 +410,7 @@ mod tests {
     fn multiline_drafts_are_preserved_intact() {
         let (_tmp, path) = temp_stash_path();
         let multiline = "first line\nsecond line\n  third line";
-        push_stash_to(&path, multiline);
+        push_stash_to(&path, multiline).unwrap();
         let entries = load_stash_from(&path);
         assert_eq!(entries.len(), 1);
         // Multi-line text round-trips because JSON escapes the newlines.
@@ -411,9 +463,9 @@ this is not json
     #[test]
     fn clear_drops_entries_and_reports_count() {
         let (_tmp, path) = temp_stash_path();
-        push_stash_to(&path, "first");
-        push_stash_to(&path, "second");
-        push_stash_to(&path, "third");
+        push_stash_to(&path, "first").unwrap();
+        push_stash_to(&path, "second").unwrap();
+        push_stash_to(&path, "third").unwrap();
         let dropped = clear_stash_at(&path).expect("clear succeeds");
         assert_eq!(dropped, 3);
         // File still exists but is empty so subsequent loads come back clean.
@@ -421,19 +473,88 @@ this is not json
     }
 
     #[test]
-    fn cap_prunes_oldest_at_push_time() {
-        let (_tmp, path) = temp_stash_path();
-        for i in 0..(MAX_STASH_ENTRIES + 5) {
-            push_stash_to(&path, &format!("draft {i}"));
+    fn capacity_preserves_every_draft_across_restart_and_rejection() {
+        let (tmp, path) = temp_stash_path();
+        for i in 0..MAX_STASH_ENTRIES {
+            assert_eq!(
+                push_stash_to(&path, &format!("draft {i}\nbody")).unwrap(),
+                PushOutcome::Saved
+            );
         }
-        let entries = load_stash_from(&path);
-        assert_eq!(entries.len(), MAX_STASH_ENTRIES);
-        // Oldest survivors are `5..` because the first 5 were pruned.
-        assert_eq!(entries[0].text, "draft 5");
+        let saved = fs::read(&path).unwrap();
+        let mut app = test_app(tmp.path());
+        app.input = "incoming".into();
+        finish_stash(&mut app, push_stash_to(&path, "incoming"));
+        assert_eq!(app.input, "incoming");
         assert_eq!(
-            entries[entries.len() - 1].text,
-            format!("draft {}", MAX_STASH_ENTRIES + 5 - 1)
+            app.status_toasts.back().unwrap().level,
+            StatusToastLevel::Warning
         );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        let drafts = read_for_update(&path).unwrap();
+        assert_eq!(drafts.len(), MAX_STASH_ENTRIES);
+        for (i, draft) in drafts.iter().enumerate() {
+            assert_eq!(draft.text, format!("draft {i}\nbody"));
+        }
+        assert_eq!(pop_stash_from(&path).unwrap().text, "draft 199\nbody");
+        assert_eq!(
+            push_stash_to(&path, "incoming").unwrap(),
+            PushOutcome::Saved
+        );
+        assert_eq!(pop_stash_from(&path).unwrap().text, "incoming");
+        assert_eq!(pop_stash_from(&path).unwrap().text, "draft 198\nbody");
+    }
+
+    fn test_app(path: &Path) -> App {
+        App::new(
+            crate::tui::test_support::test_tui_options(path),
+            &codewhale_runtime::config::Config::default(),
+        )
+    }
+
+    #[test]
+    fn unreadable_records_never_get_rewritten_by_push_or_pop() {
+        let (_tmp, path) = temp_stash_path();
+        for data in [
+            b"{\"text\":\"good\"}\n\xff".as_slice(),
+            b"{\"text\":\"good\"}\n{",
+        ] {
+            fs::write(&path, data).unwrap();
+            assert!(push_stash_to(&path, "incoming").is_err());
+            assert!(pop_stash_from(&path).is_none());
+            assert_eq!(fs::read(&path).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn failed_storage_keeps_a_queued_edit_until_cancelled_or_saved() {
+        use crate::tui::app::QueuedMessage;
+        let (tmp, path) = temp_stash_path();
+        let mut app = test_app(tmp.path());
+        app.queue_message(QueuedMessage::new("original".into(), None));
+        assert!(app.pop_last_queued_into_draft());
+        app.input = "edited\ntext".into();
+        let blocked = tmp.path().join("file");
+        fs::write(&blocked, b"not a directory").unwrap();
+        finish_stash(
+            &mut app,
+            push_stash_to(&blocked.join(STASH_FILE_NAME), "edited\ntext"),
+        );
+        assert_eq!(
+            app.status_toasts.back().unwrap().level,
+            StatusToastLevel::Error
+        );
+        assert_eq!(app.queued_draft.as_ref().unwrap().display, "original");
+        assert_eq!(app.input, "edited\ntext");
+        assert!(app.cancel_queued_draft_edit());
+        assert_eq!(app.queued_messages.back().unwrap().display, "original");
+        assert!(app.pop_last_queued_into_draft());
+        app.input = "edited\ntext".into();
+        finish_stash(&mut app, push_stash_to(&path, "edited\ntext"));
+        assert!(app.input.is_empty());
+        assert!(app.queued_draft.is_none());
+        assert_eq!(app.queued_messages.back().unwrap().display, "original");
+        assert_eq!(pop_stash_from(&path).unwrap().text, "edited\ntext");
     }
 
     #[test]

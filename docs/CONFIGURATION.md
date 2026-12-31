@@ -2341,7 +2341,9 @@ Press **Ctrl+G** in the composer to park the current draft to
 `~/.codewhale/composer_stash.jsonl`. `/stash list` shows parked
 drafts with one-line previews and timestamps; `/stash pop`
 restores the most recently parked draft (LIFO); `/stash clear`
-wipes the file. Capped at 200 entries; multiline drafts round-trip intact.
+wipes the file. Multiline drafts round-trip intact. The stash holds 200 drafts.
+If it is full or saving fails, your draft stays in the composer. Copy it
+somewhere safe before using `/stash pop` to restore a draft and free a slot.
 **Ctrl+S** remains an alias in terminals that forward it; Cursor and VS Code
 reserve Ctrl+S for Save, so Ctrl+G is the portable default.
 
