@@ -281,6 +281,8 @@ impl GrepFilesTool {
                 let mut total_matches = 0;
                 let mut truncated = false;
                 let mut unreadable_files = 0usize;
+                let mut oversized_files = 0usize;
+                let mut non_text_files = 0usize;
 
                 let skipped_dirs = visit_files(
                     &search_path,
@@ -317,6 +319,7 @@ impl GrepFilesTool {
                             .metadata()
                             .is_ok_and(|metadata| metadata.len() > MAX_FILE_SIZE)
                         {
+                            oversized_files += 1;
                             return Ok(WalkControl::Continue);
                         }
 
@@ -348,7 +351,10 @@ impl GrepFilesTool {
                                         matches,
                                         overflowed,
                                     } => (matches, overflowed),
-                                    FileScan::NotText => return Ok(WalkControl::Continue),
+                                    FileScan::NotText => {
+                                        non_text_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
                                     FileScan::Unreadable => {
                                         unreadable_files += 1;
                                         return Ok(WalkControl::Continue);
@@ -372,7 +378,10 @@ impl GrepFilesTool {
                                     &timed_out,
                                 )? {
                                     FileCountScan::Scanned(count) => count > 0,
-                                    FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                    FileCountScan::NotText => {
+                                        non_text_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
                                     FileCountScan::Unreadable => {
                                         unreadable_files += 1;
                                         return Ok(WalkControl::Continue);
@@ -392,7 +401,10 @@ impl GrepFilesTool {
                                     &timed_out,
                                 )? {
                                     FileCountScan::Scanned(count) => count,
-                                    FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                    FileCountScan::NotText => {
+                                        non_text_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
                                     FileCountScan::Unreadable => {
                                         unreadable_files += 1;
                                         return Ok(WalkControl::Continue);
@@ -459,6 +471,19 @@ impl GrepFilesTool {
                 if unreadable > 0 {
                     output["unreadable_paths_skipped"] = json!(unreadable);
                 }
+                if oversized_files + non_text_files + unreadable > 0 {
+                    output["partial"] = json!(true);
+                    output["skipped"] = json!({
+                        "over_10_mib": oversized_files,
+                        "not_utf8": non_text_files,
+                        "unreadable": unreadable,
+                    });
+                    output["coverage"] = json!(if oversized_files > 0 {
+                        "Incomplete search. Files larger than 10 MiB were skipped. Use read with offset and limit to inspect a large text file, or search it with a separately approved shell command."
+                    } else {
+                        "Incomplete search. Some paths were unreadable or were not UTF-8 text."
+                    });
+                }
                 Ok(match stopped_after.get() {
                     Some(elapsed) => mark_partial(output, elapsed),
                     None => output,
@@ -467,9 +492,15 @@ impl GrepFilesTool {
         )
         .await?;
 
-        let metadata = result
-            .get("stopped_after_secs")
-            .map(|seconds| json!({ "partial": true, "stopped_after_secs": seconds }));
+        let metadata = (result["partial"] == true).then(|| {
+            let mut metadata = json!({"partial":true});
+            for key in ["stopped_after_secs", "skipped", "coverage"] {
+                if let Some(value) = result.get(key) {
+                    metadata[key] = value.clone();
+                }
+            }
+            metadata
+        });
         let result =
             ToolResult::json(&result).map_err(|e| ToolError::execution_failed(e.to_string()))?;
         Ok(match metadata {

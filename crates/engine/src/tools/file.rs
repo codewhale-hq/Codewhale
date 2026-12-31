@@ -8,7 +8,9 @@
 
 mod continuation;
 mod nearest_match;
+pub(super) mod paging;
 mod scratch;
+mod stream;
 
 pub(super) use continuation::READ_EXPECTED_HASH_DESCRIPTION;
 use continuation::{READ_FIELDS, ReadContinuation, expected_read_hash, verify_read_snapshot};
@@ -217,11 +219,12 @@ pub(super) const EDIT_PARAMS: ActionParams = params(
     &["path", "search", "replace"],
 );
 
-pub(super) const LIST_PARAMS: ActionParams = params("list_dir", &["path"], &[]);
+pub(super) const LIST_PARAMS: ActionParams = params("list_dir", &["path", "cursor"], &[]);
 
 pub(super) const SEARCH_NAME_PARAMS: ActionParams = params(
     "file_search",
     &[
+        "cursor",
         "query",
         "path",
         "limit",
@@ -2294,7 +2297,8 @@ async fn check_observed_bytes<T: AsRef<[u8]> + Send + 'static>(
 async fn load_verified_contract_read_bytes(
     plan: ReadOpenPlan,
     context: &ToolContext,
-) -> Result<Option<(Vec<u8>, PathBuf, String)>, ToolError> {
+    range: stream::Range,
+) -> Result<Option<stream::Source>, ToolError> {
     check_file_operation_cancelled(context)?;
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
@@ -2309,11 +2313,11 @@ async fn load_verified_contract_read_bytes(
             ))
         })?;
         if metadata.len() > CONTRACT_FILE_MAX_BYTES as u64 {
-            check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
+            return stream::read(&mut file, &plan, &metadata, range, cancel.as_ref()).map(Some);
         }
         let bytes = read_contract_source(&mut file, cancel.as_ref())?;
         let hash = content_hash(&bytes);
-        Ok(Some((bytes, fd_path, hash)))
+        Ok(Some(stream::Source::Buffered(bytes, fd_path, hash)))
     });
     let result = if let Some(cancel) = context.cancel_token.as_ref() {
         tokio::select! {
@@ -2384,14 +2388,30 @@ impl ReadFileTool {
             let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
             let planned_path = plan.file_path.clone();
             check_file_operation_cancelled(context)?;
-            load_verified_contract_read_bytes(plan, context)
-                .await?
-                .ok_or_else(|| {
-                    ToolError::execution_failed(format!(
-                        "Failed to read {}: file not found",
-                        planned_path.display()
-                    ))
-                })?
+            match load_verified_contract_read_bytes(
+                plan,
+                context,
+                stream::Range {
+                    offset: offset.unwrap_or(1),
+                    limit,
+                    skip_chars,
+                    max_bytes,
+                },
+            )
+            .await?
+            .ok_or_else(|| {
+                ToolError::execution_failed(format!(
+                    "Failed to read {}: file not found",
+                    planned_path.display()
+                ))
+            })? {
+                stream::Source::Buffered(bytes, file_path, hash) => (bytes, file_path, hash),
+                stream::Source::Window { result, hash } => {
+                    check_file_operation_cancelled(context)?;
+                    verify_read_snapshot(expected_hash, &hash, path_str)?;
+                    return Ok(RichToolResult::plain(result));
+                }
+            }
         };
         verify_read_snapshot(expected_hash, &hash, path_str)?;
         // #6283: every read response carries the file's byte size, line
@@ -5381,13 +5401,14 @@ impl ToolSpec for ListDirTool {
     }
 
     fn description(&self) -> &'static str {
-        "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`."
+        "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`. Pass next_cursor as cursor with the same path for another page."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
+                "cursor":{"type":"string","description":"Copy next_cursor from the preceding page."},
                 "path": {
                     "type": "string",
                     "description": "Path to inspect (relative to workspace, absolute, or ~/ home-relative; default: .)"
@@ -5412,13 +5433,17 @@ impl ToolSpec for ListDirTool {
 
         let path_str = optional_str(&input, "path")?.unwrap_or(".");
         if path_str.starts_with("scratch:") {
+            if input.get("cursor").is_some() {
+                return Err(ToolError::invalid_input("Scratch listings have no cursor."));
+            }
             return scratch::list(context, path_str).await;
         }
         let plan = resolve_dir_open_plan(context, path_str).await?;
+        let page = paging::Page::new(&input, &context.workspace)?;
         let cancel_token = context.cancel_token.clone();
         let worker_cancel_token = cancel_token.clone();
         let entries = run_blocking_list_dir(LIST_DIR_TIMEOUT, cancel_token, move || {
-            list_dir_from_plan(&plan, worker_cancel_token.as_ref())
+            list_page(&plan, worker_cancel_token.as_ref(), page)
         })
         .await?;
 
@@ -5585,9 +5610,10 @@ fn list_outside_dir_entries(
     verified_path: &Path,
     plan: &DirOpenPlan,
     cancel_token: Option<&CancellationToken>,
-) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    visit: &mut dyn FnMut(codewhale_util::files::ConfinedDirEntry) -> std::io::Result<()>,
+) -> Result<(), ToolError> {
     let _ = verified_path;
-    codewhale_util::files::read_dir_from_fd(dir_file, LIST_DIR_MAX_ENTRIES, || {
+    codewhale_util::files::visit_dir_from_fd(dir_file, visit, || {
         cancel_token.is_some_and(CancellationToken::is_cancelled)
     })
     .map_err(|error| {
@@ -5606,7 +5632,8 @@ fn list_outside_dir_entries(
     verified_path: &Path,
     plan: &DirOpenPlan,
     cancel_token: Option<&CancellationToken>,
-) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    visit: &mut dyn FnMut(codewhale_util::files::ConfinedDirEntry) -> std::io::Result<()>,
+) -> Result<(), ToolError> {
     let fence = codewhale_util::files::WindowsDirectory::open(verified_path)
         .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
     let fence_handle = fence
@@ -5620,8 +5647,7 @@ fn list_outside_dir_entries(
             plan.boundary.raw_spelling.display()
         )));
     }
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
+
     for entry in fs::read_dir(verified_path).map_err(|e| {
         ToolError::execution_failed(format!(
             "Failed to read directory {}: {}",
@@ -5631,10 +5657,6 @@ fn list_outside_dir_entries(
     })? {
         check_list_dir_cancelled(cancel_token)?;
         let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
-        total_entries += 1;
-        if entries.len() >= LIST_DIR_MAX_ENTRIES {
-            continue;
-        }
         let file_type = entry
             .file_type()
             .map_err(|e| ToolError::execution_failed(e.to_string()))?;
@@ -5642,16 +5664,14 @@ fn list_outside_dir_entries(
             || fs::symlink_metadata(entry.path()).ok().is_some_and(|meta| {
                 codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
             });
-        entries.push(codewhale_util::files::ConfinedDirEntry {
+        visit(codewhale_util::files::ConfinedDirEntry {
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir: file_type.is_dir() && !is_reparse,
-        });
+        })
+        .map_err(|e| map_list_dir_open_error(e, &plan.display_path))?;
     }
     let _keep_fence = fence;
-    Ok(codewhale_util::files::ConfinedDirListing {
-        entries,
-        total_entries,
-    })
+    Ok(())
 }
 
 #[cfg(all(not(unix), not(windows)))]
@@ -5660,56 +5680,83 @@ fn list_outside_dir_entries(
     _verified_path: &Path,
     plan: &DirOpenPlan,
     _cancel_token: Option<&CancellationToken>,
-) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    _visit: &mut dyn FnMut(codewhale_util::files::ConfinedDirEntry) -> std::io::Result<()>,
+) -> Result<(), ToolError> {
     Err(ToolError::execution_failed(format!(
         "Failed to read directory {}: unsupported platform",
         plan.display_path.display()
     )))
 }
 
+#[cfg(all(test, unix))]
 fn list_dir_from_plan(
     plan: &DirOpenPlan,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<Value, ToolError> {
+    list_page(plan, cancel_token, paging::Page::default())
+}
+
+fn list_page(
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+    mut page: paging::Page,
+) -> Result<Value, ToolError> {
     check_list_dir_cancelled(cancel_token)?;
-    let listing = match &plan.target {
+    let mut total = 0usize;
+    let mut entries = std::collections::BTreeSet::new();
+    let mut visit = |entry: codewhale_util::files::ConfinedDirEntry| {
+        if cancel_token.is_some_and(CancellationToken::is_cancelled) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
+        total += 1;
+        if page.accept(0, &entry.name, entry.is_dir) {
+            if !entries.insert((entry.name, entry.is_dir)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Directory contains names indistinguishable as UTF-8",
+                ));
+            }
+            if entries.len() > LIST_DIR_MAX_ENTRIES {
+                entries.pop_last();
+            }
+        }
+        Ok(())
+    };
+    let result = match &plan.target {
         DirOpenTarget::Workspace {
             workspace_canonical,
             relative,
             display_path,
         } => {
             let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
-            codewhale_util::files::read_confined_dir(workspace_canonical, rel, LIST_DIR_MAX_ENTRIES)
-                .map_err(|error| map_list_dir_open_error(error, display_path))?
+            codewhale_util::files::visit_confined_dir(workspace_canonical, rel, &mut visit)
+                .map_err(|e| map_list_dir_open_error(e, display_path))
         }
         DirOpenTarget::Outside { path } => {
             let dir_file = open_outside_dir(path)
-                .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+                .map_err(|e| map_list_dir_open_error(e, &plan.display_path))?;
             let verified_path = verify_opened_read_file(&dir_file, &plan.boundary)?;
-            list_outside_dir_entries(&dir_file, &verified_path, plan, cancel_token)?
+            list_outside_dir_entries(&dir_file, &verified_path, plan, cancel_token, &mut visit)
         }
     };
     check_list_dir_cancelled(cancel_token)?;
-    let entries = listing
-        .entries
+    result?;
+    let next = page.finish(
+        entries.len(),
+        entries.last().map(|(name, _)| (0, name.as_str())),
+    )?;
+    let entries: Vec<_> = entries
         .into_iter()
-        .map(|entry| {
-            json!({
-                "name": entry.name,
-                "is_dir": entry.is_dir,
-            })
-        })
-        .collect::<Vec<_>>();
-    if listing.total_entries > entries.len() {
-        Ok(json!({
-            "entries": entries,
-            "listed_entries": LIST_DIR_MAX_ENTRIES,
-            "total_entries": listing.total_entries,
-            "truncated": true,
-        }))
-    } else {
-        Ok(Value::Array(entries))
+        .map(|(name, is_dir)| json!({"name":name,"is_dir":is_dir}))
+        .collect();
+    if next.is_none() && !page.resumed() {
+        return Ok(Value::Array(entries));
     }
+    let mut result = json!({"listed_entries":entries.len(),"total_entries":total,"truncated":next.is_some(),"entries":entries});
+    if let Some(cursor) = next {
+        result["next_cursor"] = json!(cursor);
+    }
+    Ok(result)
 }
 
 async fn run_blocking_list_dir<F>(

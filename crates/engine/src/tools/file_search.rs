@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::credential_paths::CredentialPaths;
+use super::file::paging::Page;
 use super::file::{SEARCH_NAME_ALIASES, SEARCH_NAME_PARAMS};
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
@@ -29,6 +30,7 @@ struct FileSearchOutcome {
     matches: Vec<FileSearchMatch>,
     total_matches: usize,
     stopped_after: Option<Duration>,
+    next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +67,7 @@ impl ToolSpec for FileSearchTool {
                     "type": "string",
                     "description": "Optional base path to search (relative to workspace)."
                 },
+                "cursor":{"type":"string","description":"Copy next_cursor with the same query, path and options for the next page."},
                 "limit": {
                     "type": "integer",
                     "description": "Maximum number of ranked results to return (default: 20, maximum: 200)."
@@ -139,6 +142,7 @@ impl ToolSpec for FileSearchTool {
         optional_bool(&input, "replace_default_excludes", false)?;
         let exclude_patterns = parse_exclude_patterns(&input);
         let follow_symlinks = context.follow_symlinks && !context.strict_workspace_confinement;
+        let page = Page::new(&input, &base_path)?;
         let outcome = search_files_async(
             query.to_string(),
             base_path,
@@ -146,6 +150,7 @@ impl ToolSpec for FileSearchTool {
             extensions,
             exclude_patterns,
             limit,
+            page,
             context.cancel_token.clone(),
             FILE_SEARCH_TIMEOUT,
             FILE_SEARCH_BUDGET,
@@ -158,13 +163,17 @@ impl ToolSpec for FileSearchTool {
 
 fn file_search_result(outcome: FileSearchOutcome) -> Result<ToolResult, serde_json::Error> {
     let files: Vec<String> = outcome.matches.into_iter().map(|m| m.path).collect();
-    let truncated = outcome.stopped_after.is_some() || outcome.total_matches > files.len();
+
     let Some(stopped_after) = outcome.stopped_after else {
-        return ToolResult::json(&json!({
+        let mut body = json!({
             "files": files,
             "total_matches": outcome.total_matches,
-            "truncated": truncated,
-        }));
+            "truncated":outcome.next_cursor.is_some(),
+        });
+        if let Some(cursor) = outcome.next_cursor {
+            body["next_cursor"] = json!(cursor);
+        }
+        return ToolResult::json(&body);
     };
     let seconds = stopped_after.as_secs().max(1);
     let note = format!(
@@ -188,6 +197,7 @@ async fn search_files_async(
     extensions: Vec<String>,
     exclude_patterns: Vec<String>,
     limit: usize,
+    page: Page,
     cancel_token: Option<CancellationToken>,
     timeout: Duration,
     budget: Duration,
@@ -203,6 +213,7 @@ async fn search_files_async(
             extensions,
             exclude_patterns,
             limit,
+            page,
             Some(&worker_cancel_token),
             budget,
             follow_symlinks,
@@ -337,6 +348,7 @@ fn search_files(
     extensions: Vec<String>,
     exclude_patterns: Vec<String>,
     limit: usize,
+    page: Page,
     cancel_token: Option<&CancellationToken>,
     budget: Duration,
     follow_symlinks: bool,
@@ -479,7 +491,7 @@ fn search_files(
         })
     };
     let run_pass = |builder: &WalkBuilder, max_depth: Option<usize>| {
-        let ranked = Mutex::new(Vec::with_capacity(limit));
+        let ranked = Mutex::new((Vec::with_capacity(limit), page.clone()));
         let total_matches = AtomicUsize::new(0);
         let deeper = AtomicBool::new(false);
         builder.build_parallel().run(|| {
@@ -514,7 +526,9 @@ fn search_files(
                 {
                     total_matches.fetch_add(1, AtomicOrdering::Relaxed);
                     let mut results = ranked.lock().unwrap_or_else(PoisonError::into_inner);
-                    insert_ranked(&mut results, found, limit);
+                    if results.1.accept(!found.score.to_bits(), &found.path, false) {
+                        insert_ranked(&mut results.0, found, limit);
+                    }
                 }
                 WalkState::Continue
             })
@@ -526,21 +540,44 @@ fn search_files(
             deeper.into_inner(),
         )
     };
-    let outcome = |matches, total_matches, stopped: bool| FileSearchOutcome {
-        matches,
-        total_matches,
-        stopped_after: stopped.then(|| started.elapsed()),
+    let outcome = |matches: Vec<FileSearchMatch>,
+                   total_matches,
+                   stopped: bool,
+                   page: Page|
+     -> Result<FileSearchOutcome, ToolError> {
+        if stopped && page.resumed() {
+            return Err(ToolError::execution_failed(
+                "Search timed out before the cursor could be verified. Retry this page or start a narrower search.",
+            ));
+        }
+        let next_cursor = if stopped {
+            None
+        } else {
+            page.finish(
+                matches.len(),
+                matches
+                    .last()
+                    .map(|m| (!m.score.to_bits(), m.path.as_str())),
+            )?
+        };
+        Ok(FileSearchOutcome {
+            matches,
+            total_matches,
+            stopped_after: stopped.then(|| started.elapsed()),
+            next_cursor,
+        })
     };
 
     builder.max_depth(Some(SHALLOW_PASS_DEPTH));
-    let (shallow, shallow_total, stopped, deeper) = run_pass(&builder, Some(SHALLOW_PASS_DEPTH));
+    let ((shallow, shallow_page), shallow_total, stopped, deeper) =
+        run_pass(&builder, Some(SHALLOW_PASS_DEPTH));
     check_cancelled(cancel_token)?;
     if stopped || !deeper {
-        return Ok(outcome(shallow, shallow_total, stopped));
+        return outcome(shallow, shallow_total, stopped, shallow_page);
     }
 
     builder.max_depth(None);
-    let (mut full, full_total, stopped, _) = run_pass(&builder, None);
+    let ((mut full, full_page), full_total, stopped, _) = run_pass(&builder, None);
     check_cancelled(cancel_token)?;
     let total_matches = if stopped {
         for found in shallow {
@@ -552,7 +589,7 @@ fn search_files(
     } else {
         full_total
     };
-    Ok(outcome(full, total_matches, stopped))
+    outcome(full, total_matches, stopped, full_page)
 }
 
 // Sandbox read deny-list (S1). A walk rooted above a denied tree must not
@@ -1113,6 +1150,7 @@ mod tests {
                 Vec::new(),
                 parse_exclude_patterns(&json!({})),
                 20,
+                Page::default(),
                 None,
                 FILE_SEARCH_TIMEOUT,
                 budget,
@@ -1148,6 +1186,37 @@ mod tests {
                 .as_str()
                 .is_some_and(|note| note.contains("Narrow `path`"))
         );
+    }
+
+    #[tokio::test]
+    async fn file_search_pages_tied_matches_and_refuses_changed_scope_or_tree() {
+        let tmp = tempdir().unwrap();
+        let ctx = ToolContext::new(tmp.path());
+        let names: Vec<_> = (0..201).map(|i| format!("item{i:03}.rs")).collect();
+        for name in &names[..200] {
+            std::fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let query = json!({"query":"item","limit":200});
+        let run = |input| async {
+            let result = FileSearchTool.execute(input, &ctx).await.unwrap();
+            serde_json::from_str::<Value>(&result.content).unwrap()
+        };
+        let exact = run(query.clone()).await;
+        assert_eq!(exact["truncated"], false);
+        assert_eq!(exact["files"], json!(&names[..200]));
+        std::fs::write(tmp.path().join(&names[200]), "").unwrap();
+        let first = run(query).await;
+        assert_eq!(first["files"], exact["files"]);
+        let next = json!({"cursor":first["next_cursor"],"limit":200,"query":"item"});
+        let last = run(next.clone()).await;
+        assert_eq!(last["files"], json!(&names[200..]));
+        assert_eq!(last["total_matches"], 201);
+        assert_eq!(last["truncated"], false);
+        let mut changed = next.clone();
+        changed["query"] = json!("item*");
+        assert!(FileSearchTool.execute(changed, &ctx).await.is_err());
+        std::fs::remove_file(tmp.path().join(&names[0])).unwrap();
+        assert!(FileSearchTool.execute(next, &ctx).await.is_err());
     }
 
     #[tokio::test]

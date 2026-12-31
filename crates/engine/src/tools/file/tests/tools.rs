@@ -2390,12 +2390,16 @@ async fn test_list_dir_small_dir_keeps_plain_array_response() {
 async fn test_list_dir_caps_entries_with_truncation_metadata() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let extra = 7;
-    for i in 0..LIST_DIR_MAX_ENTRIES + extra {
+    let extra = 1;
+    for i in 0..LIST_DIR_MAX_ENTRIES {
         fs::write(tmp.path().join(format!("f{i:04}.txt")), "").expect("write");
     }
 
     let tool = ListDirTool;
+    let exact = tool.execute(json!({}), &ctx).await.unwrap();
+    let exact: Value = serde_json::from_str(&exact.content).unwrap();
+    assert_eq!(exact.as_array().unwrap().len(), 500);
+    fs::write(tmp.path().join("f0500.txt"), "").unwrap();
     let result = tool.execute(json!({}), &ctx).await.expect("execute");
 
     let parsed: Value = serde_json::from_str(&result.content).expect("json");
@@ -2413,6 +2417,20 @@ async fn test_list_dir_caps_entries_with_truncation_metadata() {
         parsed["entries"].as_array().unwrap().len(),
         LIST_DIR_MAX_ENTRIES
     );
+    assert_eq!(parsed["entries"], exact);
+    for (i, entry) in exact.as_array().unwrap().iter().enumerate() {
+        assert_eq!(entry["name"], format!("f{i:04}.txt"));
+    }
+    let next = json!({"cursor":parsed["next_cursor"]});
+    let last = tool.execute(next.clone(), &ctx).await.unwrap();
+    let last: Value = serde_json::from_str(&last.content).unwrap();
+    assert_eq!(
+        last["entries"],
+        json!([{"name":"f0500.txt","is_dir":false}])
+    );
+    assert_eq!(last["truncated"], false);
+    fs::remove_file(tmp.path().join("f0000.txt")).unwrap();
+    assert!(tool.execute(next, &ctx).await.is_err());
 }
 
 #[tokio::test]
