@@ -229,3 +229,39 @@ fn every_bundled_provider_and_maker_page_opens_and_goes_back_to_its_row() {
     }
     assert!(providers.len() > 5 && makers.len() > 5);
 }
+
+#[test]
+fn maker_back_keeps_the_provider_search_and_default_editor() {
+    let mut picker = test_picker();
+    picker.model_rows = vec![
+        offering(ProviderKind::Openai, "kimi-k3", "kimi", ""),
+        offering(ProviderKind::Openai, "kimi-k2", "kimi", ""),
+        offering(ProviderKind::Anthropic, "kimi-k3", "kimi", ""),
+    ];
+    picker.editing_default = true;
+    picker.view = ModelListView::Catalog;
+    picker.set_provider_filter(Some("openai".into()));
+    picker.update_query("k3".into());
+    render_text(&picker, 120, 32);
+    let maker = picker.door_hitbox(0, 0).expect("maker on provider page");
+    picker.handle_mouse(click(maker));
+    assert_eq!(picker.maker_filter, Some("moonshot"));
+    let screen = render_text(&picker, 120, 32);
+    assert!(screen.contains("Esc back"), "{screen}");
+    picker.update_query("no-such-model".into());
+    assert_eq!(picker.model_row_count(), 0);
+    key(&mut picker, KeyCode::Esc);
+    assert!(picker.query.is_empty());
+    assert_eq!(picker.maker_filter, Some("moonshot"));
+    key(&mut picker, KeyCode::Esc);
+    assert!(picker.editing_default);
+    assert_eq!(picker.provider_filter.as_deref(), Some("openai"));
+    assert_eq!(picker.query, "k3");
+    assert_eq!(picker.resolved_provider(), Some(ProviderKind::Openai));
+    assert_eq!(picker.resolved_model(), "kimi-k3");
+    key(&mut picker, KeyCode::Esc);
+    assert!(picker.query.is_empty());
+    key(&mut picker, KeyCode::Esc);
+    assert!(!picker.editing_default);
+    assert!(!picker.in_page());
+}
