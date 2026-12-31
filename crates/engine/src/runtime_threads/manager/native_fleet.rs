@@ -12,6 +12,28 @@ use crate::tools::spec::{FleetToolAuthority, ToolShellAuthority};
 use codewhale_agent_contract::worker_profile::ToolScope;
 use codewhale_protocol::fleet::FleetWorkerStatus;
 
+pub(super) struct NativeRoutePin {
+    model: String,
+    binding: String,
+}
+
+impl NativeRoutePin {
+    pub(super) fn check(
+        &self,
+        config: &Config,
+        identity: &ProviderIdentity,
+        model: &str,
+    ) -> Result<()> {
+        let (current, _) = crate::provider_catalog_live::inventory_scope(config, identity)
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            self.model == model && self.binding == current,
+            "Fleet worker provider binding or model changed. Refresh the inventory and queue a new task"
+        );
+        Ok(())
+    }
+}
+
 pub(super) struct NativeAssignment {
     pub(super) runtime: ResolvedFleetWorkerRuntime,
     pub(super) authority: FleetToolAuthority,
@@ -31,7 +53,7 @@ impl NativeAssignment {
         workspace: &Path,
         thread: &ThreadRecord,
         allow_completed: bool,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<NativeRoutePin>)> {
         FleetManager::require_workspace_trust(workspace)?;
         let runtime = &self.runtime;
         let attempt = &self.attempt;
@@ -107,12 +129,34 @@ impl NativeAssignment {
                     .is_none_or(|limit| runtime.max_turns.is_some_and(|max| max <= limit)),
             "Fleet worker scope or limits changed. Restart this assignment"
         );
+        let pin = if let Some(worker) = task
+            .worker
+            .as_ref()
+            .filter(|worker| worker.route_version.is_some())
+        {
+            anyhow::ensure!(
+                worker.route_version == Some(1),
+                "Unsupported Fleet worker route version"
+            );
+            Some(NativeRoutePin {
+                model: worker.model.clone().context("Missing Fleet worker model")?,
+                binding: task
+                    .metadata
+                    .get(crate::fleet::worker_runtime::selected_route::BINDING_KEY)
+                    .and_then(serde_json::Value::as_str)
+                    .context("Missing Fleet worker provider binding. Queue a new task")?
+                    .to_string(),
+            })
+        } else {
+            None
+        };
         let name = task.name.trim();
-        Ok(if name.is_empty() {
+        let title = if name.is_empty() {
             task.id.clone()
         } else {
             name.chars().take(120).collect()
-        })
+        };
+        Ok((title, pin))
     }
 
     pub(super) fn derive_from_ledger(
@@ -347,7 +391,7 @@ impl RuntimeThreadManager {
         let workspace = self.workspace.clone();
         let thread = self.get_thread(thread_id).await?;
         let checked = assignment.clone();
-        let title = codewhale_runtime::runtime_control::owner_work(move || {
+        let (title, _) = codewhale_runtime::runtime_control::owner_work(move || {
             checked.validate_with_mode(&workspace, &thread, allow_completed)
         })
         .await?;
@@ -414,5 +458,42 @@ impl RuntimeThreadManager {
             "Fleet worker folder or assignment changed"
         );
         Ok(Some(assignment))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_dispatch_requires_the_queued_provider_binding_and_wire_model() {
+        let _home = crate::test_support::SealedHome::new();
+        let _catalog = crate::provider_lake::lock_live_snapshot();
+        let mut config: Config = toml::from_str(
+            r#"
+            provider = "primary"
+            [providers.primary]
+            kind = "openai-compatible"
+            base_url = "http://127.0.0.1:18111/v1"
+            [providers.secondary]
+            kind = "openai-compatible"
+            base_url = "http://127.0.0.1:18111/v1"
+        "#,
+        )
+        .unwrap();
+        let primary = config.resolve_provider_pin_identity("primary").unwrap();
+        let secondary = config.resolve_provider_pin_identity("secondary").unwrap();
+        let (binding, _) =
+            crate::provider_catalog_live::inventory_scope(&config, &secondary).unwrap();
+        let pin = NativeRoutePin {
+            model: "same-model".into(),
+            binding,
+        };
+        pin.check(&config, &secondary, "same-model").unwrap();
+        assert!(pin.check(&config, &primary, "same-model").is_err());
+        assert!(pin.check(&config, &secondary, "other-model").is_err());
+        config.provider_config_for_mut(&secondary).unwrap().base_url =
+            Some("http://127.0.0.1:18112/v1".into());
+        assert!(pin.check(&config, &secondary, "same-model").is_err());
     }
 }

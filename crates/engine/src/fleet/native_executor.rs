@@ -228,21 +228,14 @@ impl NativeFleetExecutor {
             excerpt: exec_stream_final_answer_excerpt(&answer_text),
             chars: answer_text.chars().count(),
         });
-        let reported_route = turn
-            .effective_model
-            .clone()
-            .map(|model| FleetWorkerReportedRoute {
-                provider: turn
-                    .effective_provider
-                    .clone()
-                    .or_else(|| thread.as_ref().and_then(|t| t.model_provider.clone()))
-                    .unwrap_or_else(|| "native".to_string()),
-                provider_exact_id: turn
-                    .effective_provider_id
-                    .clone()
-                    .or_else(|| thread.as_ref().and_then(|t| t.model_provider_id.clone())),
-                model,
-            });
+        let reported_route =
+            turn.effective_provider
+                .zip(turn.effective_model)
+                .map(|(provider, model)| FleetWorkerReportedRoute {
+                    provider,
+                    provider_exact_id: turn.effective_provider_id,
+                    model,
+                });
         let payload = match turn.status {
             RuntimeTurnStatus::Completed => FleetWorkerEventPayload::Completed {
                 exit_code: Some(0),
@@ -272,7 +265,7 @@ impl NativeFleetExecutor {
             reported_route,
             final_answer,
             saved_session_id: thread.and_then(|t| t.session_id),
-            requires_reported_route: false,
+            requires_reported_route: true,
         })
     }
 }
@@ -739,6 +732,54 @@ mod tests {
         );
         assert_eq!(mock.call_count(), 1);
         restarted.shutdown_and_wait().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_receipt_never_fills_missing_turn_identity_from_thread_defaults() -> Result<()> {
+        let lease = native_lease().await?;
+        let (executor, _, lease) = launch(executor_for(&lease), lease).await?;
+        let state = &executor.workers["w-native"];
+        let threads = &lease.runtime_threads;
+        wait_for_turn(threads, &state.turn_id).await?;
+        let mut thread = threads.load_thread_record(&state.thread_id)?;
+        let mut turn = threads.load_turn_record(&state.turn_id)?;
+        let observed = executor
+            .build_terminal_event(state)
+            .expect("completed turn");
+        assert!(observed.requires_reported_route);
+        let route = observed.reported_route.expect("native turn route");
+        assert_eq!(Some(route.provider), turn.effective_provider);
+        assert_eq!(Some(route.model), turn.effective_model);
+        assert_eq!(route.provider_exact_id, turn.effective_provider_id);
+
+        thread.model_provider = Some("custom".into());
+        thread.model_provider_id = Some("secondary".into());
+        threads.test_store().save_thread(&thread)?;
+        turn.effective_model = Some("same-model".into());
+        turn.effective_provider = Some("custom".into());
+        turn.effective_provider_id = None;
+        threads.test_store().save_turn(&turn)?;
+        let observed = executor.build_terminal_event(state).unwrap();
+        assert_eq!(observed.reported_route.unwrap().provider_exact_id, None);
+
+        turn.effective_provider_id = Some("primary".into());
+        threads.test_store().save_turn(&turn)?;
+        let observed = executor.build_terminal_event(state).unwrap();
+        assert_eq!(
+            observed
+                .reported_route
+                .unwrap()
+                .provider_exact_id
+                .as_deref(),
+            Some("primary")
+        );
+
+        turn.effective_provider = None;
+        threads.test_store().save_turn(&turn)?;
+        let observed = executor.build_terminal_event(state).unwrap();
+        assert!(observed.reported_route.is_none());
+        assert!(observed.requires_reported_route);
         Ok(())
     }
 
