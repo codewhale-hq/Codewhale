@@ -402,7 +402,7 @@ mod tests {
             .env("CW_GIX_UNIT_TEST", "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", tmp.path().join("unused"))
-            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path().join("xdg"))
             .output()
             .unwrap();
         assert!(
@@ -534,7 +534,7 @@ mod tests {
             .env("CW_GIX_FIXTURE", &root)
             .env("GIT_CONFIG_GLOBAL", tmp.path().join("unused"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path().join("xdg"))
             .env("PATH", tmp.path())
             .output()
             .unwrap();
