@@ -366,8 +366,9 @@ mod tests {
         let height = 8;
         let rows = view.visible_rows(height);
         assert!(rows.contains(&0));
-        assert!(view.move_selection(1));
         assert_eq!(view.selected, 1);
+        assert!(view.move_selection(1));
+        assert_eq!(view.selected, 2);
         assert!(view.move_selection(-5));
         assert_eq!(view.selected, 0);
         assert!(
@@ -376,7 +377,9 @@ mod tests {
         );
         assert!(view.select_row(2, height), "row 2 is the second entry");
         assert_eq!(view.selected, 1);
-        assert!(!view.select_row(1, height), "already selected");
+        assert!(!view.select_row(2, height), "already selected");
+        assert!(view.select_row(1, height));
+        assert_eq!(view.selected, 0);
         assert!(!view.select_row(99, height));
     }
 
