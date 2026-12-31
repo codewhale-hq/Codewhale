@@ -37,6 +37,8 @@ use thiserror::Error;
 
 use super::roster::FleetRoster;
 
+pub mod selected_models;
+
 pub const FLEET_SCHEMA_KIND: &str = "fleet";
 pub const FLEET_SCHEMA_REVISION: u32 = 2;
 const MAX_MEMBER_DISPLAY_NAME_CHARS: usize = 80;
@@ -947,18 +949,17 @@ pub fn save_fleet_checked(
     fleet.validate()?;
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
     let path = dir.join(format!("{}.toml", fleet.file_slug()));
-    if let Some(expected) = expected_source {
-        return with_fleet_write_lock(&root, &path, || {
+    with_fleet_write_lock(&root, &path, || {
+        if let Some(expected) = expected_source {
             let current = read_store_file(&path).unwrap_or_default();
             if current != expected {
                 return Err(FleetStoreError::Invalid(
                     "Fleet source changed on disk; reload before saving".to_string(),
                 ));
             }
-            save_fleet_body(fleet, scope, &root, &path)
-        });
-    }
-    save_fleet_body(fleet, scope, &root, &path)
+        }
+        save_fleet_body(fleet, scope, &root, &path)
+    })
 }
 
 fn save_fleet_body(
@@ -1023,15 +1024,18 @@ pub fn delete_fleet(
     if !path.is_file() {
         return Err(FleetStoreError::NotFound(name.to_string()));
     }
-    fs::remove_file(&path).map_err(|e| FleetStoreError::Io {
-        path: path.display().to_string(),
-        message: e.to_string(),
-    })?;
-    // A selection that pointed at the deleted Fleet must not linger: it would
-    // render as a phantom selection. The write is best-effort; a leftover
-    // selection is reported by the reader as missing, never as valid.
-    clear_selection_if_matching(scope, workspace, name);
-    Ok(path)
+    let (root, _) = ensure_fleets_dir(scope, workspace)?;
+    with_fleet_write_lock(&root, &path, || {
+        fs::remove_file(&path).map_err(|e| FleetStoreError::Io {
+            path: path.display().to_string(),
+            message: e.to_string(),
+        })?;
+        // A selection that pointed at the deleted Fleet must not linger: it would
+        // render as a phantom selection. The write is best-effort; a leftover
+        // selection is reported by the reader as missing, never as valid.
+        clear_selection_if_matching(scope, workspace, name);
+        Ok(path.clone())
+    })
 }
 
 /// The active selection: workspace selection wins, then the personal
@@ -1165,27 +1169,29 @@ pub fn set_selected(
         return Err(FleetStoreError::FolderNotTrusted);
     }
     let (root, dir) = ensure_fleets_dir(scope, workspace)?;
-    let name = name.trim();
-    let exists_in_scope = |target: FleetScope| {
-        let target_dir = match target {
-            FleetScope::Personal => personal_fleets_dir().ok(),
-            FleetScope::Workspace => Some(workspace_fleets_dir(workspace)),
-        };
-        target_dir
-            .map(|d| d.join(format!("{}.toml", slugify(name))).is_file())
-            .unwrap_or(false)
-    };
-    let exists = exists_in_scope(scope) || exists_in_scope(FleetScope::Personal);
-    if !exists {
-        return Err(FleetStoreError::NotFound(format!(
-            "{} ({})",
-            name,
-            scope.label()
-        )));
-    }
     let selected = dir.join(SELECTED_FILE);
-    write_scoped(scope, &root, &selected, name.as_bytes())?;
-    Ok(selected)
+    with_fleet_write_lock(&root, &selected, || {
+        let name = name.trim();
+        let exists_in_scope = |target: FleetScope| {
+            let target_dir = match target {
+                FleetScope::Personal => personal_fleets_dir().ok(),
+                FleetScope::Workspace => Some(workspace_fleets_dir(workspace)),
+            };
+            target_dir
+                .map(|d| d.join(format!("{}.toml", slugify(name))).is_file())
+                .unwrap_or(false)
+        };
+        let exists = exists_in_scope(scope) || exists_in_scope(FleetScope::Personal);
+        if !exists {
+            return Err(FleetStoreError::NotFound(format!(
+                "{} ({})",
+                name,
+                scope.label()
+            )));
+        }
+        write_scoped(scope, &root, &selected, name.as_bytes())?;
+        Ok(selected.clone())
+    })
 }
 
 fn clear_selection_if_matching(scope: FleetScope, workspace: &Path, name: &str) {
@@ -1203,11 +1209,11 @@ fn clear_selection_if_matching(scope: FleetScope, workspace: &Path, name: &str) 
     }
 }
 
-fn with_fleet_write_lock<T>(
+fn with_fleet_write_lock<T, E: From<FleetStoreError>>(
     root: &Path,
     path: &Path,
-    write: impl FnOnce() -> Result<T, FleetStoreError>,
-) -> Result<T, FleetStoreError> {
+    write: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let relative = path.strip_prefix(root).map_err(|_| FleetStoreError::Io {
         path: path.display().to_string(),
         message: "a workspace Fleet file must stay within the workspace".to_string(),
