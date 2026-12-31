@@ -90,6 +90,12 @@ pub enum SearchProvider {
         alias = "tinysearch"
     )]
     TinyFish,
+    /// Olostep web search API (<https://docs.olostep.com/features/search>).
+    /// Requires api_key; returns ranked links with titles and descriptions.
+    /// Falls back to the `OLOSTEP_API_KEY` env var when `[search] api_key` is
+    /// not set.
+    #[serde(rename = "olostep")]
+    Olostep,
 }
 
 impl SearchProvider {
@@ -114,6 +120,7 @@ impl SearchProvider {
             "searchapi" | "search-api" | "search_api" => Some(Self::SearchApi),
             "specstream" | "spec-stream" | "spec_stream" => Some(Self::SpecStream),
             "tinyfish" | "tiny-fish" | "tiny_fish" | "tinysearch" => Some(Self::TinyFish),
+            "olostep" => Some(Self::Olostep),
             _ => None,
         }
     }
@@ -137,12 +144,13 @@ impl SearchProvider {
             Self::SearchApi => "searchapi",
             Self::SpecStream => "specstream",
             Self::TinyFish => "tinyfish",
+            Self::Olostep => "olostep",
         }
     }
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish, olostep"
     }
 }
 
@@ -243,13 +251,14 @@ pub struct SearchConfig {
     /// SearXNG instance root or `/search` endpoint.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, or TinyFish.
+    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, TinyFish, or Olostep.
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY` env var.
     /// Serply also falls back to the `SERPLY_API_KEY` env var.
     /// SearchApi also falls back to the `SEARCHAPI_API_KEY` env var.
     /// SpecStream also falls back to the `SPECSTREAM_API_KEY` env var.
     /// TinyFish also falls back to the `TINYFISH_API_KEY` env var.
+    /// Olostep also falls back to the `OLOSTEP_API_KEY` env var.
     /// Volcengine also falls back to `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY` env vars.
     ///
     /// This slot is shared across providers. `TAVILY_API_KEY` is **not**
@@ -379,6 +388,7 @@ impl SearchProvider {
             Self::SearchApi => "SearchApi",
             Self::SpecStream => "SpecStream",
             Self::TinyFish => "TinyFish",
+            Self::Olostep => "Olostep",
         }
     }
 
@@ -405,6 +415,7 @@ impl SearchProvider {
             Self::SearchApi => &["SEARCHAPI_API_KEY"],
             Self::SpecStream => &["SPECSTREAM_API_KEY"],
             Self::TinyFish => &["TINYFISH_API_KEY"],
+            Self::Olostep => &["OLOSTEP_API_KEY"],
             Self::DeepSeek => &["DEEPSEEK_API_KEY"],
             _ => &[],
         }
@@ -420,7 +431,7 @@ pub struct SearchProviderOption {
     pub keyless: bool,
 }
 
-const KEYED_PROVIDER_ORDER: [SearchProvider; 11] = [
+const KEYED_PROVIDER_ORDER: [SearchProvider; 12] = [
     SearchProvider::Tavily,
     SearchProvider::Bocha,
     SearchProvider::Metaso,
@@ -432,6 +443,7 @@ const KEYED_PROVIDER_ORDER: [SearchProvider; 11] = [
     SearchProvider::SearchApi,
     SearchProvider::SpecStream,
     SearchProvider::TinyFish,
+    SearchProvider::Olostep,
 ];
 
 #[must_use]
@@ -802,8 +814,11 @@ mod tests {
     }
 
     #[test]
-    fn tinyfish_is_the_last_keyed_choice_and_never_the_default() {
-        assert_eq!(KEYED_PROVIDER_ORDER.last(), Some(&SearchProvider::TinyFish));
+    fn tinyfish_follows_the_older_keyed_choices_and_is_never_the_default() {
+        assert_eq!(
+            KEYED_PROVIDER_ORDER[KEYED_PROVIDER_ORDER.len() - 2],
+            SearchProvider::TinyFish
+        );
         assert!(!SearchProvider::TinyFish.is_keyless());
         assert!(is_dedicated_search_key_env("TINYFISH_API_KEY"));
         let options = search_provider_options(SearchProvider::TinyFish, Some("tf-1"));
@@ -823,5 +838,54 @@ mod tests {
                 SearchProvider::Firecrawl
             );
         });
+    }
+
+    #[test]
+    fn explicit_olostep_search_provider_is_preserved() {
+        let config: Config = toml::from_str(
+            r#"
+            [search]
+            provider = "olostep"
+            "#,
+        )
+        .expect("olostep search config");
+
+        assert_eq!(
+            config.search.and_then(|search| search.provider),
+            Some(SearchProvider::Olostep)
+        );
+    }
+
+    #[test]
+    fn olostep_search_provider_parses_and_round_trips() {
+        for value in ["olostep", "Olostep", " OLOSTEP "] {
+            assert_eq!(
+                SearchProvider::parse(value),
+                Some(SearchProvider::Olostep),
+                "{value}"
+            );
+        }
+        assert_eq!(SearchProvider::Olostep.as_str(), "olostep");
+        let json = serde_json::to_string(&SearchProvider::Olostep).expect("serialize");
+        assert_eq!(json, "\"olostep\"");
+        assert_eq!(
+            serde_json::from_str::<SearchProvider>(&json).expect("deserialize"),
+            SearchProvider::Olostep
+        );
+    }
+
+    #[test]
+    fn olostep_is_the_last_keyed_choice_and_never_the_default() {
+        assert_eq!(SearchProvider::default(), SearchProvider::Firecrawl);
+        assert_eq!(KEYED_PROVIDER_ORDER.last(), Some(&SearchProvider::Olostep));
+        assert!(!SearchProvider::Olostep.is_keyless());
+        assert!(is_dedicated_search_key_env("OLOSTEP_API_KEY"));
+        let options = search_provider_options(SearchProvider::Olostep, Some("ol-1"));
+        let last = options.last().expect("the configured provider is offered");
+        assert_eq!(
+            (last.id.as_str(), last.label.as_str(), last.keyless),
+            ("olostep", "Olostep", false)
+        );
+        assert!(!options[0].keyless);
     }
 }

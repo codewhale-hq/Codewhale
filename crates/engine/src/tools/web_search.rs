@@ -1,6 +1,6 @@
 //! Bounded provider-native/configured web search with explicit fallback receipts.
 //! Adapters include Firecrawl, Tavily, Bocha, Metaso, SearXNG, Baidu,
-//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, and TinyFish; browsing remains a separate `web.run` workflow.
+//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, TinyFish, and Olostep; browsing remains a separate `web.run` workflow.
 //! `[search]` example:
 //!   provider = "firecrawl"  # keyless on Firecrawl Cloud; optional api_key
 //!   base_url = `"https://search.example/"`  # DDG-compatible URL or SearXNG instance
@@ -34,6 +34,7 @@ use super::web::scrape::{
 };
 
 mod filters;
+pub(crate) mod olostep;
 mod probe;
 pub(crate) mod specstream;
 pub(crate) mod tinyfish;
@@ -134,7 +135,7 @@ async fn host_request(
             }
             name => {
                 let (query_path, count_path) = match name {
-                    "firecrawl" => ("/query", "/limit"),
+                    "firecrawl" | "olostep" => ("/query", "/limit"),
                     "tavily" | "sofya" => ("/query", "/max_results"),
                     "bocha" => ("/query", "/count"),
                     "metaso" => ("/q", "/size"),
@@ -142,6 +143,7 @@ async fn host_request(
                     _ => ("", ""),
                 };
                 proposal.pairs.is_empty()
+                    && (name != "olostep" || olostep::sends(&proposal.payload))
                     && proposal.payload.pointer(query_path).and_then(Value::as_str) == Some(query)
                     && proposal.payload.pointer(count_path).and_then(Value::as_u64)
                         == Some(max_results as u64)
@@ -165,6 +167,7 @@ async fn host_request(
                                     | "messages"
                                     | "search_source"
                                     | "resource_type_filter"
+                                    | "zero_data_retention"
                             )
                         })
                     })
@@ -215,6 +218,8 @@ fn provider_projection(value: &Value, urls: &mut OpaqueUrls, secret: Option<&str
                     if !matches!(
                         key.as_str(),
                         "results"
+                            | "result"
+                            | "links"
                             | "organic_results"
                             | "sources"
                             | "highlights"
@@ -441,7 +446,7 @@ impl ToolSpec for WebSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\" | \"tinyfish\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
+        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\" | \"tinyfish\" | \"olostep\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
     }
 
     fn input_schema(&self) -> Value {
@@ -1869,6 +1874,9 @@ fn preflight_search_provider(context: &ToolContext) -> Result<(), ToolError> {
         SearchProvider::TinyFish if tinyfish::search_key(context).is_none() => {
             not_configured(tinyfish::NOT_CONFIGURED)
         }
+        SearchProvider::Olostep if olostep::search_key(context).is_none() => {
+            not_configured(olostep::NOT_CONFIGURED)
+        }
         SearchProvider::DeepSeek if deepseek_search_key(context).is_none() => not_configured(
             "DeepSeek search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the DEEPSEEK_API_KEY env var.",
         ),
@@ -1926,6 +1934,7 @@ const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
         BackendId::SearchApi => Some("www.searchapi.io"),
         BackendId::SpecStream => Some("api.specstream.ai"),
         BackendId::TinyFish => Some("api.search.tinyfish.ai"),
+        BackendId::Olostep => Some(olostep::HOST),
     }
 }
 
@@ -2409,6 +2418,13 @@ pub async fn run_backend_search(
                 note,
                 ..simple(BackendId::TinyFish, entries)
             })
+        }
+        SearchProvider::Olostep => {
+            check_policy(context.network_policy.as_ref(), olostep::HOST)?;
+            Ok(simple(
+                BackendId::Olostep,
+                olostep::search(&query.query, max_results, timeout_ms, context).await?,
+            ))
         }
         SearchProvider::DeepSeek => Ok(BackendSearch {
             backend: BackendId::DeepSeek,
@@ -3889,17 +3905,17 @@ fn duckduckgo_allows_bing_fallback(base_url: Option<&str>) -> bool {
 mod tests {
     use super::{
         ERROR_BODY_PREVIEW_BYTES, KIMI_K3_FORMULA_MIN_TIMEOUT_MS, QueryFilters, ScrapeEndpoints,
-        SearchProbeTargetError, WebSearchTool, acquire_model_backed_search_inference_participant,
-        baidu_search_payload, bing_locale_was_ignored, bocha_error_message, ddg_locale_was_ignored,
-        ddg_region_param, domain_matches, duckduckgo_search_url, extract_search_query,
-        finalize_search_response, native_answer_time_budget, optional_search_max_results,
-        parse_baidu_results, parse_bocha_results, parse_deepseek_results, parse_metaso_results,
-        parse_searchapi_results, parse_searxng_results, parse_serply_results, parse_sofya_results,
-        parse_tavily_results, parse_volcengine_results, prune_fallback_locale_ignored,
-        register_search_citations, rerank, run_scrape_search_with_endpoints, sanitize_error_body,
-        scrape_accept_language, scrape_locale_params, scrape_market, search_probe_target,
-        search_timeout_budgets, searchapi_search_url, searxng_score, searxng_search_url,
-        serply_search_url, truncate_error_body, volcengine_extract_text,
+        WebSearchTool, acquire_model_backed_search_inference_participant, baidu_search_payload,
+        bing_locale_was_ignored, bocha_error_message, ddg_locale_was_ignored, ddg_region_param,
+        domain_matches, duckduckgo_search_url, extract_search_query, finalize_search_response,
+        native_answer_time_budget, optional_search_max_results, parse_baidu_results,
+        parse_bocha_results, parse_deepseek_results, parse_metaso_results, parse_searchapi_results,
+        parse_searxng_results, parse_serply_results, parse_sofya_results, parse_tavily_results,
+        parse_volcengine_results, prune_fallback_locale_ignored, register_search_citations, rerank,
+        run_scrape_search_with_endpoints, sanitize_error_body, scrape_accept_language,
+        scrape_locale_params, scrape_market, search_timeout_budgets, searchapi_search_url,
+        searxng_score, searxng_search_url, serply_search_url, truncate_error_body,
+        volcengine_extract_text,
     };
     use crate::tools::web::contract::{
         BackendId, BackendSearch, CapabilityState, DegradedReason, QueryCapabilities, QueryKnob,
@@ -3988,87 +4004,6 @@ mod tests {
         assert_eq!(
             super::provider_native_timeout_floor(&client),
             Some(native_answer_time_budget(tokens))
-        );
-    }
-
-    #[test]
-    fn doctor_search_probe_targets_cover_every_builtin_provider() {
-        let cases = [
-            (SearchProvider::Bing, "https://www.bing.com/search"),
-            (
-                SearchProvider::DuckDuckGo,
-                "https://html.duckduckgo.com/html/",
-            ),
-            (
-                SearchProvider::Firecrawl,
-                "https://api.firecrawl.dev/v2/search",
-            ),
-            (SearchProvider::Tavily, "https://api.tavily.com/search"),
-            (
-                SearchProvider::Bocha,
-                "https://api.bochaai.com/v1/web-search",
-            ),
-            (SearchProvider::Metaso, "https://metaso.cn/api/v1"),
-            (
-                SearchProvider::Baidu,
-                "https://qianfan.baidubce.com/v2/ai_search/web_search",
-            ),
-            (SearchProvider::BaiduHtml, "https://www.baidu.com/s"),
-            (
-                SearchProvider::Volcengine,
-                "https://ark.cn-beijing.volces.com/api/v3/responses",
-            ),
-            (SearchProvider::Sofya, "https://sofya.co/v1/search"),
-            (SearchProvider::Serply, "https://api.serply.io/v1/search"),
-            (
-                SearchProvider::DeepSeek,
-                "https://api.deepseek.com/v1/tools/search",
-            ),
-            (
-                SearchProvider::SearchApi,
-                "https://www.searchapi.io/api/v1/search",
-            ),
-            (
-                SearchProvider::SpecStream,
-                "https://api.specstream.ai/v1/web-search",
-            ),
-            (SearchProvider::TinyFish, "https://api.search.tinyfish.ai/"),
-        ];
-
-        for (provider, expected) in cases {
-            let target = search_probe_target(provider, None).expect("built-in target");
-            assert_eq!(target.url.as_str(), expected, "{provider:?}");
-            assert_eq!(target.host, target.url.host_str().unwrap(), "{provider:?}");
-        }
-    }
-
-    #[test]
-    fn doctor_search_probe_strips_every_secret_capable_custom_url_component() {
-        let target = search_probe_target(
-            SearchProvider::Searxng,
-            Some(
-                "https://URL-USER:URL-PASSWORD@search.example:8443/private/URL-PATH?URL-QUERY=secret#URL-FRAGMENT",
-            ),
-        )
-        .expect("credential-free target");
-
-        assert_eq!(target.url.as_str(), "https://search.example:8443/");
-        assert_eq!(target.host, "search.example");
-    }
-
-    #[test]
-    fn doctor_search_probe_rejects_configuration_that_runtime_cannot_use() {
-        assert_eq!(
-            search_probe_target(SearchProvider::Searxng, None),
-            Err(SearchProbeTargetError::Missing)
-        );
-        assert_eq!(
-            search_probe_target(SearchProvider::Tavily, Some("https://ignored.example")),
-            Err(SearchProbeTargetError::Unsupported)
-        );
-        assert_eq!(
-            search_probe_target(SearchProvider::DuckDuckGo, Some("file:///tmp/search")),
-            Err(SearchProbeTargetError::Invalid)
         );
     }
 

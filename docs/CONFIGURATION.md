@@ -4302,6 +4302,7 @@ ignored:
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
 | SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
 | TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country; ignored when neither can be sent |
+| Olostep | not sent (no time window parameter) | not sent (no locale parameter) |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4441,6 +4442,25 @@ what you send, including your search queries, to train and improve its AI models
 We found no opt-out in the terms as read on 2026-12-24. Do not send searches
 that should not be used this way.
 
+**Olostep** ([docs](https://docs.olostep.com/features/search)) returns ranked
+links with title, URL, and description from
+`POST https://api.olostep.com/v1/searches`. Set `provider = "olostep"` and supply
+`[search] api_key` or the `OLOSTEP_API_KEY` env var. Results are read from
+`result.links`; a description longer than 1,000 characters is cut to that
+length, and a link without a URL or title is skipped. After an HTTP error the
+search falls back to DuckDuckGo, then Bing, and the search receipt records that
+Olostep was unavailable. This is a search-tool backend only; it does not add an
+Olostep model provider.
+
+Olostep is off until you choose it, and setting `OLOSTEP_API_KEY` alone does not
+select it. Codewhale sends the search text (`query`), the result count (`limit`)
+and `zero_data_retention: true`; recency and locale are not sent. With zero data
+retention, Olostep
+[does not store the result](https://docs.olostep.com/features/search#zero-data-retention):
+it keeps only the search's id and creation time and replaces the stored query
+with `[redacted]`. The query still goes to the search providers Olostep uses to
+answer it.
+
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
@@ -4465,7 +4485,7 @@ any non-empty `[search] api_key` and is configured by that key or
 
 ```toml
 [search]
-provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | olostep
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured
