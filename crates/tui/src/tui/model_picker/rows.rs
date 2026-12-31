@@ -245,7 +245,11 @@ impl ModelPickerView {
     ) -> Option<String> {
         let words = |id| Some(tr(self.locale, id).into_owned());
         if let Some(sort) = self.sort {
-            return (sort.column == ModelSortColumn::Provider).then(|| route.to_string());
+            return match sort.column {
+                ModelSortColumn::Provider => Some(route.to_string()),
+                ModelSortColumn::Maker => super::row_maker(row).map(|maker| maker.name.to_owned()),
+                _ => None,
+            };
         }
         if !self.query.trim().is_empty() {
             return match &row.external_agent {

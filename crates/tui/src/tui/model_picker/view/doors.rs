@@ -114,7 +114,11 @@ impl ModelPickerView {
             columns.len() - 1
         });
         let maker = self.maker_filter.is_none().then(|| {
-            columns.push(TableColumn::new(words(MessageId::OneSeaMadeBy), 13).needs(59));
+            columns.push(
+                TableColumn::new(words(MessageId::OneSeaMadeBy), 13)
+                    .needs(59)
+                    .sorts(TableOrder::Rising),
+            );
             columns.len() - 1
         });
         let context = columns.len();
@@ -261,6 +265,7 @@ impl ModelPickerView {
         doors.state.sorted = self.sort.and_then(|sort| {
             let column = match sort.column {
                 ModelSortColumn::Provider => sheet.provider?,
+                ModelSortColumn::Maker => sheet.maker?,
                 ModelSortColumn::Context => sheet.context,
                 ModelSortColumn::Model => return None,
             };
@@ -307,9 +312,18 @@ impl ModelPickerView {
             .collect();
         for hit in &doors.targets {
             match hit.target {
-                TableTarget::Head(c) => hits
-                    .headers
-                    .push((hit.area, if Some(c) == sheet.provider { 1 } else { 2 })),
+                TableTarget::Head(c) => {
+                    let column = if Some(c) == sheet.provider {
+                        ModelSortColumn::Provider
+                    } else if Some(c) == sheet.maker {
+                        ModelSortColumn::Maker
+                    } else if c == sheet.context {
+                        ModelSortColumn::Context
+                    } else {
+                        continue;
+                    };
+                    hits.headers.push((hit.area, column as usize));
+                }
                 TableTarget::Item(i) => {
                     if self.hovered_row == Some((Pane::Model, i)) && i != doors.state.selected {
                         buf.set_style(hit.area, theme.bg(Role::Hover));

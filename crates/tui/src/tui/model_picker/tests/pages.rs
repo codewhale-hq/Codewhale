@@ -265,3 +265,42 @@ fn maker_back_keeps_the_provider_search_and_default_editor() {
     assert!(!picker.editing_default);
     assert!(!picker.in_page());
 }
+
+#[test]
+fn keyboard_sorts_by_maker_in_both_directions_and_leaves_unknowns_last() {
+    let mut picker = test_picker();
+    let route = ProviderKind::Orcarouter;
+    picker.model_rows = vec![
+        offering(route, "first", "glm", ""),
+        offering(route, "other", "auto", ""),
+        offering(route, "last", "qwen", ""),
+    ];
+    picker.follow_provider(0);
+    let selected = picker.resolved_model();
+    for (column, descending) in [
+        (ModelSortColumn::Model, false),
+        (ModelSortColumn::Model, true),
+        (ModelSortColumn::Maker, false),
+        (ModelSortColumn::Maker, true),
+        (ModelSortColumn::Context, false),
+    ] {
+        picker.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert_eq!(picker.sort, Some(ModelSort { column, descending }));
+        assert_eq!(picker.resolved_model(), selected);
+        if column == ModelSortColumn::Maker {
+            let visible = picker.visible_model_rows();
+            let ids = visible
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids,
+                if descending {
+                    ["first", "last", "other"]
+                } else {
+                    ["last", "first", "other"]
+                }
+            );
+        }
+    }
+}
