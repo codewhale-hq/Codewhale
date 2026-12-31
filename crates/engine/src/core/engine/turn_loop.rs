@@ -1812,12 +1812,8 @@ impl Engine {
             &mut active_tool_names,
             evicted,
         );
-        active_tool_names.extend(
-            self.session
-                .tool_activation_cache
-                .names()
-                .map(str::to_string),
-        );
+        tool_policy
+            .restore_cached_names(&mut active_tool_names, &self.session.tool_activation_cache);
         if self
             .config
             .goal_state

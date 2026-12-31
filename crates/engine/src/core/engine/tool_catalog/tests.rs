@@ -1393,6 +1393,63 @@ fn named_tool_allowlist_keeps_retrieval_deferred_unless_listed() {
 }
 
 #[test]
+fn named_turn_ignores_global_and_cached_retrieval_until_evidence_is_offered() {
+    let retrieval = "retrieve_tool_result";
+    let always_load = HashSet::from([retrieval.to_owned(), "task_shell_wait".to_owned()]);
+    let policy = |allowed: &str, denied: Option<Vec<String>>| {
+        let catalog = build_model_tool_catalog_with_surface(
+            ["read", "task_shell_wait", retrieval]
+                .into_iter()
+                .map(tool)
+                .collect(),
+            Vec::new(),
+            AppMode::Agent,
+            &always_load,
+            crate::model_profile::ToolSurfaceBudget::Standard,
+        );
+        super::ToolSurfacePolicy::new(
+            crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+            Some(catalog),
+            AppMode::Agent,
+            &always_load,
+            false,
+            Some(vec![allowed.to_owned()]),
+            denied,
+            None,
+            ToolMode::Direct,
+        )
+    };
+    let read = policy("read", None);
+    let mut cache = ToolActivationCache::default();
+    let mut active = read.active_names.clone();
+    assert_eq!(active, HashSet::from(["read".to_owned()]));
+    let saved = crate::tools::spec::ToolResult::success("preview")
+        .with_metadata(json!({"evidence_available": true}));
+    assert!(
+        super::activate_result_dependencies(
+            &read.catalog,
+            &mut active,
+            &mut cache,
+            &saved,
+            &mut |names| ToolActivationCache::test_measure(&read.catalog, names),
+        )
+        .expect("activate the saved result reader")
+    );
+    assert!(active.contains(retrieval));
+    assert!(cache.names().any(|name| name == retrieval));
+
+    let next = policy("read", None);
+    let mut active = next.active_names.clone();
+    next.restore_cached_names(&mut active, &cache);
+    assert_eq!(active, HashSet::from(["read".to_owned()]));
+    assert!(policy("unknown_tool", None).active.is_none());
+    assert!(policy(retrieval, None).active_names.contains(retrieval));
+    let denied = policy("read", Some(vec![retrieval.to_owned()]));
+    assert!(!denied.allows_tool(retrieval));
+    assert!(!denied.catalog.iter().any(|tool| tool.name == retrieval));
+}
+
+#[test]
 fn standard_surface_keeps_the_tool_list_after_background_shell_and_shortened_result() {
     let mut catalog = vec![
         tool("bash"),

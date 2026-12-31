@@ -103,9 +103,13 @@ admitted:
   markers beyond four are dropped from the earliest in render order.
 - On OpenRouter's exact `openrouter.ai` host, `anthropic/` models mark the
   system message and the last two user or tool boundaries. The markers are
-  applied last, after every other body transform.
+  applied last, after every other body transform. Existing markers on tools
+  count toward the same four-marker limit.
+- Both routes require HTTPS on port 443 with no credentials in the URL.
+  Marking an existing boundary preserves its cache lifetime.
 - Other providers, custom OpenRouter hosts and custom Messages servers receive
-  no added markers, so their payload bytes stay unchanged.
+  no additional markers. Custom Messages servers retain their existing tool
+  and history markers and the system-block fallback when tools are absent.
 
 `prompt_cache_key` is not sent: no authorized live measurement shows more
 cached tokens, so its benefit is unknown. Live cache-read measurement for the
@@ -118,8 +122,11 @@ copied history after that header is the same.
 `task_shell_wait` and `retrieve_tool_result` are eager from the first request on
 Standard and Full surfaces, so a first command passing the foreground timeout
 or a first shortened result does not add a tool and move the tool prefix.
-Compact surfaces defer both, and an explicit tool allowlist keeps
-`retrieve_tool_result` deferred unless it is named or in `[tools].always_load`.
+Compact surfaces defer both by default. When a turn lists permitted tools,
+its first request includes `retrieve_tool_result` only if that list allows
+it. Neither `[tools].always_load` nor a previous turn's activation overrides
+the list. A result that offers saved evidence can still activate retrieval
+unless the turn explicitly denies it.
 
 ## Attribution vs. the old behavior
 

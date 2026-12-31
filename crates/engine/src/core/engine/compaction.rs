@@ -571,7 +571,7 @@ impl Engine {
             reasoning_effort: self.session.reasoning_effort.clone(),
             reasoning_effort_auto: self.session.reasoning_effort_auto,
         };
-        let build = self
+        let mut build = self
             .build_turn_tool_registry_and_catalog(
                 &input_policy,
                 &[],
@@ -583,14 +583,10 @@ impl Engine {
                 "",
             )
             .await;
-        let mut active_names = build.surface.active_names;
-        active_names.extend(
-            self.session
-                .tool_activation_cache
-                .names()
-                .filter(|name| build.surface.catalog.iter().any(|tool| tool.name == *name))
-                .map(str::to_owned),
-        );
+        let mut active_names = std::mem::take(&mut build.surface.active_names);
+        build
+            .surface
+            .restore_cached_names(&mut active_names, &self.session.tool_activation_cache);
         active_tools_for_request(
             &super::tool_catalog::mode_visible_catalog(&build.surface.catalog, build.surface.mode),
             &active_names,
