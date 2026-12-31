@@ -767,3 +767,6 @@ fn semantic_finishing_clips_the_request_and_preserves_reversed_cells() {
     assert_eq!(buf[(13, 13)], before[(13, 13)]);
     assert_eq!(buf[(11, 13)].bg, ramp.color_at_context(4, 24, 30));
 }
+
+#[path = "logo.rs"]
+mod logo;
