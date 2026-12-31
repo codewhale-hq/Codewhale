@@ -1678,16 +1678,15 @@ pub struct PendingRouteSave {
     pub fleet: Option<(String, codewhale_engine::fleet::store::FleetScope)>,
 }
 
-/// Write `provider_identity`/`model` to the user-global config as the route the next
-/// launch should open with, and return the line to show the operator.
 fn persist_route_as_startup_default(
+    selected: Option<&std::path::Path>,
     locale: Locale,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
 ) -> String {
     let route = format!("{}/{model}", identity.key);
     let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
-        identity, model,
+        selected, identity, model,
     ));
     match saved {
         Ok(()) => tr(locale, MessageId::RouteSaveRememberedDefault).replace("{route}", &route),
@@ -1696,11 +1695,11 @@ fn persist_route_as_startup_default(
 }
 
 fn try_persist_route_as_startup_default(
+    selected: Option<&std::path::Path>,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
 ) -> anyhow::Result<()> {
-    let path = codewhale_runtime::config::home_config_path()
-        .ok_or_else(|| anyhow::anyhow!("Cannot resolve the user-global model configuration."))?;
+    let path = codewhale_engine::model_preference::preference_path(selected)?;
     codewhale_engine::route_preferences::persist_provider_selection(
         Some(&path),
         identity,
@@ -3283,7 +3282,12 @@ impl App {
                             .replace("{error}", &error.to_string());
                     }
                 };
-                persist_route_as_startup_default(locale, identity, &pending.model)
+                persist_route_as_startup_default(
+                    self.config_path.as_deref(),
+                    locale,
+                    identity,
+                    &pending.model,
+                )
             }
         }
     }
@@ -3298,6 +3302,7 @@ impl App {
             self.model.clone()
         };
         try_persist_route_as_startup_default(
+            self.config_path.as_deref(),
             self.admitted_provider_identity()
                 .map_err(anyhow::Error::msg)?,
             &model,
