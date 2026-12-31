@@ -260,5 +260,32 @@ class CompileTests(unittest.TestCase):
             self.repo.run("not-a-version")
 
 
+class HighlightTests(unittest.TestCase):
+    def test_highlights_are_parsed_and_left_out_of_the_stable_section(self) -> None:
+        repo = Repo()
+        path = repo.add("a.md", fragment(extra="highlight: Faster start\nhighlight.zh-Hans: 启动更快\n"))
+        self.assertEqual(mod.parse_fragment(path).highlights, {"en": "Faster start", "zh-Hans": "启动更快"})
+        code, out, _ = repo.run("1.3.0", "--date", "2026-02-02", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Faster start", out)
+
+    def test_bad_highlights_are_rejected(self) -> None:
+        for extra, message in (
+            ("highlight:\n", "is empty"),
+            ("highlight.zh-Hans: 启动更快\n", "needs the English"),
+            ("highlight.: x\n", "unknown front-matter"),
+            ("highlight: Fast\nhighlight.xx: x\n", "names no locale pack"),
+        ):
+            repo = Repo()
+            locales = repo.root / "crates/localization/locales"
+            locales.mkdir(parents=True)
+            for locale in ("en", "zh-Hans"):
+                (locales / f"{locale}.json").write_text("{}")
+            repo.add("a.md", fragment(extra=extra))
+            code, _, err = repo.run("--check")
+            self.assertEqual(code, 1, extra)
+            self.assertIn(message, err)
+
+
 if __name__ == "__main__":
     unittest.main()

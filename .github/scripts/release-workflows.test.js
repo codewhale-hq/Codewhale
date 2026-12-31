@@ -321,61 +321,48 @@ const dispatchCheck = namedStep(ci, "Check the dispatched commit");
 assert.match(dispatchCheck, /#EXPECTED_SHA.*-ne 40/s);
 assert.match(dispatchCheck, /actual.*EXPECTED_SHA/s);
 assert.doesNotMatch(ci, /github\.event_name ==|outputs\.heavy|outputs\.trusted/, "ci.yml runs only on dispatch and keeps no event or change-classification branches");
-const expectedNightlyTargets = [
-  "x86_64-unknown-linux-gnu",
-  "aarch64-unknown-linux-musl",
-  "x86_64-apple-darwin",
-  "aarch64-apple-darwin",
-  "x86_64-pc-windows-msvc",
-  "aarch64-pc-windows-msvc",
-].sort();
-assert.deepEqual([...new Set(valuesForKey(nightly, "target"))].sort(), expectedNightlyTargets);
+const nightlyTooling = read("scripts/release/nightly.py");
+const nightlyPlatforms = [...nightlyTooling.matchAll(/^    "([a-z]+-[a-z0-9]+)": \("([^"]+)", "([^"]+)"\),$/gm)].map((m) => m.slice(1));
+assert.equal(nightlyPlatforms.length, 6);
+const nightlyBuild = jobBlock(nightly, "build");
 assert.deepEqual(
-  [
-    ...valuesForKey(nightly, "primary_artifact"),
-    ...valuesForKey(nightly, "alias_artifact"),
-  ].sort(),
-  [
-    "codewhale-linux-x64",
-    "codew-linux-x64",
-    "codewhale-linux-arm64",
-    "codew-linux-arm64",
-    "codewhale-macos-x64",
-    "codew-macos-x64",
-    "codewhale-macos-arm64",
-    "codew-macos-arm64",
-    "codewhale-windows-x64.exe",
-    "codew-windows-x64.exe",
-    "codewhale-windows-arm64.exe",
-    "codew-windows-arm64.exe",
-  ].sort(),
+  valuesForKey(nightlyBuild, "platform").map((platform, i) => [platform, valuesForKey(nightlyBuild, "target")[i], valuesForKey(nightlyBuild, "artifact")[i]]),
+  nightlyPlatforms,
+  "nightly.yml must build exactly the platforms nightly.py requires",
 );
-assert.match(
-  nightly,
-  /cargo build --release --locked --target \$\{\{ matrix\.target \}\} -p codewhale-cli/,
+for (const [platform, target] of nightlyPlatforms) {
+  assert.ok(artifacts.includes(`            target: ${target}\n            platform: ${platform}\n`), `${platform} nightlies must use the stable release target`);
+}
+const nightlyTriggers = nightly.match(/^on:\n([\s\S]*?)^\S/m)[1];
+assert.deepEqual([...nightlyTriggers.matchAll(/^  (\w+):/gm)].map((m) => m[1]), ["workflow_dispatch"], "the nightly schedule stays off until Hunter approves it");
+assert.match(nightly, /^#   schedule:\n#     - cron: '0 6 \* \* \*'$/m, "the disabled schedule stays documented");
+assert.match(nightly, /github\.event_name == 'workflow_dispatch' \|\| github\.repository == 'codewhale-hq\/Codewhale'/);
+assert.match(nightly, /^permissions:\n  contents: read\n\n/m);
+assert.match(nightly, /^concurrency:\n  group: nightly-\$\{\{ github\.sha \}\}\n  cancel-in-progress: false\n/m);
+assert.doesNotMatch(nightly, /:\s*write\b|secrets\.|\bgh release\b|git push|git tag|npm publish|cargo publish|docker push|sign-release-manifest/, "the nightly build publishes, tags and signs nothing");
+assert.equal(
+  (nightly.match(/uses: actions\/checkout@/g) || []).length,
+  (nightly.match(/persist-credentials: false/g) || []).length,
+  "every nightly checkout must drop its credentials",
 );
-assert.match(nightly, /startsWith\(matrix\.target, 'x86_64-'\).*runner\.arch == 'X64'/s);
-assert.match(nightly, /startsWith\(matrix\.target, 'aarch64-'\).*runner\.arch == 'ARM64'/s);
-const nightlyArmMuslSetup = namedStep(nightly, "Install Linux ARM64 musl toolchain");
-assert.match(nightlyArmMuslSetup, /matrix\.target == 'aarch64-unknown-linux-musl'/);
-assert.match(nightlyArmMuslSetup, /apt-get install -y binutils musl-tools/);
-assert.match(nightlyArmMuslSetup, /rustup target add aarch64-unknown-linux-musl/);
-const nightlyArmStaticSmoke = namedStep(
-  nightly,
-  "Verify static Linux ARM64 binary and launch",
-);
-assert.match(
-  nightlyArmStaticSmoke,
-  /matrix\.target == 'aarch64-unknown-linux-musl' && runner\.arch == 'ARM64'/,
-);
-assert.match(nightlyArmStaticSmoke, /readelf -l "\$\{bin_path\}"/);
-assert.match(nightlyArmStaticSmoke, /grep -Fq 'INTERP'/);
-assert.match(nightlyArmStaticSmoke, /"\$\{bin_path\}" --version/);
-assert.doesNotMatch(nightly, /codewhale-tui/);
-assert.doesNotMatch(nightly, /target\/[^\n]*\/codew(?:\.exe)?/);
-assert.match(nightly, /cp "\$\{bin_path\}" "\$\{dir\}\/\$\{artifact\}"/);
-assert.match(nightly, /cmp -s[\s\S]*nightly-primary[\s\S]*nightly-alias/);
-assert.equal((nightly.match(/retention-days: 14/g) || []).length, 2);
+assert.match(nightly, /cargo build --release --locked --target \$\{\{ matrix\.target \}\} -p codewhale-cli/);
+assert.match(nightlyBuild, /^      CODEWHALE_BUILD_SHA: \$\{\{ github\.sha \}\}\n      CODEWHALE_NIGHTLY_VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}$/m);
+assert.match(read("crates/build-support/src/lib.rs"), /NIGHTLY_VERSION_ENV: &str = "CODEWHALE_NIGHTLY_VERSION"/);
+assert.match(read("crates/release/src/install.rs"), /option_env!\("CODEWHALE_NIGHTLY_VERSION"\)/);
+assert.equal(jobIf(nightly, "build"), "needs.plan.outputs.build == 'true'");
+assert.match(namedStep(nightly, "Decide whether this commit needs a nightly"), /nightly-decide\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
+const nightlyMusl = namedStep(nightly, "Install the Linux musl toolchain");
+assert.match(nightlyMusl, /if: endsWith\(matrix\.target, '-unknown-linux-musl'\)/);
+assert.match(nightlyMusl, /apt-get install -y binutils musl-tools/);
+assert.match(namedStep(nightly, "Verify static Linux binary"), /readelf -l "\$\{bin_path\}" \| grep -Fq 'INTERP'/);
+const nightlyIdentity = namedStep(nightly, "Check the build identity on matching native runners");
+assert.match(nightlyIdentity, /startsWith\(matrix\.target, 'x86_64-'\).*runner\.arch == 'X64'/s);
+assert.match(nightlyIdentity, /startsWith\(matrix\.target, 'aarch64-'\).*runner\.arch == 'ARM64'/s);
+assert.match(nightlyIdentity, /codewhale \$\{CODEWHALE_NIGHTLY_VERSION\} \(\$\{GITHUB_SHA::12\}\)/);
+assert.match(namedStep(nightly, "Require every platform"), /if \[\[ "\$\{BUILD_RESULT\}" != "success" \]\]; then[\s\S]*Re-run failed jobs[\s\S]*exit 1/);
+assert.match(jobBlock(nightly, "acceptance"), /^        os: \[ubuntu-latest, macos-latest, windows-latest\]$/m);
+assert.match(jobBlock(nightly, "assemble"), /retention-days: 14/);
+assert.ok(ci.includes("scripts/release/nightly.test.py\n"), "ci.yml must run the nightly tooling tests");
 
 assert.match(candidate, /^  workflow_dispatch:\n    inputs:\n      expected_sha:/m);
 assert.doesNotMatch(candidate, /^  (push|pull_request|schedule):/m);
@@ -434,6 +421,7 @@ for (const [label, workflow] of [
   ["shared artifact", artifacts],
   ["public release", release],
   ["release republish", republish],
+  ["nightly", nightly],
 ]) {
   const remoteActions = [...workflow.matchAll(/^\s+(?:-\s+)?uses:\s+([^@\s]+)@([^#\s]+)/gm)]
     .map((match) => ({ action: match[1], ref: match[2] }))
@@ -1686,5 +1674,5 @@ assert.match(
 );
 
 console.log(
-  "Workflow contracts OK: 6-target/12-asset single-runtime nightly and exact-head 8-target/38-asset release candidate.",
+  "Workflow contracts OK: 6-target dispatch-only nightly and exact-head 8-target/38-asset release candidate.",
 );
