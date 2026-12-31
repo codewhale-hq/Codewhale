@@ -57,8 +57,10 @@ impl Plan {
         let there = &usable.settings;
         for field in SyncedField::ALL {
             let held = |list: &[HeldBackField]| list.iter().any(|(held, _)| *held == field);
-            if field != SyncedField::PinnedModels
-                && (held(&view.held_back) || held(&usable.held_back))
+            if !matches!(
+                field,
+                SyncedField::PinnedModels | SyncedField::ModelPreferences
+            ) && (held(&view.held_back) || held(&usable.held_back))
             {
                 continue;
             }

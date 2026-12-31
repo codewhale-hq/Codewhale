@@ -127,6 +127,20 @@ pub fn family_for(model: &str) -> String {
     words.join("-")
 }
 
+pub fn selection_family(model: &str, declared: Option<&str>) -> String {
+    let inferred = family_for(model);
+    if matches!(
+        inferred.as_str(),
+        "sonnet" | "haiku" | "opus" | "astra" | "terra" | "sol"
+    ) {
+        return inferred;
+    }
+    declared
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(inferred, str::to_owned)
+}
+
 fn version(model: &str) -> Vec<u64> {
     model
         .rsplit('/')
@@ -185,9 +199,7 @@ pub(crate) fn resolve_route(
                         &scoped, provider, key, &base, &id,
                     );
                     let declared = offering.as_ref().and_then(|o| o.family.as_deref());
-                    if !declared.is_some_and(|f| f.eq_ignore_ascii_case(family))
-                        && !family_for(&id).eq_ignore_ascii_case(family)
-                    {
+                    if !selection_family(&id, declared).eq_ignore_ascii_case(family) {
                         return None;
                     }
                     Some((offering.and_then(|o| o.release_date), version(&id), id))
@@ -255,6 +267,21 @@ pub fn persist(
     identity: &ProviderIdentity,
     choice: &ModelPreference,
 ) -> anyhow::Result<codewhale_config::ConfigDocumentUndo> {
+    persist_choice(path, identity, Some(choice))
+}
+
+pub fn persist_recommended_if_unset(
+    path: &std::path::Path,
+    identity: &ProviderIdentity,
+) -> anyhow::Result<()> {
+    persist_choice(path, identity, None).map(|_| ())
+}
+
+fn persist_choice(
+    path: &std::path::Path,
+    identity: &ProviderIdentity,
+    choice: Option<&ModelPreference>,
+) -> anyhow::Result<codewhale_config::ConfigDocumentUndo> {
     let ((), undo) =
         codewhale_config::mutate_config_document_undoable_with_migration(path, |doc, moved| {
             persistence::migrate_legacy_route_preferences(path, doc)?;
@@ -268,7 +295,11 @@ pub fn persist(
             config
                 .verify_provider_identity(identity)
                 .map_err(anyhow::Error::msg)?;
-            write_choice(doc, identity, choice)?;
+            if let Some(choice) = choice {
+                write_choice(doc, identity, choice)?;
+            } else if preference(&config, identity) == ModelPreference::Recommended {
+                write_choice(doc, identity, &ModelPreference::Recommended)?;
+            }
             persistence::set_document_value(
                 doc,
                 &["provider"],
@@ -384,6 +415,22 @@ mod tests {
                 .unwrap()
                 .model
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn maker_metadata_does_not_mix_model_families() {
+        assert_eq!(
+            selection_family("claude-sonnet-4-6", Some("Anthropic")),
+            "sonnet"
+        );
+        assert_eq!(
+            selection_family("claude-opus-4-8", Some("Anthropic")),
+            "opus"
+        );
+        assert_eq!(
+            selection_family("custom/brand-v3", Some("preview")),
+            "preview"
         );
     }
 

@@ -1185,6 +1185,9 @@ fn disjoint_provider_choices_travel_both_ways_without_a_conflict() {
         .into_iter()
         .collect(),
     );
+    local
+        .held_back
+        .push((SyncedField::ModelPreferences, HeldBack::CustomProvider));
     let result = plan::Plan::merge(&local, &remote, &SyncState::default());
     assert!(result.disagree.is_empty());
     assert_eq!(

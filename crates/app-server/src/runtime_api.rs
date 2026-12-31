@@ -12752,7 +12752,11 @@ fn provider_model_entry_for_api(
     .ok();
     if let Some(offering) = offering.as_ref() {
         let pricing = codewhale_config::pricing::OfferingPricing::from_catalog_offering(offering);
-        entry.model_family.clone_from(&offering.family);
+        entry.model_family = Some(codewhale_engine::model_preference::selection_family(
+            &entry.id,
+            offering.family.as_deref(),
+        ))
+        .filter(|f| !f.is_empty());
         entry.release_date.clone_from(&offering.release_date);
         entry.facts = Some(serde_json::json!({
             "wire_model_id": offering.wire_model_id,

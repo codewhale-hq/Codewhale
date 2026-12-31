@@ -498,7 +498,19 @@ fn transfer<T: CloudTransport>(
     let mut now_here = view.settings.clone();
     for field in SyncedField::ALL {
         if plan.to_computer.has(field) {
-            now_here.copy(field, &plan.to_computer);
+            if field == SyncedField::ModelPreferences {
+                now_here
+                    .model_preferences
+                    .get_or_insert_with(Default::default)
+                    .extend(
+                        plan.to_computer
+                            .model_preferences
+                            .clone()
+                            .unwrap_or_default(),
+                    );
+            } else {
+                now_here.copy(field, &plan.to_computer);
+            }
         }
     }
 
@@ -884,7 +896,22 @@ fn apply_waiting_with(
             computer.apply(&changes)?;
             for field in SyncedField::ALL {
                 if changes.has(field) {
-                    state.settle(field, &changes, &changes);
+                    if field == SyncedField::ModelPreferences {
+                        let delta = changes.model_preferences.clone().unwrap_or_default();
+                        let mut local = state.computer.clone();
+                        let mut remote = state.remote.clone();
+                        local
+                            .model_preferences
+                            .get_or_insert_with(Default::default)
+                            .extend(delta.clone());
+                        remote
+                            .model_preferences
+                            .get_or_insert_with(Default::default)
+                            .extend(delta);
+                        state.settle(field, &local, &remote);
+                    } else {
+                        state.settle(field, &changes, &changes);
+                    }
                 }
             }
         }
@@ -898,6 +925,25 @@ fn still_wanted(computer: &dyn ComputerSettings, waiting: &Waiting) -> Result<Sy
     let usable = computer.usable(&waiting.after)?;
     let mut changes = usable.settings;
     for field in SyncedField::ALL {
+        if field == SyncedField::ModelPreferences {
+            if let Some(choices) = &mut changes.model_preferences {
+                choices.retain(|key, _| {
+                    view.settings
+                        .model_preferences
+                        .as_ref()
+                        .and_then(|map| map.get(key))
+                        == waiting
+                            .before
+                            .model_preferences
+                            .as_ref()
+                            .and_then(|map| map.get(key))
+                });
+                if choices.is_empty() {
+                    changes.model_preferences = None;
+                }
+            }
+            continue;
+        }
         let held = usable.held_back.iter().any(|(held, _)| *held == field)
             || (field != SyncedField::PinnedModels
                 && view.held_back.iter().any(|(held, _)| *held == field));
