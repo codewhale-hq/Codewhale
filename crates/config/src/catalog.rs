@@ -1566,3 +1566,100 @@ pub fn now_unix() -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+/// The organization that made a model, independent of who serves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelMaker {
+    pub id: String,
+    pub label: String,
+}
+
+/// Bundled rows whose metadata names no maker. A bundled row without a maker
+/// must appear here by wire id, so the completeness test cannot drift.
+pub const NAMED_MAKER_EXCEPTIONS: &[&str] = &["auto", "orcarouter/free"];
+
+fn canonical_maker(token: &str) -> Option<(&'static str, &'static str)> {
+    let token = token.trim().to_ascii_lowercase();
+    let maker = if token.starts_with("deepseek") {
+        ("deepseek", "DeepSeek")
+    } else if token.starts_with("anthropic") {
+        ("anthropic", "Anthropic")
+    } else if token.starts_with("openai") || token == "gpt" {
+        ("openai", "OpenAI")
+    } else if token.starts_with("google") || token.starts_with("gemini") || token.starts_with("gemma") {
+        ("google", "Google")
+    } else if token.starts_with("xai") || token.starts_with("x-ai") || token.starts_with("grok") {
+        ("xai", "xAI")
+    } else if token.starts_with("zhipu") || token.starts_with("zai") || token.starts_with("glm") {
+        ("zai", "Z.ai")
+    } else if token.starts_with("minimax") {
+        ("minimax", "MiniMax")
+    } else if token.starts_with("qwen") || token.starts_with("alibaba") {
+        ("qwen", "Qwen")
+    } else if token.starts_with("moonshot") || token.starts_with("kimi") {
+        ("moonshot", "Moonshot/Kimi")
+    } else if token.starts_with("xiaomi") || token.starts_with("mimo") {
+        ("xiaomi", "Xiaomi MiMo")
+    } else if token.starts_with("step") {
+        ("stepfun", "StepFun")
+    } else if token.starts_with("meta") || token.starts_with("muse") || token.starts_with("llama") {
+        ("meta", "Meta")
+    } else if token.starts_with("tencent") || token == "hy" || token.starts_with("hunyuan") {
+        ("tencent", "Tencent")
+    } else if token.starts_with("arcee") || token.starts_with("trinity") {
+        ("arcee", "Arcee")
+    } else if token.starts_with("mistral") {
+        ("mistral", "Mistral")
+    } else {
+        return None;
+    };
+    Some(maker)
+}
+
+fn reviewed_maker(family: reviewed::ModelFamily) -> Option<(&'static str, &'static str)> {
+    use reviewed::ModelFamily as Family;
+    Some(match family {
+        Family::DeepSeek => ("deepseek", "DeepSeek"),
+        Family::Anthropic => ("anthropic", "Anthropic"),
+        Family::OpenAi | Family::OpenAiCodex => ("openai", "OpenAI"),
+        Family::Google => ("google", "Google"),
+        Family::Xai => ("xai", "xAI"),
+        Family::Zai => ("zai", "Z.ai"),
+        Family::Minimax => ("minimax", "MiniMax"),
+        Family::Qwen => ("qwen", "Qwen"),
+        Family::Moonshot => ("moonshot", "Moonshot/Kimi"),
+        Family::XiaomiMimo => ("xiaomi", "Xiaomi MiMo"),
+        Family::Stepfun => ("stepfun", "StepFun"),
+        Family::Meta => ("meta", "Meta"),
+        Family::Arcee => ("arcee", "Arcee"),
+        Family::Mistral => ("mistral", "Mistral"),
+        Family::Together => ("together", "Together"),
+        Family::Other => return None,
+    })
+}
+
+/// Who made an offering's model, from the model's own metadata: an explicit
+/// canonical owner namespace first, then the model's family, then reviewed
+/// intrinsic facts. Never inferred from the provider serving the model.
+#[must_use]
+pub fn model_maker_for_offering(offering: &CatalogOffering) -> Option<ModelMaker> {
+    let from_canonical = offering
+        .canonical_model
+        .as_deref()
+        .and_then(|canonical| canonical.split_once('/'))
+        .and_then(|(owner, _)| canonical_maker(owner));
+    let from_family = offering
+        .family
+        .as_deref()
+        .and_then(canonical_maker);
+    let from_reviewed = reviewed::intrinsic_model(&offering.wire_model_id)
+        .and_then(|model| model.family)
+        .and_then(reviewed_maker);
+    from_canonical
+        .or(from_family)
+        .or(from_reviewed)
+        .map(|(id, label)| ModelMaker {
+            id: id.to_string(),
+            label: label.to_string(),
+        })
+}

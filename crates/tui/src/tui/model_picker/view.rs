@@ -7,8 +7,7 @@ use ratatui::{
 use codewhale_localization::{MessageId, tr};
 
 use super::{
-    ModelListView, ModelPickerPurpose, ModelPickerView, ModelSortColumn, Pane, RowNeed,
-    provider_filter_label,
+    ModelListView, ModelPickerPurpose, ModelPickerView, ModelSortColumn, Pane, RowLink, RowNeed,
 };
 use crate::tui::app::StatusToastLevel;
 use crate::tui::views::setup_window::{
@@ -26,6 +25,7 @@ pub(super) struct PickerHits {
     pub(super) tabs: Vec<(Rect, ModelListView)>,
     pub(super) actions: Vec<(Rect, KeyEvent)>,
     pub(super) keys: Vec<(Rect, usize)>,
+    pub(super) cells: Vec<(Rect, (usize, usize))>,
 }
 
 impl PickerHits {
@@ -66,8 +66,8 @@ impl ModelPickerView {
             }
             None => {
                 let title = tr(self.locale, MessageId::ModelPickerTitle);
-                match self.provider_filter.as_deref() {
-                    Some(key) => format!("{title} · {}", provider_filter_label(key)),
+                match self.owner_filter_label() {
+                    Some(label) => format!("{title} · {label}"),
                     None => title.into_owned(),
                 }
             }
@@ -85,16 +85,15 @@ impl ModelPickerView {
             .map(|(id, view)| SetupOption {
                 id,
                 name: self.view_words(view),
-                chosen: self.provider_filter.is_none() && view == shown,
+                chosen: !self.broad_filter_active() && view == shown,
             })
             .collect()
     }
 
     fn search_bar(&self) -> SetupSearch {
-        let filter = self.provider_filter.as_deref().map(provider_filter_label);
-        let resting = match &filter {
+        let resting = match self.owner_filter_label() {
             Some(provider) => tr(self.locale, MessageId::ModelPickerSearchProvider)
-                .replace("{provider}", provider),
+                .replace("{provider}", &provider),
             None => tr(self.locale, MessageId::ModelPickerSearch).into_owned(),
         };
         let searching = self.searching();
@@ -124,18 +123,27 @@ impl ModelPickerView {
         let Some(sort) = self.sort else {
             return Vec::new();
         };
+        let maker = tr(self.locale, MessageId::ExtensionsByAuthor)
+            .replace("{author}", "");
+        let maker = maker.trim().to_string();
         [
-            (ModelSortColumn::Model, MessageId::ModelPickerColumnModel),
+            (
+                ModelSortColumn::Model,
+                tr(self.locale, MessageId::ModelPickerColumnModel).into_owned(),
+            ),
             (
                 ModelSortColumn::Provider,
-                MessageId::ModelPickerColumnProvider,
+                tr(self.locale, MessageId::ModelPickerColumnProvider).into_owned(),
             ),
-            (ModelSortColumn::Context, MessageId::CtxInspContext),
+            (ModelSortColumn::Maker, maker),
+            (
+                ModelSortColumn::Context,
+                tr(self.locale, MessageId::CtxInspContext).into_owned(),
+            ),
         ]
         .into_iter()
         .enumerate()
-        .map(|(id, (column, words))| {
-            let mut label = tr(self.locale, words).into_owned();
+        .map(|(id, (column, mut label))| {
             if sort.column == column {
                 label.push_str(if sort.descending { " ↓" } else { " ↑" });
             }
@@ -148,10 +156,10 @@ impl ModelPickerView {
         let query = self.query.trim();
         let words = if query.is_empty() {
             tr(self.locale, MessageId::RouteNoModels).into_owned()
-        } else if let Some(filter) = self.provider_filter.as_deref() {
+        } else if let Some(filter) = self.owner_filter_label() {
             tr(self.locale, MessageId::ModelPickerNoMatchHere)
                 .replace("{query}", query)
-                .replace("{provider}", &provider_filter_label(filter))
+                .replace("{provider}", &filter)
                 .replace("{key}", "Esc")
         } else {
             tr(self.locale, MessageId::RouteNoModelMatch)
@@ -172,7 +180,20 @@ impl ModelPickerView {
     fn footer_actions(&self, selectable: bool, levels: bool) -> Vec<(ActionHint, KeyEvent)> {
         let words = |id| tr(self.locale, id);
         let mut actions = Vec::new();
-        if self.model_row_count() > 0 {
+        if let Some(link) = self.row_link
+            && let Some(target) = self.selected_row_link_target(link)
+        {
+            let whose = match link {
+                RowLink::Provider => "provider",
+                RowLink::Maker => "maker",
+            };
+            let label = self.row_link_label(link).unwrap_or(target);
+            actions.push((
+                ActionHint::new("Enter", format!("open {whose} {label}")),
+                plain_key(KeyCode::Enter),
+            ));
+        }
+        if self.row_link.is_none() && self.model_row_count() > 0 {
             let label = if selectable {
                 self.apply_action_id()
             } else if self.opens_provider_list() {
@@ -215,7 +236,7 @@ impl ModelPickerView {
             MessageId::RouteActionSearchAnyModel
         } else if self.searching() {
             MessageId::PickerActionClearSearch
-        } else if self.provider_filter.is_some() {
+        } else if self.broad_filter_active() {
             MessageId::PickerActionBrowseAll
         } else {
             MessageId::SetupActionBack
@@ -379,6 +400,11 @@ impl ModelPickerView {
             .into_iter()
             .filter_map(|(rect, index)| keys.get(index).map(|key| (rect, *key)))
             .collect();
+        kept.cells = hits
+            .cells
+            .into_iter()
+            .map(|(rect, index, cell)| (rect, (index, cell)))
+            .collect();
         if self.keys_selected.is_some() {
             kept.keys = hits.rows;
             return;
@@ -413,6 +439,7 @@ impl ModelPickerView {
             .zip([
                 ModelSortColumn::Model,
                 ModelSortColumn::Provider,
+                ModelSortColumn::Maker,
                 ModelSortColumn::Context,
             ])
             .map(|((rect, _), column)| (rect, column))
@@ -431,6 +458,9 @@ impl ModelPickerView {
         self.search_origin = None;
         self.slash_search = false;
         self.provider_filter = None;
+        self.maker_filter = None;
+        self.filter_history.clear();
+        self.row_link = None;
         self.view = view;
         self.focus = Pane::Model;
         self.selected_model_idx = 0;
@@ -502,6 +532,11 @@ impl ModelPickerView {
         if let Some(column) = header {
             self.focus = Pane::Model;
             self.sort_column(column);
+            return ViewAction::None;
+        }
+        let cell = at(&hits.cells, position);
+        if let Some(target) = cell.and_then(|(index, cell)| self.owner_cell_target(index, cell)) {
+            self.open_owner_page(target.0, target.1);
             return ViewAction::None;
         }
         row.map_or(ViewAction::None, |(pane, index)| {

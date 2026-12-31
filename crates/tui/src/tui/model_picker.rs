@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::{buffer::Buffer, layout::Rect};
 
-use codewhale_config::catalog::{CatalogSource, CatalogStatus};
+use codewhale_config::catalog::{CatalogSource, CatalogStatus, ModelMaker};
 use codewhale_config::model_reference::ModelReferenceCard;
 use codewhale_config::pricing::OfferingPricing;
 
@@ -187,6 +187,12 @@ enum Pane {
     Context,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowLink {
+    Provider,
+    Maker,
+}
+
 /// What applying a row means: the session's own route (`/model`), or a pin
 /// on one Fleet editor row, where Enter hands the absolute route back to the
 /// editor instead of switching the session.
@@ -227,6 +233,11 @@ pub struct ModelPickerView {
     search_origin: Option<usize>,
     slash_search: bool,
     provider_filter: Option<String>,
+    maker_filter: Option<String>,
+    /// Filters and selection to restore when Escape leaves an owner page.
+    filter_history: Vec<(Option<String>, Option<String>, usize)>,
+    /// Provider or maker link focused on the highlighted row.
+    row_link: Option<RowLink>,
     /// Working selection (separate from the initial values so we can offer a
     /// clean Esc-to-cancel without mutating App state).
     selected_model_idx: usize,
@@ -286,6 +297,7 @@ pub struct ModelPickerView {
 enum ModelSortColumn {
     Model,
     Provider,
+    Maker,
     Context,
 }
 
@@ -298,6 +310,7 @@ struct ModelSort {
 struct ModelPickerProjection {
     query: String,
     provider_filter: Option<String>,
+    maker_filter: Option<String>,
     view: ModelListView,
     sort: Option<ModelSort>,
     indices: Vec<usize>,
@@ -434,6 +447,7 @@ struct EffectivePickerMetadata {
     canonical_model: Option<String>,
     source: Option<CatalogSource>,
     model_type: Option<String>,
+    maker: Option<ModelMaker>,
     codex_efforts: Vec<String>,
 }
 
@@ -716,6 +730,9 @@ impl ModelPickerView {
             search_origin: None,
             slash_search: false,
             provider_filter: None,
+            maker_filter: None,
+            filter_history: Vec::new(),
+            row_link: None,
             selected_model_idx,
             selected_effort_idx,
             selected_context_idx: 0,
@@ -812,6 +829,7 @@ impl ModelPickerView {
         if self.projection.borrow().as_ref().is_some_and(|cached| {
             cached.query == self.query
                 && cached.provider_filter == self.provider_filter
+                && cached.maker_filter == self.maker_filter
                 && cached.view == self.view
                 && cached.sort == self.sort
         }) {
@@ -832,7 +850,13 @@ impl ModelPickerView {
                     let provider_matches = self.provider_filter.as_deref().is_none_or(|filter| {
                         row_provider_filter_key(row).as_deref() == Some(filter)
                     });
-                    (visible && provider_matches).then_some(index)
+                    let maker_matches = self.maker_filter.as_deref().is_none_or(|filter| {
+                        row.metadata
+                            .maker
+                            .as_ref()
+                            .is_some_and(|maker| maker.id == filter)
+                    });
+                    (visible && provider_matches && maker_matches).then_some(index)
                 })
                 .collect();
         if let Some(sort) = self.sort {
@@ -991,6 +1015,12 @@ impl ModelPickerView {
                             .unwrap_or_else(|| display_id.to_string())
                     },
                     route,
+                    maker: row
+                        .metadata
+                        .maker
+                        .as_ref()
+                        .map(|maker| maker.label.clone())
+                        .unwrap_or_default(),
                     agent: row.external_agent.is_some(),
                     context: if row.provider.is_none() {
                         String::new()
@@ -1030,6 +1060,7 @@ impl ModelPickerView {
                 self.provider_filter
                     .as_deref()
                     .is_none_or(|key| key == identity.key.as_str())
+                    && self.maker_filter.is_none()
             });
         if let Some((model, provider)) = custom.as_ref() {
             let active = query.is_empty();
@@ -1060,6 +1091,7 @@ impl ModelPickerView {
         *self.projection.borrow_mut() = Some(ModelPickerProjection {
             query: self.query.clone(),
             provider_filter: self.provider_filter.clone(),
+            maker_filter: self.maker_filter.clone(),
             view: self.view,
             sort: self.sort,
             indices,
@@ -1515,14 +1547,18 @@ impl ModelPickerView {
         }
     }
 
+    fn broad_filter_active(&self) -> bool {
+        self.provider_filter.is_some() || self.maker_filter.is_some()
+    }
+
     fn broaden_search(&self) -> bool {
-        self.provider_filter.is_some()
+        self.broad_filter_active()
             && !self.query.trim().is_empty()
             && self.model_row_count() == 0
     }
 
     fn next_view(&self) -> ModelListView {
-        if self.provider_filter.is_some() {
+        if self.broad_filter_active() {
             return ModelListView::Catalog;
         }
         if self.effective_view() == self.view {
@@ -1534,7 +1570,7 @@ impl ModelPickerView {
 
     fn toggle_view(&mut self) {
         if self.broaden_search() {
-            self.set_provider_filter(None);
+            self.leave_owner_page();
             return;
         }
         self.show_view(self.next_view());
@@ -1698,7 +1734,7 @@ impl ModelPickerView {
     }
 
     fn cycle_sort(&mut self) {
-        use ModelSortColumn::{Context, Model, Provider};
+        use ModelSortColumn::{Context, Maker, Model, Provider};
         let next = match self.sort {
             None => Some(ModelSort {
                 column: Model,
@@ -1722,6 +1758,13 @@ impl ModelPickerView {
                 column: Provider,
                 descending: true,
             }) => Some(ModelSort {
+                column: Maker,
+                descending: false,
+            }),
+            Some(ModelSort {
+                column: Maker,
+                descending: true,
+            }) => Some(ModelSort {
                 column: Context,
                 descending: false,
             }),
@@ -1737,7 +1780,9 @@ impl ModelPickerView {
         if self.view == ModelListView::Configured
             && self
                 .sort
-                .is_some_and(|sort| sort.column == ModelSortColumn::Provider)
+                .is_some_and(|sort| {
+                    matches!(sort.column, ModelSortColumn::Provider | ModelSortColumn::Maker)
+                })
         {
             ModelListView::Catalog
         } else {
@@ -1806,16 +1851,109 @@ impl ModelPickerView {
     }
 
     fn set_provider_filter(&mut self, next: Option<String>) {
-        if self.provider_filter == next {
+        if self.provider_filter == next && self.maker_filter.is_none() {
             return;
         }
         self.search_origin = None;
         self.slash_search &= !self.query.is_empty();
         self.provider_filter = next;
+        self.maker_filter = None;
+        self.row_link = None;
         self.focus = Pane::Model;
         self.selected_model_idx = 0;
         self.clamp_model_selection();
         self.select_effort_for_current_model();
+    }
+
+    fn open_owner_page(&mut self, page: RowLink, key: String) {
+        self.filter_history
+            .push((self.provider_filter.take(), self.maker_filter.take(), self.selected_model_idx));
+        self.search_origin = None;
+        self.slash_search &= !self.query.is_empty();
+        match page {
+            RowLink::Provider => self.provider_filter = Some(key),
+            RowLink::Maker => self.maker_filter = Some(key),
+        }
+        self.row_link = None;
+        self.focus = Pane::Model;
+        self.selected_model_idx = 0;
+        self.clamp_model_selection();
+        self.select_effort_for_current_model();
+    }
+
+    fn leave_owner_page(&mut self) {
+        self.row_link = None;
+        if let Some((provider, maker, selected)) = self.filter_history.pop() {
+            self.provider_filter = provider;
+            self.maker_filter = maker;
+            self.selected_model_idx = selected;
+        } else {
+            self.provider_filter = None;
+            self.maker_filter = None;
+        }
+        self.clamp_model_selection();
+        self.select_effort_for_current_model();
+    }
+
+    pub(super) fn owner_filter_label(&self) -> Option<String> {
+        if let Some(provider) = self.provider_filter.as_deref() {
+            return Some(provider_filter_label(provider));
+        }
+        let maker = self.maker_filter.as_deref()?;
+        self.model_rows
+            .iter()
+            .filter_map(|row| row.metadata.maker.as_ref())
+            .find(|maker_row| maker_row.id == maker)
+            .map(|maker_row| maker_row.label.clone())
+    }
+
+    fn row_link_label(&self, link: RowLink) -> Option<String> {
+        let rows = self.visible_model_rows();
+        let row = rows.get(self.selected_model_idx)?;
+        match link {
+            RowLink::Provider => Some(route_labels_for_rows(&[row])
+                .get(row_provider_identity(row).unwrap_or_default())
+                .cloned()
+                .unwrap_or_else(|| row_provider_label(row).to_string())),
+            RowLink::Maker => row.metadata.maker.as_ref().map(|maker| maker.label.clone()),
+        }
+    }
+
+    fn owner_cell_target(&self, index: usize, cell: usize) -> Option<(RowLink, String)> {
+        let rows = self.visible_model_rows();
+        let row = rows.get(index)?;
+        match cell {
+            0 => row_provider_filter_key(row).map(|key| (RowLink::Provider, key)),
+            1 => row
+                .metadata
+                .maker
+                .as_ref()
+                .map(|maker| (RowLink::Maker, maker.id.clone())),
+            _ => None,
+        }
+    }
+
+    fn selected_row_link_target(&self, link: RowLink) -> Option<String> {
+        let rows = self.visible_model_rows();
+        let row = rows.get(self.selected_model_idx)?;
+        match link {
+            RowLink::Provider => row_provider_filter_key(row),
+            RowLink::Maker => row
+                .metadata
+                .maker
+                .as_ref()
+                .map(|maker| maker.id.clone()),
+        }
+    }
+
+    fn open_row_link(&mut self) -> ViewAction {
+        let Some(link) = self.row_link else {
+            return ViewAction::None;
+        };
+        if let Some(key) = self.selected_row_link_target(link) {
+            self.open_owner_page(link, key);
+        }
+        ViewAction::None
     }
 }
 
@@ -3312,6 +3450,11 @@ fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow], sort: Mode
                     row_provider_identity(row)
                         .unwrap_or_default()
                         .to_ascii_lowercase(),
+                    row.metadata
+                        .maker
+                        .as_ref()
+                        .map(|maker| maker.label.to_ascii_lowercase())
+                        .unwrap_or_default(),
                 ),
             )
         })
@@ -3322,6 +3465,7 @@ fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow], sort: Mode
         let order = match sort.column {
             ModelSortColumn::Model => keys[left].0.cmp(&keys[right].0),
             ModelSortColumn::Provider => keys[left].1.cmp(&keys[right].1),
+            ModelSortColumn::Maker => keys[left].2.cmp(&keys[right].2),
             ModelSortColumn::Context => a.metadata.context_window.cmp(&b.metadata.context_window),
         };
         let order = if sort.descending {
@@ -3822,6 +3966,9 @@ fn effective_picker_metadata_with_codex(
         model_type: offering
             .as_ref()
             .and_then(|offering| offering.model_type.clone()),
+        maker: offering
+            .as_ref()
+            .and_then(codewhale_config::catalog::model_maker_for_offering),
     }
 }
 
@@ -4179,6 +4326,19 @@ impl ModalView for ModelPickerView {
                 _ => {}
             }
         }
+        if !self.searching() && self.focus == Pane::Model {
+            match key.code {
+                KeyCode::Left if self.selected_row_link_target(RowLink::Provider).is_some() => {
+                    self.row_link = Some(RowLink::Provider);
+                    return ViewAction::None;
+                }
+                KeyCode::Right if self.selected_row_link_target(RowLink::Maker).is_some() => {
+                    self.row_link = Some(RowLink::Maker);
+                    return ViewAction::None;
+                }
+                _ => {}
+            }
+        }
         // Movement keys come from the shared vocabulary (#6290); the match
         // below owns only the picker's own verbs. The live filter means the
         // typing-safe set — no letter aliases to eat the query.
@@ -4186,6 +4346,9 @@ impl ModalView for ModelPickerView {
             && self.apply_motion(motion)
         {
             return ViewAction::None;
+        }
+        if !matches!(key.code, KeyCode::Enter) {
+            self.row_link = None;
         }
         match key.code {
             KeyCode::Char('?' | '？')
@@ -4202,8 +4365,12 @@ impl ModalView for ModelPickerView {
             }
             // Esc carries the browsing context out so the next open can
             // restore it (#4109 picker memory).
+            KeyCode::Esc if self.row_link.is_some() => {
+                self.row_link = None;
+                ViewAction::None
+            }
             KeyCode::Esc if self.broaden_search() => {
-                self.set_provider_filter(None);
+                self.leave_owner_page();
                 ViewAction::None
             }
             KeyCode::Esc if self.searching() => {
@@ -4211,8 +4378,8 @@ impl ModalView for ModelPickerView {
                 self.update_query(String::new());
                 ViewAction::None
             }
-            KeyCode::Esc if self.provider_filter.is_some() => {
-                self.set_provider_filter(None);
+            KeyCode::Esc if self.broad_filter_active() => {
+                self.leave_owner_page();
                 ViewAction::None
             }
             KeyCode::Esc if self.purpose != ModelPickerPurpose::Session => {
@@ -4231,6 +4398,7 @@ impl ModalView for ModelPickerView {
                     rows.get(self.selected_model_idx).map(|row| row.id.clone())
                 },
             }),
+            KeyCode::Enter if self.row_link.is_some() => self.open_row_link(),
             KeyCode::Enter if self.model_row_count() == 0 => ViewAction::None,
             KeyCode::Enter if !self.selected_model_is_selectable() => {
                 // Never silently ignore Enter on locked models — surface the
@@ -4980,6 +5148,9 @@ mod tests {
             search_origin: None,
             slash_search: false,
             provider_filter: None,
+            maker_filter: None,
+            filter_history: Vec::new(),
+            row_link: None,
             selected_model_idx: 0,
             selected_effort_idx: 0,
             selected_context_idx: 0,
@@ -6104,6 +6275,7 @@ mod tests {
         for column in [
             ModelSortColumn::Model,
             ModelSortColumn::Provider,
+            ModelSortColumn::Maker,
             ModelSortColumn::Context,
         ] {
             for descending in [false, true] {
@@ -8047,6 +8219,109 @@ model = "gpt-5-codex"
         assert_eq!(picker.query, "deepseek chat");
         assert!(picker.handle_paste("\n"));
         assert_eq!(picker.query, "deepseek chat");
+    }
+
+    fn row_with_maker(provider: ProviderKind, id: &str, maker: (&str, &str)) -> ModelPickerRow {
+        let mut row = model_row(provider, true);
+        row.id = id.to_string();
+        row.metadata.maker = Some(ModelMaker {
+            id: maker.0.to_string(),
+            label: maker.1.to_string(),
+        });
+        row
+    }
+
+    fn owner_picker() -> ModelPickerView {
+        let mut picker = test_picker();
+        picker.view = ModelListView::Catalog;
+        picker.model_rows = vec![
+            row_with_maker(ProviderKind::Openai, "gpt-5", ("openai", "OpenAI")),
+            row_with_maker(ProviderKind::Deepseek, "gpt-5-relay", ("openai", "OpenAI")),
+            row_with_maker(ProviderKind::Anthropic, "claude-5", ("anthropic", "Anthropic")),
+        ];
+        picker.selected_model_idx = 1;
+        picker
+    }
+
+    #[test]
+    fn a_model_row_opens_its_provider_and_maker_pages_and_escape_returns() {
+        let mut picker = owner_picker();
+        render_text(&picker, 140, 30);
+        let expected_maker = picker
+            .selected_row_link_target(RowLink::Maker)
+            .expect("maker link");
+        let expected_count = picker
+            .model_rows
+            .iter()
+            .filter(|row| row.metadata.maker.as_ref().is_some_and(|m| m.id == expected_maker))
+            .count();
+        let expected_provider = picker
+            .selected_row_link_target(RowLink::Provider)
+            .expect("provider link");
+        picker.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(picker.row_link, Some(RowLink::Maker));
+        picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(picker.maker_filter.as_deref(), Some(expected_maker.as_str()));
+        assert_eq!(picker.model_row_count(), expected_count);
+        let screen = render_text(&picker, 140, 30);
+        assert!(screen.contains("OpenAI") || screen.contains("Anthropic"), "{screen}");
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(picker.maker_filter.is_none());
+        assert_eq!(picker.selected_model_idx, 1);
+
+        render_text(&picker, 140, 30);
+        picker.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(picker.row_link, Some(RowLink::Provider));
+        picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(picker.provider_filter.as_deref(), Some(expected_provider.as_str()));
+        assert_eq!(picker.model_row_count(), 1);
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(picker.provider_filter.is_none());
+        assert_eq!(picker.selected_model_idx, 1);
+    }
+
+    #[test]
+    fn clicking_the_owner_names_opens_each_page() {
+        let mut picker = owner_picker();
+        render_text(&picker, 150, 30);
+        let maker_rect = picker
+            .hits
+            .borrow()
+            .cells
+            .iter()
+            .find(|(_, (row, cell))| *row == 0 && *cell == 1)
+            .map(|(rect, _)| *rect)
+            .expect("maker cell hitbox");
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: maker_rect.x,
+            row: maker_rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        let first_maker = picker.visible_model_rows()[0]
+            .metadata
+            .maker
+            .as_ref()
+            .map(|maker| maker.id.clone());
+        assert_eq!(picker.maker_filter, first_maker);
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        render_text(&picker, 150, 30);
+        let provider_rect = picker
+            .hits
+            .borrow()
+            .cells
+            .iter()
+            .find(|(_, (row, cell))| *row == 0 && *cell == 0)
+            .map(|(rect, _)| *rect)
+            .expect("provider cell hitbox");
+        let expected_provider = row_provider_filter_key(&picker.visible_model_rows()[0]);
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: provider_rect.x,
+            row: provider_rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(picker.provider_filter, expected_provider);
     }
 }
 

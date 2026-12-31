@@ -1920,3 +1920,16 @@ fn deepseek_flash_1214_replaces_only_stale_direct_metadata() {
             .all(|r| r.canonical_model.as_deref() == Some("future"))
     );
 }
+
+#[test]
+fn every_bundled_model_has_a_maker_or_is_named_as_an_exception() {
+    let mut missing = Vec::new();
+    for row in bundled_catalog_offerings() {
+        if model_maker_for_offering(&row).is_none()
+            && !NAMED_MAKER_EXCEPTIONS.contains(&row.wire_model_id.as_str())
+        {
+            missing.push(format!("{} / {}", row.provider, row.wire_model_id));
+        }
+    }
+    assert!(missing.is_empty(), "bundled models with no maker: {missing:?}");
+}
