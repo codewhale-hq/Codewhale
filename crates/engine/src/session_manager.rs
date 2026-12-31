@@ -2004,6 +2004,12 @@ pub const MAX_SAVED_TURN_OUTCOMES: usize = 64;
 /// Longest error text one saved outcome keeps, in `char`s.
 const MAX_SAVED_TURN_OUTCOME_ERROR_CHARS: usize = 4_000;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedContextDepth {
+    pub at: DateTime<Utc>,
+    pub permille: u16,
+}
+
 /// A turn that ended `Failed`, as the person saw it end.
 ///
 /// The transcript only holds messages, so before this record a failed turn
@@ -2134,6 +2140,8 @@ pub struct SavedSession {
     pub turn_outcomes: Vec<SavedTurnOutcome>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub delegated_writes: std::collections::BTreeMap<u64, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_depths: Vec<SavedContextDepth>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -9441,6 +9449,7 @@ fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
         last_auto_route: None,
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
+        context_depths: Vec::new(),
         agent_preset: None,
         session_role: None,
     }

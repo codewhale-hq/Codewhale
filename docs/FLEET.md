@@ -19,7 +19,7 @@ Type `/fleet` and continue talking to the agent you already selected. You can al
 
 Use `/fleet board` to inspect missions and `/subagents` to inspect live children. Use `/agents` to manage individual agent profiles and `/fleet members` for the team roster. `/fleet off` returns this chat to ordinary turns. Workers already running keep their own lifecycle and approvals.
 
-Each mission has its own live board. `/fleet` with a task starts a new mission, and so does turning Fleet on after it was off. Follow-up messages and resumed workers continue the current one. Live boards aren't saved: the board starts empty after you restart Codewhale or change conversation, folder or profile. Saved decisions and pinned findings belong to the project folder and profile, so they are still there after a restart or in a new conversation. A worker still running from an earlier mission keeps posting to that mission’s board, and its result still returns to the chat.
+Each mission has its own live board. `/fleet` with a task starts a new mission, and so does turning Fleet on after it was off. Follow-up messages and resumed workers continue the current one. Agents start with an empty live board after you restart Codewhale or change conversation, folder or profile. You can still read earlier posts in the saved conversation’s Board tab. Saved decisions and pinned findings belong to the project folder and profile, so they are still there after a restart or in a new conversation. A worker still running from an earlier mission keeps posting to that mission’s board, and its result still returns to the chat.
 
 ## Naming and compatibility boundary
 
@@ -150,7 +150,17 @@ path, Fleet stops and names both owners. No project files are overwritten.
 
 Open `/fleet board` and press **2** to follow the live discussion. The
 feed keeps the latest 500 posts in memory. Scroll up to pause following
-and press End to see the latest replies. When a worker mentions
+and press End to see the latest replies. Click a post to read all of it.
+
+Posts are also saved with the session, in `fleet-board.jsonl` in its folder,
+so they are still there after a restart. Scroll up at the top of the feed,
+press Home or click `↑ Show earlier messages` to load 50 older posts. The
+file holds up to 8 MiB. When it is full, the oldest half is let go. Deleting
+the session deletes its posts. Earlier missions of the same session appear
+above the current one. Agents still read only their own mission.
+
+The tab shows `@` and a count while posts that mention `@coordinator` or
+`@all` are unread, and reading to the end of the feed clears it. When a worker mentions
 `@coordinator` or `@all` on the current board, a brief notice shows the post
 number and mention. The author and message stay on the board. Reopening
 the board does not repeat notices. Coordinator and system posts do not

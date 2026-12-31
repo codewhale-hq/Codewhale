@@ -5806,6 +5806,10 @@ pub(crate) async fn run_event_loop(
             underwater_surface_obscured,
             ambient_settled,
         );
+        let input_quiet_for = idle_clock.input_quiet_for(Instant::now());
+        app.shore.away = terminal_unfocused;
+        app.shore.quiet = ambient_settled
+            && input_quiet_for >= Duration::from_millis(App::AMBIENT_IDLE_SETTLE_MS);
         let status_motion = should_tick_status_animation(
             app,
             has_running_agents,
@@ -5823,7 +5827,7 @@ pub(crate) async fn run_event_loop(
                 || crate::tui::underwater::launch_light_drifts(
                     app,
                     underwater_surface_obscured || terminal_unfocused,
-                    idle_clock.input_quiet_for(Instant::now()),
+                    input_quiet_for,
                 );
         let underwater_life_only = underwater_life_motion
             && !(status_motion

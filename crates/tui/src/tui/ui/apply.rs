@@ -3081,7 +3081,8 @@ async fn apply_command_result_inner(
                             app.fleet_board.clone(),
                             app.fleet_coordination_mode,
                         )
-                        .with_profile(config.account_profile.clone()),
+                        .with_profile(config.account_profile.clone())
+                        .with_saved_board(app.current_session_id.clone()),
                     );
                 }
                 app.maybe_show_feature_intro();
@@ -4878,6 +4879,7 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.last_exec_wait_command = None;
     let messages = app.api_messages.clone();
     let mut message_to_cell = std::collections::HashMap::new();
+    let mut message_ends = Vec::with_capacity(messages.len());
     // Failed-turn notices are replayed where they happened: after the
     // messages that existed when the turn ended (clamped to the transcript).
     let mut turn_outcomes = session.turn_outcomes.iter().peekable();
@@ -4926,6 +4928,7 @@ pub(crate) fn apply_loaded_session_with_goal(
             message_to_cell.insert(message_index, base + offset);
         }
         app.extend_restored_history(msg, cells);
+        message_ends.push(app.history.len());
         replay_outcomes_through(app, message_index + 1, message_index + 1 == messages.len());
     }
     app.sync_context_references_from_session(&session.context_references, &message_to_cell);
@@ -5035,6 +5038,7 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.cumulative_turn_duration =
         std::time::Duration::from_secs(session.metadata.cumulative_turn_secs);
     app.set_current_session_id(Some(session.metadata.id.clone()));
+    crate::tui::shore::depths::restore(app, &session.context_depths, &message_ends);
     app.session_write_receipt = session.write_receipt.clone();
     app.session_write_owner = session
         .write_receipt

@@ -229,7 +229,10 @@ impl ModelPickerView {
 
     pub(super) fn paint_table(&self, hits: &mut SetupHits, buf: &mut Buffer) -> Doors {
         let mut doors = Doors::default();
-        if self.keys_selected.is_some() || self.focus == Pane::Context {
+        if self.preference_dialog.is_some()
+            || self.keys_selected.is_some()
+            || self.focus == Pane::Context
+        {
             return doors;
         }
         let theme = crate::tui::ocean::modal_theme();

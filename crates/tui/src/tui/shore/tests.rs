@@ -448,14 +448,21 @@ fn scrolling_back_shows_how_full_the_water_was_there() {
     refresh_reading(&mut app);
     assert_eq!(app.shore.facts.reading, None);
     let transient = app.virtual_cell_count();
-    app.shore.readings.push((transient, 0.95));
+    app.shore.readings.push(Reading {
+        cell: transient,
+        at: chrono::Utc::now(),
+        depth: 0.95,
+    });
     tick(&mut app, Size::new(100, 30), false);
     assert_eq!(app.shore.readings.len(), 2);
-    assert!((app.shore.readings[0].1 - 0.10).abs() < 0.02);
+    assert!((app.shore.readings[0].depth - 0.10).abs() < 0.02);
+    app.current_session_id = Some("this-session".into());
+    tick(&mut app, Size::new(100, 30), false);
+    assert_eq!(app.shore.readings.len(), 2);
     app.current_session_id = Some("different-session".into());
     tick(&mut app, Size::new(100, 30), false);
     assert_eq!(app.shore.readings.len(), 1);
-    assert!((app.shore.readings[0].1 - 0.80).abs() < 0.02);
+    assert!((app.shore.readings[0].depth - 0.80).abs() < 0.02);
     // The new session has a live sample for its last cell only.
     assert_eq!(read_cell(&mut app, 0), 0.0);
     assert!((read_cell(&mut app, 1) - 0.80).abs() < 0.02);
@@ -488,9 +495,113 @@ fn evicted_scrollback_does_not_borrow_a_later_depth() {
         .expect("first message line");
     for cell in 0..=MAX_WATER_READINGS {
         let depth = if cell % 2 == 0 { 0.25 } else { 0.75 };
-        app.shore.remember_context(cell, depth);
+        app.shore.remember_context(cell, depth, chrono::Utc::now());
     }
     assert_eq!(app.shore.readings.len(), MAX_WATER_READINGS);
-    assert_eq!(app.shore.readings[0], (1, 0.75));
+    assert_eq!(app.shore.readings[0].cell, 1);
+    assert_eq!(app.shore.readings[0].depth, 0.75);
     assert_eq!(water_reading(&app, &app.shore.readings), Some(0.0));
+}
+
+#[test]
+fn an_idle_conversation_stops_asking_for_frames() {
+    use crate::tui::ui::motion::shore_moves;
+    let mut app = app();
+    app.low_motion = false;
+    app.fancy_animations = true;
+    app.launch.visible = false;
+    app.add_message(HistoryCell::User {
+        content: "done already".into(),
+    });
+    let size = Size::new(100, 30);
+    app.shore.view = Some(PierView::new(Rect::new(0, 0, 100, 30), 4));
+    tick(&mut app, size, false);
+    app.shore.water.settle();
+    assert!(app.shore.rests());
+    assert!(shore_moves(&app), "the water drifts until the grace ends");
+
+    app.shore.quiet = true;
+    assert!(!shore_moves(&app));
+    let held = app.shore.clock;
+    std::thread::sleep(Duration::from_millis(20));
+    tick(&mut app, size, false);
+    assert_eq!(app.shore.clock, held, "a redraw does not move still water");
+
+    app.shore.quiet = false;
+    std::thread::sleep(Duration::from_millis(5));
+    tick(&mut app, size, false);
+    assert!(app.shore.clock > held);
+    assert!(app.shore.clock < held + Duration::from_secs(1));
+
+    app.shore.away = true;
+    assert!(!shore_moves(&app), "nobody is looking");
+    app.shore.away = false;
+    tick(&mut app, Size::new(100, 9), false);
+    assert_eq!(app.shore.rows(), 0);
+    assert!(!shore_moves(&app), "no row of water is on the screen");
+
+    app.shore.quiet = true;
+    works(&mut app);
+    tick(&mut app, size, false);
+    assert!(shore_moves(&app), "work moves again at once");
+}
+
+#[test]
+fn the_first_screen_settles_when_nobody_types() {
+    use crate::tui::underwater::launch_light_drifts;
+    let mut app = app();
+    app.low_motion = false;
+    app.fancy_animations = true;
+    app.launch.visible = true;
+    app.theme_id = codewhale_palette::ThemeId::Deep;
+    app.ui_theme = app.theme_id.ui_theme();
+    app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
+        depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+        ascii: false,
+        appearance: codewhale_ratatui::detect::Appearance::Dark,
+    });
+    let grace = Duration::from_millis(App::AMBIENT_IDLE_SETTLE_MS);
+    assert!(launch_light_drifts(&app, false, Duration::ZERO));
+    assert!(!launch_light_drifts(&app, true, Duration::ZERO));
+    assert!(!launch_light_drifts(&app, false, grace));
+}
+
+#[test]
+fn journal_depths_survive_saving_and_resuming_a_conversation() {
+    use crate::tui::ui::{apply_loaded_session, build_session_snapshot};
+    use codewhale_engine::session_manager::SessionManager;
+    use codewhale_models::{ContentBlock, Message, Role};
+    use codewhale_runtime::config::Config;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
+    let mut live = app();
+    for (index, (role, text, depth)) in [
+        (Role::User, "the question", 0.1),
+        (Role::Assistant, "the answer", 0.8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        live.push_api_message(Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.to_owned(),
+                cache_control: None,
+            }],
+        });
+        let at = chrono::DateTime::from_timestamp(1_700_000_000 + index as i64, 0).unwrap();
+        live.api_message_stamps[index] = at;
+        live.shore.remember_context(index, depth, at);
+    }
+    let snapshot = build_session_snapshot(&mut live, &manager).unwrap();
+    manager.save_session(&snapshot).unwrap();
+    let loaded = manager.load_session(&snapshot.metadata.id).unwrap();
+    assert_eq!(loaded.context_depths, snapshot.context_depths);
+    let mut resumed = app();
+    apply_loaded_session(&mut resumed, &mut Config::default(), &loaded).unwrap();
+    assert_eq!(resumed.shore.readings.len(), 2);
+    assert_eq!(resumed.shore.readings[0].depth, 0.1);
+    assert_eq!(resumed.shore.readings[1].depth, 0.8);
+    assert!(depths::saved(&resumed, "unrelated").is_empty());
 }

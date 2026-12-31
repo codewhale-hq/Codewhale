@@ -267,6 +267,14 @@ impl Project {
         true
     }
 
+    pub(super) fn is_selected_row(&self, body_row: usize, height: usize) -> bool {
+        self.pending.is_none()
+            && self.confirmation.is_none()
+            && body_row > 0
+            && self.selected_text().is_some()
+            && self.visible_rows(height).start + body_row - 1 == self.selected
+    }
+
     pub(super) fn lines(&self, height: usize) -> Vec<Line<'static>> {
         let title = match &self.confirmation {
             Some(Operation::Save(EntryKind::Decision, _)) => {
@@ -321,11 +329,17 @@ impl FleetMissionsView {
 
     pub(super) fn change_tab(&mut self, tab: FleetBoardTab) {
         self.tab = tab;
+        if tab == FleetBoardTab::Board {
+            self.load_latest();
+        }
         if tab == FleetBoardTab::Project {
+            let live: std::collections::HashSet<_> =
+                self.live_board.posts.iter().map(PostId::of).collect();
             self.project.incoming = self
                 .filtered_posts()
                 .into_iter()
                 .rev()
+                .filter(|post| live.contains(&PostId::of(post)))
                 .map(|p| {
                     (
                         format!("Live @{}", label(&p.author)),

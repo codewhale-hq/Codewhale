@@ -50,7 +50,8 @@ pub(super) fn start_fleet_review(
                             app.fleet_coordination_mode,
                             Some(id),
                         )
-                        .with_profile(profile),
+                        .with_profile(profile)
+                        .with_saved_board(app.current_session_id.clone()),
                     );
                 }
                 Ok(Ok(Response::Text(text))) => open_text_pager(app, "Fleet".to_owned(), text),
@@ -3346,6 +3347,22 @@ pub(crate) async fn handle_view_events(
                 insertion.push(' ');
                 app.insert_str(&insertion);
                 app.show_input_hint(format!("Attached @{path}"));
+            }
+            ViewEvent::ModelPreferenceSelected {
+                route_selection,
+                identity,
+                choice,
+                resolved,
+            } => {
+                Box::pin(model_list::save_default(
+                    app,
+                    config,
+                    identity,
+                    choice,
+                    resolved,
+                    route_selection,
+                ))
+                .await;
             }
             ViewEvent::ModelPickerApplied {
                 route_selection,

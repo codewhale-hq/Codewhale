@@ -174,6 +174,7 @@ fn activity_motion_visible(app: &App) -> bool {
 
 pub(crate) fn shore_moves(app: &App) -> bool {
     app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && (app.shore.opened() < 1.0
             || crate::tui::work_surface::bar_glows(app)
             || (app.shore.moves() && app.viewport.transcript_scroll.is_at_tail()))

@@ -504,6 +504,7 @@ fn saved_session_with_blocks(blocks: Vec<codewhale_models::ContentBlock>) -> Sav
         fleet_coordination_mode: false,
         last_auto_route: None,
         turn_outcomes: Vec::new(),
+        context_depths: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
         session_role: None,

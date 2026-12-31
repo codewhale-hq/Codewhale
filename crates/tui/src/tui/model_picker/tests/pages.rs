@@ -176,3 +176,55 @@ fn opening_the_full_catalog_never_duplicates_a_previously_unlisted_route() {
     assert_eq!(picker.model_row_count(), 2);
     assert!(picker.custom_model_row().is_none());
 }
+
+#[test]
+fn every_bundled_provider_and_maker_page_opens_and_goes_back_to_its_row() {
+    let mut picker = test_picker();
+    let mut listed = std::collections::BTreeSet::new();
+    picker.model_rows = codewhale_config::catalog::bundled_catalog_offerings()
+        .iter()
+        .filter_map(|entry| {
+            let provider = ProviderKind::parse(&entry.provider)?;
+            listed
+                .insert((entry.provider.clone(), entry.wire_model_id.clone()))
+                .then(|| {
+                    let family = entry.family.as_deref().unwrap_or_default();
+                    offering(provider, &entry.wire_model_id, family, "")
+                })
+        })
+        .collect();
+    picker.view = ModelListView::Catalog;
+    let rows: Vec<_> = picker
+        .visible_model_rows()
+        .iter()
+        .map(|row| (row.id.clone(), row_provider_filter_key(row), row_maker(row)))
+        .collect();
+    assert!(rows.len() > 50, "{}", rows.len());
+    let mut providers = std::collections::BTreeSet::new();
+    let mut makers = std::collections::BTreeSet::new();
+    for (index, (id, provider, maker)) in rows.iter().enumerate() {
+        let provider = provider.clone().expect("a bundled model has a provider");
+        if providers.insert(provider.clone()) {
+            picker.follow_provider(index);
+            assert_eq!(picker.provider_filter.as_ref(), Some(&provider));
+            assert!(picker.model_row_count() > 0, "{provider}");
+            key(&mut picker, KeyCode::Esc);
+            assert!(!picker.in_page());
+            assert_eq!(picker.resolved_model(), *id);
+        }
+        if let Some(maker) = maker
+            && makers.insert(maker.id)
+        {
+            picker.follow_maker(index);
+            assert_eq!(picker.maker_filter, Some(maker.id));
+            let shown = picker.visible_model_rows();
+            assert!(shown.iter().all(|row| row_maker(row) == Some(*maker)));
+            assert!(shown.iter().any(|row| row.id == *id));
+            drop(shown);
+            key(&mut picker, KeyCode::Esc);
+            assert!(!picker.in_page());
+            assert_eq!(picker.resolved_model(), *id);
+        }
+    }
+    assert!(providers.len() > 5 && makers.len() > 5);
+}

@@ -3480,9 +3480,10 @@ pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) ->
 pub(crate) fn launch_light_drifts(
     app: &App,
     obscured: bool,
-    _quiet_for: std::time::Duration,
+    quiet_for: std::time::Duration,
 ) -> bool {
     app.launch.visible
+        && quiet_for < std::time::Duration::from_millis(App::AMBIENT_IDLE_SETTLE_MS)
         && !obscured
         && app.onboarding == OnboardingState::None
         && app.view_stack.is_empty()

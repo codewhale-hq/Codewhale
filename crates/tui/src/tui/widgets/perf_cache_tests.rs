@@ -310,3 +310,172 @@ fn inspector_releases_success_before_older_failure() {
     assert!(app.tool_details_by_cell[&1].output.is_none());
     assert!(app.tool_details_by_cell[&128].output.is_some());
 }
+
+fn retained_output_bytes(app: &App) -> usize {
+    let cells: usize = app
+        .history
+        .iter()
+        .map(|cell| match cell {
+            HistoryCell::Tool(ToolCell::Exec(cell)) => {
+                [&cell.output, &cell.live_output, &cell.output_summary]
+                    .into_iter()
+                    .flatten()
+                    .map(String::len)
+                    .sum()
+            }
+            HistoryCell::Tool(ToolCell::Generic(cell)) => [&cell.output, &cell.output_summary]
+                .into_iter()
+                .flatten()
+                .map(String::len)
+                .sum(),
+            HistoryCell::Tool(ToolCell::Mcp(cell)) => cell.content.as_ref().map_or(0, String::len),
+            _ => 0,
+        })
+        .sum();
+    let details: usize = app
+        .tool_details_by_cell
+        .values()
+        .map(|detail| detail.output.as_ref().map_or(0, String::len))
+        .sum();
+    cells + details
+}
+
+#[test]
+fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
+    use crate::tui::app::ToolDetailRecord;
+    use crate::tui::history::{McpToolCell, NoticeKind};
+    use crate::tui::ui::{apply_compaction_completed, apply_compaction_started};
+
+    const OUTPUT: usize = 16 * 1024;
+    const TURNS: usize = 200;
+    let mut app = test_app();
+    app.current_session_id = Some("long-session".into());
+    let output = |kind: &str| format!("{kind} line\n").repeat(OUTPUT / (kind.len() + 6));
+    for turn in 0..TURNS {
+        app.add_message(HistoryCell::User {
+            content: format!("Prompt {turn} asks for exactly this"),
+        });
+        let mut run = exec_cell("cargo build", ToolStatus::Success);
+        if let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut run {
+            exec.output = Some(output("build"));
+        }
+        let mut read = tool_cell("read_file", ToolStatus::Success);
+        let mut search = tool_cell("grep_files", ToolStatus::Success);
+        for (cell, kind) in [(&mut read, "read"), (&mut search, "match")] {
+            if let HistoryCell::Tool(ToolCell::Generic(cell)) = cell {
+                cell.output = Some(output(kind));
+            }
+        }
+        let mcp = HistoryCell::Tool(ToolCell::Mcp(McpToolCell {
+            tool: "docs lookup".into(),
+            status: ToolStatus::Success,
+            content: Some(output("mcp")),
+            is_image: false,
+        }));
+        for cell in [run, read, search, mcp] {
+            app.tool_details_by_cell.insert(
+                app.history.len(),
+                ToolDetailRecord {
+                    tool_id: format!("call-{}", app.history.len()),
+                    tool_name: "tool".into(),
+                    input: serde_json::json!({ "turn": turn }),
+                    output: Some(output("detail")),
+                },
+            );
+            app.add_message(cell);
+        }
+        if turn == 3 {
+            let mut failed = exec_cell("./deploy-check.sh", ToolStatus::Failed);
+            if let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut failed {
+                exec.output = Some("error: the signing key has expired".into());
+            }
+            app.add_message(failed);
+        }
+        app.add_message(HistoryCell::Assistant {
+            content: format!("Reply {turn} in full"),
+            streaming: false,
+        });
+        crate::tui::tool_routing::release_oldest_tool_detail_outputs(&mut app);
+    }
+    let before = retained_output_bytes(&app);
+    assert!(before > 8 * 1024 * 1024, "{before}");
+
+    apply_compaction_started(&mut app, "room".into(), true);
+    apply_compaction_completed(
+        &mut app,
+        "room",
+        true,
+        "Saved a checkpoint".into(),
+        Some(1_200),
+        Some(12),
+        Some("What it kept".into()),
+    );
+    app.extend_history((0..5_001).map(|index| HistoryCell::User {
+        content: format!("Later question {index}"),
+    }));
+    app.add_message(HistoryCell::Assistant {
+        content: "Last reply".into(),
+        streaming: false,
+    });
+    let after = retained_output_bytes(&app);
+    let rows = app.history.len();
+    println!("tool output kept: {before} bytes before, {after} bytes after, {rows} cells");
+    assert!(after * 50 < before, "{after} of {before}");
+
+    let said: Vec<_> = app
+        .history
+        .iter()
+        .filter_map(|cell| match cell {
+            HistoryCell::User { content } | HistoryCell::Assistant { content, .. } => {
+                Some(content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.len(), TURNS * 2 + 5_002);
+    for turn in 0..TURNS {
+        assert_eq!(
+            said[turn * 2],
+            format!("Prompt {turn} asks for exactly this")
+        );
+        assert_eq!(said[turn * 2 + 1], format!("Reply {turn} in full"));
+    }
+    let made_room = app.history.iter().filter(
+        |cell| matches!(cell, HistoryCell::Notice(notice) if notice.kind == NoticeKind::MadeRoom),
+    );
+    assert_eq!(made_room.count(), 1);
+
+    let render = |app: &mut App, width: u16, height: u16| {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        ChatWidget::new(app, area).render(area, &mut buf);
+        buffer_text(&buf, area)
+    };
+    assert!(render(&mut app, 80, 24).contains("Last reply"));
+    println!(
+        "retained transcript rows at 80x24: {}",
+        app.viewport.last_transcript_total
+    );
+    assert!(app.viewport.last_transcript_total > 5_000);
+    app.scroll_up(app.viewport.last_transcript_total);
+    let start = render(&mut app, 80, 24);
+    assert!(start.contains("Prompt 0 asks for exactly this"), "{start}");
+    assert!(start.contains("Reply 0 in full"), "{start}");
+    assert_eq!(app.viewport.last_transcript_top, 0);
+
+    let host = (1..5)
+        .find(|index| app.turn_work_at(*index).is_some())
+        .expect("the first turn folds its work");
+    assert!(app.toggle_tool_run_expansion_at(host));
+    let open = render(&mut app, 80, 24);
+    assert!(open.contains("Prompt 0 asks for exactly this"), "{open}");
+    assert!(open.contains("cargo build"), "{open}");
+    for (width, height) in [(52, 20), (120, 36), (40, 12), (80, 24)] {
+        let text = render(&mut app, width, height);
+        assert!(text.contains("Prompt 0 asks"), "{width}x{height}: {text}");
+    }
+    let tall = render(&mut app, 120, 60);
+    assert!(tall.contains("the signing key has expired"), "{tall}");
+    app.scroll_to_bottom();
+    assert!(render(&mut app, 80, 24).contains("Last reply"));
+}

@@ -1,0 +1,343 @@
+use super::*;
+use crate::tui::views::ActionHint;
+use crate::tui::views::setup_window::{SetupRow, SetupText, SetupWindow, Tone};
+use codewhale_engine::model_preference::{
+    ModelPreference, family_for, preference, resolve_preference,
+};
+use codewhale_runtime::config::ProviderIdentity;
+use codewhale_runtime::safe_label::sanitize_persisted_route_label as safe;
+
+#[derive(Default)]
+pub(super) struct Saved {
+    pub(super) startup: Option<(String, String)>,
+    pub(super) by_provider: BTreeMap<String, ModelPreference>,
+}
+
+impl Saved {
+    pub(super) fn load(
+        runtime: &Config,
+        rows: &[ModelPickerRow],
+        active: Option<&ProviderIdentity>,
+    ) -> Self {
+        let Some(path) = codewhale_runtime::config::home_config_path() else {
+            return Self::default();
+        };
+        let stored = codewhale_config::ConfigStore::load(Some(path))
+            .and_then(|store| codewhale_engine::route_preferences::saved_config(&store));
+        let config = match stored {
+            Ok(config) => config,
+            Err(error) => {
+                tracing::debug!(%error, "could not read the saved model picker startup route");
+                return Self::default();
+            }
+        };
+        let mut saved = Self::default();
+        let startup = config.active_provider_identity().ok();
+        for identity in rows
+            .iter()
+            .filter_map(|row| row.admitted_identity.as_ref())
+            .chain(active)
+            .chain(startup.as_ref())
+        {
+            if !saved.by_provider.contains_key(identity.key.as_str())
+                && runtime.verify_provider_identity(identity).is_ok()
+            {
+                saved
+                    .by_provider
+                    .insert(identity.key.to_string(), preference(&config, identity));
+            }
+        }
+        if let Some(identity) = startup
+            && let Some(choice) = saved.by_provider.get(identity.key.as_str())
+        {
+            let model = if config
+                .provider_config_for(&identity)
+                .is_some_and(|entry| entry.model_policy.is_some())
+            {
+                resolve_preference(runtime, &identity, choice).ok()
+            } else {
+                Some(config.default_model())
+            };
+            saved.startup = model.map(|id| (identity.key.to_string(), id));
+        }
+        saved
+    }
+
+    fn get(&self, identity: &ProviderIdentity) -> ModelPreference {
+        self.by_provider
+            .get(identity.key.as_str())
+            .cloned()
+            .unwrap_or(ModelPreference::Recommended)
+    }
+}
+
+pub(super) struct Dialog {
+    identity: ProviderIdentity,
+    current: String,
+    options: Vec<OptionRow>,
+    selected: usize,
+}
+
+struct OptionRow {
+    title: String,
+    choice: Option<ModelPreference>,
+    route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+    model: Option<String>,
+}
+
+fn label(locale: Locale, value: &ModelPreference) -> String {
+    match value {
+        ModelPreference::Recommended => {
+            tr(locale, MessageId::ModelPreferenceRecommended).into_owned()
+        }
+        ModelPreference::LatestFamily(family) => {
+            format!(
+                "{} · {}",
+                tr(locale, MessageId::ModelPreferenceLatest),
+                safe(family)
+            )
+        }
+        ModelPreference::Pinned(_) | ModelPreference::Legacy(_) => {
+            tr(locale, MessageId::ModelPreferenceSpecific).into_owned()
+        }
+    }
+}
+
+impl ModelPickerView {
+    fn preview(&self, identity: &ProviderIdentity, choice: ModelPreference) -> OptionRow {
+        let model = resolve_preference(&self.route_config, identity, &choice)
+            .ok()
+            .filter(|id| !matches!(&choice, ModelPreference::Pinned(model) if model != id));
+        OptionRow {
+            route_selection: model.as_ref().and_then(|id| {
+                self.model_rows
+                    .iter()
+                    .find(|row| row.admitted_identity.as_ref() == Some(identity) && &row.id == id)
+                    .and_then(|row| row.route_selection.clone())
+            }),
+            title: label(self.locale, &choice),
+            choice: Some(choice),
+            model,
+        }
+    }
+
+    pub(super) fn open_preference(&mut self) -> ViewAction {
+        let Some(identity) = self.resolved_admitted_identity() else {
+            return self.explain_unselectable_selection();
+        };
+        self.preference_choices(identity, self.resolved_model());
+        ViewAction::Redraw
+    }
+
+    fn preference_choices(&mut self, identity: ProviderIdentity, highlighted: String) {
+        let saved = self.saved_preferences.get(&identity);
+        let recommended = self.preview(&identity, ModelPreference::Recommended);
+        let model = if highlighted == "auto" && !self.route_config.literal_auto_for(&identity) {
+            recommended.model.clone().unwrap_or_default()
+        } else {
+            highlighted
+        };
+        let family = family_for(&model);
+        let options = vec![
+            recommended,
+            self.preview(&identity, ModelPreference::LatestFamily(family)),
+            self.preview(&identity, ModelPreference::Pinned(model)),
+        ];
+        let selected = match &saved {
+            ModelPreference::Pinned(_) | ModelPreference::Legacy(_) => 2,
+            ModelPreference::LatestFamily(_) => 1,
+            ModelPreference::Recommended => 0,
+        };
+        let now = resolve_preference(&self.route_config, &identity, &saved)
+            .map(|id| safe(&id))
+            .unwrap_or_else(|_| {
+                tr(self.locale, MessageId::ModelPreferenceUnavailable).into_owned()
+            });
+        let current = format!("{} → {now}", label(self.locale, &saved));
+        self.preference_dialog = Some(Dialog {
+            identity,
+            current,
+            options,
+            selected,
+        });
+        self.hits.get_mut().forget_actions();
+    }
+
+    pub(crate) fn offer_migration(&mut self) -> bool {
+        if self.preference_dialog.is_some()
+            || self.purpose != ModelPickerPurpose::Session
+            || self.assignment_context.is_some()
+            || self.initial_external_agent_id.is_some()
+            || self.editing_default
+            || self.in_page()
+            || self.nothing_chosen
+            || self.searching()
+            || self.keys_selected.is_some()
+            || self.focus != Pane::Model
+        {
+            return false;
+        }
+        let Some(identity) = self.initial_identity.clone() else {
+            return false;
+        };
+        let ModelPreference::Legacy(old) = self.saved_preferences.get(&identity) else {
+            return false;
+        };
+        let Some(row) = self
+            .model_rows
+            .iter()
+            .find(|row| row.admitted_identity.as_ref() == Some(&identity) && row.id == old)
+        else {
+            return false;
+        };
+        if !row.selectable
+            || self
+                .route_config
+                .verify_provider_identity(&identity)
+                .is_err()
+        {
+            return false;
+        }
+        let Some(missing) = row.not_listed.as_ref() else {
+            self.preference_choices(identity, old);
+            return true;
+        };
+        let mut next = self.preview(&identity, ModelPreference::Recommended);
+        let Some(model) = next.model.as_deref().filter(|id| *id != old.as_str()) else {
+            return false;
+        };
+        let current = tr(self.locale, MessageId::ModelPreferenceMigration)
+            .replace("{provider}", &safe(&missing.provider))
+            .replace("{old}", &safe(&old))
+            .replace("{model}", &safe(model));
+        next.title = tr(self.locale, MessageId::ModelPreferenceUseRecommended).into_owned();
+        self.preference_dialog = Some(Dialog {
+            identity,
+            current,
+            selected: 0,
+            options: vec![
+                next,
+                OptionRow {
+                    title: tr(self.locale, MessageId::ModelPreferenceChooseAnother).into_owned(),
+                    choice: None,
+                    route_selection: None,
+                    model: None,
+                },
+            ],
+        });
+        self.hits.get_mut().forget_actions();
+        true
+    }
+
+    pub(super) fn preference_window(&self, area: Rect) -> Option<(SetupWindow, Vec<KeyEvent>)> {
+        let dialog = self.preference_dialog.as_ref()?;
+        let words = |id| tr(self.locale, id);
+        let mut window = SetupWindow::browse(words(MessageId::ModelPickerKeysStartup))
+            .aside(safe(dialog.identity.key.as_str()))
+            .with_max_width(102);
+        window.text(SetupText::new(Tone::Normal, dialog.current.as_str()).between(1, 5));
+        window.space();
+        window.list(
+            dialog
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let row = SetupRow::choice(index, &option.title, index == dialog.selected)
+                        .hovered(self.hovered_key == Some(index));
+                    if let Some(model) = &option.model {
+                        row.status(Tone::Accent, safe(model))
+                    } else if option.choice.is_some() {
+                        row.status(Tone::Warning, words(MessageId::ModelPreferenceUnavailable))
+                    } else {
+                        row
+                    }
+                })
+                .collect(),
+        );
+        if let Some((notice, _)) = &self.notice {
+            window.text(SetupText::new(Tone::Warning, notice.as_str()).between(1, 3));
+        } else if area.width < 72
+            && let Some(model) = &dialog.options[dialog.selected].model
+        {
+            window.text(SetupText::new(Tone::Accent, format!("→ {}", safe(model))).between(1, 2));
+        }
+        if area.height >= 16 && dialog.options.len() == 3 {
+            let hint = match dialog.options[dialog.selected].choice.as_ref()? {
+                ModelPreference::Recommended => MessageId::ModelPreferenceRecommendedHint,
+                ModelPreference::LatestFamily(_) => MessageId::ModelPreferenceLatestHint,
+                ModelPreference::Pinned(_) | ModelPreference::Legacy(_) => {
+                    MessageId::ModelPreferenceSpecificHint
+                }
+            };
+            window.text(SetupText::new(Tone::Muted, words(hint)).between(1, 3));
+        }
+        window.actions(vec![
+            ActionHint::new("Enter", words(MessageId::ProviderExternalActionChoose)),
+            ActionHint::new("↑↓", words(MessageId::PickerActionMove)),
+            ActionHint::new("Esc", words(MessageId::SetupActionBack)),
+        ]);
+        Some((
+            window,
+            [KeyCode::Enter, KeyCode::Down, KeyCode::Esc]
+                .map(KeyEvent::from)
+                .to_vec(),
+        ))
+    }
+
+    pub(super) fn preference_key(&mut self, key: KeyEvent) -> ViewAction {
+        let Some(dialog) = self.preference_dialog.as_mut() else {
+            return ViewAction::None;
+        };
+        match key.code {
+            KeyCode::Esc => self.preference_dialog = None,
+            KeyCode::Enter => return self.choose_preference(),
+            KeyCode::Up | KeyCode::BackTab => {
+                dialog.selected =
+                    (dialog.selected + dialog.options.len() - 1) % dialog.options.len()
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                dialog.selected = (dialog.selected + 1) % dialog.options.len()
+            }
+            _ => return ViewAction::None,
+        }
+        ViewAction::Redraw
+    }
+
+    pub(super) fn preference_click(&mut self, index: usize) -> ViewAction {
+        if let Some(dialog) = self.preference_dialog.as_mut()
+            && index < dialog.options.len()
+        {
+            dialog.selected = index;
+            return self.choose_preference();
+        }
+        ViewAction::None
+    }
+
+    fn choose_preference(&mut self) -> ViewAction {
+        let Some(dialog) = self.preference_dialog.as_ref() else {
+            return ViewAction::None;
+        };
+        let identity = dialog.identity.clone();
+        let option = &dialog.options[dialog.selected];
+        let Some(choice) = option.choice.clone() else {
+            self.preference_dialog = None;
+            self.editing_default = true;
+            self.browse_provider(&identity, None);
+            return ViewAction::Redraw;
+        };
+        let Some(resolved) = option.model.clone() else {
+            self.set_notice(
+                tr(self.locale, MessageId::ModelPreferenceUnavailable).into_owned(),
+                StatusToastLevel::Warning,
+            );
+            return ViewAction::Redraw;
+        };
+        ViewAction::EmitAndClose(ViewEvent::ModelPreferenceSelected {
+            identity,
+            choice,
+            resolved,
+            route_selection: option.route_selection.clone(),
+        })
+    }
+}

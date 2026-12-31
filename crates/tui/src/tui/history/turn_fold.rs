@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 use codewhale_engine::core::authority::ToolCategory;
@@ -9,6 +10,8 @@ use codewhale_localization::{Locale, MessageId, tr};
 use super::agent_activity::{agent_never_started, is_agent_inspection};
 use super::{ExecSource, HistoryCell, SubAgentCell, ToolCell, ToolStatus, TranscriptFold};
 use crate::tui::underwater::exec_is_verification;
+
+const MAX_KNOWN_CALLS: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnFold {
@@ -64,7 +67,7 @@ pub struct TurnFoldInput<'a> {
 }
 
 impl TurnFoldInput<'_> {
-    fn subject_at(&self, index: usize) -> Option<String> {
+    fn subject_at(&self, index: usize) -> Option<Subject> {
         let cell = self
             .history
             .get(index)
@@ -72,6 +75,22 @@ impl TurnFoldInput<'_> {
         match cell? {
             HistoryCell::Tool(tool) => subject(tool),
             _ => None,
+        }
+    }
+
+    fn failures_at(&self, index: usize) -> usize {
+        let cell = self
+            .history
+            .get(index)
+            .or_else(|| self.active_entries.get(index - self.history.len()));
+        match cell {
+            Some(HistoryCell::Tool(ToolCell::Exploring(cell))) => cell
+                .entries
+                .iter()
+                .filter(|entry| entry.status == ToolStatus::Failed)
+                .count()
+                .max(1),
+            _ => 1,
         }
     }
 }
@@ -298,16 +317,21 @@ fn close_turn(turn: OpenTurn, input: TurnFoldInput<'_>, projection: &mut TurnFol
         deleted: (!turn.repeated_file).then_some(turn.deleted),
         duration: input.durations.get(&turn.key).copied(),
     };
-    let went_well = |part: &Part| {
-        matches!(
-            part,
-            Part::Step {
-                outcome: Outcome::Done,
-                ..
-            }
-        )
+    let put_right = |at: usize, index: usize| {
+        input.subject_at(index).is_some_and(|failed| {
+            turn.parts[at + 1..].iter().any(|(later, part)| {
+                matches!(
+                    part,
+                    Part::Step {
+                        outcome: Outcome::Done,
+                        ..
+                    }
+                ) && input
+                    .subject_at(*later)
+                    .is_some_and(|later| later.settles(&failed))
+            })
+        })
     };
-    let last_success = turn.parts.iter().rposition(|(_, part)| went_well(part));
     for (at, (index, part)) in turn.parts.iter().enumerate() {
         match part {
             Part::Aside => {}
@@ -317,26 +341,17 @@ fn close_turn(turn: OpenTurn, input: TurnFoldInput<'_>, projection: &mut TurnFol
             }
             Part::Agent { count, .. } => fold.agents += count,
             Part::Step { count, outcome } => {
-                let unsettled = match outcome {
-                    Outcome::Running => true,
-                    Outcome::Failed => last_success.is_none_or(|last| at > last),
-                    Outcome::Done | Outcome::Stopped => false,
-                };
-                if unsettled && !turn.running {
-                    projection.steps.push(*index);
-                    continue;
+                if !turn.running {
+                    let failed = *outcome == Outcome::Failed && !put_right(at, *index);
+                    if failed {
+                        fold.failed += input.failures_at(*index);
+                    }
+                    if failed || *outcome == Outcome::Running {
+                        projection.steps.push(*index);
+                        continue;
+                    }
                 }
                 fold.steps += count;
-                let made_good = || {
-                    let failed = input.subject_at(*index);
-                    turn.parts[at + 1..].iter().any(|(later, part)| {
-                        went_well(part)
-                            && settles(input.subject_at(*later).as_deref(), failed.as_deref())
-                    })
-                };
-                if *outcome == Outcome::Failed && !turn.running && !made_good() {
-                    fold.failed += 1;
-                }
             }
         }
         fold.members.push(*index);
@@ -369,7 +384,7 @@ fn draws_nothing(tool: &ToolCell) -> bool {
 
 fn leaves_the_computer(tool: &ToolCell) -> bool {
     thread_local! {
-        static KNOWN: RefCell<HashMap<String, bool>> = RefCell::default();
+        static KNOWN: RefCell<HashMap<(bool, usize, u64), bool>> = RefCell::default();
     }
     let (call, name, params, category) = match tool {
         ToolCell::Exec(cell) => (&cell.command, "bash", true, ToolCategory::Shell),
@@ -381,8 +396,13 @@ fn leaves_the_computer(tool: &ToolCell) -> bool {
         ),
         _ => return false,
     };
+    let key = (params, call.len(), {
+        let mut hasher = DefaultHasher::new();
+        call.hash(&mut hasher);
+        hasher.finish()
+    });
     KNOWN.with_borrow_mut(|known| {
-        if let Some(found) = known.get(call) {
+        if let Some(found) = known.get(&key) {
             return *found;
         }
         let params = if params {
@@ -395,7 +415,10 @@ fn leaves_the_computer(tool: &ToolCell) -> bool {
                 ToolActionKind::from_tool_call(name, &params, category, None),
                 ToolActionKind::Publish | ToolActionKind::Destructive
             );
-        known.insert(call.clone(), found);
+        if known.len() >= MAX_KNOWN_CALLS {
+            known.clear();
+        }
+        known.insert(key, found);
         found
     })
 }
@@ -437,31 +460,60 @@ fn sends(command: &str) -> bool {
     })
 }
 
-fn subject(tool: &ToolCell) -> Option<String> {
+#[derive(Debug, PartialEq, Eq)]
+enum Subject {
+    File(String),
+    Check(String),
+    Call(String),
+}
+
+impl Subject {
+    fn settles(&self, failed: &Self) -> bool {
+        match (self, failed) {
+            (Self::Check(later), Self::Check(failed)) => failed
+                .strip_prefix(later.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
+            _ => self == failed,
+        }
+    }
+}
+
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn subject(tool: &ToolCell) -> Option<Subject> {
     match tool {
-        ToolCell::PatchSummary(patch) => (!patch.path.is_empty()).then(|| patch.path.clone()),
+        ToolCell::PatchSummary(patch) => {
+            (!patch.path.is_empty()).then(|| Subject::File(patch.path.clone()))
+        }
         ToolCell::Exec(cell) => {
             let check = cell
                 .command
                 .split("&&")
                 .map(str::trim)
-                .find(|run| exec_is_verification(run))?;
-            let run = check.split(['|', '>', ';', '\n']).next()?;
-            let run = run.split(" -- ").next()?;
-            let words = run.split_whitespace().filter(|word| *word != "2");
-            Some(words.collect::<Vec<_>>().join(" "))
+                .find(|run| exec_is_verification(run))
+                .and_then(|check| check.split(['|', '>', ';', '\n']).next())
+                .and_then(|run| run.split(" -- ").next());
+            Some(match check {
+                Some(run) => Subject::Check(
+                    run.split_whitespace()
+                        .filter(|word| *word != "2")
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                None => Subject::Call(words(&cell.command)),
+            })
+        }
+        ToolCell::Generic(cell) => {
+            let input = words(cell.input_summary.as_deref()?);
+            (!input.is_empty()).then(|| Subject::Call(format!("{}\0{input}", cell.name)))
+        }
+        ToolCell::WebSearch(cell) => {
+            let query = words(&cell.query);
+            (!query.is_empty()).then(|| Subject::Call(format!("web_search\0{query}")))
         }
         _ => None,
-    }
-}
-
-fn settles(later: Option<&str>, failed: Option<&str>) -> bool {
-    match (later, failed) {
-        (_, None) => true,
-        (None, Some(_)) => false,
-        (Some(later), Some(failed)) => failed
-            .strip_prefix(later)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
     }
 }
 
@@ -622,6 +674,69 @@ mod tests {
             turn_fold_changes(&fold, Locale::En, true).as_deref(),
             Some("2 files changed +10 -3")
         );
+    }
+
+    fn step(name: &str, input: &str, status: ToolStatus) -> HistoryCell {
+        HistoryCell::Tool(ToolCell::Generic(crate::tui::history::GenericToolCell {
+            name: name.to_string(),
+            status,
+            input_summary: Some(input.to_string()),
+            output: Some("output".to_string()),
+            prompts: None,
+            spillover_path: None,
+            output_summary: None,
+            is_diff: false,
+        }))
+    }
+
+    fn turn_of(cells: Vec<HistoryCell>) -> TurnFoldProjection {
+        let mut history = vec![HistoryCell::User {
+            content: "go".to_string(),
+        }];
+        history.extend(cells);
+        folds(&history)
+    }
+
+    #[test]
+    fn a_failure_folds_only_when_the_same_call_or_file_later_succeeds() {
+        let failed = || step("read_file", "path: a.rs", ToolStatus::Failed);
+        for (later, settled) in [
+            (step("read_file", "path:  a.rs", ToolStatus::Success), true),
+            (step("read_file", "path: b.rs", ToolStatus::Success), false),
+            (step("grep_files", "path: a.rs", ToolStatus::Success), false),
+            (step("read_file", "path: a.rs", ToolStatus::Failed), false),
+        ] {
+            let projection = turn_of(vec![
+                failed(),
+                step("list_dir", "path: src", ToolStatus::Success),
+                later,
+            ]);
+            assert_eq!(!projection.steps.contains(&1), settled);
+            assert_eq!(projection.turns[0].contains(1), settled);
+            assert_eq!(projection.turns[0].failed == 0, settled);
+        }
+
+        let mut broken = patch_cell("src/a.rs", 0, 0);
+        if let HistoryCell::Tool(ToolCell::PatchSummary(patch)) = &mut broken {
+            patch.status = ToolStatus::Failed;
+            patch.receipt = None;
+        }
+        let same = turn_of(vec![broken.clone(), patch_cell("src/a.rs", 1, 1)]);
+        assert!(same.steps.is_empty());
+        assert_eq!(same.turns[0].failed, 0);
+        let other = turn_of(vec![broken, patch_cell("src/b.rs", 1, 1)]);
+        assert_eq!(other.steps, [1]);
+        assert_eq!(other.turns[0].failed, 1);
+    }
+
+    #[test]
+    fn a_success_before_the_failure_does_not_settle_it() {
+        let projection = turn_of(vec![
+            step("read_file", "path: a.rs", ToolStatus::Success),
+            step("read_file", "path: a.rs", ToolStatus::Failed),
+        ]);
+        assert_eq!(projection.steps, [2]);
+        assert_eq!(projection.turns[0].failed, 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::{
-    KeyCode, KeyEvent, Locale, MessageId, Mission, ModalView, Path, PathBuf, ViewAction, label,
-    oneshot, tr,
+    Buffer, KeyCode, KeyEvent, Locale, MessageId, Mission, ModalView, MouseButton, MouseEvent,
+    MouseEventKind, Path, PathBuf, Rect, RefCell, ViewAction, label, oneshot, tr,
 };
 use crate::tui::pager::PagerView;
 use codewhale_engine::runtime_threads::{RuntimeThreadStore, manager::RuntimeThreadManagerConfig};
@@ -103,6 +103,7 @@ pub(super) struct History {
     newer: Vec<u64>,
     pending: Option<(Navigation, oneshot::Receiver<anyhow::Result<Page>>)>,
     failed: bool,
+    arrows: RefCell<Vec<(Rect, KeyCode)>>,
     pub(super) pager: PagerView,
 }
 
@@ -119,6 +120,7 @@ impl History {
             newer: Vec::new(),
             pending: None,
             failed: false,
+            arrows: RefCell::default(),
             pager,
         };
         view.load(Navigation::Latest, None);
@@ -155,6 +157,42 @@ impl History {
             }
         }
         self.pager.handle_key(key)
+    }
+
+    pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+            let key = self
+                .arrows
+                .borrow()
+                .iter()
+                .find_map(|(rect, key)| rect.contains(at).then_some(*key));
+            if let Some(key) = key {
+                return self.handle_key(KeyEvent::from(key));
+            }
+        }
+        if self.pending.is_some() {
+            return ViewAction::None;
+        }
+        self.pager.handle_mouse(mouse)
+    }
+
+    pub(super) fn render(&self, area: Rect, buf: &mut Buffer) {
+        self.pager.render(area, buf);
+        let mut arrows = self.arrows.borrow_mut();
+        arrows.clear();
+        let top = Rect { height: 1, ..area }.intersection(buf.area);
+        for at in top.positions() {
+            let key = match buf[at].symbol() {
+                "←" if self.page.older.is_some() => KeyCode::Left,
+                "→" if !self.newer.is_empty() => KeyCode::Right,
+                _ => continue,
+            };
+            if arrows.iter().all(|(_, known)| *known != key) {
+                let x = at.x.saturating_sub(1);
+                arrows.push((Rect::new(x, at.y, 3, 1), key));
+            }
+        }
     }
 
     pub(super) fn tick(&mut self) -> ViewAction {
@@ -209,7 +247,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Buffer, FleetBoardTab, FleetMissionsView, FleetRunStatus, Rect};
+    use super::super::{FleetBoardTab, FleetMissionsView, FleetRunStatus};
     use super::*;
     use codewhale_protocol::agent_mail::{
         AGENT_MAIL_SCHEMA_VERSION, AgentMailAddress, AgentMailDeliveryMode, AgentMailEnvelope,
@@ -384,6 +422,22 @@ mod tests {
         view.render(area, &mut buf);
         let screen: String = buf.content.iter().map(|cell| cell.symbol()).collect();
         assert!(screen.contains("Message 1"), "{screen}");
+        let arrow = history(&view).arrows.borrow()[0];
+        assert_eq!(arrow.1, KeyCode::Right);
+        view.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: arrow.0.x + 1,
+            row: arrow.0.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(matches!(
+            history(&view).pending,
+            Some((Navigation::Newer, _))
+        ));
+        finish(&mut view, Ok(page(55)));
+        view.handle_key(key(KeyCode::Left));
+        finish(&mut view, Ok(page(5)));
+        assert_eq!(history(&view).newer, [106, 56]);
         view.handle_key(key(KeyCode::Left));
         assert!(history(&view).pending.is_none());
         view.handle_key(key(KeyCode::Right));

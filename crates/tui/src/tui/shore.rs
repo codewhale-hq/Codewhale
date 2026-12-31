@@ -26,6 +26,7 @@ use super::widgets::tool_card::{ToolFamily, tool_family_for_name, tool_header_su
 
 const FINISHED: Duration = Duration::from_millis(2_600);
 const OPENS: Duration = Duration::from_millis(240);
+const RESTING_FRAME: Duration = Duration::from_millis(125);
 const MAX_WATER_READINGS: usize = 1_024;
 
 #[derive(Debug, Default)]
@@ -37,6 +38,9 @@ pub(crate) struct ShoreView {
     work: Option<WorkKind>,
     size: Size,
     hidden: bool,
+    pub(crate) away: bool,
+    pub(crate) quiet: bool,
+    skipped: Duration,
     born: Option<Instant>,
     working: Option<String>,
     waits_since: Option<Instant>,
@@ -50,7 +54,14 @@ pub(crate) struct ShoreView {
     clock: Duration,
     motion: MotionMode,
     reading_session: Option<String>,
-    readings: Vec<(usize, f32)>,
+    readings: Vec<Reading>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    cell: usize,
+    at: chrono::DateTime<chrono::Utc>,
+    depth: f32,
 }
 
 impl ShoreView {
@@ -78,7 +89,25 @@ impl ShoreView {
     }
 
     pub(crate) fn moves(&self) -> bool {
-        self.water.next_frame().is_some() && self.view.is_some()
+        let Some(view) = self.view else {
+            return false;
+        };
+        if self.water.next_frame().is_none() {
+            return false;
+        }
+        if self.rests() {
+            !self.quiet && self.rows() > 0
+        } else {
+            self.rows() > 0 || view.area.height >= 10
+        }
+    }
+
+    fn rests(&self) -> bool {
+        self.work.is_none()
+            && self
+                .water
+                .next_frame()
+                .is_none_or(|frame| frame >= RESTING_FRAME)
     }
 
     pub(crate) fn interval(&self) -> u64 {
@@ -103,7 +132,11 @@ impl ShoreView {
     }
 
     fn update(&mut self, app: &App, size: Size, hidden: bool) {
-        let now = self.born.get_or_insert_with(Instant::now).elapsed();
+        let alive = self.born.get_or_insert_with(Instant::now).elapsed();
+        if self.quiet && self.rests() {
+            self.skipped = alive.saturating_sub(self.clock);
+        }
+        let now = alive.saturating_sub(self.skipped);
         let motion = MotionMode::from_settings(app.low_motion, app.fancy_animations);
         let phase = ShellPhase::from_app(app);
         self.size = size;
@@ -176,13 +209,22 @@ impl ShoreView {
         };
         let context =
             super::ui::context_usage_snapshot(app).map(|(_, _, percent)| (percent / 100.0) as f32);
-        if self.reading_session != app.current_session_id || app.virtual_cell_count() == 0 {
+        let another =
+            self.reading_session.is_some() && self.reading_session != app.current_session_id;
+        if another || app.virtual_cell_count() == 0 {
             self.readings.clear();
-            self.reading_session.clone_from(&app.current_session_id);
         }
+        self.reading_session.clone_from(&app.current_session_id);
         // The transcript maps rendered rows to zero-based virtual cells.
         if let (Some(cell), Some(context)) = (app.virtual_cell_count().checked_sub(1), context) {
-            self.remember_context(cell, context);
+            self.remember_context(
+                cell,
+                context,
+                app.api_message_stamps
+                    .last()
+                    .copied()
+                    .unwrap_or_else(chrono::Utc::now),
+            );
         }
         let facts = PierFacts {
             open,
@@ -205,32 +247,26 @@ impl ShoreView {
         self.words = words.map(|line| line.clock(now, motion));
     }
 
-    fn remember_context(&mut self, at: usize, context: f32) {
-        if self.readings.last().is_some_and(|(index, _)| *index > at) {
-            self.readings
-                .truncate(self.readings.partition_point(|(index, _)| *index <= at));
+    fn remember_context(&mut self, cell: usize, depth: f32, at: chrono::DateTime<chrono::Utc>) {
+        self.readings
+            .truncate(self.readings.partition_point(|known| known.cell <= cell));
+        if let Some(last) = self.readings.last_mut() {
+            if (last.depth - depth).abs() < 0.004 {
+                return;
+            }
+            if last.cell == cell {
+                *last = Reading { cell, at, depth };
+                return;
+            }
         }
-        if let Some((index, value)) = self.readings.last_mut()
-            && *index == at
-        {
-            *value = context;
-            return;
-        }
-        if self
-            .readings
-            .last()
-            .is_some_and(|(_, value)| (value - context).abs() < 0.004)
-        {
-            return;
-        }
-        self.readings.push((at, context));
+        self.readings.push(Reading { cell, at, depth });
         if self.readings.len() > MAX_WATER_READINGS {
             self.readings.remove(0);
         }
     }
 }
 
-fn water_reading(app: &App, readings: &[(usize, f32)]) -> Option<f32> {
+fn water_reading(app: &App, readings: &[Reading]) -> Option<f32> {
     if app.viewport.transcript_scroll.is_at_tail() || app.launch.visible {
         return None;
     }
@@ -252,8 +288,8 @@ fn water_reading(app: &App, readings: &[(usize, f32)]) -> Option<f32> {
         return Some(0.0);
     };
     let cell = app.original_cell_index_for_rendered(rendered);
-    let end = readings.partition_point(|(index, _)| *index <= cell);
-    Some(readings[..end].last().map_or(0.0, |&(_, value)| value))
+    let end = readings.partition_point(|reading| reading.cell <= cell);
+    Some(readings[..end].last().map_or(0.0, |reading| reading.depth))
 }
 
 /// Feed the water the context depth of the row now at the top of scrollback.
@@ -635,5 +671,6 @@ fn buf_ground(buf: &Buffer, at: (u16, u16)) -> Option<Color> {
     buf.cell(at).map(|cell| cell.bg)
 }
 
+pub(crate) mod depths;
 #[cfg(test)]
 mod tests;
