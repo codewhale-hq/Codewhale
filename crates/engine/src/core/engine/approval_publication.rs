@@ -316,3 +316,32 @@ impl Drop for ApprovalPublicationBinding {
         ));
     }
 }
+
+impl super::Engine {
+    pub(super) async fn request_tool_approval(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
+        event: crate::core::events::Event,
+    ) -> Result<super::approval::ApprovalResult, crate::tools::spec::ToolError> {
+        self.request_tool_approval_until(tool_id, tool_name, event, None)
+            .await
+    }
+
+    /// [`Self::request_tool_approval`] that stops waiting when `withdraw`
+    /// fires, for an approval whose asker went away (an extension's host
+    /// cancelled the call, its owner was revoked, the host exited, the
+    /// invocation ended). The wait ends with a `Cancelled` outcome in the
+    /// approval log and a cancelled error; the call is never decided for the
+    /// person, and an answer that arrives afterwards finds no waiter.
+    pub(super) async fn request_tool_approval_until(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
+        event: crate::core::events::Event,
+        withdraw: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<super::approval::ApprovalResult, crate::tools::spec::ToolError> {
+        self.request_bound_approval(tool_id, tool_name, event, withdraw, None)
+            .await
+    }
+}
