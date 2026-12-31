@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "63f009b1c1b4062d7db264ac017e9497b843131d1f294de9624da09c6510b206"
+    "sha256": "3096ea40f0f67242a387b6ac7cf640400ebbc9a3d7bf93336492a9332ebdccf5"
   },
   "features": [
     {
@@ -689,7 +689,7 @@
     {
       "id": "thread-scheduled-turns",
       "name": "Reminders into the same thread",
-      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations report runs blocking them, and /automation settle releases one whose runtime is gone.",
+      "summary": "Schedule a message with send_later or /v1/triggers. Use /automation settle if a blocking run lost its runtime.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
