@@ -356,6 +356,8 @@ fn measure_prepared_mcp_tools(
 /// Bounded evidence from a prepared model-client request.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolInspectionSnapshot {
+    #[serde(skip)]
+    pub prepared_input: Option<PreparedInputEstimate>,
     pub schema_version: u32,
     pub capture_source: &'static str,
     pub delivery_status: &'static str,
@@ -396,7 +398,28 @@ pub struct ToolInspectionSnapshot {
     pub tools: Vec<ToolProjection>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct PreparedInputEstimate {
+    pub prepared_at: chrono::DateTime<chrono::Utc>,
+    pub tokens: codewhale_core::token_estimate::RequestTokenEstimate,
+    pub tool_schema_json_bytes: Option<usize>,
+    pub step: u32,
+}
+
 impl ToolInspectionSnapshot {
+    pub(crate) fn with_input_estimate(
+        mut self,
+        tokens: codewhale_core::token_estimate::RequestTokenEstimate,
+    ) -> Self {
+        self.prepared_input = Some(PreparedInputEstimate {
+            prepared_at: chrono::Utc::now(),
+            tokens,
+            tool_schema_json_bytes: self.payload_json_bytes,
+            step: self.step,
+        });
+        self
+    }
+
     /// Wire facts only. Provenance, attribution, capabilities, approval, and
     /// provider identity stay explicitly unknown.
     #[must_use]
@@ -474,6 +497,7 @@ impl ToolInspectionSnapshot {
 
         Self {
             schema_version: 1,
+            prepared_input: None,
             capture_source: "prepared model-client request",
             delivery_status: "unknown (capture does not prove provider delivery)",
             turn_id: bounded_chars(turn_id, MAX_AUXILIARY_CHARS),

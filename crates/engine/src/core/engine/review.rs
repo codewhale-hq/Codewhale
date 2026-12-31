@@ -292,8 +292,12 @@ impl Engine {
         }];
         let system =
             SystemPrompt::Text(crate::tools::review_core::review_system_prompt().to_string());
-        let input_tokens =
-            crate::compaction::estimate_request_input_tokens(&messages, Some(&system), None);
+        let components = codewhale_core::token_estimate::estimate_request_components(
+            &messages,
+            Some(&system),
+            None,
+        );
+        let input_tokens = components.total();
         let cap = crate::route_budget::request_output_cap_for_input(
             self.api_provider,
             &self.session.model,
@@ -338,7 +342,8 @@ impl Engine {
         let snapshot =
             crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request_with_surface(
                 &turn.id, turn.step, None, None,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(snapshot.clone());
         self.send_event(Event::ToolRequestSnapshot { snapshot })
             .await

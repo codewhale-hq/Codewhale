@@ -3551,6 +3551,9 @@ pub(crate) async fn run_event_loop(
                         });
                     }
                     EngineEvent::ToolRequestSnapshot { snapshot } => {
+                        if let Some(receipt) = snapshot.prepared_input {
+                            app.session.latest_prepared_request = Some(receipt);
+                        }
                         app.session.last_tool_request_snapshot = Some(snapshot);
                     }
                     // Runtime-API hosts record restore-point receipts on their

@@ -157,9 +157,24 @@ source counts once, as the revision the per-model rows select; a session named
 by two tasks stays with the first task visited. Tasks without a linked session,
 or whose session adds no countable usage, stay out of the sums and surface as
 inspection gaps. A currency without an authoritative price for every source
-prints `unknown`. Latest prepared-request components and compaction economics
-not captured by the audit remain unavailable. The report does not infer
-provider invoices or prove complete historical coverage.
+prints `unknown`. The report does not infer provider invoices or prove complete
+historical coverage.
+
+The latest captured request shows estimated input tokens for the system prompt,
+tool schemas, message history, tool results, readable reasoning and framing.
+The terminal saves only the latest numeric breakdown. Runtime records estimates
+with the prepared tool snapshot. Older snapshots may have only the tool JSON
+byte count. These estimates describe the prepared request before the provider
+transforms it. They do not establish delivery or billed usage.
+
+For saved transcripts, an exact retry starts after a recorded failure in the
+same user turn and repeats the tool name and serialized arguments. The next
+such attempt counts as a recovery on explicit success or a repeat on identical
+retained error text. Changed errors, missing results and conflicting outcomes
+stay out of the rate. JSON reports recoveries divided by judged retries as a
+fraction, or `null` without evidence. The most frequent exact failure count
+groups identical tool names, arguments and error text across the selected
+sessions. Neither the arguments nor the errors appear in these statistics.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money, model subtotals and compaction

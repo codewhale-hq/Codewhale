@@ -19852,6 +19852,7 @@ source_usage_records: Default::default(),
                         // originating task's durable event stream. It describes
                         // prepared tools, never proves provider delivery, and
                         // does not add conversation input or transcript noise.
+                        let prepared_input = snapshot.prepared_input;
                         let snapshot = codewhale_config::persistence::redact_json_secrets(
                             &serde_json::to_value(snapshot)?,
                         );
@@ -19860,7 +19861,7 @@ source_usage_records: Default::default(),
                             Some(&turn_id),
                             None,
                             "model.tools.snapshot",
-                            json!({ "snapshot": snapshot, "projection_redacted": true }),
+                            json!({ "snapshot": snapshot, "projection_redacted": true, "prepared_input": prepared_input }),
                         )
                         .await?;
                     }

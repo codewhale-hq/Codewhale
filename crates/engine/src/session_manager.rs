@@ -1492,6 +1492,8 @@ pub struct SessionCostSnapshot {
     pub pinned_late_usage_fingerprints: std::collections::HashSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounted_usage_sources: BTreeMap<String, crate::cost_status::UsageSourceContribution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_prepared_request: Option<crate::tool_inspection::PreparedInputEstimate>,
     /// Written by builds that track coverage, so a reader can tell "this session
     /// genuinely had zero money-metered turns" apart from "this session predates
     /// coverage tracking". Absent on legacy rows.

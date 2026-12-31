@@ -1472,6 +1472,16 @@
         // Full round-trip of every coverage field.
         let full = SessionCostSnapshot {
             accounted_usage_sources: BTreeMap::new(),
+            latest_prepared_request: Some(crate::tool_inspection::PreparedInputEstimate {
+                prepared_at: chrono::Utc::now(),
+                step: 2,
+                tokens: codewhale_core::token_estimate::estimate_request_components(
+                    &[] as &[codewhale_models::Message],
+                    None,
+                    None,
+                ),
+                tool_schema_json_bytes: None,
+            }),
             session_cost_usd: 2.5,
             session_cost_cny: 3.0,
             subagent_cost_usd: 0.5,
@@ -1498,6 +1508,7 @@
         };
         let json = serde_json::to_string(&full).expect("serialize");
         let back: SessionCostSnapshot = serde_json::from_str(&json).expect("round-trip");
+        assert_eq!(back.latest_prepared_request, full.latest_prepared_request);
         assert_eq!(back.priced_turns, 7);
         assert_eq!(back.unpriced_turns, 2);
         assert_eq!(back.cny_priced_turns, 1);
