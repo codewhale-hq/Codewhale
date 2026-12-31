@@ -867,10 +867,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `js-yaml` 4.3.2
+### `js-yaml` 4.3.3
 
 ```text
-MIT License)
+(The MIT License)
 
 Copyright (C) 2011-2015 by Vitaly Puzrin
 
