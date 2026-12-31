@@ -313,7 +313,7 @@ fn the_vendored_bar_water_whale_and_table_stay_inside_any_room() {
                     for hit in bar.hitboxes(area, &theme) {
                         assert_eq!(hit.area.intersection(area), hit.area, "{place:?} {area:?}");
                     }
-                    bar.tooltip(area, &theme);
+                    let _ = bar.tooltip(area, &theme);
                 }
             }
             let mut buf = Buffer::empty(screen);
@@ -322,7 +322,7 @@ fn the_vendored_bar_water_whale_and_table_stay_inside_any_room() {
             for hit in table.hitboxes(area, &state) {
                 assert_eq!(hit.area.intersection(area), hit.area, "{area:?}");
             }
-            table.target_at(area, Position::new(2, 1), &state);
+            let _ = table.target_at(area, Position::new(2, 1), &state);
             for pose in [WhalePose::rest(), WhalePose::swimming(1.3)] {
                 let mut buf = Buffer::empty(screen);
                 LivingWhale::new(&coat)

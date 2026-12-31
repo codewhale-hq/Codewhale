@@ -411,7 +411,7 @@ mod tests {
     fn fleet_mention_toast_is_transient_and_a_retry_does_not_renew_it() {
         let workspace = tempfile::tempdir().unwrap();
         let mut app = super::super::App::new(
-            crate::tui::test_support::test_tui_options(workspace.path().to_owned()),
+            crate::tui::test_support::test_tui_options(workspace.path()),
             &codewhale_runtime::config::Config::default(),
         );
         let post = mention(7, "all");

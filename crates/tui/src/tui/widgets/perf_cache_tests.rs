@@ -340,6 +340,10 @@ fn retained_output_bytes(app: &App) -> usize {
     cells + details
 }
 
+#[allow(
+    clippy::print_stdout,
+    reason = "Isolated memory measurement with --nocapture"
+)]
 fn transcript_measurement(phase: &str, app: &App) {
     println!(
         "{phase}: {} cells, {} output bytes",
@@ -363,6 +367,10 @@ fn transcript_measurement(phase: &str, app: &App) {
 }
 
 #[test]
+#[allow(
+    clippy::print_stdout,
+    reason = "Isolated memory measurement with --nocapture"
+)]
 fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
     use crate::tui::app::ToolDetailRecord;
     use crate::tui::history::{McpToolCell, NoticeKind};

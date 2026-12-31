@@ -1482,18 +1482,18 @@ pub(crate) struct DoctorVerdictFacts {
     /// The TUI's own first-run receipt (`.onboarded`). TUI onboarding finishes
     /// after its key gate but never fills the `/setup` wizard's language and
     /// constitution steps, so `first_run_ready()` alone misreads it.
-    onboarded: bool,
+    pub(super) onboarded: bool,
     /// Name of the env place holding the active provider's key, from
     /// `config::active_provider_env_api_key_source`; never the value.
-    env_key_source: Option<String>,
+    pub(super) env_key_source: Option<String>,
     /// Outcome of the opt-in live API check; `None` when it did not run.
-    live_probe: Option<bool>,
+    pub(super) live_probe: Option<bool>,
     /// The live check failed by running out of time, not by being refused
     /// (#6889). A model the provider is still loading looks exactly like this.
-    live_probe_timed_out: bool,
-    live_probe_listing: Option<DoctorAccountListingError>,
-    route_record_stale: bool,
-    route_credential_unavailable: bool,
+    pub(super) live_probe_timed_out: bool,
+    pub(super) live_probe_listing: Option<DoctorAccountListingError>,
+    pub(super) route_record_stale: bool,
+    pub(super) route_credential_unavailable: bool,
 }
 
 /// `set via <VAR> (value not shown; not checked offline)`.
