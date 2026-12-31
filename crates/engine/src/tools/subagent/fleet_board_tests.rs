@@ -332,7 +332,7 @@ async fn wait_board_acknowledges_only_the_returned_page_and_never_a_timeout() {
     let (posts, head) = tool
         .wait_for_board(SESSION, since, None, true, Duration::ZERO)
         .await;
-    assert_eq!(posts, [ping.clone()]);
+    assert_eq!(posts.as_slice(), std::slice::from_ref(&ping));
     assert_eq!(head, ping.seq + 1);
     let (posts, _) = tool
         .wait_for_board(SESSION, ping.seq, None, true, Duration::ZERO)
