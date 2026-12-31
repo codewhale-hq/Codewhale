@@ -858,6 +858,8 @@
   "KbFocusSidebar": "Chuyển đến Tác vụ / Fleet / Ngữ cảnh / Tệp",
   "KbSessionPicker": "Mở bảng chọn phiên làm việc",
   "KbUpdateInstall": "Kiểm tra và cài đặt bản cập nhật Codewhale mới nhất (`/update install`)",
+  "UpdateSummary0106": "Tìm mô hình khi ngoại tuyến và nhấn F6 để theo dõi các tác nhân Fleet. Dùng /connect để chọn nhà cung cấp hoặc mô hình cục bộ.",
+  "UpdateSummary0107": "Cho phép tự động cập nhật lựa chọn mô hình hoặc cố định một mô hình cụ thể. Trong /provider, dùng các phím mũi tên và Enter để chuyển tài khoản.",
   "UpdateWhatsNewUpdated": "Đã cập nhật lên {version}.",
   "UpdateWhatsNewCounts": "Gồm {features}, {fixes} và {other}.",
   "UpdateWhatsNewHeadline": "{updated} {counts}",

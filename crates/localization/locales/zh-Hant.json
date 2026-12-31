@@ -856,6 +856,8 @@
   "KbFocusSidebar": "聚焦任務 / Fleet / 上下文 / 檔案",
   "KbSessionPicker": "開啟工作階段選擇器",
   "KbUpdateInstall": "檢查並安裝最新的 Codewhale 更新（`/update install`）",
+  "UpdateSummary0106": "現在可以離線搜尋模型，按 F6 查看 Fleet 智慧代理的工作進度。使用 /connect 選擇供應商或本機模型。",
+  "UpdateSummary0107": "你可以讓系統自動更新模型選擇，也可以固定使用某個模型。在 /provider 中，用方向鍵和 Enter 鍵即可切換帳號。",
   "UpdateWhatsNewUpdated": "已更新至 {version}。",
   "UpdateWhatsNewCounts": "包含 {features}、{fixes}和 {other}。",
   "UpdateWhatsNewHeadline": "{updated}{counts}",

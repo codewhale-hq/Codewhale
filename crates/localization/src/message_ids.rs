@@ -1246,6 +1246,8 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::KbFocusSidebar,
     MessageId::KbSessionPicker,
     MessageId::KbUpdateInstall,
+    MessageId::UpdateSummary0106,
+    MessageId::UpdateSummary0107,
     MessageId::UpdateWhatsNewUpdated,
     MessageId::UpdateWhatsNewCounts,
     MessageId::UpdateWhatsNewHeadline,

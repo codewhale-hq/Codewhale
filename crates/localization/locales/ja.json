@@ -858,6 +858,8 @@
   "KbFocusSidebar": "タスク / Fleet / コンテキスト / ファイルにフォーカス",
   "KbSessionPicker": "セッションピッカーを開く",
   "KbUpdateInstall": "最新のCodewhaleアップデートを確認してインストールする（`/update install`）",
+  "UpdateSummary0106": "オフラインでモデルを検索し、F6 で Fleet のエージェントの作業を確認できます。/connect でプロバイダーやローカルモデルを選べます。",
+  "UpdateSummary0107": "利用するモデルを自動で切り替えるか、特定のモデルに固定できます。/provider では矢印キーと Enter でアカウントを切り替えられます。",
   "UpdateWhatsNewUpdated": "{version} に更新しました。",
   "UpdateWhatsNewCounts": "{features}、{fixes}、{other}を含みます。",
   "UpdateWhatsNewHeadline": "{updated}{counts}",

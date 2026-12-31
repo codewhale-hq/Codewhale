@@ -843,6 +843,8 @@
   "KbFocusSidebar": "Cibler Tâches / Fleet / Contexte / Fichiers",
   "KbSessionPicker": "Ouvrir le sélecteur de sessions",
   "KbUpdateInstall": "Rechercher et installer la dernière mise à jour de Codewhale (`/update install`)",
+  "UpdateSummary0106": "Recherchez des modèles hors ligne et suivez les agents de Fleet avec F6. Utilisez /connect pour choisir un fournisseur ou un modèle local.",
+  "UpdateSummary0107": "Laissez le choix du modèle évoluer automatiquement ou fixez un modèle précis. Dans /provider, changez de compte avec les flèches et la touche Entrée.",
   "UpdateWhatsNewUpdated": "Mis à jour vers {version}.",
   "UpdateWhatsNewCounts": "Au menu : {features}, {fixes} et {other}.",
   "UpdateWhatsNewHeadline": "{updated} {counts}",

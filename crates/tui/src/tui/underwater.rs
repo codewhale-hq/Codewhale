@@ -1673,6 +1673,7 @@ fn whats_new_launch_lines(app: &App, text_width: usize) -> Vec<(String, bool)> {
     if app.launch.return_to_session {
         return Vec::new();
     }
+    let notice = notice.localized(app.ui_locale);
     let headline = notice.headline();
     let mut lines: Vec<(String, bool)> = if text_display_width(&headline) <= text_width {
         vec![(headline, false)]
@@ -3291,6 +3292,42 @@ mod launch_card_tests {
                     !text.trim().is_empty(),
                     "height {height}: hitbox for {id:?} points at a blank row",
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn whats_new_launch_and_plain_output_follow_every_shipped_locale() {
+        use crate::whats_new::WhatsNewNotice;
+        use codewhale_localization::{Locale, MessageId, tr};
+        let mut app = app_with_recent(&["one"], 1);
+        let compact = |s: &str| s.split_whitespace().collect::<String>();
+        for &locale in Locale::shipped() {
+            app.ui_locale = locale;
+            let notice = WhatsNewNotice::for_change(locale, Some("0.10.5"), "0.10.7");
+            let latest = tr(locale, MessageId::UpdateSummary0107);
+            let previous = tr(locale, MessageId::UpdateSummary0106);
+            if locale != Locale::En {
+                assert_ne!(latest, tr(Locale::En, MessageId::UpdateSummary0107));
+                assert_ne!(previous, tr(Locale::En, MessageId::UpdateSummary0106));
+            }
+            let summaries = format!("{latest}\n{previous}");
+            assert!(notice.plain_text().contains(&summaries));
+            let expected = compact(&notice.headline());
+            app.launch.whats_new = Some(WhatsNewNotice::for_change(
+                Locale::En,
+                Some("0.10.5"),
+                "0.10.7",
+            ));
+            for width in [40, 80, 120] {
+                let mut rendered = String::new();
+                for (line, muted) in super::whats_new_launch_lines(&app, width) {
+                    if !muted {
+                        assert!(text_display_width(&line) <= width, "{locale:?} {line}");
+                        rendered.push_str(&compact(&line));
+                    }
+                }
+                assert_eq!(rendered, expected, "{locale:?} at {width}");
             }
         }
     }

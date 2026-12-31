@@ -843,6 +843,8 @@
   "KbFocusSidebar": "कार्य सूची / Fleet / संदर्भ / फ़ाइलें पर फ़ोकस करें",
   "KbSessionPicker": "सत्र चयनकर्ता खोलें",
   "KbUpdateInstall": "नवीनतम Codewhale अपडेट जाँचें और इंस्टॉल करें (`/update install`)",
+  "UpdateSummary0106": "ऑफ़लाइन मॉडल खोजें और F6 से Fleet के एजेंटों का काम देखें। प्रदाता या स्थानीय मॉडल चुनने के लिए /connect का इस्तेमाल करें।",
+  "UpdateSummary0107": "मॉडल का चुनाव अपने आप अपडेट होने दें या कोई एक मॉडल तय करें। /provider में खाता बदलने के लिए तीर वाली कुंजियों और Enter का इस्तेमाल करें।",
   "UpdateWhatsNewUpdated": "{version} पर अपडेट हो गया।",
   "UpdateWhatsNewCounts": "इसमें {features}, {fixes} और {other} हैं।",
   "UpdateWhatsNewHeadline": "{updated} {counts}",

@@ -858,6 +858,8 @@
   "KbFocusSidebar": "작업 / Fleet / 컨텍스트 / 파일로 포커스 이동",
   "KbSessionPicker": "세션 선택 화면 열기",
   "KbUpdateInstall": "최신 Codewhale 업데이트를 확인하고 설치 (`/update install`)",
+  "UpdateSummary0106": "오프라인에서 모델을 검색하고 F6 키로 Fleet 에이전트의 작업을 확인하세요. /connect에서 제공업체나 로컬 모델을 선택할 수 있습니다.",
+  "UpdateSummary0107": "모델 선택을 자동으로 업데이트하거나 특정 모델로 고정할 수 있습니다. /provider에서 방향키와 Enter 키로 계정을 전환하세요.",
   "UpdateWhatsNewUpdated": "{version} 버전으로 업데이트했습니다.",
   "UpdateWhatsNewCounts": "{features}, {fixes}, {other}를 포함합니다.",
   "UpdateWhatsNewHeadline": "{updated} {counts}",

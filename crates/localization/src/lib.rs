@@ -1257,6 +1257,8 @@ pub enum MessageId {
     KbFocusSidebar,
     KbSessionPicker,
     KbUpdateInstall,
+    UpdateSummary0106,
+    UpdateSummary0107,
     UpdateWhatsNewUpdated,
     UpdateWhatsNewCounts,
     UpdateWhatsNewHeadline,

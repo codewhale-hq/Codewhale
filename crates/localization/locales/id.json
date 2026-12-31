@@ -843,6 +843,8 @@
   "KbFocusSidebar": "Fokuskan Tugas / Fleet / Konteks / Berkas",
   "KbSessionPicker": "Buka pemilih sesi",
   "KbUpdateInstall": "Periksa dan pasang pembaruan Codewhale terbaru (`/update install`)",
+  "UpdateSummary0106": "Cari model secara luring dan pantau agen Fleet dengan F6. Gunakan /connect untuk memilih penyedia atau model lokal.",
+  "UpdateSummary0107": "Biarkan pilihan model diperbarui secara otomatis atau tetapkan satu model tertentu. Di /provider, gunakan tombol panah dan Enter untuk beralih akun.",
   "UpdateWhatsNewUpdated": "Diperbarui ke {version}.",
   "UpdateWhatsNewCounts": "Berisi {features}, {fixes}, dan {other}.",
   "UpdateWhatsNewHeadline": "{updated} {counts}",

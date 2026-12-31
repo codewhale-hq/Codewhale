@@ -843,6 +843,8 @@
   "KbFocusSidebar": "Enfoca Tasques / Fleet / Context / Fitxers",
   "KbSessionPicker": "Obre el selector de sessions",
   "KbUpdateInstall": "Comprova i instal·la l'última actualització de Codewhale (`/update install`)",
+  "UpdateSummary0106": "Cerca models sense connexió i segueix els agents de Fleet amb F6. Amb /connect pots triar un proveïdor o un model local.",
+  "UpdateSummary0107": "Tria un model que s’actualitzi automàticament o fixa’n un de concret. A /provider, canvia de compte amb les fletxes i Retorn.",
   "UpdateWhatsNewUpdated": "S'ha actualitzat a {version}.",
   "UpdateWhatsNewCounts": "Inclou {features}, {fixes} i {other}.",
   "UpdateWhatsNewHeadline": "{updated} {counts}",

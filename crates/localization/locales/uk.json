@@ -843,6 +843,8 @@
   "KbFocusSidebar": "Перейти на панель Завдання / Fleet / Контекст / Файли",
   "KbSessionPicker": "Відкрити вибір сеансу",
   "KbUpdateInstall": "Перевірити й встановити останнє оновлення Codewhale (`/update install`)",
+  "UpdateSummary0106": "Шукайте моделі без підключення до мережі та стежте за роботою агентів Fleet за допомогою F6. Команда /connect дає змогу вибрати постачальника або локальну модель.",
+  "UpdateSummary0107": "Увімкніть автоматичний вибір моделі або закріпіть конкретну модель. У меню /provider перемикайтеся між обліковими записами за допомогою стрілок і клавіші Enter.",
   "UpdateWhatsNewUpdated": "Оновлено до {version}.",
   "UpdateWhatsNewCounts": "У випуску: {features}, {fixes}, {other}.",
   "UpdateWhatsNewHeadline": "{updated} {counts}",
