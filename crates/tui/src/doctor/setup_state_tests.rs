@@ -622,6 +622,7 @@ fn doctor_reports_resolved_telemetry_with_its_source() {
     let _telemetry_alias_env = crate::test_support::EnvVarGuard::remove("DEEPSEEK_TELEMETRY");
     let _telemetry_floor = crate::test_support::EnvVarGuard::remove("CODEWHALE_TELEMETRY_FLOOR");
     let _telemetry_source = crate::test_support::EnvVarGuard::remove("CODEWHALE_TELEMETRY_SOURCE");
+    let _tracking_env = crate::test_support::EnvVarGuard::remove("DO_NOT_TRACK");
     let workspace = tmp.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
 
@@ -645,6 +646,10 @@ fn doctor_reports_resolved_telemetry_with_its_source() {
         __cw_config_init_9_value
     };
     assert_eq!(doctor_runtime_telemetry(&configured_on), (true, "config"));
+    {
+        let _opt_out = crate::test_support::EnvVarGuard::set("DO_NOT_TRACK", "1");
+        assert_eq!(doctor_runtime_telemetry(&configured_on), (false, "env"));
+    }
     let mut accepted = codewhale_config::SetupState::default();
     accepted.record_telemetry_notice("3", true);
     accepted.save().expect("old acceptance");
