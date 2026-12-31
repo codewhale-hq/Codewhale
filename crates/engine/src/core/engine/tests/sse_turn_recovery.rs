@@ -272,6 +272,9 @@ async fn verify_next_user_turn_after_loss(failure: Failure, retries: Option<u32>
     if let Some(limit) = retries {
         stream_retry_limits.partial_output_retries = limit;
     }
+    if matches!(failure, Failure::RetryAfterDrop) {
+        stream_retry_limits.server_error_retries = 1;
+    }
     let expected_resumes = match failure {
         Failure::StalledBody => 0,
         Failure::TruncatedBody | Failure::RetryAfterDrop => {
