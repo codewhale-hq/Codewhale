@@ -43,6 +43,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
+- **[10n6z](https://github.com/10n6z)** — moved snapshot packing out of tool calls to the end of a turn and read linked worktrees without starting Git ([#8035](https://github.com/codewhale-hq/Codewhale/pull/8035), [#8047](https://github.com/codewhale-hq/Codewhale/pull/8047)).
 - **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — added session headers to Command Code requests ([#8023](https://github.com/codewhale-hq/Codewhale/pull/8023)).
 - **[aakashpadhiyar](https://github.com/aakashpadhiyar)** — prevented adding an MCP server under a name already in use ([#8027](https://github.com/codewhale-hq/Codewhale/pull/8027)).
 - **[ahad-hossin](https://github.com/ahad-hossin)** — recognised iTerm2 over SSH for desktop notifications ([#8028](https://github.com/codewhale-hq/Codewhale/pull/8028)).
@@ -62,7 +63,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[tumbledseea](https://github.com/tumbledseea)** — fixed case-insensitive Unicode matches in session and thread searches ([#8014](https://github.com/codewhale-hq/Codewhale/pull/8014)).
 - **[twohappy](https://github.com/twohappy)** — reported unfinished runs in other scopes that block adopted automations ([#8043](https://github.com/codewhale-hq/Codewhale/pull/8043)).
 - **[Walternater](https://github.com/Walternater)** — avoided rewriting an unchanged task queue ([#8005](https://github.com/codewhale-hq/Codewhale/pull/8005)).
-- **[wufei-png](https://github.com/wufei-png)** — kept interrupted sessions in title searches, reduced transcript copying during roster refreshes and enabled one attributed Fleet review reply ([#8030](https://github.com/codewhale-hq/Codewhale/pull/8030), [#8045](https://github.com/codewhale-hq/Codewhale/pull/8045), [#8046](https://github.com/codewhale-hq/Codewhale/pull/8046)).
+- **[wufei-png](https://github.com/wufei-png)** — kept interrupted sessions in title searches, reduced transcript copying during roster refreshes, showed session picker reads as soon as they finish and enabled one attributed Fleet review reply ([#8030](https://github.com/codewhale-hq/Codewhale/pull/8030), [#8044](https://github.com/codewhale-hq/Codewhale/pull/8044), [#8045](https://github.com/codewhale-hq/Codewhale/pull/8045), [#8046](https://github.com/codewhale-hq/Codewhale/pull/8046)).
 - **[yhdhaidong](https://github.com/yhdhaidong)** — bound hooks to their thread, updated Fleet documentation, removed unused dependencies, reconciled completed turns after event delays and corrected MCP registry pagination ([#8018](https://github.com/codewhale-hq/Codewhale/pull/8018), [#8021](https://github.com/codewhale-hq/Codewhale/pull/8021), [#8024](https://github.com/codewhale-hq/Codewhale/pull/8024), [#8038](https://github.com/codewhale-hq/Codewhale/pull/8038), [#8039](https://github.com/codewhale-hq/Codewhale/pull/8039)).
 - **[yunshu0909](https://github.com/yunshu0909)** — reduced disk syncs while streaming responses ([#8033](https://github.com/codewhale-hq/Codewhale/pull/8033)).
 

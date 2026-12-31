@@ -170,8 +170,8 @@ pub(crate) fn doctor_provider_config_table(
 }
 
 pub(crate) struct DoctorRouteSource {
-    provider: String,
-    model: String,
+    pub(super) provider: String,
+    pub(super) model: String,
 }
 
 pub(crate) fn doctor_route_source(
@@ -478,19 +478,19 @@ pub(crate) enum DoctorModelResolution {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DoctorApiTarget {
-    provider: String,
-    base_url: String,
-    model: String,
-    resolution: DoctorModelResolution,
+    pub(super) provider: String,
+    pub(super) base_url: String,
+    pub(super) model: String,
+    pub(super) resolution: DoctorModelResolution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DoctorStrictToolModeStatus {
     enabled: bool,
-    status: &'static str,
+    pub(super) status: &'static str,
     function_strict_sent: bool,
-    message: String,
-    recommended_base_url: Option<String>,
+    pub(super) message: String,
+    pub(super) recommended_base_url: Option<String>,
 }
 
 pub(crate) fn doctor_api_target(config: &Config) -> DoctorApiTarget {
@@ -593,10 +593,10 @@ pub(crate) fn doctor_strict_tool_mode_report_json(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DoctorTlsStatus {
-    certificate_verification: bool,
-    insecure_skip_tls_verify: bool,
-    provider: String,
-    message: String,
+    pub(super) certificate_verification: bool,
+    pub(super) insecure_skip_tls_verify: bool,
+    pub(super) provider: String,
+    pub(super) message: String,
 }
 
 pub(crate) fn doctor_tls_status(config: &Config) -> DoctorTlsStatus {

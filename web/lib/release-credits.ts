@@ -61,6 +61,7 @@ export const RELEASE_UNLINKED_CONTRIBUTORS: string[] = ["Inanna Malick"];
  * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
  */
 export const UNRELEASED_CONTRIBUTORS: string[] = [
+  "@10n6z",
   "@7jrxt42BxFZo4iAnN4CX",
   "@aakashpadhiyar",
   "@ahad-hossin",

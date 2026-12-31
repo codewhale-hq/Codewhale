@@ -989,13 +989,15 @@ impl ModalView for FleetMissionsView {
             return history.pager.handle_mouse(mouse);
         }
         let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && let Some(tab) = self
-                .tab_hitboxes
-                .borrow()
-                .iter()
-                .find_map(|(rect, tab)| rect.contains(position).then_some(*tab))
-        {
+        let clicked_tab = (mouse.kind == MouseEventKind::Down(MouseButton::Left))
+            .then(|| {
+                self.tab_hitboxes
+                    .borrow()
+                    .iter()
+                    .find_map(|(rect, tab)| rect.contains(position).then_some(*tab))
+            })
+            .flatten();
+        if let Some(tab) = clicked_tab {
             if tab != self.tab {
                 self.change_tab(tab);
                 return ViewAction::Redraw;
@@ -1355,10 +1357,7 @@ impl ModalView for FleetMissionsView {
             FleetBoardTab::Overview => self.render_overview_lines(body_area.height.into()),
             FleetBoardTab::Board => {
                 let blocks = self.render_board_blocks();
-                let mut lines = Vec::new();
-                for (_, block) in &blocks {
-                    lines.extend(block.iter().cloned());
-                }
+                let lines = self.render_board_lines();
                 let board = Paragraph::new(lines).wrap(Wrap { trim: false });
                 let width = body_area.width.max(1);
                 let max_scroll = board
