@@ -112,9 +112,9 @@
     "modes": {
       "act": {
         "active": {
-          "bytes": 35654,
+          "bytes": 35642,
           "identity_sha256": "67da92b6c0baf13a24372923b54f2309b3e79bd4f5235cde24bd59ccf151bfe1",
-          "tokens_est": 8914,
+          "tokens_est": 8911,
           "tool_names": [
             "agent",
             "bash",
@@ -135,9 +135,9 @@
           "tools": 15
         },
         "full": {
-          "bytes": 90131,
+          "bytes": 90119,
           "identity_sha256": "bf8ca259bef91b6b7e94c327ff4319a7c6fd3f3d9e568f7fbc5e429a3b9b2fb3",
-          "tokens_est": 22533,
+          "tokens_est": 22530,
           "tool_names": [
             "Git",
             "Run",
@@ -194,9 +194,9 @@
       },
       "operate": {
         "active": {
-          "bytes": 35654,
+          "bytes": 35642,
           "identity_sha256": "67da92b6c0baf13a24372923b54f2309b3e79bd4f5235cde24bd59ccf151bfe1",
-          "tokens_est": 8914,
+          "tokens_est": 8911,
           "tool_names": [
             "agent",
             "bash",
@@ -217,9 +217,9 @@
           "tools": 15
         },
         "full": {
-          "bytes": 90131,
+          "bytes": 90119,
           "identity_sha256": "bf8ca259bef91b6b7e94c327ff4319a7c6fd3f3d9e568f7fbc5e429a3b9b2fb3",
-          "tokens_est": 22533,
+          "tokens_est": 22530,
           "tool_names": [
             "Git",
             "Run",
@@ -276,9 +276,9 @@
       },
       "plan": {
         "active": {
-          "bytes": 28053,
+          "bytes": 28041,
           "identity_sha256": "852fe21dab6863420208251c059baf435e004fb21f7a512444c87a27e8eee587",
-          "tokens_est": 7014,
+          "tokens_est": 7011,
           "tool_names": [
             "agent",
             "create_goal",
@@ -296,9 +296,9 @@
           "tools": 12
         },
         "full": {
-          "bytes": 60789,
+          "bytes": 60777,
           "identity_sha256": "cad104b36e85beffd92c5a7b0e26490fc7c50c3cc728fee020e9b46ffae67978",
-          "tokens_est": 15198,
+          "tokens_est": 15195,
           "tool_names": [
             "Git",
             "Web",
