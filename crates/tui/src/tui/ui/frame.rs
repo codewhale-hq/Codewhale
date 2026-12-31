@@ -2732,7 +2732,6 @@ mod tests {
     #[test]
     fn issue_7142_reroot_cause_survives_empty_snapshot_and_attributes_transitions() {
         use codewhale_models::{ContentBlock, Message, Role};
-        use std::sync::Arc;
 
         let msg = |text: &str| Message {
             role: Role::User,
