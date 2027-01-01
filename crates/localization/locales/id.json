@@ -1046,7 +1046,7 @@
   "OnboardApiKeyRejectedEnv": "Kunci API {provider} dari {env} ditolak. Tempel kunci yang valid untuk menyimpannya ke {path}, atau perbarui variabel lingkungan.",
   "OnboardTrustTitle": "Percayai folder ini?",
   "OnboardTrustRiskHint": "Berkas dalam folder dapat mencoba menyesatkan Codewhale. Percayai hanya folder yang Anda kenal. Hook dan server MCP tetap memerlukan persetujuan Anda.",
-  "OnboardTrustEffectHint": "Jika dipercaya, keterampilan, perintah, dan kunci .env-nya aktif. AGENTS.md tetap dibaca. Kepercayaan disimpan. Hanya untuk sesi ini, alat juga dapat menjangkau berkas di luarnya.",
+  "OnboardTrustEffectHint": "Jika dipercaya, keterampilan, perintah, dan kunci .env-nya aktif. AGENTS.md tetap dibaca. Kepercayaan disimpan.",
   "OnboardTrustEnterHint": "Tekan 1 untuk mempercayai, 2 untuk lanjut tanpa mempercayai, atau 3 atau Esc untuk keluar dari Codewhale.",
   "OnboardTrustUntrustedNotice": "Melanjutkan tanpa kepercayaan workspace — kunci .env, Fleet, keterampilan, perintah, konteks, hook, dan server MCP folder ini tetap nonaktif, dan alat berkas tetap di dalam folder ini.",
   "TrustFolderOn": "Kepercayaan folder tersimpan: aktif. Kunci .env, Fleet, serta keterampilan, perintah, dan konteks proyek dapat digunakan. Hook dan server MCP proyek tetap memerlukan `/hooks approve` dan `/mcp approve`.",

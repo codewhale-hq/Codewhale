@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "Se rechazó la clave de API de {provider} obtenida de {env}. Pega una clave válida para guardarla en {path} o actualiza la variable de entorno.",
   "OnboardTrustTitle": "¿Confiar en esta carpeta?",
   "OnboardTrustRiskHint": "Los archivos de una carpeta pueden intentar engañar a Codewhale. Confía solo en carpetas que conozcas. Los hooks y servidores MCP aún necesitan tu aprobación.",
-  "OnboardTrustEffectHint": "Confiar activa sus habilidades, comandos y claves .env. AGENTS.md se lee siempre. La confianza se guarda. Solo en esta sesión, las herramientas también pueden acceder a archivos de fuera.",
+  "OnboardTrustEffectHint": "Confiar activa sus habilidades, comandos y claves .env. AGENTS.md se lee siempre. La confianza se guarda.",
   "OnboardTrustEnterHint": "Pulsa 1 para confiar, 2 para continuar sin confiar, o 3 o Esc para salir de Codewhale.",
   "OnboardTrustUntrustedNotice": "Continuando sin confiar en el workspace: las claves .env, Fleet, las habilidades, los comandos, el contexto, los hooks y los servidores MCP de esta carpeta siguen desactivados, y las herramientas de archivos no salen de esta carpeta.",
   "TrustFolderOn": "Confianza guardada de la carpeta: activada. Se pueden usar sus claves .env, Fleet y las habilidades, los comandos y el contexto del proyecto. Los hooks y los servidores MCP del proyecto aún necesitan `/hooks approve` y `/mcp approve`.",

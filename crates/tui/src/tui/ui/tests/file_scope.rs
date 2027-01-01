@@ -47,6 +47,27 @@ async fn trust_on_opens_a_question_and_changes_nothing_until_it_is_confirmed() {
     assert_eq!(scope(&app), PROJECT);
 }
 
+#[tokio::test]
+async fn file_scope_stays_with_its_confirmed_session_only() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = work_app();
+    let engine = mock_engine_handle();
+    app.set_file_scope(FileScope::Machine);
+    app.set_current_session_id(Some("first".into()));
+    assert_eq!(scope(&app), MACHINE);
+    app.set_current_session_id(Some("first".into()));
+    assert_eq!(scope(&app), MACHINE);
+    app.set_mode(AppMode::Plan);
+    app.set_current_session_id(Some("second".into()));
+    app.set_mode(AppMode::Agent);
+    assert_eq!(scope(&app), PROJECT);
+    request_workspace_trust(&mut app, &engine.handle, true, true).await;
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::FileScopeConfirm));
+    app.set_current_session_id(Some("first".into()));
+    assert_ne!(app.view_stack.top_kind(), Some(ModalKind::FileScopeConfirm));
+    assert_eq!(scope(&app), PROJECT);
+}
+
 #[test]
 fn ask_restores_project_scope_and_full_access_never_expands_it() {
     let _home = SettingsHomeGuard::new();

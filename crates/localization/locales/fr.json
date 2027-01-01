@@ -1046,7 +1046,7 @@
   "OnboardApiKeyRejectedEnv": "La clé API {provider} issue de {env} a été rejetée. Collez une clé valide pour l'enregistrer dans {path}, ou mettez à jour la variable d'environnement.",
   "OnboardTrustTitle": "Faire confiance à ce dossier ?",
   "OnboardTrustRiskHint": "Les fichiers d'un dossier peuvent tenter de tromper Codewhale. Ne faites confiance qu'aux dossiers que vous connaissez. Hooks et serveurs MCP exigent toujours votre accord.",
-  "OnboardTrustEffectHint": "Active ses compétences, commandes et clés .env. AGENTS.md est toujours lu. La confiance est enregistrée. Pour cette session uniquement, les outils peuvent aussi atteindre des fichiers en dehors.",
+  "OnboardTrustEffectHint": "Active ses compétences, commandes et clés .env. AGENTS.md est toujours lu. La confiance est enregistrée.",
   "OnboardTrustEnterHint": "Appuyez sur 1 pour faire confiance, 2 pour continuer sans confiance, ou 3 ou Esc pour quitter Codewhale.",
   "OnboardTrustUntrustedNotice": "Poursuite sans confiance du workspace — les clés .env, Fleet, compétences, commandes, contexte, hooks et serveurs MCP de ce dossier restent désactivés, et les outils de fichiers restent dans ce dossier.",
   "TrustFolderOn": "Confiance enregistrée du dossier : activée. Ses clés .env, Fleet, ainsi que les compétences, commandes et contexte du projet peuvent être utilisés. Les hooks et serveurs MCP du projet nécessitent toujours `/hooks approve` et `/mcp approve`.",

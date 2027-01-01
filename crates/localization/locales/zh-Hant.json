@@ -1063,7 +1063,7 @@
   "OnboardApiKeyRejectedEnv": "來自 {env} 的 {provider} API 金鑰被拒絕。請粘貼有效金鑰並儲存到 {path}，或更新該環境變數。",
   "OnboardTrustTitle": "信任此資料夾？",
   "OnboardTrustRiskHint": "資料夾中的檔案可能會試圖誤導 Codewhale。請只信任你了解的資料夾。掛鉤和 MCP 伺服器仍需要你核准。",
-  "OnboardTrustEffectHint": "信任後會啟用其中的技能、指令和 .env 金鑰。AGENTS.md 一律會被讀取。Codewhale 會記住此選擇。僅在本工作階段中，工具也可以存取此資料夾之外的檔案。",
+  "OnboardTrustEffectHint": "信任後會啟用其中的技能、指令和 .env 金鑰。AGENTS.md 一律會被讀取。Codewhale 會記住此選擇。",
   "OnboardTrustEnterHint": "按 1 信任，按 2 在不信任的情況下繼續，按 3 或 Esc 退出 Codewhale。",
   "OnboardTrustUntrustedNotice": "在未信任工作區的情況下繼續 — 此資料夾的 .env 金鑰、Fleet、技能、指令、上下文、掛鉤和 MCP 伺服器保持關閉，檔案工具只能在此資料夾內使用。",
   "TrustFolderOn": "已儲存的資料夾信任：開啟。可以使用此資料夾的 .env 金鑰、Fleet，以及專案技能、指令和上下文。專案掛鉤和 MCP 伺服器仍需要 `/hooks approve` 和 `/mcp approve`。",

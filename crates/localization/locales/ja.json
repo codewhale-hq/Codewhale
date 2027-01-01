@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "{env} から読み込んだ {provider} API キーが拒否されました。有効なキーを貼り付けて {path} に保存するか、環境変数を更新してください。",
   "OnboardTrustTitle": "このフォルダーを信頼しますか？",
   "OnboardTrustRiskHint": "フォルダー内のファイルが Codewhale を誤った方向へ誘導しようとする場合があります。知っているフォルダーだけを信頼してください。フックと MCP サーバーには引き続き承認が必要です。",
-  "OnboardTrustEffectHint": "信頼すると、スキル、コマンド、.env キーが有効になります。AGENTS.md は常に読み込まれます。信頼は記録されます。このセッションに限り、ツールがフォルダー外のファイルにもアクセスできます。",
+  "OnboardTrustEffectHint": "信頼すると、スキル、コマンド、.env キーが有効になります。AGENTS.md は常に読み込まれます。信頼は記録されます。",
   "OnboardTrustEnterHint": "1 で信頼、2 で信頼せずに続行、3 または Esc で Codewhale を終了します。",
   "OnboardTrustUntrustedNotice": "ワークスペースを信頼せずに続行します — このフォルダーの .env キー、Fleet、スキル、コマンド、コンテキスト、フック、MCP サーバーは無効のままで、ファイルツールはこのフォルダー内に限られます。",
   "TrustFolderOn": "保存済みのフォルダーの信頼：オン。このフォルダーの .env キー、Fleet、プロジェクトのスキル、コマンド、コンテキストを使用できます。プロジェクトのフックと MCP サーバーには、引き続き `/hooks approve` と `/mcp approve` が必要です。",

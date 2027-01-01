@@ -1046,7 +1046,7 @@
   "OnboardApiKeyRejectedEnv": "La clau d'API de {provider} de {env} ha estat rebutjada. Enganxa una clau vàlida per desar-la a {path}, o actualitza la variable d'entorn.",
   "OnboardTrustTitle": "Voleu confiar en aquesta carpeta?",
   "OnboardTrustRiskHint": "Els fitxers d'una carpeta poden intentar enganyar Codewhale. Confieu només en carpetes que conegueu. Els hooks i els servidors MCP encara necessiten la vostra aprovació.",
-  "OnboardTrustEffectHint": "Confiar-hi activa les seves habilitats, ordres i claus .env. AGENTS.md es llegeix sempre. La confiança es desa. Només en aquesta sessió, les eines també poden accedir a fitxers de fora.",
+  "OnboardTrustEffectHint": "Confiar-hi activa les seves habilitats, ordres i claus .env. AGENTS.md es llegeix sempre. La confiança es desa.",
   "OnboardTrustEnterHint": "Prem 1 per confiar-hi, 2 per continuar sense confiar-hi, o 3 o Esc per sortir de Codewhale.",
   "OnboardTrustUntrustedNotice": "S'ha continuat sense confiança a l'espai de treball — les claus .env, Fleet, les habilitats, les ordres, el context, els hooks i els servidors MCP d'aquesta carpeta continuen desactivats, i les eines de fitxers no surten d'aquesta carpeta.",
   "TrustFolderOn": "Confiança desada de la carpeta: activada. Es poden fer servir les claus .env, Fleet i les habilitats, ordres i context del projecte. Els hooks i els servidors MCP del projecte encara necessiten `/hooks approve` i `/mcp approve`.",

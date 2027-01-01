@@ -23858,7 +23858,11 @@ fn trust_directory_completion_advances_to_ready() {
     complete_trust_directory_onboarding(&mut app, &Config::default())
         .expect("trust completion should succeed");
 
-    assert!(app.trust_mode);
+    assert!(!app.trust_mode);
+    assert!(!app.agent_trust_baseline());
+    assert!(codewhale_runtime::config::is_workspace_trusted(
+        &app.workspace
+    ));
     assert_eq!(app.onboarding, OnboardingState::Ready);
     assert!(app.runtime_services.hook_executor.is_some());
     assert!(app.setup_notice().is_none());

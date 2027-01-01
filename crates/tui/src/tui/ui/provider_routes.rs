@@ -14,7 +14,7 @@ pub(crate) fn complete_trust_directory_onboarding(
     config: &Config,
 ) -> Result<(), String> {
     onboarding::mark_trusted(&app.workspace).map_err(|err| err.to_string())?;
-    app.set_file_scope(FileScope::Machine);
+    app.set_file_scope(FileScope::Project);
     // `rebind`, not `new`: trusting the directory can add project hooks, but
     // it does not start a new session. Hooks that already fired this session
     // reported a `DEEPSEEK_SESSION_ID`, and it has to keep meaning the same

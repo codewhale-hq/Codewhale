@@ -874,6 +874,34 @@ fn user_text(text: &str) -> Message {
 }
 
 #[tokio::test]
+async fn file_scope_survives_a_reload_but_not_a_conversation_or_workspace_switch() {
+    for change_folder in [false, true] {
+        let original = tempdir().unwrap();
+        let other = tempdir().unwrap();
+        let mut config = deterministic_engine_config(original.path());
+        config.session_id = Some("one".into());
+        config.trust_mode = true;
+        let (engine, handle) = quiet_engine(config);
+        let live = Arc::clone(&engine.live_runtime_authority);
+        let run = tokio::spawn(engine.run());
+        sync_with_mode(&handle, original.path(), "one", Vec::new(), None).await;
+        let _ = session_snapshot(&handle).await;
+        assert!(live.lock().unwrap().authority.trust_mode);
+        let (folder, target) = if change_folder {
+            (other.path(), "one")
+        } else {
+            (original.path(), "two")
+        };
+        sync_with_mode(&handle, folder, target, Vec::new(), None).await;
+        let snapshot = session_snapshot(&handle).await;
+        assert_eq!(snapshot.workspace, folder);
+        assert!(!live.lock().unwrap().authority.trust_mode);
+        handle.send(Op::Shutdown).await.unwrap();
+        run.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn sync_session_installs_the_conversation_mode_on_the_engine_session() {
     let tmp = tempdir().unwrap();
     let (engine, handle) = quiet_engine(deterministic_engine_config(tmp.path()));

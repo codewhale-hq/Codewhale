@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "{env}에서 가져온 {provider} API 키가 거부되었습니다. 유효한 키를 붙여 넣어 {path}에 저장하거나 환경 변수를 업데이트하세요.",
   "OnboardTrustTitle": "이 폴더를 신뢰하시겠습니까?",
   "OnboardTrustRiskHint": "폴더 안의 파일이 Codewhale을 속이려 할 수 있습니다. 아는 폴더만 신뢰하세요. 훅과 MCP 서버에는 여전히 승인이 필요합니다.",
-  "OnboardTrustEffectHint": "신뢰하면 이 폴더의 스킬, 명령, .env 키가 켜집니다. AGENTS.md는 항상 읽습니다. Codewhale이 이 선택을 기억합니다. 이 세션에서만 도구가 폴더 밖의 파일에도 접근할 수 있습니다.",
+  "OnboardTrustEffectHint": "신뢰하면 이 폴더의 스킬, 명령, .env 키가 켜집니다. AGENTS.md는 항상 읽습니다. Codewhale이 이 선택을 기억합니다.",
   "OnboardTrustEnterHint": "1로 신뢰, 2로 신뢰 없이 계속, 3 또는 Esc로 Codewhale을 종료합니다.",
   "OnboardTrustUntrustedNotice": "작업 공간을 신뢰하지 않고 계속합니다 — 이 폴더의 .env 키, Fleet, 스킬, 명령, 컨텍스트, 훅, MCP 서버는 꺼진 상태로 유지되고 파일 도구는 이 폴더 안에서만 작동합니다.",
   "TrustFolderOn": "저장된 폴더 신뢰: 켜짐. 이 폴더의 .env 키, Fleet, 프로젝트 스킬, 명령, 컨텍스트를 사용할 수 있습니다. 프로젝트 훅과 MCP 서버에는 여전히 `/hooks approve`와 `/mcp approve`가 필요합니다.",

@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "A chave de API de {provider} obtida de {env} foi rejeitada. Cole uma chave válida para salvá-la em {path} ou atualize a variável de ambiente.",
   "OnboardTrustTitle": "Confiar nesta pasta?",
   "OnboardTrustRiskHint": "Arquivos de uma pasta podem tentar enganar o Codewhale. Confie só em pastas que você conhece. Hooks e servidores MCP ainda precisam da sua aprovação.",
-  "OnboardTrustEffectHint": "Confiar ativa as habilidades, comandos e chaves .env dela. O AGENTS.md é sempre lido. A confiança fica salva. Somente nesta sessão, as ferramentas também podem acessar arquivos fora dela.",
+  "OnboardTrustEffectHint": "Confiar ativa as habilidades, comandos e chaves .env dela. O AGENTS.md é sempre lido. A confiança fica salva.",
   "OnboardTrustEnterHint": "Pressione 1 para confiar, 2 para continuar sem confiar, ou 3 ou Esc para sair do Codewhale.",
   "OnboardTrustUntrustedNotice": "Continuando sem confiar no workspace — as chaves .env, o Fleet, as habilidades, os comandos, o contexto, os hooks e os servidores MCP desta pasta continuam desativados, e as ferramentas de arquivos ficam nesta pasta.",
   "TrustFolderOn": "Confiança salva da pasta: ativada. As chaves .env, o Fleet e as habilidades, os comandos e o contexto do projeto podem ser usados. Os hooks e servidores MCP do projeto ainda precisam de `/hooks approve` e `/mcp approve`.",

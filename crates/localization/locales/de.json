@@ -1046,7 +1046,7 @@
   "OnboardApiKeyRejectedEnv": "Der {provider}-API-Schlüssel aus {env} wurde abgelehnt. Füge einen gültigen Schlüssel ein, um ihn in {path} zu speichern, oder aktualisiere die Umgebungsvariable.",
   "OnboardTrustTitle": "Diesem Ordner vertrauen?",
   "OnboardTrustRiskHint": "Dateien in einem Ordner können versuchen, Codewhale zu täuschen. Vertrauen Sie nur Ordnern, die Sie kennen. Hooks und MCP-Server brauchen weiterhin Ihre Zustimmung.",
-  "OnboardTrustEffectHint": "Vertrauen aktiviert seine Skills, Befehle und .env-Schlüssel. AGENTS.md wird immer gelesen. Das Vertrauen wird gespeichert. Nur in dieser Sitzung erreichen Tools auch Dateien außerhalb.",
+  "OnboardTrustEffectHint": "Vertrauen aktiviert seine Skills, Befehle und .env-Schlüssel. AGENTS.md wird immer gelesen. Das Vertrauen wird gespeichert.",
   "OnboardTrustEnterHint": "Drücke 1 zum Vertrauen, 2, um ohne Vertrauen fortzufahren, oder 3 oder Esc, um Codewhale zu beenden.",
   "OnboardTrustUntrustedNotice": "Fortfahren ohne Workspace-Vertrauen — .env-Schlüssel, Fleet, Skills, Befehle, Kontext, Hooks und MCP-Server dieses Ordners bleiben aus, und Datei-Tools bleiben in diesem Ordner.",
   "TrustFolderOn": "Gespeichertes Ordnervertrauen: an. .env-Schlüssel, Fleet sowie Skills, Befehle und Kontext des Projekts können verwendet werden. Hooks und MCP-Server des Projekts brauchen weiterhin `/hooks approve` und `/mcp approve`.",

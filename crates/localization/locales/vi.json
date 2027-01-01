@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "Khóa API {provider} từ {env} đã bị từ chối. Hãy dán khóa hợp lệ để lưu vào {path}, hoặc cập nhật biến môi trường.",
   "OnboardTrustTitle": "Tin cậy thư mục này?",
   "OnboardTrustRiskHint": "Tệp trong thư mục có thể tìm cách đánh lừa Codewhale. Chỉ tin cậy thư mục bạn biết. Hook và máy chủ MCP vẫn cần bạn phê duyệt.",
-  "OnboardTrustEffectHint": "Tin cậy sẽ bật kỹ năng, lệnh và khóa .env của thư mục. AGENTS.md luôn được đọc. Codewhale sẽ ghi nhớ. Chỉ trong phiên này, công cụ cũng có thể truy cập tệp bên ngoài.",
+  "OnboardTrustEffectHint": "Tin cậy sẽ bật kỹ năng, lệnh và khóa .env của thư mục. AGENTS.md luôn được đọc. Codewhale sẽ ghi nhớ.",
   "OnboardTrustEnterHint": "Nhấn 1 để tin cậy, 2 để tiếp tục mà không tin cậy, hoặc 3 hay Esc để thoát Codewhale.",
   "OnboardTrustUntrustedNotice": "Tiếp tục mà không tin cậy workspace — khóa .env, Fleet, kỹ năng, lệnh, ngữ cảnh, hook và máy chủ MCP của thư mục này vẫn tắt, và công cụ tệp chỉ hoạt động trong thư mục này.",
   "TrustFolderOn": "Độ tin cậy đã lưu cho thư mục: bật. Có thể dùng khóa .env, Fleet, cùng kỹ năng, lệnh và ngữ cảnh của dự án. Hook và máy chủ MCP của dự án vẫn cần `/hooks approve` và `/mcp approve`.",

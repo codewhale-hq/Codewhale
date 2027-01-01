@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "The {provider} API key from {env} was rejected. Paste a valid key to save it to {path}, or update the environment variable.",
   "OnboardTrustTitle": "Trust this folder?",
   "OnboardTrustRiskHint": "Files in a folder can try to mislead Codewhale. Only trust folders you know. Hooks and MCP servers still need your approval.",
-  "OnboardTrustEffectHint": "Trusting it turns on its skills, commands and .env keys. AGENTS.md is read either way. Codewhale remembers this choice. For this session only, tools can also reach files outside it.",
+  "OnboardTrustEffectHint": "Trusting it turns on its skills, commands and .env keys. AGENTS.md is read either way. Codewhale remembers this choice.",
   "OnboardTrustEnterHint": "Press 1 to trust, 2 to continue without trusting, or 3 or Esc to quit Codewhale.",
   "OnboardTrustUntrustedNotice": "Continuing without workspace trust — this folder's .env keys, Fleet, skills, commands, context, hooks and MCP servers stay off, and file tools stay in this folder.",
   "TrustFolderOn": "Saved folder trust: on. This folder's .env keys, Fleet, project skills, commands and context can be used. Project hooks and MCP servers still need `/hooks approve` and `/mcp approve`.",

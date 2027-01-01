@@ -70,7 +70,7 @@ async fn a_switch_waits_for_running_work_and_keeps_the_draft() {
     let mut handle = codewhale_engine::core::engine::mock_engine_handle().handle;
     app.workspace = from.path().to_path_buf();
     app.input = "unsent draft".into();
-    app.trust_mode = true;
+    app.set_file_scope(codewhale_engine::file_scope::FileScope::Machine);
 
     app.is_loading = true;
     switch_workspace(&mut app, &mut handle, &mut config, to.path().into()).await;
@@ -80,6 +80,7 @@ async fn a_switch_waits_for_running_work_and_keeps_the_draft() {
         Some(HistoryCell::System { content }) if content.contains("while work is running")
     ));
 
+    assert!(app.trust_mode);
     app.is_loading = false;
     let session = app.current_session_id.clone();
     switch_workspace(&mut app, &mut handle, &mut config, to.path().into()).await;
@@ -92,5 +93,15 @@ async fn a_switch_waits_for_running_work_and_keeps_the_draft() {
         app.history.last(),
         Some(HistoryCell::System { content }) if content.contains("not trusted")
     ));
+    assert!(!app.agent_trust_baseline());
+    codewhale_runtime::config::set_workspace_trust(from.path(), true).unwrap();
+    app.set_file_scope(codewhale_engine::file_scope::FileScope::Machine);
+    switch_workspace(&mut app, &mut handle, &mut config, from.path().into()).await;
+    assert_eq!(app.workspace, from.path());
+    assert!(codewhale_runtime::config::is_workspace_trusted(
+        &app.workspace
+    ));
+    assert!(!app.trust_mode);
+    assert!(!app.agent_trust_baseline());
     let _ = handle.send(Op::Shutdown).await;
 }

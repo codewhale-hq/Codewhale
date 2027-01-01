@@ -4399,6 +4399,11 @@ impl App {
         self.mode_prefs.agent_trust_mode
     }
 
+    pub(crate) fn reset_session_file_scope(&mut self) {
+        self.view_stack.remove_file_scope_confirmation();
+        self.set_file_scope(FileScope::Project);
+    }
+
     pub(crate) fn set_file_scope(&mut self, scope: FileScope) {
         self.mode_prefs.agent_trust_mode = scope.trust_mode();
         self.trust_mode = scope.trust_mode() && self.mode.uses_agent_baseline();
@@ -5901,6 +5906,9 @@ impl App {
         if self.current_session_id != session_id {
             if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
                 self.launch.refresh_recent();
+            }
+            if self.current_session_id.is_some() {
+                self.reset_session_file_scope();
             }
             self.session_search_provider = None;
             self.settled_compaction = None;
