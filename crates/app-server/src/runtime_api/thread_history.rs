@@ -1858,6 +1858,7 @@ async fn mutate_in_owner(
             .map(|id| manager.reserve_session_for_external_write(id))
             .transpose()?;
         let target_lease = manager.reserve_session_for_external_write(&target_id)?;
+        let mut checked_target = None;
         if let (Some(id), Some(digest)) = (source_id.as_ref(), source_disk_digest.as_ref()) {
             let observed =
                 manager.load_session_snapshot_bounded(id, MAX_CANONICAL_HISTORY_BYTES)?;
@@ -1869,6 +1870,7 @@ async fn mutate_in_owner(
                 saved_document_digest(&observed)? == *digest,
                 "source full document changed before publication"
             );
+            checked_target = (id == &target_id).then_some(observed);
         }
         if source_id.as_ref() != Some(&target_id) {
             let previous_goal = manager.load_session_goal(&target_id)?;
@@ -1878,7 +1880,10 @@ async fn mutate_in_owner(
                 "reserved target has a conflicting local goal sidecar; source retained"
             );
         }
-        match manager.load_session_snapshot_bounded(&target_id, MAX_CANONICAL_HISTORY_BYTES) {
+        match checked_target.map_or_else(
+            || manager.load_session_snapshot_bounded(&target_id, MAX_CANONICAL_HISTORY_BYTES),
+            Ok,
+        ) {
             Ok(observed) if source_id.as_ref() != Some(&target_id) => {
                 verification_runtime
                     .verify_prepared_history_publication(&verification_operation, &observed)?;
