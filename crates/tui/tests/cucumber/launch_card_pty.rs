@@ -265,6 +265,37 @@ fn silent_device_attributes_skip_the_keyboard_query() {
 }
 
 #[test]
+fn composer_undo_restores_words_and_an_explicitly_cleared_draft() {
+    let (_workspace, mut tui) = start(24, 80, false);
+    let draft = "seagrass lagoon coral";
+    tui.send(keys::key::text(draft)).unwrap();
+    wait(&mut tui, draft);
+    for (present, absent) in [("seagrass lagoon", "coral"), ("seagrass", "lagoon")] {
+        tui.send(keys::key::ctrl('w')).unwrap();
+        tui.wait_for(
+            |frame| frame.contains(present) && !frame.contains(absent),
+            WAIT,
+        )
+        .unwrap();
+    }
+    tui.send(keys::key::ctrl('z')).unwrap();
+    wait(&mut tui, "seagrass lagoon");
+    assert!(!tui.frame().contains("coral"));
+    tui.send(keys::key::ctrl('z')).unwrap();
+    wait(&mut tui, draft);
+    tui.send(keys::key::ctrl('u')).unwrap();
+    wait(&mut tui, "Describe a task");
+    tui.send(keys::key::text("x")).unwrap();
+    tui.wait_for(|frame| !frame.contains("Describe a task"), WAIT)
+        .unwrap();
+    tui.send(keys::key::backspace()).unwrap();
+    wait(&mut tui, "Describe a task");
+    tui.send(keys::key::ctrl('z')).unwrap();
+    wait(&mut tui, draft);
+    tui.shutdown();
+}
+
+#[test]
 fn local_slash_navigation_does_not_create_rewindable_user_turns() {
     let (_workspace, mut tui) = start_with_titles(24, 80, false, &[]);
     // The first command leaves home; the others use the active-session path.

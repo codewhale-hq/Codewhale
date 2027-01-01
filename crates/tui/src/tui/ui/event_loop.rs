@@ -7919,6 +7919,8 @@ pub(crate) async fn run_event_loop(
                 {
                     app.show_draft_hint("Restored cleared draft");
                 }
+                KeyCode::Char('z')
+                    if key.modifiers == KeyModifiers::CONTROL && app.undo_composer_edit() => {}
                 KeyCode::Char('w') | KeyCode::Char('W')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
@@ -10143,27 +10145,4 @@ fn should_toast_snapshots_disabled_scope(
 }
 
 #[cfg(test)]
-mod snapshots_disabled_toast_tests {
-    use super::should_toast_snapshots_disabled_scope;
-    use codewhale_engine::core::turn::SnapshotsDisabledScope;
-
-    #[test]
-    fn should_toast_snapshots_disabled_scope_only_for_failures_and_repairs() {
-        assert!(should_toast_snapshots_disabled_scope(Some(
-            SnapshotsDisabledScope::Failing
-        )));
-        assert!(should_toast_snapshots_disabled_scope(Some(
-            SnapshotsDisabledScope::HistoryRepaired
-        )));
-        assert!(!should_toast_snapshots_disabled_scope(Some(
-            SnapshotsDisabledScope::WorkspaceTooLarge
-        )));
-        assert!(!should_toast_snapshots_disabled_scope(Some(
-            SnapshotsDisabledScope::TooManyFiles
-        )));
-        assert!(!should_toast_snapshots_disabled_scope(Some(
-            SnapshotsDisabledScope::UnsafeLocation
-        )));
-        assert!(!should_toast_snapshots_disabled_scope(None));
-    }
-}
+mod snapshots_disabled_toast_tests;

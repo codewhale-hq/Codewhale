@@ -99,6 +99,14 @@ pub(crate) struct CloudThread {
 }
 
 impl CloudThread {
+    pub(crate) fn draft_owner(&self) -> &str {
+        if self.info.thread_id.is_empty() {
+            self.placed.thread_id.as_deref().unwrap_or_default()
+        } else {
+            &self.info.thread_id
+        }
+    }
+
     pub(crate) fn title(&self) -> &str {
         &self.info.title
     }
