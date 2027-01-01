@@ -208,23 +208,28 @@ impl ProviderFailureCause {
             .into_iter()
             .filter_map(move |path| frame.pointer(path)?.as_str())
         });
-        let typed = if labels
+        let envelope = if labels
             .clone()
             .any(|label| matches!(label, "invalid_api_key" | "authentication_error"))
         {
-            LlmError::authentication_error(message)
+            ErrorEnvelope::from(LlmError::authentication_error(message))
+        } else if labels.clone().any(|label| label == "billing_error") {
+            ErrorEnvelope::new(
+                ErrorCategory::RateLimit,
+                ErrorSeverity::Error,
+                false,
+                "llm_billing_error",
+                message,
+            )
         } else if labels.any(|label| {
             matches!(label, "rate_limit_error" | "rate_limit_exceeded")
                 || crate::llm_client::is_explicit_quota_code(label)
         }) {
-            crate::llm_client::rate_limit::stream_limit(frames, message)
+            ErrorEnvelope::from(crate::llm_client::rate_limit::stream_limit(frames, message))
         } else {
             return None;
         };
-        Some(Self::from_envelope(
-            &ErrorEnvelope::from(typed),
-            Some("stream"),
-        ))
+        Some(Self::from_envelope(&envelope, Some("stream")))
     }
 }
 
