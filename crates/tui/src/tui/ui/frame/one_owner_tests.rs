@@ -353,6 +353,9 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
         app.cursor_position = app.input.chars().count();
         app.composer_border = true;
         app.status_items = StatusItem::default_footer();
+        if !app.status_items.contains(&StatusItem::Workspace) {
+            app.status_items.push(StatusItem::Workspace);
+        }
         app.status_items
             .extend([StatusItem::Ttft, StatusItem::OutputRate, StatusItem::Tokens]);
         app.posture_bar = ChromeRowPreset::Full;

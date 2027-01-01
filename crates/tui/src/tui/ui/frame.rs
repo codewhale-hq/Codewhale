@@ -3484,6 +3484,9 @@ mod tests {
         let mut app = app_with_context_percent(60);
         app.ui_locale = codewhale_localization::Locale::En;
         app.status_items = StatusItem::default_footer();
+        if !app.status_items.contains(&StatusItem::Workspace) {
+            app.status_items.push(StatusItem::Workspace);
+        }
         app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Compact;
         app.session_metrics
             .record_model_call(120, 4_800, Some(1_000), Some(5_000));
