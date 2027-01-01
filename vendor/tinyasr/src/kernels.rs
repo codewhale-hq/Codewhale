@@ -5300,18 +5300,15 @@ mod tests {
                     assert!((want[r * n + j] - want_f32[r * n + j]).abs() < 0.05 * (k as f32).sqrt() * if int4 { 0.1 } else { 1.0 });
                 }
             }
-            let mut paths = vec![Path::Scalar];
-            #[cfg(target_arch = "aarch64")]
-            {
-                paths.push(Path::Neon);
-                if std::arch::is_aarch64_feature_detected!("i8mm") {
-                    paths.push(Path::Mmla);
-                }
-            }
-            #[cfg(all(target_arch = "arm", any(target_os = "android", target_os = "linux")))]
-            paths.push(Path::Neon);
+            let paths = [
+                Some(Path::Scalar),
+                #[cfg(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))]
+                Some(Path::Neon),
+                #[cfg(target_arch = "aarch64")]
+                std::arch::is_aarch64_feature_detected!("i8mm").then_some(Path::Mmla),
+            ];
             let mut first: Option<Vec<f32>> = None;
-            for &path in &paths {
+            for path in paths.into_iter().flatten() {
                 let act = pack_act(&a, m, k, g);
                 let lanes = &MMLA_LANES;
                 let mut got = vec![0f32; m * n];

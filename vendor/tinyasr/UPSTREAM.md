@@ -32,6 +32,8 @@ to upstream.
 - `src/kernels.rs`: the i8mm two-panel path adds the column offset before it
   subtracts the group start. Upstream's order wraps around in release builds and
   panics in builds with overflow checks; its own `threads_same_bits` test fails there.
+- The kernel equivalence test lists the paths supported on the current CPU
+  without a mutable vector that triggers a warning on non-ARM hosts.
 - `Cargo.toml` is ours. `rustfmt.toml` turns formatting off so the files can be
   compared with upstream.
 
