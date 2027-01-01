@@ -244,7 +244,7 @@ pub struct ProviderPickerView {
     query: String,
     /// Explicit search keeps provider names from invoking legacy letter actions.
     search_mode: bool,
-    search_origin: Option<(usize, bool)>,
+    search_origin: Option<(String, bool)>,
     api_key_input: String,
     key_check: Option<key_entry::RunningKeyCheck>,
     connection_check: Option<key_entry::RunningKeyCheck>,
@@ -2528,6 +2528,8 @@ impl ProviderPickerView {
     fn show_local_routes(&mut self) {
         self.toggle_row_selected = false;
         self.view = ProviderListView::Local;
+        self.search_mode = false;
+        self.search_origin = None;
         self.query.clear();
         if !self.rows.is_empty() && !self.row_visible(self.selected_idx) {
             self.selected_idx = (0..self.rows.len())
@@ -2538,7 +2540,10 @@ impl ProviderPickerView {
 
     fn update_query(&mut self, next: String) {
         if self.query.is_empty() && !next.is_empty() {
-            self.search_origin = Some((self.selected_idx, self.toggle_row_selected));
+            self.search_origin = self
+                .rows
+                .get(self.selected_idx)
+                .map(|row| (row.provider_id.clone(), self.toggle_row_selected));
         }
         self.last_list_mouse_selected = None;
         self.hovered_list_idx = None;
@@ -2546,10 +2551,15 @@ impl ProviderPickerView {
         self.toggle_row_hitbox.borrow_mut().take();
         self.query = next;
         if self.query.is_empty()
-            && let Some((index, toggle)) = self.search_origin.take()
+            && let Some((provider_id, toggle)) = self.search_origin.take()
+            && let Some(index) = self
+                .rows
+                .iter()
+                .position(|row| row.provider_id == provider_id)
+            && self.row_visible(index)
         {
             self.selected_idx = index;
-            self.toggle_row_selected = toggle;
+            self.toggle_row_selected = toggle && self.last_row().is_some();
             return;
         }
         self.toggle_row_selected = false;
@@ -10695,12 +10705,38 @@ api_key = "fixture-moonshot-key"
                 if pressed == KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT) {
                     assert_eq!(searching.view, ProviderListView::Local);
                     assert!(searching.query.is_empty());
+                    assert!(!searching.search_mode);
+                    assert!(searching.search_origin.is_none());
+                    assert!(searching.row_visible(searching.selected_idx));
                 } else {
                     assert!(searching.search_mode, "{pressed:?} ended the search");
                     assert_eq!(searching.query, "deep", "{pressed:?} edited the query");
                 }
             }
         }
+    }
+
+    #[test]
+    fn provider_search_returns_to_a_visible_route_after_a_refresh_or_view_change() {
+        let _lock = crate::test_support::lock_test_env();
+        let mut picker = everyday_picker_with_saved_key();
+        picker.toggle_view();
+        move_to_provider(&mut picker, ProviderKind::Anthropic);
+        picker.update_query("deep".into());
+        let mut fresh = everyday_picker_with_saved_key();
+        for row in &mut fresh.rows {
+            row.is_configured = row.provider == ProviderKind::Deepseek;
+        }
+        fresh.rows.reverse();
+        picker.finish_connection_check(fresh);
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.selected_provider(), ProviderKind::Anthropic);
+        picker.update_query("deep".into());
+        picker.handle_key(alt(KeyCode::Char('a')));
+        assert_eq!(picker.view, ProviderListView::Configured);
+        picker.handle_key(key(KeyCode::Esc));
+        assert!(picker.row_visible(picker.selected_idx));
+        assert_eq!(picker.selected_provider(), ProviderKind::Deepseek);
     }
 
     #[test]
