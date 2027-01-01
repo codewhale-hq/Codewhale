@@ -961,28 +961,33 @@ impl ModalView for FolderPickerView {
             },
             buf,
         );
-        let mut y = content.y + 1;
+        let mut bottom = content.bottom();
         if content.height >= NOTE_MIN_HEIGHT {
-            for (note, warning) in self.notes(width) {
+            let lines = |id| wrap_rows(&tr(self.locale, id), width).len();
+            let moves = if self.has_conversation {
+                lines(MessageId::WorkspacePickerMoves)
+            } else {
+                0
+            };
+            let switch = moves + lines(MessageId::WorkspacePickerUntrusted);
+            let capacity = if self.projects.is_some() {
+                switch
+            } else {
+                switch.max(lines(MessageId::WorkspacePickerProjectsNote))
+            };
+            bottom -= capacity.min(usize::from(content.height - 4)) as u16;
+            for (y, (note, warning)) in (bottom..content.bottom()).zip(self.notes(width)) {
                 let ink = if warning {
                     palette::STATUS_WARNING
                 } else {
                     palette::TEXT_SOFT
                 };
-                if y + 4 > content.bottom() {
-                    break;
-                }
                 Paragraph::new(Span::styled(note, Style::default().fg(ink)))
                     .render(Rect::new(content.x, y, content.width, 1), buf);
-                y += 1;
             }
         }
-        let list = Rect::new(
-            content.x,
-            y,
-            content.width,
-            content.bottom().saturating_sub(y),
-        );
+        let y = content.y + 1;
+        let list = Rect::new(content.x, y, content.width, bottom.saturating_sub(y));
         if list.height == 0 {
             return;
         }
