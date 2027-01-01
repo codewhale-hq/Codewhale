@@ -112,7 +112,16 @@ pub(crate) fn matches_from(root: Command, argv: &[OsString]) -> Result<ArgMatche
         if !matches!(kind, ErrorKind::DisplayHelp | ErrorKind::InvalidSubcommand) {
             return error;
         }
-        with_engine_definitions(root)
+        let resolved = with_engine_definitions(root);
+        if kind == ErrorKind::InvalidSubcommand && argv.get(1).is_some_and(|word| word == "help") {
+            let command = argv[..1].iter().chain(&argv[2..]);
+            if let Err(suggestion) = resolved.clone().try_get_matches_from(command)
+                && suggestion.kind() == ErrorKind::InvalidSubcommand
+            {
+                return suggestion;
+            }
+        }
+        resolved
             .try_get_matches_from(argv)
             .err()
             .filter(|resolved| {

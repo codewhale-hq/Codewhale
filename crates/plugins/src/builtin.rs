@@ -207,10 +207,44 @@ fn mark_snapshot_used(snapshot: &Path) {
     }
 }
 
+pub(super) fn existing_dirs() -> Vec<PathBuf> {
+    let Some(home) = codewhale_config::codewhale_home()
+        .ok()
+        .and_then(|path| path.canonicalize().ok())
+    else {
+        return Vec::new();
+    };
+    if reject_symlink(&home.join(BUILTIN_DIR_NAME)).is_err() {
+        return Vec::new();
+    }
+    bundle_at(
+        &snapshots_dir(&home),
+        AGENT_TEAMS_BUNDLE_NAME,
+        AGENT_TEAMS_FILES,
+        BundleAccess::Inspect,
+    )
+    .into_iter()
+    .collect()
+}
+
+enum BundleAccess {
+    Inspect,
+    Materialize,
+}
+
 pub(crate) fn write_bundle(
     root: &Path,
     name: &str,
     files: &[(&str, &[u8])],
+) -> io::Result<PathBuf> {
+    bundle_at(root, name, files, BundleAccess::Materialize)
+}
+
+fn bundle_at(
+    root: &Path,
+    name: &str,
+    files: &[(&str, &[u8])],
+    access: BundleAccess,
 ) -> io::Result<PathBuf> {
     reject_symlink(root)?;
     if !super::agent_plugin::is_standard_plugin_name(name) || files.is_empty() {
@@ -245,6 +279,12 @@ pub(crate) fn write_bundle(
         }
     }
     let bundle_root = destination.join(name);
+    if matches!(access, BundleAccess::Inspect) {
+        verify_snapshot(&destination, &directories, &expected)?;
+        super::registry::verify_finalized_stage_root(&bundle_root, None)
+            .map_err(io::Error::other)?;
+        return Ok(destination);
+    }
     if verify_snapshot(&destination, &directories, &expected).is_ok() {
         if super::registry::verify_finalized_stage_root(&bundle_root, None).is_err() {
             super::registry::harden_staged_tree(&bundle_root).map_err(io::Error::other)?;

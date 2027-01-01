@@ -357,3 +357,44 @@ fn a_cloud_resume_with_extra_text_uses_the_launch_refusal() {
     assert!(!error.contains("Usage:"), "{error}");
     assert_eq!(error.lines().count(), 1, "{error}");
 }
+
+#[test]
+fn doctor_materializes_no_plugins_and_only_applies_requested_repairs() {
+    let home = Home::new();
+    let before = home.files();
+    home.doctor(&[]);
+    assert_eq!(home.files(), before);
+    home.write(".codewhale/config.toml", "max_subagents = 2\n");
+    let before = home.files();
+    for args in [
+        &["doctor"][..],
+        &["doctor", "--full"],
+        &["doctor", "--repair-sessions", "--dry-run"],
+        &["setup", "--status"],
+    ] {
+        let output = home.run(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(home.files(), before, "{args:?}");
+    }
+    let output = home.run(&["doctor", "--fix", "--yes"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for name in ["skills", "tools", "plugins"] {
+        assert!(home.dir.join(".codewhale").join(name).is_dir(), "{name}");
+    }
+    assert!(!home.dir.join(".codewhale/builtin-plugins").exists());
+    let output = home.run(&["doctor", "--repair-sessions"]);
+    assert!(output.status.success());
+    assert!(home.dir.join(".codewhale/sessions").is_dir());
+    let repaired = home.files();
+    let output = home.run(&["doctor", "--repair-sessions", "--dry-run"]);
+    assert!(output.status.success());
+    assert_eq!(home.files(), repaired);
+}
