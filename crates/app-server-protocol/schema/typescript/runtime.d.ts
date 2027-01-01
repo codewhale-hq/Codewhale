@@ -128,6 +128,7 @@ export type RuntimeCapabilities = {
   fleet_saved_whale_revision_check: boolean
   fleet_worker_expected_assignment: boolean
   plugin_expected_installation: boolean
+  thread_file_scope: boolean
   [key: string]: Json | undefined
 }
 

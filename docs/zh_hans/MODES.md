@@ -243,7 +243,7 @@ Kimi Code 在提交 [`1414d4602898f406e540b23342cb18db23ff9efc`](https://github.
 
 `/trust on --save` 会同时做两件事：在本会话中允许访问文件夹之外的文件，并保存对此文件夹的 `.env` 密钥、Fleet、项目技能、命令和上下文的信任。项目钩子和 MCP 服务器仍需要 `/hooks approve` 和 `/mcp approve`。
 
-Full Access 自动启用信任模式。
+切换到「询问」会把文件工具的访问范围恢复为项目内。切回 Full Access 不会自动恢复整台电脑的访问权限。Full Access 只决定哪些调用需要审批，不会改变文件工具可以访问的范围。即使以已保存的 Full Access 启动，文件工具仍限制在项目内，直到你运行 `/trust on` 并确认。
 
 ## MCP 行为
 

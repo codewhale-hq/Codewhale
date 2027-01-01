@@ -2,6 +2,7 @@ use super::session_state::{live_running_agent_count, sync_runtime_workspace_stat
 use super::*;
 use crate::tui::history::HistoryCell;
 use codewhale_config::{project_approval_policy_is_allowed, project_sandbox_mode_is_allowed};
+use codewhale_engine::file_scope::FileScope;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ProjectLimits {
@@ -162,10 +163,8 @@ pub(crate) async fn switch_workspace(
 
     apply_project_limits(app, config, &limits);
     let trusted = codewhale_runtime::config::is_workspace_trusted(&workspace);
-    let (shell, _, approval) = app.agent_baseline();
-    if !trusted && approval != ApprovalMode::Bypass {
-        app.set_agent_runtime_baseline(shell, false, approval);
-        app.trust_mode = false;
+    if !trusted {
+        app.set_file_scope(FileScope::Project);
     }
     apply_workspace_runtime_state(app, config, workspace.clone());
     sync_runtime_workspace_state(app, workspace.clone()).await;

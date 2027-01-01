@@ -2983,13 +2983,15 @@ fn switch_mode_with_status(app: &mut App, mode: AppMode) -> (String, bool) {
 }
 
 pub(crate) async fn set_workspace_trust(app: &mut App, trusted: bool, save: bool) -> Result<()> {
+    use codewhale_engine::file_scope::FileScope;
+
     if !save {
-        app.trust_mode = trusted;
+        app.set_file_scope(FileScope::from_trust_mode(trusted));
         return Ok(());
     }
     // Revocation restricts live file access even if the saved decision cannot be updated.
     if !trusted {
-        app.trust_mode = false;
+        app.set_file_scope(FileScope::Project);
     }
     let workspace = app.workspace.clone();
     #[cfg(test)]
@@ -3000,7 +3002,7 @@ pub(crate) async fn set_workspace_trust(app: &mut App, trusted: bool, save: bool
         codewhale_runtime::config::set_workspace_trust(&workspace, trusted)
     })
     .await??;
-    app.trust_mode = trusted;
+    app.set_file_scope(FileScope::from_trust_mode(trusted));
     Ok(())
 }
 
@@ -6470,7 +6472,10 @@ context_window = 262144
                     } else {
                         crate::commands::trust_note::FolderTrust::Off
                     },
-                    session_trusted,
+                    codewhale_engine::file_scope::FileScopeState::resolve(
+                        codewhale_engine::file_scope::FileScope::from_trust_mode(session_trusted),
+                        None,
+                    ),
                     app.ui_locale,
                 );
                 assert!(status.starts_with(&expected.join("\n")), "{status}");

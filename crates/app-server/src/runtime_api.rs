@@ -129,6 +129,7 @@ mod diagnostics;
 mod external_agent_options;
 mod external_agent_sign_in;
 mod external_agents;
+mod file_scope;
 use self::external_agent_sign_in::external_agent_refusal;
 pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
@@ -3494,6 +3495,10 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
                 .put(upsert_thread_goal)
                 .delete(delete_thread_goal),
         )
+        .route(
+            "/v1/threads/{id}/file-scope",
+            get(file_scope::get_file_scope).put(file_scope::put_file_scope),
+        )
         .route("/v1/threads/{id}/goal/complete", post(complete_thread_goal))
         .route("/v1/threads/{id}/goal/block", post(block_thread_goal))
         .route("/v1/goals", get(list_goals))
@@ -4286,6 +4291,7 @@ async fn create_prepared_thread(
     state: RuntimeApiState,
     mut req: CreateThreadRequest,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
+    file_scope::require_scope_route(req.trust_mode)?;
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
     }
@@ -10212,6 +10218,7 @@ async fn start_thread_turn_for_caller(
     if scope.is_some() {
         remote_pairings::sanitize_turn_request(&mut req)?;
     }
+    file_scope::require_scope_route(req.trust_mode)?;
     let target = state
         .runtime_threads
         .get_thread(&id)
@@ -11345,6 +11352,7 @@ async fn stream_turn(
     State(state): State<RuntimeApiState>,
     Json(req): Json<StreamTurnRequest>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    file_scope::require_scope_route(req.trust_mode)?;
     if req.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }

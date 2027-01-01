@@ -22775,6 +22775,7 @@ mod ask_ceiling;
 mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod file_scope;
 mod goal_adoption;
 mod hook_session_id;
 mod item_index;

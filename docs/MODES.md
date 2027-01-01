@@ -369,6 +369,10 @@ tools to access paths outside the workspace:
 /trust on
 ```
 
+Codewhale asks you to confirm before it opens the whole computer to file tools.
+"Keep to this folder" is selected first. `Esc`, or a click outside the question,
+changes nothing. The choice lasts for this session and is never saved.
+
 Bare `/trust` (like `/trust status`) only *reports* — it does not enable
 anything. It shows the saved trust for this folder and this session's file
 access on separate lines. Use `/trust off` to restrict access again.
@@ -378,7 +382,15 @@ saves trust for the folder's `.env` keys, Fleet, project skills, commands and
 context. Project hooks and MCP servers still need `/hooks approve` and
 `/mcp approve`.
 
-Full Access enables trust mode automatically.
+Choosing Ask returns file tools to the project. Switching back to Full Access
+does not restore machine access. Full Access does not change which files
+the file tools can reach, and starting Codewhale with a saved Full Access
+permission keeps them in the project until you run `/trust on`.
+(`codewhale exec --auto` is the exception described in
+[Installation](INSTALL.md).) Plan, an organization policy that lowers the
+permission, and remote or delegated sessions still limit file tools after you
+allow the whole computer. `/trust` shows the access that applies now and names
+Plan or the policy when one of them limits it.
 
 ## MCP Behavior
 

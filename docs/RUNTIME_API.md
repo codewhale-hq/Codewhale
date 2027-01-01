@@ -2012,6 +2012,60 @@ restarting the thread, adds a completed `status` item to that turn, and publishe
 a `thread.plugin_changed` event (`plugin`, `action`, `content_hash`,
 `decided_by`, `services`, `tools_added`, `tools_removed`).
 
+#### Thread file scope
+
+Full Access and the other permission postures decide which calls need approval.
+They never decide which files the file tools can reach. That is the file scope,
+`project` (the default) or `machine`, stored as the thread's existing
+`trust_mode`. Capability: `thread_file_scope`.
+
+- `GET /v1/threads/{id}/file-scope` reports it.
+- `PUT /v1/threads/{id}/file-scope` with `{"scope": "project"}` narrows it, and
+  with `{"scope": "machine", "confirm_machine": true}` widens it. Both answer the
+  same body as `GET`. Send `confirm_machine` only after a person has confirmed.
+
+```json
+{
+  "thread_id": "thr_…",
+  "selected": "machine",
+  "effective": "project",
+  "limited_by": "plan",
+  "active_turn": "project",
+  "machine_refused": "workspace_untrusted",
+  "added_paths": []
+}
+```
+
+`selected` is the saved choice. `effective` is what file tools get now, after
+every limit, and `limited_by` names the limit when the two differ:
+`delegated_worker`, `managed_policy`, `workspace_untrusted`, `plan` or `remote_session`. A
+`remote_session` limit ends when the owner sends the next message.
+`active_turn` is present only while a turn runs and is the scope that turn holds.
+`machine_refused` is present when `machine` cannot be chosen now, with the same
+code the `PUT` would answer. `added_paths` are folders outside the workspace that
+file tools can also reach under `project`. The scope does not describe shell
+commands or MCP servers.
+
+`machine` answers `403` with `owner_required` for every caller except the Runtime
+token, `workspace_untrusted` until the thread's folder is trusted,
+`managed_policy` when an organization policy lowers the thread's permission, and
+`delegated_worker` when the parent session does not hold it. It answers `400`
+`confirmation_required` without `confirm_machine`. Threads run by an external
+agent answer `409` `external_agent` on both methods, because Codewhale does not
+control that agent's file access.
+
+Choosing `ask` resets file scope to `project`, even when the same update requests
+`trust_mode: true`. Switching back to Full Access leaves it there.
+Moving a thread to another `workspace` returns it to `project`. A fork starts
+in the project. Removing folder trust limits the next turn to the project.
+Thread creation, generic updates, history overrides and turn requests cannot
+grant machine access with `trust_mode: true`. Clients should check for
+`thread_file_scope`, confirm the choice with the user, then use the dedicated
+route and check `effective`. Narrowing with `trust_mode: false` remains supported.
+Machine access does not enable unsandboxed retries. Automatic runtime retries
+require a separately configured `danger-full-access` sandbox and Full Access
+approval, subject to managed policy.
+
 **Turns** (within a thread)
 - `POST /v1/threads/{id}/turns`
 - `POST /v1/threads/{id}/turns/{turn_id}/steer` - inject guidance into the running turn. The response is a receipt for what actually happened, not for what was attempted; see [Steer delivery](#steer-delivery).
@@ -2833,7 +2887,7 @@ The handler reuses `config::set_workspace_trust`, the writer behind `/trust on|o
 
 Project skills and commands consult trust at their existing load or turn boundaries. Project hooks and project MCP servers (when `.codewhale/mcp.json` is already approved) also need their separate digest approval and recheck authority before execution; once approved, restart the engine or reload the pool to rebuild project MCP connections, as this request does not disconnect an existing pool or interrupt a running turn. Project instruction files such as `AGENTS.md` and project rules are loaded by the existing context loader independently of this flag, so revoking workspace trust does not remove those instructions or their persisted history.
 
-This persisted project decision is separate from a thread’s `trust_mode` / Full Access and from `/trust add <path>` external-path grants. `/trust on|off --save` changes session file-tool trust and the persisted project record. This HTTP route changes only the persisted project record. Its POST requires the same Runtime write authority as other state-changing routes; watch device tokens can read status but cannot write trust.
+This persisted project decision is separate from a thread’s `trust_mode` ([file scope](#thread-file-scope)), from its permission posture and from `/trust add <path>` external-path grants. `/trust on|off --save` changes session file-tool trust and the persisted project record. This HTTP route changes only the persisted project record. Its POST requires the same Runtime write authority as other state-changing routes; watch device tokens can read status but cannot write trust.
 
 **Introspection**
 - `GET /v1/workspace/status`
@@ -3088,12 +3142,12 @@ wrapper yet — the raw routes are the contract for now.
   thread's projected sandbox policy. `tty: true` merges stderr into stdout
   and gives the command a terminal (required for interactive programs);
   background jobs are never killed at `timeout_ms`. A relative `cwd`
-  resolves against the thread workspace. Outside trust mode `cwd` must stay
-  inside it after symlinks resolve (`403` otherwise): unlike the shell tool,
-  this route does not follow `workspace_follow_symlinks` or `/trust add`
-  roots, so a symlink leading out of the workspace is refused. The job runs
-  in the resolved directory that was checked (a later symlink retarget does
-  not move it); a `cwd` that resolves to a non-UTF-8 path is a `400`
+  resolves against the thread workspace. A directory outside it requires
+  effective `machine` file scope on the thread and on any active turn.
+  Otherwise `cwd` must stay inside the workspace after symlinks resolve
+  (`403` if it leaves). Neither `workspace_follow_symlinks` nor `/trust add`
+  extends this boundary. The job runs in the checked directory even if the
+  symlink changes later. A `cwd` that resolves to a non-UTF-8 path is a `400`
 - `GET /v1/threads/{id}/jobs/{job_id}` — one job's status + metadata
 - `GET /v1/threads/{id}/jobs/{job_id}/output?stream=<stdout|stderr>&cursor=
   <bytes>&max_bytes=<1-512KiB>&wait_ms=<0-30s>&format=<base64|text>` — the

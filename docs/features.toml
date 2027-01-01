@@ -385,7 +385,7 @@ owner = "crates/config/src/app_mode.rs"
 [[feature]]
 id = "permission-postures"
 name = "Permission postures"
-summary = "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Auto-Review checks calls from unverified MCP servers."
+summary = "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. File access outside the project is a separate, confirmed choice."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MODES.md#permission-posture"

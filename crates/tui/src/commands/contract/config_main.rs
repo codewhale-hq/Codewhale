@@ -255,7 +255,7 @@ impl CommandTrustContext for TrustAdapter<'_> {
         let app = self.host.app.borrow();
         crate::commands::trust_note::trust_status_lines(
             crate::commands::trust_note::FolderTrust::of(&app.workspace),
-            app.trust_mode,
+            crate::commands::trust_note::file_scope_state(&app),
             app.ui_locale,
         )
     }
