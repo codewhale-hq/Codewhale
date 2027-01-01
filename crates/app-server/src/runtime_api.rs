@@ -14653,11 +14653,20 @@ async fn get_settings_schema(
     let notifications_persisted = |key: &str| -> Option<bool> {
         let setting = NotificationSetting::parse(key)?;
         let document = config_document.as_ref()?;
+        let profile = state
+            .config_profile
+            .as_deref()
+            .and_then(|name| toml_value_at_path(document, &["profiles", name]));
+        let owner = |table: &str| {
+            profile
+                .filter(|value| value.get(table).is_some())
+                .unwrap_or(document)
+        };
         Some(
-            toml_value_at_path(document, &setting.segments()).is_some()
-                // Legacy location the loader still honors.
+            toml_value_at_path(owner("notifications"), &setting.segments()).is_some()
                 || (matches!(setting, NotificationSetting::Condition)
-                    && toml_value_at_path(document, &["tui", "notification_condition"]).is_some()),
+                    && toml_value_at_path(owner("tui"), &["tui", "notification_condition"])
+                        .is_some()),
         )
     };
 
