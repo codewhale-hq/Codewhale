@@ -135,7 +135,7 @@ pub fn init(consent: TelemetryConsent) {
 
     let header = spool::SpoolContext::new(
         consent.surface(),
-        env!("CARGO_PKG_VERSION").to_string(),
+        APP_VERSION.to_string(),
         envelope::release_build_sha(),
         envelope::current_tty(),
     );
@@ -146,7 +146,7 @@ pub fn init(consent: TelemetryConsent) {
         endpoint: consent.endpoint().map(str::to_string),
         surface: consent.surface(),
         config_path: consent.config_path().map(std::path::Path::to_path_buf),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: APP_VERSION.to_string(),
         git_sha: envelope::release_build_sha(),
         tty: envelope::current_tty(),
         spool: spool_path.clone(),
@@ -182,7 +182,7 @@ pub fn init(consent: TelemetryConsent) {
 /// between the two reports nothing rather than reporting the same upgrade on
 /// every launch.
 fn record_install_or_upgrade(root: &std::path::Path) {
-    let current = env!("CARGO_PKG_VERSION");
+    let current = APP_VERSION;
     let mut state = envelope::read_state(root);
     if state.last_version.as_deref() == Some(current) {
         return;
@@ -207,7 +207,13 @@ fn record_install_or_upgrade(root: &std::path::Path) {
     });
 }
 
-/// Compare two dotted release numbers, ignoring any pre-release suffix.
+const APP_VERSION: &str = match option_env!("CODEWHALE_NIGHTLY_VERSION") {
+    Some(nightly) => nightly,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Compare two dotted release numbers, ignoring any pre-release suffix except
+/// a nightly date, which orders two nightlies and puts both before the release.
 ///
 /// Deliberately not a semver dependency: the only question asked is which of
 /// install / upgrade / downgrade to name, and a version this crate cannot parse
@@ -223,6 +229,7 @@ fn version_is_older(previous: &str, current: &str) -> bool {
             .map(|part| part.parse::<u64>().unwrap_or_default())
             .collect()
     }
+    let (previous_date, current_date) = (nightly_date(previous), nightly_date(current));
     let (previous, current) = (parts(previous), parts(current));
     let width = previous.len().max(current.len());
     for index in 0..width {
@@ -232,7 +239,14 @@ fn version_is_older(previous: &str, current: &str) -> bool {
             return left < right;
         }
     }
-    false
+    previous_date < current_date
+}
+
+fn nightly_date(value: &str) -> u64 {
+    value
+        .split_once("-nightly.")
+        .and_then(|(_, date)| date.parse().ok())
+        .unwrap_or(u64::MAX)
 }
 
 /// Whether this process is armed. Every write path checks this first.

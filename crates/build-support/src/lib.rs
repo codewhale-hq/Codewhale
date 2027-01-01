@@ -77,6 +77,21 @@ pub fn configure_windows_main_stack(bin_name: &str) {
     }
 }
 
+pub const NIGHTLY_VERSION_ENV: &str = "CODEWHALE_NIGHTLY_VERSION";
+
+fn nightly_version(raw: &str) -> Option<&str> {
+    let (base, date) = raw.split_once("-nightly.")?;
+    let number = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'))
+    };
+    let mut parts = base.split('.');
+    let is_base =
+        parts.by_ref().take(3).filter(|part| number(part)).count() == 3 && parts.next().is_none();
+    (is_base && date.len() == 8 && number(date)).then_some(raw)
+}
+
 /// Declare the rerun conditions for the build-metadata directives: the two
 /// SHA-override environment variables, and deliberately nothing about the
 /// local checkout — watching `.git` files is what made every local commit
@@ -89,6 +104,7 @@ pub fn declare_rerun_conditions(_manifest_dir: &Path) {
     println!("cargo:rerun-if-env-changed=DEEPSEEK_BUILD_SHA");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     println!("cargo:rerun-if-env-changed=CODEWHALE_LOCAL_BUILD_SHA");
+    println!("cargo:rerun-if-env-changed={NIGHTLY_VERSION_ENV}");
 }
 
 /// Emit `cargo:rustc-env=CODEWHALE_BUILD_VERSION=...` — the package version,
@@ -106,7 +122,13 @@ pub fn declare_rerun_conditions(_manifest_dir: &Path) {
 pub fn emit_build_version(manifest_dir: &Path, package_version: &str) {
     let commit = build_commit();
     let packaged_source = manifest_dir.join("Cargo.toml.orig").is_file();
-    let build_version = format_build_version(package_version, commit.as_deref(), packaged_source);
+    let nightly = std::env::var(NIGHTLY_VERSION_ENV).ok();
+    let version = nightly.as_deref().map_or(package_version, |raw| {
+        nightly_version(raw).unwrap_or_else(|| {
+            panic!("{NIGHTLY_VERSION_ENV} must look like X.Y.Z-nightly.YYYYMMDD, got {raw:?}")
+        })
+    });
+    let build_version = format_build_version(version, commit.as_deref(), packaged_source);
     let developer_build = is_developer_build(|name| std::env::var(name).ok(), packaged_source);
 
     println!("cargo:rustc-env=CODEWHALE_DEVELOPER_BUILD={developer_build}");
@@ -302,6 +324,27 @@ mod tests {
         }
         // Source packaging must not create a telemetry/release provenance SHA.
         assert_eq!(release_build_sha(|_| None), None);
+    }
+
+    #[test]
+    fn a_nightly_version_replaces_the_package_version_only_when_well_formed() {
+        let version = super::nightly_version("0.10.7-nightly.20270101").unwrap();
+        assert_eq!(
+            super::format_build_version(version, Some(&"a".repeat(40)), false),
+            "0.10.7-nightly.20270101 (aaaaaaaaaaaa)"
+        );
+        for raw in [
+            "",
+            "0.10.7",
+            "0.10-nightly.20270101",
+            "0.10.7.1-nightly.20270101",
+            "00.10.7-nightly.20270101",
+            "0.10.7-nightly.2027",
+            "0.10.7-nightly.20270101+abc",
+            "v0.10.7-nightly.20270101",
+        ] {
+            assert_eq!(super::nightly_version(raw), None, "{raw:?}");
+        }
     }
 
     #[test]
