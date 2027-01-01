@@ -1275,7 +1275,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn persistent_open_obeys_original_cancel_and_deadline_without_installing_a_kernel() {
         let temp = tempfile::tempdir().unwrap();
         let tool = RlmTool::new("rlm");
