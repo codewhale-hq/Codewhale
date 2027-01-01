@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "1c5a6c2cfc12df5e4c1f8b2524d25021d299914ebd61193fc19c851c27b07645"
+    "sha256": "6187edb94c4500549fa8f4b9b4e5e868cc1814b5223a8c8d7539ad0c8af037a6"
   },
   "features": [
     {
@@ -1252,7 +1252,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 languages cover setup, model and project choices, history, Fleet, the workbar and recovery notices.",
+      "summary": "All 15 languages cover setup, model and project choices, history, Fleet role saves, the workbar and recovery notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
