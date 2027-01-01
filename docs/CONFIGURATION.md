@@ -3631,8 +3631,10 @@ Notes:
 
 Codewhale asks before starting a goal proposed by the model. To skip that
 question for future goals, press **g** on the goal card or open `/config`
-and search for **Start goals automatically**. Turn it on and save, then
-answer the current card. Turn it off in the same place to restore prompts.
+and search for **Start goals automatically**. Use the arrow keys to select
+**On** and press **Enter** to save. Answer the current card separately.
+Select **Off** in the same place to restore prompts. If saving fails, this
+session will still ask, but check the saved choice before restarting.
 Use `/goal pause` or `/goal clear` to stop a running goal.
 
 This personal terminal preference applies across local workspaces. It is

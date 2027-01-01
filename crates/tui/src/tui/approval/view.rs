@@ -598,6 +598,9 @@ impl ModalView for ApprovalView {
                         .is_some_and(|at| now.saturating_duration_since(at) < ENTER_QUIET_GAP));
             if interrupted
                 && ("jJkKmMnN".contains(typed)
+                    || (self.request.is_goal()
+                        && self.request.owner.is_none()
+                        && "gG".contains(typed))
                     || (!self.request.once_only && "yYaApPsSeE123".contains(typed)))
             {
                 return ViewAction::None;

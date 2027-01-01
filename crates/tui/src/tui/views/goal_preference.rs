@@ -112,6 +112,9 @@ pub(crate) fn update(app: &mut App, value: &str, persist: bool) -> bool {
     let result = (|| -> Result<bool> {
         ensure!(persist && app.view_stack.top_kind() == Some(ModalKind::Config));
         let enabled = value.parse::<bool>()?;
+        if !enabled {
+            app.automatic_goal_directory = None;
+        }
         let directory = directory(&app.workspace)?;
         save(&directory, enabled)?;
         app.automatic_goal_directory = enabled.then_some(directory);

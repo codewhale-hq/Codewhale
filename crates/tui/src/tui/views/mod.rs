@@ -2250,7 +2250,7 @@ impl ConfigRow {
     }
 
     fn edit_value(&self) -> &str {
-        if self.key.starts_with("notifications.") {
+        if self.key.starts_with("notifications.") || self.key == goal_preference::KEY {
             self.facts.effective.as_deref().unwrap_or(&self.value)
         } else {
             &self.value
@@ -4294,7 +4294,9 @@ impl ConfigView {
 
     fn toggle_selected_boolean(&self) -> Option<ViewAction> {
         let row = self.rows.get(self.selected_row_index()?)?;
-        if SettingsRegistry::new(self).meta(row).kind != SettingKind::Boolean {
+        if row.key == goal_preference::KEY
+            || SettingsRegistry::new(self).meta(row).kind != SettingKind::Boolean
+        {
             return None;
         }
         let value = if canonical_config_choice(&row.key, row.edit_value()) == "true" {
@@ -4447,6 +4449,14 @@ impl ConfigView {
     }
 
     fn handle_choice_key(&mut self, key: KeyEvent) -> ViewAction {
+        if matches!(key.code, KeyCode::Char(_))
+            && self
+                .editing
+                .as_ref()
+                .is_some_and(|edit| edit.key == goal_preference::KEY)
+        {
+            return ViewAction::None;
+        }
         match key.code {
             KeyCode::Esc => self.cancel_edit(),
             KeyCode::Enter => self.commit_edit(),
