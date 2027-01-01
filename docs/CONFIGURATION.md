@@ -3445,7 +3445,8 @@ deferred follow-up.
   with a `Retry attempt: stream-server-error` line. Each resend waits for the
   `[retry]` backoff or the provider's `Retry-After`, whichever is longer. It
   stops if the provider sends `x-should-retry: false` or asks for a wait longer
-  than the rate-limit recovery budget. Both opt-in retries can be billed twice:
+  than the rate-limit recovery budget or one hour, whichever is shorter.
+  Both opt-in retries can be billed twice:
   a provider may have started or charged for work before it reported the error.
   After a transport drop with visible text and no tool calls, Codewhale keeps
   the partial reply as context for a fresh request. The limit is

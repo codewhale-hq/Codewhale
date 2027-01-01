@@ -521,8 +521,8 @@ impl Engine {
                     && !self.cancel_token.is_cancelled()
                 {
                     let policy = self.api_config.retry_policy();
-                    let budget =
-                        std::time::Duration::from_secs(policy.rate_limit.recovery_budget_secs);
+                    let budget = Duration::from_secs(policy.rate_limit.recovery_budget_secs)
+                        .min(codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE);
                     let wait_too_long = retry_after.is_some_and(|wait| wait > budget);
                     if !retry_refused
                         && !wait_too_long
