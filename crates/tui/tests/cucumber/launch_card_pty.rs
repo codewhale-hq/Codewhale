@@ -191,6 +191,7 @@ pub(crate) fn explore_offline_from_composer(tui: &mut Harness) {
     tui.send(keys::key::ctrl('o')).unwrap();
     wait(tui, "You're ready.");
     tui.send(keys::key::enter()).unwrap();
+    wait(tui, "seed");
     tui.wait_for_idle(Duration::from_millis(300), WAIT).unwrap();
     assert!(
         tui.frame().contains("seed"),
@@ -607,6 +608,7 @@ fn launch_long_resume_title_preserves_warning_and_truthful_enter_hint() {
             frame.text()
         );
         tui.send(keys::key::tab()).unwrap();
+        wait(&mut tui, "cancel  Enter");
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
         let text = tui.frame().text();
         assert!(text.contains("cancel  Enter"), "{text}");
