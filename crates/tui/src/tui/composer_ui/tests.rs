@@ -44,11 +44,39 @@ fn a_short_row_does_not_forget_the_column() {
 #[test]
 fn a_word_wrapped_row_shorter_than_the_column_is_still_reached() {
     let draft = "one two threefourfive";
-    let mut app = app(draft, 13);
+    let mut app = app(draft, 14);
     press(&mut app, KeyCode::Up);
     assert_eq!(app.cursor_position, "one two".len());
     press(&mut app, KeyCode::Down);
     assert_eq!(app.cursor_position, draft.len());
+}
+
+#[test]
+fn an_exact_width_word_leaves_the_caret_on_its_own_row() {
+    let draft = "one two threefourfive";
+    let mut app = app(draft, 13);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cursor_position, "one two ".len());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.cursor_position, draft.len());
+}
+
+#[test]
+fn an_edit_or_horizontal_movement_replaces_the_remembered_column() {
+    for edit in [false, true] {
+        let mut app = app("long first line\nab\nlong third line", 40);
+        app.cursor_position = 9;
+        press(&mut app, KeyCode::Down);
+        if edit {
+            app.insert_char('x');
+            app.delete_char();
+        } else {
+            app.move_cursor_left();
+            app.move_cursor_right();
+        }
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.cursor_position, "long first line\nab\nlo".len());
+    }
 }
 
 #[test]

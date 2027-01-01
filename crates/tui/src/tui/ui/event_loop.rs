@@ -5742,7 +5742,9 @@ pub(crate) async fn run_event_loop(
             .front()
             .map_or_else(Instant::now, |event| event.observed_at);
         flush_paste_burst_before_composer(app, paste_now);
-        if let Some(pressed_at) = app.paste_burst.take_due_enter(paste_now) {
+        if let Some(pressed_at) =
+            crate::tui::paste::take_due_command_enter(app, paste_now, terminal_unfocused)
+        {
             pending_terminal_events.push_front(ObservedTerminalEvent::new(
                 Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
                 pressed_at,
