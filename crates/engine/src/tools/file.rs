@@ -5433,7 +5433,10 @@ impl ToolSpec for ListDirTool {
 
         let path_str = optional_str(&input, "path")?.unwrap_or(".");
         if path_str.starts_with("scratch:") {
-            if input.get("cursor").is_some() {
+            if input
+                .get("cursor")
+                .is_some_and(|cursor| !cursor.is_null() && cursor != "")
+            {
                 return Err(ToolError::invalid_input("Scratch listings have no cursor."));
             }
             return scratch::list(context, path_str).await;

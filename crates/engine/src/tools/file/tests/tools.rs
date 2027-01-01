@@ -2326,6 +2326,23 @@ fn edit_payload_still_rejects_extreme_shrinkage() {
 }
 
 #[tokio::test]
+async fn list_dir_scratch_treats_empty_cursors_as_absent() {
+    let tmp = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    for (cursor, expected) in [
+        (Value::Null, "Session notes unavailable"),
+        (json!(""), "Session notes unavailable"),
+        (json!("next"), "Scratch listings have no cursor"),
+    ] {
+        let error = ListDirTool
+            .execute(json!({"path": "scratch://", "cursor": cursor}), &ctx)
+            .await
+            .expect_err("no session is attached");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn test_list_dir_tool() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());

@@ -2371,6 +2371,9 @@ restores the most recently parked draft (LIFO); `/stash clear`
 wipes the file. Multiline drafts round-trip intact. The stash holds 200 drafts.
 Damaged lines move to `~/.codewhale/composer_stash.damaged.jsonl` when you next
 save or restore a draft, and the readable drafts stay in the stash.
+The recovery file may contain draft text. It has no automatic size limit and
+survives `/stash clear`. Once you recover the drafts you need, you can remove
+that file separately.
 If it is full or saving fails, your draft stays in the composer. Copy it
 somewhere safe before using `/stash pop` to restore a draft and free a slot.
 **Ctrl+S** remains an alias in terminals that forward it; Cursor and VS Code

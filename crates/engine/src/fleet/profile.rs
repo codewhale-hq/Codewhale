@@ -1664,7 +1664,7 @@ impl FleetProfileDraft {
         let mut fields = [None, None, None];
         for ((name, value, limit), field) in prose.into_iter().zip(&mut fields) {
             if let Some(value) = value {
-                let text = sanitize_profile_prose(&value, limit + 1);
+                let text = sanitize_profile_prose(value.trim(), limit + 1);
                 if text.chars().count() > limit {
                     return UntrustedProfileParse::Invalid(format!(
                         "shorten {name} to at most {limit} characters and try again"
@@ -1865,7 +1865,7 @@ mod tests {
             };
             assert!(message.contains(field) && message.contains(&limit.to_string()));
             let revised = format!("{}終", "海".repeat(limit - 1));
-            value[field] = serde_json::json!(revised);
+            value[field] = serde_json::json!(format!("\n{revised}\n"));
             let UntrustedProfileParse::Drafted(draft) =
                 FleetProfileDraft::from_untrusted_json(&value.to_string())
             else {
