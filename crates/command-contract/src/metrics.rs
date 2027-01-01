@@ -108,11 +108,15 @@ pub fn format_duration(duration: Duration) -> String {
 /// Format a token count: `842`, `12.3K`, `9.3M`, `1.2B`.
 #[must_use]
 pub fn format_tokens(tokens: u64) -> String {
-    const UNITS: [(u64, &str); 3] = [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")];
-    for (scale, suffix) in UNITS {
-        if tokens >= scale {
+    const UNITS: [(u64, u64, &str); 3] = [
+        (999_500_000, 1_000_000_000, "B"),
+        (999_500, 1_000_000, "M"),
+        (1_000, 1_000, "K"),
+    ];
+    for (threshold, scale, suffix) in UNITS {
+        if tokens >= threshold {
             let scaled = tokens as f64 / scale as f64;
-            return if scaled >= 100.0 {
+            return if scaled >= 99.95 {
                 format!("{scaled:.0}{suffix}")
             } else {
                 format!("{scaled:.1}{suffix}")
@@ -305,5 +309,25 @@ mod tests {
             format_duration(Duration::from_secs(3 * 3600 + 5 * 60)),
             "3h05m"
         );
+    }
+
+    #[test]
+    fn token_rounding_rolls_over_at_unit_boundaries() {
+        for (tokens, expected) in [
+            (999, "999"),
+            (1_000, "1.0K"),
+            (99_949, "99.9K"),
+            (99_950, "100K"),
+            (999_499, "999K"),
+            (999_500, "1.0M"),
+            (999_999, "1.0M"),
+            (99_949_999, "99.9M"),
+            (99_950_000, "100M"),
+            (999_499_999, "999M"),
+            (999_500_000, "1.0B"),
+            (1_000_000_000, "1.0B"),
+        ] {
+            assert_eq!(format_tokens(tokens), expected, "{tokens} tokens");
+        }
     }
 }
