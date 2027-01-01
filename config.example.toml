@@ -202,7 +202,7 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # file_max_bytes = 8388608         # 1..=8388608; larger files are skipped
 # policy = "trim"                  # trim | refuse
 # claude_fallback = false          # opt in: AGENTS.md wins; else CLAUDE.md
-# prompt_suggestion = true  # opt-in: show ghost-text follow-up question in composer after each turn
+# prompt_suggestion = true  # opt-in: after each turn, ask the current model for your likely next message (costs tokens); Tab accepts
 
 # Optional tab/window title shown as `[title] …` in front of the terminal
 # window title (the `Codewhale` / `reasoning…` / `using tool…` / `done`

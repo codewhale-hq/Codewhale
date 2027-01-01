@@ -92,6 +92,7 @@ pub mod phase_strip;
 pub(crate) mod plan_artifact;
 pub(crate) mod plan_handoff;
 pub(crate) mod plugin_suggestions;
+pub mod prompt_prediction;
 pub mod prompt_suggestion;
 mod provider_choice;
 pub mod provider_picker;

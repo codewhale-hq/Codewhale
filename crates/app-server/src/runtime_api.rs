@@ -14885,6 +14885,7 @@ fn config_schema_value(
             Some(codewhale_engine::telemetry_notice::saved_preference_enabled(config).to_string())
         }
         "allow_shell" => Some(interactive_allow_shell.to_string()),
+        "prompt_suggestion" => Some(config.prompt_suggestion_enabled().to_string()),
         "base_url" => config
             .active_provider_identity()
             .ok()

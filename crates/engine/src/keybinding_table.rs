@@ -143,7 +143,7 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
     },
     KeybindingEntry {
         chord: "Ctrl+A / Ctrl+E",
-        description_id: codewhale_localization::MessageId::KbJumpLineStartEnd,
+        description_id: codewhale_localization::MessageId::KbLineThenDraftEdge,
         section: KeybindingSection::Editing,
     },
     KeybindingEntry {

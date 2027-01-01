@@ -2362,6 +2362,27 @@ Composer shortcuts keep the same role throughout a session:
   **Cmd+Enter** behavior is unchanged.
 - **Ctrl+G** and **Ctrl+S** only stash drafts; they never send or steer.
 
+### Composer suggestions
+
+Grey text after the cursor is a suggestion. **Tab** puts it in the draft, where
+you can edit it; **Enter** still sends, and never sends grey text. Typing the
+same characters keeps the suggestion, typing anything else drops it, and **Esc**
+dismisses it. Two separate settings control it, both under `/config`:
+
+- `history_suggestions` (settings.toml, on by default) finishes a draft of three
+  or more characters from a prompt you already sent in the same workspace. It
+  uses no model and sends nothing. Commands, multi-line prompts and text that
+  looks like a credential are never offered. To tell workspaces apart it keeps
+  one-way keys, not text, in `~/.codewhale/composer_history_workspaces.txt`.
+  Only prompts sent since this setting existed can be offered.
+- `prompt_suggestion` (config.toml, off by default) asks the model you are using
+  for a likely next message after each finished turn, and shows it in the empty
+  composer. This costs tokens on every turn, and those tokens are not included
+  in `/cost`. It sends the first line, up to 120 characters, of each of the last
+  eight messages to the same provider, endpoint and account that ran the turn.
+  Providers without a Chat Completions endpoint are not supported. A new turn,
+  another conversation, model or workspace, or typing cancels the request.
+
 ### Composer stash (`/stash`, Ctrl+G / Ctrl+S)
 
 Press **Ctrl+G** in the composer to park the current draft to
@@ -3864,7 +3885,8 @@ expiry; a later routine update does not hide an unresolved warning at completion
 Optional plugin suggestion toasts and contextual tips share one session guidance
 budget: Codewhale volunteers at most one of them per session. A contextual tip is
 one line in the conversation after something you just did, such as a third
-approval, a turn longer than ten minutes or one that changed ten files, or an
+approval, a turn longer than ten minutes, one that changed ten files or, once,
+after five finished turns, that next-message suggestions exist, or an
 example `/fleet` prompt in the empty composer after file changes. Each tip stops
 for good after two showings or once you use what it names. Separately, the first
 failed MCP call of a session names `/mcp validate`. The example prompt

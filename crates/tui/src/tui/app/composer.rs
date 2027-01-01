@@ -709,6 +709,21 @@ impl ComposerState {
         self.history_index = None;
         self.history_navigation_draft = None;
     }
+
+    fn restore_history_draft(&mut self) -> bool {
+        self.history_index = None;
+        let Some(draft) = self.history_navigation_draft.take() else {
+            return false;
+        };
+        self.input = draft.input;
+        self.resync_command_line_claim();
+        self.cursor_position = draft.cursor.min(char_count(&self.input));
+        self.selection_anchor = None;
+        self.selected_attachment_index = None;
+        self.slash_menu_hidden = false;
+        self.paste_burst.clear_after_explicit_paste();
+        true
+    }
 }
 
 impl App {
@@ -830,7 +845,7 @@ impl App {
             .map_or(count.saturating_sub(1), |index| index.saturating_sub(1));
         self.selected_attachment_index = Some(next);
         self.cursor_position = 0;
-        self.show_input_hint("Attachment selected - Backspace/Delete removes it");
+        self.show_draft_hint("Attachment selected - Backspace/Delete removes it");
         self.needs_redraw = true;
         true
     }
@@ -842,10 +857,10 @@ impl App {
         };
         if index + 1 < count {
             self.selected_attachment_index = Some(index + 1);
-            self.show_input_hint("Attachment selected - Backspace/Delete removes it");
+            self.show_draft_hint("Attachment selected - Backspace/Delete removes it");
         } else {
             self.selected_attachment_index = None;
-            self.show_input_hint("Composer focused");
+            self.show_draft_hint("Composer focused");
         }
         self.needs_redraw = true;
         true
@@ -853,7 +868,7 @@ impl App {
 
     pub fn clear_composer_attachment_selection(&mut self) -> bool {
         if self.selected_attachment_index.take().is_some() {
-            self.show_input_hint("Composer focused");
+            self.show_draft_hint("Composer focused");
             self.needs_redraw = true;
             true
         } else {
@@ -1685,7 +1700,7 @@ impl App {
             self.resync_command_line_claim();
             self.cursor_position = char_count(&self.input);
             self.history_index = None;
-            self.show_input_hint("History match inserted into composer");
+            self.show_draft_hint("History match inserted into composer");
             self.needs_redraw = true;
             true
         } else {
@@ -1806,6 +1821,7 @@ impl App {
         crate::composer_history::push_history_entry(&mut self.input_history, &input);
         if self.max_input_history == 0 {
             self.input_history.clear();
+            self.prediction.forget_history();
         } else if self.input_history.len() > self.max_input_history {
             let excess = self.input_history.len() - self.max_input_history;
             self.input_history.drain(0..excess);
@@ -1815,6 +1831,8 @@ impl App {
         // limit of zero saves nothing (U01-m2).
         if self.max_input_history > 0 {
             crate::composer_history::append_history(&input);
+            let workspace = self.workspace.clone();
+            self.prediction.remember(&workspace, &input);
         }
         self.history_index = None;
         self.history_navigation_draft = None;
@@ -2166,22 +2184,17 @@ impl App {
                     self.slash_menu_hidden = false;
                     self.paste_burst.clear_after_explicit_paste();
                 } else {
-                    self.history_index = None;
-                    if let Some(draft) = self.history_navigation_draft.take() {
-                        self.input = draft.input;
-                        self.resync_command_line_claim();
-                        self.cursor_position = draft.cursor.min(char_count(&self.input));
-                        self.selection_anchor = None;
-                        self.selected_attachment_index = None;
-                        self.slash_menu_hidden = false;
-                        self.paste_burst.clear_after_explicit_paste();
-                        self.needs_redraw = true;
-                    } else {
-                        self.clear_input();
-                    }
+                    self.leave_history();
                 }
             }
         }
+    }
+
+    pub(crate) fn leave_history(&mut self) {
+        if !self.restore_history_draft() {
+            self.clear_input();
+        }
+        self.needs_redraw = true;
     }
 }
 

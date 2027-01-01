@@ -877,6 +877,28 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             "ConfigHintComposerMultilineMode",
         ),
     ),
+    def(
+        "history_suggestions",
+        SettingKind::Bool(ON_OFF),
+        "true",
+        ui(
+            TAB_WORK,
+            "composer",
+            "ConfigLabelHistorySuggestions",
+            "ConfigHintHistorySuggestions",
+        ),
+    ),
+    def(
+        "prompt_suggestion",
+        SettingKind::Bool(ON_OFF),
+        "false",
+        ui(
+            TAB_WORK,
+            "composer",
+            "ConfigLabelPromptSuggestion",
+            "ConfigHintPromptSuggestion",
+        ),
+    ),
     // Settable via `/set`, surfaced through the composer keymap rather than a
     // settings row.
     def(

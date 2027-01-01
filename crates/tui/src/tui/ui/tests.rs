@@ -2,7 +2,7 @@ use super::activity_detail::*;
 use super::compaction_flow::{
     apply_compaction_started, compact_interrupt_should_stop_turn, maybe_warn_context_pressure,
 };
-use super::event_loop::{TabDispatch, dispatch_tab_key, shell_binding_for_key};
+use super::event_loop::shell_binding_for_key;
 use super::observer_hooks::{
     bounded_subagent_hook_preview, subagent_completion_status, subagent_failure_notice,
     turn_end_observer_metadata,
@@ -29,6 +29,7 @@ use crate::tui::provider_picker::ProviderPickerView;
 use crate::tui::shell_key_routing::{
     Focus, SHELL_BINDINGS, ShellBindingId, is_permission_cycle_shortcut,
 };
+use crate::tui::slash_menu::try_autocomplete_slash_command;
 use crate::tui::views::{ConfigView, HelpView, ModalView, ViewAction};
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::{
@@ -1214,7 +1215,7 @@ fn no_shell_binding_changes_meaning_once_the_composer_has_text() {
 fn tab_never_changes_the_mode() {
     for (launch, draft) in [(true, ""), (false, ""), (false, "explain this repo")] {
         let mut app = focus_test_app();
-        app.prompt_suggestion = None;
+        app.prediction.clear();
         app.launch.visible = launch;
         app.input = draft.to_string();
         app.cursor_position = app.input.chars().count();

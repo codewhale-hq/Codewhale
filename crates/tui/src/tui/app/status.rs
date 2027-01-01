@@ -58,6 +58,14 @@ pub struct StatusToast {
     pub ttl_ms: Option<u64>,
     pub(crate) kind: StatusToastKind,
     event_id: Option<String>,
+    draft: Option<u64>,
+}
+
+fn draft_fingerprint(draft: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    draft.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +116,7 @@ impl StatusToast {
             ttl_ms,
             kind: StatusToastKind::Ordinary,
             event_id: None,
+            draft: None,
         }
     }
 
@@ -137,6 +146,7 @@ impl StatusToast {
             ttl_ms: None,
             kind: StatusToastKind::Standing,
             event_id: Some(event_id.into()),
+            draft: None,
         }
     }
 
@@ -169,6 +179,7 @@ impl StatusToast {
             ttl_ms: None,
             kind: StatusToastKind::ContextPressure(level),
             event_id: None,
+            draft: None,
         }
     }
 
@@ -349,6 +360,33 @@ impl App {
 
     pub(crate) fn show_input_hint(&mut self, text: impl Into<String>) {
         self.show_input_feedback(text, StatusToastLevel::Info, 4_000);
+    }
+
+    pub(crate) fn show_draft_hint(&mut self, text: impl Into<String>) {
+        self.show_input_hint(text);
+        let draft = draft_fingerprint(&self.input);
+        if let Some(hint) = self
+            .status_toasts
+            .back_mut()
+            .filter(|notice| notice.kind == StatusToastKind::InputHint)
+        {
+            hint.draft = Some(draft);
+        }
+    }
+
+    pub(crate) fn retire_stale_draft_hints(&mut self) {
+        if self
+            .status_toasts
+            .iter()
+            .all(|notice| notice.draft.is_none())
+        {
+            return;
+        }
+        let draft = draft_fingerprint(&self.input);
+        let before = self.status_toasts.len();
+        self.status_toasts
+            .retain(|notice| notice.draft.is_none_or(|bound| bound == draft));
+        self.needs_redraw |= self.status_toasts.len() != before;
     }
 
     pub(crate) fn show_input_feedback(

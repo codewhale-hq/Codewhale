@@ -1298,8 +1298,8 @@ impl<'a> ComposerWidget<'a> {
         };
         let history = self.app.is_history_search_active();
         let input = self.app.composer_display_input();
-        let placeholder = if let Some(suggestion) = &self.app.prompt_suggestion
-            && !history
+        let placeholder = if let Some(suggestion) = self.app.ghost()
+            && input.is_empty()
         {
             Line::styled(
                 self.app.suggestion_line(suggestion),
@@ -10564,7 +10564,7 @@ diff --git a/src/b.rs b/src/b.rs\n\
     #[test]
     fn ghost_text_renders_when_suggestion_set_and_input_empty() {
         let mut app = create_test_app();
-        app.prompt_suggestion = Some("What about error handling?".to_string());
+        app.prediction.offer("What about error handling?");
         let slash_menu_entries = Vec::<SlashMenuEntry>::new();
         let mention_menu_entries = Vec::<String>::new();
         let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);
@@ -10592,9 +10592,26 @@ diff --git a/src/b.rs b/src/b.rs\n\
     }
 
     #[test]
+    fn ghost_text_continues_a_matching_draft_at_the_caret() {
+        let mut app = create_test_app();
+        app.prediction.offer("Run the tests");
+        app.input = "Run the".to_string();
+        app.cursor_position = 7;
+        let area = Rect::new(0, 0, 80, 5);
+        let widget = ComposerWidget::new(&app, 5, &[], &[]);
+        let mut buf = Buffer::empty(area);
+        widget.render(area, &mut buf);
+        let (x, y) = widget.cursor_pos(area).expect("caret");
+        let after: String = (x..x + 6).map(|x| buf[(x, y)].symbol()).collect();
+        assert_eq!(after, " tests");
+        assert_eq!(buf[(x + 1, y)].fg, app.ui_theme.text_soft);
+        assert_eq!(buf[(x - 1, y)].fg, app.ui_theme.text_body);
+    }
+
+    #[test]
     fn ghost_text_hidden_when_input_not_empty() {
         let mut app = create_test_app();
-        app.prompt_suggestion = Some("A suggestion".to_string());
+        app.prediction.offer("A suggestion");
         app.input = "hello".to_string();
         app.cursor_position = 5;
         let slash_menu_entries = Vec::<SlashMenuEntry>::new();
@@ -10622,7 +10639,7 @@ diff --git a/src/b.rs b/src/b.rs\n\
     #[test]
     fn ghost_text_hidden_when_no_suggestion() {
         let mut app = create_test_app();
-        app.prompt_suggestion = None;
+        app.prediction.clear();
         let slash_menu_entries = Vec::<SlashMenuEntry>::new();
         let mention_menu_entries = Vec::<String>::new();
         let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);

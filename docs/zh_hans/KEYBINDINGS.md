@@ -55,8 +55,8 @@
 | `Ctrl-C` | 没有回合在运行时清空整个草稿（可恢复——参见 `Ctrl-Z`） |
 | `Ctrl-Z` | 恢复已清空的草稿（仅当输入框为空时） |
 | `Ctrl-W` / `Ctrl-Backspace` / `Alt-Backspace` | 删除前一个单词 |
-| `Ctrl-A` / `Home` | 移到输入开头 / 行首（readline 约定） |
-| `Ctrl-E` / `End` | 移到输入结尾 / 行尾 |
+| `Home` / `End` | 移到行首 / 行尾 |
+| `Ctrl-A` / `Ctrl-E` | 移到行首 / 行尾；已在行首 / 行尾时再按一次，移到草稿开头 / 结尾 |
 | `Ctrl-←` / `Alt-←` | 向后移动一个单词 |
 | `Ctrl-→` / `Alt-→` | 向前移动一个单词 |
 | `Shift-←` / `Shift-→` | 每次扩展选区一个字素 |
@@ -70,12 +70,12 @@
 | `Ctrl-V` | 直接从图形剪贴板粘贴；富文本内容会变成 Markdown |
 | `Ctrl-Y` | 从 kill buffer 拉取（粘贴） |
 | `Ctrl-X` | 剪切选区。只有在原生剪贴板确认复制成功后才会删除文本；通过 SSH 或 tmux 时，只有终端剪贴板（OSC 52）接收数据且从不确认，此时文本会被复制并保留 |
-| `↑` / `↓` | 循环输入框历史（也用于选择弹窗/附件条目） |
+| `↑` / `↓` | 在草稿的各行之间移动（包括自动折行），并保持所在列。越过首行或末行后，单行草稿会调出发送过的消息，多行草稿则滚动对话。调出历史时按 `Esc` 回到你的草稿。打开的菜单或附件行优先接收按键 |
 | `Shift-↑` / `Shift-↓` | 浏览对话历史 |
 | `Ctrl-P` / `Ctrl-N` | 在斜杠命令菜单条目间导航；菜单为空时 `Ctrl-P` 打开文件选择器 |
 | `Ctrl-G` / `Ctrl-S` | 暂存当前草稿（`/stash pop` 恢复它）；从不发送或排队 |
 | `Alt-R` | 搜索提示历史（再按 `Alt-R` 退出） |
-| `Tab` | 斜杠命令 / `@` 提及补全（感知弹窗） |
+| `Tab` | 补全斜杠命令或 `@` 提及，否则把灰色建议采用到草稿中；从不发送。按 `Esc` 关闭建议 |
 | `Ctrl-Shift-O` / `F4` | 在 `$VISUAL` / `$EDITOR` 中打开输入框草稿；当终端无法区分 Ctrl-Shift-O 与 Ctrl-O 时，F4 可用 |
 | `! command` | 通过常规的审批、沙箱和输出界面运行 shell 命令 |
 
@@ -97,7 +97,7 @@
 
 光标移动和删除以字素为单位：一次 `←`/`→` 步进或一次 `Backspace` 会覆盖完整的 emoji ZWJ 序列、旗帜对或组合标记簇——绝不会只处理一半。CJK 文本按预期逐字符移动和删除。
 
-**为什么全选不是 `Ctrl-A`：** 输入框遵循 readline 约定，`Ctrl-A` 跳到输入开头，与 `Ctrl-E` 配对。全选在每个平台上都是 `Ctrl-Shift-A`；和 `Ctrl-Shift-O` / `Ctrl-Shift-E` 一样，它需要支持增强键盘协议的终端。在转发 Command 键的 macOS 终端上，例如 kitty、WezTerm、做了 Command 重映射的 iTerm2，原生的 `Cmd-A` 也会全选；`Cmd-Shift-A` 在 macOS 上随处可用，因为 Cmd 会归一化为 Ctrl。
+**为什么全选不是 `Ctrl-A`：** 输入框遵循 readline 约定，`Ctrl-A` 跳到行首，再按一次跳到草稿开头，与 `Ctrl-E` 配对。全选在每个平台上都是 `Ctrl-Shift-A`；和 `Ctrl-Shift-O` / `Ctrl-Shift-E` 一样，它需要支持增强键盘协议的终端。在转发 Command 键的 macOS 终端上，例如 kitty、WezTerm、做了 Command 重映射的 iTerm2，原生的 `Cmd-A` 也会全选；`Cmd-Shift-A` 在 macOS 上随处可用，因为 Cmd 会归一化为 Ctrl。
 
 ### Hotbar
 

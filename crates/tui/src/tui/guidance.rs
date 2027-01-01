@@ -16,6 +16,7 @@ use codewhale_localization::MessageId;
 
 const APPROVALS_BEFORE_LESSON: u32 = 3;
 const LONG_TURN: Duration = Duration::from_secs(10 * 60);
+const TURNS_BEFORE_SUGGESTION_LESSON: u32 = 5;
 const MANY_FILES: usize = 10;
 const LESSON_NOTICE_MS: u64 = 12_000;
 
@@ -26,6 +27,7 @@ pub(crate) enum Lesson {
     Permissions,
     Fleet,
     Undo,
+    Suggestions,
 }
 
 impl Lesson {
@@ -36,6 +38,7 @@ impl Lesson {
             Self::Permissions => "lesson_permissions",
             Self::Fleet => "lesson_fleet",
             Self::Undo => "lesson_undo",
+            Self::Suggestions => "lesson_suggestions",
         }
     }
 }
@@ -49,6 +52,7 @@ pub struct Guidance {
     spent: bool,
     mcp_failure_noted: bool,
     approvals: u32,
+    turns: u32,
     pending: Option<Lesson>,
     /// Shown during a turn; joins the conversation when the turn ends.
     unwritten: Option<String>,
@@ -69,6 +73,7 @@ impl Guidance {
             spent: false,
             mcp_failure_noted: false,
             approvals: 0,
+            turns: 0,
             pending: None,
             unwritten: None,
             example_in_composer: false,
@@ -139,7 +144,7 @@ impl App {
             self.guidance.pending = None;
             self.guidance.unwritten = None;
             if self.guidance.example_in_composer {
-                self.prompt_suggestion = None;
+                self.prediction.clear();
             }
         }
         self.needs_redraw = true;
@@ -151,9 +156,7 @@ impl App {
         self.guidance.approvals = 0;
         self.guidance.pending = None;
         self.guidance.unwritten = None;
-        self.prompt_suggestion = None;
-        self.prompt_suggestion_gen
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.prediction.clear();
     }
 
     /// Name the diagnostic for the first failed MCP call of the session. Later
@@ -181,7 +184,7 @@ impl App {
             let notice = self
                 .tr(MessageId::ComposerClearedRestorable)
                 .replace("{chord}", "Ctrl+Z");
-            self.show_input_hint(notice);
+            self.show_draft_hint(notice);
         }
     }
 
@@ -204,6 +207,17 @@ impl App {
         }
         if files > 0 && !model_suggests {
             self.offer_next_step();
+        }
+    }
+
+    pub(crate) fn note_suggestions_available(&mut self, available: bool, enabled: bool) {
+        self.guidance.turns = self.guidance.turns.saturating_add(1);
+        if available
+            && !enabled
+            && self.guidance.pending.is_none()
+            && self.guidance.turns >= TURNS_BEFORE_SUGGESTION_LESSON
+        {
+            self.queue_lesson(Lesson::Suggestions);
         }
     }
 
@@ -293,9 +307,15 @@ impl App {
                 .tr(MessageId::LessonFleet)
                 .replace("{command}", "/fleet"),
             Lesson::Undo => self.tr(MessageId::LessonUndo).replace("{command}", "/undo"),
+            Lesson::Suggestions => self
+                .tr(MessageId::LessonSuggestions)
+                .replace("{command}", "/config prompt_suggestion on --save"),
         };
         self.guidance.spend();
         self.note_footer_hint_used(lesson.key());
+        if lesson == Lesson::Suggestions {
+            self.note_footer_hint_used(lesson.key());
+        }
         if self.is_loading {
             self.show_input_feedback(&content, StatusToastLevel::Info, LESSON_NOTICE_MS);
             self.guidance.unwritten = Some(content);
@@ -355,7 +375,7 @@ impl App {
             || self.guidance.pending.is_some()
             || self.fleet_coordination_mode
             || self.goal_is_running()
-            || self.prompt_suggestion.is_some()
+            || self.prediction.offered().is_some()
             || !self.input.is_empty()
             || !self.view_stack.is_empty()
             || self.pending_user_input_prompt.is_some()
@@ -367,7 +387,8 @@ impl App {
         self.guidance.spend();
         self.note_footer_hint_used(NEXT_STEP_EXAMPLE);
         self.guidance.example_in_composer = true;
-        self.prompt_suggestion = Some(format!("/fleet {}", self.tr(MessageId::SuggestTeamReview)));
+        let example = format!("/fleet {}", self.tr(MessageId::SuggestTeamReview));
+        self.prediction.offer(example);
         self.needs_redraw = true;
     }
 
@@ -797,9 +818,9 @@ mod tests {
         }
         assert_eq!(app.files_changed_this_turn(), 2);
         app.note_turn_completed(true, true);
-        assert_eq!(app.prompt_suggestion, None, "model suggestions are on");
+        assert_eq!(app.prediction.offered(), None, "model suggestions are on");
         app.note_turn_completed(true, false);
-        assert!(app.prompt_suggestion.is_some());
+        assert!(app.prediction.offered().is_some());
     }
 
     #[test]
@@ -821,10 +842,10 @@ mod tests {
         let mut app = app();
         app.guidance.pending = Some(Lesson::Permissions);
         app.guidance.unwritten = Some("a line".into());
-        app.prompt_suggestion = Some("/fleet Review these changes".into());
+        app.prediction.offer("/fleet Review these changes");
         let _ = crate::commands::execute("/clear", &mut app);
         assert_eq!(app.guidance.unwritten, None);
-        assert_eq!(app.prompt_suggestion, None);
+        assert_eq!(app.prediction.offered(), None);
         app.show_pending_lesson();
         assert!(lessons(&app).is_empty());
     }
@@ -853,7 +874,7 @@ mod tests {
         app.goal.objective = Some("Ship it".into());
         app.goal.status = codewhale_engine::tools::goal::GoalStatus::Active;
         app.offer_next_step();
-        assert_eq!(app.prompt_suggestion, None);
+        assert_eq!(app.prediction.offered(), None);
         assert!(app.guidance.available());
     }
 
@@ -865,19 +886,23 @@ mod tests {
         app.show_pending_lesson();
         app.offer_next_step();
         assert!(lessons(&app).is_empty());
-        assert_eq!(app.prompt_suggestion, None);
+        assert_eq!(app.prediction.offered(), None);
     }
 
     #[test]
     fn the_next_step_yields_to_a_suggestion_and_states_its_cost() {
         let mut app = app();
-        app.prompt_suggestion = Some("Run the linter".into());
+        app.prediction.offer("Run the linter");
         app.offer_next_step();
-        assert_eq!(app.prompt_suggestion.as_deref(), Some("Run the linter"));
+        assert_eq!(app.prediction.offered(), Some("Run the linter"));
 
-        app.prompt_suggestion = None;
+        app.prediction.clear();
         app.offer_next_step();
-        let suggestion = app.prompt_suggestion.clone().expect("an example");
+        let suggestion = app
+            .prediction
+            .offered()
+            .map(str::to_string)
+            .expect("an example");
         assert_eq!(suggestion, "/fleet Review these changes and run the tests");
         assert!(
             app.suggestion_line(&suggestion)
