@@ -103,7 +103,7 @@ impl ToolSpec for FileSearchTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(FileSearchTool, self, input, context, {
         let mut input = input;
         apply_param_aliases(&mut input, PATH_ALIASES, "File search_name")?;
         apply_param_aliases(&mut input, SEARCH_NAME_ALIASES, "File search_name")?;
@@ -158,7 +158,7 @@ impl ToolSpec for FileSearchTool {
         )
         .await?;
         file_search_result(outcome).map_err(|e| ToolError::execution_failed(e.to_string()))
-    }
+    });
 }
 
 fn file_search_result(outcome: FileSearchOutcome) -> Result<ToolResult, serde_json::Error> {

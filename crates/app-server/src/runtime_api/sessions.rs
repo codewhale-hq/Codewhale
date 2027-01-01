@@ -240,8 +240,9 @@ async fn list_session_page<T: Send + 'static>(
     query: SessionsQuery,
     project: impl FnOnce(Vec<&SessionMetadata>) -> T + Send + 'static,
 ) -> Result<(HeaderMap, Json<T>), ApiError> {
+    let sessions_dir = state.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir)
+        let manager = SessionManager::new(sessions_dir)
             .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
         let all = manager.list_sessions().map_err(map_session_list_err)?;
         let (headers, rows) = session_page(&all, &query)?;
@@ -297,7 +298,8 @@ pub(super) async fn patch_session(
     // The single writers hold the session's live lease across their load and
     // save; taking it may retry with short sleeps. Keep all of it off the
     // async worker (#6149).
-    tokio::task::spawn_blocking(move || patch_session_blocking(state.sessions_dir, &id, &req))
+    let sessions_dir = state.sessions_dir.clone();
+    tokio::task::spawn_blocking(move || patch_session_blocking(sessions_dir, &id, &req))
         .await
         .map_err(|_| ApiError::internal("session update failed"))?
         .map(Json)

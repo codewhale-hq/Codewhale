@@ -535,7 +535,7 @@ impl ToolSpec for WebSearchTool {
             .map(ToolResult::success)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WebSearchTool, self, input, context, {
         let query = search_query_from_input(&input)?;
         let timeout_ms = optional_u64(&input, "timeout_ms", DEFAULT_SEARCH_TIMEOUT_MS)?
             .min(MAX_SEARCH_TIMEOUT_MS);
@@ -546,7 +546,7 @@ impl ToolSpec for WebSearchTool {
         }
         let response = execute_search(query, timeout_ms, context).await?;
         ToolResult::json(&response).map_err(|error| ToolError::execution_failed(error.to_string()))
-    }
+    });
 }
 
 impl WebSearchTool {
