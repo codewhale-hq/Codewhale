@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use codewhale_localization::MessageId;
+use codewhale_localization::{Locale, MessageId, tr};
 use serde::{Deserialize, Serialize};
 
 use crate::tui::agent_board::{BoardItem, BoardItemTarget, BoardState};
-
-pub(crate) const RECENT_WINDOW_SECS: i64 = 24 * 60 * 60;
+use crate::tui::history_dates::HistoryDate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ConversationGroup {
@@ -14,20 +13,19 @@ pub(crate) enum ConversationGroup {
     NeedsYou,
     Working,
     Unread,
-    Recent,
-    Older,
+    Date(HistoryDate),
 }
 
 impl ConversationGroup {
-    pub(crate) const fn label_id(self) -> MessageId {
-        match self {
+    pub(crate) fn label(self, locale: Locale) -> String {
+        let id = match self {
             Self::Pinned => MessageId::AgentViewGroupPinned,
             Self::NeedsYou => MessageId::AgentViewGroupNeedsYou,
             Self::Working => MessageId::AgentViewGroupWorking,
             Self::Unread => MessageId::AgentViewGroupUnread,
-            Self::Recent => MessageId::AgentViewGroupRecent,
-            Self::Older => MessageId::AgentViewGroupOlder,
-        }
+            Self::Date(date) => return date.label(locale),
+        };
+        tr(locale, id).into_owned()
     }
 }
 
@@ -257,10 +255,7 @@ pub(crate) fn group_for(
     if marks.is_unread(row) {
         return ConversationGroup::Unread;
     }
-    if row.is_current || now_ts.saturating_sub(row.updated_ts) < RECENT_WINDOW_SECS {
-        return ConversationGroup::Recent;
-    }
-    ConversationGroup::Older
+    ConversationGroup::Date(HistoryDate::at_timestamp(row.updated_ts, now_ts))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -979,7 +979,7 @@ docs = "docs/PET_MODE.md"
 [[feature]]
 id = "agent-view"
 name = "Agent View"
-summary = "Use F6 or /view to answer waiting questions and follow Fleet workers. Press F7 to switch among open conversations."
+summary = "Use F6 or /view to answer waiting questions and follow Fleet workers. Pinned conversations and work that needs you come before history grouped by local date."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -989,7 +989,7 @@ owner = "crates/tui/src/tui/agent_view"
 [[feature]]
 id = "session-switcher"
 name = "Open session switcher"
-summary = "Press F7 to switch between open sessions. Pin, reorder, close and reopen them. The optional idle archive keeps unsent drafts and unread sessions visible."
+summary = "Choose Continue on Home to reopen the latest conversation in this folder. Browse history by date with /sessions or switch open sessions with F7. The optional idle archive keeps unsent drafts and unread sessions visible."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/KEYBINDINGS.md#session-picker-ctrl-r-or-sessions"

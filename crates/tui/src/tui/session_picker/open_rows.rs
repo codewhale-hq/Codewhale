@@ -45,11 +45,11 @@ impl OpenRows {
         }
     }
 
-    fn is_open(&self, session: &SessionMetadata) -> bool {
+    pub(super) fn is_open(&self, session: &SessionMetadata) -> bool {
         !session.archived && self.sessions.is_open(&session.id)
     }
 
-    fn is_pinned(&self, id: &str) -> bool {
+    pub(super) fn is_pinned(&self, id: &str) -> bool {
         self.pinned.contains(&board_id(id))
     }
 

@@ -16,7 +16,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::tui::open_sessions::idle_archive;
 use crate::tui::views::rounded::{
@@ -36,6 +36,7 @@ use codewhale_models::Role;
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
 
+mod history_list;
 mod open_rows;
 
 fn section_block(title: &str, active: bool, width: u16) -> Block<'static> {
@@ -538,7 +539,7 @@ impl SessionPickerView {
             return false;
         }
         let index = self.list_scroll.get().saturating_add(slot as usize - 1);
-        if index >= self.filtered.len() {
+        if slot as usize > self.list_visible_rows.get() || index >= self.filtered.len() {
             return false;
         }
         self.selected = index;
@@ -1384,55 +1385,7 @@ impl ModalView for SessionPickerView {
                 buf,
                 if active { &full_hints } else { &compact_hints },
             );
-            let header_rows = 1 + usize::from(self.confirm_delete || self.status.is_some());
-            let footer_rows = usize::from(!self.filtered.is_empty());
-            let visible_rows = usize::from(content.height)
-                .saturating_sub(header_rows + footer_rows)
-                .max(1);
-            self.update_list_viewport(visible_rows);
-            let list_scroll = self.list_scroll.get();
-            let list_content = render_panel_scroll_rail(
-                content,
-                buf,
-                self.filtered.len().saturating_add(header_rows),
-                list_scroll,
-                visible_rows,
-                true,
-            );
-            let list_lines = build_list_lines(
-                &self.filtered,
-                self.selected,
-                list_content.width,
-                list_scroll,
-                visible_rows,
-                self.search_mode,
-                &self.search_input,
-                &self.sort_label(),
-                self.confirm_delete,
-                self.rename_mode,
-                &self.rename_input,
-                self.status.as_deref(),
-                self.list_notice(),
-                self.current_session_id.as_deref(),
-                &self.recovery_sessions,
-                &cues,
-                self.locale,
-            );
-            *self.last_row_hitboxes.borrow_mut() = (0..visible_rows)
-                .filter_map(|row| {
-                    let index = list_scroll.saturating_add(row);
-                    (index < self.filtered.len()).then_some((
-                        list_content
-                            .y
-                            .saturating_add(header_rows as u16)
-                            .saturating_add(row as u16),
-                        index,
-                    ))
-                })
-                .collect();
-            Paragraph::new(list_lines)
-                .wrap(Wrap { trim: false })
-                .render(list_content, buf);
+            self.render_list(content, buf, &cues);
             return;
         }
         let content = render_rounded_footer(surface, buf, &full_hints);
@@ -1461,57 +1414,8 @@ impl ModalView for SessionPickerView {
             list_area.width,
         );
         let list_inner = list_block.inner(list_area);
-        let header_rows = 1 + usize::from(self.confirm_delete || self.status.is_some());
-        let footer_rows = usize::from(!self.filtered.is_empty());
-        let visible_rows = usize::from(list_inner.height)
-            .saturating_sub(header_rows + footer_rows)
-            .max(1);
-        self.update_list_viewport(visible_rows);
-        let list_scroll = self.list_scroll.get();
         list_block.render(list_area, buf);
-        let list_content = render_panel_scroll_rail(
-            list_inner,
-            buf,
-            self.filtered.len().saturating_add(header_rows),
-            list_scroll,
-            visible_rows,
-            true,
-        );
-
-        let list_lines = build_list_lines(
-            &self.filtered,
-            self.selected,
-            list_content.width,
-            list_scroll,
-            visible_rows,
-            self.search_mode,
-            &self.search_input,
-            &self.sort_label(),
-            self.confirm_delete,
-            self.rename_mode,
-            &self.rename_input,
-            self.status.as_deref(),
-            self.list_notice(),
-            self.current_session_id.as_deref(),
-            &self.recovery_sessions,
-            &cues,
-            self.locale,
-        );
-        *self.last_row_hitboxes.borrow_mut() = (0..visible_rows)
-            .filter_map(|row| {
-                let index = list_scroll.saturating_add(row);
-                (index < self.filtered.len()).then_some((
-                    list_content
-                        .y
-                        .saturating_add(header_rows as u16)
-                        .saturating_add(row as u16),
-                    index,
-                ))
-            })
-            .collect();
-        Paragraph::new(list_lines)
-            .wrap(Wrap { trim: false })
-            .render(list_content, buf);
+        self.render_list(list_inner, buf, &cues);
 
         let history_block = section_block(
             &tr(self.locale, MessageId::SessionsHistoryPaneTitle),
@@ -1654,51 +1558,15 @@ fn build_list_lines(
         let prefix = prefix + cues.get(&session.id).map_or("", String::as_str);
         let is_current = current_session_id == Some(session.id.as_str());
         let is_interrupted = recovery_sessions.contains(&session.id);
-        if idx == selected {
-            let lead = if is_interrupted {
-                format!("{prefix}{} · ", recovery_badge())
-            } else {
-                prefix.clone()
-            };
-            let row = |title, compact| {
-                let line = format_session_line(session, is_current, locale, title, compact);
-                format!("{lead}{line}")
-            };
-            let mut text = row(ROW_TITLE_WIDTH, false);
-            if text.width() > usize::from(width) {
-                text = row(ROW_TITLE_WIDTH, true);
-            }
-            let over = text.width().saturating_sub(usize::from(width));
-            if over > 0 {
-                let over = u16::try_from(over).unwrap_or(u16::MAX);
-                text = row(
-                    ROW_TITLE_WIDTH
-                        .saturating_sub(over)
-                        .max(MIN_ROW_TITLE_WIDTH),
-                    true,
-                );
-            }
-            let clipped = truncate(&text, width);
-            let used = clipped.width();
-            let padded = if used < usize::from(width) {
-                format!("{clipped}{}", " ".repeat(usize::from(width) - used))
-            } else {
-                clipped
-            };
-            lines.push(Line::from(Span::styled(
-                padded,
-                menu_style::selected_row_style(),
-            )));
-        } else {
-            lines.push(build_styled_session_row(
-                session,
-                &prefix,
-                is_current,
-                is_interrupted,
-                width,
-                locale,
-            ));
-        }
+        lines.push(history_list::session_row(
+            session,
+            &prefix,
+            is_current,
+            is_interrupted,
+            idx == selected,
+            width,
+            locale,
+        ));
     }
 
     if sessions.len() > visible_rows {
@@ -1727,137 +1595,6 @@ fn session_workspace_label(session: &SessionMetadata) -> Option<&str> {
         .filter(|name| !name.is_empty() && *name != ".")
 }
 
-fn clip_styled_spans(spans: Vec<Span<'static>>, max_width: usize) -> Line<'static> {
-    if max_width == 0 {
-        return Line::default();
-    }
-    let total: usize = spans.iter().map(|s| s.content.width()).sum();
-    if total <= max_width {
-        return Line::from(spans);
-    }
-    if max_width <= 3 {
-        let style = spans
-            .first()
-            .map(|s| s.style)
-            .unwrap_or_else(|| Style::default().fg(palette::TEXT_MUTED));
-        return Line::from(Span::styled(".".repeat(max_width), style));
-    }
-    let budget = max_width - 3;
-    let mut used = 0usize;
-    let mut out = Vec::new();
-    for span in spans {
-        let span_w = span.content.width();
-        if used + span_w <= budget {
-            used += span_w;
-            out.push(span);
-            continue;
-        }
-        let mut piece = String::new();
-        for ch in span.content.chars() {
-            let cw = ch.width().unwrap_or(0);
-            if used + cw > budget {
-                break;
-            }
-            piece.push(ch);
-            used += cw;
-        }
-        if !piece.is_empty() {
-            out.push(Span::styled(piece, span.style));
-        }
-        break;
-    }
-    out.push(Span::styled(
-        "...".to_string(),
-        Style::default().fg(palette::TEXT_MUTED),
-    ));
-    Line::from(out)
-}
-
-fn build_styled_session_row(
-    session: &SessionMetadata,
-    prefix: &str,
-    is_current: bool,
-    is_interrupted: bool,
-    width: u16,
-    locale: Locale,
-) -> Line<'static> {
-    let sep = if crate::tui::color_compat::ascii_safe_enabled() {
-        " | "
-    } else {
-        " · "
-    };
-    let sep_style = Style::default().fg(palette::BORDER_COLOR);
-    let muted = Style::default().fg(palette::TEXT_MUTED);
-    let short_id = codewhale_engine::session_manager::truncate_id(&session.id);
-    let raw_title = extract_title(&session.title);
-    let title = if raw_title == "Session" {
-        truncate(short_id, 32)
-    } else {
-        truncate(raw_title, 32)
-    };
-    let mut spans = Vec::new();
-    if is_interrupted {
-        spans.push(Span::styled(
-            format!("{prefix}{}", recovery_badge()),
-            Style::default()
-                .fg(palette::STATUS_WARNING)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(short_id.to_string(), muted));
-    } else {
-        let id_style = if is_current {
-            Style::default().fg(palette::WHALE_ACTION)
-        } else {
-            muted
-        };
-        spans.push(Span::styled(format!("{prefix}{short_id}"), id_style));
-    }
-
-    let title_style = if is_current {
-        Style::default()
-            .fg(palette::WHALE_ACTION)
-            .add_modifier(Modifier::BOLD)
-    } else if session.archived {
-        muted
-    } else {
-        Style::default().fg(palette::TEXT_PRIMARY)
-    };
-    spans.push(Span::styled(sep, sep_style));
-    spans.push(Span::styled(title, title_style));
-
-    if is_current {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(
-            tr(locale, MessageId::SessionsCurrentCompact).into_owned(),
-            Style::default()
-                .fg(palette::WHALE_ACTION)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    if session.parent_session_id.is_some() {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(
-            tr(locale, MessageId::SessionsForkCompact).into_owned(),
-            Style::default().fg(palette::WHALE_LIVE),
-        ));
-    }
-    if session.archived {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(
-            tr(locale, MessageId::SessionsArchivedCompact).into_owned(),
-            Style::default().fg(palette::TEXT_DIM),
-        ));
-    }
-
-    if let Some(workspace) = session_workspace_label(session) {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(workspace.to_string(), muted));
-    }
-
-    clip_styled_spans(spans, usize::from(width))
-}
-
 pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
     if locale == Locale::En && count == 1 {
         "1 msg".to_string()
@@ -1866,74 +1603,12 @@ pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
     }
 }
 
-const ROW_TITLE_WIDTH: u16 = 32;
-const MIN_ROW_TITLE_WIDTH: u16 = 18;
-
 fn session_mode(session: &SessionMetadata, locale: Locale) -> String {
     session
         .mode
         .as_deref()
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned())
-}
-
-fn format_session_line(
-    session: &SessionMetadata,
-    is_current: bool,
-    locale: Locale,
-    title_width: u16,
-    compact: bool,
-) -> String {
-    let sep = if compact {
-        " "
-    } else if crate::tui::color_compat::ascii_safe_enabled() {
-        " | "
-    } else {
-        " · "
-    };
-    let age = format_relative_time(&session.updated_at, locale);
-    let updated = if compact {
-        age
-    } else {
-        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age)
-    };
-    let raw_title = extract_title(&session.title);
-    let title = if raw_title == "Session" {
-        truncate(
-            codewhale_engine::session_manager::truncate_id(&session.id),
-            title_width,
-        )
-    } else {
-        truncate(raw_title, title_width)
-    };
-    let mode = session_mode(session, locale);
-    let message_count = format_message_count(session.message_count, locale);
-    let mut badges = String::new();
-    if is_current {
-        badges.push_str(sep);
-        badges.push_str(&tr(locale, MessageId::SessionsCurrentCompact));
-    }
-    if session.parent_session_id.is_some() {
-        badges.push_str(sep);
-        badges.push_str(&tr(locale, MessageId::SessionsForkCompact));
-    }
-    if session.archived {
-        badges.push_str(sep);
-        badges.push_str(&tr(locale, MessageId::SessionsArchivedCompact));
-    }
-    let mut tail = String::new();
-    if !session.model.is_empty() && session.model != "unknown" {
-        tail.push_str(sep);
-        tail.push_str(&session.model);
-    }
-    if !compact && let Some(workspace) = session_workspace_label(session) {
-        tail.push_str(sep);
-        tail.push_str(workspace);
-    }
-    format!(
-        "{}{sep}{title}{sep}{message_count}{badges}{sep}{mode}{sep}{updated}{tail}",
-        codewhale_engine::session_manager::truncate_id(&session.id),
-    )
 }
 
 #[cfg(test)]
@@ -3093,7 +2768,7 @@ mod tests {
     }
 
     #[test]
-    fn the_highlighted_row_keeps_its_facts_in_a_narrow_pane_and_the_summary_repeats_them() {
+    fn the_title_uses_a_narrow_row_and_the_summary_keeps_the_facts() {
         let mut session = test_session(3, "a long title that would push every fact off the row");
         session.message_count = 41;
         session.mode = Some("Plan".into());
@@ -3104,9 +2779,16 @@ mod tests {
         }
         let pending = metadata_preview_lines(&session, false, Locale::En).join("\n");
         assert!(!pending.contains("41 msgs"), "{pending}");
-        let view = picker_with(vec![session], None);
+        let mut view = picker_with(vec![session], None);
         let area = Rect::new(0, 0, 60, 14);
         let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let screen = buffer_text(&buf, area);
+        assert!(
+            screen.contains("a long title that would push every fact"),
+            "{screen}"
+        );
+        view.filtered[0].title = "Short title".into();
         view.render(area, &mut buf);
         let screen = buffer_text(&buf, area);
         assert!(screen.contains("41 msgs"), "{screen}");
@@ -3215,7 +2897,7 @@ mod tests {
     fn session_picker_compact_heights_keep_a_selectable_session() {
         let sessions = (0..6)
             .map(|idx| {
-                let mut session = test_session(idx, "compact fixture session");
+                let mut session = test_session(idx, &format!("compact fixture {idx}"));
                 session.id = format!("compact-fixture-{idx:02}");
                 session
             })
@@ -3231,8 +2913,7 @@ mod tests {
             view.render(area, &mut buf);
 
             let dump = buffer_text(&buf, area);
-            let selected_id =
-                codewhale_engine::session_manager::truncate_id(&view.filtered[view.selected].id);
+            let selected_id = view.filtered[view.selected].title.as_str();
             assert!(
                 row_containing(&buf, area, selected_id).is_some(),
                 "{label} should render the selected session row:\n{dump}"
@@ -3248,7 +2929,7 @@ mod tests {
             );
             for (y, idx) in hitboxes.iter() {
                 let row = buffer_row_text(&buf, area, *y);
-                let id = codewhale_engine::session_manager::truncate_id(&view.filtered[*idx].id);
+                let id = view.filtered[*idx].title.as_str();
                 assert!(
                     row.contains(id),
                     "{label} hitbox at y={y} should map to session {id}; got {row:?}"
@@ -3300,7 +2981,7 @@ mod tests {
 
             let dump = buffer_text(&buf, area);
             assert!(
-                dump.contains("sessions (1-9, PgUp/PgDn)"),
+                dump.contains("Select (1-9, PgUp/PgDn)"),
                 "{label} sessions pane missing:\n{dump}"
             );
             assert!(
@@ -3441,8 +3122,8 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("1. session-"));
-        assert!(rendered.contains("2. session-"));
+        assert!(rendered.contains("1. first session"));
+        assert!(rendered.contains("2. second session"));
     }
 
     #[test]
@@ -3651,7 +3332,7 @@ mod tests {
             // in-pane action header truncates to the (sometimes narrow) list
             // pane width, so assert the pane titles, which carry the digit-jump
             // and paging shortcuts and always fit.
-            assert!(text.contains("sessions"), "{w}x{h}: missing sessions pane");
+            assert!(text.contains("Select"), "{w}x{h}: missing selection pane");
             assert!(text.contains("history"), "{w}x{h}: missing history pane");
             assert!(text.contains("1-9"), "{w}x{h}: missing 1-9 shortcut hint");
             assert!(text.contains("PgUp/PgDn"), "{w}x{h}: missing paging hint");
@@ -4014,6 +3695,7 @@ mod tests {
         assert!(cjk.ends_with("..."), "{cjk:?}");
     }
 
+    mod history_list;
     mod open_rows;
     mod pagination;
     mod search;

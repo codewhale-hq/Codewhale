@@ -277,6 +277,11 @@ to it or answer its pending question first.
 | `F7`                 | Show only open sessions, or every session          |
 | `Esc` / `q`          | Close the picker                                   |
 
+Recent history groups conversations by your local calendar day. After Today
+and Yesterday, look under Last 7 days, Last 30 days, then by month. Older
+years appear beside the month. Numbers select conversations and skip the
+headings. Search and manual ordering keep their own order.
+
 Open sessions lead the list, pinned ones first. A session joins them when you
 open it. `F7` opens this picker on the open sessions of every workspace, with
 the previous one selected, so `F7` `Enter` goes back to it. Closing a session
@@ -318,8 +323,9 @@ in this workspace. See [archive settings](CONFIGURATION.md) for the exclusions.
 ## Agent View (`F6` or `/view`)
 
 Agent View lists every conversation, sub-agent, Fleet run and Fleet worker in
-groups (Pinned, Needs you, Working, Unread, Recent, Older) beside the selected
-conversation. Decisions waiting on you can be answered from the list.
+groups beside the selected conversation. Pinned, Needs you, Working and
+Unread come first. The remaining conversations follow the same local dates
+as the session picker. Decisions waiting on you can be answered from the list.
 
 | Chord                | Action                                                          |
 |----------------------|-----------------------------------------------------------------|
