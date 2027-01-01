@@ -217,3 +217,26 @@ fn visible_headers_sort_their_painted_columns() {
         assert_eq!(picker.resolved_model(), "kimi-k3");
     }
 }
+
+#[test]
+fn provider_and_maker_links_keep_the_missing_key_reason_without_the_setup_shortcut() {
+    for (width, height) in [(80, 24), (128, 36)] {
+        let mut picker = model_with_doors();
+        picker.model_rows[0].selectable = false;
+        picker.model_rows[0].need = Some(RowNeed::Key);
+        render_text(&picker, width, height);
+        let setup = picker.highlighted_words(false).expect("setup action");
+        assert!(setup.contains("Press Enter to set it up."), "{setup}");
+        for _ in 0..2 {
+            picker.handle_key(plain(KeyCode::Right));
+            let screen = render_text(&picker, width, height);
+            assert!(picker.door_label().is_some(), "{screen}");
+            let reason = picker.highlighted_words(false).expect("key requirement");
+            assert!(reason.contains("needs a key."), "{reason}");
+            assert!(!reason.contains("Press Enter to set it up."), "{reason}");
+        }
+        picker.handle_key(plain(KeyCode::Esc));
+        render_text(&picker, width, height);
+        assert_eq!(picker.highlighted_words(false), Some(setup));
+    }
+}
