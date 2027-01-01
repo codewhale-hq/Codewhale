@@ -264,6 +264,57 @@ mod tests {
     }
 
     #[test]
+    fn explicit_clear_wins_over_a_newer_delete_only_for_the_same_owner() {
+        let mut app = draft("keep this draft");
+        app.clear_input_recoverable();
+        app.insert_char('x');
+        app.delete_char();
+        assert!(app.restore_last_cleared_input_if_empty());
+        assert_eq!(app.input, "keep this draft");
+        assert!(!app.undo_composer_edit());
+        app.clear_input_recoverable();
+        app.set_current_session_id(Some("new session".into()));
+        assert!(app.clear_undo_buffer.is_none());
+        assert!(!app.restore_last_cleared_input_if_empty());
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn a_composer_carried_across_a_fresh_session_cannot_recover_the_previous_draft() {
+        let mut app = draft("other session");
+        app.clear_input_recoverable();
+        let held = std::mem::take(&mut app.composer);
+        app.set_current_session_id(Some("new session".into()));
+        app.composer = held;
+        app.insert_str("this session");
+        app.delete_to_start_of_line();
+        assert!(app.input.is_empty());
+        assert!(!app.restore_last_cleared_input_if_empty());
+        assert!(app.undo_composer_edit());
+        assert_eq!(app.input, "this session");
+    }
+
+    #[test]
+    fn a_deleted_selection_stays_in_its_workspace_and_agent() {
+        use crate::tui::agent_focus::AgentFocus;
+
+        let changes: [fn(&mut App); 2] = [
+            |app| app.workspace.push("other"),
+            |app| app.agent_focus = Some(AgentFocus::new("agent".into(), "worker".into())),
+        ];
+        for change in changes {
+            let mut app = draft("other owner");
+            app.selection_anchor = Some(0);
+            assert!(app.delete_selection());
+            assert_eq!(app.clear_undo_buffer.as_deref(), Some("other owner"));
+            change(&mut app);
+            assert!(!app.restore_last_cleared_input_if_empty());
+            assert!(!app.undo_composer_edit());
+            assert!(app.input.is_empty());
+        }
+    }
+
+    #[test]
     fn oversized_changes_and_older_steps_are_forgotten() {
         let mut app = draft(&"a".repeat(MAX_UNDO_STEPS + 3));
         for _ in 0..=MAX_UNDO_STEPS {
