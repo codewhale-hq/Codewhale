@@ -2932,9 +2932,17 @@ async fn run_async_main_dispatch(
                     return run_doctor_repair_sessions(args.dry_run);
                 }
                 if args.context_json {
-                    run_doctor_context_json(&config, &workspace)
-                } else if args.json {
-                    run_doctor_json(&config, &cli, plugin_registry.as_ref())
+                    return run_doctor_context_json(&config, &workspace);
+                }
+                let launch = crate::doctor::effective::effective_runtime(
+                    &cli.options,
+                    effective_config_profile(&cli),
+                    &config,
+                    &workspace,
+                )
+                .await?;
+                if args.json {
+                    run_doctor_json(&config, &cli, launch, plugin_registry.as_ref())
                 } else {
                     let probes = crate::doctor::DoctorProbeRequest {
                         check_updates: args.check_updates,
@@ -2946,6 +2954,7 @@ async fn run_async_main_dispatch(
                     run_doctor(
                         &config,
                         &cli,
+                        launch,
                         probes,
                         plugin_registry.as_ref(),
                         if args.brief {
