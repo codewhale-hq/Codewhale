@@ -7840,7 +7840,10 @@ impl ModalView for SubAgentsView {
             .selected_agent()
             .is_some_and(|agent| sub_agents_save::save_target(agent).is_some())
         {
-            footer_hints.push(ActionHint::new("S", "save in role"));
+            footer_hints.push(ActionHint::new(
+                "S",
+                tr(self.locale, MessageId::SubagentsActionSaveInRole),
+            ));
         }
         let content = render_modal_footer(area, buf, &footer_hints);
         let (running_count, completed_count, attention_count) = self.live_status_counts();

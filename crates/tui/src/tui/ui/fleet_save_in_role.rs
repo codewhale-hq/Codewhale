@@ -123,7 +123,7 @@ pub(super) async fn apply(
             let receipt = tr(locale, MessageId::FleetAddFailed)
                 .replace("{error}", &FleetModelError::Store(error).message(locale));
             app.push_status_toast(
-                format!("Save in role failed for {agent_id}: {receipt}"),
+                format!("{agent_id} · {receipt}"),
                 StatusToastLevel::Error,
                 Some(6_000),
             );
@@ -140,19 +140,12 @@ pub(super) async fn apply(
         Some(&expected_source),
     )
     .await;
-    let receipt = outcome.receipt().to_string();
     let (level, label) = match outcome {
-        FleetAddOutcome::Written(_) => (
-            StatusToastLevel::Success,
-            format!("Saved in role · {receipt}"),
-        ),
-        FleetAddOutcome::Unchanged(_) => {
-            (StatusToastLevel::Info, format!("Save in role · {receipt}"))
+        FleetAddOutcome::Written(receipt) => (StatusToastLevel::Success, receipt),
+        FleetAddOutcome::Unchanged(receipt) => (StatusToastLevel::Info, receipt),
+        FleetAddOutcome::Rejected(receipt) => {
+            (StatusToastLevel::Error, format!("{agent_id} · {receipt}"))
         }
-        FleetAddOutcome::Rejected(_) => (
-            StatusToastLevel::Error,
-            format!("Save in role failed for {agent_id}: {receipt}"),
-        ),
     };
     app.push_status_toast(label, level, Some(6_000));
     app.needs_redraw = true;

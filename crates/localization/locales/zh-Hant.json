@@ -998,6 +998,7 @@
   "SubagentsHeaderColumns": "即時代理狀態 · 角色 · 目標 · 模型 · 已用時間",
   "SubagentsActionRefresh": "重新整理",
   "SubagentsActionRosterSetup": "fleet/setup",
+  "SubagentsActionSaveInRole": "儲存到角色",
   "SubagentsLabelReason": "    原因： ",
   "SubagentsLabelRole": "    角色： ",
   "SubagentsLabelPosture": "    存取層級： ",

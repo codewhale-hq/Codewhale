@@ -1402,6 +1402,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::SubagentsHeaderColumns,
     MessageId::SubagentsActionRefresh,
     MessageId::SubagentsActionRosterSetup,
+    MessageId::SubagentsActionSaveInRole,
     MessageId::SubagentsLabelReason,
     MessageId::SubagentsLabelRole,
     MessageId::SubagentsLabelPosture,

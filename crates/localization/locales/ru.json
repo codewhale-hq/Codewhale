@@ -985,6 +985,7 @@
   "SubagentsHeaderColumns": "статус активного воркера · роль · цель · модель · прошло",
   "SubagentsActionRefresh": "обновить",
   "SubagentsActionRosterSetup": "состав/настройка",
+  "SubagentsActionSaveInRole": "сохранить в роль",
   "SubagentsLabelReason": "    причина: ",
   "SubagentsLabelRole": "    роль: ",
   "SubagentsLabelPosture": "    параметры: ",

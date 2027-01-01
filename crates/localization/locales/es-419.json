@@ -1000,6 +1000,7 @@
   "SubagentsHeaderColumns": "estado del worker activo · rol · objetivo · modelo · transcurrido",
   "SubagentsActionRefresh": "actualizar",
   "SubagentsActionRosterSetup": "plantilla/configuración",
+  "SubagentsActionSaveInRole": "guardar en rol",
   "SubagentsLabelReason": "    motivo: ",
   "SubagentsLabelRole": "    rol: ",
   "SubagentsLabelPosture": "    postura: ",
