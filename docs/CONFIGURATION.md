@@ -2620,6 +2620,17 @@ Common settings keys:
   which session was skipped and why. It applies to the interactive launch only
   — `codewhale "<prompt>"` and `codewhale exec` are never silently prefixed
   with a prior conversation.
+- `archive_idle` defaults to `"never"`. Choose 1, 3, 7 or 30 days in
+  **Settings → Work**, or run `/config archive_idle 7 --save`. The session
+  picker checks recently closed sessions in the current workspace when it
+  opens. Both the last activity and the last read must be old enough.
+  Pinned, unread, open, waiting and working sessions stay in the list. So do
+  drafts, queued work, recovery checkpoints and sessions whose state cannot
+  be verified. The check skips a session for six hours after inspecting it
+  unless you change the interval. Archiving keeps the transcript on disk.
+  In `/sessions`, press `x` to show archived sessions and `e` to restore one.
+  A restored session stays visible until it has new activity. Use
+  `/config archive_idle never --save` to turn this off.
 - `agent_view_on_start` (`on`/`off`; default `off`; alias `agent_view`):
   open Agent View when the terminal app starts, instead of a single
   conversation. Agent View (`F6` or `/view`) groups every conversation,

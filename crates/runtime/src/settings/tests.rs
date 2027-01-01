@@ -3309,6 +3309,7 @@ fn set_marks_session_provenance_for_every_spelling() {
         (&["sessions_rail", "sessions_panel", "session_rail"], "true"),
         (&["agent_view_on_start", "agent_view"], "true"),
         (&["session_auto_resume", "auto_resume"], "true"),
+        (&["archive_idle"], "7"),
         (&["cost_currency", "currency"], "cny"),
         (&["max_history", "history"], "50"),
         (&["reasoning_effort", "effort"], "low"),
@@ -3446,4 +3447,20 @@ fn pinned_models_are_exact_ordered_and_round_trip() {
     assert_eq!(decoded.pinned_models, settings.pinned_models);
     assert!(!settings.toggle_pinned_model("openrouter", "glm-5.2"));
     assert_eq!(settings.pinned_models.len(), 1);
+}
+
+#[test]
+fn archive_idle_is_opt_in_and_accepts_only_the_supported_windows() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.archive_idle, "never");
+    for value in ["1", "3", "7", "30", "never"] {
+        settings.set("archive_idle", value).unwrap();
+        let saved = toml::to_string(&settings).unwrap();
+        let loaded: Settings = toml::from_str(&saved).unwrap();
+        assert_eq!(loaded.archive_idle, value);
+    }
+    for value in ["", "yes", "0", "2", "-1", "300"] {
+        assert!(settings.set("archive_idle", value).is_err());
+        assert_eq!(settings.archive_idle, "never");
+    }
 }

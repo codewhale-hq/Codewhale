@@ -75,7 +75,13 @@ impl OpenRows {
 
 impl SessionPickerView {
     pub(crate) fn for_app(app: &App) -> Self {
-        Self::new(&app.workspace, app.ui_locale).with_live_session(app)
+        Self::load(
+            &app.workspace,
+            app.ui_locale,
+            None,
+            Some(super::idle_archive::Scope::new(app)),
+        )
+        .with_live_session(app)
     }
 
     pub(crate) fn switcher_for_app(app: &App) -> Self {

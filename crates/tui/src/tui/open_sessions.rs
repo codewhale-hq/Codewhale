@@ -1,3 +1,5 @@
+pub(crate) mod idle_archive;
+
 use std::path::{Path, PathBuf};
 
 use codewhale_engine::session_manager::SessionManager;
