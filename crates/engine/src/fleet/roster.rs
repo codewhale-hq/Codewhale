@@ -481,7 +481,12 @@ impl FleetRoster {
             }
         }
 
-        for shadow in &shadowed {
+        for shadow in shadowed.iter().filter(|shadow| {
+            !same_profile_file(
+                (shadow.shadowed_origin, &shadow.shadowed_source),
+                (shadow.winner_origin, &shadow.winner_source),
+            )
+        }) {
             // Overriding a built-in is the intended customization path —
             // keep it quiet. A file layer (config/personal) losing to another
             // file layer is the #5098 footgun: the edit changes nothing
@@ -841,32 +846,47 @@ impl FleetRoster {
 /// members + shadows) and by [`FleetRoster::layers_for`].
 #[must_use]
 pub fn layers_from_parts(member: &AgentProfile, shadowed: &[ShadowedProfile]) -> Vec<ProfileLayer> {
+    let mut observed: Vec<ProfileLayer> = shadowed
+        .iter()
+        .filter(|shadow| shadow.id.trim().eq_ignore_ascii_case(member.id.trim()))
+        .map(|shadow| ProfileLayer {
+            origin: shadow.shadowed_origin,
+            source: shadow.shadowed_source.clone(),
+            wins: false,
+        })
+        .collect();
+    observed.sort_by_key(|layer| std::cmp::Reverse(origin_precedence(layer.origin)));
     let mut layers = vec![ProfileLayer {
         origin: member.origin,
         source: member.source.clone(),
         wins: true,
     }];
-    for shadow in shadowed
-        .iter()
-        .filter(|shadow| shadow.id.trim().eq_ignore_ascii_case(member.id.trim()))
-    {
-        let already = layers.iter().any(|layer| {
-            layer.origin == shadow.shadowed_origin && layer.source == shadow.shadowed_source
-        });
-        if !already {
-            layers.push(ProfileLayer {
-                origin: shadow.shadowed_origin,
-                source: shadow.shadowed_source.clone(),
-                wins: false,
-            });
+    for layer in observed {
+        if !layers.iter().any(|seen| {
+            same_profile_file((seen.origin, &seen.source), (layer.origin, &layer.source))
+        }) {
+            layers.push(layer);
         }
     }
-    layers.sort_by(|a, b| match (a.wins, b.wins) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => origin_precedence(b.origin).cmp(&origin_precedence(a.origin)),
-    });
     layers
+}
+
+fn same_profile_file(left: (ProfileOrigin, &Path), right: (ProfileOrigin, &Path)) -> bool {
+    if left == right {
+        return true;
+    }
+    let is_file_layer = |origin| {
+        matches!(
+            origin,
+            ProfileOrigin::Personal | ProfileOrigin::Workspace | ProfileOrigin::ClaudeCode
+        )
+    };
+    is_file_layer(left.0)
+        && is_file_layer(right.0)
+        && matches!(
+            (left.1.canonicalize(), right.1.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
 }
 
 /// Fold a displaced layer (if any) into the shadow log.

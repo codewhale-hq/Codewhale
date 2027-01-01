@@ -259,3 +259,81 @@ fn skipped_profile_notice_ignores_empty_folders_and_the_personal_folder() {
     );
     assert!(untrusted_folder_has_agent_profiles(&claude_only));
 }
+
+#[test]
+fn a_profile_seen_as_personal_and_project_is_listed_once() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let personal_dir = home.join(".codewhale").join("agents");
+    write_profile(
+        &personal_dir,
+        "builder.toml",
+        "id = \"builder\"\nrole_hint = \"builder\"\nmodel = \"deepseek-v4-flash\"\n",
+    );
+    write_profile(
+        &personal_dir,
+        "mine.toml",
+        "id = \"mine\"\nrole_hint = \"builder\"\n",
+    );
+    let load = |personal: &Path, trusted| {
+        FleetRoster::load_with_personal_dir(
+            &FleetConfigToml::default(),
+            &home,
+            Some(personal),
+            trusted,
+        )
+    };
+
+    let roster = load(&personal_dir, true);
+    assert_eq!(
+        roster.get("builder").unwrap().origin,
+        ProfileOrigin::Workspace
+    );
+    let layers = roster.layers_for("builder");
+    assert_eq!(
+        layers.iter().map(|layer| layer.origin).collect::<Vec<_>>(),
+        [ProfileOrigin::Workspace, ProfileOrigin::BuiltIn]
+    );
+    assert_eq!(roster.layers_for("mine").len(), 1);
+    let doctor = roster.doctor_layer_lines().join("\n");
+    assert_eq!(doctor.matches("builder.toml").count(), 2, "{doctor}");
+    assert!(!doctor.contains("mine"), "{doctor}");
+
+    let untrusted = load(&personal_dir, false);
+    assert_eq!(
+        untrusted.get("builder").unwrap().origin,
+        ProfileOrigin::Personal
+    );
+
+    #[cfg(unix)]
+    {
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&personal_dir, &alias).unwrap();
+        assert_eq!(load(&alias, true).layers_for("mine").len(), 1);
+    }
+}
+
+#[test]
+fn identical_contents_in_two_files_remain_a_conflict() {
+    let tmp = TempDir::new().unwrap();
+    let personal_dir = tmp.path().join("personal");
+    let workspace = tmp.path().join("workspace");
+    let contents = "id = \"mine\"\nrole_hint = \"builder\"\n";
+    write_profile(&personal_dir, "mine.toml", contents);
+    write_profile(
+        &workspace.join(".codewhale").join("agents"),
+        "mine.toml",
+        contents,
+    );
+    let roster = FleetRoster::load_with_personal_dir(
+        &FleetConfigToml::default(),
+        &workspace,
+        Some(&personal_dir),
+        true,
+    );
+    let layers = roster.layers_for("mine");
+    assert_eq!(
+        layers.iter().map(|layer| layer.origin).collect::<Vec<_>>(),
+        [ProfileOrigin::Workspace, ProfileOrigin::Personal]
+    );
+}
