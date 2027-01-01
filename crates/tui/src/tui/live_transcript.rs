@@ -88,6 +88,8 @@ struct TranscriptFind {
     editing: bool,
     pattern: Option<regex::Regex>,
     scanned: usize,
+    #[cfg(test)]
+    rows_examined: usize,
     hits: Vec<Hit>,
     current: Option<usize>,
     seek: bool,
@@ -102,6 +104,8 @@ impl TranscriptFind {
             editing: true,
             pattern: None,
             scanned: 0,
+            #[cfg(test)]
+            rows_examined: 0,
             hits: Vec::new(),
             current: None,
             seek: false,
@@ -166,6 +170,10 @@ impl TranscriptFind {
         let mut text = String::new();
         let mut starts = Vec::new();
         let mut first = self.scanned;
+        #[cfg(test)]
+        {
+            self.rows_examined += flat.lines.len() - first;
+        }
         for row in first..flat.lines.len() {
             let (prefix, after) = flat.joins[row];
             starts.push(text.len());
@@ -1375,6 +1383,209 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    fn press(v: &mut LiveTranscriptOverlay, code: KeyCode) -> ViewAction {
+        v.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn find_frame(v: &LiveTranscriptOverlay, w: u16, h: u16) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        v.render(buf.area, &mut buf);
+        buf
+    }
+
+    fn type_query(v: &mut LiveTranscriptOverlay, query: &str) {
+        press(v, KeyCode::Char('/'));
+        for ch in query.chars() {
+            press(v, KeyCode::Char(ch));
+        }
+    }
+
+    #[test]
+    fn find_wrapped_unicode_while_streaming_restores_each_reading_mode() {
+        for (w, h, sticky) in [(40, 12, true), (80, 24, false), (117, 47, true)] {
+            let mut v = LiveTranscriptOverlay::new();
+            let mut cells = vec![user("Blue"); 12];
+            cells.push(assistant(
+                "Sea xxxxxxxxxxxxxxxxxxxx ÉTOILE port 4317 right.",
+                false,
+            ));
+            cells.extend(vec![user("Red"); 52]);
+            cells.push(user("Second étoile PORT 4317."));
+            cells.extend(vec![user("Gold"); 52]);
+            cells.push(assistant("Writing", true));
+            install_snapshots(&mut v, cells);
+            find_frame(&v, w, h);
+            if !sticky {
+                v.scroll_up(v.max_scroll() - 5);
+            }
+            let origin = v.scroll_offset();
+            let page = v.page_height();
+            type_query(&mut v, "étoile port 4317");
+            let frame = find_frame(&v, w, h);
+            assert!(!v.is_sticky());
+            assert_eq!(page, v.page_height());
+            assert!(buffer_text(&frame).contains("/étoile port 4317  1/2"));
+            let marked: String = frame
+                .content
+                .iter()
+                .filter(|c| c.modifier.contains(Modifier::REVERSED))
+                .map(|c| c.symbol())
+                .collect();
+            assert!(
+                marked.contains("ÉTOILE") && marked.contains("port 4317"),
+                "{marked:?}"
+            );
+            if w == 40 {
+                let state = v.find.as_ref().unwrap().borrow();
+                assert!(state.hits[0].first < state.hits[0].last);
+            }
+            press(&mut v, KeyCode::Enter);
+            press(&mut v, KeyCode::Char('n'));
+            assert!(buffer_text(&find_frame(&v, w, h)).contains("2/2"));
+            press(&mut v, KeyCode::Char('N'));
+            let before = buffer_text(&find_frame(&v, w, h));
+            let position = v.scroll_offset();
+            let tail = v.snapshots.last_mut().unwrap();
+            tail.cell = assistant("Writing\na new étoile port 4317\nLater", true);
+            tail.revision += 1;
+            mark_snapshots_changed(&v);
+            let after = buffer_text(&find_frame(&v, w, h));
+            assert_eq!(v.scroll_offset(), position);
+            assert_eq!(before.replace("1/2", "1/3"), after);
+            v.scroll_down(v.max_scroll());
+            assert!(!v.is_sticky());
+            assert!(matches!(press(&mut v, KeyCode::Esc), ViewAction::None));
+            find_frame(&v, w, h);
+            assert_eq!(v.is_sticky(), sticky);
+            assert_eq!(
+                v.scroll_offset(),
+                if sticky { v.max_scroll() } else { origin }
+            );
+            assert!(matches!(press(&mut v, KeyCode::Esc), ViewAction::Close));
+        }
+    }
+
+    #[test]
+    fn find_limits_plain_paste_and_keeps_backtrack_keys_independent() {
+        let mut v = LiveTranscriptOverlay::new();
+        let mut cells = vec![
+            user("Summarize the sea survey readings from Sandcastle buoy 17."),
+            user("n.n"),
+            user("non"),
+            user("n."),
+            user("n"),
+        ];
+        cells.push(HistoryCell::Thinking {
+            content: "n.n".into(),
+            streaming: false,
+            duration_secs: None,
+        });
+        v.options.show_thinking = false;
+        install_snapshots(&mut v, cells);
+        assert!(!v.handle_paste("draft"));
+        type_query(&mut v, "");
+        assert!(v.handle_paste("readings\r\nfrom Sandcastle\n"));
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
+        press(&mut v, KeyCode::Enter);
+        assert!(!v.handle_paste("draft"));
+        type_query(&mut v, "n.n");
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
+        press(&mut v, KeyCode::Enter);
+        type_query(&mut v, "e\u{301}");
+        press(&mut v, KeyCode::Backspace);
+        assert!(v.find.as_ref().unwrap().borrow().query.is_empty());
+        assert!(v.handle_paste(&"海".repeat(1000)));
+        assert_eq!(v.find.as_ref().unwrap().borrow().query.len(), 255);
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("0/0"));
+        press(&mut v, KeyCode::Esc);
+        assert!(v.is_sticky());
+        v.set_backtrack_preview(0);
+        type_query(&mut v, "nN");
+        assert!(v.find.is_none());
+        assert!(matches!(
+            press(&mut v, KeyCode::Esc),
+            ViewAction::EmitAndClose(ViewEvent::BacktrackCancel)
+        ));
+    }
+
+    #[test]
+    fn find_selection_survives_reflow_and_drops_removed_suffix() {
+        let mut v = LiveTranscriptOverlay::new();
+        let mut cells = vec![user("only match")];
+        cells.extend(vec![
+            user(
+                "An older message with enough text to wrap in a narrow terminal."
+            );
+            46
+        ]);
+        cells.push(user("second match"));
+        cells.extend(vec![user("after"); 15]);
+        install_snapshots(&mut v, cells);
+        v.jump_to_top();
+        type_query(&mut v, "match");
+        find_frame(&v, 117, 47);
+        press(&mut v, KeyCode::Enter);
+        press(&mut v, KeyCode::Char('n'));
+        find_frame(&v, 117, 47);
+        let body = buffer_text(&find_frame(&v, 40, 12));
+        assert!(body.contains("second match") && body.contains("2/2"));
+        press(&mut v, KeyCode::Char('N'));
+        press(&mut v, KeyCode::Char('n'));
+        v.snapshots.truncate(1);
+        mark_snapshots_changed(&v);
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
+        press(&mut v, KeyCode::End);
+        assert!(v.find.is_none() && v.is_sticky());
+    }
+
+    #[test]
+    fn find_skips_unchanged_history_and_only_rescans_the_changed_tail() {
+        use std::time::Instant;
+
+        let mut v = LiveTranscriptOverlay::new();
+        install_snapshots(
+            &mut v,
+            vec![user("Reef reading and a repeated marker."); 5000],
+        );
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        v.render(area, &mut buf);
+        type_query(&mut v, "marker");
+        let start = Instant::now();
+        v.render(area, &mut buf);
+        let initial = start.elapsed();
+        let rows = v.last_total_lines.get();
+        let reads = || v.find.as_ref().unwrap().borrow().rows_examined;
+        assert_eq!(reads(), rows);
+        let rebuilds = v.flatten_rebuilt_cells.get();
+        let start = Instant::now();
+        for _ in 0..30 {
+            v.render(area, &mut buf);
+        }
+        let unchanged = start.elapsed() / 30;
+        assert_eq!(reads(), rows);
+        assert_eq!(v.flatten_rebuilt_cells.get(), rebuilds);
+        let stop = v.flat_cache.borrow().as_ref().unwrap().cell_line_offsets[4999];
+        let last = v.snapshots.last_mut().unwrap();
+        last.revision += 1;
+        last.cell = user("last row");
+        mark_snapshots_changed(&v);
+        let start = Instant::now();
+        v.render(area, &mut buf);
+        let suffix = start.elapsed();
+        let state = v.find.as_ref().unwrap().borrow();
+        assert_eq!(v.flatten_rebuilt_cells.get(), rebuilds + 1);
+        assert_eq!(state.rows_examined - rows, v.last_total_lines.get() - stop);
+        assert_eq!(state.hits.len(), 4999);
+        let original = size_of::<(Line<'static>, Vec<codewhale_tui_kit::osc8::LineLink>)>();
+        let current = size_of::<CachedTranscriptLine>();
+        let joins = size_of::<(u16, CopyLineSeparator)>();
+        let hit = size_of::<Hit>();
+        eprintln!(
+            "Find on {rows} rows: new query {initial:?}, unchanged mean {unchanged:?}, revised suffix {suffix:?}, cached line {original} -> {current} B plus {joins} B flattened, {hit} B/hit"
+        );
     }
 
     #[test]
