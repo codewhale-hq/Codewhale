@@ -1551,6 +1551,7 @@ pub async fn run_tui(
     // terminal is restored so Herdr clears the agent immediately instead of
     // waiting for its idle-prompt safety net.
     crate::tui::herdr::release().await;
+    crate::tui::rex::release(terminal.backend_mut());
 
     // Flush the persistence actor, collect the durability report (write
     // failures are surfaced, not discarded), then shut down gracefully.
@@ -5531,10 +5532,9 @@ pub(crate) async fn run_event_loop(
         maybe_throttled_recovery_snapshot(app, Instant::now(), &mut last_recovery_snapshot_at);
         let history_has_live_motion = history_has_live_motion(&app.history);
         crate::tui::pet_watch::tick(app, Instant::now());
-        crate::tui::herdr::sync(
-            crate::tui::underwater::ShellPhase::from_app(app),
-            app.current_session_id.as_deref(),
-        );
+        let phase = crate::tui::underwater::ShellPhase::from_app(app);
+        crate::tui::herdr::sync(phase, app.current_session_id.as_deref());
+        crate::tui::rex::sync(terminal.backend_mut(), app, phase);
         let active_cell_has_live_motion = active_cell_has_live_motion(app);
         let translation_placeholder_has_live_motion = app.translation_enabled
             && (pending_thinking_translations > 0 || app.streaming_thinking_active_entry.is_some());

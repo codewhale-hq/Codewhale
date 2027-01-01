@@ -17,7 +17,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Providers and local models](PROVIDERS.md), [models and providers](MODELS_AND_PROVIDERS.md),
   [local model reasoning controls](LOCAL_MODEL_REASONING.md),
   and [Mistral Vibe Code](MISTRAL_VIBE.md)
-- Platform notes: [Docker](DOCKER.md), [Termux / Android](TERMUX.md),
+- Platform notes: [Docker](DOCKER.md), [Rex terminal](REX.md), [Termux / Android](TERMUX.md),
   [HarmonyOS](HarmonyOS.md), [environment caveats](ENVIRONMENTS.md),
   [classroom and lab installs](CLASSROOM_INSTALL.md)
 
