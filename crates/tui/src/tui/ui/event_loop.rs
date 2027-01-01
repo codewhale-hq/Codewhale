@@ -208,7 +208,7 @@ pub(super) fn apply_engine_session_projection(
     crate::tui::ui::dispatch::settle_accepted_steers(app);
     app.system_prompt = system_prompt;
     app.instruction_assembly = instruction_assembly;
-    if !app.auto_model {
+    if !app.auto_model && !model_list::awaiting_first_message(app) {
         let accepted_route =
             app.pending_turn_route
                 .as_ref()

@@ -232,8 +232,16 @@ impl App {
         let provider_choice = crate::tui::provider_choice::chosen_at_launch(config);
         // Provider and model come from the same resolved config, even on the
         // first run. An options default must not replace a configured model.
+        let model_list = crate::tui::ui::model_list::ModelListWatch::at_launch(
+            config,
+            resume_session_id.is_none() && (selected || startup_route_configured),
+        );
         let model = if selected || startup_route_configured {
-            crate::launch_resume::interactive_launch_model(config).unwrap_or_default()
+            match crate::launch_resume::interactive_launch_model(config) {
+                Ok(Some(resolved)) => resolved,
+                Ok(None) if resume_session_id.is_some() => model,
+                Ok(None) | Err(_) => String::new(),
+            }
         } else {
             model
         };
@@ -460,7 +468,9 @@ impl App {
                 provider_models.insert(identity.key.to_string(), model.clone());
             }
         }
-        if let Some(identity) = &provider_identity {
+        if let Some(identity) = &provider_identity
+            && !model.is_empty()
+        {
             provider_models.insert(identity.key.to_string(), model.clone());
         }
         // Providers with `literal_auto` give `auto` a provider-specific
@@ -1044,7 +1054,7 @@ impl App {
             external_agents: Vec::new(),
             external_agents_rx: None,
             external_agent: None,
-            model_list: Default::default(),
+            model_list,
             cloud_thread: None,
             provider_picker_memory: None,
             last_mouse_pos: None,

@@ -8040,6 +8040,7 @@ impl App {
     }
 
     pub fn set_model_selection(&mut self, model: String) {
+        self.model_list.startup_recommendation = None;
         let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {

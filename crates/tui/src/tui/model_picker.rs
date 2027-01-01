@@ -677,6 +677,7 @@ impl ModelPickerView {
                 })
             };
         let show_custom_model_row = initial_external_agent_id.is_none()
+            && !initial_model.is_empty()
             && selected_model_idx.is_none()
             && !app.nothing_chosen();
         if show_custom_model_row {

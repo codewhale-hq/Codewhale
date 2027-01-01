@@ -10851,11 +10851,8 @@ async fn run_interactive_prepared(
     startup_trace::mark("interactive_config");
 
     launch_resume::refresh_model_catalogs(cli, config).await;
-    let model = if resume_session_id.is_some() || cli.continue_session {
-        codewhale_engine::model_preference::launch_model(config)
-    } else {
-        launch_resume::interactive_launch_model(config).map_err(anyhow::Error::msg)?
-    };
+    let model =
+        launch_resume::initial_model(config, resume_session_id.is_some() || cli.continue_session)?;
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk

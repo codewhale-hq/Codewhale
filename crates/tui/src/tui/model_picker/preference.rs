@@ -661,7 +661,7 @@ impl ModelPickerView {
         let option = &dialog.options[dialog.selected];
         let Some(choice) = option.choice.clone() else {
             self.preference_dialog = None;
-            self.editing_default = true;
+            self.editing_default = !self.initial_model.is_empty();
             self.browse_provider(&identity, None);
             return ViewAction::Redraw;
         };
