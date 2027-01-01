@@ -331,7 +331,7 @@ impl CodewhaleClient {
                 validate_base_url_security(&base_url, false)?;
                 let mut client = Self::new(config)?;
                 let root_cert = capture_ssl_cert_file();
-                client.http_client = Self::http_client_builder_with_auth_mode(
+                let http_client = Self::http_client_builder_with_auth_mode(
                     &key,
                     &HashMap::new(),
                     ProviderKind::Custom,
@@ -345,6 +345,7 @@ impl CodewhaleClient {
                 )?
                 .build()?;
                 client.base_url = base_url;
+                client.http_client = std::sync::Arc::new(http_client).into();
                 client.http1_client = client.http_client.clone();
                 // Repointing auth/URL must also replace the inherited chat
                 // route identity. No TypeSafe price/product is guessed.
