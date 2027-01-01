@@ -135,6 +135,8 @@ fn mouse_selects_then_switches_and_opens_folders() {
     let web = hit(&view, 3, false);
     assert!(matches!(view.handle_mouse(click(web)), ViewAction::None));
     assert_eq!(view.selected, 3);
+    paint(&view, 80, 20);
+    assert_eq!(hit(&view, 3, false), web);
     assert!(command(view.handle_mouse(click(web))).ends_with("web"));
     let inside = hit(&view, 2, true);
     view.handle_mouse(click(inside));
@@ -267,6 +269,8 @@ fn projects_work_with_the_mouse_in_small_terminals() {
         let click = hit(&view, RowKind::Project);
         assert!(matches!(view.handle_mouse(click), ViewAction::None));
         assert_eq!(view.chosen(), Some(0));
+        paint(&view, width, height);
+        assert_eq!(hit(&view, RowKind::Project), click);
         assert_eq!(
             command(view.handle_mouse(click)),
             format!("/cd {}", notes.display())
