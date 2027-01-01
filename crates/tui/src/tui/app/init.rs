@@ -802,9 +802,18 @@ impl App {
                 xai_dangling_repair_message.map(|message| (message, StatusToastLevel::Warning))
             })
             .or_else(|| {
-                let old = resume_session_id.is_none().then_some(config).and_then(
-                    codewhale_engine::model_preference::unavailable_launch_recommendation,
-                )?;
+                if resume_session_id.is_some() {
+                    return None;
+                }
+                if model.is_empty() && crate::launch_resume::follows_family(config) {
+                    let words = codewhale_localization::tr(
+                        ui_locale,
+                        codewhale_localization::MessageId::ModelPickerTitle,
+                    );
+                    return Some((format!("{words} /model"), StatusToastLevel::Warning));
+                }
+                let old =
+                    codewhale_engine::model_preference::unavailable_launch_recommendation(config)?;
                 let identity = config.active_provider_identity().ok()?;
                 let provider = identity.provider.provider().display_name();
                 let words = codewhale_localization::tr(
