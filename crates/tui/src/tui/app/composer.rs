@@ -495,6 +495,7 @@ impl ComposerState {
     /// survives to Enter means the line still starts with `/` and must be
     /// dispatched as a command, never re-read as a prose prompt.
     pub(crate) fn resync_command_line_claim(&mut self) {
+        self.preferred_column = None;
         self.line_began_with_slash &= self.input.trim_start().starts_with('/');
     }
 
@@ -1240,12 +1241,14 @@ impl App {
     }
 
     pub fn move_cursor_left(&mut self) {
+        self.preferred_column = None;
         let cursor = self.cursor_position.min(char_count(&self.input));
         self.cursor_position = prev_grapheme_boundary(&self.input, cursor);
         self.needs_redraw = true;
     }
 
     pub fn move_cursor_right(&mut self) {
+        self.preferred_column = None;
         let total = char_count(&self.input);
         if self.cursor_position < total {
             self.cursor_position = next_grapheme_boundary(&self.input, self.cursor_position);
@@ -1254,11 +1257,13 @@ impl App {
     }
 
     pub fn move_cursor_start(&mut self) {
+        self.preferred_column = None;
         self.cursor_position = 0;
         self.needs_redraw = true;
     }
 
     pub fn move_cursor_end(&mut self) {
+        self.preferred_column = None;
         self.cursor_position = char_count(&self.input);
         self.needs_redraw = true;
     }
@@ -1266,6 +1271,7 @@ impl App {
     /// In a multiline composer, jump to the start of the current line.
     /// On single-line input this is equivalent to `move_cursor_start`.
     pub fn move_cursor_line_start(&mut self) {
+        self.preferred_column = None;
         let byte_pos = byte_index_at_char(&self.input, self.cursor_position);
         let before = &self.input[..byte_pos];
         if let Some(last_nl_byte) = before.rfind('\n') {
@@ -1281,6 +1287,7 @@ impl App {
     /// (just before the next `\n` or at the end of input).
     /// On single-line input this is equivalent to `move_cursor_end`.
     pub fn move_cursor_line_end(&mut self) {
+        self.preferred_column = None;
         let search_start = byte_index_at_char(&self.input, self.cursor_position);
         if let Some(offset) = self.input[search_start..].find('\n') {
             self.cursor_position = char_count(&self.input[..search_start + offset]);
@@ -1293,6 +1300,7 @@ impl App {
     /// Move forward one word. Skips over the current word then any trailing
     /// whitespace to land on the first character of the next word.
     pub fn move_cursor_word_forward(&mut self) {
+        self.preferred_column = None;
         let text = self.input.clone();
         let total = char_count(&text);
         let mut pos = self.cursor_position;
@@ -1324,6 +1332,7 @@ impl App {
     /// Move backward one word. Skips leading whitespace then the preceding
     /// word to land on its first character.
     pub fn move_cursor_word_backward(&mut self) {
+        self.preferred_column = None;
         let text = self.input.clone();
         let mut pos = self.cursor_position;
         if pos == 0 {
@@ -1403,6 +1412,7 @@ impl App {
     // === Vim composer mode helpers ===
     /// Move the cursor to the start of the current logical line (vim `0`).
     pub fn vim_move_line_start(&mut self) {
+        self.preferred_column = None;
         let text = self.input.clone();
         let cursor_byte = byte_index_at_char(&text, self.cursor_position);
         // Walk backward until we find a newline or the start of the string.
@@ -1414,6 +1424,7 @@ impl App {
     /// Move the cursor onto the last character of the current logical line
     /// (vim `$`).
     pub fn vim_move_line_end(&mut self) {
+        self.preferred_column = None;
         self.move_cursor_line_end();
         self.vim_step_off_line_end();
     }
@@ -1504,6 +1515,7 @@ impl App {
 
     /// Enter insert mode after the cursor (vim `a`).
     pub fn vim_enter_append(&mut self) {
+        self.preferred_column = None;
         let total = char_count(&self.input);
         if self.cursor_position < total
             && !self.input[byte_index_at_char(&self.input, self.cursor_position)..]
@@ -1526,6 +1538,7 @@ impl App {
 
     /// Return to Normal mode from Insert (vim `Esc`).
     pub fn vim_enter_normal(&mut self) {
+        self.preferred_column = None;
         self.vim_mode = VimMode::Normal;
         self.vim_pending_d = false;
         // In Normal mode the cursor sits on a character, not after the last
@@ -1836,6 +1849,7 @@ impl App {
         }
         self.history_index = None;
         self.history_navigation_draft = None;
+        self.prediction.clear();
         self.clear_input();
         // Collapse recent-only Work chrome on the next accepted turn (#4688).
         self.work_surface.note_user_turn_or_new_operation();

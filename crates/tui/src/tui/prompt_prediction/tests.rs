@@ -62,6 +62,21 @@ async fn typing_along_consumes_the_suggestion_and_anything_else_drops_it() {
 }
 
 #[tokio::test]
+async fn a_submitted_prefix_or_complete_prompt_retires_the_offer() {
+    for draft in ["Run", "Run the tests"] {
+        let mut app = app();
+        app.max_input_history = 0;
+        answered(&mut app, "Run the tests");
+        app.tick_prediction();
+        typed(&mut app, draft);
+        assert_eq!(app.submit_input().as_deref(), Some(draft));
+        app.tick_prediction();
+        assert!(app.ghost().is_none());
+        assert!(app.prediction.offered().is_none());
+    }
+}
+
+#[tokio::test]
 async fn enter_never_sends_a_suggestion_and_escape_dismisses_it() {
     let mut app = app();
     app.prediction.offer("Run the tests");

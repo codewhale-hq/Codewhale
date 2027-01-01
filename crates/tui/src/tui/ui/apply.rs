@@ -2751,7 +2751,7 @@ async fn apply_command_result_inner(
             AppAction::UpdatePromptSuggestion { enabled } => {
                 config.prompt_suggestion = Some(enabled);
                 if !enabled {
-                    app.prediction.clear();
+                    app.prediction.withdraw_model_suggestion();
                 }
             }
             AppAction::SetAutoReviewReviewerModel { reviewer_model } => {

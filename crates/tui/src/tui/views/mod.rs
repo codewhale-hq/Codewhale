@@ -10716,6 +10716,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             "allow_shell",
             "managed_allow_shell",
             "telemetry",
+            "prompt_suggestion",
             "context_window",
             "effective_context_window",
             "fast_model",

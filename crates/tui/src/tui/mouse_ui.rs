@@ -176,6 +176,7 @@ fn move_composer_cursor_by_wrapped_rows(app: &mut App, text_area: Rect, rows: is
         return false;
     };
     app.clear_selection();
+    app.preferred_column = None;
     app.cursor_position = cursor;
     app.needs_redraw = true;
     true
@@ -354,6 +355,7 @@ pub(crate) fn handle_composer_mouse(app: &mut App, mouse: MouseEvent, now: Insta
                 return true;
             }
             if let Some(pos) = mouse_pos_to_char_index(app, mouse.column, mouse.row, text_area) {
+                app.preferred_column = None;
                 match classify_composer_click(
                     &mut app.viewport.composer_click_trace,
                     mouse.column,
@@ -380,6 +382,7 @@ pub(crate) fn handle_composer_mouse(app: &mut App, mouse: MouseEvent, now: Insta
         }
         MouseEventKind::Drag(MouseButton::Left) => {
             if let Some(pos) = mouse_pos_to_char_index(app, mouse.column, mouse.row, text_area) {
+                app.preferred_column = None;
                 if app.selection_anchor.is_none() {
                     app.selection_anchor = Some(app.cursor_position);
                 }

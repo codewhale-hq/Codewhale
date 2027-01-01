@@ -195,6 +195,19 @@ pub fn handle_paste_burst_decision(
     }
 }
 
+pub(crate) fn take_due_command_enter(
+    app: &mut App,
+    now: Instant,
+    terminal_unfocused: bool,
+) -> Option<Instant> {
+    let pressed = app.paste_burst.take_due_enter(now)?;
+    (!terminal_unfocused
+        && matches!(app.focus(), Focus::Composer | Focus::Launch)
+        && paste_target(app) == PasteTarget::Composer
+        && draft_is_exactly_a_command(app))
+    .then_some(pressed)
+}
+
 fn draft_is_exactly_a_command(app: &App) -> bool {
     if app.cursor_position != app.input.chars().count() || app.selection_range().is_some() {
         return false;
@@ -885,6 +898,34 @@ mod tests {
             app.handle_composer_enter(true, due).as_deref(),
             Some("/help")
         );
+    }
+
+    #[test]
+    fn a_held_enter_cannot_activate_a_new_surface_or_a_changed_draft() {
+        for case in ["unchanged", "gate", "modal", "draft", "blur"] {
+            let mut app = test_app();
+            app.onboarding = crate::tui::app::OnboardingState::None;
+            app.redaction_gate = false;
+            app.launch.visible = false;
+            app.view_stack = crate::tui::views::ViewStack::new();
+            let last = burst(&mut app, "/help\n", Instant::now());
+            match case {
+                "gate" => app.redaction_gate = true,
+                "modal" => app
+                    .view_stack
+                    .push(crate::tui::views::ConfigView::new_for_app(&app)),
+                "draft" => app.move_cursor_left(),
+                _ => {}
+            }
+            let due = last + Duration::from_millis(200);
+            assert_eq!(
+                take_due_command_enter(&mut app, due, case == "blur"),
+                (case == "unchanged").then_some(last),
+                "{case}"
+            );
+            assert_eq!(app.input, "/help");
+            assert_eq!(app.paste_burst.take_due_enter(due), None);
+        }
     }
 
     #[test]
