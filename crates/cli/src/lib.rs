@@ -7582,7 +7582,7 @@ fn run_dispatcher_resume_picker(
 ) -> Result<()> {
     let argv = vec!["sessions".to_string()];
     apply_tui_env(cli, resolved_runtime, &argv);
-    let code = codewhale_tui::run(cli.runtime_options.clone(), argv);
+    let code = codewhale_tui::run(passthrough::launch_options(cli), argv);
     if code != std::process::ExitCode::SUCCESS {
         std::process::exit(1);
     }
@@ -7620,7 +7620,7 @@ fn run_tui_in_process(
 ) -> Result<()> {
     let argv = passthrough.clone();
     apply_tui_env(cli, resolved_runtime, &passthrough);
-    let code = codewhale_tui::run(cli.runtime_options.clone(), argv);
+    let code = codewhale_tui::run(passthrough::launch_options(cli), argv);
     std::process::exit(if code == std::process::ExitCode::SUCCESS {
         0
     } else {

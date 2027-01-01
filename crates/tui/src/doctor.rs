@@ -10,7 +10,10 @@ use serde::Serialize;
 
 use codewhale_runtime::config::Config;
 
+pub(crate) mod effective;
 pub(crate) mod endpoint;
+pub(crate) mod executable;
+pub(crate) mod fleet_readiness;
 pub(crate) mod legacy_state;
 pub(crate) mod mcp;
 pub(crate) mod report;

@@ -70,12 +70,19 @@ pub(crate) fn run_doctor_json_config_error(error: &anyhow::Error) -> Result<()> 
 /// structural and offline; live probe flags conflict with `--json`.
 pub(crate) fn run_doctor_json(
     config: &Config,
-    workspace: &Path,
-    config_path_override: Option<&Path>,
+    cli: &Cli,
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<()> {
     use serde_json::json;
 
+    let workspace = &resolve_workspace(cli);
+    let config_path_override = cli.config.as_deref();
+    let effective_runtime = crate::doctor::effective::effective_runtime(
+        &cli.options,
+        effective_config_profile(cli).as_deref(),
+        config,
+        workspace,
+    );
     let doctor_paths = crate::doctor::DoctorPathReport::resolve(config_path_override)?;
     let config_path = &doctor_paths.config;
     let secret_backend = codewhale_secrets::diagnose_secret_backend();
@@ -208,6 +215,8 @@ pub(crate) fn run_doctor_json(
     let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
     let report = json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "executable": crate::doctor::executable::DoctorExecutable::inspect().json(),
+        "effective_runtime": effective_runtime,
         "config_path": config_path.display().to_string(),
         "config_present": config_path.exists(),
         "env_overrides": env_overrides,

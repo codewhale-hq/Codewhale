@@ -3000,12 +3000,7 @@ async fn run_async_main_dispatch(
                 if args.context_json {
                     run_doctor_context_json(&config, &workspace)
                 } else if args.json {
-                    run_doctor_json(
-                        &config,
-                        &workspace,
-                        cli.config.as_deref(),
-                        plugin_registry.as_ref(),
-                    )
+                    run_doctor_json(&config, &cli, plugin_registry.as_ref())
                 } else {
                     let probes = crate::doctor::DoctorProbeRequest {
                         check_updates: args.check_updates,
@@ -3016,9 +3011,7 @@ async fn run_async_main_dispatch(
                     };
                     run_doctor(
                         &config,
-                        &workspace,
-                        cli.config.as_deref(),
-                        effective_config_profile(&cli).as_deref(),
+                        &cli,
                         probes,
                         plugin_registry.as_ref(),
                         if args.brief {
