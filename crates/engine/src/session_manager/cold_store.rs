@@ -154,6 +154,14 @@ fn checked_store_dir(root: PathBuf) -> io::Result<Option<PathBuf>> {
 }
 
 pub(super) fn day_dirs(sessions_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    day_dirs_until(sessions_dir, &|| false)
+}
+
+pub(super) fn day_dirs_until(
+    sessions_dir: &Path,
+    stop: &impl Fn() -> bool,
+) -> io::Result<Vec<PathBuf>> {
+    super::compact::proceed(stop)?;
     let Some(root) = checked_cold_root(sessions_dir)? else {
         return Ok(Vec::new());
     };
@@ -161,12 +169,14 @@ pub(super) fn day_dirs(sessions_dir: &Path) -> io::Result<Vec<PathBuf>> {
     for digits in [4, 2, 2] {
         let mut next = Vec::new();
         for dir in level {
+            super::compact::proceed(stop)?;
             let entries = match fs::read_dir(&dir) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
             for entry in entries {
+                super::compact::proceed(stop)?;
                 let entry = entry?;
                 if entry.file_name().to_str().is_some_and(|name| {
                     name.len() == digits && name.bytes().all(|byte| byte.is_ascii_digit())
@@ -183,14 +193,24 @@ pub(super) fn day_dirs(sessions_dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn cold_documents(sessions_dir: &Path) -> io::Result<Vec<StoredDocument>> {
+    cold_documents_until(sessions_dir, &|| false)
+}
+
+pub(super) fn cold_documents_until(
+    sessions_dir: &Path,
+    stop: &impl Fn() -> bool,
+) -> io::Result<Vec<StoredDocument>> {
+    super::compact::proceed(stop)?;
     let mut documents: BTreeMap<String, StoredDocument> = BTreeMap::new();
-    for day in day_dirs(sessions_dir)? {
+    for day in day_dirs_until(sessions_dir, stop)? {
+        super::compact::proceed(stop)?;
         let entries = match fs::read_dir(&day) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
         for entry in entries {
+            super::compact::proceed(stop)?;
             let entry = entry?;
             let path = entry.path();
             let Some(id) = cold_document_id(&path).map(str::to_owned) else {
@@ -558,7 +578,7 @@ impl SessionManager {
     }
 
     pub(super) fn settle_shadowed_sessions(&self, stop: &impl Fn() -> bool) -> io::Result<()> {
-        for document in cold_documents(&self.sessions_dir)? {
+        for document in cold_documents_until(&self.sessions_dir, stop)? {
             if stop() {
                 return Ok(());
             }

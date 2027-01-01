@@ -1,5 +1,5 @@
-use super::cold_store::{StoredDocument, cold_documents};
-use super::compact::Moved;
+use super::cold_store::{StoredDocument, cold_documents_until};
+use super::compact::{Moved, proceed, was_stopped};
 use super::metadata_index::{
     Fingerprint, INDEX_BATCH, INDEX_MIN_DOCUMENTS, IndexedRow, MetadataIndex, NewRow, discard,
     discard_unneeded, document_key, index_exists, recover,
@@ -37,22 +37,28 @@ struct Resolved {
 }
 
 pub fn stored_documents(sessions_dir: &Path) -> io::Result<Vec<StoredDocument>> {
-    let mut enumeration = enumerate(sessions_dir, &|_| true)?;
+    let mut enumeration = enumerate(sessions_dir, &|_| true, &|| false)?;
     match enumeration.failures.pop() {
         Some((_, error)) => Err(error),
         None => Ok(enumeration.documents),
     }
 }
 
-fn enumerate(sessions_dir: &Path, wanted: &impl Fn(&str) -> bool) -> io::Result<Enumeration> {
+fn enumerate(
+    sessions_dir: &Path,
+    wanted: &impl Fn(&str) -> bool,
+    stop: &impl Fn() -> bool,
+) -> io::Result<Enumeration> {
+    proceed(stop)?;
     let mut found = Enumeration {
         documents: Vec::new(),
         failures: Vec::new(),
         whole_store: true,
     };
     let mut seen = HashSet::new();
-    enumerate_flat(sessions_dir, wanted, &mut seen, &mut found)?;
-    let cold = match cold_documents(sessions_dir) {
+    enumerate_flat(sessions_dir, wanted, stop, &mut seen, &mut found)?;
+    let cold = match cold_documents_until(sessions_dir, stop) {
+        Err(error) if was_stopped(&error) => return Err(error),
         Ok(cold) => cold,
         Err(error) => {
             found.failures.push((
@@ -63,9 +69,10 @@ fn enumerate(sessions_dir: &Path, wanted: &impl Fn(&str) -> bool) -> io::Result<
         }
     };
     if !cold.is_empty() {
-        enumerate_flat(sessions_dir, wanted, &mut seen, &mut found)?;
+        enumerate_flat(sessions_dir, wanted, stop, &mut seen, &mut found)?;
     }
     for document in cold {
+        proceed(stop)?;
         if seen.contains(&document.id) {
             continue;
         }
@@ -81,10 +88,13 @@ fn enumerate(sessions_dir: &Path, wanted: &impl Fn(&str) -> bool) -> io::Result<
 fn enumerate_flat(
     sessions_dir: &Path,
     wanted: &impl Fn(&str) -> bool,
+    stop: &impl Fn() -> bool,
     seen: &mut HashSet<String>,
     found: &mut Enumeration,
 ) -> io::Result<()> {
+    proceed(stop)?;
     for entry in fs::read_dir(sessions_dir)? {
+        proceed(stop)?;
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -244,7 +254,13 @@ impl SessionManager {
             documents,
             failures,
             whole_store,
-        } = enumerate(&self.sessions_dir, &wanted)?;
+        } = match enumerate(&self.sessions_dir, &wanted, stop) {
+            Err(error) if was_stopped(&error) => return Ok(SessionCatalog::default()),
+            result => result?,
+        };
+        if stop() {
+            return Ok(SessionCatalog::default());
+        }
         let mut catalog = SessionCatalog {
             records: Vec::with_capacity(documents.len()),
             failures,
@@ -273,7 +289,10 @@ impl SessionManager {
             .filter_map(|document| document_key(&self.sessions_dir, document))
             .collect();
         let mut resolved = resolve_all(&self.sessions_dir, &rows, documents, read, stop);
-        if let Some(mut index) = index.filter(|_| !stop()) {
+        if stop() {
+            return Ok(SessionCatalog::default());
+        }
+        if let Some(mut index) = index {
             let gone: Vec<String> = if whole_store && catalog.failures.is_empty() {
                 rows.keys()
                     .filter(|key| !known.contains(*key))
@@ -282,17 +301,31 @@ impl SessionManager {
             } else {
                 Vec::new()
             };
-            let written = new_rows(&self.sessions_dir, &mut resolved)
-                .chunks(INDEX_BATCH)
-                .try_for_each(|batch| index.store(batch, None))
-                .and_then(|()| index.forget(&gone));
+            let written = (|| {
+                for batch in new_rows(&self.sessions_dir, &mut resolved).chunks(INDEX_BATCH) {
+                    if stop() {
+                        return Ok(());
+                    }
+                    index.store(batch, None)?;
+                }
+                if stop() {
+                    return Ok(());
+                }
+                index.forget(&gone)
+            })();
             if let Err(error) = written {
                 drop(index);
                 recover(&self.sessions_dir, &error);
             }
         }
+        if stop() {
+            return Ok(SessionCatalog::default());
+        }
         let deleted = self.deleted_session_ids();
         for entry in resolved {
+            if stop() {
+                return Ok(SessionCatalog::default());
+            }
             let path = entry.document.logical_path;
             match entry.metadata {
                 Ok(metadata) => {
@@ -381,7 +414,7 @@ impl SessionManager {
             documents,
             mut failures,
             ..
-        } = enumerate(&self.sessions_dir, &|_| true)?;
+        } = enumerate(&self.sessions_dir, &|_| true, &|| false)?;
         if let Some((_, error)) = failures.pop() {
             return Err(error);
         }
@@ -399,14 +432,22 @@ impl SessionManager {
         if stop() {
             return Ok(IndexBackfillReport::default());
         }
-        if !self.read_only {
-            self.settle_shadowed_sessions(&stop)?;
+        if !self.read_only
+            && let Err(error) = self.settle_shadowed_sessions(&stop)
+        {
+            if was_stopped(&error) {
+                return Ok(IndexBackfillReport::default());
+            }
+            return Err(error);
         }
         let Enumeration {
             mut documents,
             failures,
             ..
-        } = enumerate(&self.sessions_dir, &|_| !stop())?;
+        } = match enumerate(&self.sessions_dir, &|_| true, &stop) {
+            Err(error) if was_stopped(&error) => return Ok(IndexBackfillReport::default()),
+            result => result?,
+        };
         if stop() {
             return Ok(IndexBackfillReport::default());
         }

@@ -77,11 +77,11 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-fn was_stopped(error: &io::Error) -> bool {
+pub(super) fn was_stopped(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|source| source.is::<Stopped>())
 }
 
-fn proceed(stop: &impl Fn() -> bool) -> io::Result<()> {
+pub(super) fn proceed(stop: &impl Fn() -> bool) -> io::Result<()> {
     if stop() {
         return Err(io::Error::other(Stopped));
     }
@@ -108,7 +108,7 @@ impl SessionManager {
     ) -> io::Result<CompactReport> {
         let started = Instant::now();
         let catalog =
-            self.scan_session_records_until(|_| !stop(), catalog::CatalogRead::Headers, &stop)?;
+            self.scan_session_records_until(|_| true, catalog::CatalogRead::Headers, &stop)?;
         let mut report = CompactReport {
             applied: options.apply,
             ..CompactReport::default()
