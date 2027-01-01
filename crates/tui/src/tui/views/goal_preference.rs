@@ -155,7 +155,8 @@ mod tests {
     use super::*;
     use crate::test_support::{EnvVarGuard, SealedHome};
     use crate::tui::test_support::{test_app_with_options, test_tui_options};
-    use crate::tui::views::{ViewAction, ViewEvent};
+    use crate::tui::views::{ModalView, ViewAction, ViewEvent};
+    use crossterm::event::{KeyCode, KeyEvent};
 
     #[tokio::test]
     async fn goal_preference_needs_saved_local_choice_and_can_be_revoked() {
@@ -184,11 +185,25 @@ mod tests {
         assert_eq!(view.editing_key(), Some(KEY));
         assert!(matches!(view.cancel_edit(), ViewAction::None));
         assert!(!active(&app));
-        let Some(ViewAction::Emit(ViewEvent::ConfigUpdated {
+        assert!(view.toggle_selected_boolean().is_none());
+        assert!(matches!(
+            view.handle_key(KeyEvent::from(KeyCode::Enter)),
+            ViewAction::None
+        ));
+        assert_eq!(view.editing_key(), Some(KEY));
+        for c in "o ahead j2".chars() {
+            assert!(matches!(
+                view.handle_key(KeyEvent::from(KeyCode::Char(c))),
+                ViewAction::None
+            ));
+        }
+        assert_eq!(view.editing_selected_choice(), Some(0));
+        view.handle_key(KeyEvent::from(KeyCode::Down));
+        let ViewAction::Emit(ViewEvent::ConfigUpdated {
             key,
             value,
             persist,
-        })) = view.toggle_selected_boolean()
+        }) = view.handle_key(KeyEvent::from(KeyCode::Enter))
         else {
             panic!("saved boolean expected");
         };
@@ -206,6 +221,13 @@ mod tests {
         let mut next = new_app();
         assert!(active(&next));
         open(&mut next);
+        {
+            let _unwritable = EnvVarGuard::set("CODEWHALE_HOME", &project);
+            assert!(!update(&mut next, "false", true));
+        }
+        assert!(!active(&next));
+        assert_eq!(row(&next).edit_value(), "false");
+        assert!(active(&new_app()));
         assert!(update(&mut next, "false", true));
         assert!(!active(&next));
         assert!(!active(&new_app()));

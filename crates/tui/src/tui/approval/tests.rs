@@ -1514,6 +1514,23 @@ fn benign_enter_allows_once_by_default() {
 }
 
 #[test]
+fn goal_settings_shortcut_waits_for_the_approval_card_to_arm() {
+    let request = ApprovalRequest::new(
+        "goal",
+        "create_goal",
+        "",
+        &json!({"objective":"Finish the draft"}),
+        "goal",
+    );
+    let mut view = ApprovalView::new_for_locale(request, Locale::En);
+    view.enter_guard = true;
+    assert!(matches!(
+        view.handle_key(create_key_event(KeyCode::Char('g'))),
+        ViewAction::None
+    ));
+}
+
+#[test]
 fn enter_denies_when_deny_is_the_configured_default() {
     let _serial = ENTER_GUARD_TESTS
         .lock()
