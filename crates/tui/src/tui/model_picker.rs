@@ -5708,10 +5708,16 @@ mod tests {
             .lines()
             .rfind(|line| line.contains("Esc"))
             .expect("hint line");
-        for shown in ["Enter use", "Tab thinking", "? more keys", "Esc back"] {
+        for shown in [
+            "Enter use",
+            "Ctrl+G Ask several agents",
+            "Tab thinking",
+            "? more keys",
+            "Esc back",
+        ] {
             assert!(hints.contains(shown), "missing {shown}: {hints}");
         }
-        assert_eq!(picker.hits.borrow().actions.len(), 4, "{hints}");
+        assert_eq!(picker.hits.borrow().actions.len(), 5, "{hints}");
         assert!(
             text.contains("Shift+D Model for new conversations"),
             "{text}"
@@ -5724,7 +5730,8 @@ mod tests {
         assert!(picker.query.is_empty(), "? must not start a search");
         let text = render_text(&picker, 100, 30);
         for chord in [
-            "Shift+P", "Shift+D", "Shift+F", "Shift+W", "Shift+T", "Ctrl+S", "Shift+A", "Ctrl+R",
+            "Shift+P", "Shift+D", "Ctrl+G", "Shift+F", "Shift+W", "Shift+T", "Ctrl+S", "Shift+A",
+            "Ctrl+R",
         ] {
             assert!(text.contains(chord), "missing {chord}: {text}");
         }
