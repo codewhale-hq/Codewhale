@@ -599,6 +599,32 @@ fn retires_a_bundled_snapshot_with_read_only_acl_and_attributes() {
     assert_eq!(fs::read_dir(h.snapshots()).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn removing_a_data_directory_unlocks_its_plugin_snapshots_but_not_linked_ones() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let h = Home::new();
+    let snapshot = crate::builtin::materialize_at_home(&h.home)
+        .unwrap()
+        .unwrap();
+    harden(&snapshot);
+    let outside = tempfile::tempdir().unwrap();
+    let sealed = outside.path().join("sealed");
+    fs::create_dir(&sealed).unwrap();
+    fs::write(sealed.join("keep"), "keep").unwrap();
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o500)).unwrap();
+    std::os::unix::fs::symlink(&sealed, h.home.join("elsewhere")).unwrap();
+    assert!(fs::remove_dir_all(&snapshot).is_err());
+
+    super::remove_data_tree(&h.home).unwrap();
+
+    assert!(!h.home.exists());
+    assert!(sealed.join("keep").exists());
+    let mode = fs::metadata(&sealed).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o500);
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[test]
 fn a_malformed_state_file_aborts_before_any_directory_is_touched() {
     let h = Home::new();

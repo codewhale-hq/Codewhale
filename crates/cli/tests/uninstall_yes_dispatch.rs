@@ -25,6 +25,15 @@ fn codewhale_binary() -> PathBuf {
 
 #[test]
 fn uninstall_yes_removes_a_receipted_install_and_keeps_user_data() {
+    uninstall(false);
+}
+
+#[test]
+fn purge_data_deletes_read_only_plugin_snapshots() {
+    uninstall(true);
+}
+
+fn uninstall(purge: bool) {
     let root = tempfile::tempdir().unwrap();
     let root_path = root.path().canonicalize().unwrap();
     let bin = root_path.join("bin");
@@ -47,6 +56,11 @@ fn uninstall_yes_removes_a_receipted_install_and_keeps_user_data() {
     let data = home.join(".codewhale");
     fs::create_dir(&data).unwrap();
     fs::write(data.join("config.toml"), "keep = true\n").unwrap();
+    let snapshot = data.join("plugins/runtime/bundle");
+    fs::create_dir_all(&snapshot).unwrap();
+    fs::write(snapshot.join("plugin.json"), "{}").unwrap();
+    let lock = |mode| fs::set_permissions(&snapshot, fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o500);
 
     let xdg_data = root_path.join("xdg_data");
     let xdg_config = root_path.join("xdg_config");
@@ -56,6 +70,7 @@ fn uninstall_yes_removes_a_receipted_install_and_keeps_user_data() {
     let output = Command::new(&installed)
         .env_clear()
         .args(["uninstall", "--yes"])
+        .args(purge.then_some("--purge-data"))
         .env("HOME", &home)
         .env("CODEWHALE_HOME", &data)
         .env("XDG_DATA_HOME", &xdg_data)
@@ -71,5 +86,9 @@ fn uninstall_yes_removes_a_receipted_install_and_keeps_user_data() {
     );
     assert!(!installed.exists(), "stdout: {stdout}");
     assert!(!receipt.exists(), "stdout: {stdout}");
-    assert!(data.join("config.toml").exists());
+    assert_eq!(data.exists(), !purge, "stdout: {stdout}");
+    if !purge {
+        assert!(data.join("config.toml").exists());
+        lock(0o700);
+    }
 }

@@ -621,6 +621,17 @@ pub struct SealedWorkspace {
     pub home: PathBuf,
 }
 
+#[cfg(unix)]
+impl Drop for SealedWorkspace {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/bin/chmod")
+            .args(["-R", "u+rwX", "--"])
+            .arg(self._tmp.path())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 impl SealedWorkspace {
     pub fn workspace(&self) -> &Path {
         &self.workspace

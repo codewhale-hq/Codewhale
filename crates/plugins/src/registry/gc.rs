@@ -908,6 +908,18 @@ fn retire_dir(root: &Path, path: &Path) -> Result<(), String> {
     })
 }
 
+/// Delete a data directory the user asked to remove, including the read-only
+/// plugin snapshots inside it. Links are deleted, never followed.
+pub fn remove_data_tree(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            make_tree_removable(path)?;
+            fs::remove_dir_all(path)
+        }
+        result => result,
+    }
+}
+
 fn make_tree_removable(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata_is_link_or_reparse(&metadata) {

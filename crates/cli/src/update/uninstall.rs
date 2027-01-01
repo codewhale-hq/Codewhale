@@ -1032,7 +1032,7 @@ fn purge(yes: bool, selected: Option<&Path>) -> Result<()> {
         return Ok(());
     }
     for target in present {
-        std::fs::remove_dir_all(&target).with_context(|| {
+        codewhale_plugins::registry::gc::remove_data_tree(&target).with_context(|| {
             format!(
                 "data purge stopped at {}; inspect what remains",
                 target.display()
