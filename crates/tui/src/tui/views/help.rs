@@ -2012,7 +2012,7 @@ mod tests {
         }
         let rows = rows_at(&HelpView::new(), 40, 12).join("\n");
         assert!(!rows.contains("Choose asks first"), "{rows}");
-        assert!(rows.contains("Choose when…"), "{rows}");
+        assert!(rows.contains("Choose when Codewhale…"), "{rows}");
     }
 
     /// A cut inside `(aliases: /image, /media)` leaves the parenthesis hanging
