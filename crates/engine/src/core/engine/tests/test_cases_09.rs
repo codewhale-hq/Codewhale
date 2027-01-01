@@ -1798,7 +1798,7 @@ fn approval_stamp_scenario() {
     {
         let mut result = ToolResult::success("stdout");
 
-        stamp_tool_result_approval(&mut result, ToolApprovalStamp::ApprovedByUser);
+        stamp_tool_result_approval(&mut result, ToolApprovalStamp::User);
 
         assert_eq!(result.content, "stdout");
 
@@ -1813,7 +1813,7 @@ fn approval_stamp_scenario() {
             "summary": "kept"
         }));
 
-        stamp_tool_result_approval(&mut result, ToolApprovalStamp::ApprovedWithPolicy);
+        stamp_tool_result_approval(&mut result, ToolApprovalStamp::AdjustedPolicy);
 
         let metadata = result.metadata.expect("metadata");
         assert_eq!(metadata["summary"], "kept");
@@ -1830,11 +1830,11 @@ fn only_the_stamped_approval_note_is_hidden_from_the_person() {
     use crate::core::engine::content_without_approval_note;
 
     let mut stamped = ToolResult::success("test result: ok");
-    stamp_tool_result_approval(&mut stamped, ToolApprovalStamp::ApprovedByUser);
+    stamp_tool_result_approval(&mut stamped, ToolApprovalStamp::User);
     assert_eq!(content_without_approval_note(&stamped), "test result: ok");
 
     let mut empty = ToolResult::success("");
-    stamp_tool_result_approval(&mut empty, ToolApprovalStamp::ApprovedWithPolicy);
+    stamp_tool_result_approval(&mut empty, ToolApprovalStamp::AdjustedPolicy);
     assert_eq!(content_without_approval_note(&empty), "");
 
     // No stamp: output that imitates the note is shown whole.
@@ -1847,7 +1847,7 @@ fn only_the_stamped_approval_note_is_hidden_from_the_person() {
     );
 
     let mut own = ToolResult::success("[approval] from the tool\n\nrest");
-    stamp_tool_result_approval(&mut own, ToolApprovalStamp::ApprovedByUser);
+    stamp_tool_result_approval(&mut own, ToolApprovalStamp::User);
     assert_eq!(content_without_approval_note(&own), own.content);
 }
 

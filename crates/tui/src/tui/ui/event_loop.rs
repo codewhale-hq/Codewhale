@@ -9662,6 +9662,21 @@ pub(super) async fn handle_approval_required_event(
     config: &Config,
     event: ApprovalRequiredEvent,
 ) {
+    use codewhale_engine::core::authority::ApprovalRequestDisposition;
+    let held = held_approval_mode(app, engine_handle);
+    let disposition = resolve_held_approval_disposition(
+        app,
+        held,
+        &event.tool_name,
+        &event.approval_grouping_key,
+        &event.approval_key,
+        event.approval_force_prompt,
+    );
+    if disposition == ApprovalRequestDisposition::Prompt
+        && approve_preferred_goal(app, engine_handle, &event).await
+    {
+        return;
+    }
     let ApprovalRequiredEvent {
         id,
         tool_name,
@@ -9672,15 +9687,7 @@ pub(super) async fn handle_approval_required_event(
         intent_summary,
         approval_force_prompt,
     } = event;
-    // A count and nothing else. The tool name, the
-    // description, the input, and the matched rule are all
-    // user- or model-authored strings.
     codewhale_telemetry::session_counters().bump(codewhale_telemetry::Counter::ApprovalModalShown);
-    // Mirror semantics: the approval is always shown
-    // locally. When the web mirror is attached to this
-    // turn, ALSO record it so the web can answer; the
-    // first decision wins (`resolve_pending_approval`
-    // vs `take_pending_approval`).
     let shared_with_web = if app.remote_control.can_share_approval_with_web() {
         app.remote_control.record_remote_approval(
             &id,
@@ -9694,19 +9701,7 @@ pub(super) async fn handle_approval_required_event(
     } else {
         false
     };
-    use codewhale_engine::core::authority::ApprovalRequestDisposition;
-    // One disposition path for every ApprovalRequired (#4412):
-    // session denial, Full Access policy hold, session/FA
-    // auto-approve, Never posture, or modal prompt.
-    let held = held_approval_mode(app, engine_handle);
-    match resolve_held_approval_disposition(
-        app,
-        held,
-        &tool_name,
-        &approval_grouping_key,
-        &approval_key,
-        approval_force_prompt,
-    ) {
+    match disposition {
         ApprovalRequestDisposition::AutoDenySessionDenied => {
             // The user already denied a matching approval key
             // during this process; auto-deny so the

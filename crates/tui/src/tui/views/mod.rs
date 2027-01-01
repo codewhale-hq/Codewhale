@@ -39,6 +39,7 @@ pub mod agent_sign_in;
 mod agent_view_stack;
 pub mod automations;
 mod composer_rows;
+mod config_choice;
 mod experimental_rows;
 pub mod extensions;
 pub mod fleet_detail;
@@ -46,6 +47,7 @@ pub mod fleet_list;
 pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
+pub(crate) mod goal_preference;
 pub mod mode_picker;
 mod provider_picker_access;
 pub(crate) mod rounded;
@@ -1102,6 +1104,7 @@ pub enum ViewEvent {
         content: String,
     },
     OpenPermissionSettings,
+    OpenGoalSettings,
     ApprovalDecision {
         tool_id: String,
         tool_name: String,
@@ -2248,7 +2251,7 @@ impl ConfigRow {
     }
 
     fn edit_value(&self) -> &str {
-        if self.key.starts_with("notifications.") {
+        if self.key.starts_with("notifications.") || self.key == goal_preference::KEY {
             self.facts.effective.as_deref().unwrap_or(&self.value)
         } else {
             &self.value
@@ -3040,6 +3043,7 @@ impl ConfigView {
                 facts: ConfigRowFacts::session_setting(),
             },
             saved_permission_row,
+            goal_preference::row(app),
             ConfigRow {
                 key: "default_mode".to_string(),
                 value: settings.default_mode.clone(),
@@ -3684,20 +3688,6 @@ impl ConfigView {
         }
     }
 
-    pub(crate) fn open_permission_choices(app: &App) -> Self {
-        let mut view = Self::new_for_app(app);
-        if let Some(key) = ["approval_mode", "approval_policy"]
-            .into_iter()
-            .find(|key| view.rows.iter().any(|row| row.key == *key && row.editable))
-        {
-            view.focus_key(key);
-            view.start_edit();
-        } else {
-            view.focus_key("managed_approval_policy");
-        }
-        view
-    }
-
     /// Snapshot the active search so live config updates can rebuild the
     /// modal without making the user's filtered result set jump away.
     pub(crate) fn filter_query(&self) -> &str {
@@ -4248,6 +4238,9 @@ impl ConfigView {
 
     fn winning_source(&self, row: &ConfigRow) -> Cow<'static, str> {
         use codewhale_runtime::config::PreferenceConfigSource;
+        if row.key == goal_preference::KEY && row.facts.explicit_preference {
+            return Cow::Borrowed("preferences/goal-confirmation");
+        }
         if row.facts.authority_detail == Some("Fleet [operator].reasoning") {
             return Cow::Borrowed("Fleet [operator].reasoning");
         }
@@ -4300,23 +4293,6 @@ impl ConfigView {
         )
     }
 
-    fn toggle_selected_boolean(&self) -> Option<ViewAction> {
-        let row = self.rows.get(self.selected_row_index()?)?;
-        if SettingsRegistry::new(self).meta(row).kind != SettingKind::Boolean {
-            return None;
-        }
-        let value = if canonical_config_choice(&row.key, row.edit_value()) == "true" {
-            "false"
-        } else {
-            "true"
-        };
-        Some(ViewAction::Emit(ViewEvent::ConfigUpdated {
-            key: row.key.clone(),
-            value: value.to_string(),
-            persist: row.scope.persist(),
-        }))
-    }
-
     fn open_selected_catalog_picker(&self) -> Option<ViewAction> {
         let row = self.rows.get(self.selected_row_index()?)?;
         if !row.editable {
@@ -4334,47 +4310,6 @@ impl ConfigView {
                 command: command.to_string(),
             },
         }))
-    }
-
-    fn move_choice(&mut self, delta: isize) {
-        let Some(edit) = self.editing.as_mut() else {
-            return;
-        };
-        let Some(choices) = edit.choices.as_ref() else {
-            return;
-        };
-        let max = choices.len().saturating_sub(1);
-        edit.selected_choice = if delta.is_negative() {
-            edit.selected_choice.saturating_sub(delta.unsigned_abs())
-        } else {
-            (edit.selected_choice + delta as usize).min(max)
-        };
-        self.hovered_choice = None;
-    }
-
-    /// Live-preview the edited choice when the edited key is the theme:
-    /// highlighting a theme row applies it session-only (`persist:false`)
-    /// so the surface behind the editor repaints immediately, while only
-    /// Enter/Apply persists. Other keys preview nothing.
-    fn preview_edited_choice(&self) -> ViewAction {
-        let Some(edit) = self.editing.as_ref() else {
-            return ViewAction::None;
-        };
-        if edit.key != "theme" {
-            return ViewAction::None;
-        }
-        let Some(value) = edit
-            .choices
-            .as_ref()
-            .and_then(|choices| choices.get(edit.selected_choice).cloned())
-        else {
-            return ViewAction::None;
-        };
-        ViewAction::Emit(ViewEvent::ConfigUpdated {
-            key: edit.key.clone(),
-            value,
-            persist: false,
-        })
     }
 
     /// Leave the editor without applying (Esc or the Cancel control). When
@@ -4403,34 +4338,6 @@ impl ConfigView {
         revert.map_or(ViewAction::None, ViewAction::Emit)
     }
 
-    /// Hover-follow for the editor's choice rows (the global hover rule):
-    /// the pointer highlights the hovered row, painted with the shared
-    /// selected-row style. On the theme editor it also live-previews,
-    /// exactly like ↑/↓.
-    fn hover_edited_choice(&mut self, mouse: MouseEvent) -> ViewAction {
-        let position = Position::new(mouse.column, mouse.row);
-        let hovered = self
-            .last_choice_hitboxes
-            .borrow()
-            .iter()
-            .find_map(|(rect, choice)| rect.contains(position).then_some(*choice));
-        let Some(hovered) = hovered else {
-            return ViewAction::None;
-        };
-        let changed = match self.editing.as_mut() {
-            Some(edit) if edit.selected_choice != hovered => {
-                edit.selected_choice = hovered;
-                true
-            }
-            _ => false,
-        };
-        if changed {
-            self.preview_edited_choice()
-        } else {
-            ViewAction::None
-        }
-    }
-
     /// Apply the editor's value (Enter or the Apply control): the selected
     /// choice, or the trimmed text buffer.
     fn commit_edit(&mut self) -> ViewAction {
@@ -4452,59 +4359,6 @@ impl ConfigView {
             value,
             persist: edit.scope.persist(),
         })
-    }
-
-    fn handle_choice_key(&mut self, key: KeyEvent) -> ViewAction {
-        match key.code {
-            KeyCode::Esc => self.cancel_edit(),
-            KeyCode::Enter => self.commit_edit(),
-            KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => {
-                self.move_choice(-1);
-                self.preview_edited_choice()
-            }
-            KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => {
-                self.move_choice(1);
-                self.preview_edited_choice()
-            }
-            KeyCode::PageUp => {
-                self.move_choice(-5);
-                self.preview_edited_choice()
-            }
-            KeyCode::PageDown => {
-                self.move_choice(5);
-                self.preview_edited_choice()
-            }
-            KeyCode::Home => {
-                if let Some(edit) = self.editing.as_mut() {
-                    edit.selected_choice = 0;
-                }
-                self.preview_edited_choice()
-            }
-            KeyCode::End => {
-                if let Some(edit) = self.editing.as_mut()
-                    && let Some(choices) = edit.choices.as_ref()
-                {
-                    edit.selected_choice = choices.len().saturating_sub(1);
-                }
-                self.preview_edited_choice()
-            }
-            KeyCode::Char(digit @ '1'..='9') => {
-                if let Some(edit) = self.editing.as_mut()
-                    && let Some(choices) = edit.choices.as_ref()
-                {
-                    let index = digit as usize - '1' as usize;
-                    if index < choices.len() {
-                        edit.selected_choice = index;
-                    }
-                }
-                self.preview_edited_choice()
-            }
-            KeyCode::Char(' ') => {
-                self.move_choice(1);
-                self.preview_edited_choice()
-            }
-            _ => ViewAction::None,
-        }
     }
 
     fn handle_editing_key(&mut self, key: KeyEvent) -> ViewAction {
@@ -10141,8 +9995,14 @@ max_spawn_depth = 2
 
         view.clear_filter();
         type_filter(&mut view, "goal");
-        assert_eq!(visible_section_labels(&view), vec!["Session"]);
-        assert_eq!(visible_row_keys(&view), vec!["goal_command"]);
+        assert_eq!(
+            visible_section_labels(&view),
+            vec!["Session", "Permissions"]
+        );
+        assert_eq!(
+            visible_row_keys(&view),
+            vec!["goal_command", "auto_start_goals"]
+        );
 
         // The `workflow` row keeps its key and its name; #4751 only moved it
         // out of Fleet into its own Workflow section.
@@ -10670,6 +10530,7 @@ base_url = "https://api.xiaomimimo.com/v1"
         // Non-action rows outside `settings.toml`: report a fact or persist
         // to config.toml through `set_config_value`.
         const NOT_SETTINGS_TOML: &[&str] = &[
+            super::goal_preference::KEY,
             "fleet.exec.max_spawn_depth",
             "goal_command",
             "workflow",

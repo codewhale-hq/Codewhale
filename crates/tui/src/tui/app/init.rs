@@ -974,6 +974,9 @@ impl App {
             configured_reasoning_source: config.preference_sources.get("reasoning_effort").cloned(),
             fleet_reasoning_applied: config.fleet_operator_reasoning_applied,
             last_effective_reasoning_effort: None,
+            automatic_goal_directory: crate::tui::views::goal_preference::enabled_directory(
+                &workspace,
+            ),
             workspace,
             workflow_config: config.workflow_config(),
             goal_max_continuations: config.goal_max_continuations(),

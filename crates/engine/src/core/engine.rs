@@ -11800,42 +11800,6 @@ fn configure_plugin_tools(
     (&names_after - &builtin_names, refused)
 }
 
-fn normalized_goal_objective(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn sync_goal_state_from_host(
-    goal_state: &SharedGoalState,
-    objective: Option<&str>,
-    token_budget: Option<u32>,
-    status: GoalStatus,
-) {
-    match goal_state.lock() {
-        Ok(mut state) => state.sync_from_host_status(objective, token_budget, status),
-        Err(err) => tracing::warn!("goal state lock poisoned while syncing host goal: {err}"),
-    }
-}
-
-fn goal_objective_for_prompt(
-    configured_goal: Option<&str>,
-    goal_state: &SharedGoalState,
-) -> Option<String> {
-    match goal_state.lock() {
-        Ok(state) => {
-            if let Some(objective) = state.objective() {
-                // Preserve original behavior: return None (not fallback) when
-                // objective exists but goal is inactive.
-                return state.is_active().then(|| objective.to_string());
-            }
-        }
-        Err(err) => tracing::warn!("goal state lock poisoned while building prompt: {err}"),
-    }
-    normalized_goal_objective(configured_goal)
-}
-
 // ── Mode & approval prompts as request-time runtime metadata ─────────
 //
 // Mode contracts and approval policies are not persisted in the session
@@ -13164,6 +13128,8 @@ use context::{
     effective_max_output_tokens_for_route,
 };
 mod dispatch;
+mod goal_state;
+use goal_state::{goal_objective_for_prompt, normalized_goal_objective, sync_goal_state_from_host};
 mod lsp_hooks;
 mod mcp_boot;
 mod plugin_refresh;
@@ -13183,6 +13149,7 @@ pub mod turn_heartbeat;
 pub mod turn_loop;
 mod turn_telemetry;
 pub use approval::HumanDecision;
+pub(crate) use approval_publication::GoalPreferenceDecision;
 pub use approval_publication::NativeApprovalPublication;
 pub use dispatch::content_without_approval_note;
 pub use token_estimate_cache::TokenEstimateCache;

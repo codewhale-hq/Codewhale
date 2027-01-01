@@ -52,7 +52,15 @@ impl ApprovalWidget<'_> {
             } else {
                 Vec::new()
             };
-            (objective.len(), note)
+            let mut tail = note;
+            if self.request.owner.is_none() && objective.len() + tail.len() < room {
+                let hint = codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::ApprovalGoalSettings,
+                );
+                tail.push(truncate_line_to_width(&hint, width));
+            }
+            (objective.len(), tail)
         } else {
             let hint = super::approval_truncation_hint(locale);
             let hint = hint.trim();
@@ -268,6 +276,24 @@ mod tests {
             assert!(approved(&press(&mut view, code)));
         }
         let mut view = view(&params, Locale::En);
+        assert!(matches!(
+            press(&mut view, KeyCode::Char('n')),
+            ViewAction::EmitAndClose(ViewEvent::ApprovalDecision {
+                decision: ReviewDecision::Denied,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn goal_settings_shortcut_leaves_the_current_approval_pending() {
+        let mut view = view(&json!({"objective": "Ship the parser"}), Locale::En);
+        let painted = screen(&view, 80, 24);
+        assert!(painted.contains("Future goal approvals"), "{painted}");
+        assert!(matches!(
+            press(&mut view, KeyCode::Char('g')),
+            ViewAction::Emit(ViewEvent::OpenGoalSettings)
+        ));
         assert!(matches!(
             press(&mut view, KeyCode::Char('n')),
             ViewAction::EmitAndClose(ViewEvent::ApprovalDecision {

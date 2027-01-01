@@ -324,3 +324,148 @@ pub(super) async fn resolve_stale_parent_request(
         _ => false,
     }
 }
+
+fn direct_goal(event: &super::event_loop::ApprovalRequiredEvent) -> bool {
+    use codewhale_engine::tools::{approval_cache::build_approval_key, goal::CREATE_GOAL_NAME};
+    if event.tool_name != CREATE_GOAL_NAME
+        || !event.approval_force_prompt
+        || event.approval_grouping_key != event.approval_key
+        || event.approval_key != build_approval_key(CREATE_GOAL_NAME, &event.input).0
+        || crate::tui::pending_requests::child_agent_id(&event.id).is_some()
+    {
+        return false;
+    }
+    let Some(input) = event.input.as_object() else {
+        return false;
+    };
+    input
+        .keys()
+        .all(|key| matches!(key.as_str(), "objective" | "token_budget"))
+        && input
+            .get("objective")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| {
+                text.chars().any(|ch| {
+                    !ch.is_whitespace()
+                        && unicode_width::UnicodeWidthChar::width(ch).is_some_and(|width| width > 0)
+                })
+            })
+        && input.get("token_budget").is_none_or(|budget| {
+            budget.is_null() || budget.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+        })
+}
+
+pub(super) async fn approve_preferred_goal(
+    app: &mut App,
+    engine: &EngineHandle,
+    event: &super::event_loop::ApprovalRequiredEvent,
+) -> bool {
+    if !direct_goal(event)
+        || app.remote_control.has_active_run()
+        || !crate::tui::views::goal_preference::active(app)
+    {
+        return false;
+    }
+    match engine
+        .approve_goal_from_preference(&event.id, &event.input)
+        .await
+    {
+        Ok(answered) => answered,
+        Err(error) => {
+            let message = app
+                .tr(MessageId::StaleRequestResolutionFailed)
+                .replace("{error}", &error.to_string());
+            app.show_event_notice(message, StatusToastLevel::Error);
+            !engine.approval_is_pending(&event.id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod goal_tests {
+    use super::*;
+    use crate::tui::ui::event_loop::ApprovalRequiredEvent;
+    use codewhale_engine::core::authority::ApprovalRequestDisposition;
+    use codewhale_engine::tools::approval_cache::build_approval_key;
+    use serde_json::{Value, json};
+
+    fn goal(input: Value) -> ApprovalRequiredEvent {
+        let key = build_approval_key("create_goal", &input).0;
+        ApprovalRequiredEvent {
+            id: "one".into(),
+            tool_name: "create_goal".into(),
+            description: "Start".into(),
+            input,
+            approval_grouping_key: key.clone(),
+            approval_key: key,
+            intent_summary: None,
+            approval_force_prompt: true,
+        }
+    }
+
+    #[test]
+    fn goal_preference_is_limited_to_a_readable_unscoped_direct_goal() {
+        let input = json!({"objective":"Check all crates","token_budget":100});
+        assert!(direct_goal(&goal(input.clone())));
+        for invalid in [
+            json!({"objective":" "}),
+            json!({"objective":"\u{200b}"}),
+            json!({"objective":1}),
+            json!({"objective":"work", "token_budget":-1}),
+            json!({"objective":"work", "token_budget":4294967296u64}),
+            json!({"objective":"work", "auto_start_goals":true}),
+            json!({"objective":"work", "sandbox_permissions":"require_escalated"}),
+        ] {
+            assert!(!direct_goal(&goal(invalid)));
+        }
+        let mut event = goal(input.clone());
+        event.id = "agent:child:approval:abc:1".into();
+        assert!(!direct_goal(&event));
+        let mut event = goal(input.clone());
+        event.tool_name = "session_coordination".into();
+        assert!(!direct_goal(&event));
+        let mut event = goal(input.clone());
+        event.approval_key = format!("extcall:ext:demo:{}", event.approval_key);
+        event.approval_grouping_key.clone_from(&event.approval_key);
+        assert!(!direct_goal(&event));
+        let mut event = goal(input);
+        event.input["token_budget"] = json!(500);
+        assert!(!direct_goal(&event));
+    }
+
+    #[tokio::test]
+    async fn goal_preference_respects_session_denials_and_never_posture() {
+        let _home = crate::test_support::SealedHome::new();
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options(temp.path()),
+        );
+        let event = goal(json!({"objective":"Check all crates"}));
+        let resolve = |app: &App, mode| {
+            resolve_held_approval_disposition(
+                app,
+                mode,
+                &event.tool_name,
+                &event.approval_grouping_key,
+                &event.approval_key,
+                true,
+            )
+        };
+        assert_eq!(
+            resolve(&app, ApprovalMode::Never),
+            ApprovalRequestDisposition::AutoDenyNeverPosture
+        );
+        app.approval_session_approved
+            .insert(event.approval_key.clone());
+        assert_eq!(
+            resolve(&app, ApprovalMode::Suggest),
+            ApprovalRequestDisposition::Prompt
+        );
+        app.approval_session_denied
+            .insert(event.approval_key.clone());
+        assert_eq!(
+            resolve(&app, ApprovalMode::Bypass),
+            ApprovalRequestDisposition::AutoDenySessionDenied
+        );
+    }
+}

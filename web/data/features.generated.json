@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "d7d770edfab82ce63bc47328b761637265e0d2a08a1ad6b628fcc031f3888550"
+    "sha256": "212bd8d73b6e849034236823892390ad9d71578fa09035671894bf90ae718679"
   },
   "features": [
     {
@@ -195,7 +195,7 @@
     {
       "id": "mcp-tool-approval",
       "name": "MCP tool approval rules",
-      "summary": "Choose Always, Ask or Off per server and tool. Off takes priority, and required confirmations still apply.",
+      "summary": "Choose Always, Ask or Off per server and tool. Off wins. Starting goals automatically leaves MCP approvals unchanged.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial",
@@ -675,7 +675,7 @@
     {
       "id": "goals",
       "name": "Goals",
-      "summary": "Confirm an objective with /goal to carry it across turns. Optional checks can request input or verify completion.",
+      "summary": "/goal carries objectives across turns. Proposed goals need approval unless you enable automatic starts in /config.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1240,7 +1240,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "Set the workbar position and density, check configuration errors and choose whether to archive idle sessions.",
+      "summary": "Choose a workbar layout, review configuration errors, set idle archiving and control future goal confirmations.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1293,7 +1293,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 languages cover setup, model and project choices, history, Fleet, session storage and recovery notices.",
+      "summary": "All 15 languages cover setup, goals, model and project choices, Fleet, session storage and recovery notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

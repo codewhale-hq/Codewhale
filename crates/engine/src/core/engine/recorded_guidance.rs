@@ -457,7 +457,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
         }
     }
     if facts.root && present(facts, "create_goal") {
-        lines.push("Goals: propose `create_goal` only for verifiable multi-turn work — never for questions or one-shot edits; the user must confirm the exact objective and budget before it starts.".to_string());
+        lines.push("For goals, propose `create_goal` only for verifiable multi-turn work. Leave questions and one-shot edits as ordinary turns. Codewhale handles confirmation of the objective and budget according to the user preference.".to_string());
     }
     if facts.goal_active {
         if facts.root {

@@ -1342,6 +1342,29 @@ impl EngineHandle {
             .is_some_and(|source| source.is_for(id))
     }
 
+    pub async fn approve_goal_from_preference(
+        &self,
+        id: &str,
+        input: &serde_json::Value,
+    ) -> Result<bool> {
+        let current = self.current_approval.lock().clone();
+        let Some(source) =
+            current.filter(|source| source.is_for(id) && source.accept_goal_preference(input))
+        else {
+            return Ok(false);
+        };
+        self.deliver_source_approval(
+            ApprovalDecision::Approved {
+                id: id.to_owned(),
+                by: ApprovalDecider::Posture,
+                grant: None,
+            },
+            source,
+        )
+        .await?;
+        Ok(true)
+    }
+
     /// Approve a pending tool call because a person said yes.
     pub async fn approve_tool_call(&self, id: impl Into<String>) -> Result<()> {
         self.approve_tool_call_by(id, ApprovalDecider::User).await

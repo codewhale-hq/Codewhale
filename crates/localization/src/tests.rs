@@ -4,6 +4,7 @@ use ratatui::{
     layout::Rect,
     widgets::{Paragraph, Widget, Wrap},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[test]
 fn locale_setting_normalizes_supported_tags() {
