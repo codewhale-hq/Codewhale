@@ -16,6 +16,7 @@ use crate::session_manager::{
     DEFAULT_SESSION_TITLE, SessionManager, SessionMetadata, conversation_title_prompt,
     truncate_title, workspace_scope_matches,
 };
+use crate::session_title::is_internal_runtime_text;
 
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
@@ -90,39 +91,6 @@ fn strip_leading_turn_meta(mut text: &str) -> &str {
         text = rest.trim_start();
     }
     text
-}
-
-fn is_internal_runtime_text(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    if codewhale_core::prefix_cache::is_context_update_envelope(trimmed) {
-        return true;
-    }
-    if trimmed.starts_with("<codewhale:runtime_event ")
-        && trimmed.ends_with("</codewhale:runtime_event>")
-    {
-        return true;
-    }
-    if trimmed.starts_with('{')
-        && serde_json::from_str::<Value>(trimmed)
-            .ok()
-            .is_some_and(|value| {
-                value["type"] == "current_deferred_toolbox"
-                    && value["active_deferred_tools"].is_array()
-            })
-    {
-        return true;
-    }
-    let instruction_header = codewhale_localization::tr(
-        codewhale_localization::Locale::En,
-        codewhale_localization::MessageId::InstructionNoticeHeader,
-    );
-    trimmed.lines().next().is_some_and(|line| {
-        line == instruction_header.as_ref()
-            || line == "Standing instructions were trimmed or skipped before this session started:"
-    })
 }
 
 fn user_message_text(message: &Message) -> Option<String> {

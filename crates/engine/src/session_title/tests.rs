@@ -179,3 +179,21 @@ fn only_the_old_cut_shape_is_shortened() {
     assert_eq!(shortened_legacy_title("My own name..."), None);
     assert_eq!(shortened_legacy_title("Fix the login refresh"), None);
 }
+
+#[test]
+fn automatic_titles_skip_runtime_notices_and_toolbox_descriptions() {
+    let mut messages = vec![
+        user(
+            "Standing instructions were trimmed or skipped before this session started:\n- Project instructions",
+        ),
+        user(r#"{"type":"current_deferred_toolbox","active_deferred_tools":["session_search"]}"#),
+    ];
+    assert_eq!(derived_session_title(&messages), None);
+    messages.push(user(
+        "<turn_meta>Current local date</turn_meta>\nPlease review Fleet scheduling",
+    ));
+    assert_eq!(
+        derived_session_title(&messages).as_deref(),
+        Some("Review Fleet scheduling")
+    );
+}
