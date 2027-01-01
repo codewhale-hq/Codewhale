@@ -465,11 +465,20 @@ impl SessionPickerView {
                 session_matches_multitoken_query(&tokens, session, branches)
             },
         );
-        let index = keep
-            .and_then(|id| self.order.iter().position(|&i| self.sessions[i].id == id))
-            .unwrap_or_default();
+        let index = keep.map_or(0, |id| {
+            self.order
+                .iter()
+                .position(|&i| self.sessions[i].id == id)
+                .unwrap_or(self.page_start + self.selected)
+                .min(self.order.len().saturating_sub(1))
+        });
+        let (page, scroll) = (self.page_start, self.list_scroll.get());
         self.filtered.clear();
         self.move_to(index);
+        if keep.is_some() && page == self.page_start {
+            self.list_scroll.set(scroll);
+            self.ensure_selected_visible();
+        }
     }
 
     fn move_to(&mut self, index: usize) {
@@ -672,7 +681,7 @@ impl SessionPickerView {
         self.sessions.retain(|s| s.id != session.id);
         self.recovery_sessions.remove(&session.id);
         self.hydrated_sessions.remove(&session.id);
-        self.apply_sort_and_filter();
+        self.rebuild_list(Some(&session.id));
         self.status = Some(tr(self.locale, MessageId::SessionsDeleted).replace(
             "{id}",
             codewhale_engine::session_manager::truncate_id(&session.id),
@@ -973,11 +982,13 @@ impl SessionPickerView {
             }
         }
         if self.hide_empty_sessions
+            && !self.rename_mode
             && codewhale_engine::session_manager::is_empty_auto_created_session(&metadata)
             && !self.recovery_sessions.contains(&session_id)
         {
             self.sessions.retain(|session| session.id != session_id);
-            self.apply_sort_and_filter();
+            let keep = self.selected_session().map(|row| row.id.clone());
+            self.rebuild_list(keep.as_deref());
             return;
         }
         if self
