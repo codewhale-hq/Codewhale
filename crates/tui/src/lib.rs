@@ -2304,6 +2304,7 @@ pub fn run(options: RuntimeOptions, args: Vec<String>) -> std::process::ExitCode
 
 fn startup_migration_applies(args: &[String]) -> bool {
     match args.get(1).map(String::as_str) {
+        Some("exec") => !codewhale_config::ephemeral_sessions::exec_is_ephemeral(&args[2..]),
         Some("doctor") => false,
         Some("setup") => !args.iter().skip(2).any(|arg| arg == "--status"),
         _ => true,

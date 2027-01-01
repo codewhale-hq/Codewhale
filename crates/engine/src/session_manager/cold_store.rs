@@ -2,13 +2,12 @@ use super::{faults, *};
 use crate::session_reconcile::SET_ASIDE_DIR;
 use liblzma::read::XzDecoder;
 use std::io::{BufReader, Read, Write};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 pub const COLD_SESSIONS_DIR: &str = "archived";
 pub(crate) const COLD_GUARD_ID: &str = "xz-cold-sessions";
 pub(super) const COLD_SUFFIX: &str = ".json.xz";
 pub(super) const COLD_STAGING_DIR: &str = ".staging";
-const STAGING_STALE_AFTER: Duration = Duration::from_secs(60 * 60);
 const OPEN_ATTEMPTS: usize = 3;
 
 pub enum DocumentReader {
@@ -264,28 +263,6 @@ pub(super) fn staging_file(sessions_dir: &Path) -> io::Result<tempfile::NamedTem
     let dir = ensure_cold_root(sessions_dir)?.join(COLD_STAGING_DIR);
     private_dir(&dir)?;
     tempfile::NamedTempFile::new_in(dir)
-}
-
-pub(super) fn sweep_staging(sessions_dir: &Path) {
-    let Ok(Some(root)) = checked_cold_root(sessions_dir) else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(root.join(COLD_STAGING_DIR)) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let stale = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|modified| {
-                modified
-                    .elapsed()
-                    .is_ok_and(|elapsed| elapsed > STAGING_STALE_AFTER)
-            });
-        if stale && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
 }
 
 pub(super) fn carry_attributes(from: &fs::Metadata, to: &fs::File) -> io::Result<()> {

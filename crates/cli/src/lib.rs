@@ -3242,24 +3242,8 @@ fn tui_args(command: &str, args: TuiPassthroughArgs) -> Vec<String> {
     forwarded
 }
 
-fn setup_is_status_report(args: &TuiPassthroughArgs) -> bool {
-    args.args.iter().any(|arg| arg == "--status")
-}
-
-fn command_runs_startup_migration(command: Option<&Commands>) -> bool {
-    match command {
-        Some(Commands::Doctor(_)) => false,
-        Some(Commands::Setup(args)) => !setup_is_status_report(args),
-        Some(Commands::Auth(args)) => !matches!(
-            &args.command,
-            AuthCommand::Status {
-                diagnostic: true,
-                ..
-            }
-        ),
-        _ => true,
-    }
-}
+mod startup_migration;
+use startup_migration::{command_runs_startup_migration, setup_is_status_report};
 
 /// Clap consumes the escape immediately after the subcommand. Restore it
 /// from the exact argv suffix before interpreting forwarded startup options.

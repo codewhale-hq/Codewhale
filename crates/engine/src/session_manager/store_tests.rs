@@ -604,6 +604,49 @@ fn staged_bytes(dir: &Path) -> u64 {
 }
 
 #[test]
+fn compact_preserves_unrelated_files_in_staging() {
+    let (_root, manager) = store(4);
+    let dir = manager
+        .sessions_dir()
+        .join(COLD_SESSIONS_DIR)
+        .join(super::cold_store::COLD_STAGING_DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let unrelated = dir.join("keep");
+    fs::write(&unrelated, b"unrelated").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&unrelated)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7_200))
+        .unwrap();
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert!(report.changed > 0);
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+}
+
+#[cfg(unix)]
+#[test]
+fn compaction_does_not_sweep_through_a_linked_staging_directory() {
+    let (root, manager) = store(4);
+    let outside = root.path().join("unrelated");
+    fs::create_dir_all(&outside).unwrap();
+    let keep = outside.join("keep");
+    fs::write(&keep, b"original").unwrap();
+    fs::File::open(&keep)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7_200))
+        .unwrap();
+    let cold = manager.sessions_dir().join(COLD_SESSIONS_DIR);
+    fs::create_dir_all(&cold).unwrap();
+    std::os::unix::fs::symlink(&outside, cold.join(super::cold_store::COLD_STAGING_DIR)).unwrap();
+    let before = flat_hashes(manager.sessions_dir());
+    let report = manager.compact_sessions(&apply(), || false);
+    assert!(report.is_err() || report.unwrap().changed == 0);
+    assert_eq!(fs::read(keep).unwrap(), b"original");
+    assert_eq!(flat_hashes(manager.sessions_dir()), before);
+}
+
+#[test]
 fn stopping_in_the_middle_of_a_file_keeps_every_original() {
     let (_root, manager) = store(4);
     let dir = manager.sessions_dir().to_path_buf();

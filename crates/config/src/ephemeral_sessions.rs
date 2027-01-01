@@ -1,12 +1,12 @@
 use anyhow::{Context as _, Result};
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
 const PREFIX: &str = "codewhale-ephemeral-";
 const OWNER_LOCK: &str = ".owner.lock";
-const UNOWNED_LIFETIME: Duration = Duration::from_secs(10 * 60);
+const RANDOM_CHARS: usize = 16;
 const REMOVE_ATTEMPTS: usize = 5;
 const PRIVATE_STATE: &[&str] = &[
     "sessions",
@@ -79,17 +79,29 @@ impl EphemeralStore {
             "a temporary session store was already used by this process"
         );
         sweep_abandoned(temp);
-        let path = tempfile::Builder::new()
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let path = builder
             .prefix(PREFIX)
+            .rand_bytes(RANDOM_CHARS)
             .tempdir_in(temp)
             .context("could not create the temporary session store")?
             .keep();
         let prepared = (|| -> Result<State> {
             let claim = path.join(".owner.claim");
-            let owner = File::create_new(&claim)?;
+            let mut owner = File::create_new(&claim)?;
             owner
                 .try_lock()
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
+            owner.write_all(
+                owner_record(&path)
+                    .context("invalid temporary store name")?
+                    .as_bytes(),
+            )?;
             fs::rename(&claim, path.join(OWNER_LOCK))?;
             let path = path.canonicalize()?;
             fs::create_dir(path.join("sessions"))?;
@@ -138,8 +150,8 @@ impl EphemeralStore {
     fn discard(&self) {
         let mut state = self.state();
         let path = match &*state {
-            State::Persistent => return,
-            State::Active { path, .. } | State::Discarded { path } => path.clone(),
+            State::Persistent | State::Discarded { .. } => return,
+            State::Active { path, .. } => path.clone(),
         };
         *state = State::Discarded { path: path.clone() };
         drop(state);
@@ -156,39 +168,71 @@ impl EphemeralStore {
     }
 }
 
+fn owner_record(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let suffix = name.strip_prefix(PREFIX)?;
+    (suffix.len() == RANDOM_CHARS && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then(|| format!("codewhale ephemeral v1 {name}\n"))
+}
+
+fn regular_entry(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    !metadata.file_type().is_symlink()
+}
+
+fn claim_abandoned(path: &Path) -> Option<File> {
+    let expected = owner_record(path)?;
+    let dir = fs::symlink_metadata(path).ok()?;
+    if !dir.is_dir() || !regular_entry(&dir) {
+        return None;
+    }
+    let lock = path.join(OWNER_LOCK);
+    let metadata = fs::symlink_metadata(&lock).ok()?;
+    if !metadata.is_file() || !regular_entry(&metadata) || metadata.len() != expected.len() as u64 {
+        return None;
+    }
+    let mut options = File::options();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        if dir.mode() & 0o077 != 0 || dir.uid() != metadata.uid() || metadata.nlink() != 1 {
+            return None;
+        }
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut owner = options.open(&lock).ok()?;
+    owner.try_lock().ok()?;
+    let mut record = Vec::new();
+    (&mut owner)
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut record)
+        .ok()?;
+    (record == expected.as_bytes()).then_some(owner)
+}
+
 fn sweep_abandoned(temp: &Path) {
     let Ok(entries) = fs::read_dir(temp) else {
         return;
     };
     for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(PREFIX))
-            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
-            continue;
-        }
-        let abandoned = match File::options()
-            .read(true)
-            .write(true)
-            .open(entry.path().join(OWNER_LOCK))
-        {
-            Ok(owner) => owner.try_lock().is_ok(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| {
-                    modified
-                        .elapsed()
-                        .is_ok_and(|unowned| unowned > UNOWNED_LIFETIME)
-                }),
-            Err(_) => false,
-        };
-        if abandoned {
-            let _ = fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        if let Some(_owner) = claim_abandoned(&path) {
+            let _ = fs::remove_dir_all(&path);
         }
     }
+}
+
+pub fn exec_is_ephemeral(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--ephemeral")
 }
 
 #[cfg(test)]
@@ -202,17 +246,15 @@ mod tests {
     #[test]
     fn temporary_sessions_leave_nothing_and_sweep_only_abandoned_runs() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let abandoned = temp.path().join(format!("{PREFIX}abandoned"));
-        fs::create_dir_all(abandoned.join("sessions"))?;
-        fs::write(abandoned.join(OWNER_LOCK), b"")?;
+        let stale = store();
+        stale.begin_in(temp.path())?;
+        let abandoned = stale.root().context("abandoned store")?;
+        let live = store();
+        live.begin_in(temp.path())?;
+        let running = live.root().context("running store")?;
+        drop(stale);
         let starting = temp.path().join(format!("{PREFIX}starting"));
         fs::create_dir_all(&starting)?;
-        let running = temp.path().join(format!("{PREFIX}running"));
-        fs::create_dir_all(&running)?;
-        let owner = File::create(running.join(OWNER_LOCK))?;
-        owner
-            .try_lock()
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
 
         let store = store();
         assert_eq!(store.redirected("sessions")?, None);
@@ -248,22 +290,47 @@ mod tests {
         fs::create_dir_all(&late)?;
         fs::write(late.join("late.json"), b"{}")?;
         store.discard();
-        assert!(!root.exists());
+        assert_eq!(fs::read(late.join("late.json"))?, b"{}");
         assert!(store.begin_in(temp.path()).is_err());
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_folder_rebuilt_by_a_late_writer_is_swept_once_it_is_old() -> Result<()> {
+    fn cleanup_preserves_old_unmarked_and_misidentified_directories() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let rebuilt = temp.path().join(format!("{PREFIX}rebuilt"));
-        fs::create_dir_all(rebuilt.join("sessions"))?;
-        sweep_abandoned(temp.path());
-        assert!(rebuilt.exists());
-        File::open(&rebuilt)?.set_modified(std::time::SystemTime::now() - UNOWNED_LIFETIME * 2)?;
-        sweep_abandoned(temp.path());
-        assert!(!rebuilt.exists());
+        for n in 0..3 {
+            let path = temp.path().join(format!("{PREFIX}{n:016}"));
+            fs::create_dir(&path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+            }
+            fs::write(path.join("keep"), b"unrelated")?;
+            if n == 1 {
+                fs::write(path.join(OWNER_LOCK), b"")?;
+            } else if n == 2 {
+                let other = temp.path().join(format!("{PREFIX}{:016}", 1));
+                fs::write(path.join(OWNER_LOCK), owner_record(&other).unwrap())?;
+            }
+            #[cfg(unix)]
+            File::open(&path)?.set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400),
+            )?;
+            sweep_abandoned(temp.path());
+            assert_eq!(fs::read(path.join("keep"))?, b"unrelated");
+        }
         Ok(())
+    }
+
+    #[test]
+    fn only_an_exec_option_suppresses_legacy_home_migration() {
+        assert!(exec_is_ephemeral(&[
+            "--json".into(),
+            "--ephemeral".into(),
+            "go".into()
+        ]));
+        assert!(!exec_is_ephemeral(&["--".into(), "--ephemeral".into()]));
+        assert!(!exec_is_ephemeral(&["go".into()]));
     }
 }

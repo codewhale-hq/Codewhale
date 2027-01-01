@@ -1,8 +1,7 @@
 use super::cold_store::{
     COLD_SUFFIX, DocumentReader, MaintenanceLock, Settled, StoredDocument, carry_attributes,
     checked_cold_root, cold_documents, cold_paths, ensure_cold_root, private_dir, publish_guard,
-    remove_cold, retire_guard_if_empty, same_content, settle_superseded, staging_file,
-    sweep_staging, thaw,
+    remove_cold, retire_guard_if_empty, same_content, settle_superseded, staging_file, thaw,
 };
 use super::metadata_index::{Fingerprint, INDEX_BATCH};
 use super::{faults, *};
@@ -148,7 +147,6 @@ impl SessionManager {
             return Ok(report);
         }
         let _maintenance = MaintenanceLock::acquire(&self.sessions_dir)?;
-        sweep_staging(&self.sessions_dir);
         let mut moved = Vec::new();
         for (id, path, _) in &eligible {
             if stop() {
@@ -219,7 +217,6 @@ impl SessionManager {
             return Ok(report);
         }
         let _maintenance = MaintenanceLock::acquire(&self.sessions_dir)?;
-        sweep_staging(&self.sessions_dir);
         for document in documents {
             if stop() {
                 report.stopped = true;
