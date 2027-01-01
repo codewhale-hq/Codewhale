@@ -109,7 +109,13 @@ fn family_name(family: &str, model: &str) -> String {
                 })
                 .map_or_else(
                     || {
-                        if word.len() <= 3 && !word.contains(['a', 'e', 'i', 'o', 'u', 'y']) {
+                        if let Some(maker) =
+                            codewhale_config::catalog::maker::model_maker(Some(word))
+                            && maker.id.eq_ignore_ascii_case(word)
+                        {
+                            maker.name.to_owned()
+                        } else if word.len() <= 3 && !word.contains(['a', 'e', 'i', 'o', 'u', 'y'])
+                        {
                             word.to_uppercase()
                         } else {
                             sentence_case(word)
@@ -550,10 +556,22 @@ impl ModelPickerView {
         let words = |id| tr(self.locale, id);
         let mut window =
             SetupWindow::browse(words(MessageId::ModelPickerKeysStartup)).with_max_width(102);
-        window.text(SetupText::new(Tone::Normal, dialog.current.as_str()).between(1, 5));
-        window.space();
         let wide = area.width >= NARROW;
         let choosing = dialog.options.len() == 3;
+        let shown = &dialog.options[dialog.selected];
+        let short = choosing && !wide && shown.model.is_some();
+        if short {
+            window.text(
+                SetupText::new(
+                    Tone::Accent,
+                    safe(shown.model.as_deref().unwrap_or_default()),
+                )
+                .between(1, 2),
+            );
+        } else {
+            window.text(SetupText::new(Tone::Normal, dialog.current.as_str()).between(1, 5));
+        }
+        window.space();
         window.list(
             dialog
                 .options
@@ -573,6 +591,8 @@ impl ModelPickerView {
                         row.status(Tone::Warning, option.status.as_str())
                     } else if wide {
                         row.status(Tone::Accent, option.status.as_str())
+                    } else if short && index == dialog.selected {
+                        row
                     } else {
                         row.detail(option.status.as_str())
                     }
@@ -580,7 +600,6 @@ impl ModelPickerView {
                 .collect(),
         );
         window.space();
-        let shown = &dialog.options[dialog.selected];
         if let Some((notice, _)) = &self.notice {
             window.text(SetupText::new(Tone::Warning, notice.as_str()).between(1, 3));
         } else if !shown.facts.is_empty() {
@@ -613,7 +632,10 @@ impl ModelPickerView {
         }
         window.actions(vec![
             ActionHint::new("Enter", words(MessageId::ProviderExternalActionChoose)),
-            ActionHint::new("↑↓", words(MessageId::PickerActionMove)),
+            ActionHint::new(
+                if wide { "↑↓" } else { "Tab" },
+                words(MessageId::PickerActionMove),
+            ),
             ActionHint::new("Esc", words(MessageId::SetupActionBack)),
         ]);
         Some((
