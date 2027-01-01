@@ -23,7 +23,7 @@ class Element {
   fire(name: string, event: object = {}): void { this.handlers.get(name)?.(event); }
 }
 
-test("steering preserves rejected and newer drafts across turn and thread changes", () => {
+function webview() {
   const source = readFileSync(join(__dirname, "../../src/chat.ts"), "utf8");
   const template = source.match(/function chatScript\(\): string \{\s*return (`[\s\S]*?`);\s*\}/)?.[1];
   assert.ok(template);
@@ -36,10 +36,16 @@ test("steering preserves rejected and newer drafts across turn and thread change
   const messages: any[] = [];
   let receive: (event: { data: any }) => void = () => {};
   runInNewContext(script, {
+    crypto: globalThis.crypto,
     acquireVsCodeApi: () => ({ postMessage: (message: any) => messages.push(message) }),
     document: { getElementById: element, createElement: () => new Element() },
     window: { addEventListener: (_: string, fn: typeof receive) => { receive = fn; } },
   });
+  return { element, messages, receive: (event: { data: any }) => receive(event) };
+}
+
+test("steering preserves rejected and newer drafts across turn and thread changes", () => {
+  const { element, messages, receive } = webview();
   const sync = (thread: string, turn?: string) => receive({ data: { type: "sync", activeThreadId: thread, streaming: !!turn, streamingTurnId: turn } });
   const input = element("steer-input");
   const type = (text: string) => { input.value = text; input.fire("input"); };
@@ -121,4 +127,31 @@ test("host acknowledges the original turn and reports a refusal after a thread s
   assert.equal(posted[0].text, " Use the staging config ");
   assert.equal(posted[0].ok, false);
   assert.match(errors[0], /refused/);
+});
+
+test("an accepted prompt leaves the composer after a thread switch", () => {
+  const { element, messages, receive } = webview();
+  const prompt = element("prompt");
+  const sync = (thread: string) => receive({ data: { type: "sync", activeThreadId: thread } });
+  const submit = (text: string) => {
+    prompt.value = text;
+    prompt.fire("keydown", { key: "Enter", preventDefault() {} });
+    return messages[messages.length - 1].sendId;
+  };
+  const accept = (sendId: string) => receive({ data: { type: "composerResult", ok: true, sendId } });
+
+  sync("a");
+  const first = submit("deploy it");
+  sync("b");
+  accept(first);
+  assert.equal(prompt.value, "");
+
+  sync("a");
+  const second = submit("run it");
+  sync("b");
+  const third = submit("run it");
+  accept(second);
+  assert.equal(prompt.value, "run it");
+  accept(third);
+  assert.equal(prompt.value, "");
 });

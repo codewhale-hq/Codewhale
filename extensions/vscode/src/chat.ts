@@ -193,7 +193,7 @@ export class ChatView implements vscode.WebviewViewProvider {
       this.output.appendLine(`Created thread ${thread.id}`);
       await this.selectThread(thread.id, sendId);
       await this.refreshThreads();
-      return this.selection === selection + 1 ? thread.id : undefined;
+      return this.activeThreadId === thread.id ? thread.id : undefined;
     } catch (error) {
       this.logError("Create thread failed", error);
       void vscode.window.showErrorMessage(errorMessage(error));
@@ -1113,27 +1113,29 @@ function chatScript(): string {
     });
 
     let sending = false;
-    let sentText = "";
+    const sentTexts = new Map();
     let activeSendId = "";
     function sendPrompt() {
       const text = promptBox.value.trim();
       if (!text || sending) { return; }
-      sentText = promptBox.value;
       // Do NOT clear here: the turn can still be refused and the text is the
       // user's. It is cleared only when the extension confirms acceptance.
       sending = true;
       activeSendId = crypto.randomUUID();
+      sentTexts.set(activeSendId, promptBox.value);
       promptBox.setAttribute("aria-busy", "true");
       vscode.postMessage({ command: "sendPrompt", text, sendId: activeSendId });
     }
 
     function composerResult(ok, sendId) {
-      if (sendId !== activeSendId) { return; }
+      const sentText = sentTexts.get(sendId);
+      sentTexts.delete(sendId);
+      const current = sendId === activeSendId;
+      // Only clear what was actually sent: the user may have kept typing.
+      if (ok && (current || !sending) && promptBox.value === sentText) { promptBox.value = ""; }
+      if (!current) { return; }
       sending = false;
       promptBox.removeAttribute("aria-busy");
-      // Only clear what was actually sent: the user may have kept typing.
-      if (ok && promptBox.value === sentText) { promptBox.value = ""; }
-      sentText = "";
       promptBox.focus();
     }
     const steerBox = document.getElementById("steer-input");
