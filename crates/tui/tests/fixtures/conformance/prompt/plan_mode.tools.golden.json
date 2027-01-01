@@ -1,7 +1,7 @@
 [
   {
     "name": "create_goal",
-    "description": "Propose a persistent goal for a verifiable multi-turn objective. The user must confirm the objective and optional budget before work continues across turns. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear.",
+    "description": "Propose a persistent goal for a verifiable multi-turn objective. The user's goal confirmation preference governs whether the objective and optional budget require review. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {
