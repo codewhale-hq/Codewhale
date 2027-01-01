@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "{env} から読み込んだ {provider} API キーが拒否されました。有効なキーを貼り付けて {path} に保存するか、環境変数を更新してください。",
   "OnboardTrustTitle": "このフォルダーを信頼しますか？",
   "OnboardTrustRiskHint": "フォルダー内のファイルが Codewhale を誤った方向へ誘導しようとする場合があります。知っているフォルダーだけを信頼してください。フックと MCP サーバーには引き続き承認が必要です。",
-  "OnboardTrustEffectHint": "信頼すると、スキル、コマンド、.env キーが有効になります。AGENTS.md は常に読み込まれます。信頼は記録されます。このセッションに限り、ツールがフォルダー外のファイルにもアクセスできます。",
+  "OnboardTrustEffectHint": "信頼すると、スキル、コマンド、.env キーが有効になります。AGENTS.md は常に読み込まれます。信頼は記録されます。",
   "OnboardTrustEnterHint": "1 で信頼、2 で信頼せずに続行、3 または Esc で Codewhale を終了します。",
   "OnboardTrustUntrustedNotice": "ワークスペースを信頼せずに続行します — このフォルダーの .env キー、Fleet、スキル、コマンド、コンテキスト、フック、MCP サーバーは無効のままで、ファイルツールはこのフォルダー内に限られます。",
   "TrustFolderOn": "保存済みのフォルダーの信頼：オン。このフォルダーの .env キー、Fleet、プロジェクトのスキル、コマンド、コンテキストを使用できます。プロジェクトのフックと MCP サーバーには、引き続き `/hooks approve` と `/mcp approve` が必要です。",
@@ -1073,6 +1073,12 @@
   "TrustParentEnvOn": "上位の信頼済みフォルダーの .env キーは引き続き使用されます。",
   "TrustFilesOn": "このセッションのファイルアクセス：ファイルツールはこのフォルダーの外のファイルにアクセスできます。`/trust off` で停止します。",
   "TrustFilesOff": "このセッションのファイルアクセス：ファイルツールは、`/trust add` で追加したパスを除き、このフォルダー内に限られます。",
+  "FileScopeConfirmTitle": "コンピューター全体を許可？",
+  "FileScopeConfirmBody": "このセッションを閉じるか `/trust off` を実行するまで、ファイルツールはコンピューター全体のファイルを読み取り、変更できます。権限の設定は引き続き適用されます。",
+  "FileScopeChoiceProject": "このフォルダー内に限る",
+  "FileScopeChoiceMachine": "コンピューター全体を許可",
+  "TrustFilesHeldPlan": "このセッションのファイルアクセス：コンピューター全体が許可されていますが、Plan によりファイルツールはこのフォルダーと `/trust add` で追加したパスに限られます。",
+  "TrustFilesHeldPolicy": "このセッションのファイルアクセス：コンピューター全体が許可されていますが、組織のポリシーによりファイルツールはこのフォルダーと `/trust add` で追加したパスに限られます。",
   "TrustStartupKeys": "このフォルダーは信頼されていないため、Codewhale は {path} の API キー（{keys}）を使用しませんでした。codewhale auth set でキーを保存することもできます。",
   "TrustStartupEnv": "このフォルダーは信頼されていないため、Codewhale は {path} を使用しませんでした。",
   "TrustStartupFleet": "このフォルダーは信頼されていないため、Codewhale はこのフォルダーの Fleet '{name}' を使用しませんでした。",
@@ -3745,5 +3751,9 @@
   "ChatgptSignOutKeep": "サインインを保持",
   "ChatgptSignOutAction": "サインアウト",
   "ProviderActionSwitchAccount": "アカウントを切り替え",
-  "ChatgptAuthChoiceUseOption": "この ChatGPT サインインを使用 — このルートでモデルを選択"
+  "ChatgptAuthChoiceUseOption": "この ChatGPT サインインを使用 — このルートでモデルを選択",
+  "RuntimeHostNoReachableOwner": "別の Codewhale プロセスが {store} を使用していますが、接続できません。まだ起動中の場合は、もう一度お試しください。それ以外の場合は、その Codewhale セッションを閉じるか、CODEWHALE_RUNTIME_DIR に別のディレクトリを設定してください。",
+  "RuntimeHostConfigMismatch": "ここの Codewhale ランタイムは別の --config で起動されています。同じ --config で起動するか、その Codewhale セッションを閉じてもう一度お試しください。",
+  "RuntimeHostVersionMismatch": "Codewhale {running} がすでに実行中で、こちらは {version} です。その Codewhale セッションを閉じてもう一度試すか、同じバージョンを使用してください。",
+  "RuntimeHostUnanswered": "{store} を使用している Codewhale プロセスが時間内に応答しませんでした。リクエストは届いている可能性があり、再送信していません。その Codewhale セッションを確認してから、もう一度お試しください。"
 }

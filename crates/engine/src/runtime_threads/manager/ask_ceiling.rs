@@ -53,7 +53,7 @@ impl RuntimeThreadManager {
             req.permission_posture = Some("ask".to_string());
             req.auto_approve = Some(false);
         }
-        if held && thread.trust_mode && thread.executor.is_none() {
+        if held && thread.executor.is_none() {
             req.trust_mode = Some(false);
         }
         Ok(HeldTurn {

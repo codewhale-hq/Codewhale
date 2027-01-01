@@ -35,6 +35,7 @@ use codewhale_engine::client::{CacheWarmupKey, PromptInspection};
 use codewhale_engine::compaction::CompactionConfig;
 use codewhale_engine::core::authority::{ModeSessionPrefs, base_policy_for_mode};
 use codewhale_engine::core::events::TurnRoute;
+use codewhale_engine::file_scope::FileScope;
 use codewhale_engine::hooks::{HookContext, HookExecutor};
 use codewhale_engine::pricing::CostEstimate;
 use codewhale_engine::provider_readiness::{has_api_key, has_api_key_for};
@@ -4398,6 +4399,16 @@ impl App {
         self.mode_prefs.agent_trust_mode
     }
 
+    pub(crate) fn reset_session_file_scope(&mut self) {
+        self.view_stack.remove_file_scope_confirmation();
+        self.set_file_scope(FileScope::Project);
+    }
+
+    pub(crate) fn set_file_scope(&mut self, scope: FileScope) {
+        self.mode_prefs.agent_trust_mode = scope.trust_mode();
+        self.trust_mode = scope.trust_mode() && self.mode.uses_agent_baseline();
+    }
+
     /// Update the durable Act shell choice without disturbing trust or
     /// approval. The live mirror changes only while Act owns the runtime.
     pub fn set_agent_shell_access(&mut self, allow_shell: bool) {
@@ -4509,19 +4520,13 @@ impl App {
         self.mode_prefs.agent_approval_mode
     }
 
-    /// Update the durable Act approval choice. Entering Full Access enables trust mode; leaving it
-    /// removes that implicit elevation while preserving an independently enabled trust baseline in
-    /// other posture transitions. Plan remains read-only.
     pub fn set_agent_approval_posture(&mut self, next: ApprovalMode) {
         let permission_before = self.permission_receipt_label();
-        let trust_mode = if next == ApprovalMode::Bypass {
-            true
-        } else if self.mode_prefs.agent_approval_mode == ApprovalMode::Bypass {
-            false
-        } else {
-            self.mode_prefs.agent_trust_mode
-        };
-        self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
+        self.set_agent_runtime_baseline(
+            self.mode_prefs.agent_allow_shell,
+            self.agent_baseline().1 && !matches!(next, ApprovalMode::Suggest | ApprovalMode::Never),
+            next,
+        );
         self.record_permission_change(&permission_before);
     }
 
@@ -4531,8 +4536,11 @@ impl App {
         if self.mode_prefs.agent_approval_mode != ApprovalMode::Auto {
             return;
         }
-        let trust_mode = next == ApprovalMode::Bypass || self.mode_prefs.agent_trust_mode;
-        self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
+        self.set_agent_runtime_baseline(
+            self.mode_prefs.agent_allow_shell,
+            self.agent_baseline().1 && !matches!(next, ApprovalMode::Suggest | ApprovalMode::Never),
+            next,
+        );
         if !self.approval_policy_locked()
             && let Err(err) = Self::persist_permission_posture(next)
         {
@@ -5898,6 +5906,9 @@ impl App {
         if self.current_session_id != session_id {
             if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
                 self.launch.refresh_recent();
+            }
+            if self.current_session_id.is_some() {
+                self.reset_session_file_scope();
             }
             self.session_search_provider = None;
             self.settled_compaction = None;

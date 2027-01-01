@@ -332,7 +332,7 @@ impl SetupDiskProbeInput {
         Self {
             config_path: app.config_path.clone(),
             locale: app.ui_locale,
-            trust_mode: app.trust_mode,
+            trust_mode: app.trust_mode || app.yolo,
             tools_mcp: tools_mcp::ToolsMcpProbeInput::from_app_config(app, config, codewhale_home),
         }
     }
@@ -5579,7 +5579,7 @@ fn inherited_facts_for_app(app: &App, config: &Config) -> InheritedConfigFacts {
         language: Some(app.ui_locale.tag().to_string()),
         has_provider_route: !config.default_model().trim().is_empty(),
         has_credentials_or_local_runtime: has_api_key(config),
-        trust_chosen: app.trust_mode || !codewhale_runtime::config::needs_trust(&app.workspace),
+        trust_chosen: !crate::tui::onboarding::trust_decision_required(app),
         has_expert_override: expert_override.is_active(),
         has_user_constitution,
         user_constitution_validity,

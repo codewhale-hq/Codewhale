@@ -8928,6 +8928,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             hook_executor: None,
             client_preflight_required: false,
             plugin_creator_enabled: true,
+            search_config_stale: false,
         },
     );
     active.engines.insert(
@@ -8952,6 +8953,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             hook_executor: None,
             client_preflight_required: false,
             plugin_creator_enabled: true,
+            search_config_stale: false,
         },
     );
     active.lru.push_back("thr_a".to_string());
@@ -22773,6 +22775,7 @@ mod ask_ceiling;
 mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
+mod file_scope;
 mod goal_adoption;
 mod hook_session_id;
 mod item_index;

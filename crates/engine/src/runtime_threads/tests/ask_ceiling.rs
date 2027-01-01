@@ -318,9 +318,15 @@ async fn access_after_update(
     ask_ceiling: bool,
     update: UpdateThreadRequest,
 ) -> Result<(ApprovalMode, bool, bool)> {
-    let manager = test_manager(test_runtime_dir())?;
+    let _home = crate::test_support::SealedHome::new();
+    let dir = tempfile::tempdir()?;
+    let workspace = dir.path().join("project");
+    fs::create_dir(&workspace)?;
+    codewhale_runtime::config::set_workspace_trust(&workspace, true)?;
+    let manager = test_manager(dir.path().join("runtime"))?;
     let thread = manager
         .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
             permission_posture: Some("full_access".into()),
             allow_shell: Some(true),
             ..Default::default()

@@ -1046,7 +1046,7 @@
   "OnboardApiKeyRejectedEnv": "La clé API {provider} issue de {env} a été rejetée. Collez une clé valide pour l'enregistrer dans {path}, ou mettez à jour la variable d'environnement.",
   "OnboardTrustTitle": "Faire confiance à ce dossier ?",
   "OnboardTrustRiskHint": "Les fichiers d'un dossier peuvent tenter de tromper Codewhale. Ne faites confiance qu'aux dossiers que vous connaissez. Hooks et serveurs MCP exigent toujours votre accord.",
-  "OnboardTrustEffectHint": "Active ses compétences, commandes et clés .env. AGENTS.md est toujours lu. La confiance est enregistrée. Pour cette session uniquement, les outils peuvent aussi atteindre des fichiers en dehors.",
+  "OnboardTrustEffectHint": "Active ses compétences, commandes et clés .env. AGENTS.md est toujours lu. La confiance est enregistrée.",
   "OnboardTrustEnterHint": "Appuyez sur 1 pour faire confiance, 2 pour continuer sans confiance, ou 3 ou Esc pour quitter Codewhale.",
   "OnboardTrustUntrustedNotice": "Poursuite sans confiance du workspace — les clés .env, Fleet, compétences, commandes, contexte, hooks et serveurs MCP de ce dossier restent désactivés, et les outils de fichiers restent dans ce dossier.",
   "TrustFolderOn": "Confiance enregistrée du dossier : activée. Ses clés .env, Fleet, ainsi que les compétences, commandes et contexte du projet peuvent être utilisés. Les hooks et serveurs MCP du projet nécessitent toujours `/hooks approve` et `/mcp approve`.",
@@ -1054,6 +1054,12 @@
   "TrustParentEnvOn": "Les clés .env du dossier de confiance qui le contient restent utilisées.",
   "TrustFilesOn": "Accès aux fichiers pour cette session : les outils de fichiers peuvent atteindre des fichiers hors de ce dossier. `/trust off` y met fin.",
   "TrustFilesOff": "Accès aux fichiers pour cette session : les outils de fichiers restent dans ce dossier, sauf pour les chemins ajoutés avec `/trust add`.",
+  "FileScopeConfirmTitle": "Autoriser tout l’ordinateur ?",
+  "FileScopeConfirmBody": "Les outils de fichiers pourront lire et modifier des fichiers sur tout l’ordinateur jusqu’à la fin de la session ou `/trust off`. Votre niveau de permission reste le même.",
+  "FileScopeChoiceProject": "Rester dans ce dossier",
+  "FileScopeChoiceMachine": "Autoriser tout l’ordinateur",
+  "TrustFilesHeldPlan": "Accès aux fichiers pour cette session : vous avez autorisé tout l’ordinateur, mais Plan limite les outils de fichiers à ce dossier et aux chemins ajoutés avec `/trust add`.",
+  "TrustFilesHeldPolicy": "Accès aux fichiers pour cette session : vous avez autorisé tout l’ordinateur, mais la politique de votre organisation limite les outils de fichiers à ce dossier et aux chemins ajoutés avec `/trust add`.",
   "TrustStartupKeys": "Codewhale n'a pas utilisé les clés API de {path} ({keys}), car ce dossier n'est pas approuvé. Vous pouvez aussi enregistrer une clé avec codewhale auth set.",
   "TrustStartupEnv": "Codewhale n'a pas utilisé {path}, car ce dossier n'est pas approuvé.",
   "TrustStartupFleet": "Codewhale n'a pas utilisé Fleet '{name}' de ce dossier, car ce dossier n'est pas approuvé.",
@@ -3745,5 +3751,9 @@
   "ChatgptSignOutKeep": "Conserver la connexion",
   "ChatgptSignOutAction": "Se déconnecter",
   "ProviderActionSwitchAccount": "changer de compte",
-  "ChatgptAuthChoiceUseOption": "Utiliser cette connexion ChatGPT — choisir un modèle sur cette route"
+  "ChatgptAuthChoiceUseOption": "Utiliser cette connexion ChatGPT — choisir un modèle sur cette route",
+  "RuntimeHostNoReachableOwner": "Un autre processus Codewhale utilise {store}, mais il est injoignable. S'il est encore en cours de démarrage, réessayez. Sinon, fermez cette session Codewhale ou définissez CODEWHALE_RUNTIME_DIR sur un autre répertoire.",
+  "RuntimeHostConfigMismatch": "Le runtime Codewhale utilisé ici a été démarré avec un autre --config. Démarrez avec le même --config, ou fermez cette session Codewhale et réessayez.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} est déjà en cours d'exécution, et cette version est la {version}. Fermez cette session Codewhale et réessayez, ou utilisez la même version.",
+  "RuntimeHostUnanswered": "Le processus Codewhale qui utilise {store} n'a pas répondu à temps. La demande lui est peut-être parvenue et n'a pas été renvoyée. Vérifiez cette session Codewhale, puis réessayez."
 }

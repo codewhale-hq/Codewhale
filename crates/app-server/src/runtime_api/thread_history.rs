@@ -1708,7 +1708,7 @@ async fn mutate_in_owner(
         create.child_posture.clone_from(&thread.child_posture);
         create.whale_id.clone_from(&thread.whale_id);
         create.allow_shell = Some(thread.allow_shell);
-        create.trust_mode = Some(thread.trust_mode);
+        create.trust_mode = Some(false);
         create.auto_approve = Some(thread.auto_approve);
         create.system_prompt = thread.system_prompt.clone();
     }
@@ -2335,9 +2335,13 @@ async fn decode_history_overrides(
     if wire.is_empty() {
         return Ok(None);
     }
-    Ok(Some(serde_json::from_value(serde_json::Value::Object(
-        wire,
-    ))?))
+    let update: codewhale_engine::runtime_threads::manager::UpdateThreadRequest =
+        serde_json::from_value(serde_json::Value::Object(wire))?;
+    anyhow::ensure!(
+        update.trust_mode != Some(true),
+        "Machine access needs owner confirmation through the file-scope route"
+    );
+    Ok(Some(update))
 }
 
 fn apply_history_create_overrides(
@@ -2427,6 +2431,11 @@ mod graph_tests {
                     .is_err()
             );
         }
+        assert!(
+            decode_history_overrides(&serde_json::json!({"trust_mode":true}), &config, &workspace)
+                .await
+                .is_err()
+        );
         for policy in ["full-access", "never"] {
             let update = decode_history_overrides(
                 &serde_json::json!({"approval_policy":policy}),

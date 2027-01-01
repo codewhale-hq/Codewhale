@@ -41,6 +41,7 @@ mod native_runtime;
 mod owner_bootstrap;
 mod patch_undo_batch;
 mod quiet_hours;
+mod thread_search;
 mod web_search_config;
 use patch_undo_batch::span_receipt;
 mod plugin_audit;
@@ -1211,7 +1212,7 @@ async fn spawn_test_server_with_root_token_and_mobile(
     .await
 }
 
-async fn spawn_test_server_with_root_token_mobile_workspace(
+pub(super) async fn spawn_test_server_with_root_token_mobile_workspace(
     root: PathBuf,
     sessions_dir: PathBuf,
     runtime_token: Option<String>,
@@ -9829,12 +9830,17 @@ async fn restore_routes_refuse_an_active_turn_in_the_workspace() -> Result<()> {
     let file = workspace.join("a.txt");
     fs::write(&file, "live")?;
     let client = codewhale_release::tls::reqwest_client();
-    client
-        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
-        .json(&json!({ "trust_mode": true }))
-        .send()
-        .await?
-        .error_for_status()?;
+    runtime_threads
+        .update_thread_with_shell_policy(
+            &thread_id,
+            UpdateThreadRequest {
+                trust_mode: Some(true),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .await?;
     let _harness = install_mock_engine(&runtime_threads, &thread_id).await;
     runtime_threads
         .set_active_turn_for_test(&thread_id, Some("turn_live"))
@@ -10590,7 +10596,7 @@ async fn patch_thread_accepts_extended_field_set() -> Result<()> {
         .patch(format!("http://{addr}/v1/threads/{thread_id}"))
         .json(&json!({
             "allow_shell": true,
-            "trust_mode": true,
+            "trust_mode": false,
             "auto_approve": true,
             "model": "deepseek-v4-pro",
             "mode": "yolo",
@@ -10604,7 +10610,7 @@ async fn patch_thread_accepts_extended_field_set() -> Result<()> {
         .await?;
 
     assert_eq!(patched["allow_shell"], true);
-    assert_eq!(patched["trust_mode"], true);
+    assert_eq!(patched["trust_mode"], false);
     assert_eq!(patched["auto_approve"], true);
     assert_eq!(patched["model"], "deepseek-v4-pro");
     assert_eq!(patched["mode"], "agent");
@@ -28830,7 +28836,7 @@ mod thread_snapshot_ownership {
                     "model": "deepseek-v4-pro",
                     "mode": "agent",
                     "workspace": self.workspace,
-                    "trust_mode": true,
+                    "trust_mode": false,
                     "auto_approve": true,
                 }))
                 .send()
@@ -29718,7 +29724,7 @@ mod thread_snapshot_ownership {
                 "model": "deepseek-v4-pro",
                 "mode": "agent",
                 "workspace": fx.workspace,
-                "trust_mode": true,
+                "trust_mode": false,
                 "auto_approve": true,
                 "allow_shell": true,
             }))

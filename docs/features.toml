@@ -39,7 +39,7 @@
 [[feature]]
 id = "undo-range"
 name = "Request range undo"
-summary = "/undo select checks for edits before rewinding a request and everything after it, including in a restored session."
+summary = "Use /undo select to check for edits and rewind from a request, including after you resume a session."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -385,7 +385,7 @@ owner = "crates/config/src/app_mode.rs"
 [[feature]]
 id = "permission-postures"
 name = "Permission postures"
-summary = "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Auto-Review checks calls from unverified MCP servers."
+summary = "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Confirm access outside the project separately."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/MODES.md#permission-posture"
@@ -809,7 +809,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Paired clients can check Fleet assignments, verify plugins and read notification settings for the selected profile."
+summary = "The runtime owner can select a search provider for one thread and check the effective file scope."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -818,7 +818,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Replay preserves each watch event’s origin. Only the dedicated endpoint can start a watch turn with a master token."
+summary = "Replayed watch events retain their origin. Starting a watch turn requires the dedicated endpoint and a master token."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -944,7 +944,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 languages cover setup, model and project choices, history, Fleet, the workbar and recovery notices."
+summary = "Setup, model and project choices, history, Fleet, recovery and file access prompts are available in 15 languages."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1356,7 +1356,7 @@ owner = "crates/config/src/provider_toml.rs"
 [[feature]]
 id = "native-runtime-attachment"
 name = "Native Runtime attachment"
-summary = "Attach-only native clients select an authenticated existing owner and a fixed workspace."
+summary = "Native clients can attach to the authenticated owner of the selected store even when its endpoint changes."
 status = "experimental"
 surfaces = { api = "partial" }
 since = "0.10.3"

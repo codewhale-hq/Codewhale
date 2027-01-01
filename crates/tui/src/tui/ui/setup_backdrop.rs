@@ -294,7 +294,7 @@ mod tests {
             let shown = words(&drawn(&mut app, size));
             for expected in [
                 "Trust this folder?",
-                "tools can also reach files outside it.",
+                "Codewhale remembers this choice.",
                 "Hooks and MCP servers still need your approval.",
                 "1 Trust and continue",
                 "2 Continue without trusting",

@@ -1065,7 +1065,7 @@
   "OnboardApiKeyRejectedEnv": "The {provider} API key from {env} was rejected. Paste a valid key to save it to {path}, or update the environment variable.",
   "OnboardTrustTitle": "Trust this folder?",
   "OnboardTrustRiskHint": "Files in a folder can try to mislead Codewhale. Only trust folders you know. Hooks and MCP servers still need your approval.",
-  "OnboardTrustEffectHint": "Trusting it turns on its skills, commands and .env keys. AGENTS.md is read either way. Codewhale remembers this choice. For this session only, tools can also reach files outside it.",
+  "OnboardTrustEffectHint": "Trusting it turns on its skills, commands and .env keys. AGENTS.md is read either way. Codewhale remembers this choice.",
   "OnboardTrustEnterHint": "Press 1 to trust, 2 to continue without trusting, or 3 or Esc to quit Codewhale.",
   "OnboardTrustUntrustedNotice": "Continuing without workspace trust — this folder's .env keys, Fleet, skills, commands, context, hooks and MCP servers stay off, and file tools stay in this folder.",
   "TrustFolderOn": "Saved folder trust: on. This folder's .env keys, Fleet, project skills, commands and context can be used. Project hooks and MCP servers still need `/hooks approve` and `/mcp approve`.",
@@ -1073,6 +1073,12 @@
   "TrustParentEnvOn": "The .env keys from the trusted folder above it are still used.",
   "TrustFilesOn": "File access this session: file tools can reach files outside this folder. `/trust off` stops this.",
   "TrustFilesOff": "File access this session: file tools stay in this folder, apart from paths added with `/trust add`.",
+  "FileScopeConfirmTitle": "Allow all local files?",
+  "FileScopeConfirmBody": "File tools can then read and change files anywhere on this computer until you close this session or run `/trust off`. Your permission setting still applies.",
+  "FileScopeChoiceProject": "Keep to this folder",
+  "FileScopeChoiceMachine": "Allow the whole computer",
+  "TrustFilesHeldPlan": "File access this session: you allowed the whole computer, but Plan keeps file tools in this folder and in paths added with `/trust add`.",
+  "TrustFilesHeldPolicy": "File access this session: you allowed the whole computer, but your organization's policy keeps file tools in this folder and in paths added with `/trust add`.",
   "TrustStartupKeys": "Codewhale did not use the API keys in {path} ({keys}) because this folder is not trusted. You can save a key with codewhale auth set instead.",
   "TrustStartupEnv": "Codewhale did not use {path} because this folder is not trusted.",
   "TrustStartupFleet": "Codewhale did not use this folder's Fleet '{name}' because this folder is not trusted.",
@@ -3745,5 +3751,9 @@
   "ChatgptSignOutKeep": "Keep sign-in",
   "ChatgptSignOutAction": "Sign out",
   "ProviderActionSwitchAccount": "switch account",
-  "ChatgptAuthChoiceUseOption": "Use this ChatGPT sign-in — choose a model on this route"
+  "ChatgptAuthChoiceUseOption": "Use this ChatGPT sign-in — choose a model on this route",
+  "RuntimeHostNoReachableOwner": "Another Codewhale process is using {store}, but it cannot be reached. If it is still starting, try again. Otherwise close that Codewhale session, or set CODEWHALE_RUNTIME_DIR to a different directory.",
+  "RuntimeHostConfigMismatch": "The Codewhale runtime here was started with a different --config. Start with the same --config, or close that Codewhale session and try again.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} is already running, and this is {version}. Close that Codewhale session and try again, or use the same version.",
+  "RuntimeHostUnanswered": "The Codewhale process using {store} did not answer in time. The request may have reached it and was not sent again. Check that Codewhale session, then try again."
 }
