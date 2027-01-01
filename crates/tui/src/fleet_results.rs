@@ -456,7 +456,29 @@ pub(crate) fn comparison(run: &FleetRun) -> bool {
     })
 }
 
+pub(crate) fn comparison_delivered(
+    state: &FleetLedgerState,
+    run: &FleetRun,
+    expected: usize,
+) -> bool {
+    comparison(run)
+        && expected >= 2
+        && run.task_specs.len() == expected
+        && run.task_specs.iter().all(|task| {
+            state
+                .task_result(&run.id, &task.id)
+                .and_then(|receipt| comparison_answer(state, receipt))
+                .is_some()
+        })
+}
+
 fn comparison_answer(state: &FleetLedgerState, receipt: &FleetReceipt) -> Option<String> {
+    if receipt.failure_kind.is_some()
+        || receipt.completion() != FleetCompletion::Finished
+        || receipt.verification() == FleetVerification::Failed
+    {
+        return None;
+    }
     let key = format!(
         "{}:{}:{}",
         receipt.worker_id, receipt.run_id.0, receipt.task_id
@@ -477,7 +499,8 @@ fn comparison_answer(state: &FleetLedgerState, receipt: &FleetReceipt) -> Option
         return None;
     };
     let answer = codewhale_sanitize::redact::redact_secrets(summary);
-    Some(codewhale_lane::control::sanitize_label(&answer, 4096))
+    let text = codewhale_lane::control::sanitize_label(&answer, 4096);
+    (!text.trim().is_empty()).then_some(text)
 }
 
 pub(crate) fn render(
@@ -546,12 +569,11 @@ pub(crate) fn render(
         seen = true;
         let result = task_result(state, run, task);
         text.push_str(&format!("\n\n{}", result.summary(task, locale)));
-        if query.details
-            && comparison(run)
-            && let Some(answer) = result
-                .receipt
-                .and_then(|receipt| comparison_answer(state, receipt))
-        {
+        let answer = result
+            .receipt
+            .filter(|_| query.details && comparison(run))
+            .and_then(|receipt| comparison_answer(state, receipt));
+        if let Some(answer) = &answer {
             text.push_str(&format!("\n  {answer}"));
         }
         if let Some(receipt) = result.receipt {
@@ -567,10 +589,11 @@ pub(crate) fn render(
                     check_label(scorer)
                 ));
             }
-            if let Some(notes) = result
-                .receipt
-                .and_then(|r| r.score.as_ref())
-                .and_then(|s| s.notes.as_deref())
+            if (answer.is_none() || task.scorer.is_some())
+                && let Some(notes) = result
+                    .receipt
+                    .and_then(|r| r.score.as_ref())
+                    .and_then(|s| s.notes.as_deref())
             {
                 text.push_str(&format!("\n  {}", safe(notes)));
             }
