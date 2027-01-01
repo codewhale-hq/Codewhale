@@ -10672,6 +10672,13 @@ api_key = "fixture-moonshot-key"
                 .map(|row| row.key)
                 .collect();
             assert!(keys.len() >= 9, "{keys:?}");
+            assert!(keys.iter().any(|key| key.code == KeyCode::Char('/')));
+            assert!(
+                fresh(view, true)
+                    .list_key_rows()
+                    .iter()
+                    .all(|row| row.key.code != KeyCode::Char('/'))
+            );
             for pressed in keys {
                 if pressed.code == KeyCode::Char('/') || pressed.modifiers == KeyModifiers::CONTROL
                 {

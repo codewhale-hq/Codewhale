@@ -4187,7 +4187,7 @@ impl ModalView for ModelPickerView {
                 ViewAction::None
             }
             KeyCode::Esc if self.broaden_search() => {
-                self.leave_owner_page();
+                self.set_provider_filter(None);
                 ViewAction::None
             }
             KeyCode::Esc if self.searching() => {

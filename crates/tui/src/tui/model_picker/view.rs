@@ -68,6 +68,11 @@ impl ModelPickerView {
             None => {
                 let title = tr(self.locale, MessageId::ModelPickerTitle);
                 match self.owner_filter_label() {
+                    Some(label) if self.maker_filter.is_some() => {
+                        let by = tr(self.locale, MessageId::ExtensionsByAuthor)
+                            .replace("{author}", &label);
+                        format!("{title} · {by}")
+                    }
                     Some(label) => format!("{title} · {label}"),
                     None => title.into_owned(),
                 }
@@ -550,8 +555,10 @@ impl ModelPickerView {
             return ViewAction::None;
         }
         let cell = at(&std::mem::take(&mut hits.cells), position);
-        if let Some(target) = cell.and_then(|(index, cell)| self.owner_cell_target(index, cell)) {
-            self.open_owner_page(target.0, target.1);
+        if let Some((index, cell)) = cell
+            && let Some((link, key)) = self.owner_cell_target(index, cell)
+        {
+            self.open_owner_page(link, key, index);
             return ViewAction::None;
         }
         row.map_or(ViewAction::None, |(pane, index)| {

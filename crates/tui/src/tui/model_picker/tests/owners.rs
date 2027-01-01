@@ -162,3 +162,67 @@ fn moving_to_another_model_cancels_link_focus() {
     assert_eq!(picker.row_link, None);
     assert!(picker.filter_history.is_empty());
 }
+
+#[test]
+fn returning_from_each_owner_restores_the_exact_route_after_reordering() {
+    for key in [KeyCode::Left, KeyCode::Right] {
+        let mut picker = owner_picker();
+        for row in &mut picker.model_rows {
+            row.id = "same-name".to_string();
+        }
+        let original = picker.highlighted_route().expect("highlighted route");
+        let row = picker
+            .key_rows()
+            .iter()
+            .position(|row| row.key.code == key)
+            .expect("owner shortcut");
+        picker.run_key_row(row);
+        assert!(picker.row_link.is_some());
+        picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(picker.broad_filter_active());
+        picker.pinned_models = vec![PinnedModel {
+            provider: original
+                .1
+                .clone()
+                .unwrap_or_else(|| original.0.as_str().to_owned()),
+            model: original.2.clone(),
+            label: None,
+        }];
+        *picker.projection.get_mut() = None;
+        picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(picker.selected_model_idx, 0);
+        assert_eq!(picker.highlighted_route(), Some(original));
+    }
+}
+
+#[test]
+fn escape_broadens_a_maker_search_without_losing_the_query() {
+    let mut picker = owner_picker();
+    picker.update_query("gpt-5".to_string());
+    for key in [KeyCode::Right, KeyCode::Enter] {
+        picker.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+    }
+    assert_eq!(picker.owner_filter_label().as_deref(), Some("OpenAI"));
+    picker.update_query("claude-5".to_string());
+    assert!(picker.broaden_search());
+    picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(picker.query, "claude-5");
+    assert!(picker.filter_history.is_empty());
+    assert!(!picker.broad_filter_active());
+    assert_eq!(picker.resolved_model(), "claude-5");
+}
+
+#[test]
+fn sorting_by_maker_in_either_direction_leaves_unknowns_last() {
+    let mut picker = owner_picker();
+    picker.model_rows[1].metadata.maker = None;
+    for (descending, first) in [(false, "Anthropic"), (true, "OpenAI")] {
+        picker.set_sort(Some(ModelSort {
+            column: ModelSortColumn::Maker,
+            descending,
+        }));
+        let rows = picker.visible_model_rows();
+        assert_eq!(rows[0].metadata.maker.as_ref().unwrap().name, first);
+        assert!(rows[rows.len() - 1].metadata.maker.is_none());
+    }
+}

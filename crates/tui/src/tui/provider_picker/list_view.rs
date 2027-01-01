@@ -197,7 +197,13 @@ impl ProviderPickerView {
         }
         let mut actions = Vec::new();
         let mut push = |key: &'static str, words, event| {
-            actions.push((ActionHint::new(key, self.tr(words)), event));
+            actions.push((
+                ActionHint::new(
+                    crate::tui::shell_key_routing::display_chord(key),
+                    self.tr(words),
+                ),
+                event,
+            ));
         };
         if let Some(words) = self.list_enter_words() {
             push("Enter", words, plain_key(KeyCode::Enter));
@@ -309,12 +315,14 @@ impl ProviderPickerView {
         };
         letter(true, 'i', "Alt+I", set_up("LM Studio"));
         letter(true, 'd', "Alt+D", set_up("DS4"));
-        rows.push(KeyMenuRow::new(
-            plain,
-            KeyCode::Char('/'),
-            "/",
-            words(MessageId::SessionsActionSearch),
-        ));
+        if letters {
+            rows.push(KeyMenuRow::new(
+                plain,
+                KeyCode::Char('/'),
+                "/",
+                words(MessageId::SessionsActionSearch),
+            ));
+        }
         if let Some(id) = crate::tui::model_picker::stale_list_words(list_status)
             && let Some(models) = rows.first_mut().filter(|_| named && letters)
         {
@@ -547,7 +555,10 @@ impl ProviderPickerView {
                 Tone::Error,
                 [
                     named(MessageId::ProviderWordsRefused),
-                    press(MessageId::ProviderWordsChangeKey, "R"),
+                    press(
+                        MessageId::ProviderWordsChangeKey,
+                        &crate::tui::shell_key_routing::display_chord("Alt+R"),
+                    ),
                 ],
             ),
             ResolvedProviderReadiness::SavedLastCheckFailed { message, .. } => (

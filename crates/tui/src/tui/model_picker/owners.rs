@@ -4,6 +4,7 @@ pub(super) struct OwnerPage {
     provider: Option<String>,
     maker: Option<String>,
     selected: usize,
+    anchor: (Option<String>, String),
     query: String,
     sort: Option<ModelSort>,
     search_origin: Option<usize>,
@@ -54,17 +55,28 @@ impl ModelPickerView {
         self.set_sort(next);
     }
 
-    pub(super) fn open_owner_page(&mut self, page: RowLink, key: String) {
+    pub(super) fn open_owner_page(&mut self, page: RowLink, key: String, index: usize) {
         self.row_link = None;
         if matches!(page, RowLink::Provider) && self.provider_filter.as_ref() == Some(&key)
             || matches!(page, RowLink::Maker) && self.maker_filter.as_ref() == Some(&key)
         {
             return;
         }
+        let anchor = {
+            let rows = self.visible_model_rows();
+            let Some(row) = rows.get(index) else {
+                return;
+            };
+            (
+                row_provider_identity(row).map(str::to_owned),
+                row.id.clone(),
+            )
+        };
         self.filter_history.push(OwnerPage {
             provider: self.provider_filter.take(),
             maker: self.maker_filter.take(),
-            selected: self.selected_model_idx,
+            selected: index,
+            anchor,
             sort: self.sort.take(),
             query: std::mem::take(&mut self.query),
             search_origin: self.search_origin.take(),
@@ -88,11 +100,16 @@ impl ModelPickerView {
         if let Some(page) = self.filter_history.pop() {
             self.provider_filter = page.provider;
             self.maker_filter = page.maker;
-            self.selected_model_idx = page.selected;
             self.sort = page.sort;
             self.query = page.query;
             self.search_origin = page.search_origin;
             self.slash_search = page.slash_search;
+            let (key, id) = page.anchor;
+            let selected = self
+                .visible_model_rows()
+                .iter()
+                .position(|row| row.id == id && row_provider_identity(row) == key.as_deref());
+            self.selected_model_idx = selected.unwrap_or(page.selected);
         } else {
             self.provider_filter = None;
             self.maker_filter = None;
@@ -110,21 +127,19 @@ impl ModelPickerView {
             .iter()
             .filter_map(|row| row.metadata.maker.as_ref())
             .find(|maker_row| maker_row.id == maker)
-            .map(|maker_row| {
-                tr(self.locale, MessageId::ExtensionsByAuthor).replace("{author}", maker_row.name)
-            })
+            .map(|maker_row| maker_row.name.to_owned())
     }
 
     pub(super) fn row_link_label(&self, link: RowLink) -> Option<String> {
         let rows = self.visible_model_rows();
         let row = rows.get(self.selected_model_idx)?;
         match link {
-            RowLink::Provider => Some(
+            RowLink::Provider => row_provider_filter_key(row).map(|key| {
                 route_labels_for_rows(&[row])
-                    .get(row_provider_identity(row).unwrap_or_default())
+                    .get(&key)
                     .cloned()
-                    .unwrap_or_else(|| row_provider_label(row).to_string()),
-            ),
+                    .unwrap_or_else(|| row_provider_label(row).to_string())
+            }),
             RowLink::Maker => row.metadata.maker.map(|maker| {
                 tr(self.locale, MessageId::ExtensionsByAuthor).replace("{author}", maker.name)
             }),
@@ -159,7 +174,7 @@ impl ModelPickerView {
             return ViewAction::None;
         };
         if let Some(key) = self.selected_row_link_target(link) {
-            self.open_owner_page(link, key);
+            self.open_owner_page(link, key, self.selected_model_idx);
         }
         ViewAction::None
     }
@@ -181,8 +196,7 @@ pub(super) fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow],
                     row.metadata
                         .maker
                         .as_ref()
-                        .map(|maker| maker.name.to_ascii_lowercase())
-                        .unwrap_or_default(),
+                        .map(|maker| maker.name.to_ascii_lowercase()),
                 ),
             )
         })
@@ -206,15 +220,16 @@ pub(super) fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow],
         a.provider
             .is_some()
             .cmp(&b.provider.is_some())
-            .then_with(|| {
-                if sort.column == ModelSortColumn::Context {
-                    a.metadata
-                        .context_window
-                        .is_none()
-                        .cmp(&b.metadata.context_window.is_none())
-                } else {
-                    std::cmp::Ordering::Equal
+            .then_with(|| match sort.column {
+                ModelSortColumn::Context => a
+                    .metadata
+                    .context_window
+                    .is_none()
+                    .cmp(&b.metadata.context_window.is_none()),
+                ModelSortColumn::Maker => {
+                    a.metadata.maker.is_none().cmp(&b.metadata.maker.is_none())
                 }
+                _ => std::cmp::Ordering::Equal,
             })
             .then(order)
             .then_with(|| keys[left].cmp(&keys[right]))
