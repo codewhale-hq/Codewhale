@@ -342,7 +342,16 @@ fn session_file_dir(
     }
 }
 
+pub fn session_id_argument(session_id: &str) -> std::borrow::Cow<'_, str> {
+    if session_id.starts_with('-') {
+        format!("-- {session_id}").into()
+    } else {
+        session_id.into()
+    }
+}
+
 pub fn export_recovery_hint(session_id: &str) -> String {
+    let session_id = session_id_argument(session_id);
     format!(
         "To move it to a provider you still have, run `codewhale --provider <name> resume {session_id}`. To keep its history without that provider, run `codewhale sessions export {session_id}`."
     )
@@ -1032,6 +1041,15 @@ mod tests {
             SessionArchiveOptions::default(),
         )
         .unwrap();
+        let target = SessionManager::new(dir.path().join("restored")).unwrap();
+        let report = target.import_session_archive(&output, false).unwrap();
+        assert_eq!(&report.session_id, id);
+        assert_eq!(
+            target.load_session_snapshot(id).unwrap().messages,
+            session.messages
+        );
+        assert_eq!(session_id_argument(id), "-- -archive-test");
+        assert!(export_recovery_hint(id).contains("resume -- -archive-test"));
         let (_, bytes) = read_archive_members(&output)
             .into_iter()
             .find(|(name, _)| name == SESSION_RECORD_MEMBER)

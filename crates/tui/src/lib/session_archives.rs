@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use codewhale_engine::session_export::{
-    SessionArchiveOptions, SessionArchiveSummary, default_archive_file_name, write_session_archive,
+    SessionArchiveOptions, SessionArchiveSummary, default_archive_file_name, session_id_argument,
+    write_session_archive,
 };
 use codewhale_engine::session_import::{
     SessionImportError, SessionImportReport, SessionImportStatus,
@@ -182,7 +183,7 @@ fn import_lines(locale: Locale, report: &SessionImportReport) -> Vec<String> {
                 .replace(
                     "{command}",
                     &format!(
-                        "codewhale sessions migrate --old-path {} --new-path <PATH> --session {}",
+                        "codewhale sessions migrate --old-path {} --new-path <PATH> --session={}",
                         shell_quote_path(&report.workspace),
                         report.session_id
                     )
@@ -193,7 +194,10 @@ fn import_lines(locale: Locale, report: &SessionImportReport) -> Vec<String> {
         "  {}",
         tr(locale, MessageId::SessionImportOpenHint).replace(
             "{command}",
-            &format!("codewhale resume {}", report.session_id)
+            &format!(
+                "codewhale resume {}",
+                session_id_argument(&report.session_id)
+            )
         )
     ));
     lines
