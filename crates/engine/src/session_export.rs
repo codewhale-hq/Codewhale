@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::Builder;
 
+use crate::session_import;
 use crate::session_manager::{SavedSession, SessionManager, SessionMetadata};
 use codewhale_runtime::artifacts::{ARTIFACTS_DIR_NAME, is_valid_session_id};
 use codewhale_runtime::session_tree::SessionImportContainer;
@@ -152,7 +153,7 @@ pub fn write_session_archive(
     output: &Path,
     options: SessionArchiveOptions,
 ) -> io::Result<SessionArchiveSummary> {
-    if !is_valid_session_id(&session.metadata.id) {
+    if !session_import::restorable_session_id(&session.metadata.id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid session id",
@@ -252,8 +253,15 @@ pub fn write_session_archive(
             &mut Vec::new(),
         )?;
         let encoder = tar.into_inner()?;
+        let expanded = encoder.total_in();
         let file = encoder.finish()?;
         file.flush()?;
+        if expanded > session_import::expansion_limit(file.metadata()?.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the full archive would exceed the restore size limit",
+            ));
+        }
         file.sync_all()?;
     }
     if options.overwrite {
@@ -438,16 +446,15 @@ fn collect_artifact_files_recursive(
             continue;
         }
         let child = entry.file_name();
-        let child = child
-            .to_str()
-            .filter(|name| !name.contains(['\\', ':']))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "artifact name is not portable UTF-8",
-                )
-            })?;
+        let child = child.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "artifact name is not portable UTF-8",
+            )
+        })?;
         let member = format!("{prefix}/{child}");
+        session_import::check_name(&member)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let path = entry.path();
         let relative = path.strip_prefix(sessions_dir).map_err(io::Error::other)?;
         if file_type.is_dir() {
@@ -539,9 +546,15 @@ fn append_member<W: Write>(
     contents: MemberContents<'_>,
     members: &mut Vec<SessionArchiveMember>,
 ) -> io::Result<()> {
+    let size = match &contents {
+        MemberContents::Bytes(bytes) => bytes.len() as u64,
+        MemberContents::File(file) => file.metadata()?.len(),
+    };
+    session_import::check_member(name, size)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut header = archive_header(size);
     match contents {
         MemberContents::Bytes(bytes) => {
-            let mut header = archive_header(bytes.len() as u64);
             tar.append_data(&mut header, name, bytes)?;
             members.push(SessionArchiveMember {
                 name: name.to_string(),
@@ -550,8 +563,6 @@ fn append_member<W: Write>(
             });
         }
         MemberContents::File(file) => {
-            let size = file.metadata()?.len();
-            let mut header = archive_header(size);
             let sha256 = append_sized(tar, &mut header, name, file, size)?;
             members.push(SessionArchiveMember {
                 name: name.to_string(),

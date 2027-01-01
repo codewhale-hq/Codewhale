@@ -157,15 +157,7 @@ impl VerifiedArchive {
             if digests.contains_key(name) {
                 return rejected(format!("it contains {name} more than once"));
             }
-            let limit = match name {
-                SESSION_RECORD_MEMBER | SESSION_CONTAINER_MEMBER => MAX_RECORD_BYTES,
-                ARCHIVE_MANIFEST_MEMBER => MAX_MANIFEST_BYTES,
-                SESSION_GOAL_MEMBER => MAX_MANIFEST_BYTES,
-                _ => MAX_FILE_BYTES,
-            };
-            if size > limit {
-                return rejected(format!("{name} is larger than the {limit}-byte limit"));
-            }
+            let limit = check_member(name, size)?;
             let digest = if is_session_file(name) {
                 copy_hashed(reader, &mut io::sink())
             } else if limit == MAX_FILE_BYTES {
@@ -192,13 +184,7 @@ impl VerifiedArchive {
         digests.remove(ARCHIVE_MANIFEST_MEMBER);
         let checksums_verified = check_members(&manifest.members, &digests)?;
         let session_id = manifest.session.id;
-        if !is_valid_session_id(&session_id)
-            || session_id.len() > MAX_SESSION_ID_CHARS
-            || session_id.starts_with('-')
-            || RESERVED_SESSION_IDS
-                .iter()
-                .any(|reserved| session_id.eq_ignore_ascii_case(reserved))
-        {
+        if !restorable_session_id(&session_id) {
             return rejected("its session id is not valid");
         }
         let mut required = |name: &str| {
@@ -410,11 +396,7 @@ fn walk(
     mut visit: impl FnMut(&str, u64, &mut dyn Read) -> ImportResult<()>,
 ) -> ImportResult<()> {
     file.seek(SeekFrom::Start(0))?;
-    let limit = file
-        .metadata()?
-        .len()
-        .saturating_mul(MAX_EXPANSION_RATIO)
-        .clamp(FREE_EXPANSION_BYTES, MAX_TOTAL_BYTES);
+    let limit = expansion_limit(file.metadata()?.len());
     let stream = Stream::new_stream_decoder(XZ_MEMORY_LIMIT, 0)
         .map_err(|error| SessionImportError::Io(io::Error::other(error)))?;
     let mut archive = tar::Archive::new(Bounded {
@@ -485,9 +467,37 @@ fn utf8_name(bytes: Vec<u8>) -> ImportResult<String> {
         .or_else(|_| rejected("it contains a file name that is not valid UTF-8"))
 }
 
-fn check_name(name: &str) -> ImportResult<()> {
+pub(crate) fn restorable_session_id(id: &str) -> bool {
+    is_valid_session_id(id)
+        && id.len() <= MAX_SESSION_ID_CHARS
+        && !id.starts_with('-')
+        && !RESERVED_SESSION_IDS
+            .iter()
+            .any(|reserved| id.eq_ignore_ascii_case(reserved))
+}
+
+pub(crate) fn expansion_limit(archive_bytes: u64) -> u64 {
+    archive_bytes
+        .saturating_mul(MAX_EXPANSION_RATIO)
+        .clamp(FREE_EXPANSION_BYTES, MAX_TOTAL_BYTES)
+}
+
+pub(crate) fn check_member(name: &str, size: u64) -> ImportResult<u64> {
+    let limit = match name {
+        SESSION_RECORD_MEMBER | SESSION_CONTAINER_MEMBER => MAX_RECORD_BYTES,
+        ARCHIVE_MANIFEST_MEMBER | SESSION_GOAL_MEMBER => MAX_MANIFEST_BYTES,
+        _ => MAX_FILE_BYTES,
+    };
+    if size > limit {
+        return rejected(format!("{name} is larger than the {limit}-byte limit"));
+    }
+    Ok(limit)
+}
+
+pub(crate) fn check_name(name: &str) -> ImportResult<()> {
     let parts: Vec<&str> = name.split('/').collect();
-    let safe = parts.len() <= MAX_ARTIFACT_DEPTH + 2
+    let safe = (name.len() as u64) < MAX_NAME_BYTES
+        && parts.len() <= MAX_ARTIFACT_DEPTH + 2
         && parts.iter().all(|part| {
             !part.is_empty()
                 && *part != "."

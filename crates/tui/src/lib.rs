@@ -1312,7 +1312,7 @@ fn read_stdin_context(grace: Duration) -> Result<Option<String>> {
 
 #[cfg(not(unix))]
 fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
-    let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>>>();
     let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
@@ -1331,20 +1331,12 @@ fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
                 MAX_EXEC_PROMPT_BYTES,
                 "exec prompt on stdin",
             )
-            .map(Some)
-            .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
+            .map(Some),
+            Err(error) => Err(error.into()),
         };
         let _ = tx.send(outcome);
     });
-    if started_rx.recv_timeout(grace).is_err() {
-        return Ok(None);
-    }
-    match rx.recv() {
-        Ok(Ok(piped)) => Ok(piped),
-        Ok(Err(message)) => bail!("{message}"),
-        Err(_) => bail!("stdin reader stopped unexpectedly"),
-    }
+    exec_input::receive_stdin(started_rx, rx, grace)
 }
 
 fn resolve_exec_model(config: &Config, explicit_model: Option<&str>) -> String {
