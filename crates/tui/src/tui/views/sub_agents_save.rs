@@ -3,9 +3,9 @@
 //! Only an exact observed child route can be saved. A fallback, an operator
 //! replacement, or a saved-profile pin is not a stale source to overwrite.
 
+use crate::tui::views::{ActionHint, ViewAction, ViewEvent};
 use codewhale_engine::tools::subagent::SubAgentResult;
-
-use crate::tui::views::{ViewAction, ViewEvent};
+use codewhale_localization::{Locale, MessageId, tr};
 
 pub(crate) fn save_target(agent: &SubAgentResult) -> Option<(String, String, String)> {
     let route = agent.child_route.as_ref()?;
@@ -28,6 +28,14 @@ pub(crate) fn save_target(agent: &SubAgentResult) -> Option<(String, String, Str
         return None;
     }
     Some((provider.to_string(), model.to_string(), role.to_string()))
+}
+
+pub(super) fn save_hint(agent: Option<&SubAgentResult>, locale: Locale) -> Option<ActionHint> {
+    save_target(agent?)?;
+    Some(ActionHint::new(
+        "S",
+        tr(locale, MessageId::SubagentsActionSaveInRole),
+    ))
 }
 
 pub(crate) fn handle_save_in_role_key(agent: Option<&SubAgentResult>) -> ViewAction {
