@@ -8803,7 +8803,7 @@ impl SubAgentManager {
                 ReroutedRequest {
                     model: model_id.clone(),
                     provider: next.client.api_provider(),
-                    origin,
+                    origin: origin.into(),
                 },
             );
         }
@@ -21431,7 +21431,7 @@ fn route_origin_from_receipt(receipt: &ChildRouteReceipt) -> Option<SpawnRouteOr
 pub struct ReroutedRequest {
     model: String,
     provider: codewhale_config::ProviderKind,
-    origin: Arc<SpawnRouteOrigin>,
+    origin: crate::shared_service::SharedService<SpawnRouteOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
