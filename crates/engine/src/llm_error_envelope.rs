@@ -21,6 +21,13 @@ pub struct ProviderFailureCause {
     pub phase: Option<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct StreamRejection {
+    message: String,
+    cause: ProviderFailureCause,
+}
+
 fn llm_error_http_status(error: &LlmError) -> Option<u16> {
     match error {
         LlmError::ServerError { status, .. } | LlmError::InvalidRequest { status, .. } => {
@@ -45,6 +52,9 @@ fn llm_error_timeout_ms(error: &LlmError) -> Option<u64> {
 impl ProviderFailureCause {
     #[must_use]
     pub fn from_llm_error(error: &anyhow::Error, phase: Option<&str>) -> Self {
+        if let Some(rejection) = error.downcast_ref::<StreamRejection>() {
+            return rejection.cause.clone();
+        }
         if let Some(llm) = error.downcast_ref::<LlmError>() {
             let (code, category, default_phase) = match llm {
                 LlmError::QuotaWindow { .. } => (
@@ -158,23 +168,50 @@ impl ProviderFailureCause {
     }
 
     pub(crate) fn from_stream_error(error: &serde_json::Value, display: &ErrorEnvelope) -> Self {
-        let mut labels = ["code", "type", "error_code"]
-            .into_iter()
-            .filter_map(|key| error.get(key)?.as_str());
+        Self::stream_rejection(error, &display.message)
+            .unwrap_or_else(|| Self::from_envelope(display, Some("stream")))
+    }
+
+    pub(crate) fn with_stream_rejection(
+        error: anyhow::Error,
+        frame: &serde_json::Value,
+        message: &str,
+    ) -> anyhow::Error {
+        let Some(cause) = Self::stream_rejection(frame, message) else {
+            return error;
+        };
+        let message = error.to_string();
+        error.context(StreamRejection { message, cause })
+    }
+
+    fn stream_rejection(error: &serde_json::Value, message: &str) -> Option<Self> {
+        let mut labels = [
+            "/code",
+            "/type",
+            "/error_code",
+            "/error/code",
+            "/error/type",
+            "/error/error_code",
+        ]
+        .into_iter()
+        .filter_map(|path| error.pointer(path)?.as_str());
         let typed = if labels
             .clone()
             .any(|label| matches!(label, "invalid_api_key" | "authentication_error"))
         {
-            LlmError::authentication_error(&display.message)
+            LlmError::authentication_error(message)
         } else if labels.any(|label| {
             matches!(label, "rate_limit_error" | "rate_limit_exceeded")
                 || crate::llm_client::is_explicit_quota_code(label)
         }) {
-            crate::llm_client::rate_limit::stream_limit(error, &display.message)
+            crate::llm_client::rate_limit::stream_limit(error, message)
         } else {
-            return Self::from_envelope(display, Some("stream"));
+            return None;
         };
-        Self::from_envelope(&ErrorEnvelope::from(typed), Some("stream"))
+        Some(Self::from_envelope(
+            &ErrorEnvelope::from(typed),
+            Some("stream"),
+        ))
     }
 }
 
