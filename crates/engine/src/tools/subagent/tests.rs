@@ -27553,16 +27553,18 @@ mod child_permission_gate {
             let answerer = tokio::spawn(async move {
                 // Wait for the prompt, then answer it exactly like the engine
                 // does when the person decides in the parent's UI.
-                let mut approval_id = None;
-                for _ in 0..200 {
-                    if let Ok(event) = rx.try_recv()
-                        && let Event::ApprovalRequired {
-                            id,
-                            tool_name,
-                            description,
-                            input,
-                            ..
-                        } = event
+                let approval_id = loop {
+                    let event = rx
+                        .recv()
+                        .await
+                        .expect("approval event channel closed before the child prompt arrived");
+                    if let Event::ApprovalRequired {
+                        id,
+                        tool_name,
+                        description,
+                        input,
+                        ..
+                    } = event
                     {
                         assert_eq!(tool_name, "bash");
                         assert!(
@@ -27571,12 +27573,9 @@ mod child_permission_gate {
                         );
                         assert_eq!(input, expected_input);
                         assert!(SubAgentManager::is_child_approval_id(&id));
-                        approval_id = Some(id);
-                        break;
+                        break id;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                let approval_id = approval_id.expect("child prompt must reach the host");
+                };
                 assert_eq!(approval_id, expected_id);
                 let replay_before_decision = receipt_store_for_answer
                     .replay(&session_id_for_answer)
