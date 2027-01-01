@@ -467,12 +467,19 @@ async fn mcp_auth_start_failure_after_clearing_grant_drops_live_connection() -> 
     let base = format!("http://{addr}/v1/apps/mcp/servers/supa");
     seed_tokens("supa", &url, "access-account-a", "refresh-account-a");
 
-    mcp_test_success(client.post(format!("{base}/reconnect")).send().await?).await?;
+    let reconnect: Value = mcp_test_success(client.post(format!("{base}/reconnect")).send().await?)
+        .await?
+        .json()
+        .await?;
     let detail: Value = mcp_test_success(client.get(&base).send().await?)
         .await?
         .json()
         .await?;
-    assert_eq!(detail["connected"], true, "{detail}");
+    assert_eq!(
+        detail["connected"], true,
+        "{detail}, reconnect action={}, ok={}, error={}",
+        reconnect["action"], reconnect["ok"], reconnect["connection"]["error"]
+    );
 
     fixture.set_discovery_enabled(false);
     let failed = client
