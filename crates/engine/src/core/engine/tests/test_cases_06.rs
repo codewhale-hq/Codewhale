@@ -639,6 +639,7 @@ fn make_plan_at(
         grants_outside_workspace_read: false,
         creator_gate: None,
         search_consent: false,
+        goal_preference_eligible: false,
     }
 }
 

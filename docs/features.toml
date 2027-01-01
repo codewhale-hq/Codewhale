@@ -182,7 +182,7 @@ owner = "crates/engine/src/mcp.rs"
 [[feature]]
 id = "mcp-tool-approval"
 name = "MCP tool approval rules"
-summary = "Choose Always, Ask or Off per server and tool. Off takes priority, and required confirmations still apply."
+summary = "Choose Always, Ask or Off per server and tool. Off wins. Starting goals automatically leaves MCP approvals unchanged."
 status = "experimental"
 surfaces = { tui = "partial", api = "preview" }
 since = "0.10.3"
@@ -536,7 +536,7 @@ owner = "crates/engine/src/tools/workflow"
 [[feature]]
 id = "goals"
 name = "Goals"
-summary = "Confirm an objective with /goal to carry it across turns. Optional checks can request input or verify completion."
+summary = "/goal carries objectives across turns. Proposed goals need approval unless you enable automatic starts in /config."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md#goal-loop-goal"
@@ -906,7 +906,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "Set the workbar position and density, check configuration errors and choose whether to archive idle sessions."
+summary = "Choose a workbar layout, review configuration errors, set idle archiving and control future goal confirmations."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -944,7 +944,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 languages cover setup, model and project choices, history, Fleet, the workbar and recovery notices."
+summary = "All 15 languages cover setup, goal confirmation, project choices, Fleet, the workbar and recovery notices."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

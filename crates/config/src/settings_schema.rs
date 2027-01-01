@@ -1374,6 +1374,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         ),
     ),
     def(
+        "auto_start_goals",
+        SettingKind::Bool(ON_OFF),
+        "false",
+        ui(
+            TAB_TRUST,
+            "permissions",
+            "ConfigLabelAutoStartGoals",
+            "ConfigHintAutoStartGoals",
+        ),
+    ),
+    def(
         "permission_posture",
         SettingKind::Enum(PERMISSION_POSTURE),
         "accept-edits",

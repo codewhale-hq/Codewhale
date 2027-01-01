@@ -624,6 +624,7 @@ pub struct ToolExecutionState {
     pub child_host: Option<Arc<crate::tools::subagent::engine::ChildAuthority>>,
     /// Set only on the context of one call a person approved on a card.
     pub human_decision: Option<crate::core::engine::HumanDecision>,
+    pub(crate) approved_goal: Option<crate::core::engine::GoalPreferenceDecision>,
     pub(crate) team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Carried authorization for a changing `plugin_manager` call.
     pub creator_decision: Option<crate::extension_host::creator_policy::CreatorDecisionCarrier>,
@@ -840,6 +841,7 @@ impl ToolContext {
                 acp_host: None,
                 child_host: None,
                 human_decision: None,
+                approved_goal: None,
                 team_approval: std::sync::Weak::new(),
                 creator_decision: None,
                 mcp_binding: Default::default(),

@@ -1466,91 +1466,6 @@ pub(crate) async fn handle_skill_mutation_requested(
     app.needs_redraw = true;
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn handle_config_updated(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    config: &mut Config,
-    engine_handle: &mut EngineHandle,
-    key: String,
-    value: String,
-    persist: bool,
-) -> Result<bool> {
-    let result = prepare_config_update_result(
-        commands::set_config_value(app, &key, &value, persist),
-        persist,
-    );
-    let telemetry_toast = (key == "telemetry")
-        .then(|| {
-            result.message.clone().map(|message| {
-                let level = if result.is_error {
-                    StatusToastLevel::Error
-                } else {
-                    StatusToastLevel::Success
-                };
-                (message, level)
-            })
-        })
-        .flatten();
-    let normalized_value = value.trim().to_ascii_lowercase().replace([' ', '_'], "-");
-    let cleared_root_approval = !result.is_error
-        && persist
-        && key == "approval_policy"
-        && matches!(
-            normalized_value.as_str(),
-            "default" | "tui-default" | "use-tui-default"
-        );
-    // Theme / background changes require a full terminal repaint because
-    // ratatui's incremental diff cannot see colors remapped by the backend.
-    if matches!(
-        key.as_str(),
-        "theme" | "ui_theme" | "background_color" | "background" | "bg"
-    ) {
-        app.force_next_full_repaint = true;
-    }
-    let rejected = result.is_error;
-    if apply_command_result(terminal, app, engine_handle, config, result).await? {
-        return Ok(true);
-    }
-
-    let focus_key = if cleared_root_approval {
-        "permission_posture"
-    } else {
-        &key
-    };
-    refresh_config_view_after_commit(app, focus_key, rejected);
-    if let Some((message, level)) = telemetry_toast {
-        // The modal stays open, so a transcript-only command receipt would be
-        // invisible. Keep the durable disk truth in the rebuilt row and show
-        // the localized result above it.
-        app.push_status_toast(message, level, Some(12_000));
-    }
-    Ok(false)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_theme_selection_updated(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    config: &mut Config,
-    engine_handle: &mut EngineHandle,
-    theme: String,
-    persist: bool,
-) -> Result<bool> {
-    let result = prepare_config_update_result(
-        commands::set_config_value(app, "theme", &theme, persist),
-        persist,
-    );
-    // The theme owns the shell paint and must bypass ratatui's incremental
-    // cell diff, including an Esc rollback.
-    app.force_next_full_repaint = true;
-    if apply_command_result(terminal, app, engine_handle, config, result).await? {
-        return Ok(true);
-    }
-    refresh_config_view_if_open(app, "theme");
-    Ok(false)
-}
-
 /// Whether a settled question is the host's own Plan hand-off rather than an
 /// engine `request_user_input` call. The engine's request is recorded in
 /// `pending_user_input_prompt` before its view opens, so a provider-chosen
@@ -1867,7 +1782,10 @@ pub(crate) async fn build_saved_plan_in_work_mode(
     .await
 }
 
+mod config_update;
 mod search_choice;
+pub(crate) use config_update::handle_config_updated;
+use config_update::handle_theme_selection_updated;
 pub(crate) use search_choice::enable_search_consent;
 
 async fn run_selected_command(
@@ -1996,6 +1914,7 @@ pub(crate) async fn handle_view_events(
                     app.view_stack.refresh_extensions(snapshot);
                 }
             }
+            ViewEvent::OpenGoalSettings => crate::tui::views::goal_preference::open(app),
             ViewEvent::OpenPermissionSettings => {
                 app.note_footer_hint_used(crate::tui::footer_hints::PERMISSION_CYCLE);
                 app.view_stack
