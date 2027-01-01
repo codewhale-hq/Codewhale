@@ -82,6 +82,30 @@ impl ModelPickerView {
         Some(logo.show(logo_show()))
     }
 
+    pub(super) fn resize_doors(&self, width: u16) {
+        let (area, mut state) = {
+            let hits = self.hits.borrow();
+            (hits.doors.area, hits.doors.state)
+        };
+        let Some(column) = state.column.filter(|_| width != area.width) else {
+            return;
+        };
+        state.selected = self.selected_model_idx;
+        let target = TableTarget::Door {
+            item: state.selected,
+            column,
+        };
+        if !self
+            .sheet()
+            .table()
+            .hitboxes(Rect { width, ..area }, &state)
+            .iter()
+            .any(|hit| hit.target == target)
+        {
+            self.hits.borrow_mut().doors.state.column = None;
+        }
+    }
+
     pub(in crate::tui::model_picker) fn door_label(&self) -> Option<Cow<'static, str>> {
         if self.focus != Pane::Model {
             return None;
