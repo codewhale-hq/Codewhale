@@ -150,6 +150,18 @@ impl Engine {
         );
         let mut successes = 0;
         let mut wrote_list = false;
+        let mutating_batch = outcomes.iter().flatten().any(|outcome| {
+            outcome.terminal.may_have_run()
+                && tool_uses.get(outcome.index).is_some_and(|call| {
+                    call.execution_id == outcome.id
+                        && progress
+                            .completed_actions
+                            .is_mutating(call, &tool_policy.registry)
+                })
+        });
+        if mutating_batch {
+            progress.completed_actions.clear_writes();
+        }
         for outcome in outcomes.iter().flatten() {
             if outcome.terminal.may_have_run()
                 && let Some(call) = tool_uses.get(outcome.index)

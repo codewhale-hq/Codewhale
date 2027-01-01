@@ -54,6 +54,14 @@ impl CompletedActions {
         }
     }
 
+    pub(super) fn is_mutating(&self, call: &ToolUseState, registry: &ToolRegistry) -> bool {
+        self.write_key(&call.name, call, registry).is_some()
+    }
+
+    pub(super) fn clear_writes(&mut self) {
+        self.writes.clear();
+    }
+
     pub(super) fn overlaps(
         &self,
         calls: &[ToolUseState],
@@ -141,6 +149,26 @@ mod tests {
         let mut changed = action("second", "update_ticket", 1);
         changed.input["description"] = "New issue body".into();
         assert!(!ledger.overlaps(&[changed], &registry, &[], false));
+    }
+
+    #[test]
+    fn new_mutating_batch_allows_earlier_mutation_reruns_but_keeps_provider_ids() {
+        let registry = ToolRegistry::new(crate::tools::spec::ToolContext::new("."));
+        let mut ledger = CompletedActions::default();
+        let first = action("provider_call_1", "write", 1);
+        ledger.record(&first, &registry);
+        assert!(ledger.is_mutating(&first, &registry));
+        assert!(ledger.overlaps(std::slice::from_ref(&first), &registry, &[], false));
+
+        // A new mutating batch replaces the tracked write keys while call IDs stay
+        // guarded for the whole turn.
+        ledger.clear_writes();
+        let edit = action("provider_call_2", "write", 2);
+        assert!(ledger.is_mutating(&edit, &registry));
+        ledger.record(&edit, &registry);
+        let rerun = action("different_call", "write", 1);
+        assert!(!ledger.overlaps(std::slice::from_ref(&rerun), &registry, &[], false));
+        assert!(ledger.overlaps(&[first], &registry, &[], false));
     }
 
     #[test]
