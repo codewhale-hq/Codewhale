@@ -162,4 +162,62 @@ mod tests {
         assert_eq!(next_revision_at(Some(1_001), 400), 1_002);
         assert_eq!(next_revision_at(None, 2_000), 2_000);
     }
+
+    #[test]
+    fn history_publication_covers_newer_checkpoint_and_refuses_revision_drift() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let manager = SessionManager::new(root.path().join("sessions"))?;
+        let id = "history-revision";
+        let mut session = create_saved_session_with_id_and_mode(
+            id.to_owned(),
+            &[],
+            "model",
+            root.path(),
+            0,
+            None,
+            None,
+        );
+        manager.save_session(&session)?;
+        session.metadata.revision = Some(9_000_000_000_000);
+        manager.save_checkpoint(&session)?;
+        let original = manager.session_version(id)?;
+        let reserved_at = Utc::now();
+        let reserve = || -> io::Result<SavedSession> {
+            let mut proposal = manager.load_session_snapshot_bounded(
+                id,
+                codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
+            )?;
+            let source = proposal.write_receipt.as_ref().expect("admitted source");
+            let floor = source.history_revision_floor(reserved_at)?;
+            proposal.write_receipt = Some(source.capture_with_id(
+                SessionWriteOwner::control(),
+                "history-operation".into(),
+                Some(HistoryRevision::Reserved(floor)),
+            )?);
+            Ok(proposal)
+        };
+        assert!(manager.publish_session(&reserve()?).is_err());
+        let mut altered = reserve()?;
+        altered.prepare_history_publication()?;
+        assert_eq!(altered.metadata.revision, Some(9_000_000_000_002));
+        altered.metadata.revision = Some(9_000_000_000_003);
+        assert!(manager.publish_session(&altered).is_err());
+        assert_eq!(manager.session_version(id)?, original);
+
+        let mut retried = reserve()?;
+        retried.prepare_history_publication()?;
+        assert_eq!(retried.metadata.revision, Some(9_000_000_000_002));
+        let saved = manager.publish_session(&retried)?;
+        assert_eq!(saved.metadata.revision, retried.metadata.revision);
+        assert_eq!(
+            saved.metadata.publication_id,
+            retried.metadata.publication_id
+        );
+        retried.adopt_publication(&saved);
+        retried.capture_publication(SessionWriteOwner::control())?;
+        assert!(retried.prepare_history_publication().is_err());
+        let next = manager.publish_session(&retried)?;
+        assert_eq!(next.metadata.revision, Some(9_000_000_000_003));
+        Ok(())
+    }
 }
