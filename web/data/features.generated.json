@@ -689,7 +689,7 @@
     {
       "id": "thread-scheduled-turns",
       "name": "Reminders into the same thread",
-      "summary": "Schedule a message with send_later. Page through reminders at /v1/triggers with the same thread and status filters.",
+      "summary": "Schedule with send_later. Page through /v1/triggers. Use /automation settle if a blocking run lost its runtime.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
