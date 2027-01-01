@@ -12885,10 +12885,6 @@ context_window = 131072
             SettingApplySemantics::ReadOnly
         );
         assert_eq!(
-            row("telemetry").facts.authority,
-            SettingAuthority::WorkspaceConfiguration
-        );
-        assert_eq!(
             super::setting_apply_label(Locale::En, SettingApplySemantics::ReloadRequired),
             en(MessageId::ConfigApplyReload)
         );

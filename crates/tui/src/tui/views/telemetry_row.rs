@@ -34,13 +34,24 @@ mod tests {
         let _legacy = EnvVarGuard::remove("DEEPSEEK_TELEMETRY");
         let _telemetry = EnvVarGuard::remove("CODEWHALE_TELEMETRY");
         let _do_not_track = EnvVarGuard::remove("DO_NOT_TRACK");
-        let on = facts(&Config::default());
+        let mut options = crate::tui::test_support::test_tui_options(home.path());
+        options.config_path = Some(home.path().join("config.toml"));
+        let app = crate::tui::app::App::new(options, &Config::default());
+        let row = || {
+            super::super::ConfigView::new_for_app(&app)
+                .rows
+                .into_iter()
+                .find(|row| row.key == "telemetry")
+                .expect("usage reporting row")
+                .facts
+        };
+        let on = row();
         assert_eq!(on.effective.as_deref(), Some("true"));
         assert_eq!(on.authority, SettingAuthority::WorkspaceConfiguration);
 
         for (name, value) in [("CODEWHALE_TELEMETRY", "0"), ("DO_NOT_TRACK", "1")] {
             let _off = EnvVarGuard::set(name, value);
-            let off = facts(&Config::default());
+            let off = row();
             assert_eq!(off.effective.as_deref(), Some("false"));
             assert_eq!(off.authority, SettingAuthority::Environment);
             assert_eq!(off.authority_detail, Some(name));
